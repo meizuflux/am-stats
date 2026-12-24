@@ -145,7 +145,9 @@ actor DayDetailLoadCache {
             evictIfNeeded()
             return .loaded(archive, loadedIdentity)
         case .missing, .invalid, .stale, .cancelled:
-            entries.removeValue(forKey: fileURL.path)
+            if entries[fileURL.path]?.identity == identity {
+                entries.removeValue(forKey: fileURL.path)
+            }
             return result
         }
     }

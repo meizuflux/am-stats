@@ -702,4 +702,76 @@ final class DayDetailCacheTests: XCTestCase {
             coldMs, warmMs, repeats - 1, warmMs / Double(repeats - 1), totalAfterMs
         ))
     }
+
+    func testStaleOrFailedOldDecodeDoesNotEvictNewerCachedSnapshot() async throws {
+        let dir = try DayDetailTestSupport.makeDirectory(includeDashboard: false)
+        defer { DayDetailTestSupport.remove(dir) }
+        let fileURL = dir.appendingPathComponent("days.json")
+
+        let v1Data = try DayDetailTestSupport.daysData([
+            "2024-03-10": [["title": "V1 Track", "album": "Alb", "artist": "Art", "genre": "Pop", "reason": "", "milliseconds": 1_000]]
+        ])
+        let v2Data = try DayDetailTestSupport.daysData([
+            "2024-03-10": [["title": "V2 Track", "album": "Alb", "artist": "Art", "genre": "Pop", "reason": "", "milliseconds": 2_000]]
+        ])
+        try v1Data.write(to: fileURL, options: .atomic)
+
+        let startedV1 = AsyncStream<Void>.makeStream()
+        let releaseV1 = AsyncStream<Void>.makeStream()
+
+        final class Gate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var first = true
+            func takeFirst() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                let value = first
+                first = false
+                return value
+            }
+        }
+        let gate = Gate()
+
+        let cache = DayDetailLoadCache(maxSnapshots: 2) { data in
+            if gate.takeFirst() {
+                startedV1.continuation.yield()
+                startedV1.continuation.finish()
+                // Wait synchronously on the detached decode thread until V2 is cached.
+                let sem = DispatchSemaphore(value: 0)
+                Task {
+                    for await _ in releaseV1.stream { break }
+                    sem.signal()
+                }
+                sem.wait()
+                return nil // Simulate a failed/invalid old decode completing late.
+            }
+            return DayDetailArchive.decode(data)
+        }
+
+        let oldTask = Task { await cache.load(fileURL: fileURL) }
+        for await _ in startedV1.stream { break }
+
+        // Atomically replace with V2 and populate cache with V2 while V1 is still decoding.
+        let tmp = dir.appendingPathComponent("days.v2.tmp")
+        try v2Data.write(to: tmp, options: .atomic)
+        _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmp)
+
+        let v2Result = await cache.load(fileURL: fileURL)
+        guard case let .loaded(v2Archive, v2Identity) = v2Result else {
+            releaseV1.continuation.finish()
+            return XCTFail("Expected V2 loaded, got \(v2Result)")
+        }
+        XCTAssertEqual(v2Archive.rows(for: "2024-03-10")?.first?.milliseconds, 2_000)
+
+        // Release the late-failing V1 decode; it must NOT evict V2 from the cache.
+        releaseV1.continuation.yield()
+        releaseV1.continuation.finish()
+        let oldResult = await oldTask.value
+        XCTAssertEqual(oldResult, .invalid)
+
+        let cachedAfter = await cache.cachedIdentity(forPath: fileURL.path)
+        XCTAssertEqual(cachedAfter, v2Identity, "Late V1 failure must not evict newer cached V2 snapshot")
+        let countAfter = await cache.cachedSnapshotCount()
+        XCTAssertEqual(countAfter, 1)
+    }
 }
