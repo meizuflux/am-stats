@@ -9,6 +9,37 @@ struct SongsArchive: Codable, Sendable, Equatable {
     let schemaVersion: Int
     let through: String
     let songs: [SongRecord]
+    private let isNormalized: Bool
+
+    init(schemaVersion: Int, through: String, songs: [SongRecord], isNormalized: Bool = false) {
+        self.schemaVersion = schemaVersion
+        self.through = through
+        self.songs = songs
+        self.isNormalized = isNormalized
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, through, songs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        through = try container.decode(String.self, forKey: .through)
+        songs = try container.decode([SongRecord].self, forKey: .songs)
+        isNormalized = false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(through, forKey: .through)
+        try container.encode(songs, forKey: .songs)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.schemaVersion == rhs.schemaVersion && lhs.through == rhs.through && lhs.songs == rhs.songs
+    }
 
     static let fileName = "songs.json"
 
@@ -35,6 +66,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
     /// through date, valid `YYYY-MM` months on or before `through`, and
     /// non-negative monthly counts. Months are ordered chronologically.
     static func normalized(_ archive: Self, checkCancellation: Bool = false) -> Self? {
+        if archive.isNormalized { return archive }
         guard archive.schemaVersion == 1,
               CivilDate.parseISO(archive.through) != nil else { return nil }
         let throughMonth = String(archive.through.prefix(7))
@@ -66,7 +98,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
             entries.sort { $0.month < $1.month }
             songs.append(SongRecord(id: song.id, title: song.title, artist: song.artist, months: entries))
         }
-        return Self(schemaVersion: 1, through: archive.through, songs: songs)
+        return Self(schemaVersion: 1, through: archive.through, songs: songs, isNormalized: true)
     }
 
     static func validMonth(_ value: String) -> Bool {
@@ -88,11 +120,11 @@ struct SongsArchive: Codable, Sendable, Equatable {
 }
 
 /// Pre-decoded, normalized, folded, and pre-sorted song explorer bundle ready
-/// for instant O(1) presentation on the main actor.
+/// for instant presentation on the main actor.
 struct SongExplorerPreparedData: Sendable {
     let archive: SongsArchive
     let index: SongExplorerIndex
-    let preSorted: [SongSort: [SongRecord]]
+    private let preSorted: [SongSort: [SongRecord]]
 
     static func build(from rawArchive: SongsArchive, checkCancellation: Bool = false) -> SongExplorerPreparedData? {
         guard let normalized = SongsArchive.normalized(rawArchive, checkCancellation: checkCancellation) else {
@@ -105,7 +137,7 @@ struct SongExplorerPreparedData: Sendable {
         var sorted: [SongSort: [SongRecord]] = [:]
         for option in SongSort.allCases {
             if checkCancellation && Task.isCancelled { return nil }
-            sorted[option] = SongsPresentation.sort(normalized.songs, by: option)
+            sorted[option] = index.results(query: "", sort: option)
         }
         return SongExplorerPreparedData(archive: normalized, index: index, preSorted: sorted)
     }
@@ -126,8 +158,9 @@ enum SongExplorerLoadResult: Sendable {
     case cancelled
 }
 
-/// In-memory cache keyed by file path, modification timestamp, and byte size
-/// so revisiting Statistics reuses the prepared song explorer instantaneously.
+/// In-memory cache keyed by file path, modification timestamp, byte size and
+/// inode so revisiting Statistics reuses the prepared song explorer, while
+/// atomic file replacement always invalidates the single retained entry.
 actor SongExplorerLoadCache {
     static let shared = SongExplorerLoadCache()
 
@@ -135,34 +168,51 @@ actor SongExplorerLoadCache {
         let path: String
         let modifiedAt: Date?
         let fileSize: UInt64?
+        let fileNumber: UInt64?
     }
 
     private var cachedKey: CacheKey?
     private var cachedData: SongExplorerPreparedData?
+    var cachedEntryCount: Int { cachedData == nil ? 0 : 1 }
 
     func clear() {
         cachedKey = nil
         cachedData = nil
     }
 
-    func load(fileURL: URL) async -> SongExplorerLoadResult {
-        if Task.isCancelled { return .cancelled }
+    private func cacheKey(for fileURL: URL) -> CacheKey? {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: fileURL.path) else {
+        guard fm.fileExists(atPath: fileURL.path),
+              let attrs = try? fm.attributesOfItem(atPath: fileURL.path) else { return nil }
+        return CacheKey(
+            path: fileURL.path,
+            modifiedAt: attrs[.modificationDate] as? Date,
+            fileSize: attrs[.size] as? UInt64,
+            fileNumber: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
+        )
+    }
+
+    func load(fileURL: URL) async -> SongExplorerLoadResult {
+        await load(fileURL: fileURL, attempt: 0)
+    }
+
+    private func load(fileURL: URL, attempt: Int) async -> SongExplorerLoadResult {
+        if Task.isCancelled { return .cancelled }
+        guard let key = cacheKey(for: fileURL) else {
+            cachedKey = nil
+            cachedData = nil
             return .missing
         }
-        let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
-        let key = CacheKey(
-            path: fileURL.path,
-            modifiedAt: attrs?[.modificationDate] as? Date,
-            fileSize: attrs?[.size] as? UInt64
-        )
         if key == cachedKey, let cachedData {
             return .loaded(cachedData)
         }
+        if cachedKey != key {
+            cachedKey = nil
+            cachedData = nil
+        }
 
         // Perform heavy file read, JSON decode, validation, folding, and sorting off-actor.
-        let result = await Task.detached(priority: .userInitiated) { () -> SongExplorerLoadResult in
+        let task = Task.detached(priority: .userInitiated) { () -> SongExplorerLoadResult in
             if Task.isCancelled { return .cancelled }
             guard let data = try? Data(contentsOf: fileURL) else { return .missing }
             if Task.isCancelled { return .cancelled }
@@ -172,11 +222,34 @@ actor SongExplorerLoadCache {
                 return Task.isCancelled ? .cancelled : .invalid
             }
             return .loaded(prepared)
-        }.value
+        }
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if Task.isCancelled { return .cancelled }
 
-        if case let .loaded(prepared) = result {
+        guard let currentKey = cacheKey(for: fileURL) else {
+            cachedKey = nil
+            cachedData = nil
+            return .missing
+        }
+        if currentKey != key {
+            if attempt < 2 {
+                return await load(fileURL: fileURL, attempt: attempt + 1)
+            }
+            return result
+        }
+        switch result {
+        case let .loaded(prepared):
             cachedKey = key
             cachedData = prepared
+        case .missing, .invalid:
+            cachedKey = nil
+            cachedData = nil
+        case .cancelled:
+            break
         }
         return result
     }
@@ -187,17 +260,51 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
     let title: String
     let artist: String?
     let months: [SongMonth]
+    let totalPlays: Int
+    let totalSkips: Int
+    let totalMilliseconds: Int64
 
-    var totalPlays: Int {
-        months.reduce(0) { $0 + $1.plays }
+    init(id: String, title: String, artist: String?, months: [SongMonth]) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.months = months
+        var plays = 0
+        var skips = 0
+        var milliseconds: Int64 = 0
+        for month in months {
+            plays += month.plays
+            skips += month.skips
+            milliseconds += month.milliseconds
+        }
+        totalPlays = plays
+        totalSkips = skips
+        totalMilliseconds = milliseconds
     }
 
-    var totalSkips: Int {
-        months.reduce(0) { $0 + $1.skips }
+    private enum CodingKeys: String, CodingKey {
+        case id, title, artist, months
     }
 
-    var totalMilliseconds: Int64 {
-        months.reduce(0) { $0 + $1.milliseconds }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(String.self, forKey: .id)
+        let title = try container.decode(String.self, forKey: .title)
+        let artist = try container.decodeIfPresent(String.self, forKey: .artist)
+        let months = try container.decode([SongMonth].self, forKey: .months)
+        self.init(id: id, title: title, artist: artist, months: months)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(title, forKey: .title)
+        try container.encodeIfPresent(artist, forKey: .artist)
+        try container.encode(months, forKey: .months)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.artist == rhs.artist && lhs.months == rhs.months
     }
 
     var displayArtist: String? {
@@ -207,8 +314,14 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Latest month first, matching the detail table's descending timeline.
+    /// Normalized archives are already ascending, so reversing avoids a sort.
     var monthsNewestFirst: [SongMonth] {
-        months.sorted { $0.month > $1.month }
+        guard months.count > 1 else { return months }
+        let first = months[0].month
+        let last = months[months.count - 1].month
+        if first < last { return Array(months.reversed()) }
+        if first > last { return months }
+        return months.sorted { $0.month > $1.month }
     }
 }
 
@@ -237,61 +350,78 @@ enum SongSort: Int, CaseIterable, Sendable {
     }
 }
 
-/// Pre-folded search index so typing filters every song without re-folding
-/// titles or artist names on each keystroke.
+struct SongExplorerRow: Sendable {
+    let song: SongRecord
+    let foldedTitle: String
+    let foldedArtist: String?
+
+    init(song: SongRecord) {
+        self.song = song
+        self.foldedTitle = SongsPresentation.fold(song.title)
+        self.foldedArtist = song.displayArtist.map(SongsPresentation.fold)
+    }
+
+    func matches(_ tokens: [String]) -> Bool {
+        guard !tokens.isEmpty else { return true }
+        let artist = foldedArtist ?? ""
+        return tokens.allSatisfy { foldedTitle.contains($0) || artist.contains($0) }
+    }
+}
+
+/// Pre-folded search index with precomputed totals and pre-sorted row orders so
+/// filtering and sorting never re-folds names or reduces monthly rows per
+/// keystroke, period switch, or sort change.
 struct SongExplorerIndex: Sendable {
     let songs: [SongRecord]
-    private let folded: [FoldedSong]
-
-    private struct FoldedSong: Sendable {
-        let title: String
-        let artist: String?
-    }
+    private let rows: [SongExplorerRow]
+    private let sortedRowIndices: [SongSort: [Int]]
 
     init(_ songs: [SongRecord]) {
-        self.songs = songs
-        self.folded = songs.map { song in
-            FoldedSong(
-                title: SongsPresentation.fold(song.title),
-                artist: song.displayArtist.map(SongsPresentation.fold)
-            )
-        }
+        self = Self.make(songs, checkCancellation: false)!
     }
 
-    private init(songs: [SongRecord], folded: [FoldedSong]) {
+    private init(songs: [SongRecord], rows: [SongExplorerRow], sortedRowIndices: [SongSort: [Int]]) {
         self.songs = songs
-        self.folded = folded
+        self.rows = rows
+        self.sortedRowIndices = sortedRowIndices
     }
 
     static func build(_ songs: [SongRecord], checkCancellation: Bool = false) -> SongExplorerIndex? {
-        var folded: [FoldedSong] = []
-        folded.reserveCapacity(songs.count)
+        make(songs, checkCancellation: checkCancellation)
+    }
+
+    private static func make(_ songs: [SongRecord], checkCancellation: Bool) -> SongExplorerIndex? {
+        var rows: [SongExplorerRow] = []
+        rows.reserveCapacity(songs.count)
         for (idx, song) in songs.enumerated() {
             if checkCancellation && idx & 255 == 0 && Task.isCancelled { return nil }
-            folded.append(FoldedSong(
-                title: SongsPresentation.fold(song.title),
-                artist: song.displayArtist.map(SongsPresentation.fold)
-            ))
+            rows.append(SongExplorerRow(song: song))
         }
-        return SongExplorerIndex(songs: songs, folded: folded)
+        var sorted: [SongSort: [Int]] = [:]
+        for option in SongSort.allCases {
+            if checkCancellation && Task.isCancelled { return nil }
+            sorted[option] = rows.indices.sorted { lhs, rhs in
+                SongsPresentation.rowOrder(rows[lhs], rows[rhs], by: option)
+            }
+        }
+        return SongExplorerIndex(songs: songs, rows: rows, sortedRowIndices: sorted)
     }
 
     func results(query: String, sort: SongSort) -> [SongRecord] {
         let tokens = SongsPresentation.tokens(for: query)
+        let order = sortedRowIndices[sort] ?? Array(rows.indices)
         var matches: [SongRecord] = []
-        matches.reserveCapacity(songs.count)
+        matches.reserveCapacity(order.count)
         if tokens.isEmpty {
-            matches = songs
+            for index in order {
+                matches.append(rows[index].song)
+            }
         } else {
-            for (index, song) in songs.enumerated() {
-                let title = folded[index].title
-                let artist = folded[index].artist ?? ""
-                if tokens.allSatisfy({ title.contains($0) || artist.contains($0) }) {
-                    matches.append(song)
-                }
+            for index in order where rows[index].matches(tokens) {
+                matches.append(rows[index].song)
             }
         }
-        return SongsPresentation.sort(matches, by: sort)
+        return matches
     }
 }
 
@@ -329,6 +459,32 @@ enum SongsPresentation {
             }
         case .title:
             return songs.sorted(by: titleOrder)
+        }
+    }
+
+    static func rowOrder(_ lhs: SongExplorerRow, _ rhs: SongExplorerRow, by sort: SongSort) -> Bool {
+        switch sort {
+        case .plays:
+            if lhs.song.totalPlays != rhs.song.totalPlays { return lhs.song.totalPlays > rhs.song.totalPlays }
+            if lhs.song.totalMilliseconds != rhs.song.totalMilliseconds {
+                return lhs.song.totalMilliseconds > rhs.song.totalMilliseconds
+            }
+            return titleOrder(lhs.song, rhs.song)
+        case .time:
+            if lhs.song.totalMilliseconds != rhs.song.totalMilliseconds {
+                return lhs.song.totalMilliseconds > rhs.song.totalMilliseconds
+            }
+            if lhs.song.totalPlays != rhs.song.totalPlays { return lhs.song.totalPlays > rhs.song.totalPlays }
+            return titleOrder(lhs.song, rhs.song)
+        case .skips:
+            if lhs.song.totalSkips != rhs.song.totalSkips { return lhs.song.totalSkips > rhs.song.totalSkips }
+            if lhs.song.totalPlays != rhs.song.totalPlays { return lhs.song.totalPlays > rhs.song.totalPlays }
+            if lhs.song.totalMilliseconds != rhs.song.totalMilliseconds {
+                return lhs.song.totalMilliseconds > rhs.song.totalMilliseconds
+            }
+            return titleOrder(lhs.song, rhs.song)
+        case .title:
+            return titleOrder(lhs.song, rhs.song)
         }
     }
 
