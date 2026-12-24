@@ -128,6 +128,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         tooltipView.isHidden = true
         rebuildAxisLabels()
         layoutAxisLabels()
+        mtkView.revealChartUpdate()
         mtkView.setNeedsDisplay(mtkView.bounds)
     }
 
@@ -411,8 +412,8 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         var rects: [RectInstance] = []
         rects.reserveCapacity(yTicks.count + 3)
 
-        let gridColor = Theme.simdColor(hex: 0xF0EAE2, alpha: 1.0)
-        let baseColor = Theme.simdColor(hex: 0xE8E0D7, alpha: 1.0)
+        let gridColor = Theme.simdColor(hex: 0xEEEEF2, alpha: 1.0)
+        let baseColor = Theme.simdColor(hex: 0xE5E4E9, alpha: 1.0)
         for tick in yTicks {
             let frac = CGFloat(tick / yAxisUpperBound)
             let y = Float(rect.maxY - frac * rect.height)
@@ -430,7 +431,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let colX = rect.minX + CGFloat(hIdx) * slotW
             rects.append(RectInstance(
                 rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
-                color: Theme.simdColor(hex: 0xFBECF1, alpha: 0.72),
+                color: Theme.simdColor(hex: 0xF0ECFF, alpha: 0.72),
                 params: SIMD4<Float>(0, 0, 4, 0)
             ))
         }
@@ -458,10 +459,10 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let topRadius: Float = (granularity == .day && range == .days90) ? 2.5 : (granularity == .day ? 4.0 : 3.5)
             let hasHover = hoveredIndex != nil
 
-            let raspberryTop = Theme.simdColor(hex: 0xC81E56, alpha: 1.0)
-            let raspberryBottom = Theme.simdColor(hex: 0xE05280, alpha: 0.92)
-            let raspberryDeepTop = Theme.simdColor(hex: 0x9E1542, alpha: 1.0)
-            let raspberryDeepBottom = Theme.simdColor(hex: 0xC81E56, alpha: 1.0)
+            let raspberryTop = Theme.simdColor(hex: 0x6945E5, alpha: 1.0)
+            let raspberryBottom = Theme.simdColor(hex: 0x9B85F6, alpha: 0.92)
+            let raspberryDeepTop = Theme.simdColor(hex: 0x5734C9, alpha: 1.0)
+            let raspberryDeepBottom = Theme.simdColor(hex: 0x6945E5, alpha: 1.0)
 
             let axisMilliseconds = yAxisUpperBound * 60_000.0
             for (idx, pt) in series.enumerated() where pt.milliseconds > 0 {
@@ -513,7 +514,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let avgY = Float(rect.maxY - avgFrac * rect.height)
             var avgLine = RectInstance(
                 rect: SIMD4<Float>(Float(rect.minX), avgY - 0.65, Float(rect.width), 1.3),
-                color: Theme.simdColor(hex: 0x9E1542, alpha: 0.48),
+                color: Theme.simdColor(hex: 0x5734C9, alpha: 0.48),
                 params: SIMD4<Float>(8.0, 4.5, 0.0, 1.0)
             )
             encoder.setRenderPipelineState(engine.rectPipeline)

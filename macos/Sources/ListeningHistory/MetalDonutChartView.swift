@@ -122,6 +122,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         }
 
         updateCenterReadout()
+        mtkView.revealChartUpdate()
         mtkView.setNeedsDisplay(mtkView.bounds)
     }
 

@@ -286,7 +286,7 @@ final class KpiCardView: NSView {
         )
         titleLabel.attributedStringValue = trackedTitle
 
-        valueLabel.font = FontSupport.monospacedDigit(size: 25, weight: .bold)
+        valueLabel.font = FontSupport.monospacedDigit(size: 26, weight: .semibold)
         valueLabel.textColor = accent ? Theme.raspberry : Theme.textPrimary
 
         suffixLabel.font = FontSupport.monospacedDigit(size: 13, weight: .medium)
@@ -335,6 +335,16 @@ final class KpiCardView: NSView {
     }
 
     func update(value: String, suffix: String? = nil, footnote: String) {
+        if window?.isVisible == true, valueLabel.stringValue != value,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            valueLabel.wantsLayer = true
+            let reveal = CABasicAnimation(keyPath: "transform.translation.y")
+            reveal.fromValue = -4
+            reveal.toValue = 0
+            reveal.duration = 0.18
+            reveal.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            valueLabel.layer?.add(reveal, forKey: "metricChange")
+        }
         valueLabel.stringValue = value
         if let suffix, !suffix.isEmpty {
             suffixLabel.stringValue = suffix

@@ -2,42 +2,42 @@ import AppKit
 import simd
 
 enum Theme {
-    // Warm-white editorial surfaces (matching sibling prototypes)
-    static let canvas = NSColor(hex: 0xFBF9F6)
+    // Dashboard surfaces
+    static let canvas = NSColor(hex: 0xF7F7F3)
     static let surface = NSColor(hex: 0xFFFFFF)
-    static let surfaceSubtle = NSColor(hex: 0xF4EFE9)
-    static let surfaceHover = NSColor(hex: 0xF7F2EC)
-    static let border = NSColor(hex: 0xE8E0D7)
-    static let borderSubtle = NSColor(hex: 0xF0EAE2)
+    static let surfaceSubtle = NSColor(hex: 0xF0EFF4)
+    static let surfaceHover = NSColor(hex: 0xF5F3FC)
+    static let border = NSColor(hex: 0xE5E4E9)
+    static let borderSubtle = NSColor(hex: 0xEEEEF2)
 
     // Ink colors
-    static let textPrimary = NSColor(hex: 0x1F1A1C)
-    static let textSecondary = NSColor(hex: 0x6B6166)
-    static let textTertiary = NSColor(hex: 0x94898E)
+    static let textPrimary = NSColor(hex: 0x1C1C21)
+    static let textSecondary = NSColor(hex: 0x565560)
+    static let textTertiary = NSColor(hex: 0x706F7A)
 
-    // Raspberry accent system
-    static let raspberry = NSColor(hex: 0xC81E56)
-    static let raspberryDeep = NSColor(hex: 0x9E1542)
-    static let raspberrySoft = NSColor(hex: 0xE05280)
-    static let raspberryTint = NSColor(hex: 0xFBECF1)
-    static let raspberryBorder = NSColor(hex: 0xE8A9BE)
+    // Violet accent system
+    static let raspberry = NSColor(hex: 0x6945E5)
+    static let raspberryDeep = NSColor(hex: 0x5734C9)
+    static let raspberrySoft = NSColor(hex: 0x9B85F6)
+    static let raspberryTint = NSColor(hex: 0xF0ECFF)
+    static let raspberryBorder = NSColor(hex: 0xD5C9FF)
 
-    // Genre palette anchored around raspberry. Arbitrary genre names get a stable
+    // Genre palette anchored around violet. Arbitrary genre names get a stable
     // deterministic color; Other and Unknown genre keep reserved neutral swatches.
     private static let genrePalette: [UInt32] = [
-        0xC81E56, // Raspberry
-        0x4F6399, // Slate Indigo
+        0x6945E5, // Violet
+        0x4761CA, // Slate Indigo
         0x2C7A75, // Deep Sage Teal
-        0xB86239, // Warm Terracotta
+        0xD56547, // Warm Terracotta
         0x7A4E9E, // Plum
         0x3F7D4E, // Forest
         0xB0892E, // Ochre
         0x9E3A6B, // Berry
-        0x446A8A, // Steel Blue
+        0x347AA4, // Steel Blue
         0x8F6575  // Dusty Plum
     ]
-    static let otherGenreHex: UInt32 = 0xC9C0B7
-    static let unknownGenreHex: UInt32 = 0x99939A
+    static let otherGenreHex: UInt32 = 0xC7C6CE
+    static let unknownGenreHex: UInt32 = 0x898795
 
     static func stableHash(_ text: String) -> UInt32 {
         var hash: UInt32 = 2_166_136_261
@@ -79,7 +79,7 @@ enum Theme {
         return SIMD4<Float>(r, g, b, alpha)
     }
 
-    static let cardCornerRadius: CGFloat = 14
+    static let cardCornerRadius: CGFloat = 17
     static let cardShadowOpacity: Float = 0.045
     static let cardShadowRadius: CGFloat = 9
     static let cardShadowOffset = CGSize(width: 0, height: -2.5)
@@ -125,8 +125,8 @@ final class CardView: NSView {
         layer.cornerRadius = Theme.cardCornerRadius
         layer.cornerCurve = .continuous
         layer.borderColor = Theme.border.cgColor
-        layer.borderWidth = 1.0
-        layer.shadowColor = NSColor.black.cgColor
+        layer.borderWidth = 0.5
+        layer.shadowColor = Theme.textPrimary.cgColor
         layer.shadowOpacity = Theme.cardShadowOpacity
         layer.shadowRadius = Theme.cardShadowRadius
         layer.shadowOffset = Theme.cardShadowOffset
@@ -147,4 +147,18 @@ final class CardView: NSView {
 
 final class FlippedView: NSView {
     override var isFlipped: Bool { true }
+}
+
+extension NSView {
+    /// Fade in refreshed chart content without driving a Metal frame loop.
+    func revealChartUpdate() {
+        guard window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let layer, layer.animation(forKey: "chartRefresh") == nil else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.72
+        fade.toValue = 1
+        fade.duration = 0.16
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: "chartRefresh")
+    }
 }

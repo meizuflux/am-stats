@@ -44,7 +44,7 @@ final class ArtistRowControl: NSControl {
         rankLabel.alignment = .right
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        nameLabel.font = FontSupport.system(size: 12.5, weight: .semibold)
+        nameLabel.font = FontSupport.system(size: 13, weight: .semibold)
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -53,6 +53,8 @@ final class ArtistRowControl: NSControl {
         genreDot.translatesAutoresizingMaskIntoConstraints = false
 
         genreLabel.font = FontSupport.system(size: 10.5, weight: .medium)
+        genreLabel.lineBreakMode = .byTruncatingTail
+        genreLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         genreLabel.textColor = Theme.textTertiary
         genreLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -90,14 +92,14 @@ final class ArtistRowControl: NSControl {
         barFillWidthConstraint = fillWidth
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 33),
+            heightAnchor.constraint(equalToConstant: 42),
 
             rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             rankLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             rankLabel.widthAnchor.constraint(equalToConstant: 18),
 
             nameLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 10),
-            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3.5),
+            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
 
             genreDot.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 7),
             genreDot.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
@@ -116,8 +118,8 @@ final class ArtistRowControl: NSControl {
 
             barTrack.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
             barTrack.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -12),
-            barTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            barTrack.heightAnchor.constraint(equalToConstant: 5.5),
+            barTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+            barTrack.heightAnchor.constraint(equalToConstant: 4),
 
             barFill.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),
             barFill.topAnchor.constraint(equalTo: barTrack.topAnchor),
@@ -126,7 +128,7 @@ final class ArtistRowControl: NSControl {
 
             durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             durationLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            durationLabel.widthAnchor.constraint(equalToConstant: 62),
+            durationLabel.widthAnchor.constraint(equalToConstant: 84),
 
             shareLabel.trailingAnchor.constraint(equalTo: durationLabel.trailingAnchor),
             shareLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
@@ -156,7 +158,7 @@ final class ArtistRowControl: NSControl {
         rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
 
         nameLabel.stringValue = artist.name
-        nameLabel.font = FontSupport.system(size: 12.5, weight: isSelected ? .bold : .semibold)
+        nameLabel.font = FontSupport.system(size: 13, weight: isSelected ? .bold : .semibold)
         nameLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textSecondary : Theme.textPrimary
 
         genreDot.layer?.backgroundColor = Theme.genreColor(for: artist.genre).cgColor
@@ -296,7 +298,7 @@ final class UnassignedArtistRowControl: NSControl {
         rankLabel.textColor = Theme.textTertiary
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        nameLabel.font = FontSupport.system(size: 12.5, weight: .semibold)
+        nameLabel.font = FontSupport.system(size: 13, weight: .semibold)
         nameLabel.textColor = Theme.textSecondary
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -321,7 +323,7 @@ final class UnassignedArtistRowControl: NSControl {
 
         barFill.wantsLayer = true
         barFill.layer?.cornerRadius = 2.75
-        barFill.layer?.backgroundColor = NSColor(hex: 0x8E878F).cgColor
+        barFill.layer?.backgroundColor = NSColor(hex: 0x898795).cgColor
         barFill.translatesAutoresizingMaskIntoConstraints = false
         barTrack.addSubview(barFill)
 
@@ -354,7 +356,7 @@ final class UnassignedArtistRowControl: NSControl {
 
             tagLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 7),
             tagLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-            tagLabel.trailingAnchor.constraint(lessThanOrEqualTo: activeDaysLabel.leadingAnchor, constant: -6),
+            tagLabel.trailingAnchor.constraint(lessThanOrEqualTo: activeDaysLabel.leadingAnchor, constant: -9),
 
             checkLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 6),
             checkLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
@@ -364,8 +366,8 @@ final class UnassignedArtistRowControl: NSControl {
 
             barTrack.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
             barTrack.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -12),
-            barTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            barTrack.heightAnchor.constraint(equalToConstant: 5.5),
+            barTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+            barTrack.heightAnchor.constraint(equalToConstant: 4),
 
             barFill.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),
             barFill.topAnchor.constraint(equalTo: barTrack.topAnchor),
@@ -374,7 +376,7 @@ final class UnassignedArtistRowControl: NSControl {
 
             durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             durationLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            durationLabel.widthAnchor.constraint(equalToConstant: 62),
+            durationLabel.widthAnchor.constraint(equalToConstant: 84),
 
             shareLabel.trailingAnchor.constraint(equalTo: durationLabel.trailingAnchor),
             shareLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
@@ -412,7 +414,7 @@ final class UnassignedArtistRowControl: NSControl {
             isSelected ? Theme.raspberryBorder.withAlphaComponent(0.35) : Theme.surfaceSubtle
         ).cgColor
         barFill.layer?.backgroundColor = (
-            isSelected ? Theme.raspberry : NSColor(hex: 0x8E878F).withAlphaComponent(hasAnySelection ? 0.35 : 0.72)
+            isSelected ? Theme.raspberry : NSColor(hex: 0x898795).withAlphaComponent(hasAnySelection ? 0.35 : 0.72)
         ).cgColor
         toolTip = isSelected
             ? "Click to clear the unassigned artist filter. \(UnassignedArtistStat.explanation)"
@@ -526,7 +528,7 @@ final class GenreRowView: NSView {
         dot.layer?.cornerRadius = 4
         dot.translatesAutoresizingMaskIntoConstraints = false
 
-        nameLabel.font = FontSupport.system(size: 12.5, weight: .medium)
+        nameLabel.font = FontSupport.system(size: 13, weight: .medium)
         nameLabel.textColor = Theme.textPrimary
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -566,13 +568,13 @@ final class GenreRowView: NSView {
 
             nameLabel.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 7),
             nameLabel.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: durationLabel.leadingAnchor, constant: -6),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: durationLabel.leadingAnchor, constant: -9),
 
             shareLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
             shareLabel.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
             shareLabel.widthAnchor.constraint(equalToConstant: 42),
 
-            durationLabel.trailingAnchor.constraint(equalTo: shareLabel.leadingAnchor, constant: -6),
+            durationLabel.trailingAnchor.constraint(equalTo: shareLabel.leadingAnchor, constant: -9),
             durationLabel.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
 
             track.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
