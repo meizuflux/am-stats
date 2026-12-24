@@ -340,13 +340,18 @@ final class ReplayFooterView: FlippedView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func settleProgress() {
+        progress.settle()
+    }
+
     @objc private func backTapped() { onPrevious?() }
     @objc private func nextTapped() { onNext?() }
     @objc private func restartTapped() { onRestart?() }
 
-    func update(current: Int, total: Int, chapterName: String, chapterNames: [String] = [], canPrevious: Bool, canNext: Bool) {
+    func update(current: Int, total: Int, chapterName: String, chapterNames: [String] = [], canPrevious: Bool, canNext: Bool,
+                animateProgress: Bool = false) {
         progress.count = total
-        progress.current = current
+        progress.setCurrent(current, animated: animateProgress)
         progress.chapterNames = chapterNames
         progress.setAccessibilityLabel("Story progress, chapter \(current + 1) of \(total), \(chapterName)")
         captionLabel.text = "Chapter \(String(format: "%02d", current + 1)) of \(String(format: "%02d", total))"
