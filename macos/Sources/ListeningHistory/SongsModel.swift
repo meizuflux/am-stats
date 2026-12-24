@@ -12,12 +12,17 @@ struct SongsArchive: Codable, Sendable, Equatable {
 
     static let fileName = "songs.json"
 
+    /// Resolves the sibling `songs.json` file URL for a `dashboard.json` path.
+    static func siblingURL(beside path: String?) -> URL? {
+        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
+        return URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
+    }
+
     /// Loads and validates sibling song history only when the handoff path is
     /// the expected `dashboard.json`. Returns nil for missing or invalid data.
     static func load(beside path: String?) -> Self? {
-        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
-        let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
-        guard let data = try? Data(contentsOf: file) else { return nil }
+        guard let file = siblingURL(beside: path),
+              let data = try? Data(contentsOf: file) else { return nil }
         return decode(data)
     }
 
@@ -29,13 +34,16 @@ struct SongsArchive: Codable, Sendable, Equatable {
     /// Validates the v1 contract: unique non-empty song ids and titles, an ISO
     /// through date, valid `YYYY-MM` months on or before `through`, and
     /// non-negative monthly counts. Months are ordered chronologically.
-    static func normalized(_ archive: Self) -> Self? {
+    static func normalized(_ archive: Self, checkCancellation: Bool = false) -> Self? {
         guard archive.schemaVersion == 1,
               CivilDate.parseISO(archive.through) != nil else { return nil }
         let throughMonth = String(archive.through.prefix(7))
         var ids = Set<String>()
+        ids.reserveCapacity(archive.songs.count)
         var songs: [SongRecord] = []
-        for song in archive.songs {
+        songs.reserveCapacity(archive.songs.count)
+        for (idx, song) in archive.songs.enumerated() {
+            if checkCancellation && idx & 255 == 0 && Task.isCancelled { return nil }
             guard !song.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   ids.insert(song.id).inserted,
                   !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
@@ -43,6 +51,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
             var played: Int64 = 0
             var observed: Int64 = 0
             var entries: [SongMonth] = []
+            entries.reserveCapacity(song.months.count)
             for entry in song.months {
                 guard validMonth(entry.month),
                       entry.month <= throughMonth,
@@ -68,6 +77,108 @@ struct SongsArchive: Codable, Sendable, Equatable {
             return false
         }
         return true
+    }
+
+    /// Loads, validates, indexes, and pre-sorts `songs.json` off the main thread.
+    /// Reuses cached results when the file path, modification date, and size match.
+    static func loadPrepared(beside path: String?) async -> SongExplorerLoadResult {
+        guard let file = siblingURL(beside: path) else { return .missing }
+        return await SongExplorerLoadCache.shared.load(fileURL: file)
+    }
+}
+
+/// Pre-decoded, normalized, folded, and pre-sorted song explorer bundle ready
+/// for instant O(1) presentation on the main actor.
+struct SongExplorerPreparedData: Sendable {
+    let archive: SongsArchive
+    let index: SongExplorerIndex
+    let preSorted: [SongSort: [SongRecord]]
+
+    static func build(from rawArchive: SongsArchive, checkCancellation: Bool = false) -> SongExplorerPreparedData? {
+        guard let normalized = SongsArchive.normalized(rawArchive, checkCancellation: checkCancellation) else {
+            return nil
+        }
+        if checkCancellation && Task.isCancelled { return nil }
+        guard let index = SongExplorerIndex.build(normalized.songs, checkCancellation: checkCancellation) else {
+            return nil
+        }
+        var sorted: [SongSort: [SongRecord]] = [:]
+        for option in SongSort.allCases {
+            if checkCancellation && Task.isCancelled { return nil }
+            sorted[option] = SongsPresentation.sort(normalized.songs, by: option)
+        }
+        return SongExplorerPreparedData(archive: normalized, index: index, preSorted: sorted)
+    }
+
+    func results(query: String, sort: SongSort) -> [SongRecord] {
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let cached = preSorted[sort] {
+            return cached
+        }
+        return index.results(query: query, sort: sort)
+    }
+}
+
+enum SongExplorerLoadResult: Sendable {
+    case loaded(SongExplorerPreparedData)
+    case missing
+    case invalid
+    case cancelled
+}
+
+/// In-memory cache keyed by file path, modification timestamp, and byte size
+/// so revisiting Statistics reuses the prepared song explorer instantaneously.
+actor SongExplorerLoadCache {
+    static let shared = SongExplorerLoadCache()
+
+    struct CacheKey: Equatable, Sendable {
+        let path: String
+        let modifiedAt: Date?
+        let fileSize: UInt64?
+    }
+
+    private var cachedKey: CacheKey?
+    private var cachedData: SongExplorerPreparedData?
+
+    func clear() {
+        cachedKey = nil
+        cachedData = nil
+    }
+
+    func load(fileURL: URL) async -> SongExplorerLoadResult {
+        if Task.isCancelled { return .cancelled }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: fileURL.path) else {
+            return .missing
+        }
+        let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
+        let key = CacheKey(
+            path: fileURL.path,
+            modifiedAt: attrs?[.modificationDate] as? Date,
+            fileSize: attrs?[.size] as? UInt64
+        )
+        if key == cachedKey, let cachedData {
+            return .loaded(cachedData)
+        }
+
+        // Perform heavy file read, JSON decode, validation, folding, and sorting off-actor.
+        let result = await Task.detached(priority: .userInitiated) { () -> SongExplorerLoadResult in
+            if Task.isCancelled { return .cancelled }
+            guard let data = try? Data(contentsOf: fileURL) else { return .missing }
+            if Task.isCancelled { return .cancelled }
+            guard let raw = try? JSONDecoder().decode(SongsArchive.self, from: data) else { return .invalid }
+            if Task.isCancelled { return .cancelled }
+            guard let prepared = SongExplorerPreparedData.build(from: raw, checkCancellation: true) else {
+                return Task.isCancelled ? .cancelled : .invalid
+            }
+            return .loaded(prepared)
+        }.value
+
+        if case let .loaded(prepared) = result {
+            cachedKey = key
+            cachedData = prepared
+        }
+        return result
     }
 }
 
@@ -145,6 +256,24 @@ struct SongExplorerIndex: Sendable {
                 artist: song.displayArtist.map(SongsPresentation.fold)
             )
         }
+    }
+
+    private init(songs: [SongRecord], folded: [FoldedSong]) {
+        self.songs = songs
+        self.folded = folded
+    }
+
+    static func build(_ songs: [SongRecord], checkCancellation: Bool = false) -> SongExplorerIndex? {
+        var folded: [FoldedSong] = []
+        folded.reserveCapacity(songs.count)
+        for (idx, song) in songs.enumerated() {
+            if checkCancellation && idx & 255 == 0 && Task.isCancelled { return nil }
+            folded.append(FoldedSong(
+                title: SongsPresentation.fold(song.title),
+                artist: song.displayArtist.map(SongsPresentation.fold)
+            ))
+        }
+        return SongExplorerIndex(songs: songs, folded: folded)
     }
 
     func results(query: String, sort: SongSort) -> [SongRecord] {

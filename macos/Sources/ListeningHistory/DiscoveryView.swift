@@ -1,4 +1,84 @@
 import AppKit
+import QuartzCore
+
+// Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF, #FCFCFA, #F3F2EE)
+// Surface, border, and iris accent colors pull from InsightPalette so views
+// stay seamlessly aligned with the borderless iris-accented shell.
+private enum DiscoveryTone {
+    static let mutedInk = NSColor(hex: 0x5D5C66)
+    static let secondaryInk = NSColor(hex: 0x4E4D57)
+    static let hairline = InsightPalette.border.withAlphaComponent(0.65)
+    static let meterTrack = NSColor(hex: 0xECEAE6)
+    static let rowTint = InsightPalette.surfaceMuted
+}
+
+// MARK: - Copy command feedback button
+
+@MainActor
+private final class DiscoveryCopyButton: NSButton {
+    private let textToCopy: String
+    private let idleTitle: String
+    private var resetWorkItem: DispatchWorkItem?
+
+    init(title: String, textToCopy: String, accessibilityLabel: String) {
+        self.idleTitle = title
+        self.textToCopy = textToCopy
+        super.init(frame: .zero)
+        wantsLayer = true
+        isBordered = false
+        bezelStyle = .inline
+        focusRingType = .default
+        setButtonType(.momentaryChange)
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
+        layer?.borderColor = DiscoveryTone.hairline.cgColor
+        layer?.borderWidth = 0.5
+        imagePosition = .imageLeading
+        imageHugsTitle = true
+        imageScaling = .scaleProportionallyDown
+        symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
+        setAccessibilityLabel(accessibilityLabel)
+        target = self
+        action = #selector(copyText)
+        applyState(copied: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(width: max(68, base.width + 18), height: 26)
+    }
+
+    private func applyState(copied: Bool) {
+        let color = copied ? NSColor(hex: 0x2B7A4B) : InsightPalette.violetDeep
+        image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
+        contentTintColor = color
+        attributedTitle = NSAttributedString(string: copied ? "Copied" : idleTitle, attributes: [
+            .font: InsightType.system(11.5, .semibold),
+            .foregroundColor: color
+        ])
+        layer?.backgroundColor = (copied ? NSColor(hex: 0xEAF6EE) : InsightPalette.surface).cgColor
+        invalidateIntrinsicContentSize()
+    }
+
+    @objc private func copyText() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(textToCopy, forType: .string)
+        applyState(copied: true)
+        resetWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.applyState(copied: false)
+        }
+        resetWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
 
 // MARK: - Missing discovery state
 
@@ -21,16 +101,42 @@ final class DiscoveryMissingStateView: NSView {
 
         card.translatesAutoresizingMaskIntoConstraints = false
         card.cornerRadius = 20
+        card.fillColor = InsightPalette.surface
+        card.borderColor = DiscoveryTone.hairline
+        card.borderWidth = 0.5
+        card.shadowOpacity = 0.04
         addSubview(card)
+
+        let iconWell = NSView()
+        iconWell.wantsLayer = true
+        iconWell.layer?.cornerRadius = 12
+        iconWell.layer?.cornerCurve = .continuous
+        iconWell.layer?.backgroundColor = InsightPalette.violetSoft.cgColor
+        iconWell.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "sparkle.magnifyingglass", accessibilityDescription: nil)
             ?? NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)!)
-        icon.contentTintColor = InsightPalette.violet
-        icon.symbolConfiguration = .init(pointSize: 22, weight: .semibold)
+        icon.contentTintColor = InsightPalette.violetDeep
+        icon.symbolConfiguration = .init(pointSize: 20, weight: .semibold)
         icon.translatesAutoresizingMaskIntoConstraints = false
+        iconWell.addSubview(icon)
+
+        let privacyBadge = InsightBadgeLabel(
+            text: "LOCAL · PRIVATE",
+            textColor: DiscoveryTone.secondaryInk,
+            background: DiscoveryTone.rowTint,
+            font: InsightType.system(9.5, .semibold),
+            horizontalInset: 8, verticalInset: 3.5
+        )
+        privacyBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        let topRow = NSView()
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+        topRow.addSubview(iconWell)
+        topRow.addSubview(privacyBadge)
 
         let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = InsightType.system(20, .bold)
+        titleLabel.font = InsightType.system(21, .bold)
         titleLabel.textColor = InsightPalette.graphite
         titleLabel.lineBreakMode = .byWordWrapping
         titleLabel.maximumNumberOfLines = 0
@@ -38,22 +144,20 @@ final class DiscoveryMissingStateView: NSView {
 
         let detailLabel = NSTextField(wrappingLabelWithString: message)
         detailLabel.font = InsightType.system(13, .regular)
-        detailLabel.textColor = InsightPalette.secondary
+        detailLabel.textColor = DiscoveryTone.secondaryInk
         detailLabel.maximumNumberOfLines = 0
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let commandBox = NSView()
         commandBox.wantsLayer = true
-        commandBox.layer?.cornerRadius = 10
+        commandBox.layer?.cornerRadius = 12
         commandBox.layer?.cornerCurve = .continuous
-        commandBox.layer?.backgroundColor = InsightPalette.violetSoft.cgColor
-        commandBox.layer?.borderColor = InsightPalette.violetBorder.cgColor
-        commandBox.layer?.borderWidth = 1
+        commandBox.layer?.backgroundColor = InsightPalette.violetSoft.withAlphaComponent(0.75).cgColor
         commandBox.translatesAutoresizingMaskIntoConstraints = false
 
         let prompt = NSTextField(labelWithString: "$")
         prompt.font = InsightType.digits(13, .semibold)
-        prompt.textColor = InsightPalette.violet
+        prompt.textColor = InsightPalette.violetDeep
         prompt.translatesAutoresizingMaskIntoConstraints = false
 
         commandLabel.font = InsightType.digits(13.5, .semibold)
@@ -62,37 +166,64 @@ final class DiscoveryMissingStateView: NSView {
         commandLabel.setAccessibilityLabel("Run \(DiscoveryMissingStateView.discoveryCommand)")
         commandLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        let copyButton = DiscoveryCopyButton(
+            title: "Copy",
+            textToCopy: DiscoveryMissingStateView.discoveryCommand,
+            accessibilityLabel: "Copy discovery command"
+        )
+        copyButton.translatesAutoresizingMaskIntoConstraints = false
+
         commandBox.addSubview(prompt)
         commandBox.addSubview(commandLabel)
+        commandBox.addSubview(copyButton)
 
-        let stack = NSStackView(views: [icon, titleLabel, detailLabel, commandBox])
+        let stack = NSStackView(views: [topRow, titleLabel, detailLabel, commandBox])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
+        stack.spacing = 12
+        stack.setCustomSpacing(16, after: detailLabel)
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stack)
+
+        let preferredWidth = card.widthAnchor.constraint(equalToConstant: 480)
+        preferredWidth.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             card.centerXAnchor.constraint(equalTo: centerXAnchor),
             card.centerYAnchor.constraint(equalTo: centerYAnchor),
-            card.widthAnchor.constraint(lessThanOrEqualToConstant: 560),
+            preferredWidth,
+            card.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
             card.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 32),
             card.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -32),
 
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 28),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -28),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 26),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -26),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 30),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -30),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 28),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -28),
+
+            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            iconWell.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
+            iconWell.topAnchor.constraint(equalTo: topRow.topAnchor),
+            iconWell.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
+            iconWell.widthAnchor.constraint(equalToConstant: 44),
+            iconWell.heightAnchor.constraint(equalToConstant: 44),
+            icon.centerXAnchor.constraint(equalTo: iconWell.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
+            privacyBadge.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            privacyBadge.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
 
             titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             commandBox.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            commandBox.heightAnchor.constraint(equalToConstant: 44),
+
             prompt.leadingAnchor.constraint(equalTo: commandBox.leadingAnchor, constant: 14),
             prompt.centerYAnchor.constraint(equalTo: commandBox.centerYAnchor),
-            commandLabel.leadingAnchor.constraint(equalTo: prompt.trailingAnchor, constant: 10),
-            commandLabel.trailingAnchor.constraint(lessThanOrEqualTo: commandBox.trailingAnchor, constant: -14),
+            commandLabel.leadingAnchor.constraint(equalTo: prompt.trailingAnchor, constant: 9),
+            commandLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -10),
             commandLabel.centerYAnchor.constraint(equalTo: commandBox.centerYAnchor),
-            commandBox.heightAnchor.constraint(equalToConstant: 38)
+            copyButton.trailingAnchor.constraint(equalTo: commandBox.trailingAnchor, constant: -10),
+            copyButton.centerYAnchor.constraint(equalTo: commandBox.centerYAnchor)
         ])
     }
 
@@ -104,6 +235,231 @@ final class DiscoveryMissingStateView: NSView {
 @MainActor
 final class DiscoverySeedResultButton: NSButton {
     let track: DiscoveryTrack
+    private var isCurrentSeed = false
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
+
+    init(track: DiscoveryTrack, isSelected: Bool = false, disambiguator: String? = nil, indented: Bool = false) {
+        self.track = track
+        self.isCurrentSeed = isSelected
+        super.init(frame: .zero)
+        cell = DiscoveryPillButtonCell()
+        wantsLayer = true
+        isBordered = false
+        bezelStyle = .inline
+        setButtonType(.momentaryChange)
+        focusRingType = .default
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0
+        alignment = .left
+
+        let artist = DiscoveryPresentation.artistText(track.artist)
+        let secondaryParts: String
+        if let disambiguator, !disambiguator.isEmpty {
+            secondaryParts = disambiguator
+        } else {
+            secondaryParts = DiscoveryPresentation.artistAlbumText(artist: track.artist, album: track.album)
+        }
+        let display = DiscoveryPresentation.trackLabel(title: track.title, artist: track.artist)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.firstLineHeadIndent = indented ? 14 : 6
+        paragraph.headIndent = indented ? 14 : 6
+
+        let attributed = NSMutableAttributedString(string: track.title, attributes: [
+            .font: InsightType.system(indented ? 12 : 12.5, .semibold),
+            .foregroundColor: isSelected ? InsightPalette.violetDeep : InsightPalette.graphite,
+            .paragraphStyle: paragraph
+        ])
+        attributed.append(NSAttributedString(string: "  ·  \(secondaryParts)", attributes: [
+            .font: InsightType.system(indented ? 11.5 : 12, .regular),
+            .foregroundColor: DiscoveryTone.secondaryInk,
+            .paragraphStyle: paragraph
+        ]))
+        attributedTitle = attributed
+
+        image = NSImage(
+            systemSymbolName: isSelected ? "checkmark.circle.fill" : "arrow.right",
+            accessibilityDescription: nil
+        )
+        imagePosition = .imageTrailing
+        imageScaling = .scaleProportionallyDown
+        symbolConfiguration = .init(pointSize: isSelected ? 12 : 10, weight: .semibold)
+        contentTintColor = isSelected ? InsightPalette.violetDeep : DiscoveryTone.mutedInk
+
+        let albumHint = track.album.map { " (\($0))" } ?? ""
+        toolTip = isSelected ? "Currently selected seed: \(display)\(albumHint)" : "Use \(display)\(albumHint) as the seed song"
+        setAccessibilityLabel("Seed \(track.title), \(artist)\(track.album.map { ", album \($0)" } ?? "")")
+        setAccessibilityHelp("Uses this song as the seed for ranked similar songs.")
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: indented ? 32 : 36).isActive = true
+        applyBackground()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func applyBackground() {
+        if isCurrentSeed {
+            layer?.backgroundColor = InsightPalette.violetSoft.cgColor
+        } else if isHovered {
+            layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+        } else {
+            layer?.backgroundColor = DiscoveryTone.rowTint.withAlphaComponent(0.75).cgColor
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard trackingArea == nil else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        applyBackground()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        applyBackground()
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
+private final class DiscoveryPillButtonCell: NSButtonCell {
+    override func titleRect(forBounds rect: NSRect) -> NSRect {
+        let base = super.titleRect(forBounds: rect)
+        return NSRect(x: base.minX, y: base.minY, width: max(0, base.width - 14), height: base.height)
+    }
+
+    override func imageRect(forBounds rect: NSRect) -> NSRect {
+        let base = super.imageRect(forBounds: rect)
+        return base.offsetBy(dx: -10, dy: 0)
+    }
+}
+
+// MARK: - Expandable version group header
+
+@MainActor
+final class DiscoverySeedGroupButton: NSButton {
+    let group: DiscoverySearchGroup
+    let isExpanded: Bool
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
+
+    init(group: DiscoverySearchGroup, isExpanded: Bool, containsSelectedSeed: Bool) {
+        self.group = group
+        self.isExpanded = isExpanded
+        super.init(frame: .zero)
+        cell = DiscoveryPillButtonCell()
+        wantsLayer = true
+        isBordered = false
+        bezelStyle = .inline
+        setButtonType(.momentaryChange)
+        focusRingType = .default
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
+        alignment = .left
+
+        let rep = group.representative
+        let artist = DiscoveryPresentation.artistText(rep.artist)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.firstLineHeadIndent = 6
+        paragraph.headIndent = 6
+
+        let attributed = NSMutableAttributedString(string: rep.title, attributes: [
+            .font: InsightType.system(12.5, .semibold),
+            .foregroundColor: containsSelectedSeed ? InsightPalette.violetDeep : InsightPalette.graphite,
+            .paragraphStyle: paragraph
+        ])
+        attributed.append(NSAttributedString(string: "  ·  \(artist)", attributes: [
+            .font: InsightType.system(12, .regular),
+            .foregroundColor: DiscoveryTone.secondaryInk,
+            .paragraphStyle: paragraph
+        ]))
+        attributed.append(NSAttributedString(string: "  ·  \(group.tracks.count) versions", attributes: [
+            .font: InsightType.system(11, .semibold),
+            .foregroundColor: InsightPalette.violetDeep,
+            .paragraphStyle: paragraph
+        ]))
+        attributedTitle = attributed
+
+        image = NSImage(
+            systemSymbolName: isExpanded ? "chevron.down" : "chevron.right",
+            accessibilityDescription: nil
+        )
+        imagePosition = .imageTrailing
+        imageScaling = .scaleProportionallyDown
+        symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
+        contentTintColor = InsightPalette.violetDeep
+
+        toolTip = isExpanded
+            ? "Hide \(group.tracks.count) versions of \(rep.title)"
+            : "Show \(group.tracks.count) versions of \(rep.title)"
+        setAccessibilityLabel("\(rep.title), \(artist), \(group.tracks.count) versions, \(isExpanded ? "expanded" : "collapsed")")
+        setAccessibilityHelp("Activates to show or hide individual recordings matching this artist and title.")
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 36).isActive = true
+        applyBackground(containsSelectedSeed: containsSelectedSeed)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func applyBackground(containsSelectedSeed: Bool) {
+        if containsSelectedSeed {
+            layer?.backgroundColor = InsightPalette.violetSoft.withAlphaComponent(0.7).cgColor
+        } else if isHovered {
+            layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+        } else {
+            layer?.backgroundColor = DiscoveryTone.rowTint.withAlphaComponent(0.85).cgColor
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard trackingArea == nil else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        layer?.backgroundColor = DiscoveryTone.rowTint.withAlphaComponent(0.85).cgColor
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
+// MARK: - Quick-start suggestion pill
+
+@MainActor
+private final class DiscoveryStarterPillButton: NSButton {
+    let track: DiscoveryTrack
 
     init(track: DiscoveryTrack) {
         self.track = track
@@ -113,29 +469,28 @@ final class DiscoverySeedResultButton: NSButton {
         bezelStyle = .inline
         setButtonType(.momentaryChange)
         focusRingType = .default
-        layer?.cornerRadius = 9
+        layer?.cornerRadius = 13
         layer?.cornerCurve = .continuous
-        layer?.backgroundColor = InsightPalette.surfaceMuted.cgColor
-        layer?.borderColor = InsightPalette.borderSubtle.cgColor
-        layer?.borderWidth = 1
-        alignment = .left
-
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        let display = DiscoveryPresentation.trackLabel(title: track.title, artist: track.artist)
-        attributedTitle = NSAttributedString(string: display, attributes: [
-            .font: InsightType.system(12.5, .medium),
-            .foregroundColor: InsightPalette.graphite,
-            .paragraphStyle: paragraph
+        layer?.backgroundColor = InsightPalette.violetSoft.withAlphaComponent(0.72).cgColor
+        attributedTitle = NSAttributedString(string: track.title, attributes: [
+            .font: InsightType.system(11.5, .medium),
+            .foregroundColor: InsightPalette.violetDeep
         ])
-        toolTip = "Use \(display) as the seed song"
-        setAccessibilityLabel("Seed \(track.title), \(DiscoveryPresentation.artistText(track.artist))")
-        setAccessibilityHelp("Uses this song as the seed for ranked similar songs.")
+        toolTip = "Explore neighbors of \(DiscoveryPresentation.trackLabel(title: track.title, artist: track.artist))"
+        setAccessibilityLabel("Try seed \(track.title), \(DiscoveryPresentation.artistText(track.artist))")
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 36).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(width: base.width + 20, height: 26)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
 }
 
 // MARK: - Ranked neighbor row
@@ -149,16 +504,27 @@ final class DiscoveryNeighborRowView: NSView {
     let artistLabel = NSTextField(labelWithString: "")
     let scoreLabel = NSTextField(labelWithString: "")
     let similarityLabel = NSTextField(labelWithString: "cosine similarity")
-    private let separator = NSView()
+    var onPivotToSeed: ((String) -> Void)?
 
-    init(neighbor: DiscoveryResolvedNeighbor, rank: Int) {
+    private let meterTrack = NSView()
+    private let meterFill = NSView()
+    private let pivotButton = NSButton()
+    private let separator = NSView()
+    private var trackingArea: NSTrackingArea?
+    private let scoreRatio: CGFloat
+
+    init(neighbor: DiscoveryResolvedNeighbor, rank: Int, isLast: Bool = false) {
         self.neighbor = neighbor
         self.rank = rank
+        self.scoreRatio = CGFloat(max(0, min(1, neighbor.score)))
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
 
-        rankLabel.font = InsightType.digits(11.5, .medium)
-        rankLabel.textColor = InsightPalette.tertiary
+        rankLabel.font = InsightType.digits(11.5, .semibold)
+        rankLabel.textColor = rank <= 3 ? InsightPalette.violetDeep : DiscoveryTone.mutedInk
         rankLabel.alignment = .right
         rankLabel.stringValue = "\(rank)"
         rankLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -170,73 +536,129 @@ final class DiscoveryNeighborRowView: NSView {
         titleLabel.stringValue = neighbor.track.title
         titleLabel.toolTip = neighbor.track.title
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let artistText = DiscoveryPresentation.artistText(neighbor.track.artist)
-        artistLabel.font = InsightType.system(11.5, .regular)
-        artistLabel.textColor = InsightPalette.secondary
+        let artistText = DiscoveryPresentation.artistAlbumText(artist: neighbor.track.artist, album: neighbor.track.album)
+        artistLabel.font = InsightType.system(12, .regular)
+        artistLabel.textColor = neighbor.track.artist == nil ? DiscoveryTone.mutedInk : DiscoveryTone.secondaryInk
         artistLabel.lineBreakMode = .byTruncatingTail
         artistLabel.stringValue = artistText
         artistLabel.toolTip = artistText
         artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        artistLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         artistLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        scoreLabel.font = InsightType.digits(15, .semibold)
+        // Explicit fixed-width score column eliminates the truncation bug where
+        // NSStackView squeezed neighbor titles down to a few characters.
+        let scoreColumn = NSView()
+        scoreColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        scoreLabel.font = InsightType.digits(14.5, .semibold)
         scoreLabel.textColor = InsightPalette.violetDeep
         scoreLabel.alignment = .right
         scoreLabel.stringValue = DiscoveryPresentation.scoreText(neighbor.score)
-        scoreLabel.setContentHuggingPriority(.required, for: .horizontal)
-        scoreLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         scoreLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        similarityLabel.font = InsightType.system(10.5, .medium)
-        similarityLabel.textColor = InsightPalette.tertiary
+        meterTrack.wantsLayer = true
+        meterTrack.layer?.cornerRadius = 2
+        meterTrack.layer?.backgroundColor = DiscoveryTone.meterTrack.cgColor
+        meterTrack.translatesAutoresizingMaskIntoConstraints = false
+
+        meterFill.wantsLayer = true
+        meterFill.layer?.cornerRadius = 2
+        meterFill.layer?.backgroundColor = (rank == 1 ? InsightPalette.violet : InsightPalette.violet.withAlphaComponent(0.68)).cgColor
+        meterFill.translatesAutoresizingMaskIntoConstraints = false
+        meterTrack.addSubview(meterFill)
+
+        similarityLabel.font = InsightType.system(10, .medium)
+        similarityLabel.textColor = DiscoveryTone.mutedInk
         similarityLabel.alignment = .right
-        similarityLabel.setContentHuggingPriority(.required, for: .horizontal)
-        similarityLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         similarityLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let scoreStack = NSStackView(views: [scoreLabel, similarityLabel])
-        scoreStack.orientation = .vertical
-        scoreStack.alignment = .trailing
-        scoreStack.spacing = 1
-        scoreStack.setContentHuggingPriority(.required, for: .horizontal)
-        scoreStack.setContentCompressionResistancePriority(.required, for: .horizontal)
-        scoreStack.translatesAutoresizingMaskIntoConstraints = false
+        scoreColumn.addSubview(scoreLabel)
+        scoreColumn.addSubview(meterTrack)
+        scoreColumn.addSubview(similarityLabel)
+
+        pivotButton.wantsLayer = true
+        pivotButton.isBordered = false
+        pivotButton.bezelStyle = .inline
+        pivotButton.focusRingType = .default
+        pivotButton.setButtonType(.momentaryChange)
+        pivotButton.image = NSImage(systemSymbolName: "arrow.right.circle", accessibilityDescription: nil)
+        pivotButton.imagePosition = .imageOnly
+        pivotButton.imageScaling = .scaleProportionallyDown
+        pivotButton.symbolConfiguration = .init(pointSize: 14, weight: .regular)
+        pivotButton.contentTintColor = DiscoveryTone.mutedInk
+        pivotButton.toolTip = "Explore similar songs for \(neighbor.track.title)"
+        pivotButton.setAccessibilityLabel("Use \(neighbor.track.title) as seed")
+        pivotButton.target = self
+        pivotButton.action = #selector(pivotPressed)
+        pivotButton.translatesAutoresizingMaskIntoConstraints = false
 
         separator.wantsLayer = true
-        separator.layer?.backgroundColor = InsightPalette.borderSubtle.cgColor
+        separator.layer?.backgroundColor = DiscoveryTone.hairline.withAlphaComponent(0.55).cgColor
+        separator.isHidden = isLast
         separator.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [rankLabel, titleLabel, artistLabel, scoreStack, separator] as [NSView] {
+        for view in [rankLabel, titleLabel, artistLabel, scoreColumn, pivotButton, separator] as [NSView] {
             addSubview(view)
         }
 
+        let multiplier = max(0.001, scoreRatio > 0 ? max(0.03, scoreRatio) : 0.001)
+        let fillWidth = meterFill.widthAnchor.constraint(equalTo: meterTrack.widthAnchor, multiplier: multiplier)
+        meterFill.isHidden = scoreRatio <= 0
+
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 56),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
 
-            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            rankLabel.widthAnchor.constraint(equalToConstant: 26),
-            rankLabel.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            rankLabel.widthAnchor.constraint(equalToConstant: 24),
+            rankLabel.topAnchor.constraint(equalTo: topAnchor, constant: 13),
 
-            titleLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 8),
-            titleLabel.trailingAnchor.constraint(equalTo: scoreStack.leadingAnchor, constant: -12),
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            titleLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 10),
+            titleLabel.trailingAnchor.constraint(equalTo: scoreColumn.leadingAnchor, constant: -14),
+            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 11),
 
             artistLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            artistLabel.trailingAnchor.constraint(equalTo: scoreStack.leadingAnchor, constant: -12),
+            artistLabel.trailingAnchor.constraint(equalTo: scoreColumn.leadingAnchor, constant: -14),
             artistLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            artistLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
+            artistLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -10),
 
-            scoreStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            scoreStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            scoreStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
-            scoreStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
+            scoreColumn.widthAnchor.constraint(equalToConstant: 104),
+            scoreColumn.trailingAnchor.constraint(equalTo: pivotButton.leadingAnchor, constant: -8),
+            scoreColumn.centerYAnchor.constraint(equalTo: centerYAnchor),
+            scoreColumn.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
+            scoreColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
 
-            separator.leadingAnchor.constraint(equalTo: leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scoreLabel.topAnchor.constraint(equalTo: scoreColumn.topAnchor),
+            scoreLabel.trailingAnchor.constraint(equalTo: scoreColumn.trailingAnchor),
+            scoreLabel.leadingAnchor.constraint(equalTo: scoreColumn.leadingAnchor),
+
+            meterTrack.topAnchor.constraint(equalTo: scoreLabel.bottomAnchor, constant: 4),
+            meterTrack.trailingAnchor.constraint(equalTo: scoreColumn.trailingAnchor),
+            meterTrack.widthAnchor.constraint(equalToConstant: 82),
+            meterTrack.heightAnchor.constraint(equalToConstant: 3.5),
+
+            meterFill.leadingAnchor.constraint(equalTo: meterTrack.leadingAnchor),
+            meterFill.topAnchor.constraint(equalTo: meterTrack.topAnchor),
+            meterFill.bottomAnchor.constraint(equalTo: meterTrack.bottomAnchor),
+            fillWidth,
+
+            similarityLabel.topAnchor.constraint(equalTo: meterTrack.bottomAnchor, constant: 3),
+            similarityLabel.trailingAnchor.constraint(equalTo: scoreColumn.trailingAnchor),
+            similarityLabel.leadingAnchor.constraint(equalTo: scoreColumn.leadingAnchor),
+            similarityLabel.bottomAnchor.constraint(equalTo: scoreColumn.bottomAnchor),
+
+            pivotButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            pivotButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            pivotButton.widthAnchor.constraint(equalToConstant: 26),
+            pivotButton.heightAnchor.constraint(equalToConstant: 26),
+
+            separator.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             separator.bottomAnchor.constraint(equalTo: bottomAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1)
+            separator.heightAnchor.constraint(equalToConstant: 0.5)
         ])
 
         let scoreText = DiscoveryPresentation.scoreText(neighbor.score)
@@ -244,6 +666,38 @@ final class DiscoveryNeighborRowView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func pivotPressed() {
+        onPivotToSeed?(neighbor.track.id)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard trackingArea == nil else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+        pivotButton.contentTintColor = InsightPalette.violetDeep
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        layer?.backgroundColor = NSColor.clear.cgColor
+        pivotButton.contentTintColor = DiscoveryTone.mutedInk
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(pivotButton.frame, cursor: .pointingHand)
+    }
 }
 
 // MARK: - Discovery view
@@ -256,25 +710,32 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
     private(set) var searchQuery: String = ""
     private(set) var seedResults: [DiscoveryTrack] = []
+    private(set) var seedGroups: [DiscoverySearchGroup] = []
+    private(set) var expandedGroupKeys: Set<String> = []
     private(set) var seedMatchCount: Int = 0
     private(set) var selectedSeedID: String?
     private(set) var selectedSeed: DiscoveryTrack?
     private(set) var neighbors: [DiscoveryResolvedNeighbor] = []
     private(set) var seedButtons: [DiscoverySeedResultButton] = []
+    private(set) var seedGroupButtons: [DiscoverySeedGroupButton] = []
     private(set) var neighborRows: [DiscoveryNeighborRowView] = []
+    private var seedHistory: [String] = []
 
     let scrollView = NSScrollView()
     let document = FlippedView()
     let searchField = NSSearchField()
+    private let clearSearchButton = InsightActionButton(title: "Clear", style: .quiet)
     let seedResultsLabel = NSTextField(labelWithString: "")
     let seedResultsStack = NSStackView()
+    private let quickSeedContainer = NSStackView()
     let seedCard = InsightSurfaceView()
     let seedBadge = InsightBadgeLabel(
         text: "SEED",
         textColor: InsightPalette.violetDeep,
         background: InsightPalette.violetSoft,
-        border: InsightPalette.violetBorder.withAlphaComponent(0.7)
+        border: nil
     )
+    private let previousSeedButton = InsightActionButton(title: "Back", symbolName: "arrow.left", style: .quiet)
     let seedTitleLabel = NSTextField(labelWithString: "")
     let seedArtistLabel = NSTextField(labelWithString: "")
     let seedSummaryLabel = NSTextField(labelWithString: "")
@@ -320,6 +781,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         layer?.backgroundColor = InsightPalette.ivory.cgColor
         setAccessibilityLabel("Similar songs")
         buildContent()
+        refreshQuickSeeds()
         refreshSeedResults()
         refreshSeedCard()
         refreshNeighbors()
@@ -343,47 +805,63 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         scrollView.documentView = document
 
         let titleLabel = NSTextField(labelWithString: "Similar songs")
-        titleLabel.font = InsightType.system(30, .bold)
+        titleLabel.font = InsightType.system(28, .bold)
         titleLabel.textColor = InsightPalette.graphite
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let subtitleLabel = NSTextField(wrappingLabelWithString: "Choose a seed song, then browse neighbors ranked by cosine similarity from this listening history.")
+        let inferredBadge = InsightBadgeLabel(
+            text: "INFERRED FROM HISTORY",
+            textColor: InsightPalette.violetDeep,
+            background: InsightPalette.violetSoft,
+            font: InsightType.system(9.5, .semibold),
+            horizontalInset: 8, verticalInset: 3.5
+        )
+        inferredBadge.setAccessibilityLabel("Inferred from listening history embeddings, not audio analysis")
+        inferredBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleRow = NSView()
+        titleRow.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleRow.addSubview(titleLabel)
+        titleRow.addSubview(inferredBadge)
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
+            titleLabel.topAnchor.constraint(equalTo: titleRow.topAnchor),
+            titleLabel.bottomAnchor.constraint(equalTo: titleRow.bottomAnchor),
+            inferredBadge.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 12),
+            inferredBadge.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            inferredBadge.trailingAnchor.constraint(lessThanOrEqualTo: titleRow.trailingAnchor)
+        ])
+
+        let subtitleLabel = NSTextField(wrappingLabelWithString: "Choose a seed song to rediscover neighbors that share listening patterns in your history.")
         subtitleLabel.font = InsightType.system(13, .regular)
-        subtitleLabel.textColor = InsightPalette.secondary
+        subtitleLabel.textColor = DiscoveryTone.secondaryInk
         subtitleLabel.maximumNumberOfLines = 0
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let titleStack = NSStackView(views: [titleLabel, subtitleLabel])
-        titleStack.orientation = .vertical
-        titleStack.alignment = .leading
-        titleStack.spacing = 5
-        titleStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let headerRow = NSView()
+        let headerRow = NSStackView(views: [titleRow, subtitleLabel])
+        headerRow.orientation = .vertical
+        headerRow.alignment = .leading
+        headerRow.spacing = 4
         headerRow.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(titleStack)
-        NSLayoutConstraint.activate([
-            titleStack.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            titleStack.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            titleStack.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            titleStack.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
-            subtitleLabel.widthAnchor.constraint(equalTo: titleStack.widthAnchor)
-        ])
+        titleRow.widthAnchor.constraint(equalTo: headerRow.widthAnchor).isActive = true
+        subtitleLabel.widthAnchor.constraint(equalTo: headerRow.widthAnchor).isActive = true
 
-        // Seed search card.
+        // Seed search card (border-light sheet).
         let searchCard = InsightSurfaceView()
         searchCard.cornerRadius = 16
         searchCard.fillColor = InsightPalette.surface
-        searchCard.borderColor = InsightPalette.border
-        searchCard.shadowOpacity = 0.03
+        searchCard.borderColor = DiscoveryTone.hairline
+        searchCard.borderWidth = 0.5
+        searchCard.shadowOpacity = 0.032
         searchCard.translatesAutoresizingMaskIntoConstraints = false
 
         let searchCaption = NSTextField(labelWithString: "FIND A SEED SONG")
         searchCaption.attributedStringValue = NSAttributedString(string: "FIND A SEED SONG", attributes: [
             .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
-            .kern: 0.8
+            .foregroundColor: DiscoveryTone.mutedInk,
+            .kern: 0.75
         ])
         searchCaption.translatesAutoresizingMaskIntoConstraints = false
 
@@ -400,21 +878,40 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         searchField.setAccessibilityHelp("Filters the songs included in discovery.json. Choose a song to show its ranked similar neighbors.")
         searchField.translatesAutoresizingMaskIntoConstraints = false
 
+        clearSearchButton.target = self
+        clearSearchButton.action = #selector(clearSearchPressed)
+        clearSearchButton.isHidden = true
+        clearSearchButton.toolTip = "Clear seed search"
+        clearSearchButton.setAccessibilityLabel("Clear seed search")
+        clearSearchButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let searchFieldRow = NSStackView(views: [searchField, clearSearchButton])
+        searchFieldRow.orientation = .horizontal
+        searchFieldRow.alignment = .centerY
+        searchFieldRow.spacing = 8
+        searchFieldRow.translatesAutoresizingMaskIntoConstraints = false
+
         seedResultsLabel.font = InsightType.system(11.5, .regular)
-        seedResultsLabel.textColor = InsightPalette.secondary
+        seedResultsLabel.textColor = DiscoveryTone.secondaryInk
         seedResultsLabel.lineBreakMode = .byTruncatingTail
         seedResultsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         seedResultsLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        quickSeedContainer.orientation = .horizontal
+        quickSeedContainer.alignment = .centerY
+        quickSeedContainer.spacing = 7
+        quickSeedContainer.translatesAutoresizingMaskIntoConstraints = false
+
         seedResultsStack.orientation = .vertical
         seedResultsStack.alignment = .width
-        seedResultsStack.spacing = 6
+        seedResultsStack.spacing = 5
         seedResultsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let searchStack = NSStackView(views: [searchCaption, searchField, seedResultsLabel, seedResultsStack])
+        let searchStack = NSStackView(views: [searchCaption, searchFieldRow, seedResultsLabel, quickSeedContainer, seedResultsStack])
         searchStack.orientation = .vertical
         searchStack.alignment = .leading
-        searchStack.spacing = 9
+        searchStack.spacing = 8
+        searchStack.setCustomSpacing(10, after: seedResultsLabel)
         searchStack.translatesAutoresizingMaskIntoConstraints = false
         searchCard.addSubview(searchStack)
 
@@ -423,16 +920,17 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             searchStack.trailingAnchor.constraint(equalTo: searchCard.trailingAnchor, constant: -20),
             searchStack.topAnchor.constraint(equalTo: searchCard.topAnchor, constant: 16),
             searchStack.bottomAnchor.constraint(equalTo: searchCard.bottomAnchor, constant: -16),
-            searchField.widthAnchor.constraint(equalTo: searchStack.widthAnchor),
+            searchFieldRow.widthAnchor.constraint(equalTo: searchStack.widthAnchor),
             searchField.heightAnchor.constraint(equalToConstant: 30),
             seedResultsLabel.widthAnchor.constraint(equalTo: searchStack.widthAnchor),
             seedResultsStack.widthAnchor.constraint(equalTo: searchStack.widthAnchor)
         ])
 
-        // Selected seed card.
+        // Selected seed card — quiet tint distinguishes the active anchor song.
         seedCard.cornerRadius = 16
         seedCard.fillColor = InsightPalette.surface
-        seedCard.borderColor = InsightPalette.border
+        seedCard.borderColor = DiscoveryTone.hairline
+        seedCard.borderWidth = 0.5
         seedCard.shadowOpacity = 0.03
         seedCard.translatesAutoresizingMaskIntoConstraints = false
 
@@ -440,32 +938,51 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         seedBadge.setContentHuggingPriority(.required, for: .horizontal)
         seedBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        seedTitleLabel.font = InsightType.system(18, .semibold)
+        previousSeedButton.target = self
+        previousSeedButton.action = #selector(goBackToPreviousSeed)
+        previousSeedButton.isHidden = true
+        previousSeedButton.toolTip = "Return to the previously selected seed song"
+        previousSeedButton.translatesAutoresizingMaskIntoConstraints = false
+
+        seedTitleLabel.font = InsightType.system(19, .semibold)
         seedTitleLabel.textColor = InsightPalette.graphite
         seedTitleLabel.lineBreakMode = .byTruncatingTail
         seedTitleLabel.maximumNumberOfLines = 0
         seedTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        seedArtistLabel.font = InsightType.system(12.5, .medium)
-        seedArtistLabel.textColor = InsightPalette.secondary
+        seedArtistLabel.font = InsightType.system(13, .medium)
+        seedArtistLabel.textColor = DiscoveryTone.secondaryInk
         seedArtistLabel.lineBreakMode = .byTruncatingTail
         seedArtistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        seedSummaryLabel.font = InsightType.system(11.5, .regular)
-        seedSummaryLabel.textColor = InsightPalette.tertiary
+        seedSummaryLabel.font = InsightType.digits(11.5, .medium)
+        seedSummaryLabel.textColor = DiscoveryTone.mutedInk
         seedSummaryLabel.lineBreakMode = .byTruncatingTail
         seedSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let seedHeader = NSStackView(views: [seedBadge, seedSummaryLabel])
-        seedHeader.orientation = .horizontal
-        seedHeader.alignment = .centerY
-        seedHeader.spacing = 8
+        let seedHeaderLeft = NSStackView(views: [seedBadge, seedSummaryLabel])
+        seedHeaderLeft.orientation = .horizontal
+        seedHeaderLeft.alignment = .centerY
+        seedHeaderLeft.spacing = 8
+        seedHeaderLeft.translatesAutoresizingMaskIntoConstraints = false
+
+        let seedHeader = NSView()
         seedHeader.translatesAutoresizingMaskIntoConstraints = false
+        seedHeader.addSubview(seedHeaderLeft)
+        seedHeader.addSubview(previousSeedButton)
+        NSLayoutConstraint.activate([
+            seedHeaderLeft.leadingAnchor.constraint(equalTo: seedHeader.leadingAnchor),
+            seedHeaderLeft.topAnchor.constraint(equalTo: seedHeader.topAnchor),
+            seedHeaderLeft.bottomAnchor.constraint(equalTo: seedHeader.bottomAnchor),
+            seedHeaderLeft.trailingAnchor.constraint(lessThanOrEqualTo: previousSeedButton.leadingAnchor, constant: -10),
+            previousSeedButton.trailingAnchor.constraint(equalTo: seedHeader.trailingAnchor),
+            previousSeedButton.centerYAnchor.constraint(equalTo: seedHeaderLeft.centerYAnchor)
+        ])
 
         let seedStack = NSStackView(views: [seedHeader, seedTitleLabel, seedArtistLabel])
         seedStack.orientation = .vertical
         seedStack.alignment = .leading
-        seedStack.spacing = 6
+        seedStack.spacing = 5
         seedStack.translatesAutoresizingMaskIntoConstraints = false
         seedCard.addSubview(seedStack)
 
@@ -474,6 +991,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             seedStack.trailingAnchor.constraint(equalTo: seedCard.trailingAnchor, constant: -20),
             seedStack.topAnchor.constraint(equalTo: seedCard.topAnchor, constant: 15),
             seedStack.bottomAnchor.constraint(equalTo: seedCard.bottomAnchor, constant: -16),
+            seedHeader.widthAnchor.constraint(equalTo: seedStack.widthAnchor),
             seedTitleLabel.widthAnchor.constraint(equalTo: seedStack.widthAnchor),
             seedArtistLabel.widthAnchor.constraint(equalTo: seedStack.widthAnchor)
         ])
@@ -481,17 +999,18 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         // Ranked neighbors card.
         neighborsCard.cornerRadius = 16
         neighborsCard.fillColor = InsightPalette.surface
-        neighborsCard.borderColor = InsightPalette.border
-        neighborsCard.shadowOpacity = 0.03
+        neighborsCard.borderColor = DiscoveryTone.hairline
+        neighborsCard.borderWidth = 0.5
+        neighborsCard.shadowOpacity = 0.032
         neighborsCard.translatesAutoresizingMaskIntoConstraints = false
 
-        neighborsTitleLabel.font = InsightType.system(16, .semibold)
+        neighborsTitleLabel.font = InsightType.system(16.5, .semibold)
         neighborsTitleLabel.textColor = InsightPalette.graphite
         neighborsTitleLabel.lineBreakMode = .byTruncatingTail
         neighborsTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        neighborsCountLabel.font = InsightType.system(11.5, .medium)
-        neighborsCountLabel.textColor = InsightPalette.tertiary
+        neighborsCountLabel.font = InsightType.digits(11.5, .medium)
+        neighborsCountLabel.textColor = DiscoveryTone.mutedInk
         neighborsCountLabel.alignment = .right
         neighborsCountLabel.setContentHuggingPriority(.required, for: .horizontal)
         neighborsCountLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -502,9 +1021,10 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         neighborsCountLabel.translatesAutoresizingMaskIntoConstraints = false
         neighborsHeader.addSubview(neighborsTitleLabel)
         neighborsHeader.addSubview(neighborsCountLabel)
+        neighborsHeader.setContentHuggingPriority(.required, for: .vertical)
 
         neighborsEmptyLabel.font = InsightType.system(12.5, .regular)
-        neighborsEmptyLabel.textColor = InsightPalette.secondary
+        neighborsEmptyLabel.textColor = DiscoveryTone.secondaryInk
         neighborsEmptyLabel.maximumNumberOfLines = 0
         neighborsEmptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         neighborsEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -514,10 +1034,12 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         neighborsStack.spacing = 0
         neighborsStack.translatesAutoresizingMaskIntoConstraints = false
 
+        // Borderless tonal explanation box (no nested border inside the card).
         let explanationBox = InsightSurfaceView()
         explanationBox.cornerRadius = 11
         explanationBox.fillColor = InsightPalette.violetSoft.withAlphaComponent(0.6)
-        explanationBox.borderColor = InsightPalette.violetBorder.withAlphaComponent(0.55)
+        explanationBox.borderColor = .clear
+        explanationBox.borderWidth = 0
         explanationBox.shadowOpacity = 0
         explanationBox.translatesAutoresizingMaskIntoConstraints = false
 
@@ -525,7 +1047,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         explanationCaption.attributedStringValue = NSAttributedString(string: "HOW SIMILARITY IS SCORED", attributes: [
             .font: InsightType.system(9.5, .semibold),
             .foregroundColor: InsightPalette.violetDeep,
-            .kern: 0.75
+            .kern: 0.7
         ])
         explanationCaption.translatesAutoresizingMaskIntoConstraints = false
 
@@ -543,21 +1065,21 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         neighborsStackView.orientation = .vertical
         neighborsStackView.alignment = .leading
         neighborsStackView.spacing = 10
+        neighborsStackView.setCustomSpacing(14, after: neighborsEmptyLabel)
+        neighborsStackView.setCustomSpacing(12, after: neighborsStack)
         neighborsStackView.translatesAutoresizingMaskIntoConstraints = false
         neighborsCard.addSubview(neighborsStackView)
 
         NSLayoutConstraint.activate([
             neighborsStackView.leadingAnchor.constraint(equalTo: neighborsCard.leadingAnchor, constant: 20),
             neighborsStackView.trailingAnchor.constraint(equalTo: neighborsCard.trailingAnchor, constant: -20),
-            neighborsStackView.topAnchor.constraint(equalTo: neighborsCard.topAnchor, constant: 16),
-            neighborsStackView.bottomAnchor.constraint(equalTo: neighborsCard.bottomAnchor, constant: -16),
+            neighborsStackView.topAnchor.constraint(equalTo: neighborsCard.topAnchor, constant: 17),
+            neighborsStackView.bottomAnchor.constraint(equalTo: neighborsCard.bottomAnchor, constant: -17),
 
             neighborsHeader.widthAnchor.constraint(equalTo: neighborsStackView.widthAnchor),
-            neighborsHeader.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
+            neighborsHeader.heightAnchor.constraint(equalToConstant: 24),
             neighborsTitleLabel.leadingAnchor.constraint(equalTo: neighborsHeader.leadingAnchor),
             neighborsTitleLabel.centerYAnchor.constraint(equalTo: neighborsHeader.centerYAnchor),
-            neighborsTitleLabel.topAnchor.constraint(greaterThanOrEqualTo: neighborsHeader.topAnchor),
-            neighborsTitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: neighborsHeader.bottomAnchor),
             neighborsCountLabel.leadingAnchor.constraint(greaterThanOrEqualTo: neighborsTitleLabel.trailingAnchor, constant: 10),
             neighborsCountLabel.trailingAnchor.constraint(equalTo: neighborsHeader.trailingAnchor),
             neighborsCountLabel.centerYAnchor.constraint(equalTo: neighborsHeader.centerYAnchor),
@@ -566,56 +1088,79 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             neighborsEmptyLabel.widthAnchor.constraint(equalTo: neighborsStackView.widthAnchor),
             explanationBox.widthAnchor.constraint(equalTo: neighborsStackView.widthAnchor),
 
-            explanationCaption.leadingAnchor.constraint(equalTo: explanationBox.leadingAnchor, constant: 13),
-            explanationCaption.trailingAnchor.constraint(lessThanOrEqualTo: explanationBox.trailingAnchor, constant: -13),
+            explanationCaption.leadingAnchor.constraint(equalTo: explanationBox.leadingAnchor, constant: 14),
+            explanationCaption.trailingAnchor.constraint(lessThanOrEqualTo: explanationBox.trailingAnchor, constant: -14),
             explanationCaption.topAnchor.constraint(equalTo: explanationBox.topAnchor, constant: 10),
-            explanationLabel.leadingAnchor.constraint(equalTo: explanationBox.leadingAnchor, constant: 13),
-            explanationLabel.trailingAnchor.constraint(equalTo: explanationBox.trailingAnchor, constant: -13),
+            explanationLabel.leadingAnchor.constraint(equalTo: explanationBox.leadingAnchor, constant: 14),
+            explanationLabel.trailingAnchor.constraint(equalTo: explanationBox.trailingAnchor, constant: -14),
             explanationLabel.topAnchor.constraint(equalTo: explanationCaption.bottomAnchor, constant: 4),
             explanationLabel.bottomAnchor.constraint(equalTo: explanationBox.bottomAnchor, constant: -11)
         ])
 
-        // Source footer.
+        // Quiet source & privacy footer.
         let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)!)
-        sourceIcon.contentTintColor = InsightPalette.tertiary
+        sourceIcon.contentTintColor = DiscoveryTone.mutedInk
         sourceIcon.symbolConfiguration = .init(pointSize: 10.5, weight: .medium)
         sourceIcon.translatesAutoresizingMaskIntoConstraints = false
 
         let edgeCount = archive?.tracks.reduce(0) { $0 + $1.neighbors.count } ?? 0
         let trackCount = archive?.tracks.count ?? 0
         sourceLabel.font = InsightType.system(11.5, .regular)
-        sourceLabel.textColor = InsightPalette.secondary
+        sourceLabel.textColor = DiscoveryTone.secondaryInk
         sourceLabel.lineBreakMode = .byTruncatingMiddle
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.stringValue = DiscoveryPresentation.sourceSummary(trackCount: trackCount, neighborCount: edgeCount)
         sourceLabel.toolTip = "\(DiscoveryArchive.fileName) beside dashboard.json"
         sourceLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        let lockIcon = NSImageView(image: NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)!)
+        lockIcon.contentTintColor = DiscoveryTone.mutedInk
+        lockIcon.symbolConfiguration = .init(pointSize: 9.5, weight: .medium)
+        lockIcon.translatesAutoresizingMaskIntoConstraints = false
+
+        let localLabel = NSTextField(labelWithString: "On-device only")
+        localLabel.font = InsightType.system(11, .medium)
+        localLabel.textColor = DiscoveryTone.mutedInk
+        localLabel.setContentHuggingPriority(.required, for: .horizontal)
+        localLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        localLabel.translatesAutoresizingMaskIntoConstraints = false
+
         let sourceRow = NSView()
         sourceRow.translatesAutoresizingMaskIntoConstraints = false
         sourceRow.addSubview(sourceIcon)
         sourceRow.addSubview(sourceLabel)
+        sourceRow.addSubview(lockIcon)
+        sourceRow.addSubview(localLabel)
         NSLayoutConstraint.activate([
             sourceIcon.leadingAnchor.constraint(equalTo: sourceRow.leadingAnchor),
             sourceIcon.centerYAnchor.constraint(equalTo: sourceLabel.centerYAnchor),
             sourceIcon.widthAnchor.constraint(equalToConstant: 14),
             sourceIcon.heightAnchor.constraint(equalToConstant: 14),
             sourceLabel.leadingAnchor.constraint(equalTo: sourceIcon.trailingAnchor, constant: 6),
-            sourceLabel.trailingAnchor.constraint(equalTo: sourceRow.trailingAnchor),
+            sourceLabel.trailingAnchor.constraint(lessThanOrEqualTo: lockIcon.leadingAnchor, constant: -12),
             sourceLabel.topAnchor.constraint(equalTo: sourceRow.topAnchor),
-            sourceLabel.bottomAnchor.constraint(equalTo: sourceRow.bottomAnchor)
+            sourceLabel.bottomAnchor.constraint(equalTo: sourceRow.bottomAnchor),
+            lockIcon.trailingAnchor.constraint(equalTo: localLabel.leadingAnchor, constant: -4),
+            lockIcon.centerYAnchor.constraint(equalTo: localLabel.centerYAnchor),
+            localLabel.trailingAnchor.constraint(equalTo: sourceRow.trailingAnchor),
+            localLabel.centerYAnchor.constraint(equalTo: sourceLabel.centerYAnchor)
         ])
 
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
         contentStack.spacing = 16
         contentStack.translatesAutoresizingMaskIntoConstraints = false
+        // Order preserves neighborsCard below seedCard (required by layout tests).
         for view in [headerRow, searchCard, seedCard, neighborsCard, sourceRow] as [NSView] {
             contentStack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
         document.addSubview(contentStack)
 
+        // Pin content stack to top with hugging priority so empty cards stay compact.
+        contentStack.setContentHuggingPriority(.required, for: .vertical)
+        neighborsCard.setContentHuggingPriority(.required, for: .vertical)
+        let bottomPin = contentStack.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -30)
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -628,8 +1173,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
             document.heightAnchor.constraint(greaterThanOrEqualTo: scrollView.contentView.heightAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 26),
-            contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -30),
+            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
+            bottomPin,
             contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
             contentStack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
@@ -649,7 +1194,12 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         }
         guard searchQuery != trimmed else { return }
         searchQuery = trimmed
+        refreshQuickSeeds()
         refreshSeedResults()
+    }
+
+    @objc private func clearSearchPressed() {
+        setSearchQuery("")
     }
 
     @objc private func searchChanged(_ sender: NSSearchField) {
@@ -662,17 +1212,86 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     }
 
     func selectSeed(id: String) {
+        selectSeed(id: id, recordHistory: true)
+    }
+
+    private func selectSeed(id: String, recordHistory: Bool) {
         guard let archive, let track = archive.tracks.first(where: { $0.id == id }) else { return }
+        if recordHistory, let current = selectedSeedID, current != id {
+            seedHistory.append(current)
+            if seedHistory.count > 12 { seedHistory.removeFirst() }
+        }
         selectedSeedID = id
         selectedSeed = track
+        refreshQuickSeeds()
+        refreshSeedResults()
         refreshSeedCard()
         refreshNeighbors()
         document.scroll(.zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        if window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.72
+            fade.toValue = 1
+            fade.duration = 0.16
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            neighborsCard.layer?.add(fade, forKey: "seedSwitch")
+        }
+    }
+
+    @objc private func goBackToPreviousSeed() {
+        guard let previousID = seedHistory.popLast() else { return }
+        selectSeed(id: previousID, recordHistory: false)
     }
 
     @objc private func chooseSeed(_ sender: DiscoverySeedResultButton) {
         selectSeed(id: sender.track.id)
+    }
+
+    @objc private func chooseStarterSeed(_ sender: DiscoveryStarterPillButton) {
+        selectSeed(id: sender.track.id)
+    }
+
+    private func refreshQuickSeeds() {
+        for view in quickSeedContainer.arrangedSubviews {
+            quickSeedContainer.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        guard selectedSeed == nil, searchQuery.isEmpty, let tracks = archive?.tracks else {
+            quickSeedContainer.isHidden = true
+            return
+        }
+        let grouped = DiscoveryPresentation.groupTracks(tracks.filter { !$0.neighbors.isEmpty })
+        let starters = Array(grouped.map(\.representative).prefix(3))
+        guard !starters.isEmpty else {
+            quickSeedContainer.isHidden = true
+            return
+        }
+        let caption = NSTextField(labelWithString: "Try a seed:")
+        caption.font = InsightType.system(11, .medium)
+        caption.textColor = DiscoveryTone.mutedInk
+        quickSeedContainer.addArrangedSubview(caption)
+        for track in starters {
+            let pill = DiscoveryStarterPillButton(track: track)
+            pill.target = self
+            pill.action = #selector(chooseStarterSeed(_:))
+            quickSeedContainer.addArrangedSubview(pill)
+        }
+        quickSeedContainer.isHidden = false
+    }
+
+    @objc private func toggleGroupButton(_ sender: DiscoverySeedGroupButton) {
+        toggleGroup(key: sender.group.key)
+    }
+
+    func toggleGroup(key: String) {
+        if expandedGroupKeys.contains(key) {
+            expandedGroupKeys.remove(key)
+        } else {
+            expandedGroupKeys.insert(key)
+        }
+        refreshSeedResults()
     }
 
     private func refreshSeedResults() {
@@ -681,55 +1300,108 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             view.removeFromSuperview()
         }
         seedButtons = []
+        seedGroupButtons = []
+        clearSearchButton.isHidden = searchQuery.isEmpty
 
         guard let tracks = archive?.tracks else {
             seedMatchCount = 0
             seedResults = []
+            seedGroups = []
             return
         }
         guard !searchQuery.isEmpty else {
             seedMatchCount = 0
             seedResults = []
+            seedGroups = []
             seedResultsLabel.stringValue = "Type a song title or artist to find a seed."
             seedResultsStack.isHidden = true
             return
         }
         let allMatches = DiscoveryPresentation.searchResults(tracks, query: searchQuery)
+        let allGroups = DiscoveryPresentation.groupTracks(allMatches)
         seedMatchCount = allMatches.count
+        seedGroups = Array(allGroups.prefix(DiscoveryPresentation.maxSeedResults))
         seedResults = Array(allMatches.prefix(DiscoveryPresentation.maxSeedResults))
-        if seedResults.isEmpty {
+        if allGroups.isEmpty {
             seedResultsLabel.stringValue = "No songs in discovery.json match “\(searchQuery)”."
             seedResultsStack.isHidden = true
             return
         }
-        if seedMatchCount > seedResults.count {
-            seedResultsLabel.stringValue = "Showing \(seedResults.count) of \(seedMatchCount) matches for “\(searchQuery)”. Refine your search or choose a seed."
+        if allGroups.count > seedGroups.count {
+            seedResultsLabel.stringValue = "Showing \(seedGroups.count) of \(allGroups.count) matches (\(seedMatchCount) tracks) for “\(searchQuery)”. Refine your search or choose a seed."
+        } else if allGroups.count != seedMatchCount {
+            seedResultsLabel.stringValue = "\(allGroups.count) \(allGroups.count == 1 ? "result" : "results") (\(seedMatchCount) recordings) for “\(searchQuery)”. Expand grouped rows to pick a version."
         } else {
             seedResultsLabel.stringValue = "\(seedMatchCount) \(seedMatchCount == 1 ? "match" : "matches") for “\(searchQuery)”. Choose a seed song."
         }
         seedResultsStack.isHidden = false
-        seedButtons = seedResults.map { track in
-            let button = DiscoverySeedResultButton(track: track)
-            button.target = self
-            button.action = #selector(chooseSeed(_:))
-            seedResultsStack.addArrangedSubview(button)
-            button.widthAnchor.constraint(equalTo: seedResultsStack.widthAnchor).isActive = true
-            return button
+        for group in seedGroups {
+            if !group.isGrouped {
+                let track = group.representative
+                let button = DiscoverySeedResultButton(track: track, isSelected: track.id == selectedSeedID)
+                button.target = self
+                button.action = #selector(chooseSeed(_:))
+                seedResultsStack.addArrangedSubview(button)
+                button.widthAnchor.constraint(equalTo: seedResultsStack.widthAnchor).isActive = true
+                seedButtons.append(button)
+            } else {
+                let isExpanded = expandedGroupKeys.contains(group.key)
+                let containsSelected = group.tracks.contains { $0.id == selectedSeedID }
+                let header = DiscoverySeedGroupButton(
+                    group: group,
+                    isExpanded: isExpanded,
+                    containsSelectedSeed: containsSelected
+                )
+                header.target = self
+                header.action = #selector(toggleGroupButton(_:))
+                seedResultsStack.addArrangedSubview(header)
+                header.widthAnchor.constraint(equalTo: seedResultsStack.widthAnchor).isActive = true
+                seedGroupButtons.append(header)
+                if isExpanded {
+                    for (idx, track) in group.tracks.enumerated() {
+                        let versionLabel = DiscoveryPresentation.versionLabel(for: track, index: idx)
+                        let button = DiscoverySeedResultButton(
+                            track: track,
+                            isSelected: track.id == selectedSeedID,
+                            disambiguator: versionLabel,
+                            indented: true
+                        )
+                        button.target = self
+                        button.action = #selector(chooseSeed(_:))
+                        seedResultsStack.addArrangedSubview(button)
+                        button.widthAnchor.constraint(equalTo: seedResultsStack.widthAnchor).isActive = true
+                        seedButtons.append(button)
+                    }
+                }
+            }
         }
     }
 
     private func refreshSeedCard() {
         if let seed = selectedSeed {
             seedBadge.isHidden = false
+            seedCard.fillColor = InsightPalette.violetSoft.withAlphaComponent(0.32)
+            seedCard.borderColor = InsightPalette.violetBorder.withAlphaComponent(0.65)
             seedTitleLabel.stringValue = seed.title
             seedTitleLabel.toolTip = seed.title
-            seedArtistLabel.stringValue = DiscoveryPresentation.artistText(seed.artist)
+            seedArtistLabel.stringValue = DiscoveryPresentation.artistAlbumText(artist: seed.artist, album: seed.album)
             let count = DiscoveryPresentation.rankedNeighbors(for: seed, in: archive ?? DiscoveryArchive(schemaVersion: 1, tracks: [])).count
             let summary = count == 1 ? "1 ranked neighbor" : "\(count) ranked neighbors"
             seedSummaryLabel.stringValue = summary
+            if let prevID = seedHistory.last,
+               let prevTrack = archive?.tracks.first(where: { $0.id == prevID }) {
+                previousSeedButton.title = "Back to \(prevTrack.title)"
+                previousSeedButton.setAccessibilityLabel("Back to previous seed \(prevTrack.title)")
+                previousSeedButton.isHidden = false
+            } else {
+                previousSeedButton.isHidden = true
+            }
             seedCard.setAccessibilityLabel("Seed song: \(seed.title), by \(DiscoveryPresentation.artistText(seed.artist)), \(summary)")
         } else {
             seedBadge.isHidden = true
+            previousSeedButton.isHidden = true
+            seedCard.fillColor = InsightPalette.surface
+            seedCard.borderColor = DiscoveryTone.hairline
             seedTitleLabel.stringValue = "No seed selected"
             seedTitleLabel.toolTip = nil
             seedArtistLabel.stringValue = "Search above and choose a song to explore its neighbors."
@@ -765,7 +1437,14 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         neighborsStack.isHidden = false
         neighborsEmptyLabel.isHidden = true
         neighborRows = neighbors.enumerated().map { index, neighbor in
-            let row = DiscoveryNeighborRowView(neighbor: neighbor, rank: index + 1)
+            let row = DiscoveryNeighborRowView(
+                neighbor: neighbor,
+                rank: index + 1,
+                isLast: index == neighbors.count - 1
+            )
+            row.onPivotToSeed = { [weak self] id in
+                self?.selectSeed(id: id)
+            }
             neighborsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: neighborsStack.widthAnchor).isActive = true
             return row

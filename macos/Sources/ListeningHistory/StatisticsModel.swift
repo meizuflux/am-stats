@@ -22,6 +22,14 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
         return decode(data)
     }
 
+    /// Loads and normalizes sibling statistics off the main actor, reusing
+    /// the cached archive when path, modification date, and size are unchanged.
+    static func loadPrepared(beside path: String?) async -> StatisticsArchive? {
+        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
+        let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
+        return await StatisticsLoadCache.shared.load(fileURL: file)
+    }
+
     static func decode(_ data: Data) -> Self? {
         guard let raw = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
         return normalized(raw)
@@ -192,5 +200,51 @@ enum StatisticsPresentation {
             return "Source · \(StatisticsArchive.fileName) beside dashboard.json · through \(throughText) · \(periods)"
         }
         return "Source · \(StatisticsArchive.fileName) · through \(throughText) · \(periods)"
+    }
+}
+
+/// Caches normalized `statistics.json` keyed by path, modification date, and
+/// byte size so revisiting Statistics avoids redundant decoding on main.
+actor StatisticsLoadCache {
+    static let shared = StatisticsLoadCache()
+
+    struct CacheKey: Equatable, Sendable {
+        let path: String
+        let modifiedAt: Date?
+        let fileSize: UInt64?
+    }
+
+    private var cachedKey: CacheKey?
+    private var cachedArchive: StatisticsArchive?
+
+    func clear() {
+        cachedKey = nil
+        cachedArchive = nil
+    }
+
+    func load(fileURL: URL) async -> StatisticsArchive? {
+        if Task.isCancelled { return nil }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: fileURL.path) else { return nil }
+        let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
+        let key = CacheKey(
+            path: fileURL.path,
+            modifiedAt: attrs?[.modificationDate] as? Date,
+            fileSize: attrs?[.size] as? UInt64
+        )
+        if key == cachedKey, let cachedArchive {
+            return cachedArchive
+        }
+        let decoded = await Task.detached(priority: .userInitiated) { () -> StatisticsArchive? in
+            if Task.isCancelled { return nil }
+            guard let data = try? Data(contentsOf: fileURL) else { return nil }
+            if Task.isCancelled { return nil }
+            return StatisticsArchive.decode(data)
+        }.value
+        if let decoded, !Task.isCancelled {
+            cachedKey = key
+            cachedArchive = decoded
+        }
+        return decoded
     }
 }

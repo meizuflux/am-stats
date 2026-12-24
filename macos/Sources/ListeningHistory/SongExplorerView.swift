@@ -1,4 +1,85 @@
 import AppKit
+import QuartzCore
+
+// Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF, #F5F4F0, #F7F7F3)
+private enum ExplorerTone {
+    static let mutedInk = NSColor(hex: 0x5D5C66)
+    static let secondaryInk = NSColor(hex: 0x4E4D57)
+    static let hairline = InsightPalette.border.withAlphaComponent(0.65)
+    static let detailSurface = InsightPalette.surfaceMuted
+    static let listSurface = NSColor(hex: 0xFCFCFA)
+    static let rowHover = InsightPalette.surfaceHover
+    static let inactiveSelection = NSColor(hex: 0xEAE8E2)
+    static let barTrack = NSColor(hex: 0xE7E5DF)
+    static let barPeak = InsightPalette.violet
+    static let barNormal = InsightPalette.violet.withAlphaComponent(0.5)
+    static let peakPill = InsightPalette.violetSoft
+}
+
+// MARK: - Copy path button
+
+private final class ExplorerCopyButton: NSButton {
+    private let textToCopy: String
+    private var resetWorkItem: DispatchWorkItem?
+
+    init(title: String, textToCopy: String, accessibilityLabel: String) {
+        self.textToCopy = textToCopy
+        super.init(frame: .zero)
+        wantsLayer = true
+        isBordered = false
+        bezelStyle = .inline
+        focusRingType = .default
+        setButtonType(.momentaryChange)
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
+        layer?.borderColor = ExplorerTone.hairline.cgColor
+        layer?.borderWidth = 0.5
+        imagePosition = .imageLeading
+        imageHugsTitle = true
+        imageScaling = .scaleProportionallyDown
+        symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
+        setAccessibilityLabel(accessibilityLabel)
+        target = self
+        action = #selector(copyText)
+        applyState(copied: false, title: title)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(width: max(68, base.width + 18), height: 26)
+    }
+
+    private func applyState(copied: Bool, title: String = "Copy") {
+        let color = copied ? NSColor(hex: 0x2B7A4B) : InsightPalette.violetDeep
+        image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
+        contentTintColor = color
+        attributedTitle = NSAttributedString(string: copied ? "Copied" : title, attributes: [
+            .font: InsightType.system(11.5, .semibold),
+            .foregroundColor: color
+        ])
+        layer?.backgroundColor = (copied ? NSColor(hex: 0xEAF6EE) : InsightPalette.surface).cgColor
+        invalidateIntrinsicContentSize()
+    }
+
+    @objc private func copyText() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(textToCopy, forType: .string)
+        applyState(copied: true)
+        resetWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.applyState(copied: false)
+        }
+        resetWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
 
 // MARK: - Table cells
 
@@ -10,36 +91,37 @@ final class SongListCellView: NSTableCellView {
     let metricsLabel = NSTextField(labelWithString: "")
     private let separator = NSView()
     private(set) var songID: String?
+    private var currentSort: SongSort = .plays
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
 
-        titleLabel.font = InsightType.system(13.5, .semibold)
+        titleLabel.font = InsightType.system(13, .semibold)
         titleLabel.textColor = InsightPalette.graphite
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        artistLabel.font = InsightType.system(12, .regular)
-        artistLabel.textColor = InsightPalette.secondary
+        artistLabel.font = InsightType.system(11.5, .regular)
+        artistLabel.textColor = ExplorerTone.secondaryInk
         artistLabel.lineBreakMode = .byTruncatingTail
         artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         metricsLabel.font = InsightType.digits(11.5, .medium)
-        metricsLabel.textColor = InsightPalette.tertiary
+        metricsLabel.textColor = ExplorerTone.mutedInk
         metricsLabel.alignment = .right
         metricsLabel.lineBreakMode = .byTruncatingTail
         metricsLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         metricsLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         separator.wantsLayer = true
-        separator.layer?.backgroundColor = InsightPalette.borderSubtle.cgColor
+        separator.layer?.backgroundColor = ExplorerTone.hairline.withAlphaComponent(0.5).cgColor
 
         for view in [titleLabel, artistLabel, metricsLabel, separator] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: metricsLabel.leadingAnchor, constant: -10),
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
 
@@ -47,31 +129,70 @@ final class SongListCellView: NSTableCellView {
             artistLabel.trailingAnchor.constraint(lessThanOrEqualTo: metricsLabel.leadingAnchor, constant: -10),
             artistLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
 
-            metricsLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            metricsLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             metricsLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            metricsLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 82),
+            metricsLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 72),
 
-            separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             separator.bottomAnchor.constraint(equalTo: bottomAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1)
+            separator.heightAnchor.constraint(equalToConstant: 0.5)
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(song: SongRecord) {
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { updateEmphasis() }
+    }
+
+    func setSelected(_ selected: Bool, emphasized: Bool) {
+        if selected && emphasized {
+            titleLabel.textColor = InsightPalette.violetDeep
+            artistLabel.textColor = ExplorerTone.secondaryInk
+            metricsLabel.textColor = InsightPalette.violetDeep
+            separator.isHidden = true
+        } else {
+            titleLabel.textColor = InsightPalette.graphite
+            artistLabel.textColor = ExplorerTone.secondaryInk
+            metricsLabel.textColor = ExplorerTone.mutedInk
+        }
+    }
+
+    private func updateEmphasis() {
+        // Keep text legible against our soft tonal pill selection.
+        titleLabel.textColor = InsightPalette.graphite
+        artistLabel.textColor = ExplorerTone.secondaryInk
+        metricsLabel.textColor = ExplorerTone.mutedInk
+    }
+
+    func configure(song: SongRecord, sort: SongSort = .plays, isLast: Bool = false) {
         songID = song.id
+        currentSort = sort
         titleLabel.stringValue = song.title
         titleLabel.toolTip = song.title
         let artist = song.displayArtist ?? "Artist not listed"
         artistLabel.stringValue = artist
         artistLabel.toolTip = artist
-        metricsLabel.stringValue = "\(Self.integer(song.totalPlays)) plays"
-        metricsLabel.toolTip = "\(Self.integer(song.totalPlays)) plays · \(Self.integer(song.totalSkips)) skips · \(FormatSupport.formatDuration(milliseconds: song.totalMilliseconds))"
+        artistLabel.textColor = song.displayArtist == nil ? ExplorerTone.mutedInk : ExplorerTone.secondaryInk
+
+        let playsText = "\(Self.integer(song.totalPlays)) \(song.totalPlays == 1 ? "play" : "plays")"
+        let durationText = FormatSupport.formatDuration(milliseconds: song.totalMilliseconds)
+        let skipsText = "\(Self.integer(song.totalSkips)) \(song.totalSkips == 1 ? "skip" : "skips")"
+        switch sort {
+        case .time:
+            metricsLabel.stringValue = durationText
+        case .skips:
+            metricsLabel.stringValue = skipsText
+        case .plays, .title:
+            metricsLabel.stringValue = playsText
+        }
+        metricsLabel.toolTip = "\(playsText) · \(skipsText) · \(durationText)"
+        separator.isHidden = isLast
+
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("\(song.title), \(artist), \(song.totalPlays) plays, \(song.totalSkips) skips, \(FormatSupport.formatDuration(milliseconds: song.totalMilliseconds))")
+        setAccessibilityLabel("\(song.title), \(artist), \(playsText), \(skipsText), \(durationText)")
     }
 
     private static func integer(_ value: Int) -> String {
@@ -82,13 +203,149 @@ final class SongListCellView: NSTableCellView {
 final class SongTableRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
-        let rect = bounds.insetBy(dx: 4, dy: 2)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
-        (isEmphasized ? InsightPalette.violetSoft : InsightPalette.surfaceHover).setFill()
+        let rect = bounds.insetBy(dx: 5, dy: 2.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+        let fill = isEmphasized ? InsightPalette.violetSoft : ExplorerTone.inactiveSelection
+        fill.setFill()
         path.fill()
-        InsightPalette.violetBorder.setStroke()
-        path.lineWidth = 1
-        path.stroke()
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        NSColor.clear.setFill()
+        dirtyRect.fill()
+    }
+}
+
+final class SongMonthRowView: NSView {
+    private let monthLabel = NSTextField(labelWithString: "")
+    private let playsLabel = NSTextField(labelWithString: "")
+    private let skipsLabel = NSTextField(labelWithString: "")
+    private let timeLabel = NSTextField(labelWithString: "")
+    private let barTrack = NSView()
+    private let barFill = NSView()
+    private let peakDot = NSView()
+    private let separator = NSView()
+    private var barWidthConstraint: NSLayoutConstraint?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
+
+        monthLabel.font = InsightType.system(12, .medium)
+        monthLabel.textColor = InsightPalette.graphite
+        monthLabel.lineBreakMode = .byTruncatingTail
+
+        peakDot.wantsLayer = true
+        peakDot.layer?.cornerRadius = 2.5
+        peakDot.layer?.backgroundColor = InsightPalette.violet.cgColor
+
+        playsLabel.font = InsightType.digits(12, .semibold)
+        playsLabel.textColor = InsightPalette.graphite
+        playsLabel.alignment = .right
+
+        skipsLabel.font = InsightType.digits(12, .regular)
+        skipsLabel.textColor = ExplorerTone.mutedInk
+        skipsLabel.alignment = .right
+
+        timeLabel.font = InsightType.digits(12, .medium)
+        timeLabel.textColor = ExplorerTone.secondaryInk
+        timeLabel.alignment = .right
+
+        barTrack.wantsLayer = true
+        barTrack.layer?.cornerRadius = 2.5
+        barTrack.layer?.backgroundColor = ExplorerTone.barTrack.cgColor
+
+        barFill.wantsLayer = true
+        barFill.layer?.cornerRadius = 2.5
+        barFill.layer?.backgroundColor = ExplorerTone.barNormal.cgColor
+        barFill.translatesAutoresizingMaskIntoConstraints = false
+        barTrack.addSubview(barFill)
+
+        separator.wantsLayer = true
+        separator.layer?.backgroundColor = ExplorerTone.hairline.withAlphaComponent(0.45).cgColor
+
+        for view in [peakDot, monthLabel, barTrack, playsLabel, skipsLabel, timeLabel, separator] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+
+        let fillWidth = barFill.widthAnchor.constraint(equalTo: barTrack.widthAnchor, multiplier: 0.001)
+        barWidthConstraint = fillWidth
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 30),
+
+            peakDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            peakDot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            peakDot.widthAnchor.constraint(equalToConstant: 5),
+            peakDot.heightAnchor.constraint(equalToConstant: 5),
+
+            monthLabel.leadingAnchor.constraint(equalTo: peakDot.trailingAnchor, constant: 6),
+            monthLabel.widthAnchor.constraint(equalToConstant: 78),
+            monthLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            barTrack.leadingAnchor.constraint(equalTo: monthLabel.trailingAnchor, constant: 8),
+            barTrack.trailingAnchor.constraint(equalTo: playsLabel.leadingAnchor, constant: -10),
+            barTrack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            barTrack.heightAnchor.constraint(equalToConstant: 5),
+
+            barFill.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),
+            barFill.topAnchor.constraint(equalTo: barTrack.topAnchor),
+            barFill.bottomAnchor.constraint(equalTo: barTrack.bottomAnchor),
+            fillWidth,
+
+            playsLabel.widthAnchor.constraint(equalToConstant: 46),
+            playsLabel.trailingAnchor.constraint(equalTo: skipsLabel.leadingAnchor, constant: -8),
+            playsLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            skipsLabel.widthAnchor.constraint(equalToConstant: 44),
+            skipsLabel.trailingAnchor.constraint(equalTo: timeLabel.leadingAnchor, constant: -8),
+            skipsLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            timeLabel.widthAnchor.constraint(equalToConstant: 62),
+            timeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            timeLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 0.5)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(entry: SongMonth, maxPlays: Int, isPeak: Bool, isLast: Bool) {
+        let title = SongsPresentation.monthTitle(entry.month)
+        monthLabel.stringValue = title
+        monthLabel.font = InsightType.system(12, isPeak ? .semibold : .medium)
+        monthLabel.textColor = isPeak ? InsightPalette.violetDeep : InsightPalette.graphite
+        peakDot.isHidden = !isPeak
+
+        playsLabel.stringValue = "\(entry.plays)"
+        playsLabel.textColor = isPeak ? InsightPalette.violetDeep : InsightPalette.graphite
+        skipsLabel.stringValue = "\(entry.skips)"
+        let duration = FormatSupport.formatDuration(milliseconds: entry.milliseconds)
+        timeLabel.stringValue = duration
+
+        let ratio = maxPlays > 0 ? max(0.03, min(1.0, CGFloat(entry.plays) / CGFloat(maxPlays))) : 0
+        barFill.isHidden = entry.plays <= 0
+        barFill.layer?.backgroundColor = (isPeak ? ExplorerTone.barPeak : ExplorerTone.barNormal).cgColor
+        layer?.backgroundColor = (isPeak ? ExplorerTone.peakPill.withAlphaComponent(0.55) : NSColor.clear).cgColor
+        separator.isHidden = isLast || isPeak
+
+        barWidthConstraint?.isActive = false
+        let updatedWidth = barFill.widthAnchor.constraint(equalTo: barTrack.widthAnchor, multiplier: max(0.001, ratio))
+        updatedWidth.isActive = true
+        barWidthConstraint = updatedWidth
+
+        let peakNote = isPeak ? ", peak month" : ""
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("\(title)\(peakNote): \(entry.plays) plays, \(entry.skips) skips, \(duration)")
     }
 }
 
@@ -135,34 +392,60 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     private(set) var displayedMonths: [SongMonth] = []
 
     private let headerStack = NSStackView()
+    private let highlightsRow = NSStackView()
+    private let peakChip = InsightBadgeLabel(
+        text: "",
+        textColor: InsightPalette.violetDeep,
+        background: ExplorerTone.peakPill,
+        font: InsightType.system(10.5, .semibold),
+        horizontalInset: 8, verticalInset: 3
+    )
+    private let firstHeardChip = InsightBadgeLabel(
+        text: "",
+        textColor: ExplorerTone.secondaryInk,
+        background: NSColor(hex: 0xEAE9E4),
+        font: InsightType.system(10.5, .medium),
+        horizontalInset: 8, verticalInset: 3
+    )
+    private let tableHeaderRow = NSView()
     private let monthColumns = ["Month", "Plays", "Skips", "Time"]
+    private var maxMonthPlays: Int = 0
+    private var peakMonthKey: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        // Border-light tonal inset (no nested outer box border).
         cornerRadius = 14
-        fillColor = InsightPalette.surfaceMuted
-        borderColor = InsightPalette.borderSubtle
+        fillColor = ExplorerTone.detailSurface
+        borderColor = .clear
+        borderWidth = 0
         shadowOpacity = 0
 
-        titleLabel.font = InsightType.system(18, .bold)
+        titleLabel.font = InsightType.system(19, .bold)
         titleLabel.textColor = InsightPalette.graphite
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 2
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         artistLabel.font = InsightType.system(13, .medium)
-        artistLabel.textColor = InsightPalette.secondary
+        artistLabel.textColor = ExplorerTone.secondaryInk
         artistLabel.lineBreakMode = .byTruncatingTail
         artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        summaryLabel.font = InsightType.digits(11.5, .medium)
+        summaryLabel.font = InsightType.digits(12, .semibold)
         summaryLabel.textColor = InsightPalette.violetDeep
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        highlightsRow.orientation = .horizontal
+        highlightsRow.alignment = .centerY
+        highlightsRow.spacing = 6
+        highlightsRow.addArrangedSubview(peakChip)
+        highlightsRow.addArrangedSubview(firstHeardChip)
+
         monthsTitleLabel.attributedStringValue = NSAttributedString(string: "MONTH BY MONTH", attributes: [
             .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
+            .foregroundColor: ExplorerTone.mutedInk,
             .kern: 0.75
         ])
 
@@ -170,19 +453,24 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         headerStack.alignment = .leading
         headerStack.spacing = 4
         headerStack.translatesAutoresizingMaskIntoConstraints = false
-        for view in [titleLabel, artistLabel, summaryLabel, monthsTitleLabel] as [NSView] {
+        for view in [titleLabel, artistLabel, summaryLabel, highlightsRow, monthsTitleLabel] as [NSView] {
             headerStack.addArrangedSubview(view)
             view.widthAnchor.constraint(lessThanOrEqualTo: headerStack.widthAnchor).isActive = true
         }
+        headerStack.setCustomSpacing(8, after: summaryLabel)
+        headerStack.setCustomSpacing(12, after: highlightsRow)
+
+        // Custom aligned column header strip matching row alignments exactly.
+        buildTableHeader()
 
         placeholderLabel.font = InsightType.system(12.5, .regular)
-        placeholderLabel.textColor = InsightPalette.secondary
+        placeholderLabel.textColor = ExplorerTone.secondaryInk
         placeholderLabel.alignment = .center
         placeholderLabel.maximumNumberOfLines = 0
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
 
         monthsEmptyLabel.font = InsightType.system(12.5, .regular)
-        monthsEmptyLabel.textColor = InsightPalette.secondary
+        monthsEmptyLabel.textColor = ExplorerTone.secondaryInk
         monthsEmptyLabel.maximumNumberOfLines = 0
         monthsEmptyLabel.isHidden = true
         monthsEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -196,26 +484,31 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         monthsScroll.documentView = monthsTable
         monthsScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [headerStack, monthsScroll, monthsEmptyLabel, placeholderLabel] as [NSView] {
+        for view in [headerStack, tableHeaderRow, monthsScroll, monthsEmptyLabel, placeholderLabel] as [NSView] {
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
 
-            monthsScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            monthsScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            monthsScroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 8),
-            monthsScroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            tableHeaderRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            tableHeaderRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            tableHeaderRow.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 6),
+            tableHeaderRow.heightAnchor.constraint(equalToConstant: 20),
 
-            monthsEmptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            monthsEmptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            monthsScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            monthsScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            monthsScroll.topAnchor.constraint(equalTo: tableHeaderRow.bottomAnchor, constant: 2),
+            monthsScroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+
+            monthsEmptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            monthsEmptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
             monthsEmptyLabel.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 14),
 
             placeholderLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
-            placeholderLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24)
+            placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+            placeholderLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28)
         ])
         setAccessibilityLabel("Song detail")
         update(song: nil)
@@ -223,34 +516,89 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private func buildTableHeader() {
+        tableHeaderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        func headerLabel(_ text: String, alignment: NSTextAlignment) -> NSTextField {
+            let label = NSTextField(labelWithString: text)
+            let style = NSMutableParagraphStyle()
+            style.alignment = alignment
+            label.attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [
+                .font: InsightType.system(9.5, .semibold),
+                .foregroundColor: ExplorerTone.mutedInk,
+                .kern: 0.55,
+                .paragraphStyle: style
+            ])
+            label.alignment = alignment
+            label.translatesAutoresizingMaskIntoConstraints = false
+            return label
+        }
+
+        let month = headerLabel("Month", alignment: .left)
+        let plays = headerLabel("Plays", alignment: .right)
+        let skips = headerLabel("Skips", alignment: .right)
+        let time = headerLabel("Time", alignment: .right)
+        let line = NSView()
+        line.wantsLayer = true
+        line.layer?.backgroundColor = ExplorerTone.hairline.withAlphaComponent(0.75).cgColor
+        line.translatesAutoresizingMaskIntoConstraints = false
+
+        for view in [month, plays, skips, time, line] as [NSView] {
+            tableHeaderRow.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            month.leadingAnchor.constraint(equalTo: tableHeaderRow.leadingAnchor, constant: 17),
+            month.widthAnchor.constraint(equalToConstant: 78),
+            month.centerYAnchor.constraint(equalTo: tableHeaderRow.centerYAnchor),
+
+            plays.widthAnchor.constraint(equalToConstant: 46),
+            plays.trailingAnchor.constraint(equalTo: skips.leadingAnchor, constant: -8),
+            plays.centerYAnchor.constraint(equalTo: tableHeaderRow.centerYAnchor),
+
+            skips.widthAnchor.constraint(equalToConstant: 44),
+            skips.trailingAnchor.constraint(equalTo: time.leadingAnchor, constant: -8),
+            skips.centerYAnchor.constraint(equalTo: tableHeaderRow.centerYAnchor),
+
+            time.widthAnchor.constraint(equalToConstant: 62),
+            time.trailingAnchor.constraint(equalTo: tableHeaderRow.trailingAnchor, constant: -8),
+            time.centerYAnchor.constraint(equalTo: tableHeaderRow.centerYAnchor),
+
+            line.leadingAnchor.constraint(equalTo: tableHeaderRow.leadingAnchor, constant: 6),
+            line.trailingAnchor.constraint(equalTo: tableHeaderRow.trailingAnchor, constant: -6),
+            line.bottomAnchor.constraint(equalTo: tableHeaderRow.bottomAnchor),
+            line.heightAnchor.constraint(equalToConstant: 0.5)
+        ])
+    }
+
     private func configureMonthsTable() {
         monthsTable.backgroundColor = .clear
-        monthsTable.rowHeight = 29
-        monthsTable.intercellSpacing = NSSize(width: 0, height: 0)
+        monthsTable.rowHeight = 30
+        monthsTable.intercellSpacing = NSSize(width: 0, height: 1)
         monthsTable.selectionHighlightStyle = .none
-        monthsTable.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        monthsTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         monthsTable.allowsColumnSelection = false
-        monthsTable.headerView = NSTableHeaderView()
+        monthsTable.headerView = nil
         monthsTable.dataSource = self
         monthsTable.delegate = self
         monthsTable.setAccessibilityLabel("Monthly song history")
-        let widths: [CGFloat] = [112, 62, 62, 88]
-        for (index, title) in monthColumns.enumerated() {
-            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("month-\(index)"))
-            column.title = title
-            column.width = widths[index]
-            column.minWidth = index == 0 ? 80 : 52
-            column.resizingMask = index == 0 ? .autoresizingMask : .userResizingMask
-            monthsTable.addTableColumn(column)
-        }
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("month-row"))
+        column.title = "Month history"
+        column.width = 360
+        column.minWidth = 240
+        column.resizingMask = .autoresizingMask
+        monthsTable.addTableColumn(column)
     }
 
     func update(song: SongRecord?) {
+        let changed = self.song?.id != song?.id
         self.song = song
         guard let song else {
             displayedMonths = []
+            maxMonthPlays = 0
+            peakMonthKey = nil
             placeholderLabel.isHidden = false
             headerStack.isHidden = true
+            tableHeaderRow.isHidden = true
             monthsScroll.isHidden = true
             monthsEmptyLabel.isHidden = true
             monthsTable.reloadData()
@@ -258,6 +606,14 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             return
         }
         displayedMonths = song.monthsNewestFirst
+        let peakEntry = song.months.max { lhs, rhs in
+            if lhs.plays != rhs.plays { return lhs.plays < rhs.plays }
+            if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds < rhs.milliseconds }
+            return lhs.month < rhs.month
+        }
+        maxMonthPlays = peakEntry?.plays ?? 0
+        peakMonthKey = (peakEntry?.plays ?? 0) > 0 ? peakEntry?.month : nil
+
         placeholderLabel.isHidden = true
         headerStack.isHidden = false
         titleLabel.stringValue = song.title
@@ -265,14 +621,47 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         let artist = song.displayArtist ?? "Artist not listed"
         artistLabel.stringValue = artist
         artistLabel.toolTip = artist
+        artistLabel.textColor = song.displayArtist == nil ? ExplorerTone.mutedInk : ExplorerTone.secondaryInk
         let duration = FormatSupport.formatDuration(milliseconds: song.totalMilliseconds)
         let monthCount = displayedMonths.count
         summaryLabel.stringValue = "\(song.totalPlays) plays · \(song.totalSkips) skips · \(duration) · \(monthCount) \(monthCount == 1 ? "month" : "months")"
+
+        // Subtle rediscovery highlights derived strictly from recorded monthly rows.
+        if let peak = peakEntry, peak.plays > 0 {
+            peakChip.text = "Peak \(SongsPresentation.monthTitle(peak.month)) · \(peak.plays) \(peak.plays == 1 ? "play" : "plays")"
+            peakChip.isHidden = false
+        } else {
+            peakChip.isHidden = true
+        }
+        if let earliest = song.months.first {
+            firstHeardChip.text = "First seen \(SongsPresentation.monthTitle(earliest.month))"
+            firstHeardChip.isHidden = false
+        } else {
+            firstHeardChip.isHidden = true
+        }
+        highlightsRow.isHidden = peakChip.isHidden && firstHeardChip.isHidden
+
         let hasMonths = !displayedMonths.isEmpty
+        tableHeaderRow.isHidden = !hasMonths
         monthsScroll.isHidden = !hasMonths
         monthsEmptyLabel.isHidden = hasMonths
         monthsTable.reloadData()
+        monthsTable.sizeLastColumnToFit()
         setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).")
+
+        if changed, window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.7
+            fade.toValue = 1
+            fade.duration = 0.14
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer?.add(fade, forKey: "songSwitch")
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        monthsTable.sizeLastColumnToFit()
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -280,30 +669,23 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let tableColumn,
-              let index = monthsTable.tableColumns.firstIndex(of: tableColumn),
-              displayedMonths.indices.contains(row) else { return nil }
-        let identifier = NSUserInterfaceItemIdentifier("SongMonthCell-\(index)")
-        let cell: SongMonthCellView
-        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? SongMonthCellView {
-            cell = reused
+        guard displayedMonths.indices.contains(row) else { return nil }
+        let identifier = NSUserInterfaceItemIdentifier("SongMonthRowView")
+        let rowView: SongMonthRowView
+        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? SongMonthRowView {
+            rowView = reused
         } else {
-            cell = SongMonthCellView()
-            cell.identifier = identifier
+            rowView = SongMonthRowView()
+            rowView.identifier = identifier
         }
         let entry = displayedMonths[row]
-        switch index {
-        case 0:
-            cell.configure(SongsPresentation.monthTitle(entry.month), alignment: .left,
-                           color: InsightPalette.graphite, weight: .semibold)
-        case 1:
-            cell.configure("\(entry.plays)", alignment: .right)
-        case 2:
-            cell.configure("\(entry.skips)", alignment: .right, color: InsightPalette.secondary)
-        default:
-            cell.configure(FormatSupport.formatDuration(milliseconds: entry.milliseconds), alignment: .right)
-        }
-        return cell
+        rowView.configure(
+            entry: entry,
+            maxPlays: maxMonthPlays,
+            isPeak: entry.month == peakMonthKey && displayedMonths.count > 1,
+            isLast: row == displayedMonths.count - 1
+        )
+        return rowView
     }
 }
 
@@ -322,7 +704,9 @@ final class SongExplorerBodyView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         addSubview(listContainer)
         addSubview(detailView)
-        let height = heightAnchor.constraint(equalToConstant: 360)
+        // Use .defaultHigh so fixed-height test hosts never trigger constraint conflicts.
+        let height = heightAnchor.constraint(equalToConstant: Self.horizontalHeight)
+        height.priority = .defaultHigh
         heightConstraint = height
         height.isActive = true
     }
@@ -331,11 +715,11 @@ final class SongExplorerBodyView: NSView {
 
     override var isFlipped: Bool { true }
 
-    static let compactThreshold: CGFloat = 900
-    static let horizontalHeight: CGFloat = 360
+    static let compactThreshold: CGFloat = 840
+    static let horizontalHeight: CGFloat = 368
     static let compactListHeight: CGFloat = 218
-    static let compactDetailHeight: CGFloat = 252
-    static let gap: CGFloat = 12
+    static let compactDetailHeight: CGFloat = 264
+    static let gap: CGFloat = 14
     static let compactHeight = compactListHeight + gap + compactDetailHeight
 
     override func layout() {
@@ -353,7 +737,7 @@ final class SongExplorerBodyView: NSView {
             detailView.frame = NSRect(x: 0, y: Self.compactListHeight + Self.gap,
                                       width: listWidth, height: Self.compactDetailHeight)
         } else {
-            let listWidth = floor((bounds.width - Self.gap) * 0.42)
+            let listWidth = floor((bounds.width - Self.gap) * 0.41)
             listContainer.frame = NSRect(x: 0, y: 0, width: listWidth, height: Self.horizontalHeight)
             detailView.frame = NSRect(x: listWidth + Self.gap, y: 0,
                                       width: bounds.width - listWidth - Self.gap, height: Self.horizontalHeight)
@@ -367,15 +751,19 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     private(set) var archive: SongsArchive?
     let sourcePath: String?
     private(set) var index: SongExplorerIndex?
+    private var prepared: SongExplorerPreparedData?
     private(set) var query: String = ""
     private(set) var sort: SongSort = .plays
     private(set) var displayedSongs: [SongRecord] = []
     private(set) var selectedSongID: String?
+    private(set) var isLoading = false
+    private var loadTask: Task<Void, Never>?
 
     let titleLabel = NSTextField(labelWithString: "Song explorer")
     let countLabel = NSTextField(labelWithString: "")
     let sourceLabel = NSTextField(labelWithString: "")
     let searchField = NSSearchField()
+    private let clearSearchButton = InsightActionButton(title: "Clear", style: .quiet)
     let sortControl = NSSegmentedControl(
         labels: SongSort.allCases.map(\.title),
         trackingMode: .selectOne,
@@ -385,16 +773,20 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     let listTable = NSTableView()
     let listScroll = NSScrollView()
     let listEmptyLabel = NSTextField(wrappingLabelWithString: "")
+    private let listEmptyContainer = NSView()
+    private let listEmptyClearButton = InsightActionButton(title: "Show all songs", style: .quiet)
     let detailView = SongDetailView()
     let bodyView: SongExplorerBodyView
     let emptyStateTitleLabel = NSTextField(labelWithString: "")
     let emptyStateMessageLabel = NSTextField(wrappingLabelWithString: "")
     let listContainer = NSView()
     private let emptyStateView = NSView()
+    private let loadingStateView = NSView()
+    private let loadingSpinner = NSProgressIndicator()
     private let controlsRow = NSStackView()
-    private let contentStack = NSStackView()
     private var isProgrammaticSelection = false
     private var hasBuiltContent = false
+    private var hasBuiltEmptyState = false
 
     init(archive: SongsArchive?, sourcePath: String?) {
         let normalized = archive.flatMap { SongsArchive.normalized($0) }
@@ -405,8 +797,9 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         super.init(frame: .zero)
         cornerRadius = 16
         fillColor = InsightPalette.surface
-        borderColor = InsightPalette.border
-        shadowOpacity = 0.03
+        borderColor = ExplorerTone.hairline
+        borderWidth = 0.5
+        shadowOpacity = 0.032
         setAccessibilityLabel("Song explorer")
 
         if let normalized {
@@ -423,28 +816,173 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         }
     }
 
+    /// Preferred non-blocking initializer: displays a calm loading state while
+    /// `songs.json` is read, validated, indexed, and pre-sorted off the main actor.
+    init(prepared: SongExplorerPreparedData?, sourcePath: String?, loadAsync: Bool = false) {
+        self.sourcePath = sourcePath
+        self.prepared = prepared
+        self.archive = prepared?.archive
+        self.index = prepared?.index
+        let body = SongExplorerBodyView(listContainer: listContainer, detailView: detailView)
+        self.bodyView = body
+        super.init(frame: .zero)
+        cornerRadius = 16
+        fillColor = InsightPalette.surface
+        borderColor = ExplorerTone.hairline
+        borderWidth = 0.5
+        shadowOpacity = 0.032
+        setAccessibilityLabel("Song explorer")
+
+        if prepared != nil {
+            buildContent()
+            refreshResults(selectFirst: true)
+        } else if loadAsync, SongsArchive.siblingURL(beside: sourcePath) != nil {
+            buildLoadingState()
+            startAsyncLoad()
+        } else {
+            emptyStateTitleLabel.stringValue = "Song history not found"
+            emptyStateMessageLabel.stringValue = "Place the private songs.json (schema version 1) beside dashboard.json to search every song and see month-by-month plays, skips and time."
+            buildEmptyState()
+        }
+    }
+
+    deinit {
+        loadTask?.cancel()
+    }
+
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Cancels any in-flight background load (for example when switching sections).
+    func cancelLoading() {
+        loadTask?.cancel()
+        loadTask = nil
+        isLoading = false
+        loadingSpinner.stopAnimation(nil)
+    }
+
+    /// Starts (or restarts) loading `songs.json` off the main thread with caching.
+    func startAsyncLoad() {
+        cancelLoading()
+        guard let sourcePath else { return }
+        isLoading = true
+        if loadingStateView.superview == nil && !hasBuiltContent {
+            buildLoadingState()
+        }
+        loadingSpinner.startAnimation(nil)
+        loadTask = Task { [weak self] in
+            let result = await SongsArchive.loadPrepared(beside: sourcePath)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.isLoading = false
+                self.loadingSpinner.stopAnimation(nil)
+                self.loadingStateView.removeFromSuperview()
+                switch result {
+                case let .loaded(data):
+                    self.applyPrepared(data)
+                case .missing:
+                    self.showEmptyState(missing: true)
+                case .invalid:
+                    self.showEmptyState(missing: false)
+                case .cancelled:
+                    break
+                }
+            }
+        }
+    }
+
+    /// Applies an already-prepared song explorer bundle instantaneously on main.
+    func applyPrepared(_ data: SongExplorerPreparedData) {
+        cancelLoading()
+        loadingStateView.removeFromSuperview()
+        emptyStateView.removeFromSuperview()
+        self.prepared = data
+        self.archive = data.archive
+        self.index = data.index
+        if !hasBuiltContent {
+            buildContent()
+        } else {
+            updateSourceLabel()
+        }
+        refreshResults(selectFirst: selectedSongID == nil)
+    }
+
+    private func showEmptyState(missing: Bool) {
+        emptyStateTitleLabel.stringValue = missing ? "Song history not found" : "Song history unavailable"
+        emptyStateMessageLabel.stringValue = missing
+            ? "Place the private songs.json (schema version 1) beside dashboard.json to search every song and see month-by-month plays, skips and time."
+            : "songs.json could not be read as schema version 1. Rebuild it with a valid through date, unique songs and valid monthly counts."
+        if !hasBuiltEmptyState {
+            buildEmptyState()
+        } else if emptyStateView.superview == nil {
+            addSubview(emptyStateView)
+            NSLayoutConstraint.activate([
+                emptyStateView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                emptyStateView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                emptyStateView.topAnchor.constraint(equalTo: topAnchor),
+                emptyStateView.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ])
+        }
+    }
+
+    private func buildLoadingState() {
+        loadingStateView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(loadingStateView)
+
+        loadingSpinner.style = .spinning
+        loadingSpinner.controlSize = .small
+        loadingSpinner.isDisplayedWhenStopped = false
+        loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        loadingSpinner.startAnimation(nil)
+
+        let heading = NSTextField(labelWithString: "Song explorer")
+        heading.font = InsightType.system(16.5, .semibold)
+        heading.textColor = InsightPalette.graphite
+        heading.translatesAutoresizingMaskIntoConstraints = false
+
+        let caption = NSTextField(labelWithString: "Loading song history off the main thread…")
+        caption.font = InsightType.system(12.5, .regular)
+        caption.textColor = ExplorerTone.secondaryInk
+        caption.translatesAutoresizingMaskIntoConstraints = false
+
+        let row = NSStackView(views: [loadingSpinner, caption])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        loadingStateView.addSubview(heading)
+        loadingStateView.addSubview(row)
+        NSLayoutConstraint.activate([
+            loadingStateView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            loadingStateView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            loadingStateView.topAnchor.constraint(equalTo: topAnchor),
+            loadingStateView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            loadingStateView.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
+
+            heading.leadingAnchor.constraint(equalTo: loadingStateView.leadingAnchor, constant: 20),
+            heading.topAnchor.constraint(equalTo: loadingStateView.topAnchor, constant: 18),
+            row.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
+            row.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 16),
+            row.bottomAnchor.constraint(lessThanOrEqualTo: loadingStateView.bottomAnchor, constant: -24)
+        ])
+    }
 
     // MARK: Construction
 
     private func configureHeader() {
-        titleLabel.font = InsightType.system(16, .semibold)
+        titleLabel.font = InsightType.system(16.5, .semibold)
         titleLabel.textColor = InsightPalette.graphite
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         countLabel.font = InsightType.system(11.5, .medium)
-        countLabel.textColor = InsightPalette.tertiary
+        countLabel.textColor = ExplorerTone.mutedInk
         countLabel.lineBreakMode = .byTruncatingTail
         countLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let headerLeft = NSStackView(views: [titleLabel, countLabel])
-        headerLeft.orientation = .vertical
-        headerLeft.alignment = .leading
-        headerLeft.spacing = 2
-
         sourceLabel.font = InsightType.system(11, .regular)
-        sourceLabel.textColor = InsightPalette.secondary
+        sourceLabel.textColor = ExplorerTone.secondaryInk
         sourceLabel.lineBreakMode = .byTruncatingMiddle
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.setAccessibilityLabel("Song explorer source")
@@ -478,6 +1016,12 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
+        clearSearchButton.target = self
+        clearSearchButton.action = #selector(clearSearch)
+        clearSearchButton.isHidden = true
+        clearSearchButton.toolTip = "Restore all songs (Esc)"
+        clearSearchButton.setAccessibilityLabel("Clear song explorer search")
+
         sortControl.target = self
         sortControl.action = #selector(sortChanged(_:))
         sortControl.segmentStyle = .rounded
@@ -495,20 +1039,23 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
         controlsRow.orientation = .horizontal
         controlsRow.alignment = .centerY
-        controlsRow.spacing = 12
+        controlsRow.spacing = 10
         controlsRow.addArrangedSubview(searchField)
+        controlsRow.addArrangedSubview(clearSearchButton)
         controlsRow.addArrangedSubview(sortControl)
     }
 
     private func configureList() {
+        // Calm tonal surface without a heavy double border inside the card.
         listContainer.wantsLayer = true
         listContainer.layer?.cornerRadius = 12
-        listContainer.layer?.backgroundColor = InsightPalette.surface.cgColor
-        listContainer.layer?.borderColor = InsightPalette.borderSubtle.cgColor
-        listContainer.layer?.borderWidth = 1
+        listContainer.layer?.cornerCurve = .continuous
+        listContainer.layer?.backgroundColor = ExplorerTone.listSurface.cgColor
+        listContainer.layer?.borderColor = ExplorerTone.hairline.withAlphaComponent(0.6).cgColor
+        listContainer.layer?.borderWidth = 0.5
 
         listTable.backgroundColor = .clear
-        listTable.rowHeight = 56
+        listTable.rowHeight = 54
         listTable.intercellSpacing = NSSize(width: 0, height: 0)
         listTable.selectionHighlightStyle = .regular
         listTable.allowsMultipleSelection = false
@@ -534,21 +1081,46 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         listScroll.translatesAutoresizingMaskIntoConstraints = false
         listContainer.addSubview(listScroll)
 
+        let emptyIcon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
+        emptyIcon.contentTintColor = ExplorerTone.mutedInk
+        emptyIcon.symbolConfiguration = .init(pointSize: 16, weight: .medium)
+        emptyIcon.translatesAutoresizingMaskIntoConstraints = false
+
         listEmptyLabel.font = InsightType.system(12.5, .regular)
-        listEmptyLabel.textColor = InsightPalette.secondary
+        listEmptyLabel.textColor = ExplorerTone.secondaryInk
         listEmptyLabel.alignment = .center
         listEmptyLabel.maximumNumberOfLines = 0
         listEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        listContainer.addSubview(listEmptyLabel)
+
+        listEmptyClearButton.target = self
+        listEmptyClearButton.action = #selector(clearSearch)
+        listEmptyClearButton.setAccessibilityLabel("Show all songs")
+        listEmptyClearButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let emptyStack = NSStackView(views: [emptyIcon, listEmptyLabel, listEmptyClearButton])
+        emptyStack.orientation = .vertical
+        emptyStack.alignment = .centerX
+        emptyStack.spacing = 6
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+
+        listEmptyContainer.translatesAutoresizingMaskIntoConstraints = false
+        listEmptyContainer.addSubview(emptyStack)
+        listContainer.addSubview(listEmptyContainer)
 
         NSLayoutConstraint.activate([
             listScroll.leadingAnchor.constraint(equalTo: listContainer.leadingAnchor),
             listScroll.trailingAnchor.constraint(equalTo: listContainer.trailingAnchor),
-            listScroll.topAnchor.constraint(equalTo: listContainer.topAnchor),
-            listScroll.bottomAnchor.constraint(equalTo: listContainer.bottomAnchor),
-            listEmptyLabel.centerYAnchor.constraint(equalTo: listContainer.centerYAnchor),
-            listEmptyLabel.leadingAnchor.constraint(equalTo: listContainer.leadingAnchor, constant: 22),
-            listEmptyLabel.trailingAnchor.constraint(equalTo: listContainer.trailingAnchor, constant: -22)
+            listScroll.topAnchor.constraint(equalTo: listContainer.topAnchor, constant: 4),
+            listScroll.bottomAnchor.constraint(equalTo: listContainer.bottomAnchor, constant: -4),
+
+            listEmptyContainer.leadingAnchor.constraint(equalTo: listContainer.leadingAnchor, constant: 18),
+            listEmptyContainer.trailingAnchor.constraint(equalTo: listContainer.trailingAnchor, constant: -18),
+            listEmptyContainer.centerYAnchor.constraint(equalTo: listContainer.centerYAnchor),
+            emptyStack.leadingAnchor.constraint(equalTo: listEmptyContainer.leadingAnchor),
+            emptyStack.trailingAnchor.constraint(equalTo: listEmptyContainer.trailingAnchor),
+            emptyStack.topAnchor.constraint(equalTo: listEmptyContainer.topAnchor),
+            emptyStack.bottomAnchor.constraint(equalTo: listEmptyContainer.bottomAnchor),
+            listEmptyLabel.widthAnchor.constraint(equalTo: emptyStack.widthAnchor)
         ])
     }
 
@@ -558,40 +1130,101 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         configureSearchAndSort()
         configureList()
 
-        let fullStack = NSStackView(views: [titleLabel, countLabel, controlsRow, sourceLabel, bodyView])
+        let headerLeft = NSStackView(views: [titleLabel, countLabel])
+        headerLeft.orientation = .vertical
+        headerLeft.alignment = .leading
+        headerLeft.spacing = 2
+        headerLeft.translatesAutoresizingMaskIntoConstraints = false
+
+        let historyBadge = InsightBadgeLabel(
+            text: "ALL SONGS",
+            textColor: ExplorerTone.secondaryInk,
+            background: ExplorerTone.detailSurface,
+            font: InsightType.system(9.5, .semibold),
+            horizontalInset: 8, verticalInset: 3
+        )
+        historyBadge.translatesAutoresizingMaskIntoConstraints = false
+        historyBadge.setContentHuggingPriority(.required, for: .horizontal)
+        historyBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let headerRow = NSView()
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(headerLeft)
+        headerRow.addSubview(historyBadge)
+        NSLayoutConstraint.activate([
+            headerLeft.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            headerLeft.topAnchor.constraint(equalTo: headerRow.topAnchor),
+            headerLeft.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
+            headerLeft.trailingAnchor.constraint(lessThanOrEqualTo: historyBadge.leadingAnchor, constant: -10),
+            historyBadge.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            historyBadge.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor)
+        ])
+
+        let fullStack = NSStackView(views: [headerRow, controlsRow, sourceLabel, bodyView])
         fullStack.orientation = .vertical
         fullStack.alignment = .leading
-        fullStack.spacing = 8
+        fullStack.spacing = 9
         fullStack.translatesAutoresizingMaskIntoConstraints = false
-        // Title, count and source remain leading; controls and body fill the card.
-        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        countLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         sourceLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         addSubview(fullStack)
+        fullStack.setCustomSpacing(12, after: sourceLabel)
+
+        let searchMin = searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180)
+        searchMin.priority = NSLayoutConstraint.Priority(499)
+        let bottomEqual = fullStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18)
+        bottomEqual.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
-            fullStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            fullStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            fullStack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            fullStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+            fullStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            fullStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            fullStack.topAnchor.constraint(equalTo: topAnchor, constant: 18),
+            fullStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -18),
+            bottomEqual,
+
+            headerRow.widthAnchor.constraint(equalTo: fullStack.widthAnchor),
             controlsRow.widthAnchor.constraint(equalTo: fullStack.widthAnchor),
             bodyView.widthAnchor.constraint(equalTo: fullStack.widthAnchor),
-            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
+            searchMin,
             searchField.heightAnchor.constraint(equalToConstant: 28)
         ])
     }
 
     private func buildEmptyState() {
+        hasBuiltEmptyState = true
         emptyStateView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(emptyStateView)
-        titleLabel.font = InsightType.system(16, .semibold)
+
+        titleLabel.font = InsightType.system(16.5, .semibold)
         titleLabel.textColor = InsightPalette.graphite
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        emptyStateView.addSubview(titleLabel)
+
+        let privacyBadge = InsightBadgeLabel(
+            text: "LOCAL · PRIVATE",
+            textColor: ExplorerTone.secondaryInk,
+            background: ExplorerTone.detailSurface,
+            font: InsightType.system(9.5, .semibold),
+            horizontalInset: 8, verticalInset: 3
+        )
+        privacyBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        let topRow = NSView()
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+        topRow.addSubview(titleLabel)
+        topRow.addSubview(privacyBadge)
+        emptyStateView.addSubview(topRow)
+
+        let iconWell = NSView()
+        iconWell.wantsLayer = true
+        iconWell.layer?.cornerRadius = 11
+        iconWell.layer?.cornerCurve = .continuous
+        iconWell.layer?.backgroundColor = InsightPalette.violetSoft.cgColor
+        iconWell.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)!)
-        icon.contentTintColor = InsightPalette.violet
-        icon.symbolConfiguration = .init(pointSize: 20, weight: .semibold)
+        icon.contentTintColor = InsightPalette.violetDeep
+        icon.symbolConfiguration = .init(pointSize: 18, weight: .semibold)
         icon.translatesAutoresizingMaskIntoConstraints = false
+        iconWell.addSubview(icon)
 
         emptyStateTitleLabel.font = InsightType.system(16, .semibold)
         emptyStateTitleLabel.textColor = InsightPalette.graphite
@@ -600,9 +1233,37 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         emptyStateTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         emptyStateMessageLabel.font = InsightType.system(12.5, .regular)
-        emptyStateMessageLabel.textColor = InsightPalette.secondary
+        emptyStateMessageLabel.textColor = ExplorerTone.secondaryInk
         emptyStateMessageLabel.maximumNumberOfLines = 0
         emptyStateMessageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let textStack = NSStackView(views: [emptyStateTitleLabel, emptyStateMessageLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 4
+        textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let messageRow = NSStackView(views: [iconWell, textStack])
+        messageRow.orientation = .horizontal
+        messageRow.alignment = .top
+        messageRow.spacing = 14
+        messageRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let pathBox = NSView()
+        pathBox.wantsLayer = true
+        pathBox.layer?.cornerRadius = 10
+        pathBox.layer?.cornerCurve = .continuous
+        pathBox.layer?.backgroundColor = ExplorerTone.detailSurface.cgColor
+        pathBox.translatesAutoresizingMaskIntoConstraints = false
+
+        let pathCaption = NSTextField(labelWithString: "EXPECTED PRIVATE HANDOFF")
+        pathCaption.attributedStringValue = NSAttributedString(string: "EXPECTED PRIVATE HANDOFF", attributes: [
+            .font: InsightType.system(9, .semibold),
+            .foregroundColor: ExplorerTone.mutedInk,
+            .kern: 0.7
+        ])
+        pathCaption.translatesAutoresizingMaskIntoConstraints = false
 
         let pathLabel = NSTextField(labelWithString: "analysis/local/songs.json")
         pathLabel.font = InsightType.digits(12, .semibold)
@@ -610,27 +1271,64 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         pathLabel.isSelectable = true
         pathLabel.lineBreakMode = .byTruncatingMiddle
         pathLabel.setAccessibilityLabel("Expected path \(pathLabel.stringValue)")
+        pathLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [icon, emptyStateTitleLabel, emptyStateMessageLabel, pathLabel])
+        let copyButton = ExplorerCopyButton(
+            title: "Copy",
+            textToCopy: pathLabel.stringValue,
+            accessibilityLabel: "Copy expected song history path"
+        )
+        copyButton.translatesAutoresizingMaskIntoConstraints = false
+
+        pathBox.addSubview(pathCaption)
+        pathBox.addSubview(pathLabel)
+        pathBox.addSubview(copyButton)
+
+        let stack = NSStackView(views: [messageRow, pathBox])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
+        stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         emptyStateView.addSubview(stack)
+
         NSLayoutConstraint.activate([
             emptyStateView.leadingAnchor.constraint(equalTo: leadingAnchor),
             emptyStateView.trailingAnchor.constraint(equalTo: trailingAnchor),
             emptyStateView.topAnchor.constraint(equalTo: topAnchor),
             emptyStateView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            titleLabel.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor, constant: 18),
-            titleLabel.topAnchor.constraint(equalTo: emptyStateView.topAnchor, constant: 16),
-            stack.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: emptyStateView.bottomAnchor, constant: -18),
-            emptyStateTitleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            emptyStateMessageLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            topRow.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor, constant: 20),
+            topRow.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor, constant: -20),
+            topRow.topAnchor.constraint(equalTo: emptyStateView.topAnchor, constant: 18),
+            titleLabel.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
+            titleLabel.topAnchor.constraint(equalTo: topRow.topAnchor),
+            titleLabel.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
+            privacyBadge.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            privacyBadge.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+
+            iconWell.widthAnchor.constraint(equalToConstant: 40),
+            iconWell.heightAnchor.constraint(equalToConstant: 40),
+            icon.centerXAnchor.constraint(equalTo: iconWell.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
+
+            stack.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: topRow.bottomAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: emptyStateView.bottomAnchor, constant: -20),
+            messageRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            pathBox.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            textStack.trailingAnchor.constraint(equalTo: messageRow.trailingAnchor),
+            emptyStateTitleLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+            emptyStateMessageLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+
+            pathCaption.leadingAnchor.constraint(equalTo: pathBox.leadingAnchor, constant: 13),
+            pathCaption.topAnchor.constraint(equalTo: pathBox.topAnchor, constant: 9),
+            pathLabel.leadingAnchor.constraint(equalTo: pathBox.leadingAnchor, constant: 13),
+            pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -10),
+            pathLabel.topAnchor.constraint(equalTo: pathCaption.bottomAnchor, constant: 3),
+            pathLabel.bottomAnchor.constraint(equalTo: pathBox.bottomAnchor, constant: -10),
+            copyButton.trailingAnchor.constraint(equalTo: pathBox.trailingAnchor, constant: -12),
+            copyButton.centerYAnchor.constraint(equalTo: pathBox.centerYAnchor)
         ])
     }
 
@@ -673,8 +1371,13 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
     private func refreshResults(selectFirst: Bool) {
         guard hasBuiltContent, let index else { return }
-        displayedSongs = index.results(query: query, sort: sort)
+        if let prepared {
+            displayedSongs = prepared.results(query: query, sort: sort)
+        } else {
+            displayedSongs = index.results(query: query, sort: sort)
+        }
         let total = index.songs.count
+        clearSearchButton.isHidden = query.isEmpty
 
         if query.isEmpty {
             countLabel.stringValue = "\(total) \(total == 1 ? "song" : "songs") · all songs, beyond top 100"
@@ -686,16 +1389,20 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         if displayedSongs.isEmpty {
             if total == 0 {
                 listEmptyLabel.stringValue = "No songs recorded yet."
+                listEmptyClearButton.isHidden = true
             } else {
                 listEmptyLabel.stringValue = "No songs match \"\(query)\". Search titles and artists across all \(total) songs."
+                listEmptyClearButton.isHidden = query.isEmpty
             }
             listEmptyLabel.isHidden = false
+            listEmptyContainer.isHidden = false
             selectedSongID = nil
             detailView.update(song: nil)
             updateExplorerAccessibility()
             return
         }
         listEmptyLabel.isHidden = true
+        listEmptyContainer.isHidden = true
 
         let row: Int
         if !selectFirst, let selectedSongID,
@@ -736,7 +1443,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             cell = SongListCellView()
             cell.identifier = SongListCellView.identifier
         }
-        cell.configure(song: displayedSongs[row])
+        cell.configure(song: displayedSongs[row], sort: sort, isLast: row == displayedSongs.count - 1)
         return cell
     }
 
@@ -766,8 +1473,6 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     override func layout() {
         super.layout()
         if hasBuiltContent {
-            // Keep the table's single column filling the card width after the
-            // adaptive body switches between side-by-side and stacked layouts.
             listTable.sizeLastColumnToFit()
         }
     }

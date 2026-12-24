@@ -173,6 +173,40 @@ final class DiscoveryModelTests: XCTestCase {
         XCTAssertTrue(DiscoveryPresentation.sourceSummary(trackCount: 1, neighborCount: 1).contains("1 song"))
         XCTAssertTrue(DiscoveryPresentation.sourceSummary(trackCount: 1, neighborCount: 1).contains("1 ranked link"))
     }
+
+    func testAlbumDisambiguationAndExactVersionGroupingNeverCollapsesUnknownCredits() throws {
+        let json = """
+        {"schemaVersion":1,"tracks":[
+          {"id":"h1","title":"Hold Me","artist":"Aurora Lane","album":"Single Edit","neighbors":[{"id":"h2","score":0.8}]},
+          {"id":"h2","title":"  hold  me ","artist":"aurorá   lane","album":"Deluxe LP","neighbors":[{"id":"h1","score":0.8},{"id":"u1","score":0.5}]},
+          {"id":"h3","title":"Hold Me","artist":"Aurora Lane","album":"   ","neighbors":[]},
+          {"id":"u1","title":"Hold Me","artist":null,"album":"Tape A","neighbors":[]},
+          {"id":"u2","title":"hold me","artist":null,"album":"Tape B","neighbors":[]},
+          {"id":"u3","title":"Hold Me","artist":null,"neighbors":[]}
+        ]}
+        """
+        let decoded = try XCTUnwrap(DiscoveryArchive.normalized(JSONDecoder().decode(DiscoveryArchive.self, from: Data(json.utf8))))
+        XCTAssertEqual(decoded.tracks.first(where: { $0.id == "h1" })?.album, "Single Edit")
+        XCTAssertNil(decoded.tracks.first(where: { $0.id == "h3" })?.album)
+        XCTAssertNil(decoded.tracks.first(where: { $0.id == "u3" })?.album)
+
+        // Exact normalized known artist+title collapse into one expandable group preserving all 3 recordings.
+        // Unknown artist credits NEVER collapse even with identical titles.
+        let groups = DiscoveryPresentation.searchGroups(decoded.tracks, query: "hold me")
+        XCTAssertEqual(groups.count, 4) // 1 grouped Aurora Lane + 3 separate unknown-artist entries
+        let knownGroup = try XCTUnwrap(groups.first { $0.tracks.count == 3 })
+        XCTAssertTrue(knownGroup.isGrouped)
+        XCTAssertEqual(knownGroup.tracks.map(\.id), ["h2", "h1", "h3"]) // Deluxe LP, Single Edit, nil album
+        XCTAssertEqual(DiscoveryPresentation.versionLabel(for: knownGroup.tracks[0], index: 0), "Deluxe LP · 2 links")
+        XCTAssertEqual(DiscoveryPresentation.versionLabel(for: knownGroup.tracks[2], index: 2), "Version 3 · 0 links")
+        XCTAssertEqual(DiscoveryPresentation.artistAlbumText(artist: "Aurora Lane", album: "Deluxe LP"), "Aurora Lane · Deluxe LP")
+        XCTAssertEqual(DiscoveryPresentation.artistAlbumText(artist: nil, album: "Tape A"), "Unknown artist · Tape A")
+        XCTAssertEqual(DiscoveryPresentation.artistAlbumText(artist: nil, album: nil), "Unknown artist")
+        // Unknown tracks remain distinct singleton groups.
+        let unknownGroups = groups.filter { $0.representative.artist == nil }
+        XCTAssertEqual(unknownGroups.count, 3)
+        XCTAssertTrue(unknownGroups.allSatisfy { !$0.isGrouped })
+    }
 }
 
 final class DiscoveryViewTests: XCTestCase {
@@ -363,5 +397,69 @@ final class DiscoveryViewTests: XCTestCase {
         view.layoutSubtreeIfNeeded()
         XCTAssertEqual(view.neighborRows[1].artistLabel.stringValue, "Aurora Lane")
         XCTAssertGreaterThan(view.neighborRows[1].artistLabel.frame.width, 0)
+    }
+
+    @MainActor
+    func testNeighborTitlesNeverTruncateToTinyWidthsAndGroupedVersionsExpand() throws {
+        let archive = DiscoveryArchive(schemaVersion: 1, tracks: [
+            DiscoveryTrack(id: "m1", title: "Hold Me Through Midnight", artist: "Aurora Lane", album: "Standard", neighbors: [
+                DiscoveryNeighbor(id: "n1", score: 0.92),
+                DiscoveryNeighbor(id: "n2", score: 0.75)
+            ]),
+            DiscoveryTrack(id: "m2", title: "hold me through midnight", artist: "aurorá lane", album: "Deluxe", neighbors: [
+                DiscoveryNeighbor(id: "n3", score: 0.88)
+            ]),
+            DiscoveryTrack(id: "u1", title: "Hold Me Through Midnight", artist: nil, album: "Demo Tape", neighbors: []),
+            DiscoveryTrack(id: "n1", title: "A Long Song Title For Width Verification", artist: "Glass Harbor", album: "Night Drive", neighbors: [
+                DiscoveryNeighbor(id: "m1", score: 0.92)
+            ]),
+            DiscoveryTrack(id: "n2", title: "Amber Signal", artist: "Moss & Co", album: nil, neighbors: [
+                DiscoveryNeighbor(id: "m1", score: 0.75)
+            ]),
+            DiscoveryTrack(id: "n3", title: "Midnight Echo", artist: "Velvet Echo", album: "Deluxe Bonus", neighbors: [
+                DiscoveryNeighbor(id: "m2", score: 0.88)
+            ])
+        ])
+        let dir = try DiscoveryTestSupport.makeDirectory(archive: archive)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let view = DiscoveryView(snapshotPath: dir.appendingPathComponent("dashboard.json").path)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+
+        view.setSearchQuery("hold me")
+        XCTAssertEqual(view.seedGroups.count, 2) // 1 grouped Aurora Lane + 1 ungrouped unknown artist
+        XCTAssertEqual(view.seedGroupButtons.count, 1)
+        XCTAssertEqual(view.seedButtons.count, 1) // unknown artist stays standalone
+        XCTAssertTrue(view.seedGroupButtons[0].attributedTitle.string.contains("2 versions"))
+
+        // Expand grouped versions and verify Standard and Deluxe remain separately selectable with distinct neighbor lists.
+        view.seedGroupButtons[0].performClick(nil)
+        XCTAssertEqual(view.seedButtons.count, 3) // 1 unknown + 2 expanded versions
+
+        let standardBtn = try XCTUnwrap(view.seedButtons.first { $0.track.id == "m1" })
+        standardBtn.performClick(nil)
+        XCTAssertEqual(view.selectedSeedID, "m1")
+        XCTAssertTrue(view.seedArtistLabel.stringValue.contains("Standard"))
+        XCTAssertEqual(view.neighbors.map(\.track.id), ["n1", "n2"])
+
+        let deluxeBtn = try XCTUnwrap(view.seedButtons.first { $0.track.id == "m2" })
+        deluxeBtn.performClick(nil)
+        XCTAssertEqual(view.selectedSeedID, "m2")
+        XCTAssertTrue(view.seedArtistLabel.stringValue.contains("Deluxe"))
+        XCTAssertEqual(view.neighbors.map(\.track.id), ["n3"])
+
+        // Check neighbor title width on first load and across sidebar-adjusted resizes.
+        view.selectSeed(id: "m1")
+        for size in [NSSize(width: 708, height: 660), NSSize(width: 900, height: 660), NSSize(width: 948, height: 854), NSSize(width: 1140, height: 854)] {
+            window.setContentSize(size)
+            window.contentView?.layoutSubtreeIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            view.document.layoutSubtreeIfNeeded()
+            let row = try XCTUnwrap(view.neighborRows.first)
+            XCTAssertGreaterThan(row.titleLabel.frame.width, 320, "Neighbor title unexpectedly narrow at \(size)")
+            XCTAssertGreaterThan(row.artistLabel.frame.width, 320, "Neighbor artist unexpectedly narrow at \(size)")
+            XCTAssertTrue(row.artistLabel.stringValue.contains("Night Drive"))
+        }
     }
 }

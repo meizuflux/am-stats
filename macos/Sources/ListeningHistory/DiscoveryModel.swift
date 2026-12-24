@@ -11,7 +11,16 @@ struct DiscoveryTrack: Codable, Equatable, Sendable {
     let id: String
     let title: String
     let artist: String?
+    let album: String?
     let neighbors: [DiscoveryNeighbor]
+
+    init(id: String, title: String, artist: String?, album: String? = nil, neighbors: [DiscoveryNeighbor]) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.neighbors = neighbors
+    }
 }
 
 struct DiscoveryArchive: Codable, Equatable, Sendable {
@@ -45,6 +54,7 @@ struct DiscoveryArchive: Codable, Equatable, Sendable {
             let id: String
             let title: String
             let artist: String?
+            let album: String?
             let originalNeighbors: [DiscoveryNeighbor]
         }
 
@@ -62,10 +72,15 @@ struct DiscoveryArchive: Codable, Equatable, Sendable {
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed.isEmpty ? nil : trimmed
             }
+            let album = track.album.flatMap { value -> String? in
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
             prepared.append(PreparedTrack(
                 id: track.id,
                 title: title,
                 artist: artist,
+                album: album,
                 originalNeighbors: track.neighbors
             ))
             titlesByID[track.id] = title
@@ -103,6 +118,7 @@ struct DiscoveryArchive: Codable, Equatable, Sendable {
                 id: track.id,
                 title: track.title,
                 artist: track.artist,
+                album: track.album,
                 neighbors: neighbors
             ))
         }
@@ -117,6 +133,16 @@ struct DiscoveryResolvedNeighbor: Equatable, Sendable {
     let score: Double
 }
 
+/// Groups recordings that share the exact same normalized known artist and title.
+/// Tracks with unknown artist credits are never collapsed into a group.
+struct DiscoverySearchGroup: Equatable, Sendable {
+    let key: String
+    let tracks: [DiscoveryTrack]
+
+    var representative: DiscoveryTrack { tracks[0] }
+    var isGrouped: Bool { tracks.count > 1 }
+}
+
 enum DiscoveryPresentation {
     static let missingCommand = "just discovery"
     static let maxSeedResults = 12
@@ -124,6 +150,14 @@ enum DiscoveryPresentation {
 
     static func artistText(_ artist: String?) -> String {
         artist ?? "Unknown artist"
+    }
+
+    static func artistAlbumText(artist: String?, album: String?) -> String {
+        let base = artistText(artist)
+        guard let album, !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return base
+        }
+        return "\(base) · \(album.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
     static func scoreText(_ score: Double) -> String {
@@ -134,20 +168,87 @@ enum DiscoveryPresentation {
         "\(title) · \(artistText(artist))"
     }
 
+    /// Normalizes a credit or title for exact version grouping:
+    /// trims, collapses internal whitespace, and folds case/diacritics/width.
+    static func normalizedKeyComponent(_ value: String) -> String {
+        let collapsed = value
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        return collapsed.folding(
+            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+            locale: nil
+        )
+    }
+
+    /// Grouping key for a track. Tracks with unknown artist credits always get
+    /// a unique key so distinct unattributed recordings are never collapsed.
+    static func groupKey(for track: DiscoveryTrack) -> String {
+        guard let artist = track.artist?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !artist.isEmpty else {
+            return "id:\(track.id)"
+        }
+        let normArtist = normalizedKeyComponent(artist)
+        let normTitle = normalizedKeyComponent(track.title)
+        return "artist:\(normArtist)|title:\(normTitle)"
+    }
+
     static func matches(_ track: DiscoveryTrack, query: String) -> Bool {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let fields = [track.title, track.artist ?? ""]
+        let normalizedQuery = normalizedKeyComponent(query)
+        guard !normalizedQuery.isEmpty else { return false }
+        let fields = [track.title, track.artist ?? "", track.album ?? ""]
         return fields.contains { field in
-            field.range(
-                of: trimmed,
-                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
-            ) != nil
+            normalizedKeyComponent(field).contains(normalizedQuery)
         }
     }
 
     static func searchResults(_ tracks: [DiscoveryTrack], query: String) -> [DiscoveryTrack] {
         tracks.filter { matches($0, query: query) }
+    }
+
+    /// Returns search matches grouped by exact normalized known artist + title.
+    /// Individual recordings are preserved in deterministic disambiguated order.
+    static func searchGroups(_ tracks: [DiscoveryTrack], query: String) -> [DiscoverySearchGroup] {
+        let matched = searchResults(tracks, query: query)
+        return groupTracks(matched)
+    }
+
+    static func groupTracks(_ tracks: [DiscoveryTrack]) -> [DiscoverySearchGroup] {
+        var order: [String] = []
+        var buckets: [String: [DiscoveryTrack]] = [:]
+        for track in tracks {
+            let key = groupKey(for: track)
+            if buckets[key] == nil {
+                order.append(key)
+                buckets[key] = [track]
+            } else {
+                buckets[key]?.append(track)
+            }
+        }
+        return order.compactMap { key in
+            guard var group = buckets[key] else { return nil }
+            if group.count > 1 {
+                group.sort { lhs, rhs in
+                    let lAlbum = lhs.album ?? ""
+                    let rAlbum = rhs.album ?? ""
+                    if lAlbum.isEmpty != rAlbum.isEmpty { return !lAlbum.isEmpty }
+                    let albumOrder = lAlbum.localizedCaseInsensitiveCompare(rAlbum)
+                    if albumOrder != .orderedSame { return albumOrder == .orderedAscending }
+                    if lhs.neighbors.count != rhs.neighbors.count { return lhs.neighbors.count > rhs.neighbors.count }
+                    return lhs.id < rhs.id
+                }
+            }
+            return DiscoverySearchGroup(key: key, tracks: group)
+        }
+    }
+
+    /// Disambiguating label for an individual recording inside an expanded version group.
+    static func versionLabel(for track: DiscoveryTrack, index: Int) -> String {
+        let neighborCount = track.neighbors.count
+        let neighborText = neighborCount == 1 ? "1 link" : "\(neighborCount) links"
+        if let album = track.album, !album.isEmpty {
+            return "\(album) · \(neighborText)"
+        }
+        return "Version \(index + 1) · \(neighborText)"
     }
 
     static func rankedNeighbors(
