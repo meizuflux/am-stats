@@ -229,6 +229,8 @@ class MetricTests(unittest.TestCase):
         self.assertAlmostEqual(metrics["ndcg_at_10"], 0.5, places=6)
         self.assertAlmostEqual(metrics["catalog_coverage"], 1.0, places=6)
         self.assertEqual(metrics["breakdowns"]["warm"]["support"], 2)
+        self.assertEqual(metrics["warm"], metrics["breakdowns"]["warm"])
+        self.assertEqual(metrics["cold"], metrics["breakdowns"]["cold"])
         self.assertAlmostEqual(
             metrics["breakdowns"]["warm"]["recall_at_10"], 1.0, places=6
         )
@@ -366,6 +368,61 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(report["split"], "test")
         self.assertEqual(report["counts"]["eligible_queries"], 1)
         self.assertEqual(report["models"]["M"]["recall_at_10"], 1.0)
+        self.assertEqual(report["counts"]["fit_split"], "train+validation")
+        self.assertEqual(report["counts"]["train_events"], 3)
+        self.assertEqual(
+            [item.track for item in ranker.fit_calls[0]], ["A", "P", "A"]
+        )
+
+    def test_test_refit_purges_test_boundary_and_reports_warm_cold(self) -> None:
+        train = [
+            listen("A", 0, 0, end_ms=1),
+            listen("OVERLAP_TRAIN", 0, 90, end_ms=120),
+            listen("CROSS", 2, 50, end_ms=51),
+        ]
+        validation = [
+            listen("V", 1, 10, end_ms=11),
+            listen("OVERLAP_VAL", 1, 95, end_ms=200),
+        ]
+        test = [
+            listen("P", 2, 100, end_ms=150),
+            listen("A", 2, 151),
+        ]
+        ranker = RecordingRanker({"P": ["A"]})
+        report = ml_benchmark.evaluate(
+            {"M": ranker},
+            base_split(train, validation, test),
+            split_name="test",
+        )
+        counts = report["counts"]
+        self.assertEqual(counts["train_events"], 2)
+        self.assertEqual(counts["train_catalog"], 2)
+        self.assertEqual(counts["purged_fit_overlap_events"], 2)
+        self.assertEqual(counts["purged_fit_crossing_events"], 1)
+        self.assertEqual(
+            [item.track for item in ranker.fit_calls[0]], ["A", "V"]
+        )
+        metrics = report["models"]["M"]
+        self.assertEqual(metrics["warm"]["support"], 1)
+        self.assertEqual(metrics["cold"]["support"], 0)
+        self.assertEqual(metrics["warm"]["recall_at_10"], 1.0)
+
+        # Validation keeps the original train-only fit protocol.
+        val_ranker = RecordingRanker({"P": ["A"]})
+        val_report = ml_benchmark.evaluate(
+            {"M": val_ranker},
+            base_split(train, validation, test),
+            split_name="validation",
+        )
+        self.assertEqual(val_report["counts"]["fit_split"], "train")
+        self.assertEqual(
+            [item.track for item in val_ranker.fit_calls[0]],
+            ["A", "OVERLAP_TRAIN", "CROSS"],
+        )
+        self.assertEqual(val_report["counts"]["train_events"], 3)
+        self.assertEqual(
+            val_report["counts"]["purged_fit_overlap_events"], 0
+        )
 
 
 class LazyAndCliTests(unittest.TestCase):
