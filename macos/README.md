@@ -2,6 +2,20 @@
 
 Native macOS desktop app built only under `macos/` with Swift 6, AppKit, MetalKit, and Metal. It is a separate production app derived from `.archive/prototypes/swift-metal/` (prototypes have been moved under `.archive/prototypes/`); the prototype remains intact there. No web server is used and no private listening data is bundled.
 
+## Exploring history
+
+Run `just dev` for the debug app. Overview supports ⌘1 through ⌘4 for the preset ranges.
+Years lists calendar years with recorded time. Press ⌘F and enter an artist in the current period.
+An artist filter carries over when that artist appears in the next period. Escape clears it.
+
+For Listening eras, run `just eras` and reopen the app. It reads the optional `eras.json` beside
+`dashboard.json` when recorded totals agree. Regenerate both from the same export since a matching
+total alone cannot establish identical data. Each tile shows the top known artist and its period’s
+activity in 18 equal slices, scaled to that tile’s own peak with square-root compression.
+The dashboard shows all recorded time within the selected dates, including unassigned time.
+A coverage gap starts a separate period. Comparisons show the largest gain in share of total
+recorded time between adjacent eras. Boundaries are exploratory and depend on the analysis settings.
+
 ## Run
 
 From the repository root (or any working directory):

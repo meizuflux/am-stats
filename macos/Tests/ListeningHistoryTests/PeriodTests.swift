@@ -1,0 +1,77 @@
+import AppKit
+import XCTest
+@testable import ListeningHistory
+
+final class PeriodTests: XCTestCase {
+    func testYearOffsetsAndArtistSelection() throws {
+        let rows = [
+            DashboardRow(date: "2023-01-01", artist: "A", genre: "Pop", milliseconds: 1000),
+            DashboardRow(date: "2023-12-31", artist: "B", genre: "Rock", milliseconds: 3000),
+            DashboardRow(date: "2025-01-01", artist: "A", genre: "Pop", milliseconds: 7000)
+        ]
+        let store = DashboardStore(rawRows: rows, endDate: try XCTUnwrap(CivilDate.parseISO("2025-01-01")))
+        let years = ListeningPeriod.years(in: store)
+        XCTAssertEqual(years.map(\.title), ["2023", "2025"])
+        store.selectPeriod(years[0])
+        XCTAssertEqual(store.snapshot.totalMilliseconds, 4000)
+        XCTAssertEqual(store.snapshot.chartBuckets.first?.isoStart, "2023-01-01")
+        XCTAssertEqual(store.snapshot.chartBuckets.last?.isoEnd, "2023-12-31")
+        XCTAssertEqual(store.snapshot.dailySeries.last?.milliseconds, 3000)
+        XCTAssertTrue(store.toggleArtist(named: "B"))
+        XCTAssertEqual(store.snapshot.totalMilliseconds, 3000)
+        store.selectPeriod(years[1])
+        XCTAssertNil(store.selectedArtistIndex)
+        XCTAssertEqual(store.snapshot.totalMilliseconds, 7000)
+        XCTAssertTrue(store.setRange(.allTime))
+        XCTAssertEqual(store.snapshot.totalMilliseconds, 11000)
+        XCTAssertNil(store.period)
+    }
+
+    @MainActor
+    func testEraNavigation() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+        let file = dir.appendingPathComponent("dashboard.json")
+        try FileManager.default.copyItem(at: fixture, to: file)
+        let store = DashboardStore.load(path: file.path)
+        XCTAssertTrue(ListeningPeriod.eras(in: store).isEmpty)
+        let report = """
+        {"validation":{"actual_recorded_ms":7409000},"primary":{"eras_compact":[
+        {"block_start_monday":"2023-12-11","start_monday":"2023-12-11","end_sunday":"2024-01-28","confidence":"low","supported_weeks":7},
+        {"block_start_monday":"2023-12-11","start_monday":"2024-01-29","end_sunday":"2024-03-17","confidence":"medium","supported_weeks":7}]}}
+        """
+        try report.write(to: dir.appendingPathComponent("eras.json"), atomically: true, encoding: .utf8)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 900, height: 680))
+        let content = try XCTUnwrap(window.contentView)
+        let nav = try XCTUnwrap(content.subviews.compactMap { $0 as? HistoryNavigation }.first)
+        nav.tabs.selectedSegment = 2
+        nav.switchSection()
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(nav.previews.arrangedSubviews.count, 2)
+        XCTAssertEqual(store.period?.title, "Era 2")
+        XCTAssertEqual(store.snapshot.endDateISO, "2024-03-15")
+        XCTAssertGreaterThan(nav.previews.frame.height, 60)
+        XCTAssertFalse(nav.insight.isHidden)
+        let first = try XCTUnwrap(nav.previews.arrangedSubviews.first as? NSButton)
+        first.performClick(nil)
+        XCTAssertEqual(store.snapshot.endDateISO, "2024-01-28")
+        XCTAssertTrue(nav.insight.isHidden)
+        let artist = try XCTUnwrap(store.snapshot.rankedArtists.first)
+        nav.artist.stringValue = artist.name
+        XCTAssertTrue(nav.artist.sendAction(nav.artist.action, to: nav.artist.target))
+        XCTAssertEqual(store.selectedArtistIndex, artist.index)
+        controller.clearArtistFilter()
+        nav.tabs.selectedSegment = 1
+        nav.switchSection()
+        XCTAssertEqual(store.period?.title, "2024")
+        controller.setRange(.days7)
+        XCTAssertTrue(nav.previews.isHidden)
+        XCTAssertEqual(nav.tabs.selectedSegment, 0)
+    }
+}

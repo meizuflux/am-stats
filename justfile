@@ -23,6 +23,10 @@ run *args:
 dashboard:
     uv run --project analysis python analysis/dashboard.py --input temp --output analysis/local/dashboard.json
 
+# Generate the optional Listening eras timeline from the export.
+eras:
+    uv run --project analysis python analysis/eras.py
+
 # Run all Python and Swift tests.
 test: test-python test-swift
 

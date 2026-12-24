@@ -227,6 +227,7 @@ final class DashboardStore {
     private let artistIndexByName: [String: Int]
     private let dayMetadataCache: [CivilDate]
 
+    private(set) var period: ListeningPeriod?
     private(set) var selectedRange: TimeRange = .days30
     private(set) var selectedArtistIndex: Int?
     private(set) var snapshot: DashboardSnapshot
@@ -397,7 +398,8 @@ final class DashboardStore {
 
     @discardableResult
     func setRange(_ range: TimeRange) -> Bool {
-        guard range != selectedRange else { return false }
+        guard range != selectedRange || period != nil else { return false }
+        period = nil
         selectedRange = range
 
         // Clear the selected artist if they have zero recorded time in the new window.
@@ -439,6 +441,7 @@ final class DashboardStore {
     @discardableResult
     func reset() -> Bool {
         guard !isDefaultState else { return false }
+        period = nil
         selectedRange = .days30
         selectedArtistIndex = nil
         recompute()
@@ -462,7 +465,20 @@ final class DashboardStore {
         FormatSupport.roundedMinutes(milliseconds: computeTotalMilliseconds(for: range))
     }
 
+    func selectPeriod(_ value: ListeningPeriod) {
+        guard value.days.lowerBound >= allTimeStartDayNumber, value.days.upperBound <= endDayNumber else { return }
+        period = value
+        selectedRange = .allTime
+        if let artist = selectedArtistIndex, !entries.contains(where: {
+            $0.artistIndex == artist && value.days.contains(endDayNumber - $0.daysAgo)
+        }) {
+            selectedArtistIndex = nil
+        }
+        recompute()
+    }
+
     private func recompute() {
+        let end = period?.days.upperBound ?? endDayNumber
         snapshot = Self.buildSnapshot(
             entries: entries,
             artistNames: artistNames,
@@ -471,13 +487,14 @@ final class DashboardStore {
             genreIsUnknown: genreIsUnknown,
             artistPrimaryGenreIndex: artistPrimaryGenreIndex,
             artistIndexByName: artistIndexByName,
-            endDate: endDate,
-            endDayNumber: endDayNumber,
-            allTimeStartDayNumber: allTimeStartDayNumber,
-            allTimeDayCount: allTimeDayCount,
+            endDate: CivilDate.fromDayNumber(end),
+            endDayNumber: end,
+            allTimeStartDayNumber: period?.days.lowerBound ?? allTimeStartDayNumber,
+            allTimeDayCount: period?.days.count ?? allTimeDayCount,
             dayMetadataCache: dayMetadataCache,
             range: selectedRange,
-            selectedArtistIndex: selectedArtistIndex
+            selectedArtistIndex: selectedArtistIndex,
+            endOffset: endDayNumber - end
         )
     }
 
@@ -495,7 +512,8 @@ final class DashboardStore {
         allTimeDayCount: Int,
         dayMetadataCache: [CivilDate],
         range: TimeRange,
-        selectedArtistIndex: Int?
+        selectedArtistIndex: Int?,
+        endOffset: Int = 0
     ) -> DashboardSnapshot {
         let dayCount = range.isAllTime ? allTimeDayCount : range.dayCount
         let startDayNumber = range.startDayNumber(endDayNumber: endDayNumber, earliestDayNumber: allTimeStartDayNumber)
@@ -516,7 +534,7 @@ final class DashboardStore {
 
         // Entries are sorted oldest -> newest, so each day's rows are contiguous.
         for entry in entries {
-            let daysAgo = entry.daysAgo
+            let daysAgo = entry.daysAgo - endOffset
             guard daysAgo >= 0 && daysAgo < dayCount else { continue }
             let daySlot = (dayCount - 1) - daysAgo // 0 = oldest, dayCount-1 = endDate
 
@@ -548,7 +566,7 @@ final class DashboardStore {
 
         for slot in 0..<dayCount {
             let daysAgo = (dayCount - 1) - slot
-            let civil = dayMetadataCache[daysAgo]
+            let civil = dayMetadataCache[daysAgo + endOffset]
             let totalMs = dailyMilliseconds[slot]
             if totalMs > 0 { activeDays += 1 }
             if totalMs > maxDailyMilliseconds { maxDailyMilliseconds = totalMs }
@@ -799,7 +817,7 @@ final class DashboardStore {
             accumulators.reserveCapacity(chartGranularity == .month ? dayCount / 28 + 2 : dayCount / 365 + 2)
             for slot in 0..<dayCount {
                 let daysAgo = (dayCount - 1) - slot
-                let civil = dayMetadataCache[daysAgo]
+                let civil = dayMetadataCache[daysAgo + endOffset]
                 let key = chartGranularity == .month
                     ? String(format: "%04d-%02d", civil.year, civil.month)
                     : String(format: "%04d", civil.year)

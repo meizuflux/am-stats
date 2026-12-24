@@ -49,6 +49,12 @@ final class DashboardWindow: NSWindow {
     var onShortcut: ((DashboardShortcutCommand) -> Bool)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "f",
+           let nav = contentView?.subviews.compactMap({ $0 as? HistoryNavigation }).first {
+            nav.artist.selectText(nil)
+            return true
+        }
         if let shortcut = DashboardShortcuts.command(for: event), onShortcut?(shortcut) == true {
             return true
         }
@@ -84,7 +90,7 @@ final class DashboardWindowController: NSWindowController {
     )
 
     // KPI cards
-    private let kpiTotal = KpiCardView(title: "PROVISIONAL RECORDED TIME", accent: true)
+    private let kpiTotal = KpiCardView(title: "RECORDED TIME", accent: true)
     private let kpiArtists = KpiCardView(title: "UNIQUE ARTISTS", accent: false)
     private let kpiAverage = KpiCardView(title: "DAILY AVERAGE", accent: false)
     private let kpiPeak = KpiCardView(title: "PEAK DAY", accent: false)
@@ -114,6 +120,8 @@ final class DashboardWindowController: NSWindowController {
     // Menu hook to keep Reset menu item enabled state synced
     weak var resetMenuItem: NSMenuItem?
 
+    private lazy var navigation = HistoryNavigation(store: store)
+    private let heading = NSTextField(labelWithString: "Overview")
     private let scrollView = NSScrollView()
     private let scrollDocument = FlippedView()
 
@@ -126,7 +134,7 @@ final class DashboardWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "Listening History — Recorded Time (AppKit + Metal)"
+        window.title = "Listening History"
         window.appearance = NSAppearance(named: .aqua)
         window.backgroundColor = Theme.canvas
         window.minSize = NSSize(width: 900, height: 660)
@@ -288,6 +296,23 @@ final class DashboardWindowController: NSWindowController {
         content.wantsLayer = true
         content.layer?.backgroundColor = Theme.canvas.cgColor
 
+        navigation.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(navigation)
+        navigation.onPeriod = { [weak self] period in
+            guard let self else { return }
+            if let period {
+                self.store.selectPeriod(period)
+            } else {
+                self.store.reset()
+            }
+            self.render(self.store.snapshot)
+            self.scrollDocument.scroll(.zero)
+        }
+        navigation.onArtist = { [weak self] index in
+            guard let self else { return }
+            if self.store.selectedArtistIndex != index { self.toggleArtist(index: index) }
+            self.scrollDocument.scroll(.zero)
+        }
         scrollView.hasHorizontalScroller = false
         scrollView.horizontalScrollElasticity = .none
         scrollView.verticalScrollElasticity = .none
@@ -317,6 +342,8 @@ final class DashboardWindowController: NSWindowController {
 
         let mainStack = NSStackView(views: [
             headerSection,
+            navigation.previews,
+            navigation.insight,
             kpiSection,
             chartCard,
             bottomSection
@@ -330,7 +357,12 @@ final class DashboardWindowController: NSWindowController {
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: content.topAnchor),
+            navigation.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            navigation.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            navigation.topAnchor.constraint(equalTo: content.topAnchor),
+            scrollView.topAnchor.constraint(equalTo: navigation.bottomAnchor),
+            navigation.insight.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            navigation.previews.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
 
             scrollDocument.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
@@ -370,29 +402,12 @@ final class DashboardWindowController: NSWindowController {
     }
 
     private func makeHeaderSection() -> NSView {
-        let badge = BrandBadgeView()
-        badge.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            badge.widthAnchor.constraint(equalToConstant: 40),
-            badge.heightAnchor.constraint(equalToConstant: 40)
-        ])
-
-        let titleLabel = NSTextField(labelWithString: "Listening History")
-        titleLabel.attributedStringValue = NSAttributedString(
-            string: "Listening History",
-            attributes: [
-                .font: FontSupport.system(size: 23, weight: .bold),
-                .foregroundColor: Theme.textPrimary,
-                .kern: -0.4
-            ]
-        )
-
-        let frameworkPill = PillBadgeView(text: "AppKit & Metal")
-
-        let titleRow = NSStackView(views: [titleLabel, frameworkPill])
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .centerY
-        titleRow.spacing = 9
+        heading.font = .systemFont(ofSize: 25, weight: .bold)
+        heading.textColor = Theme.textPrimary
+        heading.lineBreakMode = .byTruncatingTail
+        filterChip.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
+        filterChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        filterChip.cell?.lineBreakMode = .byTruncatingTail
 
         spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         spanLabel.textColor = Theme.textSecondary
@@ -412,15 +427,13 @@ final class DashboardWindowController: NSWindowController {
         subtitleRow.alignment = .centerY
         subtitleRow.spacing = 6
 
-        let leftTextStack = NSStackView(views: [titleRow, subtitleRow])
+        let leftTextStack = NSStackView(views: [heading, subtitleRow])
         leftTextStack.orientation = .vertical
         leftTextStack.alignment = .leading
         leftTextStack.spacing = 3
 
-        let leftGroup = NSStackView(views: [badge, leftTextStack])
-        leftGroup.orientation = .horizontal
-        leftGroup.alignment = .centerY
-        leftGroup.spacing = 12
+        let leftGroup = leftTextStack
+
 
         // Native NSSegmentedControl for time range selection
         rangeControl.target = self
@@ -430,7 +443,7 @@ final class DashboardWindowController: NSWindowController {
         rangeControl.font = FontSupport.system(size: 12, weight: .medium)
         rangeControl.selectedSegmentBezelColor = Theme.raspberry
         for i in 0..<TimeRange.allCases.count {
-            rangeControl.setWidth(76, forSegment: i)
+            rangeControl.setWidth(68, forSegment: i)
         }
         rangeControl.selectedSegment = 1 // 30 Days default
         rangeControl.setAccessibilityLabel("Time range")
@@ -726,11 +739,18 @@ final class DashboardWindowController: NSWindowController {
 
     private func render(_ s: DashboardSnapshot) {
         // Header
-        if s.range.isAllTime {
-            spanLabel.stringValue = "\(s.dateSpanLabel) · All time · \(s.dayCount) days"
+        navigation.update(s)
+        rangeControl.isHidden = store.period != nil
+        heading.stringValue = store.period.map { $0.kind == .year ? "Your \($0.title)" : "\($0.title)   ·   \($0.span)" } ?? "Overview"
+        subtitleTail.stringValue = store.period?.note ?? "Recorded time"
+        if let period = store.period {
+            spanLabel.stringValue = period.kind == .year ? period.span : "Exploratory"
+        } else if s.range.isAllTime {
+            spanLabel.stringValue = s.dateSpanLabel
         } else {
-            spanLabel.stringValue = "\(s.dateSpanLabel) · Last \(s.dayCount) days"
+            spanLabel.stringValue = s.dateSpanLabel
         }
+        subtitleSep.isHidden = s.selectedArtist != nil
         if let artist = s.selectedArtist {
             subtitleTail.isHidden = true
             filterChip.setArtist(artist)
@@ -794,7 +814,7 @@ final class DashboardWindowController: NSWindowController {
         }
 
         // Adaptive Metal Bar Chart (daily, monthly, or yearly buckets)
-        let chartBaseTitle = "\(s.chartGranularity.titleAdjective) Recorded Time"
+        let chartBaseTitle = "\(s.chartGranularity.titleAdjective) listening"
         chartTitleLabel.stringValue = s.selectedArtist.map { "\(chartBaseTitle) · \($0)" } ?? chartBaseTitle
         chartSubtitleLabel.stringValue = "Recorded time per \(s.chartGranularity.noun) — hover any \(s.chartGranularity.noun) for details"
         minutesAxisLabel.stringValue = s.chartGranularity == .day ? "Minutes" : "Minutes / \(s.chartGranularity.noun)"
