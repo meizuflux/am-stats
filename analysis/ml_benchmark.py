@@ -309,12 +309,20 @@ def _evaluate_ranker(
         len(recommended_union) / len(train_tracks) if train_tracks else 0.0
     )
     result = _query_metrics(records)
+    warm_metrics = _query_metrics(
+        [record for record in records if record[2]]
+    )
+    cold_metrics = _query_metrics(
+        [record for record in records if not record[2]]
+    )
     result.update(
         {
             "cutoff": cutoff,
             "catalog_coverage": round(coverage, 6),
             "novelty": _mean(novelty_values),
             "recommendation_count": recommendation_count,
+            "warm": warm_metrics,
+            "cold": cold_metrics,
             "repeat_targets": {
                 "support": repeat_support,
                 "hits_at_10": repeat_hits,
@@ -337,12 +345,8 @@ def _evaluate_ranker(
                 ),
             },
             "breakdowns": {
-                "warm": _query_metrics(
-                    [record for record in records if record[2]]
-                ),
-                "cold": _query_metrics(
-                    [record for record in records if not record[2]]
-                ),
+                "warm": warm_metrics,
+                "cold": cold_metrics,
                 "autoplay_off": _query_metrics(
                     [record for record in records if record[3]]
                 ),
@@ -350,6 +354,36 @@ def _evaluate_ranker(
         }
     )
     return result
+
+
+def _fit_events_for_split(
+    split: SplitResult, split_name: str
+) -> tuple[list[Listen], int, int]:
+    """Return fitting events plus purged crossing-session/overlap counts.
+
+    Validation keeps the train-only protocol. The explicit final test split
+    refits on train+validation after purging events whose session crosses into
+    test or whose time interval overlaps test (the boundary purge).
+    """
+    if split_name == "validation":
+        return list(split.train), 0, 0
+    heldout = list(split.test)
+    test_sessions = {item.session for item in heldout}
+    candidates = [
+        item
+        for item in list(split.train) + list(split.validation)
+        if item.session not in test_sessions
+    ]
+    purged_crossing = (
+        len(split.train) + len(split.validation) - len(candidates)
+    )
+    test_index = _overlap_starts(heldout)
+    fitted = [
+        item for item in candidates if not _overlaps(test_index, item)
+    ]
+    purged_overlap = len(candidates) - len(fitted)
+    fitted.sort(key=_chrono_key)
+    return fitted, purged_crossing, purged_overlap
 
 
 def evaluate(
@@ -361,7 +395,9 @@ def evaluate(
 ) -> dict[str, Any]:
     if split_name not in {"validation", "test"}:
         raise ValueError("split must be 'validation' or 'test'")
-    train = list(split.train)
+    train, purged_fit_crossing, purged_fit_overlap = _fit_events_for_split(
+        split, split_name
+    )
     heldout = (
         list(split.validation)
         if split_name == "validation"
@@ -395,9 +431,14 @@ def evaluate(
         "cutoff": cutoff,
         "counts": {
             "input_events": split.input_events,
-            "train_events": len(split.train),
+            "fit_split": (
+                "train" if split_name == "validation" else "train+validation"
+            ),
+            "train_events": len(train),
             "validation_events": len(split.validation),
             "test_events": len(split.test),
+            "purged_fit_crossing_events": purged_fit_crossing,
+            "purged_fit_overlap_events": purged_fit_overlap,
             "purged_crossing_sessions": split.purged_crossing_sessions,
             "purged_crossing_events": split.purged_crossing_events,
             "purged_training_overlap_events": (
@@ -525,9 +566,17 @@ def main(argv: list[str] | None = None) -> int:
         metrics = report["models"][name]
         repeat = metrics["repeat_targets"]
         different = metrics["different_targets"]
+        warm = metrics["warm"]
+        cold = metrics["cold"]
         print(
             f"{name}: recall@10={metrics['recall_at_10']:.6f} "
             f"ndcg@10={metrics['ndcg_at_10']:.6f} "
+            f"warm_recall@10={warm['recall_at_10']:.6f} "
+            f"warm_ndcg@10={warm['ndcg_at_10']:.6f} "
+            f"warm_support={warm['support']} "
+            f"cold_recall@10={cold['recall_at_10']:.6f} "
+            f"cold_ndcg@10={cold['ndcg_at_10']:.6f} "
+            f"cold_support={cold['support']} "
             f"coverage={metrics['catalog_coverage']:.6f} "
             f"novelty={metrics['novelty']:.6f} support={metrics['support']} "
             f"repeat_support={repeat['support']} "
