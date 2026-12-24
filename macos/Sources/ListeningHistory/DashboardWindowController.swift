@@ -164,6 +164,7 @@ final class DashboardWindowController: NSWindowController {
     private var replayHost: NSView?
     private var statisticsHost: NSView?
     private var discoveryHost: NSView?
+    private var sectionHostConstraints: [ObjectIdentifier: [NSLayoutConstraint]] = [:]
     private var pendingReplayPeriod: String?
 
     private(set) lazy var navigation = HistoryNavigation(store: store)
@@ -1140,11 +1141,11 @@ final class DashboardWindowController: NSWindowController {
         let showDashboard = (section == .overview || section == .years)
         utilityBar.isHidden = !showDashboard
         scrollView.isHidden = !showDashboard
-        erasHost?.isHidden = (section != .eras)
-        insightsHost?.isHidden = (section != .insights)
-        replayHost?.isHidden = (section != .replay)
-        statisticsHost?.isHidden = (section != .statistics)
-        discoveryHost?.isHidden = (section != .discovery)
+        setHost(erasHost, visible: section == .eras)
+        setHost(insightsHost, visible: section == .insights)
+        setHost(replayHost, visible: section == .replay)
+        setHost(statisticsHost, visible: section == .statistics)
+        setHost(discoveryHost, visible: section == .discovery)
 
         switch section {
         case .overview, .years:
@@ -1190,12 +1191,33 @@ final class DashboardWindowController: NSWindowController {
     private func pin(_ child: NSView, to host: NSView) {
         child.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(child)
-        NSLayoutConstraint.activate([
+        let constraints = [
             child.leadingAnchor.constraint(equalTo: host.leadingAnchor),
             child.trailingAnchor.constraint(equalTo: host.trailingAnchor),
             child.topAnchor.constraint(equalTo: host.topAnchor),
             child.bottomAnchor.constraint(equalTo: host.bottomAnchor)
-        ])
+        ]
+        sectionHostConstraints[ObjectIdentifier(host)] = constraints
+        if !host.isHidden {
+            NSLayoutConstraint.activate(constraints)
+        }
+    }
+
+    /// Hidden section hosts must not contribute their child view's minimum
+    /// width to the window. Only the active section's pin constraints stay
+    /// active; cached hidden views keep their state without participating in
+    /// layout until revisited.
+    private func setHost(_ host: NSView?, visible: Bool) {
+        guard let host else { return }
+        host.isHidden = !visible
+        let constraints = sectionHostConstraints[ObjectIdentifier(host)] ?? []
+        guard !constraints.isEmpty else { return }
+        let active = constraints.contains { $0.isActive }
+        if visible && !active {
+            NSLayoutConstraint.activate(constraints)
+        } else if !visible && active {
+            NSLayoutConstraint.deactivate(constraints)
+        }
     }
 
     private func makeEraPeriod(for era: ListeningErasReport.Era) -> ListeningPeriod? {

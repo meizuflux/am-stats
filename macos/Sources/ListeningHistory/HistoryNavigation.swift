@@ -168,6 +168,8 @@ final class SidebarItemButton: NSButton {
     }
 
     private var iconLeadingConstraint: NSLayoutConstraint?
+    private var captionLeadingConstraint: NSLayoutConstraint?
+    private var captionTrailingConstraint: NSLayoutConstraint?
 
     override var isEnabled: Bool {
         didSet { updateAppearance() }
@@ -204,6 +206,10 @@ final class SidebarItemButton: NSButton {
 
         let iconLeading = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10)
         iconLeadingConstraint = iconLeading
+        let captionLeading = captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9)
+        let captionTrailing = captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8)
+        captionLeadingConstraint = captionLeading
+        captionTrailingConstraint = captionTrailing
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 32),
@@ -213,8 +219,8 @@ final class SidebarItemButton: NSButton {
             iconView.widthAnchor.constraint(equalToConstant: 18),
             iconView.heightAnchor.constraint(equalToConstant: 18),
 
-            captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
-            captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            captionLeading,
+            captionTrailing,
             captionLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
@@ -225,6 +231,8 @@ final class SidebarItemButton: NSButton {
 
     private func updateLayoutMode() {
         captionLabel.isHidden = isCollapsed
+        captionLeadingConstraint?.isActive = !isCollapsed
+        captionTrailingConstraint?.isActive = !isCollapsed
         iconLeadingConstraint?.constant = isCollapsed ? 10 : 10
         toolTip = isCollapsed ? section.title : (toolTip ?? section.toolTipText)
     }
@@ -516,29 +524,51 @@ final class HistoryNavigation: NSView {
         let targetWidth = collapsed ? Self.collapsedWidth : Self.expandedWidth
         brandBadge.isHidden = collapsed
         brandTitle.isHidden = collapsed
-        brandTitleLeadingConstraint?.isActive = !collapsed
-        brandTitleTrailingConstraint?.isActive = !collapsed
-        collapseTrailingConstraint?.isActive = !collapsed
-        collapseCenterXConstraint?.isActive = collapsed
         libraryHeader.isHidden = collapsed
         exploreHeader.isHidden = collapsed
         libraryHeader.alphaValue = collapsed ? 0 : 1
         exploreHeader.alphaValue = collapsed ? 0 : 1
-        for button in sectionButtons {
-            button.isCollapsed = collapsed
-        }
         let shouldAnimate = animated
             && window?.isVisible == true
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if shouldAnimate {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.18
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                self.widthConstraint?.animator().constant = targetWidth
+
+        func setWidth() {
+            if shouldAnimate {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.18
+                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    self.widthConstraint?.animator().constant = targetWidth
+                }
+            } else {
+                widthConstraint?.constant = targetWidth
             }
+        }
+
+        if collapsed {
+            // Remove expanded-only constraints before shrinking, then collapse
+            // section captions so their leading/trailing constraints are inactive
+            // while the available width is only 56pt.
+            brandTitleLeadingConstraint?.isActive = false
+            brandTitleTrailingConstraint?.isActive = false
+            collapseTrailingConstraint?.isActive = false
+            collapseCenterXConstraint?.isActive = true
+            for button in sectionButtons {
+                button.isCollapsed = true
+            }
+            setWidth()
+            if !shouldAnimate { superview?.layoutSubtreeIfNeeded() }
         } else {
-            widthConstraint?.constant = targetWidth
-            superview?.layoutSubtreeIfNeeded()
+            // Grow back to the expanded width before reactivating expanded-only
+            // constraints, avoiding transient conflicts with the collapsed header.
+            setWidth()
+            collapseCenterXConstraint?.isActive = false
+            collapseTrailingConstraint?.isActive = true
+            brandTitleLeadingConstraint?.isActive = true
+            brandTitleTrailingConstraint?.isActive = true
+            for button in sectionButtons {
+                button.isCollapsed = false
+            }
+            if !shouldAnimate { superview?.layoutSubtreeIfNeeded() }
         }
         onSidebarCollapsedChanged?(collapsed)
     }

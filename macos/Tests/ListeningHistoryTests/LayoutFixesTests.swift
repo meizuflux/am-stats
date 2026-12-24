@@ -446,6 +446,278 @@ final class LayoutFixesTests: XCTestCase {
         }
     }
 
+    // MARK: N1 - Statistics Rankings compact search and empty state
+
+    @MainActor
+    func testStatisticsRankingsSearchAndEmptyPeriodStayCompact() throws {
+        _ = NSApplication.shared
+        let base = StatisticsTestSupport.archive()
+        let empty = StatisticsPeriod(
+            key: "2024-02", firstDay: "2024-02-01", lastDay: "2024-02-29",
+            plays: 0, skips: 0, milliseconds: 0, activeDays: 0, artists: [], songs: []
+        )
+        let latest = StatisticsPeriod(
+            key: "2024-03", firstDay: "2024-03-01", lastDay: "2024-03-15",
+            plays: 2, skips: 0, milliseconds: 1_000, activeDays: 1,
+            artists: [StatisticsRank(name: "Observatory Artist", plays: 1, skips: 0, milliseconds: 500)],
+            songs: [StatisticsRank(name: "Observatory Song", plays: 1, skips: 0, milliseconds: 500)]
+        )
+        let archive = StatisticsArchive(schemaVersion: 1, through: "2024-03-15", periods: [base.periods[1], empty, latest])
+        let view = StatisticsView(archive: archive, sourcePath: "/tmp/dashboard.json", loadSongsAsync: false)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        XCTAssertNil(view.missingStateView)
+        view.layoutSubtreeIfNeeded()
+
+        let stack = try XCTUnwrap(view.document.subviews.compactMap { $0 as? NSStackView }.first)
+        let modeContainer = try XCTUnwrap(stack.arrangedSubviews.last)
+        let searchRow = try XCTUnwrap(view.searchField.superview)
+
+        func assertCompact(_ state: String) {
+            view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(searchRow.frame.height, 28, accuracy: 1, "Search row stretched in \(state)")
+            XCTAssertLessThan(modeContainer.frame.height, 320, "Mode area stretched in \(state)")
+            XCTAssertLessThan(stack.frame.height, 700, "Content stack stretched in \(state)")
+            XCTAssertLessThanOrEqual(stack.frame.maxY, view.document.frame.height - 80, "Content pinned to viewport bottom in \(state)")
+            let searchRect = view.searchField.convert(view.searchField.bounds, to: view.document)
+            let cardsRect = view.cardsRow.convert(view.cardsRow.bounds, to: view.document)
+            let gap = cardsRect.minY - searchRect.maxY
+            XCTAssertGreaterThan(gap, 0, "Cards overlapped search row in \(state)")
+            XCTAssertLessThan(gap, 70, "Giant gap between search row and cards in \(state): \(gap)")
+            XCTAssertLessThanOrEqual(view.cardsRow.frame.maxX, view.document.frame.width + 0.5)
+        }
+
+        view.setSearchQuery("Observatory")
+        assertCompact("search")
+
+        view.selectPeriod(key: "2024-02")
+        assertCompact("empty period")
+        XCTAssertTrue(view.artistsCard.emptyLabel.isHidden == false)
+
+        view.setSearchQuery("")
+        assertCompact("cleared search")
+    }
+
+    // MARK: N2 - Discovery long-text search cannot widen the window
+
+    @MainActor
+    func testDiscoveryLongTitleSearchStaysWithinWindowWidth() throws {
+        _ = NSApplication.shared
+        let longTitle = "The Extraordinarily Long Song Title That Keeps Going and Going Without Any Pause Part One of Many"
+        let longArtist = "An Extraordinarily Long Ensemble Name Featuring Many Guest Musicians"
+        let longAlbum = "A Deluxe Edition With An Extraordinarily Long Album Subtitle"
+        let archive = DiscoveryArchive(schemaVersion: 1, tracks: [
+            DiscoveryTrack(id: "a", title: longTitle, artist: longArtist, album: longAlbum, neighbors: [
+                DiscoveryNeighbor(id: "b", score: 0.9)
+            ]),
+            DiscoveryTrack(id: "b", title: "Short Song", artist: "Short Artist", neighbors: [
+                DiscoveryNeighbor(id: "a", score: 0.8)
+            ])
+        ])
+        let dir = try DiscoveryTestSupport.makeDirectory(archive: archive)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let view = DiscoveryView(snapshotPath: dir.appendingPathComponent("dashboard.json").path)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+
+        func assertFits(_ width: CGFloat, _ state: String) {
+            window.setContentSize(NSSize(width: width, height: 660))
+            window.contentView?.layoutSubtreeIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            view.document.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(window.frame.width, width + 1, "Window widened in \(state)")
+            XCTAssertLessThanOrEqual(view.fittingSize.width, width + 0.5, "View minimum width exceeded \(Int(width)) in \(state)")
+            XCTAssertEqual(view.document.frame.width, view.scrollView.contentView.bounds.width, accuracy: 1, "Document width mismatch in \(state)")
+            XCTAssertLessThanOrEqual(view.document.frame.width, width + 0.5, "Document overflow in \(state)")
+        }
+
+        // Quick-seed pills also must not inflate the window for long titles.
+        for width in [1140.0, 900.0, 708.0] { assertFits(CGFloat(width), "initial") }
+
+        view.setSearchQuery("Extraordinarily Long")
+        XCTAssertEqual(view.seedMatchCount, 1)
+        for width in [1140.0, 900.0, 708.0] {
+            assertFits(CGFloat(width), "search \(Int(width))")
+            let button = try XCTUnwrap(view.seedButtons.first)
+            let titleRect = try XCTUnwrap(button.cell?.titleRect(forBounds: button.bounds))
+            let attributed = button.attributedTitle
+            XCTAssertLessThanOrEqual(attributed.size().width, titleRect.width + 0.5)
+            XCTAssertTrue(attributed.string.hasSuffix("…"), "Expected tail ellipsis for long seed result")
+            XCTAssertLessThanOrEqual(button.frame.width, view.document.frame.width + 0.5)
+            XCTAssertTrue(try XCTUnwrap(button.toolTip).contains(longTitle))
+            XCTAssertTrue(try XCTUnwrap(button.accessibilityLabel()).contains(longTitle))
+        }
+    }
+
+    // MARK: N3 - Eras/Years width and hidden-host isolation
+
+    private func minimalErasJSON(expectedMilliseconds: Int64) -> String {
+        """
+        {
+          "schema_version": 1,
+          "validation": {"actual_recorded_ms": \(expectedMilliseconds)},
+          "primary": {
+            "eras_compact": [
+              {"block_start_monday":"2024-01-01","start_monday":"2024-01-01","end_sunday":"2024-02-25","confidence":"high","supported_weeks":8},
+              {"block_start_monday":"2024-01-01","start_monday":"2024-02-26","end_sunday":"2024-03-15","confidence":"medium","supported_weeks":3}
+            ],
+            "coverage": {"observed_weeks": 11, "supported_weeks": 11, "unsupported_weeks": 0},
+            "blocks": [
+              {
+                "block_index": 0,
+                "start_monday": "2024-01-01",
+                "eras": [
+                  {
+                    "era_index": 0,
+                    "start_monday": "2024-01-01",
+                    "end_sunday": "2024-02-25",
+                    "supported_weeks": 8,
+                    "plays": 200,
+                    "duration_ms": 2000000,
+                    "confidence": "high",
+                    "confidence_reasons": ["support=yes", "boundary_stability=yes"],
+                    "artist_concentration": {"unknown_share": 0.05, "hhi_known": 0.18, "effective_known": 5.5, "top1_known_share": 0.42, "top_known_artist": "Artist A", "top_known_artist_share": 0.42},
+                    "genre_concentration": {"unknown_share": 0.02, "hhi_known": 0.25, "top_known_genre": "Genre A", "top_known_genre_share": 0.50},
+                    "uncertainty": {"metrics": {"effective_artists": {"low": 4.2, "high": 6.8}, "top1_artist_share": {"low": 0.31, "high": 0.52}}},
+                    "evidence": {"prior_boundary": null, "note": "first era in block"},
+                    "drivers_vs_prior": null,
+                    "representative_tracks": [{"track_ref": "track-001", "linked_artist": "Artist A", "plays": 12, "duration_ms": 180000}]
+                  },
+                  {
+                    "era_index": 1,
+                    "start_monday": "2024-02-26",
+                    "end_sunday": "2024-03-15",
+                    "supported_weeks": 3,
+                    "plays": 90,
+                    "duration_ms": 1500000,
+                    "confidence": "medium",
+                    "confidence_reasons": ["support=yes", "boundary_stability=no"],
+                    "artist_concentration": {"unknown_share": 0.08, "hhi_known": 0.26, "effective_known": 3.8, "top1_known_share": 0.55, "top_known_artist": "Artist B", "top_known_artist_share": 0.55},
+                    "genre_concentration": {"unknown_share": 0.03, "hhi_known": 0.22, "top_known_genre": "Genre B", "top_known_genre_share": 0.44},
+                    "uncertainty": {"metrics": {"effective_artists": {"low": 2.9, "high": 4.9}, "unknown_artist_share": {"low": 0.04, "high": 0.12}}},
+                    "evidence": {"prior_boundary": {"start_monday": "2024-02-26", "recovery_exact": 0.75, "recovery_near": 0.9}, "hellinger_artist_vs_prior": 0.1234, "hellinger_genre_vs_prior": 0.0567},
+                    "drivers_vs_prior": {
+                      "hellinger_artist": 0.1234, "hellinger_genre": 0.0567,
+                      "artist_drivers": {"candidates_tested": 12, "significant_q_0_1": 2, "min_abs_delta_pp": 0.5, "unknown_share_delta_pp": 0.30,
+                        "rising": [{"name":"Artist B","delta_pp":8.2,"ci_low_pp":2.1,"ci_high_pp":14.3,"q_value":0.031,"prev_plays":14,"cur_plays":44,"chronological_sign_consistent":true}],
+                        "falling": [{"name":"Artist A","delta_pp":-6.5,"ci_low_pp":-11.0,"ci_high_pp":-2.0,"q_value":0.045,"prev_plays":50,"cur_plays":18,"chronological_sign_consistent":true}]},
+                      "genre_drivers": {"candidates_tested": 6, "significant_q_0_1": 1, "min_abs_delta_pp": 0.5, "unknown_share_delta_pp": 0.10,
+                        "rising": [{"name":"Genre B","delta_pp":5.0,"ci_low_pp":1.0,"ci_high_pp":9.0,"q_value":0.08,"prev_plays":8,"cur_plays":28,"chronological_sign_consistent":false}], "falling": []}
+                    },
+                    "representative_tracks": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+        """
+    }
+
+    @MainActor
+    func testErasAndYearsFit900AndHiddenHostsDoNotPoisonLaterSections() throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let total = DashboardStore.load(path: dashboard).computeTotalMilliseconds(for: .allTime)
+        try Data(minimalErasJSON(expectedMilliseconds: total).utf8)
+            .write(to: dir.appendingPathComponent("eras.json"))
+        let report = try XCTUnwrap(ListeningErasReport.load(beside: dashboard, expectedRecordedMilliseconds: total))
+        XCTAssertEqual(report.eras.count, 2)
+
+        // Standalone at 708pt (the 900 expanded detail width) with the long wrapping note.
+        let standalone = ListeningErasView(report: report)
+        let (w, _) = InsightTestSupport.host(standalone, size: NSSize(width: 708, height: 660))
+        defer { w.close() }
+        standalone.layoutSubtreeIfNeeded()
+        standalone.document.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(standalone.fittingSize.width, 708.5)
+        XCTAssertEqual(standalone.document.frame.width, standalone.scrollView.contentView.bounds.width, accuracy: 1)
+        if let stack = standalone.document.subviews.compactMap({ $0 as? NSStackView }).first {
+            XCTAssertLessThanOrEqual(stack.frame.maxX, standalone.document.bounds.width + 0.5)
+        }
+
+        // Controller: visiting Eras then other sections must keep the 900pt shell.
+        let controller = DashboardWindowController(store: DashboardStore.load(path: dashboard))
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        window.setContentSize(NSSize(width: 900, height: 660))
+        content.layoutSubtreeIfNeeded()
+        let nav = controller.navigation
+
+        for section in [HistorySection.eras, .insights, .replay, .statistics, .discovery, .overview, .years, .eras] {
+            nav.select(section)
+            content.layoutSubtreeIfNeeded()
+            XCTAssertEqual(nav.frame.width, HistoryNavigation.expandedWidth, accuracy: 1)
+            XCTAssertLessThanOrEqual(window.frame.width, 901, "Window widened on \(section)")
+            XCTAssertLessThanOrEqual(content.frame.width, 900.5, "Content overflow on \(section)")
+            XCTAssertLessThanOrEqual(content.fittingSize.width, 900.5, "Content minimum width grew on \(section)")
+            let detail = try XCTUnwrap(content.subviews.first { $0 !== nav })
+            XCTAssertLessThanOrEqual(detail.frame.maxX, 900.5, "Detail pane clipped on \(section)")
+            if section == .eras {
+                XCTAssertEqual(controller.erasView?.report.eras.count, 2)
+            }
+        }
+
+        // Collapsing the sidebar gives the sections more room and must not overflow either.
+        nav.setSidebarCollapsed(true, animated: false)
+        for section in [HistorySection.years, .eras, .insights] {
+            nav.select(section)
+            content.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(window.frame.width, 901)
+            XCTAssertLessThanOrEqual(content.frame.width, 900.5)
+            XCTAssertLessThanOrEqual(content.fittingSize.width, 900.5)
+            XCTAssertEqual(nav.frame.width, HistoryNavigation.collapsedWidth, accuracy: 1)
+        }
+    }
+
+    @MainActor
+    func testYearsWithLongDateRangeFits900ExpandedAndCollapsed() throws {
+        _ = NSApplication.shared
+        let dir = try temporaryDirectory("years-width")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var rows: [[String: Any]] = []
+        let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
+        let end = CivilDate(year: 2026, month: 10, day: 29).dayNumber
+        var day = start
+        while day <= end {
+            rows.append([
+                "date": CivilDate.fromDayNumber(day).isoString,
+                "artist": "Long Artist Name That Is Quite Long For Rows",
+                "genre": "Long Genre Name",
+                "milliseconds": 60_000
+            ])
+            day += 1
+        }
+        let json: [String: Any] = ["schemaVersion": 1, "endDate": "2026-10-29", "rows": rows]
+        try JSONSerialization.data(withJSONObject: json).write(to: dir.appendingPathComponent("dashboard.json"))
+        let controller = DashboardWindowController(store: DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path))
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        window.setContentSize(NSSize(width: 900, height: 660))
+        content.layoutSubtreeIfNeeded()
+        let nav = controller.navigation
+
+        nav.select(.years)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(nav.currentSection, .years)
+        XCTAssertGreaterThanOrEqual(nav.previews.arrangedSubviews.count, 3)
+        XCTAssertLessThanOrEqual(window.frame.width, 901)
+        XCTAssertLessThanOrEqual(content.frame.width, 900.5)
+        XCTAssertLessThanOrEqual(content.fittingSize.width, 900.5)
+        XCTAssertLessThanOrEqual(nav.previews.frame.maxX, content.bounds.width + 0.5)
+
+        nav.setSidebarCollapsed(true, animated: false)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(window.frame.width, 901)
+        XCTAssertLessThanOrEqual(content.frame.width, 900.5)
+        XCTAssertLessThanOrEqual(content.fittingSize.width, 900.5)
+        XCTAssertLessThanOrEqual(nav.previews.frame.maxX, content.bounds.width + 0.5)
+    }
+
     // MARK: L1 - Insights period strip affordance
 
     @MainActor

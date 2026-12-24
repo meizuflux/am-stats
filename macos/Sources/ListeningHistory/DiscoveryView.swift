@@ -304,11 +304,17 @@ final class DiscoverySeedResultButton: NSButton {
         setAccessibilityLabel("Seed \(track.title), \(artist)\(track.album.map { ", album \($0)" } ?? "")")
         setAccessibilityHelp("Uses this song as the seed for ranked similar songs.")
         translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentHuggingPriority(.defaultLow, for: .horizontal)
         heightAnchor.constraint(equalToConstant: indented ? 32 : 36).isActive = true
         applyBackground()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 1, height: contentIndent == 14 ? 32 : 36)
+    }
 
     override func layout() {
         super.layout()
@@ -505,11 +511,17 @@ final class DiscoverySeedGroupButton: NSButton {
         setAccessibilityLabel("\(rep.title), \(artist), \(group.tracks.count) versions, \(isExpanded ? "expanded" : "collapsed")")
         setAccessibilityHelp("Activates to show or hide individual recordings matching this artist and title.")
         translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentHuggingPriority(.defaultLow, for: .horizontal)
         heightAnchor.constraint(equalToConstant: 36).isActive = true
         applyBackground(containsSelectedSeed: containsSelectedSeed)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 1, height: 36)
+    }
 
     private func applyBackground(containsSelectedSeed: Bool) {
         if containsSelectedSeed {
@@ -573,13 +585,17 @@ private final class DiscoveryStarterPillButton: NSButton {
         toolTip = "Explore neighbors of \(DiscoveryPresentation.trackLabel(title: track.title, artist: track.artist))"
         setAccessibilityLabel("Try seed \(track.title), \(DiscoveryPresentation.artistText(track.artist))")
         translatesAutoresizingMaskIntoConstraints = false
+        cell?.lineBreakMode = .byTruncatingTail
+        cell?.wraps = false
+        cell?.truncatesLastVisibleLine = true
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
-        return NSSize(width: base.width + 20, height: 26)
+        return NSSize(width: min(base.width + 20, 220), height: 26)
     }
 
     override func resetCursorRects() {

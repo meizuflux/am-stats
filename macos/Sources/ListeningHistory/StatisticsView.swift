@@ -1565,7 +1565,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             clearSearchButton.trailingAnchor.constraint(lessThanOrEqualTo: scopeBadge.leadingAnchor, constant: -10),
             scopeBadge.trailingAnchor.constraint(equalTo: searchRow.trailingAnchor),
             scopeBadge.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
-            searchRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 28)
+            searchRow.heightAnchor.constraint(equalToConstant: 28)
         ])
 
         artistsCard.translatesAutoresizingMaskIntoConstraints = false
@@ -1592,6 +1592,12 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         rankingsContainer.translatesAutoresizingMaskIntoConstraints = false
         rankingsRow.translatesAutoresizingMaskIntoConstraints = false
         cardsRow.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.setContentHuggingPriority(.required, for: .vertical)
+        modeContentContainer.setContentHuggingPriority(.required, for: .vertical)
+        rankingsContainer.setContentHuggingPriority(.required, for: .vertical)
+        rankingsRow.setContentHuggingPriority(.required, for: .vertical)
+        searchRow.setContentHuggingPriority(.required, for: .vertical)
+        cardsRow.setContentHuggingPriority(.required, for: .vertical)
         rankingsContainer.addSubview(rankingsRow)
         rankingsContainer.addSubview(cardsRow)
         NSLayoutConstraint.activate([
@@ -1641,9 +1647,13 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         let fill = contentStack.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -56)
         fill.priority = .defaultHigh
         fill.isActive = true
-        let contentBottom = contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28)
-        contentBottom.priority = .init(200)
-        contentBottom.isActive = true
+        // Keep content top-aligned at its natural height. The required
+        // `contentStack.bottom <= document.bottom - 28` above lets the scroll
+        // document grow for long lists without stretching short search/empty
+        // results to fill the viewport.
+        let docFill = document.heightAnchor.constraint(equalTo: scrollView.contentView.heightAnchor)
+        docFill.priority = .init(200)
+        docFill.isActive = true
 
         installModeContent(mode, scrollToTop: false)
     }
