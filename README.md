@@ -1,0 +1,49 @@
+# am-stats
+
+Local, single-user listening history research repository. It contains a Swift/AppKit + Metal
+macOS app under `macos/` and local Python analysis scripts under `analysis/`. Everything is
+local-only: no network requests, no background tracker, and no personal data is committed.
+
+## Prerequisites
+
+- `fish`, `just`, `uv`, and Python 3.13 (used through `uv run --project analysis python`)
+- macOS 14+ with full Xcode installed at `/Applications/Xcode.app` for Swift tests/builds
+  (`just` sets `DEVELOPER_DIR` to that developer dir when it is present)
+
+## Commands
+
+Run recipes from the repository root. `just` with no arguments lists all recipes.
+
+```sh
+just                       # list recipes
+just analyze               # regenerate history, library, and dashboard reports
+just dashboard             # regenerate analysis/local/dashboard.json only
+just history               # regenerate analysis/local/history.{json,md}
+just library               # regenerate analysis/local/library.{json,md}
+just run                   # build/launch macos/run.command; generates dashboard if missing
+just run /abs/path.json    # launch with an explicit snapshot
+just verify                # run the real app --verify against analysis/local/dashboard.json
+just test                  # all Python and Swift tests
+just test-python           # test-dashboard + test-history + test-library
+just test-dashboard        # synthetic dashboard handoff tests
+just test-history          # synthetic history tests
+just test-library          # synthetic library tests
+just test-swift            # Swift package tests
+```
+
+`just run` only generates the default snapshot when it is missing and no explicit snapshot is
+given. The app displays the shared snapshot path if the file is missing or invalid.
+
+## Data placement and privacy
+
+- `temp/` holds the extracted local Apple Music export (ignored; keep it local).
+- `analysis/local/` holds private generated reports and the shared `dashboard.json` snapshot
+  (ignored by git). Never commit, paste, or share its rows, names, or identifiers.
+- `.archive/prototypes/` holds retired prototypes kept for reference; the production app lives
+  only under `macos/`.
+- Python scripts and `--verify` print aggregate counts/diagnostics only. Test recipes use
+  synthetic fixtures and never require or write the real snapshot.
+- Neither the justfile nor the recipes perform network requests, cleanup, or deletion of private
+  snapshots/reports. `macos/run.command` rebuilds its own `.build/ListeningHistory.app` bundle.
+
+See `analysis/README.md`, `analysis/methods.md`, and `macos/README.md` for method and app details.

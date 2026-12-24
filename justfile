@@ -1,0 +1,71 @@
+# Local development recipes for am-stats. No network access or private data is
+# sent anywhere by these recipes; reports write only under ignored paths.
+
+set shell := ["fish", "-c"]
+
+# List available recipes.
+[default]
+default:
+    @just --list
+
+# Launch the macOS app (builds the shared snapshot from temp/ first if missing).
+run *args:
+    @if test -z '{{args}}'; and not test -e analysis/local/dashboard.json; uv run --project analysis python analysis/dashboard.py; end
+    macos/run.command {{args}}
+
+# Regenerate the private grouped dashboard handoff (analysis/local/dashboard.json).
+dashboard:
+    uv run --project analysis python analysis/dashboard.py --input temp --output analysis/local/dashboard.json
+
+# Run all Python and Swift tests.
+test: test-python test-swift
+
+# Run all Python tests (synthetic fixtures only).
+test-python: test-dashboard test-history test-library
+
+# Run the dashboard handoff unit tests.
+test-dashboard:
+    uv run --project analysis python analysis/test_dashboard.py
+
+# Run the history analysis unit tests.
+test-history:
+    uv run --project analysis python analysis/test_history.py
+
+# Run the library analysis unit tests.
+test-library:
+    uv run --project analysis python analysis/test_library.py
+
+# Run the Swift package tests (uses local full Xcode developer tools if present).
+test-swift:
+    #!/usr/bin/env fish
+    set -l xcode /Applications/Xcode.app/Contents/Developer
+    if test -d $xcode; and not set -q DEVELOPER_DIR
+        set -gx DEVELOPER_DIR $xcode
+    end
+    cd macos
+    swift test
+
+# Regenerate the private history report (analysis/local/history.{json,md}).
+history:
+    uv run --project analysis python analysis/history.py --input temp --output-prefix analysis/local/history
+
+# Regenerate the private library report (analysis/local/library.{json,md}).
+library:
+    uv run --project analysis python analysis/library.py --input temp --output-dir analysis/local
+
+# Regenerate all Python reports: history, library, and dashboard handoff.
+analyze: history library dashboard
+
+# Verify the real app against the shared private snapshot (aggregate output only).
+verify:
+    #!/usr/bin/env fish
+    set -l xcode /Applications/Xcode.app/Contents/Developer
+    if test -d $xcode; and not set -q DEVELOPER_DIR
+        set -gx DEVELOPER_DIR $xcode
+    end
+    set -l snapshot analysis/local/dashboard.json
+    if not test -f $snapshot
+        echo "Missing $snapshot; run 'just analyze' first." >&2
+        exit 1
+    end
+    macos/run.command --verify (pwd)/$snapshot
