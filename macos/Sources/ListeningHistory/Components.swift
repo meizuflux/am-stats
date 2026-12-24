@@ -19,6 +19,11 @@ final class BrandBadgeView: NSView {
         NSSize(width: 24, height: 24)
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let rect = bounds
@@ -66,10 +71,9 @@ final class PillBadgeView: NSView {
     init(text: String) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Theme.raspberryTint.cgColor
         layer?.cornerCurve = .continuous
-        layer?.borderColor = Theme.raspberryBorder.withAlphaComponent(0.85).cgColor
         layer?.borderWidth = 0.75
+        applyAppearance()
 
         label.stringValue = text
         label.font = FontSupport.system(size: 10.5, weight: .semibold)
@@ -87,6 +91,17 @@ final class PillBadgeView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        let appearance = effectiveAppearance
+        layer?.backgroundColor = appearance.resolvedCGColor(Theme.raspberryTint)
+        layer?.borderColor = appearance.resolvedCGColor(Theme.raspberryBorder.withAlphaComponent(0.85))
     }
 
     override func layout() {
@@ -154,9 +169,15 @@ final class FilterChipButton: NSButton {
             background = Theme.raspberryTint
             border = Theme.raspberryBorder.withAlphaComponent(0.85)
         }
-        layer?.backgroundColor = background.cgColor
-        layer?.borderColor = border.cgColor
+        let appearance = effectiveAppearance
+        layer?.backgroundColor = appearance.resolvedCGColor(background)
+        layer?.borderColor = appearance.resolvedCGColor(border)
         layer?.borderWidth = 0.75
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
     }
 
     override func updateTrackingAreas() {
@@ -244,21 +265,26 @@ final class AccentButton: NSButton {
     }
 
     private func updateAppearance() {
+        let appearance = effectiveAppearance
         let color: NSColor
         if isEnabled && activeStyle {
             color = Theme.raspberryDeep
             let highlight = isPressed || isHovered
-            layer?.backgroundColor = (isPressed
+            let background = isPressed
                 ? Theme.raspberryBorder.withAlphaComponent(0.85)
-                : highlight ? Theme.raspberryTint.withAlphaComponent(0.78) : Theme.raspberryTint).cgColor
-            layer?.borderColor = Theme.raspberryBorder.cgColor
+                : highlight ? Theme.raspberryTint.withAlphaComponent(0.78) : Theme.raspberryTint
+            layer?.backgroundColor = appearance.resolvedCGColor(background)
+            layer?.borderColor = appearance.resolvedCGColor(Theme.raspberryBorder)
             layer?.borderWidth = 0.75
         } else if isEnabled {
             color = Theme.textSecondary
-            layer?.backgroundColor = (isPressed
+            let background: NSColor = isPressed
                 ? Theme.controlSurfacePressed
-                : isHovered ? Theme.controlSurfaceHover : NSColor.clear).cgColor
-            layer?.borderColor = (isHovered ? Theme.borderSubtle : NSColor.clear).cgColor
+                : isHovered ? Theme.controlSurfaceHover : NSColor.clear
+            layer?.backgroundColor = appearance.resolvedCGColor(background)
+            layer?.borderColor = isHovered
+                ? appearance.resolvedCGColor(Theme.borderSubtle)
+                : NSColor.clear.cgColor
             layer?.borderWidth = isHovered ? 0.5 : 0
         } else {
             color = Theme.textTertiary.withAlphaComponent(0.55)
@@ -273,6 +299,11 @@ final class AccentButton: NSButton {
                 .foregroundColor: color
             ]
         )
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
     }
 
     override func updateTrackingAreas() {
@@ -350,6 +381,11 @@ final class LegendSwatchView: NSView {
         case .solidBar: return NSSize(width: 8, height: 8)
         case .dashedLine: return NSSize(width: 14, height: 4)
         }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -519,12 +555,14 @@ final class QuietMetricView: NSView {
 final class HairlineView: NSView {
     enum Axis { case horizontal, vertical }
     private let axis: Axis
+    private let color: NSColor
 
     init(axis: Axis, color: NSColor = Theme.hairline) {
         self.axis = axis
+        self.color = color
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = color.cgColor
+        applyAppearance()
         translatesAutoresizingMaskIntoConstraints = false
         if axis == .horizontal {
             heightAnchor.constraint(equalToConstant: 1).isActive = true
@@ -534,4 +572,13 @@ final class HairlineView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        layer?.backgroundColor = effectiveAppearance.resolvedCGColor(color)
+    }
 }

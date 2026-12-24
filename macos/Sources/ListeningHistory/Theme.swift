@@ -16,16 +16,41 @@ enum Theme {
     static let hairline = NSColor(hex: 0xE6E4DC)
     static let axisBaseline = NSColor(hex: 0xD8D5CC)
 
-    // Shell materials and control surfaces
-    static let sidebarGlassTint = NSColor(hex: 0xF3F2ED, alpha: 0.62)
-    static let sidebarGlassSelected = NSColor(hex: 0xE8E4FA, alpha: 0.94)
-    static let sidebarGlassHover = NSColor(hex: 0xEAE8E1, alpha: 0.82)
-    static let controlSurface = NSColor(hex: 0xFFFFFF)
-    static let controlSurfaceHover = NSColor(hex: 0xF4F2FB)
-    static let controlSurfacePressed = NSColor(hex: 0xE9E4F9)
-    static let controlGlassTint = NSColor(hex: 0xFFFFFF, alpha: 0.34)
-    static let inactiveSurface = NSColor(hex: 0xEFEDE6)
-    static let focusRing = NSColor(hex: 0x5B3FD9, alpha: 0.72)
+    // Shell materials and control surfaces (appearance-adaptive)
+    static func adaptive(
+        light: UInt32,
+        dark: UInt32,
+        lightAlpha: CGFloat = 1,
+        darkAlpha: CGFloat = 1
+    ) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.isDarkAppearance
+            return NSColor(
+                hex: isDark ? dark : light,
+                alpha: isDark ? darkAlpha : lightAlpha
+            )
+        }
+    }
+
+    static let sidebarGlassTint = adaptive(
+        light: 0xF3F2ED, dark: 0x2C2C31, lightAlpha: 0.62, darkAlpha: 0.55
+    )
+    static let sidebarGlassSelected = adaptive(
+        light: 0xE8E4FA, dark: 0x3B3366, lightAlpha: 0.94, darkAlpha: 0.88
+    )
+    static let sidebarGlassHover = adaptive(
+        light: 0xEAE8E1, dark: 0x38383D, lightAlpha: 0.82, darkAlpha: 0.72
+    )
+    static let controlSurface = adaptive(light: 0xFFFFFF, dark: 0x2A2A2E)
+    static let controlSurfaceHover = adaptive(light: 0xF4F2FB, dark: 0x34343A)
+    static let controlSurfacePressed = adaptive(light: 0xE9E4F9, dark: 0x40395E)
+    static let controlGlassTint = adaptive(
+        light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.34, darkAlpha: 0.10
+    )
+    static let inactiveSurface = adaptive(light: 0xEFEDE6, dark: 0x262629)
+    static let focusRing = adaptive(
+        light: 0x5B3FD9, dark: 0x9C8CFA, lightAlpha: 0.72, darkAlpha: 0.85
+    )
 
     // Ink colors
     static let textPrimary = NSColor(hex: 0x16161B)
@@ -99,6 +124,7 @@ enum Theme {
     static let cardShadowOpacity: Float = 0.025
     static let cardShadowRadius: CGFloat = 8
     static let cardShadowOffset = CGSize(width: 0, height: -2)
+    static let cardShadowColor = adaptive(light: 0x16161B, dark: 0x000000)
 }
 
 extension NSColor {
@@ -133,27 +159,41 @@ final class CardView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        configureLayer()
+        applyAppearance()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
-        configureLayer()
+        applyAppearance()
     }
 
-    private func configureLayer() {
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        applyAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
         guard let layer else { return }
+        let appearance = effectiveAppearance
         let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        layer.backgroundColor = Theme.surface.cgColor
+        let isDark = appearance.isDarkAppearance
+        layer.backgroundColor = appearance.resolvedCGColor(Theme.surface)
         layer.cornerRadius = Theme.cardCornerRadius
         layer.cornerCurve = .continuous
-        layer.borderColor = (increasedContrast ? Theme.borderStrong : Theme.borderSubtle).cgColor
+        let border = increasedContrast ? Theme.borderStrong : Theme.borderSubtle
+        layer.borderColor = appearance.resolvedCGColor(border)
         layer.borderWidth = increasedContrast ? 1.0 : 0.75
-        layer.shadowColor = Theme.textPrimary.cgColor
-        layer.shadowOpacity = Theme.cardShadowOpacity
-        layer.shadowRadius = Theme.cardShadowRadius
+        layer.shadowColor = appearance.resolvedCGColor(Theme.cardShadowColor)
+        layer.shadowOpacity = isDark ? 0.26 : Theme.cardShadowOpacity
+        layer.shadowRadius = isDark ? 12 : Theme.cardShadowRadius
         layer.shadowOffset = Theme.cardShadowOffset
         layer.masksToBounds = false
     }

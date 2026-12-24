@@ -12,8 +12,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .aqua)
-
         let store = DashboardStore.load(path: snapshotPath ?? "")
         let controller = DashboardWindowController(store: store)
         self.windowController = controller
@@ -199,7 +197,6 @@ if options.verify {
 if let captureDir = options.captureDir {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
-    NSApp.appearance = NSAppearance(named: .aqua)
     let store = DashboardStore.load(path: options.snapshotPath ?? "")
     if let err = store.loadError {
         fputs("ERROR: \(err)\n", stderr)

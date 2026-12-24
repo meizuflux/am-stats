@@ -61,6 +61,11 @@ final class PeriodTile: NSButton {
     private let detail: String
     var selected = false { didSet { needsDisplay = true } }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     init(period: ListeningPeriod, store: DashboardStore) {
         let first = CivilDate.fromDayNumber(period.days.lowerBound)
         let last = CivilDate.fromDayNumber(period.days.upperBound)
@@ -239,6 +244,7 @@ final class SidebarItemButton: NSButton {
     }
 
     private func updateAppearance() {
+        let appearance = effectiveAppearance
         if !isEnabled {
             layer?.backgroundColor = NSColor.clear.cgColor
             layer?.borderColor = nil
@@ -251,18 +257,20 @@ final class SidebarItemButton: NSButton {
         }
         setAccessibilitySelected(isSelectedItem)
         if isSelectedItem {
-            layer?.backgroundColor = (isPressed
+            let background = isPressed
                 ? Theme.raspberryBorder.withAlphaComponent(0.75)
-                : Theme.sidebarGlassSelected).cgColor
-            layer?.borderColor = Theme.raspberryBorder.withAlphaComponent(0.9).cgColor
+                : Theme.sidebarGlassSelected
+            layer?.backgroundColor = appearance.resolvedCGColor(background)
+            layer?.borderColor = appearance.resolvedCGColor(Theme.raspberryBorder.withAlphaComponent(0.9))
             layer?.borderWidth = 0.75
             iconView.contentTintColor = Theme.raspberryDeep
             captionLabel.textColor = Theme.raspberryDeep
             captionLabel.font = FontSupport.system(size: 13, weight: .semibold)
         } else if isHovered || isPressed {
-            layer?.backgroundColor = (isPressed
+            let background = isPressed
                 ? Theme.sidebarHover.withAlphaComponent(0.95)
-                : Theme.sidebarGlassHover).cgColor
+                : Theme.sidebarGlassHover
+            layer?.backgroundColor = appearance.resolvedCGColor(background)
             layer?.borderColor = nil
             layer?.borderWidth = 0
             iconView.contentTintColor = Theme.textPrimary
@@ -276,6 +284,11 @@ final class SidebarItemButton: NSButton {
             captionLabel.textColor = Theme.textSecondary
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
     }
 
     override func updateTrackingAreas() {

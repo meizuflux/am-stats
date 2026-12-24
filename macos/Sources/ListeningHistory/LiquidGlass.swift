@@ -1,6 +1,26 @@
 import AppKit
 import QuartzCore
 
+// MARK: - Appearance resolution
+
+extension NSAppearance {
+    /// True for dark appearances, including high-contrast variants.
+    var isDarkAppearance: Bool {
+        bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    /// Resolves a (possibly dynamic) `NSColor` against this appearance for layer snapshots.
+    func resolvedCGColor(_ color: NSColor) -> CGColor {
+        var resolved = color.cgColor
+        performAsCurrentDrawingAppearance { resolved = color.cgColor }
+        return resolved
+    }
+
+    func resolvedColor(_ color: NSColor) -> NSColor {
+        NSColor(cgColor: resolvedCGColor(color)) ?? color
+    }
+}
+
 // MARK: - Policy (pure, testable)
 
 /// Which visual surface the shell should draw for a material request.
@@ -113,6 +133,7 @@ final class LiquidGlassSurfaceView: NSView {
     private(set) var effectiveSurfaceKind: LiquidGlassSurfaceKind = .solidFallback
     private(set) var installedGlassView: NSView?
     private(set) var installedEffectView: NSVisualEffectView?
+    private var glassEffectView: NSView?
 
     init(configuration: Configuration) {
         self.configuration = configuration
@@ -144,6 +165,11 @@ final class LiquidGlassSurfaceView: NSView {
         refreshSurface()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearanceColors()
+    }
+
     func refreshSurface() {
         applySurface(kind: LiquidGlassPolicy.currentSurfaceKind())
     }
@@ -154,6 +180,7 @@ final class LiquidGlassSurfaceView: NSView {
         installedEffectView?.removeFromSuperview()
         installedGlassView = nil
         installedEffectView = nil
+        glassEffectView = nil
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.borderColor = nil
         layer?.borderWidth = 0
@@ -161,13 +188,8 @@ final class LiquidGlassSurfaceView: NSView {
         layer?.masksToBounds = configuration.cornerRadius > 0
 
         effectiveSurfaceKind = kind
-        let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        let borderColor = increaseContrast
-            ? (configuration.fallbackBorderColor == nil ? nil : Theme.borderStrong)
-            : configuration.fallbackBorderColor
-        let borderWidth = increaseContrast
-            ? max(1.0, configuration.fallbackBorderWidth)
-            : configuration.fallbackBorderWidth
+        let appearance = effectiveAppearance
+        let resolvedBorder = resolvedFallbackBorder()
 
         switch kind {
         case .glass:
@@ -197,7 +219,7 @@ final class LiquidGlassSurfaceView: NSView {
                 host = glass
             }
             glass.cornerRadius = configuration.cornerRadius
-            glass.tintColor = configuration.tintColor
+            glass.tintColor = configuration.tintColor.map { appearance.resolvedColor($0) }
             glass.style = configuration.style == .clear ? .clear : .regular
             if #available(macOS 27.0, *) {
                 glass.effectIsInteractive = configuration.interactive
@@ -211,6 +233,7 @@ final class LiquidGlassSurfaceView: NSView {
                 host.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
             installedGlassView = host
+            glassEffectView = glass
             effectiveSurfaceKind = .glass
 
         case .translucentFallback:
@@ -230,9 +253,9 @@ final class LiquidGlassSurfaceView: NSView {
                 effect.topAnchor.constraint(equalTo: topAnchor),
                 effect.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
-            if let border = borderColor, borderWidth > 0 {
-                layer?.borderColor = border.cgColor
-                layer?.borderWidth = borderWidth
+            if let (border, width) = resolvedBorder {
+                layer?.borderColor = appearance.resolvedCGColor(border)
+                layer?.borderWidth = width
                 layer?.cornerRadius = configuration.cornerRadius
                 layer?.cornerCurve = .continuous
                 layer?.masksToBounds = configuration.cornerRadius > 0
@@ -241,14 +264,116 @@ final class LiquidGlassSurfaceView: NSView {
             effectiveSurfaceKind = .translucentFallback
 
         case .solidFallback:
-            layer?.backgroundColor = configuration.fallbackColor.cgColor
+            layer?.backgroundColor = appearance.resolvedCGColor(configuration.fallbackColor)
             layer?.cornerRadius = configuration.cornerRadius
             layer?.cornerCurve = .continuous
-            if let border = borderColor, borderWidth > 0 {
-                layer?.borderColor = border.cgColor
-                layer?.borderWidth = borderWidth
+            if let (border, width) = resolvedBorder {
+                layer?.borderColor = appearance.resolvedCGColor(border)
+                layer?.borderWidth = width
             }
             effectiveSurfaceKind = .solidFallback
         }
+    }
+
+    private func resolvedFallbackBorder() -> (NSColor, CGFloat)? {
+        guard configuration.fallbackBorderColor != nil, configuration.fallbackBorderWidth > 0 else {
+            return nil
+        }
+        let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let color = increaseContrast ? Theme.borderStrong : configuration.fallbackBorderColor!
+        let width = increaseContrast
+            ? max(1.0, configuration.fallbackBorderWidth)
+            : configuration.fallbackBorderWidth
+        return (color, width)
+    }
+
+    private func updateAppearanceColors() {
+        let appearance = effectiveAppearance
+        switch effectiveSurfaceKind {
+        case .glass:
+            if #available(macOS 26.0, *), let glass = glassEffectView as? NSGlassEffectView {
+                glass.tintColor = configuration.tintColor.map { appearance.resolvedColor($0) }
+            }
+        case .translucentFallback:
+            if let (border, width) = resolvedFallbackBorder() {
+                layer?.borderColor = appearance.resolvedCGColor(border)
+                layer?.borderWidth = width
+            }
+        case .solidFallback:
+            layer?.backgroundColor = appearance.resolvedCGColor(configuration.fallbackColor)
+            if let (border, width) = resolvedFallbackBorder() {
+                layer?.borderColor = appearance.resolvedCGColor(border)
+                layer?.borderWidth = width
+            }
+        }
+    }
+}
+
+// MARK: - Appearance-aware layer-backed shell view
+
+/// A plain `NSView` whose layer colors are resolved from dynamic `NSColor`s and
+/// re-applied whenever the effective appearance changes.
+final class AppearanceAwareLayerView: NSView {
+    var backgroundColorProvider: (() -> NSColor?)? {
+        didSet { applyAppearance() }
+    }
+    var borderColorProvider: (() -> NSColor?)? {
+        didSet { applyAppearance() }
+    }
+    var borderWidth: CGFloat = 0 {
+        didSet { applyAppearance() }
+    }
+    var cornerRadius: CGFloat = 0 {
+        didSet { applyAppearance() }
+    }
+    /// Optional hook run after appearance-dependent colors are updated.
+    var onAppearanceChange: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        applyAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+        onAppearanceChange?()
+    }
+
+    override func layout() {
+        super.layout()
+        applyAppearance()
+    }
+
+    func applyAppearance() {
+        guard let layer else { return }
+        let appearance = effectiveAppearance
+        if let color = backgroundColorProvider?() {
+            layer.backgroundColor = appearance.resolvedCGColor(color)
+        } else {
+            layer.backgroundColor = nil
+        }
+        if let border = borderColorProvider?(), borderWidth > 0 {
+            layer.borderColor = appearance.resolvedCGColor(border)
+            layer.borderWidth = borderWidth
+        } else {
+            layer.borderColor = nil
+            layer.borderWidth = 0
+        }
+        layer.cornerRadius = cornerRadius
+        layer.cornerCurve = .continuous
     }
 }

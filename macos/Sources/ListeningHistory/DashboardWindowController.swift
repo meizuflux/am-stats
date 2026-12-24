@@ -88,7 +88,7 @@ final class DashboardWindowController: NSWindowController {
     let donutChartView = MetalDonutChartView()
 
     // Compact top utility strip controls
-    private let utilityBar = NSView()
+    private let utilityBar = AppearanceAwareLayerView()
     private let spanLabel = NSTextField(labelWithString: "")
     private let subtitleTail = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
@@ -134,7 +134,7 @@ final class DashboardWindowController: NSWindowController {
     // Genre section
     private let genreSubtitleLabel = NSTextField(labelWithString: "")
     private let genreRowsStack = NSStackView()
-    private let genreNoteBox = NSView()
+    private let genreNoteBox = AppearanceAwareLayerView()
     private let genreNoteLabel = NSTextField(wrappingLabelWithString: "")
     private var genreRowViews: [GenreRowView] = []
 
@@ -162,7 +162,7 @@ final class DashboardWindowController: NSWindowController {
     private(set) var statisticsView: StatisticsView?
     private(set) var discoveryView: DiscoveryView?
 
-    private let detailContainer = NSView()
+    private let detailContainer = AppearanceAwareLayerView()
     private var erasHost: NSView?
     private var insightsHost: NSView?
     private var replayHost: NSView?
@@ -184,10 +184,19 @@ final class DashboardWindowController: NSWindowController {
             defer: false
         )
         window.title = "Listening History"
-        window.appearance = NSAppearance(named: .aqua)
         window.backgroundColor = Theme.canvas
         window.isReleasedWhenClosed = false
         NativeChrome.configureWindow(window)
+        let initialContentFrame = window.contentView?.frame
+            ?? NSRect(origin: .zero, size: window.frame.size)
+        let appearanceRoot = AppearanceAwareLayerView(frame: initialContentFrame)
+        appearanceRoot.autoresizingMask = [.width, .height]
+        appearanceRoot.backgroundColorProvider = { Theme.canvas }
+        appearanceRoot.onAppearanceChange = { [weak window] in
+            window?.backgroundColor = Theme.canvas
+        }
+        window.contentView = appearanceRoot
+        appearanceRoot.frame = initialContentFrame
         window.center()
 
         super.init(window: window)
@@ -373,8 +382,6 @@ final class DashboardWindowController: NSWindowController {
 
     private func buildErrorUI(message: String) {
         guard let content = window?.contentView else { return }
-        content.wantsLayer = true
-        content.layer?.backgroundColor = Theme.canvas.cgColor
 
         let card = CardView()
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -445,18 +452,15 @@ final class DashboardWindowController: NSWindowController {
 
     private func buildDashboardUI() {
         guard let content = window?.contentView else { return }
-        content.wantsLayer = true
-        content.layer?.backgroundColor = Theme.canvas.cgColor
 
         navigation.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(navigation)
         (window as? DashboardWindow)?.sidebarNavigation = navigation
 
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
-        detailContainer.wantsLayer = true
+        detailContainer.backgroundColorProvider = { Theme.canvas }
         detailContainer.clipsToBounds = true
         detailContainer.layer?.masksToBounds = true
-        detailContainer.layer?.backgroundColor = Theme.canvas.cgColor
         content.addSubview(detailContainer)
 
         NSLayoutConstraint.activate([
@@ -518,7 +522,8 @@ final class DashboardWindowController: NSWindowController {
         // Secondary section hosts fill the full detail container (no dashboard utility bar).
         let erasHost = NSView()
         let insightsHost = NSView()
-        let replayHost = NSView()
+        let replayHost = AppearanceAwareLayerView()
+        replayHost.backgroundColorProvider = { InsightPalette.ink }
         let statisticsHost = NSView()
         let discoveryHost = NSView()
         for host in [erasHost, insightsHost, replayHost, statisticsHost, discoveryHost] {
@@ -535,7 +540,6 @@ final class DashboardWindowController: NSWindowController {
                 host.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
             ])
         }
-        replayHost.layer?.backgroundColor = InsightPalette.ink.cgColor
         self.erasHost = erasHost
         self.insightsHost = insightsHost
         self.replayHost = replayHost
@@ -641,8 +645,7 @@ final class DashboardWindowController: NSWindowController {
     }
 
     private func buildUtilityBar() {
-        utilityBar.wantsLayer = true
-        utilityBar.layer?.backgroundColor = Theme.canvas.cgColor
+        utilityBar.backgroundColorProvider = { Theme.canvas }
 
         spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         spanLabel.textColor = Theme.textSecondary
@@ -990,10 +993,10 @@ final class DashboardWindowController: NSWindowController {
         genreRowsStack.spacing = 2
         genreRowsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        genreNoteBox.wantsLayer = true
-        genreNoteBox.layer?.backgroundColor = Theme.surfaceSubtle.withAlphaComponent(0.75).cgColor
-        genreNoteBox.layer?.cornerRadius = 8
-        genreNoteBox.layer?.cornerCurve = .continuous
+        genreNoteBox.backgroundColorProvider = {
+            Theme.surfaceSubtle.withAlphaComponent(0.75)
+        }
+        genreNoteBox.cornerRadius = 8
         genreNoteBox.isHidden = true
         genreNoteBox.translatesAutoresizingMaskIntoConstraints = false
 
