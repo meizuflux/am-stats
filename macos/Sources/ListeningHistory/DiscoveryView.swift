@@ -796,9 +796,12 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         self.searchIndex = loaded.map { DiscoverySearchIndex(archive: $0) }
 
         if loaded == nil {
+            let unreadable = HandoffContract.siblingExists(DiscoveryArchive.fileName, beside: snapshotPath)
             missingStateView = DiscoveryMissingStateView(
-                title: "Discovery not found",
-                message: "Place the private discovery.json (schema version 1) beside dashboard.json, then reopen this section. It must contain unique tracks and neighbors that reference only included track IDs. Run from the repository root:"
+                title: unreadable ? "Discovery unavailable" : "Discovery not found",
+                message: unreadable
+                    ? "discovery.json could not be read as schema version 1. Rebuild it beside dashboard.json with unique tracks and neighbors that reference only included track IDs, then reopen this section. Run from the repository root:"
+                    : "Place the private discovery.json (schema version 1) beside dashboard.json, then reopen this section. It must contain unique tracks and neighbors that reference only included track IDs. Run from the repository root:"
             )
             super.init(frame: .zero)
             wantsLayer = true

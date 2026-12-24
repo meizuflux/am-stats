@@ -38,6 +38,8 @@ struct LibraryAdditions: Codable, Equatable, Sendable {
     let albumsByYear: [LibraryCountByYear]
     let albumsByMonth: [LibraryCountByMonth]
     let artistsByYear: [LibraryCountByYear]
+    let playlistsByYear: [LibraryCountByYear]
+    let playlistsByMonth: [LibraryCountByMonth]
     let earliestTrackAdded: String?
     let latestTrackAdded: String?
     let earliestAlbumAdded: String?
@@ -73,6 +75,7 @@ struct LibraryFavorites: Codable, Equatable, Sendable {
     let total: Int
     let byType: [LibraryTypeCount]
     let byYear: [LibraryCountByYear]
+    let byMonth: [LibraryCountByMonth]
 }
 
 struct LibraryActivityYear: Codable, Equatable, Sendable {
@@ -84,11 +87,25 @@ struct LibraryActivityYear: Codable, Equatable, Sendable {
     let removedPlaylists: Int
 }
 
+struct LibraryActivityMonth: Codable, Equatable, Sendable {
+    let month: String
+    let activityEvents: Int
+    let addedTracks: Int
+    let removedTracks: Int
+    let addedPlaylists: Int
+    let removedPlaylists: Int
+}
+
 struct LibraryActivity: Codable, Equatable, Sendable {
     let byYear: [LibraryActivityYear]
+    let byMonth: [LibraryActivityMonth]
     let firstDate: String?
     let lastDate: String?
     let transactionTypes: [LibraryTypeCount]
+    let addedTracks: Int
+    let removedTracks: Int
+    let addedPlaylists: Int
+    let removedPlaylists: Int
 }
 
 struct LibraryListeningArtist: Codable, Equatable, Sendable {
@@ -159,6 +176,7 @@ struct LibraryInsights: Codable, Equatable, Sendable {
         guard validYears(a.tracksByYear), validMonths(a.tracksByMonth),
               validYears(a.albumsByYear), validMonths(a.albumsByMonth),
               validYears(a.artistsByYear),
+              validYears(a.playlistsByYear), validMonths(a.playlistsByMonth),
               optionalText(a.earliestTrackAdded), optionalText(a.latestTrackAdded),
               optionalText(a.earliestAlbumAdded), optionalText(a.latestAlbumAdded) else {
             return nil
@@ -181,14 +199,31 @@ struct LibraryInsights: Codable, Equatable, Sendable {
         }
 
         let f = insights.favorites
-        guard f.total >= 0, validTypes(f.byType), validYears(f.byYear) else { return nil }
+        guard f.total >= 0, validTypes(f.byType), validYears(f.byYear),
+              validMonths(f.byMonth) else { return nil }
 
         let act = insights.activity
+        let yearlyTrackAdded = act.byYear.reduce(0) { $0 + $1.addedTracks }
+        let yearlyTrackRemoved = act.byYear.reduce(0) { $0 + $1.removedTracks }
+        let yearlyPlaylistAdded = act.byYear.reduce(0) { $0 + $1.addedPlaylists }
+        let yearlyPlaylistRemoved = act.byYear.reduce(0) { $0 + $1.removedPlaylists }
         guard act.byYear.allSatisfy({
             isNonEmpty($0.year)
                 && $0.activityEvents >= 0 && $0.addedTracks >= 0 && $0.removedTracks >= 0
                 && $0.addedPlaylists >= 0 && $0.removedPlaylists >= 0
-        }), optionalText(act.firstDate), optionalText(act.lastDate),
+        }),
+              act.byMonth.allSatisfy({
+                  isNonEmpty($0.month)
+                      && $0.activityEvents >= 0 && $0.addedTracks >= 0 && $0.removedTracks >= 0
+                      && $0.addedPlaylists >= 0 && $0.removedPlaylists >= 0
+              }),
+              act.addedTracks >= 0, act.removedTracks >= 0,
+              act.addedPlaylists >= 0, act.removedPlaylists >= 0,
+              act.addedTracks >= yearlyTrackAdded,
+              act.removedTracks >= yearlyTrackRemoved,
+              act.addedPlaylists >= yearlyPlaylistAdded,
+              act.removedPlaylists >= yearlyPlaylistRemoved,
+              optionalText(act.firstDate), optionalText(act.lastDate),
               validTypes(act.transactionTypes) else {
             return nil
         }
@@ -237,6 +272,7 @@ struct LibraryInsights: Codable, Equatable, Sendable {
     ]
     private static let additionsKeys = [
         "tracksByYear", "tracksByMonth", "albumsByYear", "albumsByMonth", "artistsByYear",
+        "playlistsByYear", "playlistsByMonth",
         "earliestTrackAdded", "latestTrackAdded", "earliestAlbumAdded", "latestAlbumAdded"
     ]
     private static let yearKeys = ["year", "count"]
@@ -249,10 +285,16 @@ struct LibraryInsights: Codable, Equatable, Sendable {
         "title", "trackCount", "addedDate", "lastPlayedDate", "isFavorite", "isShared"
     ]
     private static let recentKeys = ["title", "addedDate", "trackCount"]
-    private static let favoritesKeys = ["total", "byType", "byYear"]
-    private static let activityKeys = ["byYear", "firstDate", "lastDate", "transactionTypes"]
+    private static let favoritesKeys = ["total", "byType", "byYear", "byMonth"]
+    private static let activityKeys = [
+        "byYear", "byMonth", "firstDate", "lastDate", "transactionTypes",
+        "addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"
+    ]
     private static let activityYearKeys = [
         "year", "activityEvents", "addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"
+    ]
+    private static let activityMonthKeys = [
+        "month", "activityEvents", "addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"
     ]
     private static let listeningKeys = [
         "inLibraryMs", "notInLibraryMs", "inLibraryShare", "topArtists",
@@ -276,12 +318,16 @@ struct LibraryInsights: Codable, Equatable, Sendable {
             && dictionaries(additions["albumsByYear"], yearKeys)
             && dictionaries(additions["albumsByMonth"], monthKeys)
             && dictionaries(additions["artistsByYear"], yearKeys)
+            && dictionaries(additions["playlistsByYear"], yearKeys)
+            && dictionaries(additions["playlistsByMonth"], monthKeys)
             && dictionaries(playlists["byType"], typeKeys)
             && dictionaries(playlists["largest"], largestKeys)
             && dictionaries(playlists["recentlyAdded"], recentKeys)
             && dictionaries(favorites["byType"], typeKeys)
             && dictionaries(favorites["byYear"], yearKeys)
+            && dictionaries(favorites["byMonth"], monthKeys)
             && dictionaries(activity["byYear"], activityYearKeys)
+            && dictionaries(activity["byMonth"], activityMonthKeys)
             && dictionaries(activity["transactionTypes"], typeKeys)
             && dictionaries(listening["topArtists"], artistKeys)
     }
@@ -302,12 +348,16 @@ enum LibraryGrowthMetric: Int, CaseIterable, Sendable {
     case tracks = 0
     case albums = 1
     case artists = 2
+    case playlists = 3
+    case favorites = 4
 
     var title: String {
         switch self {
         case .tracks: return "Tracks"
         case .albums: return "Albums"
         case .artists: return "Artists"
+        case .playlists: return "Playlists"
+        case .favorites: return "Favorites"
         }
     }
 
@@ -330,6 +380,16 @@ struct LibraryGrowthPoint: Equatable, Sendable {
     let key: String
     let label: String
     let count: Int
+}
+
+struct LibraryActivityChartPoint: Equatable, Sendable {
+    let key: String
+    let label: String
+    let activityEvents: Int
+    let addedTracks: Int
+    let removedTracks: Int
+    let addedPlaylists: Int
+    let removedPlaylists: Int
 }
 
 enum LibraryInsightsPresentation {
@@ -459,12 +519,34 @@ enum LibraryInsightsPresentation {
         case (.artists, .month):
             // Contract only carries artistsByYear.
             return []
+        case (.playlists, .year):
+            return sortedYearCounts(insights.additions.playlistsByYear).map {
+                LibraryGrowthPoint(key: $0.year, label: $0.year, count: $0.count)
+            }
+        case (.playlists, .month):
+            return sortedMonthCounts(insights.additions.playlistsByMonth).map {
+                LibraryGrowthPoint(key: $0.month, label: monthLabel($0.month), count: $0.count)
+            }
+        case (.favorites, .year):
+            return sortedYearCounts(insights.favorites.byYear).map {
+                LibraryGrowthPoint(key: $0.year, label: $0.year, count: $0.count)
+            }
+        case (.favorites, .month):
+            return sortedMonthCounts(insights.favorites.byMonth).map {
+                LibraryGrowthPoint(key: $0.month, label: monthLabel($0.month), count: $0.count)
+            }
         }
     }
 
     static func growthEmptyMessage(metric: LibraryGrowthMetric, range: LibraryGrowthRange) -> String {
         if metric == .artists && range == .month {
             return "Artist additions are reported by year only in this snapshot."
+        }
+        if metric == .playlists {
+            return "No dated playlist additions recorded in this snapshot."
+        }
+        if metric == .favorites {
+            return "No dated favorite changes recorded in this snapshot."
         }
         return "No \(metric.lowerTitle) additions recorded in this snapshot."
     }
@@ -475,9 +557,17 @@ enum LibraryInsightsPresentation {
         point: LibraryGrowthPoint
     ) -> String {
         let period = range == .year ? point.key : monthLabel(point.key)
-        let unit = metric == .tracks ? "track" : metric == .albums ? "album" : "artist"
+        let unit: String
+        switch metric {
+        case .tracks: unit = "track"
+        case .albums: unit = "album"
+        case .artists: unit = "artist"
+        case .playlists: unit = "playlist"
+        case .favorites: unit = "favorite"
+        }
         let plural = point.count == 1 ? unit : unit + "s"
-        return "\(formatInteger(point.count)) \(plural) added in \(period)"
+        let verb = metric == .favorites ? "modified" : "added"
+        return "\(formatInteger(point.count)) \(plural) \(verb) in \(period)"
     }
 
     static func growthFootnote(for insights: LibraryInsights) -> String {
@@ -553,6 +643,55 @@ enum LibraryInsightsPresentation {
 
     static func transactionTypeLabel(_ item: LibraryTypeCount) -> String {
         "\(typeLabel(item.type)): \(formatInteger(item.count))"
+    }
+
+    static func sortedActivityMonths(_ items: [LibraryActivityMonth]) -> [LibraryActivityMonth] {
+        items.sorted { lhs, rhs in
+            if lhs.month != rhs.month { return lhs.month < rhs.month }
+            return lhs.activityEvents < rhs.activityEvents
+        }
+    }
+
+    static func activityChartPoints(
+        for insights: LibraryInsights,
+        range: LibraryGrowthRange
+    ) -> [LibraryActivityChartPoint] {
+        switch range {
+        case .year:
+            return sortedActivity(insights.activity.byYear).map {
+                LibraryActivityChartPoint(
+                    key: $0.year, label: $0.year, activityEvents: $0.activityEvents,
+                    addedTracks: $0.addedTracks, removedTracks: $0.removedTracks,
+                    addedPlaylists: $0.addedPlaylists, removedPlaylists: $0.removedPlaylists
+                )
+            }
+        case .month:
+            return sortedActivityMonths(insights.activity.byMonth).map {
+                LibraryActivityChartPoint(
+                    key: $0.month, label: monthLabel($0.month), activityEvents: $0.activityEvents,
+                    addedTracks: $0.addedTracks, removedTracks: $0.removedTracks,
+                    addedPlaylists: $0.addedPlaylists, removedPlaylists: $0.removedPlaylists
+                )
+            }
+        }
+    }
+
+    static func activityChartEmptyMessage(range: LibraryGrowthRange) -> String {
+        switch range {
+        case .year: return "No dated yearly activity to chart in this snapshot."
+        case .month: return "No dated monthly activity to chart in this snapshot."
+        }
+    }
+
+    static func activityChartAccessibilityLabel(_ point: LibraryActivityChartPoint) -> String {
+        var parts = [
+            "Added tracks \(formatInteger(point.addedTracks))",
+            "removed tracks \(formatInteger(point.removedTracks))",
+            "added playlists \(formatInteger(point.addedPlaylists))",
+            "removed playlists \(formatInteger(point.removedPlaylists))"
+        ]
+        parts.append("across \(formatInteger(point.activityEvents)) \(point.activityEvents == 1 ? "change" : "changes")")
+        return "\(point.label): " + parts.joined(separator: ", ")
     }
 
     static func sourceSummary(throughDate: String?) -> String {

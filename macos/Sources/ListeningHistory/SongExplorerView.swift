@@ -752,6 +752,23 @@ final class SongExplorerBodyView: NSView {
     }
 }
 
+/// Table subclass that also reports clicks on an already-selected row so the
+/// compact Song Explorer can reveal its detail card without waiting for a
+/// selection change.
+final class SongExplorerTableView: NSTableView {
+    var onAlreadySelectedRowClick: ((Int) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let clickedRow = row(at: point)
+        let wasAlreadySelected = clickedRow >= 0 && clickedRow == selectedRow
+        super.mouseDown(with: event)
+        if wasAlreadySelected {
+            onAlreadySelectedRowClick?(clickedRow)
+        }
+    }
+}
+
 // MARK: - Song explorer
 
 final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -779,7 +796,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         target: nil,
         action: nil
     )
-    let listTable = NSTableView()
+    let listTable = SongExplorerTableView()
     let listScroll = NSScrollView()
     let listEmptyLabel = NSTextField(wrappingLabelWithString: "")
     private let listEmptyContainer = NSView()
@@ -801,6 +818,8 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     private var hasBuiltContent = false
     private var hasBuiltEmptyState = false
     private var hasBuiltLoadingState = false
+    /// Test seam matching the app's Reduce Motion setting.
+    var reduceMotionOverride: Bool?
 
     init(archive: SongsArchive?, sourcePath: String?) {
         let normalized = archive.flatMap { SongsArchive.normalized($0) }
@@ -821,7 +840,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             buildContent()
             refreshResults(selectFirst: true)
         } else {
-            let missing = archive == nil
+            let missing = archive == nil && !HandoffContract.siblingExists(SongsArchive.fileName, beside: sourcePath)
             emptyStateTitleLabel.stringValue = missing ? "Song history not found" : "Song history unavailable"
             emptyStateMessageLabel.stringValue = missing
                 ? "Place the private songs.json (schema version 1) beside dashboard.json to search every song and see month-by-month plays, skips and time."
@@ -1150,6 +1169,9 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         listTable.addTableColumn(column)
         listTable.dataSource = self
         listTable.delegate = self
+        listTable.onAlreadySelectedRowClick = { [weak self] _ in
+            self?.revealSelectedDetailIfNeeded(animated: true)
+        }
 
         listScroll.drawsBackground = false
         listScroll.borderType = .noBorder
@@ -1597,6 +1619,56 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             detailView.update(song: song)
         }
         updateExplorerAccessibility(selectionTitle: song.title)
+        revealSelectedDetailIfNeeded(animated: true)
+    }
+
+    /// When the responsive body is in stacked compact mode, selecting a song
+    /// reveals its detail card by scrolling the enclosing Statistics scroll
+    /// view just enough to bring the card into view. No-op in wide split mode
+    /// and when the card is already fully visible.
+    func revealSelectedDetailIfNeeded(animated: Bool = true) {
+        guard bodyView.isCompact, detailView.song != nil else { return }
+        layoutSubtreeIfNeeded()
+        bodyView.layoutSubtreeIfNeeded()
+        guard let scrollView = detailView.enclosingScrollView,
+              let document = scrollView.documentView else { return }
+        scrollView.layoutSubtreeIfNeeded()
+        document.layoutSubtreeIfNeeded()
+        let detailRect = detailView.convert(detailView.bounds, to: document)
+        guard detailRect.width > 0, detailRect.height > 0 else { return }
+        let clip = scrollView.contentView
+        let visible = scrollView.documentVisibleRect
+        let margin: CGFloat = 14
+        if detailRect.minY >= visible.minY + margin && detailRect.maxY <= visible.maxY - margin {
+            return
+        }
+        let documentHeight = max(document.bounds.height, document.frame.height)
+        let maxY = max(0, documentHeight - clip.bounds.height)
+        var targetY: CGFloat
+        if detailRect.height + margin * 2 <= clip.bounds.height {
+            targetY = detailRect.minY - margin
+            if detailRect.maxY > targetY + clip.bounds.height - margin {
+                targetY = detailRect.maxY - clip.bounds.height + margin
+            }
+        } else {
+            targetY = detailRect.minY - margin
+        }
+        targetY = min(max(targetY, 0), maxY)
+        let target = NSPoint(x: clip.bounds.origin.x, y: targetY)
+        guard abs(clip.bounds.origin.y - targetY) > 0.5 else { return }
+        let reduced = Motion.reducedMotion(reduceMotionOverride) || !animated || window?.isVisible != true
+        if reduced {
+            clip.setBoundsOrigin(target)
+            scrollView.reflectScrolledClipView(clip)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Motion.standard
+                context.timingFunction = Motion.timingFunction(.standard)
+                context.allowsImplicitAnimation = true
+                clip.animator().setBoundsOrigin(target)
+            }
+            scrollView.reflectScrolledClipView(clip)
+        }
     }
 
     // MARK: Adaptivity

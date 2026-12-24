@@ -66,8 +66,8 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             var p = Palette()
             p.gridColor = c(0x30303A)
             p.baseColor = c(0x4A4A56)
-            p.hoverBandColor = c(0x2E2A44, alpha: 0.72)
-            p.selectedBandColor = c(0x352D58, alpha: 0.88)
+            p.hoverBandColor = c(0x2E2A44, alpha: 0.28)
+            p.selectedBandColor = c(0x352D58, alpha: 0.36)
             p.selectedIndicatorColor = c(0x9C8CFF)
             p.averageColor = c(0xB9ABFF, alpha: 0.36)
             p.barTop = c(0x8E7EF7, alpha: 0.96)
@@ -83,6 +83,11 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     }
 
     private var palette = Palette()
+
+    /// Lowered dark band alphas keep selection/hover emphasis distinct from data bars.
+    var selectedBandAlpha: Float { palette.selectedBandColor.w }
+    var hoverBandAlpha: Float { palette.hoverBandColor.w }
+    var selectedIndicatorAlpha: Float { palette.selectedIndicatorColor.w }
 
     private(set) var drawCount = 0
     private(set) var lastBarInstanceCount = 0

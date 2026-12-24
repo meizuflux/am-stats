@@ -287,6 +287,7 @@ def build_additions(
     tracks: list[dict[str, Any]],
     albums: list[dict[str, Any]],
     artists: list[dict[str, Any]],
+    playlists: list[dict[str, Any]],
     limitations: list[str],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     def collect(
@@ -321,6 +322,7 @@ def build_additions(
     track_info = collect(tracks, "Date Added To Library", "Tracks")
     album_info = collect(albums, "Date Created In Library", "Albums")
     artist_info = collect(artists, "Date Created In Library", "Artists")
+    playlist_info = collect(playlists, "Added Date", "Playlists")
 
     additions = {
         "tracksByYear": track_info["years"],
@@ -328,6 +330,8 @@ def build_additions(
         "albumsByYear": album_info["years"],
         "albumsByMonth": album_info["months"],
         "artistsByYear": artist_info["years"],
+        "playlistsByYear": playlist_info["years"],
+        "playlistsByMonth": playlist_info["months"],
         "earliestTrackAdded": track_info["earliest"],
         "latestTrackAdded": track_info["latest"],
         "earliestAlbumAdded": album_info["earliest"],
@@ -449,6 +453,7 @@ def build_favorites(
 ) -> dict[str, Any]:
     by_type: Counter[str] = Counter()
     by_year: Counter[str] = Counter()
+    by_month: Counter[str] = Counter()
     by_preference: Counter[str] = Counter()
     undated = 0
     for row in rows:
@@ -461,14 +466,16 @@ def build_favorites(
             undated += 1
         else:
             by_year[f"{parsed.year:04d}"] += 1
+            by_month[f"{parsed.year:04d}-{parsed.month:02d}"] += 1
     if undated:
         limitations.append(
-            f"Favorites: {undated} row(s) had a missing or unparseable Last Modified date and were omitted from byYear."
+            f"Favorites: {undated} row(s) had a missing or unparseable Last Modified date and were omitted from byYear and byMonth."
         )
     return {
         "total": len(rows),
         "byType": sorted_counts(by_type, "type"),
         "byYear": sorted_key_counts(by_year, "year"),
+        "byMonth": sorted_key_counts(by_month, "month"),
         "byPreference": sorted_counts(by_preference, "preference"),
     }
 
@@ -477,10 +484,20 @@ def build_activity(
     rows: list[dict[str, Any]], limitations: list[str]
 ) -> tuple[dict[str, Any], str | None]:
     by_year: dict[str, dict[str, int]] = {}
+    by_month: dict[str, dict[str, int]] = {}
     transaction_types: Counter[str] = Counter()
     parsed_dates: list[dt.datetime] = []
     undated = 0
     added_tracks = removed_tracks = added_playlists = removed_playlists = 0
+
+    def empty_bucket() -> dict[str, int]:
+        return {
+            "activityEvents": 0,
+            "addedTracks": 0,
+            "removedTracks": 0,
+            "addedPlaylists": 0,
+            "removedPlaylists": 0,
+        }
 
     for row in rows:
         transaction_type = clean_text(row.get("Transaction Type")) or "unknown"
@@ -489,21 +506,15 @@ def build_activity(
         if parsed is None:
             undated += 1
             year_key = None
+            month_key = None
         else:
             parsed_dates.append(parsed)
             year_key = f"{parsed.year:04d}"
+            month_key = f"{parsed.year:04d}-{parsed.month:02d}"
         if year_key is not None:
-            bucket = by_year.setdefault(
-                year_key,
-                {
-                    "activityEvents": 0,
-                    "addedTracks": 0,
-                    "removedTracks": 0,
-                    "addedPlaylists": 0,
-                    "removedPlaylists": 0,
-                },
-            )
-            bucket["activityEvents"] += 1
+            by_year.setdefault(year_key, empty_bucket())["activityEvents"] += 1
+        if month_key is not None:
+            by_month.setdefault(month_key, empty_bucket())["activityEvents"] += 1
 
         delta = {
             "addedTracks": 0,
@@ -536,10 +547,14 @@ def build_activity(
             bucket = by_year[year_key]
             for key, value in delta.items():
                 bucket[key] += value
+        if month_key is not None:
+            bucket = by_month[month_key]
+            for key, value in delta.items():
+                bucket[key] += value
 
     if undated:
         limitations.append(
-            f"Activity: {undated} transaction(s) had a missing or unparseable date; they are counted in transactionTypes but omitted from byYear."
+            f"Activity: {undated} transaction(s) had a missing or unparseable date; they are counted in transactionTypes and top-level totals but omitted from byYear/byMonth."
         )
     if added_tracks == 0 and removed_tracks == 0 and rows:
         limitations.append(
@@ -551,6 +566,9 @@ def build_activity(
     section = {
         "byYear": [
             {"year": year, **by_year[year]} for year in sorted(by_year)
+        ],
+        "byMonth": [
+            {"month": month, **by_month[month]} for month in sorted(by_month)
         ],
         "firstDate": first_date,
         "lastDate": last_date,
@@ -813,7 +831,9 @@ def build_insights(
     )
     favorites_rows = load_favorites(export_dir / FAVORITES_CSV, limitations)
 
-    additions, additions_meta = build_additions(tracks, albums, artists, limitations)
+    additions, additions_meta = build_additions(
+        tracks, albums, artists, playlists, limitations
+    )
     playlists_section, playlist_summary = build_playlists(
         playlists, tracks, limitations
     )
@@ -834,7 +854,7 @@ def build_insights(
         "throughDate is the maximum of included listening local dates and library activity UTC transaction dates."
     )
     limitations.append(
-        "Additions use Date Added To Library for tracks and Date Created In Library for albums/artists, bucketed by UTC year and month; missing dates are omitted."
+        "Additions use Date Added To Library for tracks, Date Created In Library for albums/artists, and Added Date for playlists, bucketed by UTC year and month; missing dates are omitted. Playlist timelines count the same all-container population as summary.playlists (including folders), with only valid dated containers counted."
     )
     limitations.append(
         "Playlist item references are resolved against current Track Identifier, Apple Music Track Identifier, or Purchased Track Identifier; raw references include duplicates and unresolved entries."
@@ -908,6 +928,9 @@ def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> 
 def format_summary(payload: dict[str, Any], output_path: str | os.PathLike[str]) -> str:
     summary = payload["summary"]
     listening = payload["listening"]
+    additions = payload["additions"]
+    favorites = payload["favorites"]
+    activity = payload["activity"]
     return "\n".join(
         [
             f"Library insights written to {output_path} (schemaVersion {payload['schemaVersion']})",
@@ -918,6 +941,27 @@ def format_summary(payload: dict[str, Any], output_path: str | os.PathLike[str])
                 "tracksInNoPlaylist={tracksInNoPlaylist} playlistOnlyTracks={playlistOnlyTracks} "
                 "playlistItemReferences={playlistItemReferences} playlistsWithItems={playlistsWithItems}"
             ).format(**summary),
+            (
+                "Timelines: playlistYears={py} playlistMonths={pm} "
+                "favoriteYears={fy} favoriteMonths={fm} activityYears={ay} activityMonths={am}"
+            ).format(
+                py=len(additions["playlistsByYear"]),
+                pm=len(additions["playlistsByMonth"]),
+                fy=len(favorites["byYear"]),
+                fm=len(favorites["byMonth"]),
+                ay=len(activity["byYear"]),
+                am=len(activity["byMonth"]),
+            ),
+            (
+                "Activity: events={events} addedTracks={addedTracks} removedTracks={removedTracks} "
+                "addedPlaylists={addedPlaylists} removedPlaylists={removedPlaylists}"
+            ).format(
+                events=sum(row["activityEvents"] for row in activity["byYear"]),
+                addedTracks=activity["addedTracks"],
+                removedTracks=activity["removedTracks"],
+                addedPlaylists=activity["addedPlaylists"],
+                removedPlaylists=activity["removedPlaylists"],
+            ),
             (
                 "Listening: includedMs={includedMs} inLibraryMs={inLibraryMs} "
                 "notInLibraryMs={notInLibraryMs} inLibraryShare={inLibraryShare} "

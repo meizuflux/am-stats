@@ -1138,11 +1138,23 @@ final class InsightsView: NSView {
             let title: String
             let message: String
             if orderedPeriods.isEmpty {
-                title = "Insights need Replay data"
-                message = "Generate the Replay archive and ranked insights beside dashboard.json. Run this from the repository root:"
+                if HandoffContract.siblingExists("replay.json", beside: sourcePath) {
+                    title = "Replay archive could not be read"
+                    message = "replay.json beside dashboard.json could not be read as schema version 1. Rebuild it from the repository root:"
+                } else {
+                    title = "Insights need Replay data"
+                    message = "Generate the Replay archive and ranked insights beside dashboard.json. Run this from the repository root:"
+                }
             } else {
-                title = "No ranked insights yet"
-                message = "The Replay archive is ready, but insights.json has no matching entries. Rebuild the archive and insights from the repository root:"
+                if let archive,
+                   HandoffContract.siblingExists("insights.json", beside: sourcePath),
+                   !ReplayArchive.insightsFileIsReadable(beside: sourcePath, matchingThrough: archive.through) {
+                    title = "Ranked insights unavailable"
+                    message = "insights.json beside dashboard.json could not be read or has no matching entries. Rebuild the archive and insights from the repository root:"
+                } else {
+                    title = "No ranked insights yet"
+                    message = "The Replay archive is ready, but insights.json has no matching entries. Rebuild the archive and insights from the repository root:"
+                }
             }
             missingStateView = InsightMissingStateView(title: title, message: message, symbolName: "sparkles")
             super.init(frame: .zero)
@@ -1827,12 +1839,12 @@ final class InsightsView: NSView {
         }
 
         let count = displayedInsights.count
-        if let filter = selectedKindFilter {
-            let filterName = InsightPresentation.kindLabel(filter)
-            sectionCountLabel.stringValue = "\(count) of \(ranked.count) \(filterName.lowercased()) \(count == 1 ? "signal" : "signals") for \(title)"
-        } else {
-            sectionCountLabel.stringValue = "\(count) \(count == 1 ? "signal" : "signals") for \(title)"
-        }
+        sectionCountLabel.stringValue = InsightPresentation.sectionCountText(
+            displayed: count,
+            total: ranked.count,
+            filterName: selectedKindFilter.map(InsightPresentation.kindLabel),
+            title: title
+        )
 
         cardsStack.isHidden = count == 0
         emptyPeriodCard.isHidden = count > 0
