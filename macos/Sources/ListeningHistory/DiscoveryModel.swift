@@ -63,6 +63,10 @@ struct DiscoveryArchive: Codable, Equatable, Sendable {
         var titlesByID: [String: String] = [:]
 
         for track in archive.tracks {
+            guard HandoffContract.isCleanText(track.id),
+                  HandoffContract.isCleanText(track.title),
+                  track.artist.map(HandoffContract.isCleanText) ?? true,
+                  track.album.map(HandoffContract.isCleanText) ?? true else { return nil }
             let trimmedID = track.id.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedID.isEmpty, !title.isEmpty, seenIDs.insert(track.id).inserted else {
@@ -95,7 +99,8 @@ struct DiscoveryArchive: Codable, Equatable, Sendable {
             var neighbors: [DiscoveryNeighbor] = []
             neighbors.reserveCapacity(track.originalNeighbors.count)
             for neighbor in track.originalNeighbors {
-                guard neighbor.id != track.id,
+                guard HandoffContract.isCleanText(neighbor.id),
+                      neighbor.id != track.id,
                       includedIDs.contains(neighbor.id),
                       seenNeighbors.insert(neighbor.id).inserted,
                       neighbor.score.isFinite,

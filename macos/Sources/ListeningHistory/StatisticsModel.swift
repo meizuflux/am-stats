@@ -49,8 +49,10 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
     static func load(beside path: String?) -> Self? {
         guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
         let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
-        guard let data = try? Data(contentsOf: file) else { return nil }
-        return decode(data)
+        guard let data = try? Data(contentsOf: file),
+              let archive = decode(data),
+              HandoffContract.throughMatchesDashboard(archive.through, besideDashboardPath: path) else { return nil }
+        return archive
     }
 
     /// Loads and normalizes sibling statistics off the main actor, reusing
@@ -72,6 +74,7 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
         if archive.isNormalized { return archive }
         guard archive.schemaVersion == 1,
               let throughDay = CivilDate.parseISO(archive.through),
+              CivilDate.isSupported(throughDay),
               !archive.periods.isEmpty else { return nil }
         var keys = Set<String>()
         var periods: [StatisticsPeriod] = []
@@ -79,6 +82,7 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
             guard keys.insert(period.key).inserted,
                   let first = CivilDate.parseISO(period.firstDay),
                   let last = CivilDate.parseISO(period.lastDay),
+                  CivilDate.isSupported(first), CivilDate.isSupported(last),
                   first.dayNumber <= last.dayNumber,
                   last.dayNumber <= throughDay.dayNumber,
                   period.plays >= 0, period.skips >= 0,
@@ -125,6 +129,7 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
 
     private static func validRank(_ rank: StatisticsRank) -> Bool {
         !rank.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            HandoffContract.isCleanText(rank.name) &&
             rank.plays >= 0 && rank.skips >= 0 && rank.milliseconds >= 0
     }
 
@@ -291,7 +296,9 @@ actor StatisticsLoadCache {
             if Task.isCancelled { return nil }
             guard let data = try? Data(contentsOf: fileURL) else { return nil }
             if Task.isCancelled { return nil }
-            return StatisticsArchive.decode(data)
+            guard let decoded = StatisticsArchive.decode(data),
+                  HandoffContract.throughMatchesDashboard(decoded.through, inDirectoryOf: fileURL) else { return nil }
+            return decoded
         }
         let decoded = await withTaskCancellationHandler {
             await task.value

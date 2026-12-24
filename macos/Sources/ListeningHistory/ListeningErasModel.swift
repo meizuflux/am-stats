@@ -203,7 +203,26 @@ struct ListeningErasReport: Equatable {
            raw.validation?.actual_recorded_ms != expectedRecordedMilliseconds {
             return nil
         }
+        if let actual = raw.validation?.actual_recorded_ms, actual < 0 { return nil }
         guard let primary = raw.primary else { return nil }
+        if let coverage = primary.coverage {
+            guard isValidCount(coverage.observed_weeks),
+                  isValidCount(coverage.supported_weeks),
+                  isValidCount(coverage.unsupported_weeks) else { return nil }
+        }
+        if let suppressed = primary.coverage?.suppressed_blocks {
+            for block in suppressed {
+                guard let startText = block.start_monday,
+                      let endText = block.end_sunday,
+                      let start = CivilDate.parseISO(startText),
+                      let end = CivilDate.parseISO(endText),
+                      CivilDate.isSupported(start), CivilDate.isSupported(end),
+                      start.dayNumber <= end.dayNumber,
+                      isValidCount(block.supported_weeks),
+                      isValidCount(block.plays),
+                      isValidNonNegative(block.duration_ms) else { return nil }
+            }
+        }
         let sourceEras: [RawEra]
         if let blocks = primary.blocks, !blocks.isEmpty {
             sourceEras = blocks.flatMap { block in
@@ -384,7 +403,23 @@ private struct RawEra: Decodable {
     func makeEra(index: Int, titleIndex: Int) -> ListeningErasReport.Era? {
         guard let start = start_monday.flatMap(CivilDate.parseISO),
               let end = end_sunday.flatMap(CivilDate.parseISO),
-              start.dayNumber <= end.dayNumber else { return nil }
+              CivilDate.isSupported(start), CivilDate.isSupported(end),
+              start.dayNumber <= end.dayNumber,
+              end.dayNumber - start.dayNumber <= CivilDate.maximumSupportedSpanDays,
+              isValidCount(supported_weeks),
+              isValidCount(plays),
+              isValidNonNegative(duration_ms),
+              isValidConcentration(artist_concentration),
+              isValidConcentration(genre_concentration),
+              isValidUncertainty(uncertainty),
+              isValidEvidence(evidence),
+              Self.validDriverFamily(artist_drivers),
+              Self.validDriverFamily(genre_drivers),
+              Self.validDriverFamily(drivers_vs_prior?.artist_drivers),
+              Self.validDriverFamily(drivers_vs_prior?.genre_drivers),
+              (representative_tracks ?? []).allSatisfy({ isValidCount($0.plays) && isValidNonNegative($0.duration_ms) }) else {
+            return nil
+        }
         let artistFamily = drivers_vs_prior?.artist_drivers ?? artist_drivers
         let genreFamily = drivers_vs_prior?.genre_drivers ?? genre_drivers
         let metrics = uncertainty?.metrics?.compactMapValues { raw -> ListeningErasReport.Interval? in
@@ -449,8 +484,29 @@ private struct RawEra: Decodable {
         )
     }
 
+    private static func validDriverFamily(_ raw: RawDriverFamily?) -> Bool {
+        guard let raw else { return true }
+        guard isValidCount(raw.candidates_tested),
+              isValidCount(raw.significant_q_0_1),
+              isValidFinite(raw.min_abs_delta_pp),
+              isValidFinite(raw.unknown_share_delta_pp) else { return false }
+        for row in (raw.rising ?? []) + (raw.falling ?? []) {
+            guard let name = row.name,
+                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  HandoffContract.isCleanText(name),
+                  let delta = row.delta_pp, delta.isFinite,
+                  isValidFinite(row.ci_low_pp),
+                  isValidFinite(row.ci_high_pp),
+                  isValidCount(row.prev_plays),
+                  isValidCount(row.cur_plays) else { return false }
+            if let q = row.q_value, !q.isFinite || q < 0 || q > 1 { return false }
+            if let low = row.ci_low_pp, let high = row.ci_high_pp, low > high { return false }
+        }
+        return true
+    }
+
     private static func share(_ name: String?, _ fraction: Double?) -> ListeningErasReport.Share? {
-        guard let name, !name.isEmpty, let fraction else { return nil }
+        guard let name, !name.isEmpty, let fraction, fraction.isFinite else { return nil }
         return .init(name: name, fraction: fraction)
     }
 
@@ -474,4 +530,56 @@ private struct RawEra: Decodable {
             unknownShareDeltaPP: raw.unknown_share_delta_pp
         )
     }
+}
+
+private func isValidCount(_ value: Int?) -> Bool {
+    value.map { $0 >= 0 } ?? true
+}
+
+private func isValidNonNegative(_ value: Int64?) -> Bool {
+    value.map { $0 >= 0 } ?? true
+}
+
+private func isValidFinite(_ value: Double?) -> Bool {
+    value.map { $0.isFinite } ?? true
+}
+
+private func isValidNonNegative(_ value: Double?) -> Bool {
+    value.map { $0.isFinite && $0 >= 0 } ?? true
+}
+
+private func isValidShare(_ value: Double?) -> Bool {
+    value.map { $0.isFinite && $0 >= 0 && $0 <= 1 } ?? true
+}
+
+private func isValidConcentration(_ raw: RawConcentration?) -> Bool {
+    guard let raw else { return true }
+    return isValidShare(raw.top1_known_share)
+        && isValidShare(raw.unknown_share)
+        && isValidShare(raw.top_known_artist_share)
+        && isValidShare(raw.top_known_genre_share)
+        && isValidNonNegative(raw.hhi_known)
+        && isValidNonNegative(raw.effective_known)
+}
+
+private func isValidUncertainty(_ raw: RawUncertainty?) -> Bool {
+    guard let metrics = raw?.metrics else { return true }
+    for interval in metrics.values {
+        guard let low = interval.low, let high = interval.high,
+              low.isFinite, high.isFinite, low <= high else { return false }
+    }
+    return true
+}
+
+private func isValidEvidence(_ raw: RawEvidence?) -> Bool {
+    guard let raw else { return true }
+    guard isValidNonNegative(raw.hellinger_artist_vs_prior),
+          isValidNonNegative(raw.hellinger_genre_vs_prior),
+          isValidFinite(raw.prior_boundary?.recovery_exact),
+          isValidFinite(raw.prior_boundary?.recovery_near) else { return false }
+    if let start = raw.prior_boundary?.start_monday,
+       let parsed = CivilDate.parseISO(start), CivilDate.isSupported(parsed) {
+        return true
+    }
+    return raw.prior_boundary?.start_monday == nil
 }

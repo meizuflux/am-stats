@@ -232,6 +232,16 @@ struct CivilDate: Sendable, Equatable, Hashable {
         "\(Self.weekdayNames[weekdayIndex]), \(Self.monthNames[month - 1]) \(day), \(year)"
     }
 
+    /// Listening-history handoff dates are limited to plausible Gregorian years
+    /// and a bounded span so a hostile snapshot cannot force per-day caches or
+    /// chart arrays to materialize across millennia.
+    static let supportedYears = 1900...2100
+    static let maximumSupportedSpanDays = 50 * 366
+
+    static func isSupported(_ date: CivilDate) -> Bool {
+        supportedYears.contains(date.year)
+    }
+
     static func parseISO(_ string: String) -> CivilDate? {
         let bytes = string.utf8
         guard bytes.count == 10 else { return nil }
@@ -247,6 +257,7 @@ struct CivilDate: Sendable, Equatable, Hashable {
             return nil
         }
         let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+        guard year >= 1 else { return nil }
         let month = m0 * 10 + m1
         let day = d0 * 10 + d1
         guard (1...12).contains(month), (1...31).contains(day) else { return nil }
@@ -268,6 +279,88 @@ struct CivilDate: Sendable, Equatable, Hashable {
         let m = mp < 10 ? mp + 3 : mp - 9
         let year = y + (m <= 2 ? 1 : 0)
         return CivilDate(year: year, month: m, day: d)
+    }
+}
+
+enum SafeMath {
+    static func adding(_ lhs: Int64, _ rhs: Int64) -> Int64? {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? nil : sum
+    }
+
+    static func saturatingAdd(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        if overflow {
+            return rhs >= 0 ? Int64.max : Int64.min
+        }
+        return sum
+    }
+
+    static func adding(_ lhs: Int, _ rhs: Int) -> Int? {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? nil : sum
+    }
+
+    static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        if overflow {
+            return rhs >= 0 ? Int.max : Int.min
+        }
+        return sum
+    }
+
+    static func sum(_ values: some Sequence<Int64>) -> Int64? {
+        var total: Int64 = 0
+        for value in values {
+            guard let next = adding(total, value) else { return nil }
+            total = next
+        }
+        return total
+    }
+}
+
+/// Cross-sibling handoff validation shared by replay, statistics, songs and
+/// insight loaders. Siblings committed in the same handoff must share the
+/// dashboard's `endDate` as their `through` date when a readable dashboard
+/// header is beside them.
+enum HandoffContract {
+    private struct DashboardHeader: Decodable {
+        let schemaVersion: Int
+        let endDate: String
+    }
+
+    static func dashboardEndDate(inDirectoryOf fileURL: URL) -> String? {
+        let dashboardURL = fileURL.deletingLastPathComponent().appendingPathComponent("dashboard.json")
+        guard let data = try? Data(contentsOf: dashboardURL, options: .mappedIfSafe),
+              let header = try? JSONDecoder().decode(DashboardHeader.self, from: data),
+              header.schemaVersion == 1,
+              let date = CivilDate.parseISO(header.endDate),
+              CivilDate.isSupported(date) else { return nil }
+        return header.endDate
+    }
+
+    static func dashboardEndDate(besideDashboardPath path: String?) -> String? {
+        guard let path, !path.isEmpty,
+              URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
+        return dashboardEndDate(inDirectoryOf: URL(fileURLWithPath: path))
+    }
+
+    static func throughMatchesDashboard(_ through: String, inDirectoryOf fileURL: URL) -> Bool {
+        guard let expected = dashboardEndDate(inDirectoryOf: fileURL) else { return true }
+        return through == expected
+    }
+
+    static func throughMatchesDashboard(_ through: String, besideDashboardPath path: String?) -> Bool {
+        guard let expected = dashboardEndDate(besideDashboardPath: path) else { return true }
+        return through == expected
+    }
+
+    /// Rejects NUL and other ASCII control characters in user-facing text fields.
+    static func isCleanText(_ value: String) -> Bool {
+        value.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return !(v < 0x20 || v == 0x7F)
+        }
     }
 }
 

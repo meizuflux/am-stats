@@ -52,6 +52,7 @@ struct DayDetailArchive: Sendable, Equatable {
         }
         for (dateKey, rows) in document.days {
             guard CivilDate.parseISO(dateKey) != nil else { return nil }
+            var dayTotal: Int64 = 0
             for row in rows {
                 guard row.milliseconds > 0 else { return nil }
                 if !isCleanOptionalString(row.title)
@@ -61,6 +62,8 @@ struct DayDetailArchive: Sendable, Equatable {
                     || !isCleanOptionalString(row.reason) {
                     return nil
                 }
+                guard let next = SafeMath.adding(dayTotal, row.milliseconds) else { return nil }
+                dayTotal = next
             }
         }
         return DayDetailArchive(days: document.days)
@@ -205,17 +208,22 @@ enum DayDetailBuilder {
         var dashboardArtistTotals: [Int: Int64] = [:]
         var dashboardUnassignedMs: Int64 = 0
         for entry in store.entries where entry.daysAgo == daysAgo {
-            dashboardDayTotalMs += entry.milliseconds
-            dashboardArtistTotals[entry.artistIndex, default: 0] += entry.milliseconds
+            guard let nextDay = SafeMath.adding(dashboardDayTotalMs, entry.milliseconds),
+                  let nextArtist = SafeMath.adding(dashboardArtistTotals[entry.artistIndex] ?? 0, entry.milliseconds) else {
+                return nil
+            }
+            dashboardDayTotalMs = nextDay
+            dashboardArtistTotals[entry.artistIndex] = nextArtist
             if store.artistIsUnknown[entry.artistIndex] {
-                dashboardUnassignedMs += entry.milliseconds
+                guard let nextUnassigned = SafeMath.adding(dashboardUnassignedMs, entry.milliseconds) else { return nil }
+                dashboardUnassignedMs = nextUnassigned
             }
         }
 
         // Use days.json if available; otherwise fall back cleanly to dashboard aggregates.
         if let archive {
             let rawRows = archive.rows(for: isoDay) ?? []
-            let archiveDayTotalMs = rawRows.reduce(Int64(0)) { $0 + $1.milliseconds }
+            guard let archiveDayTotalMs = SafeMath.sum(rawRows.map(\.milliseconds)) else { return nil }
             let totalsMatch = (archiveDayTotalMs == dashboardDayTotalMs)
 
             let filteredRows: [DayDetailRow]
@@ -229,7 +237,7 @@ enum DayDetailBuilder {
                 filteredRows = rawRows
             }
 
-            let filteredTotalMs = filteredRows.reduce(Int64(0)) { $0 + $1.milliseconds }
+            guard let filteredTotalMs = SafeMath.sum(filteredRows.map(\.milliseconds)) else { return nil }
             let filteredDenom = Double(max(filteredTotalMs, 1))
             let dayDenom = Double(max(archiveDayTotalMs, 1))
 
@@ -275,13 +283,15 @@ enum DayDetailBuilder {
             for row in filteredRows {
                 let genre = normalized(row.genre) ?? "Unknown genre"
                 if let artist = normalized(row.artist) {
-                    artistMs[artist, default: 0] += row.milliseconds
-                    artistGenreTotals[artist, default: [:]][genre, default: 0] += row.milliseconds
+                    artistMs[artist] = SafeMath.saturatingAdd(artistMs[artist] ?? 0, row.milliseconds)
+                    var genreTotals = artistGenreTotals[artist] ?? [:]
+                    genreTotals[genre] = SafeMath.saturatingAdd(genreTotals[genre] ?? 0, row.milliseconds)
+                    artistGenreTotals[artist] = genreTotals
                 } else {
-                    unassignedMs += row.milliseconds
+                    unassignedMs = SafeMath.saturatingAdd(unassignedMs, row.milliseconds)
                     let code = DayDetailReasonPresentation.normalizedCode(row.reason)
                     var bucket = reasonTotals[code] ?? (ms: 0, count: 0)
-                    bucket.ms += row.milliseconds
+                    bucket.ms = SafeMath.saturatingAdd(bucket.ms, row.milliseconds)
                     bucket.count += 1
                     reasonTotals[code] = bucket
                 }
@@ -376,14 +386,14 @@ enum DayDetailBuilder {
             filteredEntries = dashboardArtistTotals
         }
 
-        let filteredTotalMs = filteredEntries.values.reduce(Int64(0), +)
+        guard let filteredTotalMs = SafeMath.sum(filteredEntries.values) else { return nil }
         let filteredDenom = Double(max(filteredTotalMs, 1))
         var fallbackArtists: [DayDetailSummary.ArtistItem] = []
         var fallbackUnassignedMs: Int64 = 0
 
         for (aIdx, ms) in filteredEntries where ms > 0 {
             if store.artistIsUnknown[aIdx] {
-                fallbackUnassignedMs += ms
+                fallbackUnassignedMs = SafeMath.saturatingAdd(fallbackUnassignedMs, ms)
             } else {
                 let genreIdx = store.artistPrimaryGenreIndex[aIdx]
                 let genre = store.genreNames.indices.contains(genreIdx) ? store.genreNames[genreIdx] : "Unknown genre"

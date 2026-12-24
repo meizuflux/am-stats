@@ -54,7 +54,9 @@ struct SongsArchive: Codable, Sendable, Equatable {
     static func load(beside path: String?) -> Self? {
         guard let file = siblingURL(beside: path),
               let data = try? Data(contentsOf: file) else { return nil }
-        return decode(data)
+        guard let archive = decode(data),
+              HandoffContract.throughMatchesDashboard(archive.through, besideDashboardPath: path) else { return nil }
+        return archive
     }
 
     static func decode(_ data: Data) -> Self? {
@@ -81,6 +83,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
                   !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             var months = Set<String>()
             var played: Int64 = 0
+            var skipped: Int64 = 0
             var observed: Int64 = 0
             var entries: [SongMonth] = []
             entries.reserveCapacity(song.months.count)
@@ -93,12 +96,19 @@ struct SongsArchive: Codable, Sendable, Equatable {
                       entry.plays >= 0, entry.skips >= 0, entry.milliseconds >= 0 else { return nil }
                 if let previousMonth, entry.month < previousMonth { isSorted = false }
                 previousMonth = entry.month
-                played += Int64(entry.plays)
-                observed += entry.milliseconds
+                guard let nextPlayed = SafeMath.adding(played, Int64(entry.plays)),
+                      let nextSkipped = SafeMath.adding(skipped, Int64(entry.skips)),
+                      let nextObserved = SafeMath.adding(observed, entry.milliseconds) else {
+                    return nil
+                }
+                played = nextPlayed
+                skipped = nextSkipped
+                observed = nextObserved
                 entries.append(entry)
             }
             // Keep within Int bounds for deterministic presentation totals.
-            guard played <= Int64(Int.max), observed <= Int64(Int.max) else { return nil }
+            guard played <= Int64(Int.max), skipped <= Int64(Int.max),
+                  observed <= Int64(Int.max) else { return nil }
             if !isSorted {
                 entries.sort { $0.month < $1.month }
             }
@@ -110,7 +120,8 @@ struct SongsArchive: Codable, Sendable, Equatable {
     static func validMonth(_ value: String) -> Bool {
         let parts = value.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 2, parts[0].count == 4, parts[1].count == 2,
-              let year = Int(parts[0]), let month = Int(parts[1]), year >= 1,
+              let year = Int(parts[0]), let month = Int(parts[1]),
+              CivilDate.supportedYears.contains(year),
               (1...12).contains(month), parts[0].allSatisfy(\.isNumber), parts[1].allSatisfy(\.isNumber) else {
             return false
         }
@@ -223,6 +234,7 @@ actor SongExplorerLoadCache {
             guard let data = try? Data(contentsOf: fileURL) else { return .missing }
             if Task.isCancelled { return .cancelled }
             guard let raw = try? JSONDecoder().decode(SongsArchive.self, from: data) else { return .invalid }
+            guard HandoffContract.throughMatchesDashboard(raw.through, inDirectoryOf: fileURL) else { return .invalid }
             if Task.isCancelled { return .cancelled }
             guard let prepared = SongExplorerPreparedData.build(from: raw, checkCancellation: true) else {
                 return Task.isCancelled ? .cancelled : .invalid
@@ -279,9 +291,9 @@ struct SongRecord: Codable, Sendable, Equatable, Identifiable {
         var skips = 0
         var milliseconds: Int64 = 0
         for month in months {
-            plays += month.plays
-            skips += month.skips
-            milliseconds += month.milliseconds
+            plays = SafeMath.saturatingAdd(plays, month.plays)
+            skips = SafeMath.saturatingAdd(skips, month.skips)
+            milliseconds = SafeMath.saturatingAdd(milliseconds, month.milliseconds)
         }
         totalPlays = plays
         totalSkips = skips
