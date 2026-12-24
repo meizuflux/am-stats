@@ -109,9 +109,8 @@ struct DiscoveryArchive: Codable, Equatable, Sendable {
                 if lhs.score != rhs.score { return lhs.score > rhs.score }
                 let lhsTitle = titlesByID[lhs.id] ?? lhs.id
                 let rhsTitle = titlesByID[rhs.id] ?? rhs.id
-                if lhsTitle.localizedCaseInsensitiveCompare(rhsTitle) != .orderedSame {
-                    return lhsTitle.localizedCaseInsensitiveCompare(rhsTitle) == .orderedAscending
-                }
+                let order = lhsTitle.localizedCaseInsensitiveCompare(rhsTitle)
+                if order != .orderedSame { return order == .orderedAscending }
                 return lhs.id < rhs.id
             }
             tracks.append(DiscoveryTrack(
@@ -193,16 +192,21 @@ enum DiscoveryPresentation {
     }
 
     static func matches(_ track: DiscoveryTrack, query: String) -> Bool {
-        let normalizedQuery = normalizedKeyComponent(query)
+        matches(track, normalizedQuery: normalizedKeyComponent(query))
+    }
+
+    private static func matches(_ track: DiscoveryTrack, normalizedQuery: String) -> Bool {
         guard !normalizedQuery.isEmpty else { return false }
-        let fields = [track.title, track.artist ?? "", track.album ?? ""]
-        return fields.contains { field in
-            normalizedKeyComponent(field).contains(normalizedQuery)
-        }
+        if normalizedKeyComponent(track.title).contains(normalizedQuery) { return true }
+        if let artist = track.artist, normalizedKeyComponent(artist).contains(normalizedQuery) { return true }
+        if let album = track.album, normalizedKeyComponent(album).contains(normalizedQuery) { return true }
+        return false
     }
 
     static func searchResults(_ tracks: [DiscoveryTrack], query: String) -> [DiscoveryTrack] {
-        tracks.filter { matches($0, query: query) }
+        let normalizedQuery = normalizedKeyComponent(query)
+        guard !normalizedQuery.isEmpty else { return [] }
+        return tracks.filter { matches($0, normalizedQuery: normalizedQuery) }
     }
 
     /// Returns search matches grouped by exact normalized known artist + title.

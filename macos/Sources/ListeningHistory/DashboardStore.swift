@@ -81,9 +81,36 @@ enum ListeningDataLoader {
         }
     }
 
-    private struct Header: Decodable {
+    private enum DecodeIssue: Error {
+        case unsupportedSchema(Int)
+        case invalidEndDate(String)
+    }
+
+    /// Single-pass decode: validates header fields before decoding rows so error
+    /// precedence matches the historical two-pass loader.
+    private struct DocumentEnvelope: Decodable {
         let schemaVersion: Int
         let endDate: String
+        let rows: [DashboardRow]
+
+        private enum CodingKeys: String, CodingKey {
+            case schemaVersion, endDate, rows
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+            let endDate = try container.decode(String.self, forKey: .endDate)
+            guard schemaVersion == 1 else {
+                throw DecodeIssue.unsupportedSchema(schemaVersion)
+            }
+            guard CivilDate.parseISO(endDate) != nil else {
+                throw DecodeIssue.invalidEndDate(endDate)
+            }
+            self.schemaVersion = schemaVersion
+            self.endDate = endDate
+            self.rows = try container.decode([DashboardRow].self, forKey: .rows)
+        }
     }
 
     struct LoadedSnapshot: Sendable {
@@ -117,27 +144,25 @@ enum ListeningDataLoader {
             throw LoadError.unreadable(path: displayPath, reason: error.localizedDescription)
         }
 
-        let decoder = JSONDecoder()
-        let header: Header
+        let envelope: DocumentEnvelope
         do {
-            header = try decoder.decode(Header.self, from: data)
+            envelope = try JSONDecoder().decode(DocumentEnvelope.self, from: data)
+        } catch let issue as DecodeIssue {
+            switch issue {
+            case .unsupportedSchema(let found):
+                throw LoadError.unsupportedSchema(path: displayPath, found: found)
+            case .invalidEndDate(let raw):
+                throw LoadError.invalidEndDate(path: displayPath, raw: raw)
+            }
         } catch {
             throw LoadError.invalidJSON(path: displayPath, reason: error.localizedDescription)
         }
-
-        guard header.schemaVersion == 1 else {
-            throw LoadError.unsupportedSchema(path: displayPath, found: header.schemaVersion)
-        }
-        guard let endDate = CivilDate.parseISO(header.endDate) else {
-            throw LoadError.invalidEndDate(path: displayPath, raw: header.endDate)
-        }
-
-        let document: DashboardDocument
-        do {
-            document = try decoder.decode(DashboardDocument.self, from: data)
-        } catch {
-            throw LoadError.invalidJSON(path: displayPath, reason: error.localizedDescription)
-        }
+        let endDate = CivilDate.parseISO(envelope.endDate)!
+        let document = DashboardDocument(
+            schemaVersion: envelope.schemaVersion,
+            endDate: envelope.endDate,
+            rows: envelope.rows
+        )
 
         for (index, row) in document.rows.enumerated() {
             guard CivilDate.parseISO(row.date) != nil else {
