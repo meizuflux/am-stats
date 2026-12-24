@@ -162,6 +162,10 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertEqual(view.displayedSongs.count, 150)
         XCTAssertEqual(view.selectedSongID, "song-149")
         XCTAssertEqual(view.detailView.song?.id, "song-149")
+        XCTAssertFalse(view.detailView.titleLabel.usesSingleLineMode)
+        XCTAssertEqual(view.detailView.titleLabel.maximumNumberOfLines, 2)
+        XCTAssertEqual(view.detailView.titleLabel.lineBreakMode, .byWordWrapping)
+        XCTAssertEqual(view.detailView.titleLabel.toolTip, view.detailView.song?.title)
         XCTAssertEqual(view.detailView.displayedMonths.map(\.month), ["2024-03", "2023-12"])
         XCTAssertEqual(view.detailView.monthsTitleLabel.stringValue, "MONTH BY MONTH")
         XCTAssertTrue(view.detailView.summaryLabel.stringValue.contains("209 plays"))
@@ -275,6 +279,7 @@ final class SongExplorerViewTests: XCTestCase {
             sourcePath: "/tmp/dashboard.json",
             songsArchive: SongTestSupport.archive()
         )
+        view.setMode(.songExplorer)
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
@@ -331,6 +336,39 @@ final class SongExplorerViewTests: XCTestCase {
         view.searchField.sendAction(view.searchField.action, to: view.searchField.target)
         XCTAssertEqual(view.query, "")
         XCTAssertEqual(view.displayedSongs.count, 150)
+
+        view.setSearchQuery("cafe")
+        let editor = NSTextView()
+        XCTAssertTrue(view.control(view.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        XCTAssertEqual(view.query, "")
+        XCTAssertFalse(view.control(view.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+    }
+
+    @MainActor
+    func testAsyncMissingSongsNeverSticksSpinningAndEmptySongsCompletesCleanly() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("songs-missing-async-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+
+        let missingView = SongExplorerView(prepared: nil, sourcePath: dashboard, loadAsync: true)
+        XCTAssertFalse(missingView.isLoading, "Missing songs.json must show empty state immediately without spinning")
+        XCTAssertEqual(missingView.emptyStateTitleLabel.stringValue, "Song history not found")
+
+        // Empty songs.json completes cleanly with 0 songs and no stuck spinner.
+        try SongTestSupport.write(SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: []), to: dir)
+        let emptyView = SongExplorerView(prepared: nil, sourcePath: dashboard, loadAsync: true)
+        let (window, _) = InsightTestSupport.host(emptyView, size: NSSize(width: 900, height: 660))
+        defer { window.close() }
+        let deadline = Date().addingTimeInterval(3)
+        while emptyView.isLoading && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(emptyView.isLoading)
+        XCTAssertEqual(emptyView.displayedSongs.count, 0)
+        XCTAssertEqual(emptyView.countLabel.stringValue, "0 songs · all songs, beyond top 100")
+        XCTAssertEqual(emptyView.listEmptyLabel.stringValue, "No songs recorded yet.")
     }
 
     func testAsyncPreparedLoadCachesReusesAndSupportsCancellation() async throws {
