@@ -147,7 +147,6 @@ final class DashboardWindowController: NSWindowController {
     private var didLoadReplaySources = false
     private var cachedReplayArchive: ReplayArchive?
     private var cachedReplayInsights: [ListeningInsight] = []
-    private var replayStoryMemo = ReplayStoryMemo()
     private var didLoadDiscoveryArchive = false
     private var cachedDiscoveryArchive: DiscoveryArchive?
     private var sectionPreloadTask: Task<Void, Never>?
@@ -1250,7 +1249,7 @@ final class DashboardWindowController: NSWindowController {
         let initial = requested.flatMap { key in
             archive.periods.contains(where: { $0.key == key }) ? key : nil
         }
-        let view = ReplayView(archive: archive, insights: insights, initialPeriod: initial, storyMemo: replayStoryMemo)
+        let view = ReplayView(archive: archive, insights: insights, initialPeriod: initial)
         pin(view, to: host)
         replayView = view
         activeReplayInitialPeriod = initial

@@ -1,26 +1,12 @@
 import AppKit
 import QuartzCore
 
-/// Per-controller memo of built Replay stories keyed by period key so
-/// re-entering Replay or stepping back to a period avoids rebuilding models.
-final class ReplayStoryMemo {
-    private var stories: [String: ReplayStory] = [:]
-
-    func story(for period: ReplayPeriod, insights: [ListeningInsight]) -> ReplayStory {
-        if let cached = stories[period.key] { return cached }
-        let built = ReplayStoryBuilder.build(period: period, insights: insights)
-        stories[period.key] = built
-        return built
-    }
-}
-
 /// Immersive, chaptered listening-history story deck.
 /// Owns only its own surface; the host controls placement and outer navigation.
 final class ReplayView: NSView {
     let archive: ReplayArchive
     let insights: [ListeningInsight]
     let periodIndex: ReplayPeriodIndex
-    private let storyMemo: ReplayStoryMemo?
 
     private(set) var selectedPeriodKey = ""
     private(set) var selectedYear = 0
@@ -42,10 +28,9 @@ final class ReplayView: NSView {
     private var transitionToken = 0
     private var transitionTask: Task<Void, Never>?
 
-    init(archive: ReplayArchive, insights: [ListeningInsight], initialPeriod: String? = nil, storyMemo: ReplayStoryMemo? = nil) {
+    init(archive: ReplayArchive, insights: [ListeningInsight], initialPeriod: String? = nil) {
         self.archive = archive
         self.insights = insights
-        self.storyMemo = storyMemo
         let index = ReplayPeriodIndex(periods: archive.periods)
         self.periodIndex = index
         let initialKey = index.resolveInitial(initialPeriod) ?? archive.periods.first?.key ?? ""
@@ -216,8 +201,7 @@ final class ReplayView: NSView {
         selectedPeriodKey = key
         selectedYear = periodIndex.year(for: key) ?? selectedYear
         periodInsights = insights.filter { $0.period == key }.sorted { $0.score > $1.score }
-        let built = storyMemo?.story(for: period, insights: insights)
-            ?? ReplayStoryBuilder.build(period: period, insights: insights)
+        let built = ReplayStoryBuilder.build(period: period, insights: insights)
         story = built
         header.update(story: built, selectedYear: selectedYear)
         needsLayout = true
