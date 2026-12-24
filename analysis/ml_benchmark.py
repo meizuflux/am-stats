@@ -54,6 +54,8 @@ class RepeatFirst:
             if track in self._train_set:
                 order.append(track)
         for track in self._train_tracks:
+            if len(order) >= k:
+                break
             if track not in order:
                 order.append(track)
         return order[:k]
