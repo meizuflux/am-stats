@@ -20,6 +20,8 @@ just                       # list recipes
 just analyze               # regenerate history, library, and dashboard reports
 just replay                # generate historical Replay and insights from the export
 just statistics            # generate historical play and skip rankings
+just songs                 # generate private searchable song explorer data
+just discovery             # generate private similar-song discovery data (ml extra)
 just itunes-fetch          # opt in to US catalog lookups by numeric song ID
 just itunes-preview        # offline, write a separate dashboard using cached matches
 just insights              # rerank insights from the local Replay archive

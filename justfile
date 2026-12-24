@@ -35,6 +35,14 @@ insights:
 statistics:
     uv run --project analysis python analysis/statistics_export.py --weekdays
 
+# Generate the private searchable song explorer archive (analysis/local/songs.json).
+songs:
+    uv run --project analysis python analysis/song_explorer.py
+
+# Generate the private similar-song discovery snapshot (analysis/local/discovery.json).
+discovery:
+    uv run --project analysis --extra ml python analysis/discovery.py
+
 # Send eligible numeric song IDs to the US iTunes Lookup service.
 itunes-fetch:
     uv run --project analysis python analysis/itunes_lookup.py --enable-network
