@@ -772,5 +772,250 @@ class ReconcileTest(unittest.TestCase):
         self.assertNotIn("Supplement Song", stderr.getvalue())
 
 
+class MissingArtistInferencePipelineTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.fixture = build_fixture(self.root / "input")
+        self.output = self.root / "reconciliation.json"
+        self.dashboard_output = self.root / "reconciliation" / "dashboard.json"
+        self.report = self.root / "reconciliation" / "dashboard-report.json"
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def write_music(self, tracks) -> Path:
+        path = self.root / "music-library.json"
+        path.write_text(
+            json.dumps({"schemaVersion": 1, "tracks": tracks}),
+            encoding="utf-8",
+        )
+        return path
+
+    def test_probable_missing_artist_fills_dashboard_and_sidecar_aggregates(self):
+        music = self.write_music(
+            [
+                {
+                    "title": "Missing Both",
+                    "artist": "Snapshot Artist",
+                    "album": "Album M",
+                    "genre": "Indie",
+                    "durationMs": 240500,
+                    "isCloud": False,
+                    "hasLocalFile": True,
+                },
+                {
+                    "title": "Remix Song (Live Remix)",
+                    "artist": "Remix Snapshot",
+                    "album": "Remix Album (Deluxe Edition)",
+                    "genre": "Electronic",
+                    "durationMs": 190000,
+                    "isCloud": False,
+                    "hasLocalFile": True,
+                },
+            ]
+        )
+        result = reconcile.run_reconciliation(
+            self.fixture,
+            self.output,
+            music_library_path=music,
+            dashboard_output_path=self.dashboard_output,
+            dashboard_report_path=self.report,
+        )
+        document = result["document"]
+        inferred_artist = document["inferred"]["allTime"]["inferredArtist"]
+        self.assertEqual(inferred_artist["probable"], {"events": 2, "ms": 40000})
+        self.assertEqual(inferred_artist["byBasis"]["exact_album"], {"events": 1, "ms": 15000})
+        self.assertEqual(inferred_artist["byBasis"]["edition_album"], {"events": 1, "ms": 25000})
+        self.assertEqual(inferred_artist["byBasis"]["missing_album"], {"events": 0, "ms": 0})
+        self.assertEqual(
+            document["inferred"]["allTime"]["filledArtist"],
+            {"events": 2, "ms": 40000},
+        )
+        entry = [
+            value
+            for value in document["overlay"]["rows"].values()
+            if value["observed"]["title"] == "Missing Both"
+        ][0]
+        self.assertEqual(entry["inferred"]["status"], "probable")
+        self.assertIsNone(entry["inferred"]["recording_key"])
+        self.assertEqual(entry["inferred"]["filledArtist"], "Snapshot Artist")
+        self.assertEqual(entry["inferred"]["filledGenre"], "Indie")
+        self.assertIsNone(entry["observed"]["artist"])
+        self.assertIsNone(entry["observed"]["genre"])
+        self.assertEqual(entry["inferred"]["effectiveArtist"], "Snapshot Artist")
+        self.assertTrue(document["observed"]["conservation"]["preserved"])
+
+        payload = result["dashboard"]
+        self.assertEqual(payload["schemaVersion"], 1)
+        self.assertIn(
+            {
+                "date": "2026-10-30",
+                "artist": "Snapshot Artist",
+                "genre": "Indie",
+                "milliseconds": 15000,
+            },
+            payload["rows"],
+        )
+        self.assertIn(
+            {
+                "date": "2026-10-28",
+                "artist": "Remix Snapshot",
+                "genre": "Electronic",
+                "milliseconds": 25000,
+            },
+            payload["rows"],
+        )
+        self.assertEqual(
+            sum(row["milliseconds"] for row in payload["rows"]),
+            105000,
+        )
+        summary = result["dashboardSummary"]
+        self.assertTrue(summary["conservation"]["preserved"])
+        self.assertEqual(summary["fills"]["artist"], {"events": 2, "ms": 40000})
+        self.assertEqual(
+            summary["overlay"]["inferredArtist"],
+            inferred_artist,
+        )
+        self.assertEqual(
+            summary["overlay"]["inferredArtist"]["probable"],
+            {"events": 2, "ms": 40000},
+        )
+        self.assertNotIn("Snapshot Artist", self.report.read_text(encoding="utf-8"))
+        self.assertNotIn("Album M", self.report.read_text(encoding="utf-8"))
+
+    def test_multiple_artist_candidates_stay_ambiguous_and_never_fill(self):
+        music = self.write_music(
+            [
+                {
+                    "title": "Missing Both",
+                    "artist": "Snapshot Artist A",
+                    "album": "Album M",
+                    "genre": "Indie",
+                    "durationMs": 240500,
+                    "isCloud": False,
+                    "hasLocalFile": True,
+                },
+                {
+                    "title": "Missing Both",
+                    "artist": "Snapshot Artist B",
+                    "album": "Album M",
+                    "genre": "Indie",
+                    "durationMs": 240500,
+                    "isCloud": False,
+                    "hasLocalFile": True,
+                },
+            ]
+        )
+        result = reconcile.run_reconciliation(
+            self.fixture,
+            self.output,
+            music_library_path=music,
+            dashboard_output_path=self.dashboard_output,
+            dashboard_report_path=self.report,
+        )
+        inferred_artist = result["document"]["inferred"]["allTime"]["inferredArtist"]
+        self.assertEqual(inferred_artist["probable"], {"events": 0, "ms": 0})
+        self.assertGreaterEqual(inferred_artist["ambiguous"]["events"], 1)
+        self.assertEqual(
+            result["document"]["inferred"]["allTime"]["filledArtist"],
+            {"events": 0, "ms": 0},
+        )
+        entry = [
+            value
+            for value in result["document"]["overlay"]["rows"].values()
+            if value["observed"]["title"] == "Missing Both"
+        ][0]
+        self.assertEqual(entry["inferred"]["status"], "ambiguous")
+        self.assertIsNone(entry["inferred"]["artist"])
+        self.assertIsNone(entry["inferred"]["filledArtist"])
+        self.assertTrue(result["dashboardSummary"]["conservation"]["preserved"])
+        self.assertNotIn(
+            {"date": "2026-10-30", "artist": "Snapshot Artist A", "genre": "Indie", "milliseconds": 15000},
+            result["dashboard"]["rows"],
+        )
+
+    def test_strict_disable_keeps_missing_artist_unresolved(self):
+        music = self.write_music(
+            [
+                {
+                    "title": "Missing Both",
+                    "artist": "Snapshot Artist",
+                    "album": "Album M",
+                    "genre": "Indie",
+                    "durationMs": 240500,
+                    "isCloud": False,
+                    "hasLocalFile": True,
+                }
+            ]
+        )
+        result = reconcile.run_reconciliation(
+            self.fixture,
+            self.output,
+            music_library_path=music,
+            infer_missing_artist=False,
+        )
+        inferred_artist = result["document"]["inferred"]["allTime"]["inferredArtist"]
+        self.assertEqual(inferred_artist["probable"], {"events": 0, "ms": 0})
+        self.assertEqual(
+            result["document"]["inferred"]["allTime"]["filledArtist"],
+            {"events": 0, "ms": 0},
+        )
+        entry = [
+            value
+            for value in result["document"]["overlay"]["rows"].values()
+            if value["observed"]["title"] == "Missing Both"
+        ][0]
+        self.assertEqual(entry["inferred"]["reason"], "missing_artist")
+
+    def test_make_resolver_defaults_inference_on_and_can_disable(self):
+        cands = [
+            {
+                "title": "Song One",
+                "artist": "Artist A",
+                "album": "Album One",
+                "genre": "Pop",
+                "duration_ms": 210000,
+                "isrc": None,
+                "catalog_id": "1",
+                "source": "fixture",
+            }
+        ]
+        query = {
+            "title": "Song One",
+            "artist": None,
+            "album": "Album One",
+            "genre": None,
+            "duration_ms": 210000,
+            "isrc": None,
+            "catalog_id": None,
+            "source": None,
+            "item_type": "track",
+        }
+        self.assertEqual(
+            reconcile.make_resolver(cands).resolve(query)["status"], "probable"
+        )
+        strict = reconcile.make_resolver(cands, infer_missing_artist=False)
+        strict_result = strict.resolve(query)
+        self.assertEqual(strict_result["status"], "unresolved")
+        self.assertEqual(strict_result["reason"], "missing_artist")
+
+    def test_apply_resolution_never_overwrites_known_artist_or_genre(self):
+        resolution = {
+            "status": "probable",
+            "artist": "Inferred Artist",
+            "genre": "Inferred Genre",
+            "recording_key": None,
+            "reason": "inferred_title_exact_album_duration",
+            "evidence": ["inference:missing_artist"],
+        }
+        applied = reconcile.apply_resolution("Observed Artist", "Observed Genre", resolution)
+        self.assertIsNone(applied["filledArtist"])
+        self.assertIsNone(applied["filledGenre"])
+        self.assertEqual(applied["effectiveArtist"], "Observed Artist")
+        self.assertEqual(applied["effectiveGenre"], "Observed Genre")
+        self.assertEqual(applied["knownFieldConflicts"], ["artist", "genre"])
+
+
 if __name__ == "__main__":
     unittest.main()

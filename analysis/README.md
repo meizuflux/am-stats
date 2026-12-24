@@ -62,6 +62,16 @@ uv run --project analysis python analysis/reconcile.py \
 
 `--dashboard-output PATH` enables the reconciled schemaVersion 1 dashboard handoff; when the flag is given without a path it defaults to `analysis/local/reconciliation/dashboard.json`. The aggregate provenance sidecar defaults to `<dashboard-output>-report.json` next to the output (`analysis/local/reconciliation/dashboard-report.json`) and can be overridden with `--dashboard-report PATH`. Optional `--music-library PATH` and `--itunes-cache PATH` reuse cached local supplements; no network access occurs. `--auto-supplements` (used by `just reconcile`) detects existing local caches at `analysis/local/music-probe/library.json` and `analysis/local/itunes-lookup/cache.json`; explicit paths still take precedence, and absent or invalid auto-detected caches are skipped safely so reconciliation still runs without them.
 
+### Conservative missing-artist inference tier
+
+`recording_identity.Resolver` keeps its strict default contract (`Resolver(candidates).resolve(query)` never merges on title alone). Reconciliation opts into the explicit `infer_missing_artist=True` mechanism (default-on via `make_resolver`, `run_reconciliation`, and the CLI; disable with `--no-infer-artist`). It only applies to metadata-only queries with an absent artist, a present title, a catalog item type, and no query ISRC. Results are always status `probable` with `recording_key: null`, never `confirmed`.
+
+- Candidates must match exact safe-normalized title (all qualifiers such as live/remix/clean/explicit/acoustic are preserved) and be album compatible: exact normalized album is strongest; edition-delta albums (existing base-edition helper) require duration agreement within 1000 ms; album conflicts are rejected. Missing album on either side requires an explicit duration agreement plus a unique normalized artist across duration-compatible title candidates.
+- Media duration must agree within 1000 ms whenever both sides are present; conflicts disqualify candidates. Missing duration on either side only resolves with an exact album/title match and a unique artist; otherwise it stays unresolved or ambiguous.
+- All surviving compatible candidates must share one normalized artist. Multiple distinct artists are `ambiguous` and never guessed. Genre is filled only when absent and consistent (or preserved when known); genre conflicts leave genre null.
+- Evidence records the basis (`title:exact`, `album:exact`/`album:edition_diff`/`album:missing`, `duration:within_1000ms`/`duration:unavailable`, `artist:unique_normalized`) and reason (`inferred_title_exact_album_duration`, `inferred_title_exact_album_unique_artist`, `inferred_title_edition_album_duration`, `inferred_title_missing_album_duration`). Aggregate coverage/report fields include `inferredArtist` (probable/ambiguous/unresolved and exact/edition/missing album basis) plus `ambiguousReasons` and `unresolvedReasons`; no private values are emitted.
+- Non-catalog item types (`STREAM`, `AGGREGATE_NON_CATALOG_PLAY_TIME`, `TIMED_METADATA_PING`, etc.) stay unresolved.
+
 Reconciled dashboard rules:
 
 - Only resolver results with status `confirmed` or `probable` fill fields missing from the observed dashboard row. Known observed artist/genre values are never overwritten.
@@ -70,7 +80,7 @@ Reconciled dashboard rules:
 - The private overlay remains at `--output`; provenance and conservation summaries appear only in aggregate form in stdout and the sidecar report, never names, titles, or identifiers.
 - The reconciled dashboard is written only to the ignored `analysis/local/reconciliation/` path; it does not overwrite `analysis/local/dashboard.json`.
 
-Run the synthetic tests with `uv run --project analysis python analysis/test_reconcile.py` and `uv run --project analysis python analysis/test_reconcile_dashboard.py`.
+Run the synthetic tests with `uv run --project analysis python analysis/test_recording_identity.py`, `uv run --project analysis python analysis/test_reconcile.py`, and `uv run --project analysis python analysis/test_reconcile_dashboard.py`.
 
 ## Shared handoff schema
 

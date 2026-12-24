@@ -210,10 +210,17 @@ def _duration_compatible(
 class Resolver:
     """Indexed conservative resolver over candidate dictionaries."""
 
-    def __init__(self, candidates: Iterable[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        candidates: Iterable[dict[str, Any]] | None = None,
+        *,
+        infer_missing_artist: bool = False,
+    ) -> None:
+        self.infer_missing_artist = bool(infer_missing_artist)
         self._candidates: list[_Candidate] = []
         self._by_isrc: dict[str, list[_Candidate]] = {}
         self._by_artist_title: dict[tuple[str, str], list[_Candidate]] = {}
+        self._by_title: dict[str, list[_Candidate]] = {}
         for raw in candidates or ():
             if not isinstance(raw, dict):
                 continue
@@ -224,6 +231,8 @@ class Resolver:
             if candidate.n_artist and candidate.n_title:
                 key = (candidate.n_artist, candidate.n_title)
                 self._by_artist_title.setdefault(key, []).append(candidate)
+            if candidate.n_title:
+                self._by_title.setdefault(candidate.n_title, []).append(candidate)
 
     def __len__(self) -> int:
         return len(self._candidates)
@@ -482,9 +491,223 @@ class Resolver:
             evidence=evidence,
         )
 
+    # -- conservative missing-artist inference -------------------------
+
+    @staticmethod
+    def _choose_display(values: list[str]) -> str:
+        """Pick a deterministic display string for one normalized value."""
+        counts: dict[str, int] = {}
+        for value in values:
+            counts[value] = counts.get(value, 0) + 1
+        return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+    def _infer_missing_artist(
+        self,
+        *,
+        query_title: str,
+        query_genre: str,
+        query_album: str,
+        query_duration: int | None,
+    ) -> dict[str, Any]:
+        """Infer an absent artist from exact title plus corroborating evidence.
+
+        Never returns ``confirmed`` or a recording key. Album conflicts and
+        duration conflicts disqualify candidates; edition-album matches need
+        duration agreement; missing album or duration requires stronger
+        uniqueness corroboration. Multiple distinct normalized artists stay
+        ambiguous and are never guessed.
+        """
+        evidence: list[str] = ["query:missing_artist", "inference:missing_artist"]
+        title_matches = self._by_title.get(normalize_text(query_title), [])
+        if not title_matches:
+            evidence.append("match:none")
+            return self._result(
+                "unresolved",
+                artist=None,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="noncatalog",
+                evidence=evidence,
+            )
+
+        eligible: list[tuple[_Candidate, str, str]] = []
+        album_conflicts = 0
+        duration_conflicts = 0
+        for c in title_matches:
+            if not c.artist or not c.n_artist:
+                continue
+            drel = _duration_compatible(query_duration, c.duration_ms)
+            if drel == "conflict":
+                duration_conflicts += 1
+                continue
+            arel = _album_relation(query_album, c.n_album)
+            if arel == "conflict":
+                album_conflicts += 1
+                continue
+            # Edition-delta albums and missing-album relations require an
+            # explicit duration agreement; unknown duration is not enough.
+            if arel in ("edition_diff", "missing") and drel != "match":
+                album_conflicts += 1
+                continue
+            eligible.append((c, arel, drel))
+
+        if not eligible:
+            if duration_conflicts:
+                evidence.append("conflict:duration")
+                return self._result(
+                    "unresolved",
+                    artist=None,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="duration_conflict",
+                    evidence=evidence,
+                )
+            if album_conflicts:
+                evidence.append("conflict:album")
+                return self._result(
+                    "unresolved",
+                    artist=None,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="inferred_album_conflict",
+                    evidence=evidence,
+                )
+            evidence.append("match:none")
+            return self._result(
+                "unresolved",
+                artist=None,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="inferred_no_artist_candidate",
+                evidence=evidence,
+            )
+
+        def broader_artists() -> set[str]:
+            values: set[str] = set()
+            for c in title_matches:
+                if not c.artist or not c.n_artist:
+                    continue
+                if _duration_compatible(query_duration, c.duration_ms) == "conflict":
+                    continue
+                values.add(c.n_artist)
+            return values
+
+        # Missing album on either side requires uniqueness across all
+        # duration-compatible title candidates, not just the album-less subset.
+        if any(arel == "missing" for _, arel, _ in eligible):
+            if len(broader_artists()) > 1:
+                evidence.extend(["album:missing", "conflict:artist"])
+                return self._result(
+                    "ambiguous",
+                    artist=None,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="ambiguous_artist",
+                    evidence=evidence,
+                )
+
+        # Missing duration requires exact album/title plus a unique artist
+        # across the non-duration-conflicting title candidates.
+        duration_missing = query_duration is None or any(
+            c.duration_ms is None for c, _, _ in eligible
+        )
+        if duration_missing:
+            if len(broader_artists()) > 1:
+                evidence.extend(["duration:unavailable", "conflict:artist"])
+                return self._result(
+                    "ambiguous",
+                    artist=None,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="ambiguous_artist",
+                    evidence=evidence,
+                )
+
+        artists = {c.n_artist for c, _, _ in eligible}
+        if len(artists) > 1:
+            evidence.append("conflict:artist")
+            return self._result(
+                "ambiguous",
+                artist=None,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="ambiguous_artist",
+                evidence=evidence,
+            )
+        chosen_norm = next(iter(artists))
+        artist_out = self._choose_display(
+            [c.artist for c, _, _ in eligible if c.n_artist == chosen_norm]
+        )
+
+        # Genre is filled only when the query lacked one and all eligible
+        # candidates agree on a single normalized genre. Known genre preserved.
+        if query_genre:
+            genre_out = query_genre
+            n_query_genre = normalize_text(query_genre)
+            if any(
+                c.genre and normalize_text(c.genre) != n_query_genre
+                for c, _, _ in eligible
+            ):
+                evidence.append("conflict:genre")
+                evidence.append("genre:preserved_query")
+        else:
+            by_norm: dict[str, list[str]] = {}
+            for c, _, _ in eligible:
+                if c.genre:
+                    by_norm.setdefault(normalize_text(c.genre), []).append(c.genre)
+            if len(by_norm) == 1:
+                genre_out = self._choose_display(next(iter(by_norm.values())))
+                evidence.append("genre:inferred_unique")
+            else:
+                if len(by_norm) > 1:
+                    evidence.append("genre:conflict")
+                genre_out = None
+
+        relations = {arel for _, arel, _ in eligible}
+        if "exact" in relations:
+            exact_durations = {
+                drel
+                for _, arel, drel in eligible
+                if arel == "exact"
+            }
+            if exact_durations == {"match"}:
+                reason = "inferred_title_exact_album_duration"
+                evidence.extend(
+                    ["title:exact", "album:exact", "duration:within_1000ms"]
+                )
+            else:
+                reason = "inferred_title_exact_album_unique_artist"
+                evidence.extend(
+                    ["title:exact", "album:exact", "duration:unavailable"]
+                )
+        elif "edition_diff" in relations:
+            reason = "inferred_title_edition_album_duration"
+            evidence.extend(
+                ["title:exact", "album:edition_diff", "duration:within_1000ms"]
+            )
+        else:
+            reason = "inferred_title_missing_album_duration"
+            evidence.extend(
+                ["title:exact", "album:missing", "duration:within_1000ms"]
+            )
+        evidence.append("artist:unique_normalized")
+        return self._result(
+            "probable",
+            artist=artist_out,
+            genre=genre_out,
+            recording_key=None,
+            reason=reason,
+            evidence=evidence,
+        )
+
     # -- public API -----------------------------------------------------
 
-    def resolve(self, query: dict[str, Any]) -> dict[str, Any]:
+    def resolve(
+        self,
+        query: dict[str, Any],
+        *,
+        infer_missing_artist: bool | None = None,
+    ) -> dict[str, Any]:
         if not isinstance(query, dict):
             query = {}
         raw_artist = query.get("artist")
@@ -510,6 +733,31 @@ class Resolver:
                 evidence=["item_type:noncatalog"],
             )
 
+        infer_enabled = (
+            self.infer_missing_artist
+            if infer_missing_artist is None
+            else bool(infer_missing_artist)
+        )
+        raw_isrc = query.get("isrc")
+        isrc_present = isinstance(raw_isrc, str) and bool(raw_isrc.strip())
+        query_isrc = normalize_isrc(raw_isrc) if isrc_present else None
+
+        # Opt-in conservative inference tier for metadata-only queries that
+        # lack an artist. Strict behavior remains the default and ISRC-bearing
+        # queries keep their existing semantics.
+        if (
+            infer_enabled
+            and not query_artist
+            and query_title
+            and not isrc_present
+        ):
+            return self._infer_missing_artist(
+                query_title=query_title,
+                query_genre=query_genre,
+                query_album=query_album,
+                query_duration=query_duration,
+            )
+
         # Never merge on title alone (or artist alone).
         if not query_artist or not query_title:
             reason = "missing_artist" if not query_artist else "missing_title"
@@ -521,10 +769,6 @@ class Resolver:
                 reason=reason,
                 evidence=[f"query:{reason}"],
             )
-
-        raw_isrc = query.get("isrc")
-        isrc_present = isinstance(raw_isrc, str) and bool(raw_isrc.strip())
-        query_isrc = normalize_isrc(raw_isrc) if isrc_present else None
         if isrc_present and query_isrc is None:
             return self._result(
                 "unresolved",

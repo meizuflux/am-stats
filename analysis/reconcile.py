@@ -168,8 +168,17 @@ def discover_supplemental_paths(
     return music, itunes
 
 
-def make_resolver(candidates: list[dict[str, Any]]) -> Any:
-    """Construct recording_identity.Resolver(candidates)."""
+def make_resolver(
+    candidates: list[dict[str, Any]],
+    *,
+    infer_missing_artist: bool = True,
+) -> Any:
+    """Construct recording_identity.Resolver with the missing-artist tier.
+
+    The inference tier is opt-in on the resolver and default-on for
+    reconciliation. Older resolver doubles without that keyword still work
+    in strict mode.
+    """
     try:
         import recording_identity
     except ImportError:
@@ -177,7 +186,12 @@ def make_resolver(candidates: list[dict[str, Any]]) -> Any:
             "recording_identity module is not available"
         ) from None
     try:
-        resolver = recording_identity.Resolver(candidates)
+        try:
+            resolver = recording_identity.Resolver(
+                candidates, infer_missing_artist=infer_missing_artist
+            )
+        except TypeError:
+            resolver = recording_identity.Resolver(candidates)
     except Exception:
         raise ReconciliationError("recording_identity.Resolver failed") from None
     if not callable(getattr(resolver, "resolve", None)):
@@ -502,6 +516,18 @@ def _summarize_inferred(entries: list[dict[str, Any]]) -> dict[str, Any]:
 
     by_status = {status: pair() for status in STATUSES}
     by_reason: dict[str, dict[str, int]] = {}
+    ambiguous_reasons: dict[str, dict[str, int]] = {}
+    unresolved_reasons: dict[str, dict[str, int]] = {}
+    inferred_artist: dict[str, Any] = {
+        "probable": pair(),
+        "ambiguous": pair(),
+        "unresolved": pair(),
+        "byBasis": {
+            "exact_album": pair(),
+            "edition_album": pair(),
+            "missing_album": pair(),
+        },
+    }
     filled_artist = pair()
     filled_genre = pair()
     filled_any = pair()
@@ -519,6 +545,24 @@ def _summarize_inferred(entries: list[dict[str, Any]]) -> dict[str, Any]:
         status = inferred["status"]
         add(by_status[status], ms)
         add(by_reason.setdefault(inferred["reason"], pair()), ms)
+        if status == "ambiguous":
+            add(ambiguous_reasons.setdefault(inferred["reason"], pair()), ms)
+        elif status == "unresolved":
+            add(unresolved_reasons.setdefault(inferred["reason"], pair()), ms)
+        evidence = inferred.get("evidence")
+        if isinstance(evidence, list) and "inference:missing_artist" in evidence:
+            if status == "probable":
+                add(inferred_artist["probable"], ms)
+                if "album:exact" in evidence:
+                    add(inferred_artist["byBasis"]["exact_album"], ms)
+                elif "album:edition_diff" in evidence:
+                    add(inferred_artist["byBasis"]["edition_album"], ms)
+                elif "album:missing" in evidence:
+                    add(inferred_artist["byBasis"]["missing_album"], ms)
+            elif status == "ambiguous":
+                add(inferred_artist["ambiguous"], ms)
+            elif status == "unresolved":
+                add(inferred_artist["unresolved"], ms)
 
         item_key = observed.get("item_type") or "missing"
         item_bucket = by_item_type.setdefault(
@@ -569,6 +613,9 @@ def _summarize_inferred(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "queryCount": len(entries),
         "byStatus": by_status,
         "byReason": dict(sorted(by_reason.items())),
+        "ambiguousReasons": dict(sorted(ambiguous_reasons.items())),
+        "unresolvedReasons": dict(sorted(unresolved_reasons.items())),
+        "inferredArtist": inferred_artist,
         "filledArtist": filled_artist,
         "filledGenre": filled_genre,
         "filledAny": filled_any,
@@ -795,6 +842,9 @@ def build_document(
         "queryItemTypes": all_time["inferred"]["byItemType"],
         "resolverStatuses": all_time["inferred"]["byStatus"],
         "resolverReasons": all_time["inferred"]["byReason"],
+        "inferredArtist": all_time["inferred"]["inferredArtist"],
+        "ambiguousReasons": all_time["inferred"]["ambiguousReasons"],
+        "unresolvedReasons": all_time["inferred"]["unresolvedReasons"],
     }
 
     return {
@@ -881,6 +931,7 @@ def run_reconciliation(
     dashboard_output_path: str | os.PathLike[str] | None = None,
     dashboard_report_path: str | os.PathLike[str] | None = None,
     auto_supplements: bool = False,
+    infer_missing_artist: bool = True,
 ) -> dict[str, Any]:
     if auto_supplements:
         music_library_path, itunes_cache = discover_supplemental_paths(
@@ -892,7 +943,9 @@ def run_reconciliation(
             music_library_path=music_library_path,
             itunes_cache=itunes_cache,
         )
-    resolver = make_resolver(candidates)
+    resolver = make_resolver(
+        candidates, infer_missing_artist=infer_missing_artist
+    )
     reconciler = Reconciler(resolver, oct28_date=oct28_date)
     _payload, dashboard_report = dashboard.analyze_export(
         input_path,
@@ -976,6 +1029,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--no-infer-artist",
+        dest="infer_missing_artist",
+        action="store_false",
+        default=True,
+        help=(
+            "Disable the conservative probable-only missing-artist "
+            "inference tier (strict metadata-only resolution only)."
+        ),
+    )
+    parser.add_argument(
         "--dashboard-output",
         nargs="?",
         const=reconcile_dashboard.DEFAULT_OUTPUT,
@@ -1018,6 +1081,8 @@ def format_summary(result: dict[str, Any]) -> str:
         f"queries={all_inferred['queryCount']} "
         f"{statuses(all_inferred)} "
         f"filled_artist_events={all_inferred['filledArtist']['events']} "
+        f"inferred_artist_events={all_inferred['inferredArtist']['probable']['events']} "
+        f"inferred_artist_ms={all_inferred['inferredArtist']['probable']['ms']} "
         f"filled_genre_events={all_inferred['filledGenre']['events']} "
         f"filled_any_ms={all_inferred['filledAny']['ms']} "
         f"oct28_events={oct28['observed']['total']['events']} "
@@ -1030,6 +1095,7 @@ def format_summary(result: dict[str, Any]) -> str:
     if dashboard_summary is not None:
         conservation = dashboard_summary["conservation"]
         fills = dashboard_summary["fills"]
+        overlay = dashboard_summary["overlay"]
         summary += (
             " reconciled_dashboard: "
             f"rows={conservation['rowsAfter']} "
@@ -1039,6 +1105,10 @@ def format_summary(result: dict[str, Any]) -> str:
             f"filled_artist_events={fills['artist']['events']} "
             f"filled_genre_events={fills['genre']['events']} "
             f"filled_ms={fills['ms']} "
+            f"inferred_artist_events={overlay['inferredArtist']['probable']['events']} "
+            f"inferred_artist_ms={overlay['inferredArtist']['probable']['ms']} "
+            f"inferred_exact_album_events={overlay['inferredArtist']['byBasis']['exact_album']['events']} "
+            f"inferred_edition_album_events={overlay['inferredArtist']['byBasis']['edition_album']['events']} "
             f"unassigned_artist_ms={dashboard_summary['unassignedArtist']['after']['ms']} "
             f"per_date_preserved={conservation['perDateTotalsMatch']} "
             f"dashboard_output={result['dashboardOutputPath']} "
@@ -1058,6 +1128,7 @@ def main(argv: list[str] | None = None) -> int:
             dashboard_output_path=args.dashboard_output,
             dashboard_report_path=args.dashboard_report,
             auto_supplements=args.auto_supplements,
+            infer_missing_artist=args.infer_missing_artist,
         )
     except (ReconciliationError, dashboard.DashboardError) as exc:
         print(f"reconciliation failed: {exc}", file=sys.stderr)
