@@ -158,15 +158,29 @@ enum ListeningDataLoader {
             throw LoadError.invalidJSON(path: displayPath, reason: error.localizedDescription)
         }
         let endDate = CivilDate.parseISO(envelope.endDate)!
+        guard CivilDate.isSupported(endDate) else {
+            throw LoadError.invalidEndDate(path: displayPath, raw: envelope.endDate)
+        }
         let document = DashboardDocument(
             schemaVersion: envelope.schemaVersion,
             endDate: envelope.endDate,
             rows: envelope.rows
         )
 
+        let endDay = endDate.dayNumber
+        var totalMilliseconds: Int64 = 0
         for (index, row) in document.rows.enumerated() {
-            guard CivilDate.parseISO(row.date) != nil else {
+            guard let rowDate = CivilDate.parseISO(row.date) else {
                 throw LoadError.invalidRow(path: displayPath, index: index, reason: "date is not a valid ISO YYYY-MM-DD civil date")
+            }
+            guard CivilDate.isSupported(rowDate) else {
+                throw LoadError.invalidRow(path: displayPath, index: index, reason: "date year is outside the supported 1900-2100 range")
+            }
+            guard rowDate.dayNumber <= endDay else {
+                throw LoadError.invalidRow(path: displayPath, index: index, reason: "date is after endDate; endDate must be the latest included local day")
+            }
+            guard endDay - rowDate.dayNumber <= CivilDate.maximumSupportedSpanDays else {
+                throw LoadError.invalidRow(path: displayPath, index: index, reason: "date span from endDate exceeds the supported 50-year limit")
             }
             guard row.milliseconds > 0 else {
                 throw LoadError.invalidRow(path: displayPath, index: index, reason: "milliseconds must be a positive integer")
@@ -177,6 +191,10 @@ enum ListeningDataLoader {
             if let genre = row.genre, genre.contains(where: { $0.isNewline || $0 == "\u{0}" }) {
                 throw LoadError.invalidRow(path: displayPath, index: index, reason: "genre contains control characters")
             }
+            guard let nextTotal = SafeMath.adding(totalMilliseconds, row.milliseconds) else {
+                throw LoadError.invalidRow(path: displayPath, index: index, reason: "aggregate milliseconds exceed the supported Int64 total")
+            }
+            totalMilliseconds = nextTotal
         }
 
         return LoadedSnapshot(document: document, endDate: endDate, url: url)
@@ -328,9 +346,14 @@ final class DashboardStore {
         for row in rawRows {
             guard let parsed = CivilDate.parseISO(row.date) else { continue }
             let daysAgo = endDay - parsed.dayNumber
+            guard daysAgo >= 0,
+                  daysAgo <= CivilDate.maximumSupportedSpanDays else { continue }
             let gIdx = genreIndex(for: row.genre)
             let aIdx = artistIndex(for: row.artist)
-            artistGenreTotals[aIdx][gIdx, default: 0] += row.milliseconds
+            artistGenreTotals[aIdx][gIdx] = SafeMath.saturatingAdd(
+                artistGenreTotals[aIdx][gIdx] ?? 0,
+                row.milliseconds
+            )
             indexed.append(IndexedEntry(
                 daysAgo: daysAgo,
                 artistIndex: aIdx,
@@ -481,7 +504,7 @@ final class DashboardStore {
         let count = windowDayCount(for: range)
         var total: Int64 = 0
         for entry in entries where entry.daysAgo >= 0 && entry.daysAgo < count {
-            total += entry.milliseconds
+            total = SafeMath.saturatingAdd(total, entry.milliseconds)
         }
         return total
     }
@@ -567,19 +590,19 @@ final class DashboardStore {
             let aIdx = entry.artistIndex
             let gIdx = entry.genreIndex
 
-            windowTotalMilliseconds += ms
-            windowArtistMilliseconds[aIdx] += ms
-            windowGenreMilliseconds[gIdx] += ms
+            windowTotalMilliseconds = SafeMath.saturatingAdd(windowTotalMilliseconds, ms)
+            windowArtistMilliseconds[aIdx] = SafeMath.saturatingAdd(windowArtistMilliseconds[aIdx], ms)
+            windowGenreMilliseconds[gIdx] = SafeMath.saturatingAdd(windowGenreMilliseconds[gIdx], ms)
             if lastActiveSlot[aIdx] != daySlot {
                 lastActiveSlot[aIdx] = daySlot
                 windowArtistActiveDays[aIdx] += 1
             }
 
             if activeSelectedIndex == nil || activeSelectedIndex == aIdx {
-                filteredTotalMilliseconds += ms
-                filteredGenreMilliseconds[gIdx] += ms
-                dailyMilliseconds[daySlot] += ms
-                dailyPerArtist[daySlot][aIdx, default: 0] += ms
+                filteredTotalMilliseconds = SafeMath.saturatingAdd(filteredTotalMilliseconds, ms)
+                filteredGenreMilliseconds[gIdx] = SafeMath.saturatingAdd(filteredGenreMilliseconds[gIdx], ms)
+                dailyMilliseconds[daySlot] = SafeMath.saturatingAdd(dailyMilliseconds[daySlot], ms)
+                dailyPerArtist[daySlot][aIdx] = SafeMath.saturatingAdd(dailyPerArtist[daySlot][aIdx] ?? 0, ms)
             }
         }
 
@@ -752,8 +775,8 @@ final class DashboardStore {
             }
             let pickedKeys = Set(picked.map(\.key))
             let rest = fullGenres.filter { !pickedKeys.contains($0.key) }
-            let restMs = rest.reduce(Int64(0)) { $0 + $1.milliseconds }
-            let restWindowMs = rest.reduce(Int64(0)) { $0 + $1.windowMilliseconds }
+            let restMs = SafeMath.sum(rest.map(\.milliseconds)) ?? Int64.max
+            let restWindowMs = SafeMath.sum(rest.map(\.windowMilliseconds)) ?? Int64.max
             otherMemberCount = rest.count
             if rest.isEmpty {
                 visibleGenres = picked
@@ -848,9 +871,9 @@ final class DashboardStore {
                     : String(format: "%04d", civil.year)
                 if var last = accumulators.last, last.key == key {
                     last.endCivil = civil
-                    last.milliseconds += dailyMilliseconds[slot]
+                    last.milliseconds = SafeMath.saturatingAdd(last.milliseconds, dailyMilliseconds[slot])
                     for (aIdx, ms) in dailyPerArtist[slot] {
-                        last.perArtist[aIdx, default: 0] += ms
+                        last.perArtist[aIdx] = SafeMath.saturatingAdd(last.perArtist[aIdx] ?? 0, ms)
                     }
                     accumulators[accumulators.count - 1] = last
                 } else {

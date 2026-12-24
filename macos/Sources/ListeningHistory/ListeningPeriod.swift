@@ -41,12 +41,15 @@ struct ListeningPeriod: Equatable {
         guard file.lastPathComponent == "dashboard.json",
               let data = try? Data(contentsOf: file.deletingLastPathComponent().appendingPathComponent("eras.json")),
               let report = try? JSONDecoder().decode(Report.self, from: data),
+              report.validation.actual_recorded_ms >= 0,
               report.validation.actual_recorded_ms == store.computeTotalMilliseconds(for: .allTime)
         else { return [] }
         var periods: [Self] = []
         for era in report.primary.eras_compact {
-            guard let first = CivilDate.parseISO(era.start_monday),
-                  let last = CivilDate.parseISO(era.end_sunday) else { return [] }
+            guard era.supported_weeks >= 0,
+                  let first = CivilDate.parseISO(era.start_monday),
+                  let last = CivilDate.parseISO(era.end_sunday),
+                  CivilDate.isSupported(first), CivilDate.isSupported(last) else { return [] }
             let start = max(first.dayNumber, store.allTimeStartDayNumber)
             let end = min(last.dayNumber, store.endDayNumber)
             guard start <= end, start > (periods.last?.days.upperBound ?? Int.min) else { return [] }
