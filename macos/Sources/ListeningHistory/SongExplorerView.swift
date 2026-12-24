@@ -19,79 +19,6 @@ private enum ExplorerTone {
     static let successFill = NSColor(hex: 0x1C3226)
 }
 
-// MARK: - Copy path button
-
-private final class ExplorerCopyButton: NSButton {
-    private let textToCopy: String
-    private var resetWorkItem: DispatchWorkItem?
-    private var copiedState = false
-    private var currentTitle = "Copy"
-
-    init(title: String, textToCopy: String, accessibilityLabel: String) {
-        self.textToCopy = textToCopy
-        super.init(frame: .zero)
-        wantsLayer = true
-        isBordered = false
-        bezelStyle = .inline
-        focusRingType = .default
-        setButtonType(.momentaryChange)
-        layer?.cornerRadius = 7
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 0.5
-        imagePosition = .imageLeading
-        imageHugsTitle = true
-        imageScaling = .scaleProportionallyDown
-        symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
-        setAccessibilityLabel(accessibilityLabel)
-        target = self
-        action = #selector(copyText)
-        applyState(copied: false, title: title)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        let base = super.intrinsicContentSize
-        return NSSize(width: max(68, base.width + 18), height: 26)
-    }
-
-    private func applyState(copied: Bool, title: String = "Copy") {
-        copiedState = copied
-        currentTitle = title
-        let color = copied ? ExplorerTone.successText : InsightPalette.violetDeep
-        image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
-        contentTintColor = color
-        attributedTitle = NSAttributedString(string: copied ? "Copied" : title, attributes: [
-            .font: InsightType.system(11.5, .semibold),
-            .foregroundColor: color
-        ])
-        setLayerBackground(copied ? ExplorerTone.successFill : InsightPalette.surface)
-        setLayerBorder(ExplorerTone.hairline)
-        invalidateIntrinsicContentSize()
-    }
-
-    func refreshAppearance() {
-        applyState(copied: copiedState, title: currentTitle)
-    }
-
-    @objc private func copyText() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(textToCopy, forType: .string)
-        applyState(copied: true)
-        resetWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.applyState(copied: false)
-        }
-        resetWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-}
-
 // MARK: - Table cells
 
 final class SongListCellView: NSTableCellView {
@@ -1212,7 +1139,8 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         listContainer.setLayerBackground(ExplorerTone.listSurface)
         listContainer.setLayerBorder(ExplorerTone.hairline.withAlphaComponent(0.6))
         emptyIconWell.setLayerBackground(InsightPalette.violetSoft)
-        emptyPathBox.setLayerBackground(ExplorerTone.detailSurface)
+        emptyPathBox.setLayerBackground(InsightPalette.violetSoft)
+        emptyPathBox.setLayerBorder(InsightPalette.violetBorder)
     }
 
     private func configureList() {
@@ -1392,25 +1320,25 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
         let iconWell = emptyIconWell
         iconWell.wantsLayer = true
-        iconWell.layer?.cornerRadius = 11
+        iconWell.layer?.cornerRadius = StatePresentation.iconWellRadius
         iconWell.layer?.cornerCurve = .continuous
         iconWell.setLayerBackground(InsightPalette.violetSoft)
         iconWell.translatesAutoresizingMaskIntoConstraints = false
 
-        let icon = NSImageView(image: NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)!)
+        let icon = StateSymbolView(image: NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)!)
         icon.contentTintColor = InsightPalette.violetDeep
-        icon.symbolConfiguration = .init(pointSize: 18, weight: .semibold)
+        icon.symbolConfiguration = .init(pointSize: StatePresentation.iconPointSize, weight: .semibold)
         icon.translatesAutoresizingMaskIntoConstraints = false
         iconWell.addSubview(icon)
 
-        emptyStateTitleLabel.font = InsightType.system(16, .semibold)
+        emptyStateTitleLabel.font = InsightType.system(21, .bold)
         emptyStateTitleLabel.textColor = InsightPalette.graphite
         emptyStateTitleLabel.lineBreakMode = .byWordWrapping
         emptyStateTitleLabel.maximumNumberOfLines = 0
         emptyStateTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        emptyStateMessageLabel.font = InsightType.system(12.5, .regular)
-        emptyStateMessageLabel.textColor = ExplorerTone.secondaryInk
+        emptyStateMessageLabel.font = InsightType.system(13, .regular)
+        emptyStateMessageLabel.textColor = InsightPalette.secondary
         emptyStateMessageLabel.maximumNumberOfLines = 0
         emptyStateMessageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -1429,28 +1357,30 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
         let pathBox = emptyPathBox
         pathBox.wantsLayer = true
-        pathBox.layer?.cornerRadius = 10
+        pathBox.layer?.cornerRadius = StatePresentation.commandRadius
         pathBox.layer?.cornerCurve = .continuous
-        pathBox.setLayerBackground(ExplorerTone.detailSurface)
+        pathBox.layer?.borderWidth = 0.75
+        pathBox.setLayerBackground(InsightPalette.violetSoft)
+        pathBox.setLayerBorder(InsightPalette.violetBorder)
         pathBox.translatesAutoresizingMaskIntoConstraints = false
 
-        let pathCaption = NSTextField(labelWithString: "EXPECTED PRIVATE HANDOFF")
-        pathCaption.attributedStringValue = NSAttributedString(string: "EXPECTED PRIVATE HANDOFF", attributes: [
-            .font: InsightType.system(9, .semibold),
-            .foregroundColor: ExplorerTone.mutedInk,
-            .kern: 0.7
+        let pathCaption = NSTextField(labelWithString: StatePresentation.pathCaption)
+        pathCaption.attributedStringValue = NSAttributedString(string: StatePresentation.pathCaption, attributes: [
+            .font: InsightType.system(9.5, .semibold),
+            .foregroundColor: InsightPalette.tertiary,
+            .kern: 0.75
         ])
         pathCaption.translatesAutoresizingMaskIntoConstraints = false
 
         let pathLabel = NSTextField(labelWithString: "analysis/local/songs.json")
-        pathLabel.font = InsightType.digits(12, .semibold)
+        pathLabel.font = InsightType.digits(13, .semibold)
         pathLabel.textColor = InsightPalette.graphite
         pathLabel.isSelectable = true
         pathLabel.lineBreakMode = .byTruncatingMiddle
         pathLabel.setAccessibilityLabel("Expected path \(pathLabel.stringValue)")
         pathLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let copyButton = ExplorerCopyButton(
+        let copyButton = StateCopyButton(
             title: "Copy",
             textToCopy: pathLabel.stringValue,
             accessibilityLabel: "Copy expected song history path"
@@ -1487,8 +1417,8 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             privacyBadge.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
             privacyBadge.centerYAnchor.constraint(equalTo: emptyHeaderTitleLabel.centerYAnchor),
 
-            iconWell.widthAnchor.constraint(equalToConstant: 40),
-            iconWell.heightAnchor.constraint(equalToConstant: 40),
+            iconWell.widthAnchor.constraint(equalToConstant: StatePresentation.iconWellSize),
+            iconWell.heightAnchor.constraint(equalToConstant: StatePresentation.iconWellSize),
             icon.centerXAnchor.constraint(equalTo: iconWell.centerXAnchor),
             icon.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
 

@@ -242,10 +242,12 @@ final class SettingsTests: XCTestCase {
 
         XCTAssertEqual(window.title, "Settings")
         XCTAssertEqual(window.contentMinSize, NSSize(width: 560, height: 420))
-        XCTAssertEqual(window.toolbar?.items.count, SettingsSection.allCases.count)
-        XCTAssertEqual(window.toolbar?.items.map(\.label), SettingsSection.allCases.map(\.title))
+        XCTAssertNil(window.toolbar, "Settings uses the custom dark tab bar instead of stock toolbar chrome")
+        XCTAssertEqual(controller.tabBar.buttons.count, SettingsSection.allCases.count)
+        XCTAssertEqual(controller.tabBar.buttons.map(\.section), SettingsSection.allCases)
+        XCTAssertEqual(controller.tabBar.buttons.map { $0.accessibilityLabel() }, SettingsSection.allCases.map { "\($0.title) settings section" })
 
-        let sizes: [(CGFloat, CGFloat)] = [(600, 460), (720, 520)]
+        let sizes: [(CGFloat, CGFloat)] = [(560, 420), (600, 460), (720, 520), (900, 700)]
         for section in SettingsSection.allCases {
             controller.selectSection(section)
             XCTAssertEqual(controller.selectedSection, section)
@@ -262,31 +264,116 @@ final class SettingsTests: XCTestCase {
                 XCTAssertEqual(content.bounds.height, height, accuracy: 0.5)
                 XCTAssertFalse(content.hasAmbiguousLayout, "Ambiguous layout at \(width)x\(height) in \(section)")
                 XCTAssertNil(firstAmbiguousSubview(in: content), "Ambiguous subview in \(section) at \(width)x\(height)")
-                XCTAssertGreaterThan(content.subviews.first?.frame.width ?? content.frame.width, 0)
+                XCTAssertEqual(controller.tabBar.frame.height, SettingsTabBarView.preferredHeight, accuracy: 0.5)
+                XCTAssertEqual(controller.tabBar.frame.width, width, accuracy: 0.5)
+                XCTAssertEqual(controller.tabBar.frame.minY, content.bounds.height - controller.tabBar.frame.height, accuracy: 0.5)
+                // Every pill must fit inside the bar without overlap at min width.
+                let frames = controller.tabBar.buttons.map { $0.convert($0.bounds, to: controller.tabBar) }
+                for (index, frame) in frames.enumerated() {
+                    XCTAssertGreaterThanOrEqual(frame.minX, -0.5)
+                    XCTAssertLessThanOrEqual(frame.maxX, controller.tabBar.bounds.width + 0.5)
+                    XCTAssertEqual(frame.midY, controller.tabBar.bounds.midY, accuracy: 40)
+                    if index > 0 {
+                        XCTAssertGreaterThanOrEqual(frame.minX, frames[index - 1].maxX + 2.5, "Tab pills collide at \(width)x\(height)")
+                    }
+                }
+                // Content host sits below the tab bar and fills the remainder.
+                if let contentHost = controller.tabBar.superview?.subviews.first(where: { $0 !== controller.tabBar }) {
+                    let hostFrame = contentHost.convert(contentHost.bounds, to: content)
+                    XCTAssertEqual(hostFrame.minY, 0, accuracy: 0.5)
+                    XCTAssertEqual(hostFrame.maxY, content.bounds.height - SettingsTabBarView.preferredHeight, accuracy: 0.5)
+                    XCTAssertEqual(hostFrame.width, width, accuracy: 0.5)
+                }
             }
         }
     }
 
     @MainActor
-    func testToolbarSwitchesSections() throws {
+    private func keyEvent(_ keyCode: UInt16, characters: String, window: NSWindow) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )!
+    }
+
+    @MainActor
+    func testSettingsTabBarFullLabelHitAreaSelectionSyncAndAX() throws {
+        _ = NSApplication.shared
         let (settings, defaults, suite) = makeSettings()
         defer { cleanup(defaults, suite: suite) }
         let store = DashboardStore.load(path: fixtureURL.path)
         let controller = SettingsWindowController(store: store, settings: settings)
-        let toolbar = try XCTUnwrap(controller.window?.toolbar)
-        let delegate = try XCTUnwrap(toolbar.delegate)
-        let allowed = delegate.toolbarAllowedItemIdentifiers?(toolbar) ?? []
-        XCTAssertEqual(allowed.count, SettingsSection.allCases.count)
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 560, height: 420))
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
 
-        let dataIdentifier = allowed[2]
-        let item = try XCTUnwrap(
-            delegate.toolbar?(toolbar, itemForItemIdentifier: dataIdentifier, willBeInsertedIntoToolbar: true)
-        )
-        XCTAssertEqual(item.label, SettingsSection.data.title)
-        XCTAssertTrue((item.target as AnyObject?) === controller)
-        let action = try XCTUnwrap(item.action)
-        XCTAssertTrue(controller.responds(to: action))
-        XCTAssertEqual(delegate.toolbarSelectableItemIdentifiers?(toolbar), allowed)
+        let bar = controller.tabBar
+        XCTAssertTrue(bar.isAccessibilityElement())
+        XCTAssertEqual(bar.accessibilityRole(), .tabGroup)
+        XCTAssertEqual(bar.accessibilityLabel(), "Settings sections")
+        XCTAssertEqual(bar.buttons.count, 5)
+        XCTAssertEqual(controller.selectedSection, .general)
+        XCTAssertEqual(bar.selectedSection, .general)
+
+        for (index, button) in bar.buttons.enumerated() {
+            XCTAssertTrue(button.isAccessibilityElement())
+            XCTAssertEqual(button.accessibilityRole(), .radioButton)
+            XCTAssertEqual((button.accessibilityValue() as? NSNumber)?.intValue, index == 0 ? 1 : 0)
+            XCTAssertEqual(button.state, index == 0 ? .on : .off)
+            // The pill's entire frame, including the far label end, is the hit target.
+            let labelPoint = NSPoint(x: button.labelRectInBounds.maxX - 2, y: button.labelRectInBounds.midY)
+            let shell = try XCTUnwrap(bar.superview)
+            XCTAssertTrue(bar.hitTest(button.convert(labelPoint, to: shell)) === button,
+                          "Label region of \(button.section) must be clickable")
+            let iconPoint = NSPoint(x: 10, y: button.bounds.midY)
+            XCTAssertTrue(bar.hitTest(button.convert(iconPoint, to: shell)) === button,
+                          "Icon region of \(button.section) must be clickable")
+            XCTAssertGreaterThan(button.frame.width, button.labelRectInBounds.width + 30)
+            XCTAssertTrue(button.subviews.isEmpty, "No subview may sit above the pill hit target")
+        }
+
+        // Mouse clicks on a pill synchronize controller, selected state and AX values.
+        bar.buttons[2].performClick(nil)
+        XCTAssertEqual(controller.selectedSection, .data)
+        XCTAssertEqual(bar.selectedSection, .data)
+        for (index, button) in bar.buttons.enumerated() {
+            XCTAssertEqual(button.state, index == 2 ? .on : .off)
+            XCTAssertEqual((button.accessibilityValue() as? NSNumber)?.intValue, index == 2 ? 1 : 0)
+        }
+
+        // Programmatic selection keeps the bar and radio values in sync.
+        controller.selectSection(.privacy)
+        XCTAssertEqual(bar.selectedSection, .privacy)
+        XCTAssertEqual(bar.buttons[4].state, .on)
+        XCTAssertEqual((bar.buttons[4].accessibilityValue() as? NSNumber)?.intValue, 1)
+        XCTAssertEqual(bar.buttons[2].state, .off)
+        XCTAssertEqual((bar.buttons[2].accessibilityValue() as? NSNumber)?.intValue, 0)
+        XCTAssertEqual((bar.accessibilitySelectedChildren() as? [NSView])?.first === bar.buttons[4], true)
+
+        // Keyboard: focus, left/right move selection and focus, wrapping at ends.
+        let general = bar.buttons[0]
+        XCTAssertTrue(window.makeFirstResponder(general))
+        XCTAssertTrue(general.acceptsFirstResponder)
+        XCTAssertTrue(general.showsFocusRing)
+        general.keyDown(with: keyEvent(124, characters: "\u{F703}", window: window))
+        XCTAssertEqual(controller.selectedSection, .motion)
+        XCTAssertTrue(window.firstResponder === bar.buttons[1])
+        XCTAssertTrue(bar.buttons[1].showsFocusRing)
+        XCTAssertFalse(general.showsFocusRing)
+        bar.buttons[1].keyDown(with: keyEvent(123, characters: "\u{F702}", window: window))
+        XCTAssertEqual(controller.selectedSection, .general)
+        bar.buttons[0].keyDown(with: keyEvent(123, characters: "\u{F702}", window: window))
+        XCTAssertEqual(controller.selectedSection, .privacy, "Left from the first tab wraps to the last")
+        XCTAssertTrue(window.firstResponder === bar.buttons[4])
     }
 
     @MainActor
@@ -343,9 +430,9 @@ final class SettingsTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         XCTAssertEqual(window.appearance?.name, .darkAqua)
         XCTAssertTrue(window.effectiveAppearance.isDarkAppearance)
-        let toolbar = try XCTUnwrap(window.toolbar)
-        XCTAssertEqual(toolbar.items.count, 5)
-        XCTAssertFalse(toolbar.items.map(\.label).contains("Appearance"))
+        XCTAssertNil(window.toolbar)
+        XCTAssertEqual(controller.tabBar.buttons.count, 5)
+        XCTAssertFalse(controller.tabBar.buttons.map(\.section.title).contains("Appearance"))
         for section in SettingsSection.allCases {
             controller.selectSection(section)
             XCTAssertEqual(controller.selectedSection, section)

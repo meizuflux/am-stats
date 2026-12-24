@@ -397,124 +397,45 @@ final class InsightMissingStateView: NSView {
     let symbolName: String
     let titleText: String
     let messageText: String
-    let commandLabel = NSTextField(labelWithString: InsightMissingStateView.replayCommand)
+    let commandLabel: NSTextField
+    let panel: StatePanelView
     private let style: Style
-    private let card = InsightSurfaceView()
-    private let commandBox = NSView()
 
     init(title: String, message: String, symbolName: String = "sparkles", style: Style = .light) {
         self.titleText = title
         self.messageText = message
         self.symbolName = symbolName
         self.style = style
+        let panel = StatePanelView(
+            title: title,
+            message: message,
+            symbolName: symbolName,
+            commandText: Self.replayCommand,
+            prompt: "$",
+            copyAccessibilityLabel: "Copy replay command"
+        )
+        self.panel = panel
+        self.commandLabel = panel.commandLabel
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = resolvedCGColor(style == .ink ? InsightPalette.ink : InsightPalette.ivory)
-
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.cornerRadius = 20
-        if style == .ink {
-            card.fillColor = InsightPalette.inkSurface
-            card.borderColor = InsightPalette.inkBorder
-            card.shadowOpacity = 0
-        }
-        addSubview(card)
+        setLayerBackground(StatePresentation.canvas)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            panel.topAnchor.constraint(equalTo: topAnchor),
+            panel.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("\(title). \(message)")
-
-        let icon = MissingStateSymbolView(image: NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)!)
-        icon.contentTintColor = style == .ink ? InsightPalette.violetBright : InsightPalette.violet
-        icon.symbolConfiguration = .init(pointSize: 22, weight: .semibold)
-        icon.imageScaling = .scaleProportionallyDown
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        let iconContainer = NSView()
-        iconContainer.translatesAutoresizingMaskIntoConstraints = false
-        iconContainer.addSubview(icon)
-        NSLayoutConstraint.activate([
-            iconContainer.widthAnchor.constraint(equalToConstant: 29),
-            iconContainer.heightAnchor.constraint(equalToConstant: 29),
-            icon.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor),
-            icon.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor),
-            icon.topAnchor.constraint(equalTo: iconContainer.topAnchor),
-            icon.bottomAnchor.constraint(equalTo: iconContainer.bottomAnchor)
-        ])
-
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = InsightType.system(20, .bold)
-        titleLabel.textColor = style == .ink ? InsightPalette.inkText : InsightPalette.graphite
-        titleLabel.lineBreakMode = .byWordWrapping
-        titleLabel.maximumNumberOfLines = 0
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let detailLabel = NSTextField(wrappingLabelWithString: message)
-        detailLabel.font = InsightType.system(13, .regular)
-        detailLabel.textColor = style == .ink ? InsightPalette.inkSecondary : InsightPalette.secondary
-        detailLabel.maximumNumberOfLines = 0
-        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        commandBox.wantsLayer = true
-        commandBox.layer?.cornerRadius = 10
-        commandBox.layer?.cornerCurve = .continuous
-        commandBox.layer?.borderWidth = 1
-        applyBoxColors()
-        commandBox.translatesAutoresizingMaskIntoConstraints = false
-
-        let prompt = NSTextField(labelWithString: "$")
-        prompt.font = InsightType.digits(13, .semibold)
-        prompt.textColor = style == .ink ? InsightPalette.apricot : InsightPalette.violet
-        prompt.translatesAutoresizingMaskIntoConstraints = false
-
-        commandLabel.font = InsightType.digits(13.5, .semibold)
-        commandLabel.textColor = style == .ink ? InsightPalette.inkText : InsightPalette.graphite
-        commandLabel.isSelectable = true
-        commandLabel.setAccessibilityLabel("Run \(InsightMissingStateView.replayCommand)")
-        commandLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        commandBox.addSubview(prompt)
-        commandBox.addSubview(commandLabel)
-
-        let stack = NSStackView(views: [iconContainer, titleLabel, detailLabel, commandBox])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            card.centerXAnchor.constraint(equalTo: centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: centerYAnchor),
-            card.widthAnchor.constraint(lessThanOrEqualToConstant: 540),
-            card.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 32),
-            card.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -32),
-
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 28),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -28),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 26),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -26),
-
-            titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            commandBox.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            commandLabel.leadingAnchor.constraint(equalTo: prompt.trailingAnchor, constant: 10),
-            commandLabel.trailingAnchor.constraint(lessThanOrEqualTo: commandBox.trailingAnchor, constant: -14),
-            commandLabel.centerYAnchor.constraint(equalTo: commandBox.centerYAnchor),
-            prompt.leadingAnchor.constraint(equalTo: commandBox.leadingAnchor, constant: 14),
-            prompt.centerYAnchor.constraint(equalTo: commandBox.centerYAnchor),
-            commandBox.heightAnchor.constraint(equalToConstant: 38)
-        ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func applyBoxColors() {
-        commandBox.setLayerBackground(style == .ink ? InsightPalette.ink : InsightPalette.violetSoft)
-        commandBox.setLayerBorder(style == .ink ? InsightPalette.inkBorder : InsightPalette.violetBorder)
-    }
-
     func refreshAppearance() {
-        setLayerBackground(style == .ink ? InsightPalette.ink : InsightPalette.ivory)
-        applyBoxColors()
+        panel.refreshAppearance()
+        setLayerBackground(StatePresentation.canvas)
     }
-
 }

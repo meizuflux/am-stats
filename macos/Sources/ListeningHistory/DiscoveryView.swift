@@ -14,82 +14,6 @@ private enum DiscoveryTone {
     static let successFill = NSColor(hex: 0x1C3226)
 }
 
-// MARK: - Copy command feedback button
-
-@MainActor
-private final class DiscoveryCopyButton: NSButton {
-    private let textToCopy: String
-    private let idleTitle: String
-    private var resetWorkItem: DispatchWorkItem?
-
-    init(title: String, textToCopy: String, accessibilityLabel: String) {
-        self.idleTitle = title
-        self.textToCopy = textToCopy
-        super.init(frame: .zero)
-        wantsLayer = true
-        isBordered = false
-        bezelStyle = .inline
-        focusRingType = .default
-        setButtonType(.momentaryChange)
-        layer?.cornerRadius = 7
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 0.5
-        imagePosition = .imageLeading
-        imageHugsTitle = true
-        imageScaling = .scaleProportionallyDown
-        symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
-        setAccessibilityLabel(accessibilityLabel)
-        target = self
-        action = #selector(copyText)
-        applyState(copied: false)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        let base = super.intrinsicContentSize
-        return NSSize(width: max(68, base.width + 18), height: 26)
-    }
-
-    private func applyState(copied: Bool) {
-        let color = copied ? DiscoveryTone.successText : InsightPalette.violetDeep
-        image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
-        contentTintColor = color
-        attributedTitle = NSAttributedString(string: copied ? "Copied" : idleTitle, attributes: [
-            .font: InsightType.system(11.5, .semibold),
-            .foregroundColor: color
-        ])
-        setLayerBackground(copied ? DiscoveryTone.successFill : InsightPalette.surface)
-        setLayerBorder(DiscoveryTone.hairline)
-        invalidateIntrinsicContentSize()
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil {
-            resetWorkItem?.cancel()
-            resetWorkItem = nil
-        }
-    }
-
-    @objc private func copyText() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(textToCopy, forType: .string)
-        applyState(copied: true)
-        resetWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.applyState(copied: false)
-        }
-        resetWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-}
-
 // MARK: - Missing discovery state
 
 @MainActor
@@ -98,149 +22,44 @@ final class DiscoveryMissingStateView: NSView {
 
     let titleText: String
     let messageText: String
-    let commandLabel = NSTextField(labelWithString: DiscoveryMissingStateView.discoveryCommand)
-    private let card = InsightSurfaceView()
-    private let iconWell = NSView()
-    private let commandBox = NSView()
+    let commandLabel: NSTextField
+    let panel: StatePanelView
 
     init(title: String, message: String) {
         titleText = title
         messageText = message
+        let panel = StatePanelView(
+            title: title,
+            message: message,
+            symbolName: "sparkle.magnifyingglass",
+            commandText: Self.discoveryCommand,
+            prompt: "$",
+            copyAccessibilityLabel: "Copy discovery command"
+        )
+        self.panel = panel
+        self.commandLabel = panel.commandLabel
         super.init(frame: .zero)
         wantsLayer = true
-        setLayerBackground(InsightPalette.ivory)
+        setLayerBackground(StatePresentation.canvas)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            panel.topAnchor.constraint(equalTo: topAnchor),
+            panel.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("\(title). \(message)")
-
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.cornerRadius = 20
-        card.fillColor = InsightPalette.surface
-        card.borderColor = DiscoveryTone.hairline
-        card.borderWidth = 0.5
-        card.shadowOpacity = 0.04
-        addSubview(card)
-
-        iconWell.wantsLayer = true
-        iconWell.layer?.cornerRadius = 12
-        iconWell.layer?.cornerCurve = .continuous
-        iconWell.setLayerBackground(InsightPalette.violetSoft)
-        iconWell.translatesAutoresizingMaskIntoConstraints = false
-
-        let icon = NSImageView(image: NSImage(systemSymbolName: "sparkle.magnifyingglass", accessibilityDescription: nil)
-            ?? NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)
-            ?? NSImage())
-        icon.contentTintColor = InsightPalette.violetDeep
-        icon.symbolConfiguration = .init(pointSize: 20, weight: .semibold)
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        iconWell.addSubview(icon)
-
-        let privacyBadge = InsightBadgeLabel(
-            text: "LOCAL · PRIVATE",
-            textColor: DiscoveryTone.secondaryInk,
-            background: DiscoveryTone.rowTint,
-            font: InsightType.system(9.5, .semibold),
-            horizontalInset: 8, verticalInset: 3.5
-        )
-        privacyBadge.translatesAutoresizingMaskIntoConstraints = false
-
-        let topRow = NSView()
-        topRow.translatesAutoresizingMaskIntoConstraints = false
-        topRow.addSubview(iconWell)
-        topRow.addSubview(privacyBadge)
-
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = InsightType.system(21, .bold)
-        titleLabel.textColor = InsightPalette.graphite
-        titleLabel.lineBreakMode = .byWordWrapping
-        titleLabel.maximumNumberOfLines = 0
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let detailLabel = NSTextField(wrappingLabelWithString: message)
-        detailLabel.font = InsightType.system(13, .regular)
-        detailLabel.textColor = DiscoveryTone.secondaryInk
-        detailLabel.maximumNumberOfLines = 0
-        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        commandBox.wantsLayer = true
-        commandBox.layer?.cornerRadius = 12
-        commandBox.layer?.cornerCurve = .continuous
-        commandBox.setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.75))
-        commandBox.translatesAutoresizingMaskIntoConstraints = false
-
-        let prompt = NSTextField(labelWithString: "$")
-        prompt.font = InsightType.digits(13, .semibold)
-        prompt.textColor = InsightPalette.violetDeep
-        prompt.translatesAutoresizingMaskIntoConstraints = false
-
-        commandLabel.font = InsightType.digits(13.5, .semibold)
-        commandLabel.textColor = InsightPalette.graphite
-        commandLabel.isSelectable = true
-        commandLabel.setAccessibilityLabel("Run \(DiscoveryMissingStateView.discoveryCommand)")
-        commandLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let copyButton = DiscoveryCopyButton(
-            title: "Copy",
-            textToCopy: DiscoveryMissingStateView.discoveryCommand,
-            accessibilityLabel: "Copy discovery command"
-        )
-        copyButton.translatesAutoresizingMaskIntoConstraints = false
-
-        commandBox.addSubview(prompt)
-        commandBox.addSubview(commandLabel)
-        commandBox.addSubview(copyButton)
-
-        let stack = NSStackView(views: [topRow, titleLabel, detailLabel, commandBox])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.setCustomSpacing(16, after: detailLabel)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        let preferredWidth = card.widthAnchor.constraint(equalToConstant: 480)
-        preferredWidth.priority = .defaultHigh
-
-        NSLayoutConstraint.activate([
-            card.centerXAnchor.constraint(equalTo: centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: centerYAnchor),
-            preferredWidth,
-            card.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
-            card.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 32),
-            card.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -32),
-
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 30),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -30),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 28),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -28),
-
-            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            iconWell.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
-            iconWell.topAnchor.constraint(equalTo: topRow.topAnchor),
-            iconWell.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
-            iconWell.widthAnchor.constraint(equalToConstant: 44),
-            iconWell.heightAnchor.constraint(equalToConstant: 44),
-            icon.centerXAnchor.constraint(equalTo: iconWell.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
-            privacyBadge.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
-            privacyBadge.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
-
-            titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            commandBox.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            commandBox.heightAnchor.constraint(equalToConstant: 44),
-
-            prompt.leadingAnchor.constraint(equalTo: commandBox.leadingAnchor, constant: 14),
-            prompt.centerYAnchor.constraint(equalTo: commandBox.centerYAnchor),
-            commandLabel.leadingAnchor.constraint(equalTo: prompt.trailingAnchor, constant: 9),
-            commandLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -10),
-            commandLabel.centerYAnchor.constraint(equalTo: commandBox.centerYAnchor),
-            copyButton.trailingAnchor.constraint(equalTo: commandBox.trailingAnchor, constant: -10),
-            copyButton.centerYAnchor.constraint(equalTo: commandBox.centerYAnchor)
-        ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        setLayerBackground(StatePresentation.canvas)
+        panel.refreshAppearance()
+    }
 }
 
 // MARK: - Seed search result

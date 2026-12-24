@@ -2978,11 +2978,11 @@ final class ListeningErasView: NSView {
     }
 
     private func buildEmptyState() {
-        emptyStateCard.cornerRadius = 18
-        emptyStateCard.fillColor = InsightPalette.surface
-        emptyStateCard.borderColor = EraTone.hairline
-        emptyStateCard.borderWidth = 0.75
-        emptyStateCard.shadowOpacity = 0.032
+        emptyStateCard.cornerRadius = StatePresentation.cardRadius
+        emptyStateCard.fillColor = StatePresentation.surface
+        emptyStateCard.borderColor = StatePresentation.border
+        emptyStateCard.borderWidth = StatePresentation.cardBorderWidth
+        emptyStateCard.shadowOpacity = StatePresentation.cardShadowOpacity
         emptyStateCard.translatesAutoresizingMaskIntoConstraints = false
 
         let iconWell = emptyIconWell
@@ -3000,12 +3000,12 @@ final class ListeningErasView: NSView {
         icon.translatesAutoresizingMaskIntoConstraints = false
         iconWell.addSubview(icon)
 
-        emptyTitleLabel.font = InsightType.system(18, .semibold)
-        emptyTitleLabel.textColor = InsightPalette.graphite
+        emptyTitleLabel.font = InsightType.system(21, .bold)
+        emptyTitleLabel.textColor = StatePresentation.ink
         emptyTitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         emptyDetailLabel.font = InsightType.system(13, .regular)
-        emptyDetailLabel.textColor = EraTone.secondaryInk
+        emptyDetailLabel.textColor = StatePresentation.secondary
         emptyDetailLabel.maximumNumberOfLines = 0
         if siblingUnreadable {
             emptyTitleLabel.stringValue = "Listening eras unavailable"
@@ -3027,10 +3027,10 @@ final class ListeningErasView: NSView {
             icon.centerXAnchor.constraint(equalTo: iconWell.centerXAnchor),
             icon.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
 
-            stack.leadingAnchor.constraint(equalTo: emptyStateCard.leadingAnchor, constant: 26),
-            stack.trailingAnchor.constraint(equalTo: emptyStateCard.trailingAnchor, constant: -26),
-            stack.topAnchor.constraint(equalTo: emptyStateCard.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(equalTo: emptyStateCard.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: emptyStateCard.leadingAnchor, constant: StatePresentation.cardPadding),
+            stack.trailingAnchor.constraint(equalTo: emptyStateCard.trailingAnchor, constant: -StatePresentation.cardPadding),
+            stack.topAnchor.constraint(equalTo: emptyStateCard.topAnchor, constant: StatePresentation.cardPadding),
+            stack.bottomAnchor.constraint(equalTo: emptyStateCard.bottomAnchor, constant: -StatePresentation.cardPadding),
             emptyDetailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
     }
