@@ -70,6 +70,47 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertNotEqual(store.computeTotalMilliseconds(for: .days90), 6_410_000 + 999_000)
     }
 
+    func testThirtyAndNinetyDayRangesKeepEveryDailyBucket() {
+        let store = fixtureStore()
+        for (range, expectedCount) in [(TimeRange.days30, 30), (TimeRange.days90, 90)] {
+            store.setRange(range)
+            let s = store.snapshot
+            XCTAssertEqual(s.chartGranularity, .day)
+            XCTAssertEqual(s.dailySeries.count, expectedCount)
+            XCTAssertEqual(s.chartBuckets.count, expectedCount)
+            XCTAssertEqual(s.chartBuckets.map(\.key), s.dailySeries.map(\.isoDay))
+            XCTAssertEqual(s.chartBuckets.first?.key, CivilDate.fromDayNumber(store.endDayNumber - (expectedCount - 1)).isoString)
+            XCTAssertEqual(s.chartBuckets.last?.key, "2024-03-15")
+            XCTAssertEqual(s.chartBuckets.last?.isoStart, "2024-03-15")
+            XCTAssertEqual(s.chartBuckets.map(\.milliseconds).reduce(Int64(0), +), s.totalMilliseconds)
+            // Every bucket is a distinct day with contiguous dates (no monthly aggregation).
+            XCTAssertEqual(Set(s.chartBuckets.map(\.key)).count, expectedCount)
+        }
+
+        // Filtering by an artist keeps the full daily axis, including empty days.
+        store.reset()
+        XCTAssertTrue(store.toggleArtist(named: "Artist 04"))
+        XCTAssertTrue(store.setRange(.days90))
+        let filtered90 = store.snapshot
+        XCTAssertEqual(filtered90.selectedArtist, "Artist 04")
+        XCTAssertEqual(filtered90.chartGranularity, .day)
+        XCTAssertEqual(filtered90.chartBuckets.count, 90)
+        XCTAssertEqual(filtered90.dailySeries.count, 90)
+        XCTAssertEqual(filtered90.chartBuckets.map(\.milliseconds).reduce(Int64(0), +), filtered90.totalMilliseconds)
+
+        // Custom N-day windows up to 120 days also stay daily with every day present.
+        store.reset()
+        XCTAssertTrue(store.setCustomRange(days: 90))
+        let custom90 = store.snapshot
+        XCTAssertEqual(custom90.range, .custom)
+        XCTAssertEqual(custom90.dayCount, 90)
+        XCTAssertEqual(custom90.chartGranularity, .day)
+        XCTAssertEqual(custom90.chartBuckets.count, 90)
+        XCTAssertEqual(custom90.chartBuckets.map(\.key), custom90.dailySeries.map(\.isoDay))
+        XCTAssertEqual(custom90.chartBuckets.first?.key, "2023-12-17")
+        XCTAssertEqual(custom90.chartBuckets.last?.key, "2024-03-15")
+    }
+
     // MARK: - Rounding after aggregation
 
     func testAggregatesMillisecondsBeforeRounding() throws {
@@ -525,6 +566,17 @@ final class DashboardStoreTests: XCTestCase {
             XCTAssertEqual(s.peakDay?.isoDay, "2024-03-15")
             XCTAssertEqual(s.activeDaysCount, 4)
             XCTAssertEqual(s.chartAverageMinutes, 7.0 / 15.0, accuracy: 1e-12)
+
+            // ADAPTIVE buckets above 120 days remain for long custom windows.
+            store.setCustomRange(days: 121)
+            let custom121 = store.snapshot
+            XCTAssertEqual(custom121.range, .custom)
+            XCTAssertEqual(custom121.dayCount, 121)
+            XCTAssertEqual(custom121.chartGranularity, .month)
+            XCTAssertEqual(custom121.chartBuckets.count, 5) // Nov 2023 ... Mar 2024
+            XCTAssertEqual(custom121.chartBuckets.first?.key, "2023-11")
+            XCTAssertEqual(custom121.chartBuckets.last?.key, "2024-03")
+            XCTAssertEqual(custom121.chartBuckets.map(\.milliseconds).reduce(Int64(0), +), custom121.totalMilliseconds)
         }
 
         let yearJSON = """
