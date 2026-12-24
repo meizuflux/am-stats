@@ -822,6 +822,74 @@ final class ReplayViewInteractionTests: XCTestCase {
         XCTAssertNotEqual(afterPeriodFooter, afterFooter, "Footer must visually repaint after chapter advance")
     }
 
+    func testPageTurnMotionSettlesCleanlyAndHonorsReduceMotion() throws {
+        let (view, window) = makeReplay(size: NSSize(width: 900, height: 660))
+        defer { window.orderOut(nil) }
+        window.makeKeyAndOrderFront(nil)
+        view.reduceMotionOverride = false
+
+        // Forward chapter: directional page turn plus the data draw; two pages are present mid-turn.
+        view.nextChapter()
+        XCTAssertEqual(view.chapterIndex, 1)
+        let incoming = try XCTUnwrap(view.chapterView)
+        XCTAssertEqual(incoming.revealProgress, 0)
+        XCTAssertNotNil(incoming.layer?.animation(forKey: "replay.page.in"))
+        let midTurn = view.subviews.compactMap { $0 as? ReplayChapterView }
+        XCTAssertEqual(midTurn.count, 2)
+        let outgoing = try XCTUnwrap(midTurn.first { $0 !== incoming })
+        XCTAssertNotNil(outgoing.layer?.animation(forKey: "replay.page.out"))
+        XCTAssertEqual(view.footer.progress.current, 1)
+
+        // finishAnimations lands on the final frame with no lingering layer animations or stale pages.
+        view.finishAnimations()
+        XCTAssertEqual(view.subviews.compactMap { $0 as? ReplayChapterView }.count, 1)
+        XCTAssertEqual(view.chapterView?.revealProgress, 1)
+        XCTAssertEqual(view.chapterView?.alphaValue, 1)
+        XCTAssertTrue(view.chapterView?.layer?.animationKeys()?.isEmpty ?? true)
+        let transform = try XCTUnwrap(view.chapterView?.layer?.transform)
+        XCTAssertTrue(CATransform3DIsIdentity(transform))
+
+        // Backward chapter reverses the page turn and settles the same way.
+        view.previousChapter()
+        XCTAssertEqual(view.chapterIndex, 0)
+        XCTAssertNotNil(view.chapterView?.layer?.animation(forKey: "replay.page.in"))
+        view.finishAnimations()
+        XCTAssertEqual(view.subviews.compactMap { $0 as? ReplayChapterView }.count, 1)
+        XCTAssertEqual(view.chapterView?.revealProgress, 1)
+
+        // Progress marker movement settles at the target chapter.
+        view.footer.progress.setCurrent(6, animated: true)
+        XCTAssertEqual(view.footer.progress.current, 6)
+        view.footer.settleProgress()
+        view.finishAnimations()
+        XCTAssertEqual(view.footer.progress.current, 6)
+
+        // Period switch uses the calm vertical settle and leaves one page.
+        view.selectPeriod("2024-03")
+        XCTAssertEqual(view.chapterIndex, 0)
+        XCTAssertNotNil(view.chapterView?.layer?.animation(forKey: "replay.page.in"))
+        XCTAssertEqual(view.footer.progress.current, 0)
+        view.finishAnimations()
+        XCTAssertEqual(view.subviews.compactMap { $0 as? ReplayChapterView }.count, 1)
+        XCTAssertEqual(view.story?.label, "March 2024")
+        XCTAssertEqual(view.chapterView?.revealProgress, 1)
+
+        // Reduce Motion: instant transition with final state immediately, no layer animation, no extra pages.
+        view.reduceMotionOverride = true
+        view.nextChapter()
+        XCTAssertEqual(view.chapterIndex, 1)
+        XCTAssertNil(view.chapterView?.layer?.animation(forKey: "replay.page.in"))
+        XCTAssertEqual(view.subviews.compactMap { $0 as? ReplayChapterView }.count, 1)
+        XCTAssertEqual(view.chapterView?.revealProgress, 1)
+        XCTAssertEqual(view.chapterView?.alphaValue, 1)
+        XCTAssertEqual(view.footer.progress.current, 1)
+        view.selectPeriod("2024-04")
+        XCTAssertNil(view.chapterView?.layer?.animation(forKey: "replay.page.in"))
+        XCTAssertEqual(view.subviews.compactMap { $0 as? ReplayChapterView }.count, 1)
+        XCTAssertEqual(view.chapterView?.revealProgress, 1)
+        XCTAssertEqual(view.story?.label, "April 2024")
+    }
+
     // Writes synthetic preview PNGs when REPLAY_WRITE_PREVIEWS=1.
     func testRenderSyntheticPreviewsWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["REPLAY_WRITE_PREVIEWS"] == "1" else {

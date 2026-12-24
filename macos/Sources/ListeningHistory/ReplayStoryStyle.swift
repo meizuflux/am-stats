@@ -607,12 +607,26 @@ final class ReplayActionButton: NSButton {
 /// ticks are iris, the current tick is a taller iris mark.
 final class ReplayProgressView: FlippedView {
     var count = 0 { didSet { needsDisplay = true; updateAccessibility() } }
-    var current = 0 { didSet { needsDisplay = true; updateAccessibility() } }
+    var current = 0 {
+        didSet {
+            if moveTimer == nil { displayPosition = nil }
+            needsDisplay = true
+            updateAccessibility()
+        }
+    }
     var chapterNames: [String] = [] { didSet { updateAccessibility() } }
     var onSelect: ((Int) -> Void)?
 
     private var hoveredIndex: Int?
     private var trackingArea: NSTrackingArea?
+    /// Fractional index of the current chapter marker while it eases to a new
+    /// chapter; nil means it rests exactly on `current`.
+    private var displayPosition: CGFloat?
+    private var moveTimer: Timer?
+    private var moveStart: CFTimeInterval = 0
+    private var moveFrom: CGFloat = 0
+    private var moveTo: CGFloat = 0
+    private let moveDuration: CFTimeInterval = 0.22
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -621,6 +635,61 @@ final class ReplayProgressView: FlippedView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { settle() }
+    }
+
+    /// Sets the chapter and eases the marker there when motion is allowed.
+    func setCurrent(_ index: Int, animated: Bool) {
+        let target = CGFloat(index)
+        guard animated, window?.isVisible == true, count > 1,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            settle()
+            if current != index { current = index } else { displayPosition = nil; needsDisplay = true }
+            return
+        }
+        let start = displayPosition ?? CGFloat(current)
+        if current != index { current = index }
+        guard abs(start - target) > 0.001 else {
+            settle()
+            return
+        }
+        moveTimer?.invalidate()
+        moveFrom = start
+        moveTo = target
+        displayPosition = start
+        moveStart = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stepMove() }
+        }
+        timer.tolerance = 0.004
+        RunLoop.main.add(timer, forMode: .common)
+        moveTimer = timer
+        needsDisplay = true
+    }
+
+    /// Ends any in-flight marker movement immediately at the current chapter.
+    func settle() {
+        moveTimer?.invalidate()
+        moveTimer = nil
+        displayPosition = nil
+        needsDisplay = true
+    }
+
+    private func stepMove() {
+        let raw = min(1, max(0, (CACurrentMediaTime() - moveStart) / moveDuration))
+        let eased = 1 - pow(1 - raw, 3)
+        displayPosition = moveFrom + (moveTo - moveFrom) * CGFloat(eased)
+        needsDisplay = true
+        if raw >= 1 {
+            moveTimer?.invalidate()
+            moveTimer = nil
+            displayPosition = nil
+            needsDisplay = true
+        }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -676,25 +745,45 @@ final class ReplayProgressView: FlippedView {
         }
     }
 
+    private func markerX(in rects: [NSRect], position: CGFloat) -> CGFloat {
+        guard !rects.isEmpty else { return 0 }
+        let clamped = min(max(position, 0), CGFloat(rects.count - 1))
+        let lower = Int(floor(clamped))
+        let upper = min(rects.count - 1, lower + 1)
+        let frac = clamped - CGFloat(lower)
+        return rects[lower].midX + (rects[upper].midX - rects[lower].midX) * frac
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rects = segmentRects()
         guard let first = rects.first, let last = rects.last else { return }
         // Hairline rail behind the ticks.
         ReplayDraw.rule(in: CGRect(x: first.minX, y: bounds.midY - 0.5, width: last.maxX - first.minX, height: 1),
                         color: ReplayPalette.ruleSoft)
+        let position = displayPosition ?? CGFloat(current)
         for (index, rect) in rects.enumerated() {
+            guard index != current else { continue }
             let hovered = index == hoveredIndex
             let tickW: CGFloat = hovered ? 4 : 3
+            let tickH: CGFloat = rect.height + (hovered ? 2 : 0)
             let color: NSColor
-            if index == current {
-                color = ReplayPalette.iris
-            } else if index < current {
+            if index < current {
                 color = ReplayPalette.irisSoft
             } else {
                 color = hovered ? ReplayPalette.irisSoft : ReplayPalette.rule
             }
-            let tick = CGRect(x: rect.midX - tickW / 2, y: rect.minY - (index == current ? 2 : 0), width: tickW, height: rect.height + (index == current ? 4 : 0))
+            let tick = CGRect(x: rect.midX - tickW / 2, y: rect.midY - tickH / 2, width: tickW, height: tickH)
             color.setFill()
+            NSBezierPath(roundedRect: tick, xRadius: 1, yRadius: 1).fill()
+        }
+        if count > 0, current >= 0, current < count {
+            let x = markerX(in: rects, position: position)
+            let moving = displayPosition != nil
+            let hovered = hoveredIndex == current
+            let tickW: CGFloat = moving ? 4 : (hovered ? 4 : 3)
+            let tickH: CGFloat = moving ? 12 : (hovered ? 12 : 10)
+            let tick = CGRect(x: x - tickW / 2, y: bounds.midY - tickH / 2, width: tickW, height: tickH)
+            ReplayPalette.iris.setFill()
             NSBezierPath(roundedRect: tick, xRadius: 1, yRadius: 1).fill()
         }
     }
