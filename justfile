@@ -121,6 +121,11 @@ library:
 # Regenerate all Python reports: history, library, and dashboard handoff.
 analyze: history library dashboard
 
+# Generate a deterministic synthetic demo export and run the offline pipeline
+# into git-ignored analysis/local/demo/ (never reads or overwrites temp/ or real outputs).
+demo *args:
+    uv run --project analysis --extra ml python analysis/demo.py {{args}}
+
 # Verify the real app against the shared private snapshot (aggregate output only).
 verify:
     #!/usr/bin/env fish

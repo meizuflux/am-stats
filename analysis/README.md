@@ -25,6 +25,44 @@ uv run --project analysis python analysis/dashboard.py --baseline
 uv run --project analysis python analysis/test_dashboard.py
 ```
 
+## Synthetic demo dataset (`just demo`)
+
+For a try-it-now dataset without waiting for a real Apple Music export, run:
+
+```sh
+just demo
+# or with explicit options:
+uv run --project analysis --extra ml python analysis/demo.py --clean
+# export only, no pipeline:
+uv run --project analysis python analysis/demo.py --no-pipeline
+```
+
+`analysis/demo.py` deterministically generates a fictional Apple Music Activity export under the
+git-ignored `analysis/local/demo/export/` and then runs the existing offline pipeline into
+`analysis/local/demo/data/` (`dashboard.json`, `days.json`, `dashboard-report.json`,
+`replay.json`, `insights.json`, `statistics.json`, `songs.json`, `eras.json`/`eras.md`, and
+`discovery.json` when the `ml` extra is installed). It includes ~268 fictional library rows,
+~150 songs, 34 invented artists, 15 genres, 12 playlists (folders, nested, shared, favorite,
+smart, subscribed), imports with ISRCs, albums/artists/activity archives, favorites, a multi-year
+Play Activity history with an over-24-hour anomaly, pause/scrub/crossfade segments, aggregate
+non-catalog and stream rows, unknown metadata, and listening gaps between three eras. Same seed
+gives identical bytes.
+
+Everything is synthetic and stays under `analysis/local/demo/`; the script refuses to write into
+`temp/` or real `analysis/local/` outputs. `--skip-discovery` is available for environments
+without `numpy`/`scipy`; `--scale small` creates a quick fixture for tests. `eras.py` protects
+the real export with frozen aggregate totals, so the demo invokes the same `eras.main` entry
+point while telling its conservation check to expect the synthetic export's totals. Output is
+aggregate counts and timings only, followed by launch instructions:
+
+```sh
+macos/run.command "$PWD/analysis/local/demo/data/dashboard.json"
+macos/run.command --verify "$PWD/analysis/local/demo/data/dashboard.json"
+```
+
+`--input`/`--data-dir` importing into the app does not exist yet; pass the demo snapshot path
+directly. Tests live in `analysis/test_demo.py`.
+
 `--input` may point at the extracted export root or directly at an `Apple Music Activity` folder; matching folders are discovered recursively. Output directories are created as needed. Both the dashboard JSON and its aggregate sidecar are written atomically: JSON is written to a temporary file in the destination directory, flushed, then moved into place with `os.replace`, and the temporary file is removed on failure. `--report` overrides the sidecar path; otherwise the sidecar is written as `<output-stem>-report.json` beside `--output`.
 
 ## Method
