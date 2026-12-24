@@ -38,13 +38,39 @@ enum MetalCaptureHelper {
 
 @MainActor
 enum SnapshotCapture {
+    static let privateDirectoryAttributes: [FileAttributeKey: Any] = [
+        .posixPermissions: 0o700
+    ]
+    static let privateFileAttributes: [FileAttributeKey: Any] = [
+        .posixPermissions: 0o600
+    ]
+
+    static func preparePrivateDirectory(_ url: URL) throws {
+        let fileManager = FileManager.default
+        var isDirectory: ObjCBool = false
+        let exists = fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        if exists && !isDirectory.boolValue {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        if !exists {
+            try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        // Only the explicit capture directory itself is restricted to owner-only.
+        try fileManager.setAttributes(privateDirectoryAttributes, ofItemAtPath: url.path)
+    }
+
+    static func writePrivatePNG(_ data: Data, to url: URL) throws {
+        try data.write(to: url, options: [.atomic])
+        try FileManager.default.setAttributes(privateFileAttributes, ofItemAtPath: url.path)
+    }
+
     static func capture(
         controller: DashboardWindowController,
         outputDir: String,
         prefix: String = ""
     ) throws {
         let dirURL = URL(fileURLWithPath: outputDir, isDirectory: true)
-        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        try preparePrivateDirectory(dirURL)
         guard let window = controller.window,
               let content = window.contentView else { return }
 
@@ -236,6 +262,6 @@ enum SnapshotCapture {
         overlaySubviews(of: controller.donutChartView, excluding: controller.donutChartView.mtkView)
 
         guard let png = rep.representation(using: .png, properties: [:]) else { return }
-        try png.write(to: url, options: .atomic)
+        try writePrivatePNG(png, to: url)
     }
 }

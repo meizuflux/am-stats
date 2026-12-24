@@ -76,6 +76,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import events  # noqa: E402
 import sessions  # noqa: E402
 
@@ -2169,10 +2170,7 @@ def run_analysis(
 
 
 def _atomic_write(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(path)
+    private_io.write_text_atomic(path, content)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

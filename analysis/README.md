@@ -72,6 +72,12 @@ Reconciled dashboard rules:
 
 Run the synthetic tests with `uv run --project analysis python analysis/test_reconcile.py` and `uv run --project analysis python analysis/test_reconcile_dashboard.py`.
 
+### Private output privacy and retention
+
+All local report, JSON, cache, and overlay writers use `analysis/private_io.py`: outputs are written atomically via a same-directory temporary file, flushed/fsynced, replaced with `os.replace`, and given owner-only permissions (files `0600`, newly created directories and the `analysis/local/` private tree `0700`). Pre-existing unrelated caller-supplied directories outside `analysis/local/` are not chmod'ed. The reconciliation overlay (`analysis/local/reconciliation.json`) persists row-keyed observed/query metadata needed for traceability, so treat it as private raw-metadata-like data: keep it under ignored `analysis/local/`, never paste it into logs/commits/issues, and delete it (plus `analysis/local/reconciliation/`) when no longer needed. A reduced raw-metadata overlay (row-keyed fill mapping only) is a possible future hardening option but is not required by default.
+
+Run the privacy regression check with `just privacy` (or `uv run --project analysis python analysis/privacy_check.py`); its synthetic unit tests are part of `just test-python`.
+
 ## Shared handoff schema
 
 `analysis/local/dashboard.json` is a UTF-8 JSON object:

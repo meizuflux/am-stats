@@ -224,6 +224,27 @@ class EventCacheTestCase(unittest.TestCase):
         self.assertTrue(payload["sourceFingerprint"])
         self.assertTrue(payload["codeFingerprint"])
 
+    def test_existing_cache_file_is_tightened_and_outside_parent_preserved(self) -> None:
+        expected = self.load_source()
+        cache_dir = self.tmp / "existing-cache"
+        cache_dir.mkdir()
+        os.chmod(cache_dir, 0o755)
+        cache_path = cache_dir / "events.json.gz"
+
+        event_cache.load_events(self.source, cache_path=cache_path)
+        self.assertEqual(stat.S_IMODE(cache_path.stat().st_mode), 0o600)
+        # Pre-existing caller-supplied directory outside analysis/local is not chmod'ed.
+        self.assertEqual(stat.S_IMODE(cache_dir.stat().st_mode), 0o755)
+
+        os.chmod(cache_path, 0o644)
+        with mock.patch.object(
+            event_cache.events_module, "load_events", wraps=events.load_events
+        ) as source_loader:
+            loaded = event_cache.load_events(self.source, cache_path=cache_path)
+        self.assertEqual(source_loader.call_count, 0)
+        self.assertTrue(events_equal(expected, loaded))
+        self.assertEqual(stat.S_IMODE(cache_path.stat().st_mode), 0o600)
+
     def test_ml_integration_parity_and_unfiltered_cache(self) -> None:
         with mock.patch.object(
             event_cache.events_module, "load_events", wraps=events.load_events

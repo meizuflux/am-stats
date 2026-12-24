@@ -18,6 +18,7 @@ import csv
 import hashlib
 import json
 import os
+import private_io
 import re
 import statistics
 import sys
@@ -2104,17 +2105,11 @@ def main(argv: list[str] | None = None) -> int:
         result = analyze_csv(csv_path, top_n=args.top)
 
         prefix = Path(args.output_prefix)
-        output_dir = prefix.parent
-        if str(output_dir):
-            output_dir.mkdir(parents=True, exist_ok=True)
         json_path = Path(str(prefix) + ".json")
         md_path = Path(str(prefix) + ".md")
 
-        json_path.write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        md_path.write_text(build_markdown_report(result), encoding="utf-8")
+        private_io.write_json_atomic(json_path, result)
+        private_io.write_text_atomic(md_path, build_markdown_report(result))
 
         rec = result["recorded_audio_play_end"]
         # Safe aggregate summary only: no names, identifiers, or raw rows.

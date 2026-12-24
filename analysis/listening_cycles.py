@@ -100,6 +100,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import events as events_module  # noqa: E402
 import sessions  # noqa: E402
 
@@ -1924,20 +1925,16 @@ def format_summary(report: dict[str, Any]) -> str:
 
 def write_reports(report: dict[str, Any], out_dir: str | os.PathLike[str] = DEFAULT_OUT_DIR) -> tuple[Path, Path]:
     directory = Path(out_dir)
-    directory.mkdir(parents=True, exist_ok=True)
     json_path = directory / f"{REPORT_STEM}.json"
     md_path = directory / f"{REPORT_STEM}.md"
-    for path, content in (
-        (json_path, json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"),
-        (md_path, render_markdown(report)),
-    ):
-        tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
-        try:
-            tmp.write_text(content, encoding="utf-8")
-            os.replace(tmp, path)
-        finally:
-            if tmp.exists():
-                tmp.unlink()
+    private_io.write_json_atomic(
+        json_path,
+        report,
+        sort_keys=True,
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    private_io.write_text_atomic(md_path, render_markdown(report))
     return md_path, json_path
 
 

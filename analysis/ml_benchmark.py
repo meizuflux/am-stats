@@ -12,6 +12,7 @@ import bisect
 import json
 import math
 import os
+import private_io
 import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -502,29 +503,12 @@ def default_output_path(split: str) -> Path:
 
 
 def write_report(report: dict[str, Any], path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(report, sort_keys=True, indent=2) + "\n"
-    handle = tempfile.NamedTemporaryFile(
-        "w",
-        encoding="utf-8",
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        delete=False,
+    private_io.write_json_atomic(
+        path,
+        report,
+        sort_keys=True,
+        ensure_ascii=True,
     )
-    temp_path = Path(handle.name)
-    try:
-        with handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_path, path)
-    except BaseException:
-        try:
-            temp_path.unlink()
-        except FileNotFoundError:
-            pass
-        raise
 
 
 def build_parser() -> argparse.ArgumentParser:

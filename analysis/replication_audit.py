@@ -36,6 +36,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import cooccurrence  # noqa: E402
 import events as events_module  # noqa: E402
 import sessions as sessions_module  # noqa: E402
@@ -602,17 +603,7 @@ def render_report(res: dict[str, Any]) -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        tmp.replace(path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
-        raise
+    private_io.write_text_atomic(path, text)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

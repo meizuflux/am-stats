@@ -81,6 +81,10 @@ itunes-preview library="":
 eras:
     uv run --project analysis python analysis/eras.py
 
+# Verify tracked files and private output destinations contain no leaks.
+privacy:
+    uv run --project analysis python analysis/privacy_check.py
+
 # Run all Python and Swift tests.
 test: test-python test-swift
 
