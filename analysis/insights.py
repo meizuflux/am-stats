@@ -64,6 +64,9 @@ KIND_PARAMS: dict[str, tuple[float, float]] = {
     "streak": (0.55, 0.65),
     "volume_record": (0.90, 0.80),
     "streak_record": (0.85, 0.80),
+    "weekday_rhythm": (0.50, 0.65),
+    "daily_consistency": (0.55, 0.65),
+    "year_over_year": (0.70, 0.70),
 }
 
 SCORE_WEIGHTS = {"support": 0.30, "effect": 0.35, "novelty": 0.20, "diversity": 0.15}
@@ -1091,6 +1094,267 @@ def _records(
     return results
 
 
+def _year_ago_key(key: str) -> str | None:
+    year = int(key[:4]) - 1
+    if year < 1:
+        return None
+    return f"{year:04d}{key[4:]}"
+
+
+def _weekday_rhythm(period: dict[str, Any]) -> Candidate | None:
+    """Weekend versus weekday listening share from observed daily rows."""
+    rows = _daily_rows(period)
+    observed_days = len(rows)
+    active = [(day, ms) for day, ms, _ in rows if ms > 0]
+    if observed_days < MIN_WINDOW_DAYS or len(active) < MIN_ACTIVE_DAYS:
+        return None
+    weekend_ms = 0
+    weekday_ms = 0
+    weekend_active = 0
+    weekday_active = 0
+    by_weekday: dict[int, int] = {}
+    for day, ms in active:
+        by_weekday[day.weekday()] = by_weekday.get(day.weekday(), 0) + ms
+        if day.weekday() >= 5:
+            weekend_ms += ms
+            weekend_active += 1
+        else:
+            weekday_ms += ms
+            weekday_active += 1
+    if weekend_active == 0 or weekday_active == 0:
+        return None
+    observed_ms = weekend_ms + weekday_ms
+    if observed_ms <= 0:
+        return None
+    weekend_share = weekend_ms / observed_ms
+    weekday_share = weekday_ms / observed_ms
+    active_total = weekend_active + weekday_active
+    weekend_active_share = weekend_active / active_total
+    shift = weekend_share - weekend_active_share
+    peak_index = sorted(
+        by_weekday, key=lambda index: (-by_weekday[index], index)
+    )[0]
+    day_names = (
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    )
+    peak_day = day_names[peak_index]
+    peak_ms = by_weekday[peak_index]
+    peak_share = clamp(peak_ms / observed_ms)
+    key = period["key"]
+    label = period_label(key)
+    title = (
+        f"Weekends accounted for {format_pct(weekend_share, 0)} of your observed "
+        f"listening time in {label}"
+    )
+    detail = (
+        f"Across {active_total} active days with daily rows, you logged "
+        f"{format_duration(weekend_ms)} on weekends and "
+        f"{format_duration(weekday_ms)} on weekdays, a {format_pct(weekend_share)} "
+        f"weekend share versus {format_pct(weekend_active_share)} of those active "
+        f"days falling on a weekend. {peak_day} was your highest-volume day of the "
+        f"week with {format_duration(peak_ms)} ({format_pct(peak_share)} of observed "
+        "daily listening)."
+    )
+    daily_total = sum(ms for _, ms, _ in rows)
+    period_total = period.get("milliseconds", 0)
+    extras: list[str] = []
+    if is_int(period_total) and period_total > 0 and daily_total != period_total:
+        extras.append(
+            f"Observed daily rows sum to {daily_total} ms ({format_pct(daily_total / period_total)} "
+            "of the period total)."
+        )
+    if is_effectively_partial(period):
+        extras.append("Weekday and weekend shares use only the retained daily rows.")
+    detail += " " + _coverage_sentence(period, " ".join(extras))
+    evidence = (
+        f"weekendMs={weekend_ms}; weekdayMs={weekday_ms}; observedDailyMs={observed_ms}; "
+        f"weekendSharePct={weekend_share * 100:.2f}; weekdaySharePct={weekday_share * 100:.2f}; "
+        f"weekendActiveDays={weekend_active}; weekdayActiveDays={weekday_active}; "
+        f"weekendActiveSharePct={weekend_active_share * 100:.2f}; "
+        f"observedDays={observed_days}; peakWeekday={peak_day}; peakWeekdayMs={peak_ms}; "
+        f"peakWeekdaySharePct={peak_share * 100:.2f}"
+    )
+    support = base_support(observed_ms, active_total) * min(1.0, observed_days / 10.0)
+    effect = min(1.0, abs(shift) / 0.5)
+    return _make_candidate(
+        "weekday_rhythm",
+        key,
+        title,
+        detail,
+        evidence,
+        None,
+        support,
+        effect,
+    )
+
+
+def _daily_consistency(period: dict[str, Any]) -> Candidate | None:
+    """Within-period spread of observed active-day listening totals."""
+    rows = _daily_rows(period)
+    active = [ms for _, ms, _ in rows if ms > 0]
+    if len(active) < MIN_WINDOW_DAYS:
+        return None
+    observed_ms = sum(active)
+    if observed_ms <= 0:
+        return None
+    mean_ms = observed_ms / len(active)
+    variance = sum((value - mean_ms) ** 2 for value in active) / len(active)
+    std_ms = variance ** 0.5
+    cv = std_ms / mean_ms if mean_ms > 0 else 0.0
+    min_ms = min(active)
+    max_ms = max(active)
+    if cv <= 0.25:
+        descriptor = "steady"
+    elif cv >= 0.6:
+        descriptor = "varied"
+    else:
+        descriptor = "moderately varied"
+    key = period["key"]
+    label = period_label(key)
+    title = (
+        f"Your daily listening was {descriptor} across {len(active)} active days "
+        f"in {label}"
+    )
+    detail = (
+        f"On days with daily rows, you averaged {format_duration(mean_ms)} per active "
+        f"day, ranging from {format_duration(min_ms)} to {format_duration(max_ms)} "
+        f"with a coefficient of variation of {format_pct(cv)}. Lower variation means "
+        "active-day totals stayed closer to the mean; higher variation means they "
+        "spread further apart."
+    )
+    reported_active = period.get("activeDays", 0)
+    extras: list[str] = []
+    if is_int(reported_active) and reported_active != len(active):
+        extras.append(
+            f"Daily rows cover {len(active)} active days versus {reported_active} "
+            "reported active days."
+        )
+    detail += " " + _coverage_sentence(period, " ".join(extras))
+    evidence = (
+        f"observedActiveDays={len(active)}; reportedActiveDays={reported_active}; "
+        f"dailyObservedMs={observed_ms}; meanActiveDayMs={mean_ms:.2f}; "
+        f"stdDevMs={std_ms:.2f}; coefficientOfVariationPct={cv * 100:.2f}; "
+        f"minActiveDayMs={min_ms}; maxActiveDayMs={max_ms}; "
+        f"classification={descriptor}"
+    )
+    support = base_support(observed_ms, len(active)) * min(1.0, len(active) / 10.0)
+    effect = min(1.0, cv)
+    return _make_candidate(
+        "daily_consistency",
+        key,
+        title,
+        detail,
+        evidence,
+        None,
+        support,
+        effect,
+    )
+
+
+def _year_over_year(
+    period: dict[str, Any], prior: dict[str, Any]
+) -> Candidate | None:
+    """Same-month comparison against the prior year when coverage is comparable."""
+    p_key = period["key"]
+    q_key = prior["key"]
+    if period_granularity(p_key) != "month":
+        return None
+    if q_key != _year_ago_key(p_key):
+        return None
+    if prior.get("partial") is True or not has_full_coverage(prior):
+        return None
+    p_first, p_last = _dates(period)
+    q_first, q_last = _dates(prior)
+    p_start, p_end = calendar_bounds(p_key)
+    if p_first != p_start:
+        return None
+    if not is_effectively_partial(period) and p_last != p_end:
+        return None
+    if p_last > p_end:
+        return None
+    window_days = (p_last - p_first).days + 1
+    q_cutoff = q_first.replace(
+        day=min(p_last.day, calendar.monthrange(q_first.year, q_first.month)[1])
+    )
+    if q_cutoff > q_last:
+        return None
+    prior_window_days = (q_cutoff - q_first).days + 1
+    p_rows = _daily_rows(period)
+    q_rows = _daily_rows(prior)
+    if not p_rows or not q_rows:
+        return None
+    cur_ms, cur_plays, cur_active = _window_stats(p_rows, p_first, p_last)
+    prev_ms, prev_plays, prev_active = _window_stats(q_rows, q_first, q_cutoff)
+    if window_days < MIN_WINDOW_DAYS:
+        return None
+    if cur_active < MIN_ACTIVE_DAYS or prev_active < MIN_ACTIVE_DAYS:
+        return None
+    if cur_ms <= 0 or prev_ms <= 0:
+        return None
+    change = (cur_ms - prev_ms) / prev_ms
+    pct = change * 100.0
+    partial_current = is_effectively_partial(period)
+    p_label = period_label(p_key)
+    q_label = period_label(q_key)
+    if abs(pct) < 2.0:
+        verb_phrase = "held about steady"
+        direction = "flat"
+    elif pct > 0:
+        verb_phrase = f"rose {abs(pct):.0f}%"
+        direction = "up"
+    else:
+        verb_phrase = f"fell {abs(pct):.0f}%"
+        direction = "down"
+    if partial_current:
+        title = (
+            f"Your listening in {p_label} so far {verb_phrase} versus the same "
+            f"stretch of {q_label}"
+        )
+    else:
+        title = f"Your listening in {p_label} {verb_phrase} versus {q_label}"
+    detail = (
+        f"You logged {format_duration(cur_ms)} across {cur_active} active days in "
+        f"{p_label}, compared with {format_duration(prev_ms)} across {prev_active} "
+        f"active days in the matched {q_label} window through {q_cutoff.isoformat()}: "
+        f"{pct:+.1f}% ({direction}). This compares the same calendar month one year "
+        f"apart over {window_days} calendar days on each side."
+    )
+    if partial_current:
+        detail += (
+            " The current month is still in progress; both sides cover the same "
+            f"{window_days}-day cutoff and later days are excluded."
+        )
+    detail += " " + _coverage_sentence(period)
+    evidence = (
+        f"currentMs={cur_ms}; priorMs={prev_ms}; changePct={pct:+.2f}; "
+        f"currentActiveDays={cur_active}; priorActiveDays={prev_active}; "
+        f"currentPlays={cur_plays}; priorPlays={prev_plays}; "
+        f"windowDays={window_days}; priorWindowDays={prior_window_days}; "
+        f"priorCutoff={q_cutoff.isoformat()}; priorPeriod={q_key}; yearsApart=1"
+    )
+    support = min(
+        base_support(cur_ms, cur_active),
+        base_support(prev_ms, prev_active),
+    ) * (0.7 + 0.3 * min(1.0, window_days / 14.0))
+    effect = min(1.0, abs(change) / 0.5)
+    return _make_candidate(
+        "year_over_year",
+        p_key,
+        title,
+        detail,
+        evidence,
+        q_key,
+        support,
+        effect,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Ranking and generation
 
@@ -1167,6 +1431,11 @@ def build_candidates(archive: dict[str, Any]) -> list[Candidate]:
             rank_change = _artist_rank_change(period, prior)
             if rank_change is not None:
                 candidates.append(rank_change)
+        year_prior = by_key.get(_year_ago_key(key) or "")
+        if year_prior is not None:
+            yoy = _year_over_year(period, year_prior)
+            if yoy is not None:
+                candidates.append(yoy)
         for builder in (
             _top_five_share,
             _breadth,
@@ -1174,6 +1443,8 @@ def build_candidates(archive: dict[str, Any]) -> list[Candidate]:
             _peak_month,
             _active_day_intensity,
             _streak,
+            _weekday_rhythm,
+            _daily_consistency,
         ):
             insight = builder(period)
             if insight is not None:
