@@ -63,6 +63,29 @@ songs:
 discovery:
     uv run --project analysis --extra ml python analysis/discovery.py
 
+# Extract local album artwork thumbnails and a private hashed manifest.
+# Offline only; reads the local Music library via iTunesLibrary. Writes under
+# analysis/local/artwork/ (ignored, private). Degrades gracefully with zero
+# counts when the Music library helper/permission is unavailable.
+artwork:
+    #!/usr/bin/env fish
+    set -l xcode /Applications/Xcode.app/Contents/Developer
+    if test -d $xcode; and not set -q DEVELOPER_DIR
+        set -gx DEVELOPER_DIR $xcode
+    end
+    swift build -c release --package-path macos/MusicLibraryBridge
+    macos/MusicLibraryBridge/.build/release/music-library-bridge --export-artwork
+
+# Opt-in network fallback for missing artwork: sends numeric catalog IDs to
+# the US iTunes Lookup service and downloads artwork into a private manifest.
+# Offline by default; requires the explicit --enable-network flag below.
+artwork-fetch:
+    uv run --project analysis python analysis/artwork_fallback.py --enable-network
+
+# Run synthetic mock-HTTP tests for the opt-in artwork fallback.
+test-artwork-fallback:
+    uv run --project analysis python analysis/test_artwork_fallback.py
+
 # Send eligible numeric song IDs to the US iTunes Lookup service.
 itunes-fetch:
     uv run --project analysis python analysis/itunes_lookup.py --enable-network

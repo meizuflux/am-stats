@@ -168,3 +168,36 @@ The schemaVersion 1 JSON contains `throughDate`, `summary`, `additions`, `playli
 - **limitations**: explicit notes for missing/unreadable/empty export files, unparseable dates, unresolved playlist references, activity mapping, snapshot scope, and attribution rules. Missing files degrade to zero/null counts and a note instead of failing.
 
 The private JSON is written via a same-directory temporary file, fsynced, chmod 0600, and atomically replaced; the CLI prints aggregate counts only. Tests use synthetic fixtures only and never require or read the real export.
+
+## Local-first artwork and opt-in network fallback
+
+`just artwork` runs `macos/MusicLibraryBridge --export-artwork` offline. It reads
+the local Music library through `iTunesLibrary`, downscales available artwork to
+~512 px JPEGs with SHA-256 content-hash filenames, and writes a private
+`schemaVersion` 1 manifest under ignored `analysis/local/artwork/` (0700 dirs,
+0600 files). Lookup keys are hashed (`albumArtist`, `titleArtist`, `catalogId`),
+so raw metadata never appears in filenames or the manifest. On machines where
+the Music library helper or permission is unavailable it prints zero aggregate
+counts and a generic message, writes nothing, and exits non-zero. The app's
+`ArtworkStore` loads `analysis/local/artwork/manifest.json` beside
+`dashboard.json` when present and otherwise renders placeholders.
+
+`analysis/artwork_fallback.py` is a separate, explicit opt-in fallback for
+missing artwork:
+
+```sh
+just artwork-fetch
+# or offline dry-run (no network, no writes):
+uv run --project analysis python analysis/artwork_fallback.py
+```
+
+It reuses the opt-in/no-network-by-default architecture of `itunes_lookup.py`:
+without `--enable-network` it makes no requests and writes nothing; with the flag
+it reads numeric catalog IDs from the local export, asks the US iTunes Lookup
+service for `artworkUrl100`/`artworkUrl60`, downloads only HTTPS `*.mzstatic.com`
+images, and writes content-hash files plus a `schemaVersion` 1 manifest under
+`analysis/local/artwork/itunes/` (0700/0600, atomic). Stdout is aggregate-only.
+This sends numeric catalog IDs and the storefront to Apple and can reveal
+listening interests; it is never run by `just artwork`, tests, or the app. Tests
+use mock HTTP only (`just test-artwork-fallback` or
+`uv run --project analysis python analysis/test_artwork_fallback.py`).

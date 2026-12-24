@@ -22,6 +22,8 @@ just replay                # generate historical Replay and insights from the ex
 just statistics            # generate historical play and skip rankings
 just songs                 # generate private searchable song explorer data
 just discovery             # generate private similar-song discovery data (ml extra)
+just artwork               # offline local artwork extract to analysis/local/artwork/
+just artwork-fetch         # opt-in network artwork fallback (numeric IDs only)
 just itunes-fetch          # opt in to US catalog lookups by numeric song ID
 just itunes-preview        # offline, write a separate dashboard using cached matches
 just insights              # rerank insights from the local Replay archive
@@ -44,6 +46,7 @@ just test-history          # synthetic history tests
 just test-library          # synthetic library tests
 just test-library-insights # synthetic library insights tests
 just test-swift            # Swift package tests
+just test-artwork-fallback # mock-HTTP tests for the opt-in artwork fallback
 ```
 
 `just run` only generates the default snapshot when it is missing and no explicit snapshot is
@@ -63,6 +66,14 @@ given. The app displays the shared snapshot path if the file is missing or inval
   only under `macos/`.
 - Python scripts and `--verify` print aggregate counts/diagnostics only. Test recipes use
   synthetic fixtures and never require or write the real snapshot.
+- `just artwork` is offline and reads only the local Music library (`iTunesLibrary`).
+  Thumbnails are ~512px JPEGs with SHA-256 content-hash names and a private hashed
+  manifest under `analysis/local/artwork/`; no raw metadata appears in filenames or the
+  manifest. It never touches the network and may need Media & Apple Music access (on
+  some machines the helper is unavailable and it exits with zero counts and a message).
+- `just artwork-fetch` is a separate, explicit opt-in fallback that sends numeric catalog
+  IDs to Apple's iTunes Lookup service and downloads artwork. It can reveal listening
+  interests; only use it if you accept that tradeoff and local artwork is insufficient.
 - `just itunes-fetch` sends numeric song IDs and the storefront to Apple. The selection
   can reveal listening interests. It omits names, timestamps and account credentials.
   A US storefront miss says nothing about local files or availability elsewhere.
