@@ -24,6 +24,9 @@ dashboard:
 
 # Offline recording reconciliation plus opt-in reconciled dashboard preview
 # (private ignored outputs under analysis/local/; never replaces dashboard.json).
+# Auto-detects existing local music-probe/library.json and itunes-lookup/cache.json
+# supplements when valid; absent or invalid caches are skipped with a fallback.
+# Optional positional library path overrides the auto-detected Music snapshot.
 [positional-arguments]
 reconcile library="":
     #!/usr/bin/env fish
@@ -34,6 +37,7 @@ reconcile library="":
     uv run --project analysis python analysis/reconcile.py \
         --input temp \
         --output analysis/local/reconciliation.json \
+        --auto-supplements \
         $extra \
         --dashboard-output analysis/local/reconciliation/dashboard.json \
         --dashboard-report analysis/local/reconciliation/dashboard-report.json

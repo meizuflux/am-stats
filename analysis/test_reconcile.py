@@ -7,6 +7,7 @@ import contextlib
 import csv
 import io
 import json
+import os
 import sys
 import tempfile
 import types
@@ -678,6 +679,97 @@ class ReconcileTest(unittest.TestCase):
         seen = self.fake.candidates_seen[0]
         self.assertEqual(len(seen), len(FAKE_CANDIDATES) + 1)
         self.assertEqual(result["document"]["provenance"]["candidateCount"], 5)
+
+    def test_auto_supplements_loads_present_valid_caches(self) -> None:
+        music_rel = reconcile.DEFAULT_MUSIC_LIBRARY
+        itunes_rel = reconcile.DEFAULT_ITUNES_CACHE
+        music_path = self.root / music_rel
+        itunes_path = self.root / itunes_rel
+        music_path.parent.mkdir(parents=True, exist_ok=True)
+        itunes_path.parent.mkdir(parents=True, exist_ok=True)
+        music_path.write_text(
+            json.dumps({"schemaVersion": 1, "tracks": []}), encoding="utf-8"
+        )
+        itunes_path.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "provider": "itunes-lookup",
+                    "entries": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        supplemental_row = {
+            "title": "Supplement Song",
+            "artist": "Supplement Artist",
+            "album": "Supplement Album",
+            "genre": "Electronic",
+            "duration_ms": 210000,
+            "isrc": "USZZZ2600099",
+            "catalog_id": "9001",
+            "source": "music_library",
+        }
+        calls: list[tuple[object, object]] = []
+
+        def fake_load_supplemental(*, music_path=None, itunes_cache=None):
+            calls.append((music_path, itunes_cache))
+            if music_path is not None and itunes_cache is not None:
+                return [dict(supplemental_row)]
+            return []
+
+        self.fake.sources_module.load_supplemental = fake_load_supplemental
+        previous = os.getcwd()
+        os.chdir(self.root)
+        try:
+            with self.fake.patch():
+                result = reconcile.run_reconciliation(
+                    self.fixture, self.output, auto_supplements=True
+                )
+        finally:
+            os.chdir(previous)
+        self.assertEqual(
+            calls[-1], (Path(music_rel), Path(itunes_rel))
+        )
+        self.assertEqual(
+            result["document"]["provenance"]["candidateCount"],
+            len(FAKE_CANDIDATES) + 1,
+        )
+        self.assertEqual(
+            len(self.fake.candidates_seen[0]), len(FAKE_CANDIDATES) + 1
+        )
+
+    def test_auto_supplements_ignores_invalid_and_absent_caches(self) -> None:
+        itunes_path = self.root / reconcile.DEFAULT_ITUNES_CACHE
+        itunes_path.parent.mkdir(parents=True, exist_ok=True)
+        itunes_path.write_text("{}", encoding="utf-8")
+        calls: list[tuple[object, object]] = []
+
+        def fake_load_supplemental(*, music_path=None, itunes_cache=None):
+            calls.append((music_path, itunes_cache))
+            if itunes_cache is not None:
+                raise ValueError("invalid cache")
+            return []
+
+        self.fake.sources_module.load_supplemental = fake_load_supplemental
+        previous = os.getcwd()
+        os.chdir(self.root)
+        try:
+            stderr = io.StringIO()
+            with self.fake.patch(), contextlib.redirect_stderr(stderr):
+                result = reconcile.run_reconciliation(
+                    self.fixture, self.output, auto_supplements=True
+                )
+        finally:
+            os.chdir(previous)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(calls[0][0])
+        self.assertEqual(
+            result["document"]["provenance"]["candidateCount"],
+            len(FAKE_CANDIDATES),
+        )
+        self.assertIn("skipped invalid supplemental iTunes cache", stderr.getvalue())
+        self.assertNotIn("Supplement Song", stderr.getvalue())
 
 
 if __name__ == "__main__":

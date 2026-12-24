@@ -48,17 +48,19 @@ uv run --project analysis python analysis/test_dashboard.py
 
 ```sh
 # Run reconciliation and emit the opt-in reconciled dashboard preview
+# (auto-detects existing local supplemental caches; fully offline)
 just reconcile
 
 # Same with explicit paths/flags (optional offline supplements; no network)
 uv run --project analysis python analysis/reconcile.py \
     --input temp \
     --output analysis/local/reconciliation.json \
+    --auto-supplements \
     --dashboard-output analysis/local/reconciliation/dashboard.json \
     --dashboard-report analysis/local/reconciliation/dashboard-report.json
 ```
 
-`--dashboard-output PATH` enables the reconciled schemaVersion 1 dashboard handoff; when the flag is given without a path it defaults to `analysis/local/reconciliation/dashboard.json`. The aggregate provenance sidecar defaults to `<dashboard-output>-report.json` next to the output (`analysis/local/reconciliation/dashboard-report.json`) and can be overridden with `--dashboard-report PATH`. Optional `--music-library PATH` and `--itunes-cache PATH` reuse cached local supplements; no network access occurs.
+`--dashboard-output PATH` enables the reconciled schemaVersion 1 dashboard handoff; when the flag is given without a path it defaults to `analysis/local/reconciliation/dashboard.json`. The aggregate provenance sidecar defaults to `<dashboard-output>-report.json` next to the output (`analysis/local/reconciliation/dashboard-report.json`) and can be overridden with `--dashboard-report PATH`. Optional `--music-library PATH` and `--itunes-cache PATH` reuse cached local supplements; no network access occurs. `--auto-supplements` (used by `just reconcile`) detects existing local caches at `analysis/local/music-probe/library.json` and `analysis/local/itunes-lookup/cache.json`; explicit paths still take precedence, and absent or invalid auto-detected caches are skipped safely so reconciliation still runs without them.
 
 Reconciled dashboard rules:
 
