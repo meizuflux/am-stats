@@ -473,4 +473,190 @@ final class StatisticsViewTests: XCTestCase {
         XCTAssertTrue(state.messageText.contains("statistics.json"))
         XCTAssertTrue(view.frame.width > 800)
     }
+
+    // Writes synthetic preview PNGs when VISUAL_PREVIEW_DIR is set.
+    @MainActor
+    func testRenderSyntheticVisualPreviewsWhenRequested() throws {
+        guard let outputPath = ProcessInfo.processInfo.environment["VISUAL_PREVIEW_DIR"], !outputPath.isEmpty else {
+            throw XCTSkip("Set VISUAL_PREVIEW_DIR to render synthetic layout previews.")
+        }
+        let outputDir = URL(fileURLWithPath: outputPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+
+        func save(_ view: NSView, name: String) throws {
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let data = rep.representation(using: .png, properties: [:]) else { return }
+            try data.write(to: outputDir.appendingPathComponent(name))
+        }
+
+        // Rich synthetic statistics archive
+        let artists = [
+            StatisticsTestSupport.rank("Aurora Lane", plays: 184, skips: 9, ms: 34_800_000),
+            StatisticsTestSupport.rank("Glass Harbor", plays: 142, skips: 15, ms: 26_400_000),
+            StatisticsTestSupport.rank("Moss & Co", plays: 97, skips: 6, ms: 18_900_000),
+            StatisticsTestSupport.rank("Café Sol", plays: 76, skips: 11, ms: 14_200_000),
+            StatisticsTestSupport.rank("Northbound Static", plays: 58, skips: 4, ms: 11_100_000),
+            StatisticsTestSupport.rank("Velvet Echo", plays: 41, skips: 19, ms: 7_800_000)
+        ]
+        let songs = [
+            StatisticsTestSupport.rank("Neon Harbor", plays: 64, skips: 2, ms: 12_960_000),
+            StatisticsTestSupport.rank("Paper Moons (Late Night Acoustic Version)", plays: 52, skips: 1, ms: 11_240_000),
+            StatisticsTestSupport.rank("Velvet Static", plays: 48, skips: 5, ms: 9_120_000),
+            StatisticsTestSupport.rank("Quiet Tides", plays: 39, skips: 0, ms: 8_420_000),
+            StatisticsTestSupport.rank("Morning Light Through Curtains", plays: 33, skips: 7, ms: 6_350_000),
+            StatisticsTestSupport.rank("Amber Signal", plays: 27, skips: 3, ms: 5_100_000)
+        ]
+        let statsArchive = StatisticsArchive(
+            schemaVersion: 1,
+            through: "2024-03-15",
+            periods: [
+                StatisticsPeriod(key: "all", firstDay: "2023-06-01", lastDay: "2024-03-15",
+                                 plays: 1482, skips: 118, milliseconds: 268_200_000, activeDays: 184,
+                                 artists: artists, songs: songs),
+                StatisticsPeriod(key: "2024", firstDay: "2024-01-01", lastDay: "2024-03-15",
+                                 plays: 412, skips: 34, milliseconds: 74_400_000, activeDays: 52,
+                                 artists: Array(artists.prefix(5)), songs: Array(songs.prefix(5))),
+                StatisticsPeriod(key: "2024-03", firstDay: "2024-03-01", lastDay: "2024-03-15",
+                                 plays: 96, skips: 8, milliseconds: 17_800_000, activeDays: 12,
+                                 artists: Array(artists.prefix(4)), songs: Array(songs.prefix(4)))
+            ]
+        )
+
+        // Rich synthetic songs archive (120 songs including multi-month history)
+        var allSongs: [SongRecord] = [
+            SongRecord(id: "s-001", title: "Neon Harbor", artist: "Aurora Lane", months: [
+                SongMonth(month: "2023-10", plays: 6, skips: 0, milliseconds: 1_210_000),
+                SongMonth(month: "2023-11", plays: 11, skips: 1, milliseconds: 2_240_000),
+                SongMonth(month: "2023-12", plays: 14, skips: 0, milliseconds: 2_820_000),
+                SongMonth(month: "2024-01", plays: 8, skips: 1, milliseconds: 1_610_000),
+                SongMonth(month: "2024-02", plays: 15, skips: 0, milliseconds: 3_040_000),
+                SongMonth(month: "2024-03", plays: 10, skips: 0, milliseconds: 2_040_000)
+            ]),
+            SongRecord(id: "s-002", title: "Paper Moons (Late Night Acoustic Version)", artist: nil, months: [
+                SongMonth(month: "2023-12", plays: 22, skips: 0, milliseconds: 4_760_000),
+                SongMonth(month: "2024-01", plays: 18, skips: 1, milliseconds: 3_880_000),
+                SongMonth(month: "2024-03", plays: 12, skips: 0, milliseconds: 2_600_000)
+            ]),
+            SongRecord(id: "s-003", title: "Café Beyond", artist: "Hidden Ensemble", months: [
+                SongMonth(month: "2024-01", plays: 19, skips: 2, milliseconds: 3_950_000),
+                SongMonth(month: "2024-02", plays: 9, skips: 0, milliseconds: 1_840_000)
+            ])
+        ]
+        for i in 4...120 {
+            allSongs.append(SongRecord(
+                id: String(format: "s-%03d", i),
+                title: "Synthetic Track \(i)",
+                artist: i % 5 == 0 ? nil : "Artist \(i % 12)",
+                months: [SongMonth(month: "2024-02", plays: max(1, 35 - (i / 4)), skips: i % 3, milliseconds: Int64(180_000 * max(1, 15 - (i / 10))))]
+            ))
+        }
+        let songsArchive = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: allSongs)
+
+        // Rich synthetic discovery directory
+        let discoveryDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("visual-preview-discovery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: discoveryDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: discoveryDir) }
+        try Data("{}".utf8).write(to: discoveryDir.appendingPathComponent("dashboard.json"))
+        let discoveryArchive = DiscoveryArchive(schemaVersion: 1, tracks: [
+            DiscoveryTrack(id: "a", title: "Neon Harbor", artist: "Aurora Lane", album: "Night Drive", neighbors: [
+                DiscoveryNeighbor(id: "c", score: 0.91),
+                DiscoveryNeighbor(id: "b", score: 0.72),
+                DiscoveryNeighbor(id: "e", score: 0.64),
+                DiscoveryNeighbor(id: "f", score: 0.58),
+                DiscoveryNeighbor(id: "d", score: 0.45)
+            ]),
+            DiscoveryTrack(id: "a2", title: "neon harbor", artist: "aurorá lane", album: "Acoustic Sessions", neighbors: [
+                DiscoveryNeighbor(id: "c", score: 0.67)
+            ]),
+            DiscoveryTrack(id: "b", title: "Paper Moons", artist: nil, album: "Late Night Tape", neighbors: [
+                DiscoveryNeighbor(id: "a", score: 0.72),
+                DiscoveryNeighbor(id: "c", score: 0.30)
+            ]),
+            DiscoveryTrack(id: "c", title: "Velvet Static", artist: "Aurora Lane", album: "Night Drive", neighbors: [
+                DiscoveryNeighbor(id: "a", score: 0.91),
+                DiscoveryNeighbor(id: "e", score: 0.51)
+            ]),
+            DiscoveryTrack(id: "d", title: "Quiet Tides", artist: "Moss & Co", album: "Harbor Lights", neighbors: []),
+            DiscoveryTrack(id: "e", title: "Morning Light Through Curtains", artist: "Glass Harbor", album: "First Light", neighbors: [
+                DiscoveryNeighbor(id: "a", score: 0.64)
+            ]),
+            DiscoveryTrack(id: "f", title: "Café Beyond", artist: "Hidden Ensemble", album: "Midnight EP", neighbors: [
+                DiscoveryNeighbor(id: "a", score: 0.58)
+            ])
+        ])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(discoveryArchive).write(to: discoveryDir.appendingPathComponent("discovery.json"))
+
+        for size in [NSSize(width: 708, height: 660), NSSize(width: 900, height: 660), NSSize(width: 948, height: 854), NSSize(width: 1140, height: 854)] {
+            let tag = "\(Int(size.width))x\(Int(size.height))"
+
+            // Statistics top
+            let statsView = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: songsArchive)
+            let (sw, _) = InsightTestSupport.host(statsView, size: size)
+            sw.appearance = NSAppearance(named: .aqua)
+            statsView.layoutSubtreeIfNeeded()
+            try save(statsView, name: "stats-top-\(tag).png")
+
+            // Statistics scrolled to Song Explorer
+            let explorerOrigin = statsView.songExplorer.convert(statsView.songExplorer.bounds.origin, to: statsView.document)
+            let maxY = max(0, statsView.document.bounds.height - statsView.scrollView.contentView.bounds.height)
+            statsView.scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(maxY, max(0, explorerOrigin.y - 20))))
+            statsView.scrollView.reflectScrolledClipView(statsView.scrollView.contentView)
+            try save(statsView, name: "stats-explorer-\(tag).png")
+            sw.close()
+
+            if size.width == 900 || size.width == 1140 {
+                // Statistics missing state
+                let statsMissing = StatisticsView(archive: nil, sourcePath: "/tmp/analysis/local/dashboard.json")
+                let (smw, _) = InsightTestSupport.host(statsMissing, size: size)
+                smw.appearance = NSAppearance(named: .aqua)
+                try save(statsMissing, name: "stats-missing-\(tag).png")
+                smw.close()
+
+                // Song explorer missing inside Statistics
+                let statsNoSongs = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: nil)
+                let (snsw, _) = InsightTestSupport.host(statsNoSongs, size: size)
+                snsw.appearance = NSAppearance(named: .aqua)
+                statsNoSongs.layoutSubtreeIfNeeded()
+                let maxY2 = max(0, statsNoSongs.document.bounds.height - statsNoSongs.scrollView.contentView.bounds.height)
+                statsNoSongs.scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY2))
+                statsNoSongs.scrollView.reflectScrolledClipView(statsNoSongs.scrollView.contentView)
+                try save(statsNoSongs, name: "explorer-missing-\(tag).png")
+                snsw.close()
+
+                // Discovery missing state
+                let discoveryMissing = DiscoveryView(snapshotPath: "/tmp/missing-\(UUID().uuidString)/dashboard.json")
+                let (dmw, _) = InsightTestSupport.host(discoveryMissing, size: size)
+                dmw.appearance = NSAppearance(named: .aqua)
+                try save(discoveryMissing, name: "discovery-missing-\(tag).png")
+                dmw.close()
+            }
+
+            // Discovery with seed selected, history breadcrumb, and search results visible
+            let discovery = DiscoveryView(snapshotPath: discoveryDir.appendingPathComponent("dashboard.json").path)
+            let (dw, _) = InsightTestSupport.host(discovery, size: size)
+            dw.appearance = NSAppearance(named: .aqua)
+            discovery.selectSeed(id: "c")
+            discovery.selectSeed(id: "a")
+            discovery.setSearchQuery("a")
+            if let groupKey = discovery.seedGroupButtons.first?.group.key {
+                discovery.toggleGroup(key: groupKey)
+            }
+            try save(discovery, name: "discovery-active-\(tag).png")
+
+            // Discovery empty (no seed selected)
+            let discoveryEmpty = DiscoveryView(snapshotPath: discoveryDir.appendingPathComponent("dashboard.json").path)
+            let (dew, _) = InsightTestSupport.host(discoveryEmpty, size: size)
+            dew.appearance = NSAppearance(named: .aqua)
+            try save(discoveryEmpty, name: "discovery-noseed-\(tag).png")
+            dew.close()
+            dw.close()
+        }
+        print("Synthetic visual previews written to \(outputDir.path)")
+    }
 }

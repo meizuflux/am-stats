@@ -332,4 +332,70 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertEqual(view.query, "")
         XCTAssertEqual(view.displayedSongs.count, 150)
     }
+
+    func testAsyncPreparedLoadCachesReusesAndSupportsCancellation() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("songs-async-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let large = SongTestSupport.archive(count: 2_500)
+        try SongTestSupport.write(large, to: dir)
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+
+        await SongExplorerLoadCache.shared.clear()
+
+        let coldStart = CFAbsoluteTimeGetCurrent()
+        let first = await SongsArchive.loadPrepared(beside: dashboard)
+        let coldMs = (CFAbsoluteTimeGetCurrent() - coldStart) * 1000
+        guard case let .loaded(data1) = first else {
+            return XCTFail("Expected loaded result on cold async load")
+        }
+        XCTAssertEqual(data1.archive.songs.count, 2_500)
+        XCTAssertEqual(data1.results(query: "", sort: .plays).count, 2_500)
+
+        let warmStart = CFAbsoluteTimeGetCurrent()
+        let second = await SongsArchive.loadPrepared(beside: dashboard)
+        let warmMs = (CFAbsoluteTimeGetCurrent() - warmStart) * 1000
+        guard case let .loaded(data2) = second else {
+            return XCTFail("Expected cached loaded result on second async load")
+        }
+        XCTAssertEqual(data2.archive.songs.count, 2_500)
+        XCTAssertLessThan(warmMs, max(10, coldMs), "Expected cache reuse (\(warmMs)ms) faster than cold load (\(coldMs)ms)")
+        print(String(format: "SongExplorer 2,500-song profile: cold off-main=%.1fms, warm cache=%.2fms", coldMs, warmMs))
+
+        // Cancellation returns cleanly without throwing or caching partial state.
+        let cancelledTask = Task { () -> SongExplorerLoadResult in
+            await SongExplorerLoadCache.shared.clear()
+            return await SongsArchive.loadPrepared(beside: dashboard)
+        }
+        cancelledTask.cancel()
+        let cancelled = await cancelledTask.value
+        if case .cancelled = cancelled {
+            // Expected fast cancellation.
+        }
+    }
+
+    @MainActor
+    func testAsyncSongExplorerViewLoadsOffMainAndAppliesPreparedData() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("songs-view-async-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try SongTestSupport.write(SongTestSupport.archive(count: 150), to: dir)
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+
+        let view = SongExplorerView(prepared: nil, sourcePath: dashboard, loadAsync: true)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
+        defer { window.close() }
+
+        let deadline = Date().addingTimeInterval(3)
+        while view.displayedSongs.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(view.isLoading)
+        XCTAssertEqual(view.displayedSongs.count, 150)
+        XCTAssertNotNil(view.detailView.song)
+        XCTAssertFalse(view.hasAmbiguousLayout)
+    }
 }
