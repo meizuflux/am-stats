@@ -3,22 +3,30 @@ import QuartzCore
 
 // MARK: - Palette
 
+/// Listening almanac tokens: warm paper, graphite ink, hairline rules and a
+/// single iris accent. No gradients, glows or glass.
 enum ReplayPalette {
-    static let ink = NSColor(hex: 0x0A0817)
-    static let inkSoft = NSColor(hex: 0x14102B)
-    static let ice = NSColor(hex: 0xF4F1FF)
-    static let lavender = NSColor(hex: 0xB8B0D9)
-    static let muted = NSColor(hex: 0x9B94BC) // improved contrast on deep ink backdrop
-    static let violet = NSColor(hex: 0x6945E5)
-    static let violetBright = NSColor(hex: 0x8F73FF)
-    static let apricot = NSColor(hex: 0xFFB27A)
-    static let coral = NSColor(hex: 0xFF6F61)
-    static let mint = NSColor(hex: 0x8FE3C0)
-    static let lilac = NSColor(hex: 0xBCA9FF)
-    static let peach = NSColor(hex: 0xFFD3AE)
-    static let rose = NSColor(hex: 0xFF9C8C)
+    static let paper = Theme.canvas
+    static let plate = NSColor(hex: 0xF7F5EF)
+    static let ink = Theme.textPrimary
+    static let secondary = Theme.textSecondary
+    static let tertiary = Theme.textTertiary
+    static let rule = Theme.border
+    static let ruleSoft = Theme.hairline
+    static let iris = Theme.raspberry
+    static let irisDeep = Theme.raspberryDeep
+    static let irisTint = Theme.raspberryTint
+    static let irisSoft = Theme.raspberrySoft
+    static let irisBorder = Theme.raspberryBorder
 
-    static let artPalette: [NSColor] = [violet, apricot, coral, lilac, peach, rose, violetBright, mint]
+    /// Heat-scale ramp for the calendar, built from iris tints on paper.
+    static let heatRamp: [NSColor] = [
+        NSColor(hex: 0xE4DEFB),
+        NSColor(hex: 0xC3B6F7),
+        NSColor(hex: 0x9784EE),
+        NSColor(hex: 0x6E54E2),
+        NSColor(hex: 0x4A2FC0)
+    ]
 }
 
 enum ReplayType {
@@ -110,8 +118,12 @@ enum ReplayDraw {
         draw(attr, in: NSRect(x: rect.minX, y: y, width: rect.width, height: height + 2))
     }
 
-    static func rounded(_ rect: NSRect, radius: CGFloat) -> NSBezierPath {
-        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    static func rule(in rect: NSRect, color: NSColor = ReplayPalette.rule, thickness: CGFloat = 1) {
+        color.setFill()
+        let aligned = rect.width < rect.height
+            ? CGRect(x: rect.midX - thickness / 2, y: rect.minY, width: thickness, height: rect.height)
+            : CGRect(x: rect.minX, y: rect.midY - thickness / 2, width: rect.width, height: thickness)
+        aligned.fill()
     }
 }
 
@@ -149,7 +161,7 @@ final class ReplayTextView: FlippedView {
     let truncates: Bool
     let truncatingSingleLine: Bool
 
-    init(_ text: String, font: NSFont, color: NSColor = ReplayPalette.ice, maxLines: Int = 0,
+    init(_ text: String, font: NSFont, color: NSColor = ReplayPalette.ink, maxLines: Int = 0,
          lineSpacing: CGFloat = 0, fixedLineHeight: CGFloat? = nil, tracking: CGFloat = 0,
          alignment: NSTextAlignment = .left, truncatingSingleLine: Bool = true) {
         self.text = text
@@ -210,8 +222,10 @@ final class ReplayTextView: FlippedView {
     }
 }
 
-// MARK: - Glass panel
+// MARK: - Data plate
 
+/// The right-hand column of every chapter is one flat paper plate: a warm
+/// tint bounded by a top and bottom rule, with no radius, shadow or card kit.
 class ReplayPanelView: FlippedView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -222,55 +236,46 @@ class ReplayPanelView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        drawGlass()
+        drawPlate()
         drawPanelContent()
     }
 
     func drawPanelContent() {}
 
-    func drawGlass() {
-        ReplayGlass.draw(in: bounds, flipped: true)
+    func drawPlate() {
+        ReplayPlate.draw(in: bounds)
     }
 }
 
-enum ReplayGlass {
-    static func draw(in bounds: NSRect, flipped: Bool) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let radius: CGFloat = min(26, bounds.width * 0.07)
-        let path = ReplayDraw.rounded(rect, radius: radius)
-        NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.28)
-        shadow.shadowBlurRadius = 28
-        shadow.shadowOffset = CGSize(width: 0, height: -10)
-        shadow.set()
-        NSColor(hex: 0x1B1438).setFill()
-        path.fill()
-        NSGraphicsContext.restoreGraphicsState()
+enum ReplayPlate {
+    static let padX: CGFloat = 24
+    static let padTop: CGFloat = 20
+    static let padBottom: CGFloat = 18
 
-        NSGraphicsContext.saveGraphicsState()
-        path.addClip()
-        let gradient = NSGradient(colors: [
-            NSColor.white.withAlphaComponent(0.095),
-            NSColor.white.withAlphaComponent(0.032)
-        ])
-        gradient?.draw(in: path, angle: -90)
-        // Soft violet sheen along the top edge.
-        let sheen = NSGradient(colors: [
-            ReplayPalette.violet.withAlphaComponent(0.16),
-            ReplayPalette.violet.withAlphaComponent(0.0)
-        ])
-        let sheenY = flipped ? 0 : bounds.height
-        sheen?.draw(fromCenter: NSPoint(x: bounds.width * 0.18, y: sheenY),
-                    radius: 0,
-                    toCenter: NSPoint(x: bounds.width * 0.18, y: sheenY),
-                    radius: max(bounds.width, bounds.height) * 0.72,
-                    options: [])
-        NSGraphicsContext.restoreGraphicsState()
+    static func draw(in bounds: NSRect) {
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        ReplayPalette.plate.setFill()
+        bounds.fill()
+        ReplayDraw.rule(in: CGRect(x: 0, y: 0, width: bounds.width, height: 1), color: ReplayPalette.rule)
+        ReplayDraw.rule(in: CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), color: ReplayPalette.rule)
+    }
 
-        NSColor.white.withAlphaComponent(0.085).setStroke()
-        path.lineWidth = 0.75
-        path.stroke()
+    /// Draws the standard plate heading and returns the y where content may start.
+    @discardableResult
+    static func drawHeading(_ title: String, detail: String = "", in bounds: NSRect, y: CGFloat = 20) -> CGFloat {
+        let titleFont = ReplayType.font(14, .semibold)
+        let titleH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading)
+        ReplayDraw.drawLine(title, font: titleFont, color: ReplayPalette.ink,
+                            in: CGRect(x: padX, y: y, width: bounds.width - padX * 2, height: titleH + 2))
+        if !detail.isEmpty {
+            let detailFont = ReplayType.font(12, .regular)
+            let detailH = ceil(detailFont.ascender - detailFont.descender + detailFont.leading)
+            let detailW = ceil(ReplayDraw.textSize(detail, font: detailFont, maxWidth: bounds.width).width) + 2
+            ReplayDraw.drawLine(detail, font: detailFont, color: ReplayPalette.secondary,
+                                in: CGRect(x: bounds.width - padX - detailW, y: y + 2, width: detailW, height: detailH + 2),
+                                alignment: .right)
+        }
+        return y + titleH + 14
     }
 }
 
@@ -310,94 +315,46 @@ final class ReplayMetricView: FlippedView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let valueFont = ReplayType.digits(valueSize, .bold)
-        let valueY: CGFloat = 0
-        let valueAttrs = ReplayDraw.attributed(valueText, font: valueFont, color: ReplayPalette.ice,
-                                               lineBreak: .byTruncatingTail, tracking: -0.6)
+        let valueFont = ReplayType.digits(valueSize, .semibold)
+        let valueAttrs = ReplayDraw.attributed(valueText, font: valueFont, color: ReplayPalette.ink,
+                                               lineBreak: .byTruncatingTail, tracking: -1.0)
         let valueHeight = ceil(valueFont.ascender - valueFont.descender + valueFont.leading)
-        ReplayDraw.draw(valueAttrs, in: NSRect(x: 0, y: valueY, width: bounds.width, height: valueHeight + 4))
-        let captionFont = ReplayType.font(captionSize, .medium)
-        let captionTop = valueY + valueHeight + 2
+        ReplayDraw.draw(valueAttrs, in: NSRect(x: -1, y: 0, width: bounds.width + 2, height: valueHeight + 4))
+        let captionFont = ReplayType.font(captionSize, .regular)
+        let captionTop = valueHeight + 1
         let captionHeight = max(0, bounds.height - captionTop)
         guard captionHeight > 4 else { return }
-        let caption = ReplayDraw.attributed(metric.caption, font: captionFont, color: ReplayPalette.lavender,
+        let caption = ReplayDraw.attributed(metric.caption, font: captionFont, color: ReplayPalette.secondary,
                                             lineSpacing: 2, lineBreak: .byTruncatingTail)
         ReplayDraw.draw(caption, in: NSRect(x: 0, y: captionTop, width: bounds.width, height: captionHeight + 2), truncates: true)
     }
 
     static func measuredHeight(metric: ReplayMetric, width: CGFloat, valueSize: CGFloat, captionSize: CGFloat = 13.5) -> CGFloat {
-        let valueFont = ReplayType.digits(valueSize, .bold)
+        let valueFont = ReplayType.digits(valueSize, .semibold)
         let valueHeight = ceil(valueFont.ascender - valueFont.descender + valueFont.leading)
-        let captionFont = ReplayType.font(captionSize, .medium)
+        let captionFont = ReplayType.font(captionSize, .regular)
         let captionHeight = ReplayTextView.measuredHeight(metric.caption, font: captionFont, width: width, maxLines: 2, lineSpacing: 2)
-        return valueHeight + 2 + captionHeight + 4
+        return valueHeight + 1 + captionHeight + 3
     }
 }
 
 // MARK: - Backdrop
 
+/// Opaque paper canvas. Covers any host layer colour behind Replay.
 final class ReplayBackdropView: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let rect = bounds
-        ctx.saveGState()
-        ctx.clip(to: rect)
-        defer { ctx.restoreGState() }
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-
-        NSColor(hex: 0x0A0817).setFill()
+        ReplayPalette.paper.setFill()
         bounds.fill()
-
-        // Base diagonal ink wash.
-        if let base = CGGradient(colorsSpace: colorSpace, colors: [
-            NSColor(hex: 0x171030).cgColor,
-            NSColor(hex: 0x0C091D).cgColor,
-            NSColor(hex: 0x070511).cgColor
-        ] as CFArray, locations: [0, 0.52, 1]) {
-            ctx.saveGState()
-            ctx.drawLinearGradient(base, start: CGPoint(x: rect.minX, y: rect.minY),
-                                   end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
-            ctx.restoreGState()
-        }
-
-        drawGlow(ctx, colorSpace: colorSpace, center: CGPoint(x: rect.width * 0.86, y: rect.height * 0.06),
-                 radius: max(rect.width * 0.62, rect.height * 1.02), color: ReplayPalette.violet, alpha: 0.46)
-        drawGlow(ctx, colorSpace: colorSpace, center: CGPoint(x: rect.width * 0.02, y: rect.height * 0.98),
-                 radius: rect.width * 0.58, color: ReplayPalette.coral, alpha: 0.15)
-        drawGlow(ctx, colorSpace: colorSpace, center: CGPoint(x: rect.width * 0.72, y: rect.height * 1.04),
-                 radius: rect.width * 0.44, color: ReplayPalette.apricot, alpha: 0.10)
-
-        // Quiet vignette to focus the deck.
-        if let vignette = CGGradient(colorsSpace: colorSpace, colors: [
-            NSColor.clear.cgColor,
-            NSColor(hex: 0x05030D, alpha: 0.42).cgColor
-        ] as CFArray, locations: [0.62, 1]) {
-            ctx.saveGState()
-            ctx.drawRadialGradient(vignette, startCenter: CGPoint(x: rect.midX, y: rect.midY), startRadius: 0,
-                                   endCenter: CGPoint(x: rect.midX, y: rect.midY),
-                                   endRadius: hypot(rect.width, rect.height) * 0.62, options: [])
-            ctx.restoreGState()
-        }
-    }
-
-    private func drawGlow(_ ctx: CGContext, colorSpace: CGColorSpace, center: CGPoint, radius: CGFloat,
-                          color: NSColor, alpha: CGFloat) {
-        guard let gradient = CGGradient(colorsSpace: colorSpace, colors: [
-            color.withAlphaComponent(alpha).cgColor,
-            color.withAlphaComponent(alpha * 0.35).cgColor,
-            color.withAlphaComponent(0).cgColor
-        ] as CFArray, locations: [0, 0.45, 1]) else { return }
-        ctx.saveGState()
-        ctx.drawRadialGradient(gradient, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
-        ctx.restoreGState()
     }
 }
 
-// MARK: - Period chips
+// MARK: - Period ledger cells
 
+/// A cell in the header's period ledger. Year cells are plain text tabs with an
+/// iris underline; month cells are hairline grid cells that fill iris when selected.
 final class ReplayChipButton: NSButton {
     enum Style { case year, month }
 
@@ -407,6 +364,8 @@ final class ReplayChipButton: NSButton {
     var activeYear = false { didSet { needsDisplay = true } }
     var chipTitle: String
     var chipFont: NSFont?
+    private var hovering = false
+    private var trackingArea: NSTrackingArea?
 
     init(title: String, key: String, style: Style) {
         self.chipTitle = title
@@ -426,51 +385,71 @@ final class ReplayChipButton: NSButton {
 
     override var acceptsFirstResponder: Bool { false }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        needsDisplay = true
+    }
+
     override func drawFocusRingMask() {
-        ReplayDraw.rounded(bounds.insetBy(dx: 0.5, dy: 0.5), radius: bounds.height / 2).fill()
+        let radius: CGFloat = style == .year ? 3 : 2
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: radius, yRadius: radius).fill()
     }
 
     override var focusRingMaskBounds: NSRect { bounds }
 
     override func draw(_ dirtyRect: NSRect) {
         let pressed = cell?.isHighlighted ?? false
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let radius = rect.height / 2
-        let path = ReplayDraw.rounded(rect, radius: radius)
-        var fill: NSColor
-        var stroke: NSColor
-        var textColor: NSColor
-        if selected {
-            if style == .month {
-                fill = ReplayPalette.apricot
-                stroke = ReplayPalette.peach.withAlphaComponent(0.9)
-                textColor = NSColor(hex: 0x1B102E)
-            } else {
-                fill = ReplayPalette.violet
-                stroke = ReplayPalette.violetBright.withAlphaComponent(0.85)
-                textColor = .white
+        let font = chipFont ?? ReplayType.font(style == .year ? 13 : 11.5, selected ? .semibold : .medium)
+        if style == .year {
+            let textColor: NSColor = selected ? ReplayPalette.ink : (activeYear ? ReplayPalette.iris : ReplayPalette.secondary)
+            if hovering || pressed {
+                ReplayPalette.irisTint.withAlphaComponent(pressed ? 0.9 : 0.55).setFill()
+                NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 3), xRadius: 3, yRadius: 3).fill()
             }
-        } else if activeYear {
-            fill = ReplayPalette.violet.withAlphaComponent(0.24)
-            stroke = ReplayPalette.violetBright.withAlphaComponent(0.8)
-            textColor = ReplayPalette.ice
-        } else {
-            fill = NSColor.white.withAlphaComponent(pressed ? 0.16 : 0.055)
-            stroke = NSColor.white.withAlphaComponent(pressed ? 0.28 : 0.11)
-            textColor = ReplayPalette.lavender
+            ReplayDraw.drawLine(chipTitle, font: ReplayType.digits(font.pointSize, selected ? .semibold : .medium),
+                                color: textColor, in: bounds, alignment: .center, lineBreak: .byClipping)
+            if selected {
+                let markY = bounds.maxY - 2.5
+                ReplayDraw.rule(in: CGRect(x: 8, y: markY, width: bounds.width - 16, height: 2), color: ReplayPalette.iris, thickness: 2)
+            }
+            return
         }
-        if pressed && !selected {
-            fill = NSColor.white.withAlphaComponent(0.17)
-        }
-        fill.setFill()
-        path.fill()
-        stroke.setStroke()
-        path.lineWidth = 1
-        path.stroke()
 
-        let font = chipFont ?? ReplayType.font(bounds.width < 38 ? 10.5 : 11.5, selected ? .bold : .semibold)
-        ReplayDraw.drawLine(chipTitle, font: font, color: textColor, in: rect,
-                            alignment: .center, lineBreak: .byTruncatingTail, tracking: 0.15)
+        let rect = bounds
+        if selected {
+            ReplayPalette.iris.setFill()
+            rect.fill()
+        } else if hovering || pressed {
+            ReplayPalette.irisTint.withAlphaComponent(pressed ? 0.95 : 0.6).setFill()
+            rect.fill()
+        } else {
+            ReplayPalette.paper.setFill()
+            rect.fill()
+        }
+        // Ledger grid: top and bottom rules plus a vertical divider on the left.
+        ReplayPalette.rule.setFill()
+        CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 1).fill()
+        CGRect(x: rect.minX, y: rect.maxY - 1, width: rect.width, height: 1).fill()
+        if !selected {
+            ReplayPalette.ruleSoft.setFill()
+            CGRect(x: rect.minX, y: rect.minY, width: 1, height: rect.height).fill()
+        }
+        let textColor: NSColor = selected ? .white : (hovering ? ReplayPalette.irisDeep : ReplayPalette.secondary)
+        ReplayDraw.drawLine(chipTitle, font: ReplayType.digits(font.pointSize, selected ? .semibold : .medium),
+                            color: textColor, in: rect, alignment: .center, lineBreak: .byTruncatingTail)
     }
 }
 
@@ -532,50 +511,48 @@ final class ReplayActionButton: NSButton {
         paragraph.lineBreakMode = .byClipping
 
         if look == .circle {
-            let circle = rect.insetBy(dx: 0.5, dy: 0.5)
-            let path = NSBezierPath(ovalIn: circle)
-            let fill = NSColor.white.withAlphaComponent(pressed ? 0.16 : (hovering && enabled ? 0.11 : 0.065))
+            let box = rect.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4)
+            let fill: NSColor
+            if !enabled { fill = ReplayPalette.paper }
+            else if pressed { fill = ReplayPalette.irisTint }
+            else if hovering { fill = ReplayPalette.irisTint.withAlphaComponent(0.55) }
+            else { fill = ReplayPalette.paper }
             fill.setFill()
             path.fill()
-            NSColor.white.withAlphaComponent(enabled ? (hovering ? 0.30 : 0.16) : 0.07).setStroke()
+            ReplayPalette.rule.setStroke()
             path.lineWidth = 1
             path.stroke()
-            drawGlyph(in: rect, color: enabled ? ReplayPalette.ice : ReplayPalette.muted.withAlphaComponent(0.5), pressed: pressed)
+            drawGlyph(in: rect, color: enabled ? ReplayPalette.ink : ReplayPalette.tertiary.withAlphaComponent(0.45), pressed: pressed)
             return
         }
 
-        let font = ReplayType.font(13.5, .semibold)
+        let font = ReplayType.font(13, .semibold)
         let textColor: NSColor
         if look == .filled {
-            let path = ReplayDraw.rounded(rect.insetBy(dx: 0.5, dy: 0.5), radius: rect.height / 2)
-            let base = enabled ? ReplayPalette.violet : NSColor.white.withAlphaComponent(0.07)
+            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+            let base: NSColor
+            if !enabled { base = NSColor(hex: 0xE7E4DC) }
+            else if pressed { base = ReplayPalette.irisDeep }
+            else if hovering { base = ReplayPalette.irisDeep }
+            else { base = ReplayPalette.iris }
             base.setFill()
             path.fill()
-            if enabled {
-                NSGradient(colors: [
-                    (pressed ? ReplayPalette.violet : (hovering ? ReplayPalette.violetBright : ReplayPalette.violet)),
-                    (pressed ? ReplayPalette.violet.mixed(with: .black, fraction: 0.18) : ReplayPalette.violet)
-                ])?.draw(in: path, angle: -90)
-                NSColor.white.withAlphaComponent(hovering ? 0.36 : 0.22).setStroke()
-                path.lineWidth = 1
-                path.stroke()
-            }
-            textColor = enabled ? .white : ReplayPalette.muted.withAlphaComponent(0.65)
+            textColor = enabled ? .white : ReplayPalette.tertiary
         } else {
-            if pressed || hovering {
-                let fill = NSColor.white.withAlphaComponent(pressed ? 0.11 : (hovering ? 0.07 : 0))
-                fill.setFill()
-                ReplayDraw.rounded(rect.insetBy(dx: 0.5, dy: 0.5), radius: rect.height / 2).fill()
+            if enabled && (pressed || hovering) {
+                ReplayPalette.irisTint.withAlphaComponent(pressed ? 0.9 : 0.55).setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: 0, dy: 3), xRadius: 3, yRadius: 3).fill()
             }
-            textColor = enabled ? ReplayPalette.lavender : ReplayPalette.muted.withAlphaComponent(0.5)
+            textColor = enabled ? ReplayPalette.secondary : ReplayPalette.tertiary.withAlphaComponent(0.45)
         }
 
-        let glyphSize: CGFloat = 13
+        let glyphSize: CGFloat = 12
         let labelAttrs = NSAttributedString(string: label, attributes: [
             .font: font, .foregroundColor: textColor, .paragraphStyle: paragraph
         ])
         let labelWidth = ceil(labelAttrs.size().width)
-        let gap: CGFloat = 7
+        let gap: CGFloat = 6
         let total = glyphSize + gap + labelWidth
         let startX = rect.midX - total / 2
         let glyphRect = NSRect(x: startX, y: rect.midY - glyphSize / 2, width: glyphSize, height: glyphSize)
@@ -587,9 +564,9 @@ final class ReplayActionButton: NSButton {
     private func drawGlyph(in rect: NSRect, color: NSColor, pressed: Bool) {
         let size: CGFloat = min(rect.width, rect.height)
         let origin = CGPoint(x: rect.midX, y: rect.midY)
-        let scale: CGFloat = size * (glyph == .restart ? 0.42 : 0.26)
+        let scale: CGFloat = size * (glyph == .restart ? 0.36 : 0.24)
         let path = NSBezierPath()
-        path.lineWidth = glyph == .restart ? 1.7 : 2.0
+        path.lineWidth = glyph == .restart ? 1.5 : 1.7
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
         switch glyph {
@@ -606,14 +583,14 @@ final class ReplayActionButton: NSButton {
             path.line(to: CGPoint(x: origin.x + half + dx, y: origin.y))
             path.line(to: CGPoint(x: origin.x - half + dx, y: origin.y + scale))
         case .restart:
-            let r = scale
-            path.appendArc(withCenter: origin, radius: r, startAngle: 55, endAngle: 330, clockwise: false)
-            // Arrow head at the open end (55 degrees).
-            let angle = CGFloat(55) * .pi / 180
+            let r = scale * 1.05
+            // Open circle with an arrowhead at the upper-right gap.
+            path.appendArc(withCenter: origin, radius: r, startAngle: -40, endAngle: 250, clockwise: false)
+            let angle = CGFloat(-40) * .pi / 180
             let tip = CGPoint(x: origin.x + r * cos(angle), y: origin.y + r * sin(angle))
-            path.move(to: CGPoint(x: tip.x - r * 0.42, y: tip.y - r * 0.05))
+            path.move(to: CGPoint(x: tip.x - r * 0.62, y: tip.y + r * 0.12))
             path.line(to: tip)
-            path.line(to: CGPoint(x: tip.x - r * 0.12, y: tip.y - r * 0.44))
+            path.line(to: CGPoint(x: tip.x - r * 0.10, y: tip.y + r * 0.66))
         }
         color.setStroke()
         path.stroke()
@@ -622,6 +599,8 @@ final class ReplayActionButton: NSButton {
 
 // MARK: - Chapter progress
 
+/// Ledger tick strip: a hairline track with one tick per chapter; visited
+/// ticks are iris, the current tick is a taller iris mark.
 final class ReplayProgressView: FlippedView {
     var count = 0 { didSet { needsDisplay = true; updateAccessibility() } }
     var current = 0 { didSet { needsDisplay = true; updateAccessibility() } }
@@ -649,15 +628,15 @@ final class ReplayProgressView: FlippedView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let hit = segmentRects().firstIndex { $0.insetBy(dx: -3, dy: -6).contains(point) }
+        let hit = segmentRects().firstIndex { $0.insetBy(dx: -3, dy: -8).contains(point) }
         if hit != hoveredIndex {
             hoveredIndex = hit
             if let hit, chapterNames.indices.contains(hit) {
-                toolTip = "Chapter \(hit + 1) · \(chapterNames[hit])"
+                toolTip = "Chapter \(hit + 1), \(chapterNames[hit])"
             } else if let hit {
                 toolTip = "Chapter \(hit + 1) of \(count)"
             } else {
-                toolTip = "Click any segment to jump to a chapter"
+                toolTip = "Select a chapter"
             }
             needsDisplay = true
         }
@@ -683,10 +662,10 @@ final class ReplayProgressView: FlippedView {
 
     private func segmentRects() -> [NSRect] {
         guard count > 0, bounds.width > 0 else { return [] }
-        let gap: CGFloat = count > 12 ? 4 : 6
+        let gap: CGFloat = count > 12 ? 4 : 5
         let totalGap = gap * CGFloat(count - 1)
         let width = max(2, (bounds.width - totalGap) / CGFloat(count))
-        let height: CGFloat = 5
+        let height: CGFloat = 6
         let y = (bounds.height - height) / 2
         return (0..<count).map { index in
             NSRect(x: CGFloat(index) * (width + gap), y: y, width: width, height: height)
@@ -694,31 +673,32 @@ final class ReplayProgressView: FlippedView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        for (index, rect) in segmentRects().enumerated() {
-            let drawRect = index == hoveredIndex ? rect.insetBy(dx: 0, dy: -1) : rect
-            let path = ReplayDraw.rounded(drawRect, radius: drawRect.height / 2)
+        let rects = segmentRects()
+        guard let first = rects.first, let last = rects.last else { return }
+        // Hairline rail behind the ticks.
+        ReplayDraw.rule(in: CGRect(x: first.minX, y: bounds.midY - 0.5, width: last.maxX - first.minX, height: 1),
+                        color: ReplayPalette.ruleSoft)
+        for (index, rect) in rects.enumerated() {
+            let hovered = index == hoveredIndex
+            let tickW: CGFloat = hovered ? 4 : 3
             let color: NSColor
-            if index < current {
-                color = ReplayPalette.violetBright.withAlphaComponent(index == hoveredIndex ? 1.0 : 0.92)
-            } else if index == current {
-                color = ReplayPalette.apricot
-            } else {
-                color = NSColor.white.withAlphaComponent(index == hoveredIndex ? 0.30 : 0.14)
-            }
-            color.setFill()
-            path.fill()
             if index == current {
-                let glow = ReplayDraw.rounded(drawRect.insetBy(dx: -1, dy: -1), radius: drawRect.height / 2 + 1)
-                ReplayPalette.apricot.withAlphaComponent(0.24).setFill()
-                glow.fill()
+                color = ReplayPalette.iris
+            } else if index < current {
+                color = ReplayPalette.irisSoft
+            } else {
+                color = hovered ? ReplayPalette.irisSoft : ReplayPalette.rule
             }
+            let tick = CGRect(x: rect.midX - tickW / 2, y: rect.minY - (index == current ? 2 : 0), width: tickW, height: rect.height + (index == current ? 4 : 0))
+            color.setFill()
+            NSBezierPath(roundedRect: tick, xRadius: 1, yRadius: 1).fill()
         }
     }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         let rects = segmentRects()
-        if let index = rects.firstIndex(where: { $0.insetBy(dx: -3, dy: -6).contains(point) }) {
+        if let index = rects.firstIndex(where: { $0.insetBy(dx: -3, dy: -8).contains(point) }) {
             onSelect?(index)
         }
     }

@@ -157,16 +157,16 @@ final class ReplayView: NSView {
     private var computedLayout: Layout {
         let w = bounds.width, h = bounds.height
         let margin: CGFloat = w >= 1040 ? 44 : (w >= 760 ? 30 : 24)
-        let top: CGFloat = h >= 700 ? 24 : 16
+        let top: CGFloat = h >= 700 ? 24 : 14
         let contentW = max(100, w - margin * 2)
         let monthCount = periodIndex.option(forYear: selectedYear)?.months.count ?? 0
         let headerH = ReplayHeaderView.requiredHeight(width: contentW, monthCount: monthCount)
-        let footerH: CGFloat = 68
-        let bottom: CGFloat = h >= 700 ? 22 : 14
+        let footerH: CGFloat = 60
+        let bottom: CGFloat = h >= 700 ? 20 : 12
         let headerRect = CGRect(x: margin, y: top, width: contentW, height: headerH)
         let footerRect = CGRect(x: margin, y: h - bottom - footerH, width: contentW, height: footerH)
         let stageY = headerRect.maxY + 6
-        let stageH = max(120, h - stageY - footerH - bottom - 4)
+        let stageH = max(120, h - stageY - footerH - bottom - 2)
         let stageRect = CGRect(x: margin, y: stageY, width: contentW, height: stageH)
         return Layout(margin: margin, header: headerRect, footer: footerRect, stage: stageRect)
     }
@@ -261,24 +261,15 @@ final class ReplayView: NSView {
         updateFooter()
 
         if animated, let previous {
-            newView.alphaValue = 0
-            newView.frame = stageRect.offsetBy(dx: 24, dy: 0)
+            // One deliberate motion moment: the incoming data plate draws its marks in.
+            // The page itself swaps in place with no slide or fade.
+            newView.alphaValue = 1
             newView.startReveal(reduceMotion: false)
+            previous.alphaValue = 1
             let token = transitionToken
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.44
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                context.allowsImplicitAnimation = true
-                newView.animator().alphaValue = 1
-                newView.animator().frame = self.stageRect
-            } completionHandler: { [weak self] in
-                Task { @MainActor in
-                    self?.finishTransitionIfCurrent(token: token, previous: previous)
-                }
-            }
             transitionTask?.cancel()
             let fallback = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 520_000_000)
+                try? await Task.sleep(nanoseconds: 540_000_000)
                 guard !Task.isCancelled, let self, self.transitionToken == token else { return }
                 self.finishTransitionIfCurrent(token: token, previous: previous)
             }
