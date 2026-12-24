@@ -64,9 +64,10 @@ discovery:
     uv run --project analysis --extra ml python analysis/discovery.py
 
 # Extract local album artwork thumbnails and a private hashed manifest.
-# Offline only; reads the local Music library via iTunesLibrary. Writes under
-# analysis/local/artwork/ (ignored, private). Degrades gracefully with zero
-# counts when the Music library helper/permission is unavailable.
+# Offline only; reads the local Music library via iTunesLibrary and falls back
+# to embedded artwork in ~/Music/Music/Media.localized when available (pass an
+# explicit --media-dir to the bridge binary to override). Merges into any
+# existing manifest. Writes under analysis/local/artwork/ (ignored, private).
 artwork:
     #!/usr/bin/env fish
     set -l xcode /Applications/Xcode.app/Contents/Developer

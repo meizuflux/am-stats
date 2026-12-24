@@ -210,15 +210,22 @@ The private JSON is written via a same-directory temporary file, fsynced, chmod 
 ## Local-first artwork and opt-in network fallback
 
 `just artwork` runs `macos/MusicLibraryBridge --export-artwork` offline. It reads
-the local Music library through `iTunesLibrary`, downscales available artwork to
-~512 px JPEGs with SHA-256 content-hash filenames, and writes a private
-`schemaVersion` 1 manifest under ignored `analysis/local/artwork/` (0700 dirs,
-0600 files). Lookup keys are hashed (`albumArtist`, `titleArtist`, `catalogId`),
-so raw metadata never appears in filenames or the manifest. On machines where
-the Music library helper or permission is unavailable it prints zero aggregate
-counts and a generic message, writes nothing, and exits non-zero. The app's
-`ArtworkStore` loads `analysis/local/artwork/manifest.json` beside
-`dashboard.json` when present and otherwise renders placeholders.
+the local Music library through `iTunesLibrary` when available and also scans
+local media files (default `~/Music/Music/Media.localized`, or explicit
+`--media-dir <path>`) for embedded artwork via AVFoundation metadata. Extracted
+artwork is downscaled to ~512 px JPEGs with SHA-256 content-hash filenames and
+written to a private `schemaVersion` 1 manifest under ignored
+`analysis/local/artwork/` (0700 dirs, 0600 files). Lookup keys are hashed
+(`albumArtist`, `titleArtist`, `catalogId`, `artwork-key-v1`), so raw metadata
+never appears in filenames or the manifest. If the Music library helper or
+permission is unavailable, the local media fallback still runs when the media
+directory exists; missing/unreadable sources print aggregate counts and a
+generic message and exit non-zero. An existing manifest is merged deterministically
+(existing entries and keys are preserved; new entries/keys fill gaps; corrupt
+manifests are backed up to `manifest.json.corrupt`). The app's `ArtworkStore`
+loads `analysis/local/artwork/manifest.json` beside `dashboard.json` when
+present and otherwise renders placeholders. Only aggregate counts are printed;
+the scan never uses the network and skips symlinks.
 
 `analysis/artwork_fallback.py` is a separate, explicit opt-in fallback for
 missing artwork:
