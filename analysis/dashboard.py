@@ -25,7 +25,7 @@ import tempfile
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
@@ -592,6 +592,7 @@ def stream_play_activity(
     music_library: music_metadata.MusicLibraryIndex | None = None,
     catalog_metadata: Any | None = None,
     days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None,
+    event_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[tuple[str, str | None, str | None], int], dict[str, Any]]:
     """Stream the Play Activity CSV into grouped millisecond totals plus audits.
 
@@ -676,7 +677,7 @@ def stream_play_activity(
                 return ""
             return row[idx]
 
-        for row in reader:
+        for row_index, row in enumerate(reader):
             rows_scanned += 1
             event_type = library.clean_display(cell(row, "Event Type"))
             media_type = library.clean_display(cell(row, "Media Type"))
@@ -891,6 +892,24 @@ def stream_play_activity(
                 final_genre_prov = genre_prov or "library_exact"
             else:
                 final_genre_prov = "unresolved"
+            if event_callback is not None:
+                event_callback(
+                    {
+                        "row": row_index,
+                        "date": date_iso,
+                        "utc_date": utc_date,
+                        "title": song,
+                        "album": album,
+                        "artist": artist,
+                        "genre": genre,
+                        "duration_ms": duration_ms,
+                        "media_duration_ms": media_ms,
+                        "item_type": library.clean_display(cell(row, "Item Type")) or None,
+                        "item_type_stratum": stratum,
+                        "artist_provenance": final_artist_prov,
+                        "genre_provenance": final_genre_prov,
+                    }
+                )
             add_stat(stats, f"prov_genre:{final_genre_prov}", duration_ms)
             if artist is None:
                 add_stat(stats, "unknown_artist", duration_ms)
@@ -1086,6 +1105,7 @@ def analyze_export(
     catalog_metadata_path: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
     days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None,
+    event_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a local export and return (handoff_payload, aggregate_report)."""
     if baseline:
@@ -1132,6 +1152,7 @@ def analyze_export(
         music_library=music_library,
         catalog_metadata=catalog_metadata,
         days_grouped=days_grouped,
+        event_callback=event_callback,
     )
 
     if enrich and itunes_cache is not None:

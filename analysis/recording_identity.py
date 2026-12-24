@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""Conservative, offline recording identity and metadata resolution.
+
+``Resolver`` consumes catalog-like candidate dicts (for example from
+``recording_sources.load_candidates(root)``) and resolves one query dict.
+Everything is plain Python stdlib data with no network or cache access.
+
+Design rules:
+
+* A merge always requires exact normalized artist and title. Title alone is
+  never enough.
+* Title qualifiers (live, clean, explicit, remix, edit, acoustic, ...) are
+  preserved; they are never stripped or normalized away.
+* Album comparison is edition aware. An exact release match can confirm an
+  identity; alternate releases/editions are only ever ``probable``.
+* Media duration, when present on both sides, must agree within 1000 ms.
+* Explicit conflicts (artist, title, duration, ISRC, album) never merge.
+* ``confirmed`` requires a valid ISRC corroborated by exact metadata and an
+  exact release match. The recording key is the normalized ISRC. Every other
+  status returns ``recording_key: None``.
+* Known query artist/genre fields are preserved, never overwritten by catalog
+  values. Absent catalog matches are unresolved ``noncatalog`` and never imply
+  dislike or abandonment.
+* Lookups use hash indexes over normalized ISRC and (artist, title).
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import Any, Iterable
+
+# ISRC: 2-letter country, 3 alphanumeric registrant, 2-digit year, 5 digits.
+# Canonical form has no separators; hyphens/spaces are accepted on input.
+ISRC_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}$")
+_ISRC_SEPARATORS_RE = re.compile(r"[\s\-]+")
+
+DURATION_TOLERANCE_MS = 1000
+
+# Album edition/finish markers. These stay distinct from a plain release.
+_EDITION_WORDS = (
+    "deluxe",
+    "remaster",
+    "remastered",
+    "expanded",
+    "anniversary",
+    "special",
+    "bonus",
+    "edition",
+    "version",
+    "explicit",
+    "clean",
+    "live",
+    "acoustic",
+    "instrumental",
+    "mono",
+    "stereo",
+    "collector",
+    "limited",
+    "reissue",
+    "complete",
+    "box",
+)
+_EDITION_RE = re.compile(
+    r"\b(?:" + "|".join(_EDITION_WORDS) + r")\b",
+    re.IGNORECASE,
+)
+_BRACKET_RE = re.compile(r"\s*[\(\[\{]\s*([^)\]\}]*)\s*[\)\]\}]\s*")
+
+_NONCATALOG_TYPES = {
+    "noncatalog",
+    "non_catalog",
+    "non-catalog",
+    "noncatalogue",
+    "non-catalogue",
+    "aggregate_non_catalog_play_time",
+    "stream",
+    "timed_metadata_ping",
+    "unknown_non_catalog",
+}
+
+
+def normalize_isrc(value: Any) -> str | None:
+    """Return a canonical uppercase ISRC, or None when missing/invalid."""
+    if not isinstance(value, str):
+        return None
+    collapsed = _ISRC_SEPARATORS_RE.sub("", value.strip()).upper()
+    if not collapsed or not ISRC_RE.fullmatch(collapsed):
+        return None
+    return collapsed
+
+
+def normalize_text(value: Any) -> str:
+    """Exact-safe text normalization: width/case/whitespace only.
+
+    Parenthetical and bracket qualifiers are deliberately preserved so live,
+    clean, explicit, remix and edit versions never collapse together.
+    """
+    if not isinstance(value, str):
+        return ""
+    text = unicodedata.normalize("NFKC", value).casefold()
+    return " ".join(text.split())
+
+
+def normalize_album(value: Any) -> str:
+    return normalize_text(value)
+
+
+def _album_base(value: Any) -> str:
+    """Base album name with edition qualifiers removed for comparison only."""
+    raw = normalize_album(value)
+    if not raw:
+        return ""
+
+    def _drop_edition(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        if _EDITION_RE.search(inner):
+            return " "
+        return match.group(0)
+
+    without_brackets = _BRACKET_RE.sub(_drop_edition, raw)
+    # Also drop trailing bare edition phrases like "album deluxe edition".
+    words = without_brackets.split()
+    while words and _EDITION_RE.search(words[-1]):
+        words.pop()
+    base = " ".join(words).strip(" -:")
+    # Collapse punctuation-free comparison without dropping title words.
+    base = re.sub(r"[\s\-:]+", " ", base).strip()
+    return base or raw
+
+
+def _norm_duration(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value <= 0:
+        return None
+    return value
+
+
+def _clean_str(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
+class _Candidate:
+    __slots__ = (
+        "artist",
+        "title",
+        "album",
+        "genre",
+        "duration_ms",
+        "isrc",
+        "catalog_id",
+        "source",
+        "n_artist",
+        "n_title",
+        "n_album",
+        "album_base",
+    )
+
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self.artist = _clean_str(raw.get("artist"))
+        self.title = _clean_str(raw.get("title"))
+        self.album = _clean_str(raw.get("album"))
+        self.genre = _clean_str(raw.get("genre"))
+        self.duration_ms = _norm_duration(raw.get("duration_ms"))
+        self.isrc = normalize_isrc(raw.get("isrc"))
+        raw_catalog = raw.get("catalog_id")
+        self.catalog_id = (
+            raw_catalog.strip()
+            if isinstance(raw_catalog, str) and raw_catalog.strip()
+            else None
+        )
+        raw_source = raw.get("source")
+        self.source = (
+            raw_source.strip()
+            if isinstance(raw_source, str) and raw_source.strip()
+            else None
+        )
+        self.n_artist = normalize_text(self.artist)
+        self.n_title = normalize_text(self.title)
+        self.n_album = normalize_album(self.album)
+        self.album_base = _album_base(self.album)
+
+
+def _album_relation(
+    query_album: str, candidate_album: str
+) -> str:
+    """Classify album agreement as exact, edition_diff, conflict or missing."""
+    if not query_album or not candidate_album:
+        return "missing"
+    if query_album == candidate_album:
+        return "exact"
+    if _album_base(query_album) == _album_base(candidate_album):
+        return "edition_diff"
+    return "conflict"
+
+
+def _duration_compatible(
+    query_duration: int | None, candidate_duration: int | None
+) -> str:
+    if query_duration is None or candidate_duration is None:
+        return "unknown"
+    if abs(query_duration - candidate_duration) <= DURATION_TOLERANCE_MS:
+        return "match"
+    return "conflict"
+
+
+class Resolver:
+    """Indexed conservative resolver over candidate dictionaries."""
+
+    def __init__(self, candidates: Iterable[dict[str, Any]] | None = None) -> None:
+        self._candidates: list[_Candidate] = []
+        self._by_isrc: dict[str, list[_Candidate]] = {}
+        self._by_artist_title: dict[tuple[str, str], list[_Candidate]] = {}
+        for raw in candidates or ():
+            if not isinstance(raw, dict):
+                continue
+            candidate = _Candidate(raw)
+            self._candidates.append(candidate)
+            if candidate.isrc:
+                self._by_isrc.setdefault(candidate.isrc, []).append(candidate)
+            if candidate.n_artist and candidate.n_title:
+                key = (candidate.n_artist, candidate.n_title)
+                self._by_artist_title.setdefault(key, []).append(candidate)
+
+    def __len__(self) -> int:
+        return len(self._candidates)
+
+    # -- result helpers -------------------------------------------------
+
+    @staticmethod
+    def _result(
+        status: str,
+        *,
+        artist: Any,
+        genre: Any,
+        recording_key: str | None,
+        reason: str,
+        evidence: list[str],
+    ) -> dict[str, Any]:
+        return {
+            "status": status,
+            "artist": artist if isinstance(artist, str) and artist.strip() else None,
+            "genre": genre if isinstance(genre, str) and genre.strip() else None,
+            "recording_key": recording_key,
+            "reason": reason,
+            "evidence": evidence,
+        }
+
+    @staticmethod
+    def _resolved_genre(
+        query_genre: str, chosen: list[_Candidate], evidence: list[str]
+    ) -> str | None:
+        # Never override a known query genre.
+        if query_genre:
+            if any(c.genre and c.genre != query_genre for c in chosen):
+                evidence.append("genre:preserved_query")
+            return query_genre
+        genres = {c.genre for c in chosen if c.genre}
+        if len(genres) == 1:
+            return next(iter(genres))
+        if len(genres) > 1:
+            evidence.append("genre:conflict")
+        return None
+
+    @staticmethod
+    def _isrc_consistent(
+        isrc: str,
+        candidates: list[_Candidate],
+        query_artist: str,
+        query_title: str,
+    ) -> tuple[bool, str]:
+        """Check one ISRC is not a collision across conflicting recordings."""
+        titles_artists: set[tuple[str, str]] = set()
+        durations: list[int] = []
+        for c in candidates:
+            if c.n_artist and c.n_title:
+                titles_artists.add((c.n_artist, c.n_title))
+            if c.duration_ms is not None:
+                durations.append(c.duration_ms)
+        if len(titles_artists) > 1:
+            return False, "isrc_collision"
+        if len(durations) > 1 and (max(durations) - min(durations)) > DURATION_TOLERANCE_MS:
+            return False, "isrc_collision"
+        return True, "isrc_consistent"
+
+    def _evaluate_matches(
+        self,
+        chosen: list[_Candidate],
+        *,
+        query_artist: str,
+        query_title: str,
+        query_genre: str,
+        query_album: str,
+        query_duration: int | None,
+        isrc_supplied: bool,
+    ) -> dict[str, Any]:
+        evidence: list[str] = []
+        artist_out = query_artist
+        if not chosen:
+            return self._result(
+                "unresolved",
+                artist=artist_out,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="noncatalog",
+                evidence=["match:none"],
+            )
+
+        # Album relation of selected exact-release matches (if any).
+        exact_album = [
+            c
+            for c in chosen
+            if _album_relation(query_album, c.n_album) == "exact"
+        ]
+        release_exact = bool(exact_album)
+        if exact_album:
+            chosen = exact_album
+            evidence.append("album:exact")
+        else:
+            relations = {
+                _album_relation(query_album, c.n_album) for c in chosen
+            }
+            if "edition_diff" in relations:
+                evidence.append("album:edition_diff")
+            elif "conflict" in relations:
+                evidence.append("album:conflict")
+            else:
+                evidence.append("album:missing")
+
+        # Pairwise duration conflicts among survivors are material ambiguity.
+        durations = [c.duration_ms for c in chosen if c.duration_ms is not None]
+        if len(durations) > 1 and (max(durations) - min(durations)) > DURATION_TOLERANCE_MS:
+            evidence.append("conflict:duration_among_candidates")
+            return self._result(
+                "ambiguous",
+                artist=artist_out,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="duration_collision",
+                evidence=evidence,
+            )
+
+        valid_isrcs = {c.isrc for c in chosen if c.isrc}
+        if len(valid_isrcs) > 1:
+            evidence.append("conflict:multiple_isrcs")
+            return self._result(
+                "ambiguous",
+                artist=artist_out,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="multiple_recordings",
+                evidence=evidence,
+            )
+
+        # Run collision guard on every selected valid ISRC against all entries.
+        for isrc in valid_isrcs:
+            consistent, code = self._isrc_consistent(
+                isrc, self._by_isrc.get(isrc, []), normalize_text(query_artist), normalize_text(query_title)
+            )
+            if not consistent:
+                evidence.append(f"conflict:{code}")
+                return self._result(
+                    "ambiguous",
+                    artist=artist_out,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="isrc_collision",
+                    evidence=evidence,
+                )
+
+        # Guard explicit genre conflicts while always preserving known query genre.
+        if query_genre:
+            n_query_genre = normalize_text(query_genre)
+            if any(c.genre and normalize_text(c.genre) != n_query_genre for c in chosen):
+                evidence.append("conflict:genre")
+                evidence.append("genre:preserved_query")
+                return self._result(
+                    "unresolved",
+                    artist=artist_out,
+                    genre=query_genre,
+                    recording_key=None,
+                    reason="genre_conflict",
+                    evidence=evidence,
+                )
+
+        # Without a single valid ISRC corroborated by the query itself we can never confirm.
+        if not valid_isrcs or not isrc_supplied:
+            # Multiple alternate releases without any ISRC are not safe to merge.
+            album_bases = {c.album_base for c in chosen if c.album_base}
+            if not valid_isrcs and not release_exact and len(album_bases) > 1:
+                evidence.append("conflict:alternate_releases")
+                return self._result(
+                    "ambiguous",
+                    artist=artist_out,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="ambiguous_releases",
+                    evidence=evidence,
+                )
+            if not valid_isrcs:
+                evidence.append("isrc:missing")
+            else:
+                evidence.append("isrc:uncorroborated_by_query")
+            reason = "alternate_release" if not release_exact else "metadata_only"
+            genre_out = self._resolved_genre(query_genre, chosen, evidence)
+            return self._result(
+                "probable",
+                artist=artist_out,
+                genre=genre_out,
+                recording_key=None,
+                reason=reason,
+                evidence=evidence,
+            )
+
+        isrc = next(iter(valid_isrcs))
+        evidence.append("isrc:exact_match")
+
+        if not release_exact:
+            # Alternate editions/releases are probable only, never confirmed.
+            evidence.append("confirmation:blocked_alt_release")
+            genre_out = self._resolved_genre(query_genre, chosen, evidence)
+            return self._result(
+                "probable",
+                artist=artist_out,
+                genre=genre_out,
+                recording_key=None,
+                reason="alternate_release",
+                evidence=evidence,
+            )
+
+        # Confirmation still requires exact metadata on the selected release.
+        for c in chosen:
+            if c.n_artist != normalize_text(query_artist):
+                evidence.append("conflict:artist")
+                return self._result(
+                    "ambiguous",
+                    artist=artist_out,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="artist_conflict",
+                    evidence=evidence,
+                )
+            if c.n_title != normalize_text(query_title):
+                evidence.append("conflict:title")
+                return self._result(
+                    "ambiguous",
+                    artist=artist_out,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="title_conflict",
+                    evidence=evidence,
+                )
+            rel = _duration_compatible(query_duration, c.duration_ms)
+            if rel == "conflict":
+                evidence.append("conflict:duration")
+                return self._result(
+                    "ambiguous",
+                    artist=artist_out,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="duration_conflict",
+                    evidence=evidence,
+                )
+            if rel == "match":
+                evidence.append("duration:within_1000ms")
+            else:
+                evidence.append("duration:unavailable")
+            break
+
+        evidence.append("artist:exact")
+        evidence.append("title:exact")
+        genre_out = self._resolved_genre(query_genre, chosen, evidence)
+        return self._result(
+            "confirmed",
+            artist=artist_out,
+            genre=genre_out,
+            recording_key=isrc,
+            reason="isrc_confirmed",
+            evidence=evidence,
+        )
+
+    # -- public API -----------------------------------------------------
+
+    def resolve(self, query: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(query, dict):
+            query = {}
+        raw_artist = query.get("artist")
+        raw_title = query.get("title")
+        raw_genre = query.get("genre")
+        raw_album = query.get("album")
+        query_artist = _clean_str(raw_artist)
+        query_title = _clean_str(raw_title)
+        query_genre = _clean_str(raw_genre)
+        query_album = normalize_album(raw_album)
+        query_duration = _norm_duration(query.get("duration_ms"))
+        item_type = normalize_text(query.get("item_type"))
+
+        evidence: list[str] = []
+
+        if item_type in _NONCATALOG_TYPES:
+            return self._result(
+                "unresolved",
+                artist=query_artist or None,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="noncatalog",
+                evidence=["item_type:noncatalog"],
+            )
+
+        # Never merge on title alone (or artist alone).
+        if not query_artist or not query_title:
+            reason = "missing_artist" if not query_artist else "missing_title"
+            return self._result(
+                "unresolved",
+                artist=query_artist or None,
+                genre=query_genre or None,
+                recording_key=None,
+                reason=reason,
+                evidence=[f"query:{reason}"],
+            )
+
+        raw_isrc = query.get("isrc")
+        isrc_present = isinstance(raw_isrc, str) and bool(raw_isrc.strip())
+        query_isrc = normalize_isrc(raw_isrc) if isrc_present else None
+        if isrc_present and query_isrc is None:
+            return self._result(
+                "unresolved",
+                artist=query_artist,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="invalid_isrc",
+                evidence=["isrc:invalid"],
+            )
+        if query_isrc:
+            evidence.append("isrc:valid")
+
+        meta_key = (normalize_text(query_artist), normalize_text(query_title))
+        meta_candidates = self._by_artist_title.get(meta_key, [])
+
+        # Filter metadata candidates with explicit artist/title/duration guards.
+        compatible: list[_Candidate] = []
+        duration_conflict = False
+        for c in meta_candidates:
+            if c.n_artist != meta_key[0] or c.n_title != meta_key[1]:
+                continue
+            rel = _duration_compatible(query_duration, c.duration_ms)
+            if rel == "conflict":
+                duration_conflict = True
+                continue
+            compatible.append(c)
+
+        if query_isrc:
+            isrc_candidates = self._by_isrc.get(query_isrc, [])
+            if isrc_candidates:
+                # Same ISRC entries could be a collision; verify metadata first.
+                consistent, code = self._isrc_consistent(
+                    query_isrc, isrc_candidates, meta_key[0], meta_key[1]
+                )
+                if not consistent:
+                    evidence.append(f"conflict:{code}")
+                    return self._result(
+                        "ambiguous",
+                        artist=query_artist,
+                        genre=query_genre or None,
+                        recording_key=None,
+                        reason="isrc_collision",
+                        evidence=evidence,
+                    )
+                # Explicit ISRC entries that disagree with query metadata block.
+                meta_matching_isrc = [
+                    c
+                    for c in isrc_candidates
+                    if (not c.n_artist or c.n_artist == meta_key[0])
+                    and (not c.n_title or c.n_title == meta_key[1])
+                ]
+                if not meta_matching_isrc:
+                    evidence.append("conflict:isrc_metadata")
+                    return self._result(
+                        "unresolved",
+                        artist=query_artist,
+                        genre=query_genre or None,
+                        recording_key=None,
+                        reason="isrc_conflict",
+                        evidence=evidence,
+                    )
+                filtered: list[_Candidate] = []
+                has_duration_conflict = False
+                for c in meta_matching_isrc:
+                    rel = _duration_compatible(query_duration, c.duration_ms)
+                    if rel == "conflict":
+                        has_duration_conflict = True
+                        continue
+                    filtered.append(c)
+                if not filtered:
+                    evidence.append("conflict:duration")
+                    return self._result(
+                        "unresolved",
+                        artist=query_artist,
+                        genre=query_genre or None,
+                        recording_key=None,
+                        reason="duration_conflict",
+                        evidence=evidence,
+                    )
+                if has_duration_conflict:
+                    evidence.append("conflict:duration_candidate")
+                return self._evaluate_matches(
+                    filtered,
+                    query_artist=query_artist,
+                    query_title=query_title,
+                    query_genre=query_genre,
+                    query_album=query_album,
+                    query_duration=query_duration,
+                    isrc_supplied=True,
+                )
+
+            # Query asserts a valid ISRC that the catalog does not contain.
+            if compatible:
+                if any(c.isrc and c.isrc != query_isrc for c in compatible):
+                    evidence.append("conflict:isrc_mismatch")
+                    return self._result(
+                        "unresolved",
+                        artist=query_artist,
+                        genre=query_genre or None,
+                        recording_key=None,
+                        reason="isrc_conflict",
+                        evidence=evidence,
+                    )
+                evidence.append("isrc:not_in_catalog")
+                return self._result(
+                    "unresolved",
+                    artist=query_artist,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="unknown_isrc",
+                    evidence=evidence,
+                )
+            evidence.append("match:none")
+            return self._result(
+                "unresolved",
+                artist=query_artist,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="noncatalog",
+                evidence=evidence,
+            )
+
+        # No query ISRC: metadata-only resolution over exact artist/title index.
+        if duration_conflict:
+            evidence.append("conflict:duration")
+        if not compatible:
+            if duration_conflict:
+                return self._result(
+                    "unresolved",
+                    artist=query_artist,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="duration_conflict",
+                    evidence=evidence + ["match:duration_conflict_only"],
+                )
+            evidence.append("match:none")
+            return self._result(
+                "unresolved",
+                artist=query_artist,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="noncatalog",
+                evidence=evidence,
+            )
+        evidence.append("artist:exact")
+        evidence.append("title:exact")
+        return self._evaluate_matches(
+            compatible,
+            query_artist=query_artist,
+            query_title=query_title,
+            query_genre=query_genre,
+            query_album=query_album,
+            query_duration=query_duration,
+            isrc_supplied=False,
+        )
