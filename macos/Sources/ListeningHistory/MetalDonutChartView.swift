@@ -1,6 +1,7 @@
 import AppKit
 import Metal
 import MetalKit
+import QuartzCore
 import simd
 
 /// On-demand Metal GPU analytical SDF donut chart with native crisp center readout.
@@ -8,19 +9,21 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     let mtkView: MTKView
     private let engine: MetalChartEngine?
 
-    private struct SegmentRange {
-        let key: String
-        let name: String
-        let start: Float
-        let end: Float
-    }
-
     private var genres: [GenreStat] = []
     private var totalMilliseconds: Int64 = 0
     private(set) var hoveredGenreKey: String?
 
-    private var segmentRanges: [SegmentRange] = []
+    private var segmentRanges: [MetalDonutSegmentRange] = []
     private var segmentBuffer: MTLBuffer?
+
+    // On-demand display-link driven transition state. Never active at rest.
+    private(set) var activeTransition: MetalDonutTransition?
+    private var transitionLink: CADisplayLink?
+    private var hasAppliedUpdate = false
+    var reduceMotionProvider: () -> Bool = {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+    var animationsEnabledForTesting: Bool?
 
     private let centerTitleLabel = NSTextField(labelWithString: "TOTAL")
     private let centerValueLabel = NSTextField(labelWithString: "0m")
@@ -104,6 +107,9 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     }
 
     func update(genres: [GenreStat], totalMilliseconds: Int64) {
+        let now = CACurrentMediaTime()
+        let presented = activeTransition?.sample(at: now).segments ?? segmentRanges
+
         self.genres = genres
         self.totalMilliseconds = totalMilliseconds
         if let hoveredGenreKey, !genres.contains(where: { $0.key == hoveredGenreKey }) {
@@ -113,17 +119,97 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         var cursor: Float = 0
         let twoPi: Float = .pi * 2
         let sum = Float(max(genres.reduce(Int64(0)) { $0 + $1.milliseconds }, 1))
-        segmentRanges = genres.map { g in
+        let targetRanges = genres.map { g in
             let span = Float(g.milliseconds) / sum * twoPi
             let start = cursor
             let end = cursor + span
             cursor = end
-            return SegmentRange(key: g.key, name: g.name, start: start, end: end)
+            return MetalDonutSegmentRange(key: g.key, name: g.name, start: start, end: end)
+        }
+        segmentRanges = targetRanges
+
+        let unchanged = presented == targetRanges
+        let canAnimate = shouldAnimateTransitions && hasAppliedUpdate && !unchanged
+        hasAppliedUpdate = true
+
+        if canAnimate {
+            transitionLink?.invalidate()
+            transitionLink = nil
+            activeTransition = MetalDonutTransition(
+                fromSegments: presented,
+                toSegments: targetRanges,
+                startTime: now
+            )
+            startTransitionLinkIfNeeded()
+        } else {
+            settleTransition()
         }
 
         updateCenterReadout()
         mtkView.revealChartUpdate()
         mtkView.setNeedsDisplay(mtkView.bounds)
+    }
+
+    /// Whether a transient transition is currently running.
+    var hasActiveTransition: Bool { activeTransition != nil }
+
+    /// Whether the transient frame driver is scheduled. Must be false at rest.
+    var isTransitionLinkActive: Bool { transitionLink != nil }
+
+    /// Displayed donut slices at a given media time, in draw order.
+    func displayedSegmentRanges(at time: TimeInterval) -> [MetalDonutSegmentRange] {
+        activeTransition?.sample(at: time).segments ?? segmentRanges
+    }
+
+    /// Advances the active transition for a frame timestamp. Ends exactly at the endpoint.
+    func advanceTransition(to time: TimeInterval) {
+        guard let activeTransition else { return }
+        if reduceMotionProvider() || activeTransition.isFinished(at: time) {
+            settleTransition()
+            mtkView.setNeedsDisplay(mtkView.bounds)
+        } else {
+            mtkView.setNeedsDisplay(mtkView.bounds)
+        }
+    }
+
+    /// Ends any in-flight transition immediately and shows exact destination data.
+    func settleTransition() {
+        transitionLink?.invalidate()
+        transitionLink = nil
+        activeTransition = nil
+    }
+
+    private var shouldAnimateTransitions: Bool {
+        guard !reduceMotionProvider() else { return false }
+        if let animationsEnabledForTesting { return animationsEnabledForTesting }
+        guard window != nil, !isHiddenOrHasHiddenAncestor else { return false }
+        return true
+    }
+
+    private func startTransitionLinkIfNeeded() {
+        guard transitionLink == nil else { return }
+        let link = mtkView.displayLink(target: self, selector: #selector(transitionTick(_:)))
+        link.add(to: .main, forMode: .common)
+        transitionLink = link
+    }
+
+    @objc private func transitionTick(_ link: CADisplayLink) {
+        advanceTransition(to: CACurrentMediaTime())
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        if activeTransition != nil {
+            settleTransition()
+            mtkView.setNeedsDisplay(mtkView.bounds)
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, activeTransition != nil {
+            settleTransition()
+        }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     func setHoveredGenre(_ key: String?, notify: Bool = false) {
@@ -178,7 +264,8 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         var angle = atan2(dx, -dy)
         if angle < 0 { angle += Float.pi * 2 }
 
-        let hit = segmentRanges.first { angle >= $0.start && angle <= $0.end }?.key
+        let hit = displayedSegmentRanges(at: CACurrentMediaTime())
+            .first { $0.end - $0.start > 0.0001 && angle >= $0.start && angle <= $0.end }?.key
         setHoveredGenre(hit, notify: true)
     }
 
@@ -208,11 +295,13 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         segments.reserveCapacity(segmentRanges.count)
 
         let activeHover = hoveredGenreKey
-        for item in segmentRanges {
+        let displayed = (activeTransition?.sample(at: CACurrentMediaTime()).segments ?? segmentRanges)
+            .filter { $0.end - $0.start > 0.0001 }
+        for item in displayed {
             let dimmed = activeHover != nil && activeHover != item.key
             segments.append(DonutSegment(
                 color: Theme.genreSIMD(forKey: item.key, name: item.name, alpha: dimmed ? 0.25 : 1.0),
-                angles: SIMD4<Float>(item.start, item.end, segmentRanges.count > 1 ? 3.5 : 0.0, 0.0)
+                angles: SIMD4<Float>(item.start, item.end, displayed.count > 1 ? 3.5 : 0.0, 0.0)
             ))
         }
 
