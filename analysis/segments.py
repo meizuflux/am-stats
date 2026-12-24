@@ -136,6 +136,27 @@ def local_hour_from_ms(utc_ms: int, offset_seconds: int) -> int:
     return ((utc_ms + offset_seconds * 1000) // HOUR_MS) % 24
 
 
+def split_local_hour_chunks(
+    start_ms: int, duration_ms: int, offset_seconds: int
+) -> list[tuple[int, int]]:
+    """Split a half-open interval across fixed-offset local hour buckets.
+
+    Returns (local_hour, milliseconds) chunks. Duration is conserved exactly;
+    an end on a boundary belongs to the next half-open interval, not the previous.
+    """
+    if duration_ms <= 0:
+        return []
+    pos = start_ms + offset_seconds * 1000
+    end = pos + duration_ms
+    chunks: list[tuple[int, int]] = []
+    while pos < end:
+        hour_index = pos // HOUR_MS
+        chunk_end = min(end, (hour_index + 1) * HOUR_MS)
+        chunks.append((hour_index % 24, chunk_end - pos))
+        pos = chunk_end
+    return chunks
+
+
 def is_crossfade_marked(row: dict[str, str]) -> bool:
     transition = (row.get("Transition Type") or "").casefold()
     user_transition = (row.get("User's Transition Type") or "").casefold()
@@ -205,6 +226,11 @@ def analyze_csv(csv_path: str | os.PathLike[str]) -> dict[str, Any]:
     gt24 = {"events": 0, "recorded_ms": 0, "overlap_ms_with_others": 0}
     start_hour_ms = [0] * 24
     end_hour_ms = [0] * 24
+    split_hour_ms = [0] * 24
+    trimmed_start_hour_ms = [0] * 24
+    trimmed_end_hour_ms = [0] * 24
+    trimmed_split_hour_ms = [0] * 24
+    trimmed_recorded_ms = 0
     start_hour_events = [0] * 24
     end_hour_events = [0] * 24
     shifted_rows = 0
@@ -289,6 +315,18 @@ def analyze_csv(csv_path: str | os.PathLike[str]) -> dict[str, Any]:
             end_hour_ms[end_hour] += raw_duration
             start_hour_events[start_hour] += 1
             end_hour_events[end_hour] += 1
+            for chunk_hour, chunk_ms in split_local_hour_chunks(
+                start_ms, raw_duration, offset_seconds
+            ):
+                split_hour_ms[chunk_hour] += chunk_ms
+            if raw_duration <= DAY_MS:
+                trimmed_recorded_ms += raw_duration
+                trimmed_start_hour_ms[start_hour] += raw_duration
+                trimmed_end_hour_ms[end_hour] += raw_duration
+                for chunk_hour, chunk_ms in split_local_hour_chunks(
+                    start_ms, raw_duration, offset_seconds
+                ):
+                    trimmed_split_hour_ms[chunk_hour] += chunk_ms
             if start_hour != end_hour:
                 shifted_rows += 1
                 shifted_ms += raw_duration
@@ -356,6 +394,12 @@ def analyze_csv(csv_path: str | os.PathLike[str]) -> dict[str, Any]:
 
     all_intervals = [(event["start_ms"], event["end_ms"]) for event in events]
     overall = summarize_intervals(all_intervals)
+    split_raw_total = sum(split_hour_ms)
+    split_trimmed_total = sum(trimmed_split_hour_ms)
+    if split_raw_total != overall["recorded_ms"]:
+        raise SegmentError("Raw hourly splitting did not conserve recorded duration")
+    if split_trimmed_total != trimmed_recorded_ms:
+        raise SegmentError("Trimmed hourly splitting did not conserve recorded duration")
 
     # Sensitivity of union/overlap to the flagged anomalies.
     sensitivity: dict[str, dict[str, int]] = {}
@@ -449,6 +493,10 @@ def analyze_csv(csv_path: str | os.PathLike[str]) -> dict[str, Any]:
         "start_vs_end_hour": {
             "start_hour_ms": start_hour_ms,
             "end_hour_ms": end_hour_ms,
+            "split_hour_ms": split_hour_ms,
+            "trimmed_start_hour_ms": trimmed_start_hour_ms,
+            "trimmed_end_hour_ms": trimmed_end_hour_ms,
+            "trimmed_split_hour_ms": trimmed_split_hour_ms,
             "start_hour_events": start_hour_events,
             "end_hour_events": end_hour_events,
             "shifted_rows": shifted_rows,
@@ -456,6 +504,26 @@ def analyze_csv(csv_path: str | os.PathLike[str]) -> dict[str, Any]:
             "shift_pairs": dict(shift_pairs),
             "peak_start_hour": max(range(24), key=lambda h: start_hour_ms[h]),
             "peak_end_hour": max(range(24), key=lambda h: end_hour_ms[h]),
+            "peak_split_hour": max(range(24), key=lambda h: split_hour_ms[h]),
+            "trimmed_peak_start_hour": max(
+                range(24), key=lambda h: trimmed_start_hour_ms[h]
+            ),
+            "trimmed_peak_end_hour": max(
+                range(24), key=lambda h: trimmed_end_hour_ms[h]
+            ),
+            "trimmed_peak_split_hour": max(
+                range(24), key=lambda h: trimmed_split_hour_ms[h]
+            ),
+            "raw_split_conservation": {
+                "recorded_ms": overall["recorded_ms"],
+                "allocated_ms": split_raw_total,
+                "delta_ms": split_raw_total - overall["recorded_ms"],
+            },
+            "trimmed_split_conservation": {
+                "recorded_ms": trimmed_recorded_ms,
+                "allocated_ms": split_trimmed_total,
+                "delta_ms": split_trimmed_total - trimmed_recorded_ms,
+            },
         },
         "assumptions": [
             "Qualifying rows are Event Type == PLAY_END, Media Type == AUDIO, and finite positive integer Play Duration Milliseconds; all such rows are included without deduplication or caps.",
@@ -650,34 +718,61 @@ def render_markdown(result: dict[str, Any]) -> str:
             f"{fmt_int(dev['gaps_over_7d'])} | {fmt_int(dev['gaps_over_30d'])} |"
         )
     add("")
-    add("## 7. Start-hour vs end-hour grouping")
+    add("## 7. Start, end and split hourly grouping")
     add("")
     sve = result["start_vs_end_hour"]
-    add("Local start hour uses Event Start Timestamp + recorded offset; local end hour uses start + Play Duration with the same fixed recorded offset.")
+    raw_cons = sve["raw_split_conservation"]
+    trim_cons = sve["trimmed_split_conservation"]
+    add("Local start hour uses Event Start Timestamp + recorded offset; local end hour uses start + Play Duration with the same fixed recorded offset. Split hourly totals distribute each half-open [start, start + Play Duration) interval across fixed-offset local clock-hour boundaries, using the same recorded offset for the whole event and no DST inference.")
     add("")
+    add(
+        f"- Duration conservation (all events): recorded **{fmt_int(raw_cons['recorded_ms'])} ms**, "
+        f"split allocated **{fmt_int(raw_cons['allocated_ms'])} ms**, "
+        f"delta **{fmt_int(raw_cons['delta_ms'])} ms**."
+    )
+    add(
+        f"- Duration conservation (excluding >24 h): recorded **{fmt_int(trim_cons['recorded_ms'])} ms**, "
+        f"split allocated **{fmt_int(trim_cons['allocated_ms'])} ms**, "
+        f"delta **{fmt_int(trim_cons['delta_ms'])} ms**."
+    )
     add(
         f"- Rows whose local hour differs between start and end: **{fmt_int(sve['shifted_rows'])}** "
         f"({pct(sve['shifted_rows'], overall['events'])} of events), covering **{fmt_ms(sve['shifted_ms'])}**."
     )
-    add(
-        f"- Peak start-hour by recorded duration: **{sve['peak_start_hour']:02d}:00** "
-        f"({fmt_ms(sve['start_hour_ms'][sve['peak_start_hour']])})."
-    )
-    add(
-        f"- Peak end-hour by recorded duration: **{sve['peak_end_hour']:02d}:00** "
-        f"({fmt_ms(sve['end_hour_ms'][sve['peak_end_hour']])})."
-    )
-    add("- Start and end hour are not interchangeable for hourly grouping; the existing handoff local date/hour uses Event Start Timestamp, so use start-hour for consistency and label end-hour separately if ever reported.")
     add("")
-    add("| Local hour | Start events | Start ms | End events | End ms | End minus start ms |")
-    add("|---:|---:|---:|---:|---:|---:|")
+    add("### Peak local hour by method (raw vs excluding >24 h)")
+    add("")
+    add("| Scope | Method | Peak hour | Duration ms | Hours |")
+    add("|---|---|---:|---:|---:|")
+    for scope, prefix in (("All events", ""), ("Excluding >24 h", "trimmed_")):
+        for label, key, values_key in (
+            ("Start", "peak_start_hour", "start_hour_ms"),
+            ("End", "peak_end_hour", "end_hour_ms"),
+            ("Split", "peak_split_hour", "split_hour_ms"),
+        ):
+            if prefix:
+                key = prefix + key
+                values_key = prefix + values_key
+            hour = sve[key]
+            value = sve[values_key][hour]
+            add(
+                f"| {scope} | {label} | {hour:02d}:00 | {fmt_int(value)} | "
+                f"{fmt_hours(value)} |"
+            )
+    add("")
+    add("- Start, end, and split hourly methods answer different questions and are not interchangeable. Start-hour matches the existing handoff and does not redistribute duration across clock hours; end-hour attributes all duration to the finishing hour; split-hour spreads duration across the hours actually crossed. The >24 h anomaly materially shifts raw end-hour totals, so trimmed comparisons are shown alongside raw.")
+    add("")
+    add("| Local hour | Start events | Start ms | End ms | Split ms | Trim start ms | Trim end ms | Trim split ms |")
+    add("|---:|---:|---:|---:|---:|---:|---:|---:|")
     for hour in range(24):
-        sm = sve["start_hour_ms"][hour]
-        em = sve["end_hour_ms"][hour]
         add(
             f"| {hour:02d}:00 | {fmt_int(sve['start_hour_events'][hour])} | "
-            f"{fmt_int(sm)} | {fmt_int(sve['end_hour_events'][hour])} | "
-            f"{fmt_int(em)} | {em - sm:+,} |"
+            f"{fmt_int(sve['start_hour_ms'][hour])} | "
+            f"{fmt_int(sve['end_hour_ms'][hour])} | "
+            f"{fmt_int(sve['split_hour_ms'][hour])} | "
+            f"{fmt_int(sve['trimmed_start_hour_ms'][hour])} | "
+            f"{fmt_int(sve['trimmed_end_hour_ms'][hour])} | "
+            f"{fmt_int(sve['trimmed_split_hour_ms'][hour])} |"
         )
     add("")
     add("## 8. Practical limitations")
@@ -732,6 +827,10 @@ def main(argv: list[str] | None = None) -> int:
         f"scrub_events={result['scrub']['events']} "
         f"over_24h_events={result['gt24']['events']} "
         f"shifted_hour_rows={result['start_vs_end_hour']['shifted_rows']} "
+        f"raw_split_peak_hour={result['start_vs_end_hour']['peak_split_hour']} "
+        f"trimmed_split_peak_hour={result['start_vs_end_hour']['trimmed_peak_split_hour']} "
+        f"trimmed_end_peak_hour={result['start_vs_end_hour']['trimmed_peak_end_hour']} "
+        f"split_conserved={result['start_vs_end_hour']['raw_split_conservation']['delta_ms'] == 0 and result['start_vs_end_hour']['trimmed_split_conservation']['delta_ms'] == 0} "
         f"output={out}"
     )
     return 0

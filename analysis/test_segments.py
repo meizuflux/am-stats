@@ -104,6 +104,54 @@ class IntervalHelpersTest(unittest.TestCase):
         self.assertEqual(segments.local_hour_from_ms(utc_ms, 5 * 3600 + 1800), 5)
         self.assertEqual(segments.local_hour_from_ms(utc_ms, 14 * 3600), 14)
 
+    def test_split_chunks_boundaries_are_half_open(self) -> None:
+        hour = segments.HOUR_MS
+        minute = 60_000
+        base = segments.utc_datetime_to_ms(segments.datetime(2025, 1, 1, 0, 0, 0))
+        # Ending exactly on an hour boundary stays in the starting hour.
+        self.assertEqual(segments.split_local_hour_chunks(base, hour, 0), [(0, hour)])
+        self.assertEqual(
+            segments.split_local_hour_chunks(base, hour, 3600), [(1, hour)]
+        )
+        # A span ending at local midnight does not touch hour 0 of the next day.
+        start_23 = base + 23 * hour
+        self.assertEqual(
+            segments.split_local_hour_chunks(start_23, hour, 0), [(23, hour)]
+        )
+        # Crossing local midnight splits according to half-open hour buckets.
+        start_2230 = base + 22 * hour + 30 * minute
+        self.assertEqual(
+            segments.split_local_hour_chunks(start_2230, 2 * hour, 0),
+            [(22, 30 * minute), (23, hour), (0, 30 * minute)],
+        )
+        # Offsets with minutes shift the local boundary without losing duration.
+        utc_1830 = base + 18 * hour + 30 * minute
+        self.assertEqual(
+            segments.split_local_hour_chunks(utc_1830, hour, 5 * 3600 + 1800),
+            [(0, hour)],
+        )
+        # Negative offsets and an event crossing local midnight.
+        start_utc_0300 = base + 3 * hour
+        self.assertEqual(
+            segments.split_local_hour_chunks(start_utc_0300, 2 * hour, -5 * 3600),
+            [(22, hour), (23, hour)],
+        )
+
+    def test_split_multi_day_conserves_duration(self) -> None:
+        hour = segments.HOUR_MS
+        base = segments.utc_datetime_to_ms(segments.datetime(2025, 1, 1, 0, 0, 0))
+        chunks = segments.split_local_hour_chunks(base, 25 * hour, 0)
+        self.assertEqual(sum(ms for _, ms in chunks), 25 * hour)
+        by_hour = {hour_index: 0 for hour_index in range(24)}
+        for hour_index, ms in chunks:
+            by_hour[hour_index] += ms
+        self.assertEqual(by_hour[0], 2 * hour)
+        for hour_index in range(1, 24):
+            self.assertEqual(by_hour[hour_index], hour)
+        self.assertEqual(len(chunks), 25)
+        self.assertEqual(segments.split_local_hour_chunks(base, 0, 0), [])
+        self.assertEqual(segments.split_local_hour_chunks(base, -1000, 0), [])
+
     def test_gap_summary_thresholds(self) -> None:
         day = segments.DAY_MS
         gaps = [day, 2 * day, 8 * day, 31 * day]
@@ -262,6 +310,26 @@ class AnalyzeSyntheticTest(unittest.TestCase):
         self.assertEqual(sve["start_hour_events"][2], 2)
         self.assertEqual(sve["peak_start_hour"], 0)
         self.assertEqual(sve["peak_end_hour"], 1)
+        self.assertEqual(sve["peak_split_hour"], 1)
+        self.assertEqual(
+            sve["split_hour_ms"][:3], [7_200_000, 7_800_000, 4_500_000]
+        )
+        for hour in range(3, 24):
+            self.assertEqual(sve["split_hour_ms"][hour], 3_600_000)
+        self.assertEqual(sum(sve["split_hour_ms"]), 95_100_000)
+        self.assertEqual(sve["raw_split_conservation"]["delta_ms"], 0)
+        # Excluding the single 25 h event leaves the four short events.
+        self.assertEqual(sum(sve["trimmed_start_hour_ms"]), 5_100_000)
+        self.assertEqual(sum(sve["trimmed_end_hour_ms"]), 5_100_000)
+        self.assertEqual(sum(sve["trimmed_split_hour_ms"]), 5_100_000)
+        self.assertEqual(
+            sve["trimmed_split_hour_ms"][:3], [0, 4_200_000, 900_000]
+        )
+        self.assertEqual(sve["trimmed_peak_start_hour"], 1)
+        self.assertEqual(sve["trimmed_peak_end_hour"], 2)
+        self.assertEqual(sve["trimmed_peak_split_hour"], 1)
+        self.assertEqual(sve["trimmed_split_conservation"]["recorded_ms"], 5_100_000)
+        self.assertEqual(sve["trimmed_split_conservation"]["delta_ms"], 0)
 
         markdown = segments.render_markdown(result)
         self.assertIn("Preliminary segment data-quality check", markdown)
