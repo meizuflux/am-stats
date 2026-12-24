@@ -17,6 +17,8 @@ Run recipes from the repository root. `just` with no arguments lists all recipes
 ```sh
 just                       # list recipes
 just analyze               # regenerate history, library, and dashboard reports
+just replay                # generate historical Replay and insights from the export
+just insights              # rerank insights from the local Replay archive
 just dashboard             # regenerate analysis/local/dashboard.json only
 just history               # regenerate analysis/local/history.{json,md}
 just library               # regenerate analysis/local/library.{json,md}
@@ -26,7 +28,7 @@ just run                   # build/launch macos/run.command; generates dashboard
 just run /abs/path.json    # launch with an explicit snapshot
 just verify                # run the real app --verify against analysis/local/dashboard.json
 just test                  # all Python and Swift tests
-just test-python           # test-dashboard + test-history + test-library
+just test-python           # discover all Python test modules
 just test-dashboard        # synthetic dashboard handoff tests
 just test-history          # synthetic history tests
 just test-library          # synthetic library tests

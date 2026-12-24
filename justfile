@@ -23,6 +23,15 @@ run *args:
 dashboard:
     uv run --project analysis python analysis/dashboard.py --input temp --output analysis/local/dashboard.json
 
+# Build historical Replay and rank insights from the private export.
+replay:
+    uv run --project analysis python analysis/replay.py
+    uv run --project analysis python analysis/insights.py
+
+# Refresh insights using the existing Replay archive.
+insights:
+    uv run --project analysis python analysis/insights.py
+
 # Generate the optional Listening eras timeline from the export.
 eras:
     uv run --project analysis python analysis/eras.py
@@ -31,7 +40,8 @@ eras:
 test: test-python test-swift
 
 # Run all Python tests (synthetic fixtures only).
-test-python: test-dashboard test-history test-library
+test-python:
+    uv run --project analysis python -m unittest discover -s analysis
 
 # Run the dashboard handoff unit tests.
 test-dashboard:
