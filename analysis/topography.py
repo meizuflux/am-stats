@@ -25,9 +25,14 @@ def resolve_csv_path(input_path: Path) -> Path:
     """Accept either the CSV file itself or a directory containing it."""
     if input_path.is_dir():
         candidate = input_path / CSV_FILENAME
-        if not candidate.is_file():
-            raise SystemExit(f"Could not find {CSV_FILENAME} in {input_path}")
-        return candidate
+        if candidate.is_file():
+            return candidate
+        matches = sorted(p for p in input_path.rglob(CSV_FILENAME) if p.is_file())
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            return matches[0]
+        raise SystemExit(f"Could not find {CSV_FILENAME} in {input_path}")
     if not input_path.is_file():
         raise SystemExit(f"Input path not found: {input_path}")
     return input_path
