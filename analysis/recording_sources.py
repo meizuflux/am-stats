@@ -35,12 +35,22 @@ from typing import Any
 TRACKS_ZIP = "Apple Music Library Tracks.json.zip"
 IMPORT_TRACKS_ZIP = "Apple Music Library Import Tracks.json.zip"
 PLAY_ACTIVITY_CSV = "Apple Music Play Activity.csv"
+DAILY_TRACKS_CSV = "Apple Music - Play History Daily Tracks.csv"
+TRACK_PLAY_HISTORY_CSV = "Apple Music - Track Play History.csv"
+RECENTLY_PLAYED_TRACKS_CSV = "Apple Music - Recently Played Tracks.csv"
+FAVORITES_CSV = "Apple Music - Favorites.csv"
+CONTAINER_DETAILS_CSV = "Apple Music - Container Details.csv"
 
 SOURCE_LIBRARY_TRACKS = "library_tracks"
 SOURCE_IMPORT_TRACKS = "library_import_tracks"
 SOURCE_PLAY_ACTIVITY = "play_activity"
 SOURCE_MUSIC_LIBRARY = "music_library"
 SOURCE_ITUNES_LOOKUP_US = "itunes_lookup_us"
+SOURCE_DAILY_TRACKS_HISTORY = "daily_tracks_history"
+SOURCE_TRACK_PLAY_HISTORY = "track_play_history"
+SOURCE_RECENTLY_PLAYED_TRACKS = "recently_played_tracks"
+SOURCE_FAVORITES_HISTORY = "favorites_history"
+SOURCE_CONTAINER_DETAILS_ALBUM = "container_details_album"
 
 CANDIDATE_KEYS = (
     "title",
@@ -316,6 +326,51 @@ def _play_activity(path: Path) -> list[dict[str, Any]]:
     return candidates
 
 
+def _find_optional_single(root: Path, filename: str) -> Path | None:
+    matches: list[Path] = []
+    for current, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(files):
+            if name == filename:
+                matches.append(Path(current) / name)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _split_history_description(value: Any) -> tuple[str, str] | None:
+    text = _clean_text(value)
+    if not text or text.count(" - ") != 1:
+        return None
+    artist_raw, title_raw = text.split(" - ", 1)
+    artist = _clean_text(artist_raw)
+    title = _clean_text(title_raw)
+    if not artist or not title:
+        return None
+    return artist, title
+
+
+def _history_candidates(
+    path: Path, description_column: str, source: str
+) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fields = reader.fieldnames or []
+            if description_column not in fields:
+                return []
+            for row in reader:
+                parts = _split_history_description(row.get(description_column))
+                if parts is None:
+                    continue
+                artist, title = parts
+                entry = _candidate(title=title, artist=artist, source=source)
+                if entry is not None:
+                    candidates.append(entry)
+    except (OSError, csv.Error, UnicodeDecodeError):
+        return candidates
+    return candidates
+
+
 def _dedupe(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen: set[tuple[Any, ...]] = set()
     result: list[dict[str, Any]] = []
@@ -344,7 +399,85 @@ def load_candidates(root: str | os.PathLike[str]) -> list[dict[str, Any]]:
     activity_path = _find_single(root_path, PLAY_ACTIVITY_CSV)
     if activity_path is not None:
         candidates.extend(_play_activity(activity_path))
+    for filename, column, source in (
+        (
+            DAILY_TRACKS_CSV,
+            "Track Description",
+            SOURCE_DAILY_TRACKS_HISTORY,
+        ),
+        (
+            TRACK_PLAY_HISTORY_CSV,
+            "Track Name",
+            SOURCE_TRACK_PLAY_HISTORY,
+        ),
+        (
+            RECENTLY_PLAYED_TRACKS_CSV,
+            "Track Description",
+            SOURCE_RECENTLY_PLAYED_TRACKS,
+        ),
+        (FAVORITES_CSV, "Item Description", SOURCE_FAVORITES_HISTORY),
+    ):
+        history_path = _find_optional_single(root_path, filename)
+        if history_path is not None:
+            candidates.extend(
+                _history_candidates(history_path, column, source)
+            )
     return _dedupe(candidates)
+
+
+def load_album_metadata(root: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """Extract optional album-container artist metadata (read-only).
+
+    Only ``ALBUM`` containers with a single ``Artist - Album`` description
+    delimiter are extracted; the raw ``Artists`` field is retained so the
+    resolver can reject multi-artist/compilation-shaped containers. All fields
+    are cleaned, deduplicated, and malformed optional input degrades to ``[]``.
+    """
+    root_path = Path(root)
+    if not root_path.is_dir():
+        raise RecordingSourcesError("Export root is not a readable directory")
+    path = _find_optional_single(root_path, CONTAINER_DETAILS_CSV)
+    if path is None:
+        return []
+    records: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str | None]] = set()
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fields = reader.fieldnames or []
+            if (
+                "Container Type" not in fields
+                or "Container Description" not in fields
+            ):
+                return []
+            for row in reader:
+                container_type = _clean_text(row.get("Container Type"))
+                if container_type is None or container_type.upper() != "ALBUM":
+                    continue
+                description = _clean_text(row.get("Container Description"))
+                if not description or " - " not in description:
+                    continue
+                artist_raw, album_raw = description.split(" - ", 1)
+                artist = _clean_text(artist_raw)
+                album = _clean_text(album_raw)
+                if not artist or not album:
+                    continue
+                artists = _clean_text(row.get("Artists"))
+                key = (album, artist, artists)
+                if key in seen:
+                    continue
+                seen.add(key)
+                records.append(
+                    {
+                        "album": album,
+                        "artist": artist,
+                        "artists": artists,
+                        "source": SOURCE_CONTAINER_DETAILS_ALBUM,
+                    }
+                )
+    except (OSError, csv.Error, UnicodeDecodeError):
+        return []
+    return records
 
 
 def _load_music_snapshot(path: Path) -> list[dict[str, Any]]:
@@ -469,12 +602,23 @@ def load_supplemental(
 
 __all__ = [
     "CANDIDATE_KEYS",
+    "CONTAINER_DETAILS_CSV",
+    "DAILY_TRACKS_CSV",
+    "FAVORITES_CSV",
+    "RECENTLY_PLAYED_TRACKS_CSV",
+    "SOURCE_CONTAINER_DETAILS_ALBUM",
+    "SOURCE_DAILY_TRACKS_HISTORY",
+    "SOURCE_FAVORITES_HISTORY",
     "SOURCE_IMPORT_TRACKS",
     "SOURCE_ITUNES_LOOKUP_US",
     "SOURCE_LIBRARY_TRACKS",
     "SOURCE_MUSIC_LIBRARY",
     "SOURCE_PLAY_ACTIVITY",
+    "SOURCE_RECENTLY_PLAYED_TRACKS",
+    "SOURCE_TRACK_PLAY_HISTORY",
+    "TRACK_PLAY_HISTORY_CSV",
     "RecordingSourcesError",
+    "load_album_metadata",
     "load_candidates",
     "load_supplemental",
 ]

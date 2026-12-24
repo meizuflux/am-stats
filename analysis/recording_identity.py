@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from typing import Any, Iterable
 
 # ISRC: 2-letter country, 3 alphanumeric registrant, 2-digit year, 5 digits.
@@ -78,6 +79,31 @@ _NONCATALOG_TYPES = {
     "timed_metadata_ping",
     "unknown_non_catalog",
 }
+
+# Title+artist-only history rows never enter the strict catalog indexes; they
+# are used only by the conservative missing-artist inference tier.
+_HISTORY_ONLY_SOURCES = frozenset(
+    {
+        "daily_tracks_history",
+        "track_play_history",
+        "recently_played_tracks",
+        "favorites_history",
+    }
+)
+_UNTRUSTED_ALBUM_ARTISTS = frozenset(
+    {
+        "various artists",
+        "various",
+        "unknown",
+        "unknown artist",
+        "unknown artist(s)",
+        "n/a",
+        "va",
+    }
+)
+_ALBUM_METADATA_SOURCE = "container_details_album"
+_ALBUM_CONSENSUS_MIN_TRACKS = 2
+_HISTORY_MIN_SOURCES = 2
 
 
 def normalize_isrc(value: Any) -> str | None:
@@ -215,16 +241,37 @@ class Resolver:
         candidates: Iterable[dict[str, Any]] | None = None,
         *,
         infer_missing_artist: bool = False,
+        album_metadata: Iterable[dict[str, Any]] | None = None,
     ) -> None:
         self.infer_missing_artist = bool(infer_missing_artist)
         self._candidates: list[_Candidate] = []
         self._by_isrc: dict[str, list[_Candidate]] = {}
         self._by_artist_title: dict[tuple[str, str], list[_Candidate]] = {}
         self._by_title: dict[str, list[_Candidate]] = {}
+        self._history_by_title: dict[str, dict[str, dict[str, Any]]] = {}
+        self._known_album_artists: dict[str, dict[str, Counter[str]]] = {}
+        self._known_album_titles: dict[str, dict[str, set[str]]] = {}
         for raw in candidates or ():
             if not isinstance(raw, dict):
                 continue
             candidate = _Candidate(raw)
+            source_raw = raw.get("source")
+            if (
+                isinstance(source_raw, str)
+                and source_raw.strip() in _HISTORY_ONLY_SOURCES
+            ):
+                if candidate.n_title and candidate.n_artist:
+                    bucket = self._history_by_title.setdefault(
+                        candidate.n_title, {}
+                    )
+                    info = bucket.setdefault(
+                        candidate.n_artist, {"displays": Counter(), "sources": set()}
+                    )
+                    if candidate.artist:
+                        info["displays"][candidate.artist] += 1
+                    if candidate.source:
+                        info["sources"].add(candidate.source)
+                continue
             self._candidates.append(candidate)
             if candidate.isrc:
                 self._by_isrc.setdefault(candidate.isrc, []).append(candidate)
@@ -233,6 +280,50 @@ class Resolver:
                 self._by_artist_title.setdefault(key, []).append(candidate)
             if candidate.n_title:
                 self._by_title.setdefault(candidate.n_title, []).append(candidate)
+            if candidate.n_album:
+                if candidate.n_artist:
+                    self._known_album_artists.setdefault(
+                        candidate.n_album, {}
+                    ).setdefault(candidate.n_artist, Counter())[
+                        candidate.artist
+                    ] += 1
+                    if candidate.n_title:
+                        self._known_album_titles.setdefault(
+                            candidate.n_album, {}
+                        ).setdefault(candidate.n_artist, set()).add(
+                            candidate.n_title
+                        )
+        self._album_metadata: dict[str, dict[str, Counter[str]]] = {}
+        self._album_metadata_conflicted: set[str] = set()
+        for raw in album_metadata or ():
+            if not isinstance(raw, dict):
+                continue
+            album_norm = normalize_album(raw.get("album"))
+            artist_clean = _clean_str(raw.get("artist"))
+            artist_norm = normalize_text(artist_clean)
+            if not album_norm or not artist_norm:
+                continue
+            if artist_norm in _UNTRUSTED_ALBUM_ARTISTS:
+                self._album_metadata_conflicted.add(album_norm)
+                continue
+            raw_artists = raw.get("artists")
+            if isinstance(raw_artists, str) and _clean_str(raw_artists):
+                if normalize_text(raw_artists) != artist_norm:
+                    self._album_metadata_conflicted.add(album_norm)
+                    continue
+            elif isinstance(raw_artists, (list, tuple)):
+                cleaned = [
+                    _clean_str(item)
+                    for item in raw_artists
+                    if _clean_str(item)
+                ]
+                normalized = {normalize_text(item) for item in cleaned}
+                if normalized != {artist_norm}:
+                    self._album_metadata_conflicted.add(album_norm)
+                    continue
+            self._album_metadata.setdefault(album_norm, {}).setdefault(
+                artist_norm, Counter()
+            )[artist_clean] += 1
 
     def __len__(self) -> int:
         return len(self._candidates)
@@ -700,6 +791,141 @@ class Resolver:
             evidence=evidence,
         )
 
+    # -- conservative album/history metadata tier ----------------------
+
+    @staticmethod
+    def _choose_counted(counter: Counter[str]) -> str:
+        return sorted(counter.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+    def _infer_from_album_or_history(
+        self,
+        *,
+        query_title: str,
+        query_genre: str,
+        query_album: str,
+        query_duration: int | None,
+    ) -> dict[str, Any] | None:
+        """Resolve absent artist from stored album metadata or history rows.
+
+        Returns ``None`` when no new evidence applies so the legacy result is
+        preserved unchanged. Every applied result is ``probable`` with no
+        recording key; conflicting new evidence returns ``ambiguous``.
+        """
+        album_norm = normalize_album(query_album)
+        title_norm = normalize_text(query_title)
+        if not album_norm:
+            return None
+
+        predictions: dict[str, dict[str, Any]] = {}
+        metadata = self._album_metadata.get(album_norm, {})
+        metadata_rejected = (
+            album_norm in self._album_metadata_conflicted
+            or len(metadata) > 1
+        )
+        metadata_present = bool(metadata) or album_norm in self._album_metadata_conflicted
+        known_artists = self._known_album_artists.get(album_norm, {})
+        known_artist_keys = set(known_artists)
+
+        if metadata and not metadata_rejected:
+            meta_norm, meta_displays = next(iter(metadata.items()))
+            if not known_artist_keys or known_artist_keys == {meta_norm}:
+                predictions["album_metadata"] = {
+                    "norm": meta_norm,
+                    "display": self._choose_counted(meta_displays),
+                    "reason": "inferred_album_metadata",
+                    "evidence": [
+                        "album:container_details_exact",
+                        f"source:{_ALBUM_METADATA_SOURCE}",
+                        "artist:unique_album_metadata",
+                    ],
+                }
+            else:
+                metadata_rejected = True
+                metadata_present = True
+
+        if metadata_present and metadata_rejected:
+            # Conflicted/multi-artist album container blocks album consensus.
+            pass
+        elif len(known_artist_keys) == 1:
+            only_norm = next(iter(known_artist_keys))
+            titles = self._known_album_titles.get(album_norm, {}).get(
+                only_norm, set()
+            )
+            if len(titles) >= _ALBUM_CONSENSUS_MIN_TRACKS:
+                predictions["album_consensus"] = {
+                    "norm": only_norm,
+                    "display": self._choose_counted(known_artists[only_norm]),
+                    "reason": "inferred_album_artist_consensus",
+                    "evidence": [
+                        "album:consensus_exact",
+                        f"album_consensus_tracks:{len(titles)}",
+                        "source:album_consensus",
+                        "artist:album_consensus_unique",
+                    ],
+                }
+
+        history = self._history_by_title.get(title_norm, {})
+        if (
+            query_duration is not None
+            and len(history) == 1
+        ):
+            hist_norm, hist_info = next(iter(history.items()))
+            sources = sorted(hist_info.get("sources") or ())
+            strong = len(sources) >= _HISTORY_MIN_SOURCES
+            album_agrees = any(
+                prediction["norm"] == hist_norm
+                for prediction in predictions.values()
+            )
+            if strong or album_agrees:
+                predictions["title_history"] = {
+                    "norm": hist_norm,
+                    "display": self._choose_counted(hist_info["displays"]),
+                    "reason": "inferred_title_history_artist",
+                    "evidence": [
+                        "title:history_exact",
+                        f"history_sources:{len(sources)}",
+                        *[f"source:{source}" for source in sources],
+                        "artist:history_unique",
+                    ],
+                }
+
+        if not predictions:
+            return None
+        base_evidence = ["query:missing_artist", "inference:missing_artist"]
+        normalized_artists = {value["norm"] for value in predictions.values()}
+        if len(normalized_artists) > 1:
+            return self._result(
+                "ambiguous",
+                artist=None,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="ambiguous_inferred_sources",
+                evidence=base_evidence + ["conflict:cross_source_artist"],
+            )
+
+        priority = ("album_metadata", "album_consensus", "title_history")
+        chosen_key = next(key for key in priority if key in predictions)
+        chosen = predictions[chosen_key]
+        displays: Counter[str] = Counter()
+        evidence = list(base_evidence)
+        for key in priority:
+            if key not in predictions:
+                continue
+            prediction = predictions[key]
+            displays.update({prediction["display"]: 1})
+            for token in prediction["evidence"]:
+                if token not in evidence:
+                    evidence.append(token)
+        artist_display = self._choose_counted(displays)
+        return self._result(
+            "probable",
+            artist=artist_display,
+            genre=query_genre or None,
+            recording_key=None,
+            reason=chosen["reason"],
+            evidence=evidence,
+        )
+
     # -- public API -----------------------------------------------------
 
     def resolve(
@@ -751,12 +977,25 @@ class Resolver:
             and query_title
             and not isrc_present
         ):
-            return self._infer_missing_artist(
+            legacy = self._infer_missing_artist(
                 query_title=query_title,
                 query_genre=query_genre,
                 query_album=query_album,
                 query_duration=query_duration,
             )
+            if legacy["status"] == "unresolved" and legacy["reason"] in (
+                "inferred_no_artist_candidate",
+                "noncatalog",
+            ):
+                enhanced = self._infer_from_album_or_history(
+                    query_title=query_title,
+                    query_genre=query_genre,
+                    query_album=query_album,
+                    query_duration=query_duration,
+                )
+                if enhanced is not None:
+                    return enhanced
+            return legacy
 
         # Never merge on title alone (or artist alone).
         if not query_artist or not query_title:

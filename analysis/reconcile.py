@@ -123,6 +123,47 @@ def load_supplemental(
     return candidates
 
 
+def load_album_metadata(root: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """Load optional album-container metadata when the source module supports it."""
+    try:
+        import recording_sources
+    except ImportError:
+        return []
+    loader = getattr(recording_sources, "load_album_metadata", None)
+    if not callable(loader):
+        return []
+    try:
+        records = loader(Path(root))
+    except Exception:
+        return []
+    if not isinstance(records, list):
+        return []
+    return [dict(record) for record in records if isinstance(record, dict)]
+
+
+def _album_metadata_summary(records: list[dict[str, Any]] | None) -> dict[str, Any]:
+    sources: Counter[str] = Counter()
+    albums: set[str] = set()
+    count = 0
+    for record in records or ():
+        if not isinstance(record, dict):
+            continue
+        count += 1
+        source = record.get("source")
+        if isinstance(source, str) and source:
+            sources[source] += 1
+        else:
+            sources["unspecified"] += 1
+        album = record.get("album")
+        if isinstance(album, str) and album.strip():
+            albums.add(library.normalize_text(album))
+    return {
+        "albumMetadataCount": count,
+        "albumMetadataDistinctAlbums": len(albums),
+        "albumMetadataSources": dict(sorted(sources.items())),
+    }
+
+
 def _probe_supplemental(
     *, music_library_path: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
@@ -172,12 +213,14 @@ def make_resolver(
     candidates: list[dict[str, Any]],
     *,
     infer_missing_artist: bool = True,
+    album_metadata: list[dict[str, Any]] | None = None,
 ) -> Any:
     """Construct recording_identity.Resolver with the missing-artist tier.
 
     The inference tier is opt-in on the resolver and default-on for
-    reconciliation. Older resolver doubles without that keyword still work
-    in strict mode.
+    reconciliation. Album metadata and history-only candidate sources are
+    optional extensions; older resolver doubles without those keywords still
+    work in strict mode.
     """
     try:
         import recording_identity
@@ -186,12 +229,27 @@ def make_resolver(
             "recording_identity module is not available"
         ) from None
     try:
-        try:
-            resolver = recording_identity.Resolver(
-                candidates, infer_missing_artist=infer_missing_artist
-            )
-        except TypeError:
-            resolver = recording_identity.Resolver(candidates)
+        if album_metadata is not None:
+            try:
+                resolver = recording_identity.Resolver(
+                    candidates,
+                    infer_missing_artist=infer_missing_artist,
+                    album_metadata=album_metadata,
+                )
+            except TypeError:
+                try:
+                    resolver = recording_identity.Resolver(
+                        candidates, infer_missing_artist=infer_missing_artist
+                    )
+                except TypeError:
+                    resolver = recording_identity.Resolver(candidates)
+        else:
+            try:
+                resolver = recording_identity.Resolver(
+                    candidates, infer_missing_artist=infer_missing_artist
+                )
+            except TypeError:
+                resolver = recording_identity.Resolver(candidates)
     except Exception:
         raise ReconciliationError("recording_identity.Resolver failed") from None
     if not callable(getattr(resolver, "resolve", None)):
@@ -526,6 +584,9 @@ def _summarize_inferred(entries: list[dict[str, Any]]) -> dict[str, Any]:
             "exact_album": pair(),
             "edition_album": pair(),
             "missing_album": pair(),
+            "album_metadata": pair(),
+            "album_consensus": pair(),
+            "title_history": pair(),
         },
     }
     filled_artist = pair()
@@ -559,6 +620,12 @@ def _summarize_inferred(entries: list[dict[str, Any]]) -> dict[str, Any]:
                     add(inferred_artist["byBasis"]["edition_album"], ms)
                 elif "album:missing" in evidence:
                     add(inferred_artist["byBasis"]["missing_album"], ms)
+                elif "album:container_details_exact" in evidence:
+                    add(inferred_artist["byBasis"]["album_metadata"], ms)
+                elif "album:consensus_exact" in evidence:
+                    add(inferred_artist["byBasis"]["album_consensus"], ms)
+                elif "title:history_exact" in evidence:
+                    add(inferred_artist["byBasis"]["title_history"], ms)
             elif status == "ambiguous":
                 add(inferred_artist["ambiguous"], ms)
             elif status == "unresolved":
@@ -779,6 +846,7 @@ def build_document(
     reconciler: Reconciler,
     report: dict[str, Any],
     candidates: list[dict[str, Any]],
+    album_metadata: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     end_date = report.get("endDate")
     if not isinstance(end_date, str) or not end_date:
@@ -837,6 +905,7 @@ def build_document(
     candidate_summary = _candidate_source_summary(candidates)
     provenance = {
         **candidate_summary,
+        **_album_metadata_summary(album_metadata),
         "observedArtistProvenance": all_time["observed"]["provenance"]["artist"],
         "observedGenreProvenance": all_time["observed"]["provenance"]["genre"],
         "queryItemTypes": all_time["inferred"]["byItemType"],
@@ -943,8 +1012,11 @@ def run_reconciliation(
             music_library_path=music_library_path,
             itunes_cache=itunes_cache,
         )
+    album_metadata = load_album_metadata(Path(input_path))
     resolver = make_resolver(
-        candidates, infer_missing_artist=infer_missing_artist
+        candidates,
+        infer_missing_artist=infer_missing_artist,
+        album_metadata=album_metadata,
     )
     reconciler = Reconciler(resolver, oct28_date=oct28_date)
     _payload, dashboard_report = dashboard.analyze_export(
@@ -953,7 +1025,9 @@ def run_reconciliation(
         itunes_cache=itunes_cache,
         event_callback=reconciler.on_event,
     )
-    document = build_document(reconciler, dashboard_report, candidates)
+    document = build_document(
+        reconciler, dashboard_report, candidates, album_metadata=album_metadata
+    )
     if dashboard_report_path is not None and dashboard_output_path is None:
         raise ReconciliationError(
             "--dashboard-report requires --dashboard-output"
@@ -1083,6 +1157,12 @@ def format_summary(result: dict[str, Any]) -> str:
         f"filled_artist_events={all_inferred['filledArtist']['events']} "
         f"inferred_artist_events={all_inferred['inferredArtist']['probable']['events']} "
         f"inferred_artist_ms={all_inferred['inferredArtist']['probable']['ms']} "
+        f"inferred_album_metadata_events={all_inferred['inferredArtist']['byBasis']['album_metadata']['events']} "
+        f"inferred_album_metadata_ms={all_inferred['inferredArtist']['byBasis']['album_metadata']['ms']} "
+        f"inferred_album_consensus_events={all_inferred['inferredArtist']['byBasis']['album_consensus']['events']} "
+        f"inferred_album_consensus_ms={all_inferred['inferredArtist']['byBasis']['album_consensus']['ms']} "
+        f"inferred_title_history_events={all_inferred['inferredArtist']['byBasis']['title_history']['events']} "
+        f"inferred_title_history_ms={all_inferred['inferredArtist']['byBasis']['title_history']['ms']} "
         f"filled_genre_events={all_inferred['filledGenre']['events']} "
         f"filled_any_ms={all_inferred['filledAny']['ms']} "
         f"oct28_events={oct28['observed']['total']['events']} "
@@ -1109,6 +1189,9 @@ def format_summary(result: dict[str, Any]) -> str:
             f"inferred_artist_ms={overlay['inferredArtist']['probable']['ms']} "
             f"inferred_exact_album_events={overlay['inferredArtist']['byBasis']['exact_album']['events']} "
             f"inferred_edition_album_events={overlay['inferredArtist']['byBasis']['edition_album']['events']} "
+            f"inferred_album_metadata_events={overlay['inferredArtist']['byBasis']['album_metadata']['events']} "
+            f"inferred_album_consensus_events={overlay['inferredArtist']['byBasis']['album_consensus']['events']} "
+            f"inferred_title_history_events={overlay['inferredArtist']['byBasis']['title_history']['events']} "
             f"unassigned_artist_ms={dashboard_summary['unassignedArtist']['after']['ms']} "
             f"per_date_preserved={conservation['perDateTotalsMatch']} "
             f"dashboard_output={result['dashboardOutputPath']} "

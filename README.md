@@ -69,7 +69,9 @@ given. The app displays the shared snapshot path if the file is missing or inval
   opt-in `reconciliation/` preview outputs (ignored by git). `just reconcile` also
   auto-detects existing `analysis/local/music-probe/library.json` and
   `analysis/local/itunes-lookup/cache.json` supplemental caches completely offline; absent or
-  invalid caches are skipped with a safe fallback. When `days.json` is absent, the app falls back to daily totals from
+  invalid caches are skipped with a safe fallback. The reconciled preview is opt-in: launch with
+  `macos/run.command "$PWD/analysis/local/reconciliation/dashboard.json"` (or `just dev` with that path);
+  `just reconcile` never replaces the default `analysis/local/dashboard.json`. When `days.json` is absent, the app falls back to daily totals from
   `dashboard.json`. Never commit, paste, or share its rows, names, or identifiers.
 - `.archive/prototypes/` holds retired prototypes kept for reference; the production app lives
   only under `macos/`.

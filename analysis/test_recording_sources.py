@@ -505,6 +505,146 @@ class RecordingSourcesTests(unittest.TestCase):
                 with self.assertRaises(recording_sources.RecordingSourcesError):
                     recording_sources.load_supplemental(itunes_cache=bad_cache)
 
+    def test_history_csvs_extract_only_conservative_artist_title_splits(self):
+        histories = {
+            recording_sources.TRACK_PLAY_HISTORY_CSV: (
+                "Track Name",
+                [
+                    "Artist Alpha - Song One",
+                    "Artist Beta - Ambiguous - Extra",
+                    "No Separator Song",
+                    " - Missing Artist",
+                    "Missing Title - ",
+                ],
+                recording_sources.SOURCE_TRACK_PLAY_HISTORY,
+            ),
+            recording_sources.DAILY_TRACKS_CSV: (
+                "Track Description",
+                ["Artist Alpha - Song One"],
+                recording_sources.SOURCE_DAILY_TRACKS_HISTORY,
+            ),
+            recording_sources.RECENTLY_PLAYED_TRACKS_CSV: (
+                "Track Description",
+                ["Artist Delta - Song Three"],
+                recording_sources.SOURCE_RECENTLY_PLAYED_TRACKS,
+            ),
+            recording_sources.FAVORITES_CSV: (
+                "Item Description",
+                ["Artist Epsilon - Song Four"],
+                recording_sources.SOURCE_FAVORITES_HISTORY,
+            ),
+        }
+        for filename, (column, values, _source) in histories.items():
+            with (self.activity / filename).open(
+                "w", encoding="utf-8", newline=""
+            ) as handle:
+                writer = csv.DictWriter(
+                    handle, fieldnames=[column, "Unrelated"]
+                )
+                writer.writeheader()
+                for value in values:
+                    writer.writerow({column: value, "Unrelated": "x"})
+        candidates = recording_sources.load_candidates(self.root)
+        self.assert_candidate_shape(candidates)
+        self.assertEqual(
+            len(candidates), 4
+        )  # duplicate Song One rows stay distinct by source
+        by_source = {}
+        for row in candidates:
+            by_source.setdefault(row["source"], []).append(row)
+        self.assertEqual(
+            set(by_source),
+            {
+                recording_sources.SOURCE_DAILY_TRACKS_HISTORY,
+                recording_sources.SOURCE_TRACK_PLAY_HISTORY,
+                recording_sources.SOURCE_RECENTLY_PLAYED_TRACKS,
+                recording_sources.SOURCE_FAVORITES_HISTORY,
+            },
+        )
+        for row in candidates:
+            self.assertIsNone(row["album"])
+            self.assertIsNone(row["duration_ms"])
+            self.assertIsNone(row["genre"])
+            self.assertIsNone(row["isrc"])
+            self.assertIsNone(row["catalog_id"])
+        self.assertEqual(
+            [
+                (row["artist"], row["title"])
+                for row in by_source[
+                    recording_sources.SOURCE_TRACK_PLAY_HISTORY
+                ]
+            ],
+            [("Artist Alpha", "Song One")],
+        )
+
+    def test_history_and_album_metadata_malformed_or_missing_degrade(self):
+        self.assertEqual(recording_sources.load_album_metadata(self.root), [])
+        with (self.activity / recording_sources.CONTAINER_DETAILS_CSV).open(
+            "w", encoding="utf-8", newline=""
+        ) as handle:
+            writer = csv.DictWriter(handle, fieldnames=["Wrong Column"])
+            writer.writeheader()
+            writer.writerow({"Wrong Column": "value"})
+        self.assertEqual(recording_sources.load_album_metadata(self.root), [])
+        with (self.activity / recording_sources.TRACK_PLAY_HISTORY_CSV).open(
+            "w", encoding="utf-8", newline=""
+        ) as handle:
+            writer = csv.DictWriter(handle, fieldnames=["Wrong Column"])
+            writer.writeheader()
+            writer.writerow({"Wrong Column": "value"})
+        self.assertEqual(recording_sources.load_candidates(self.root), [])
+
+    def test_album_metadata_extracts_only_album_containers(self):
+        path = self.activity / recording_sources.CONTAINER_DETAILS_CSV
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(
+                handle,
+                fieldnames=["Container Description", "Container Type", "Artists"],
+            )
+            writer.writeheader()
+            writer.writerows(
+                [
+                    {
+                        "Container Description": " Artist Alpha - Album One ",
+                        "Container Type": "ALBUM",
+                        "Artists": "Artist Alpha",
+                    },
+                    {
+                        "Container Description": " Artist Alpha - Album One ",
+                        "Container Type": "ALBUM",
+                        "Artists": "Artist Alpha",
+                    },
+                    {
+                        "Container Description": "Artist Beta - Album Two",
+                        "Container Type": "ALBUM",
+                        "Artists": "Artist Beta, Artist Gamma",
+                    },
+                    {
+                        "Container Description": "Playlist Name",
+                        "Container Type": "PLAYLIST",
+                        "Artists": "Artist Delta",
+                    },
+                    {
+                        "Container Description": "No Separator",
+                        "Container Type": "ALBUM",
+                        "Artists": "Artist Epsilon",
+                    },
+                ]
+            )
+        records = recording_sources.load_album_metadata(self.root)
+        self.assertEqual(len(records), 2)
+        self.assertEqual(
+            records[0],
+            {
+                "album": "Album One",
+                "artist": "Artist Alpha",
+                "artists": "Artist Alpha",
+                "source": recording_sources.SOURCE_CONTAINER_DETAILS_ALBUM,
+            },
+        )
+        self.assertEqual(records[1]["album"], "Album Two")
+        self.assertEqual(records[1]["artists"], "Artist Beta, Artist Gamma")
+
     def test_play_activity_filters_to_play_end_when_column_present(self) -> None:
         write_play_csv(
             self.activity / recording_sources.PLAY_ACTIVITY_CSV,
