@@ -34,6 +34,7 @@ if str(_THIS_DIR) not in sys.path:
 
 import dashboard  # noqa: E402
 import library  # noqa: E402
+import reconcile_dashboard  # noqa: E402
 
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT = "analysis/local/reconciliation.json"
@@ -313,6 +314,10 @@ class Reconciler:
         self.rows: dict[str, dict[str, Any]] = {}
         self.date_stats: dict[str, Counter[str]] = defaultdict(Counter)
         self.date_item_stats: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+        # Effective (date, artist, genre) totals for the opt-in reconciled
+        # dashboard handoff. Observed rows keep dashboard final attribution;
+        # only confirmed/probable fills update the missing fields.
+        self.grouped: dict[tuple[str, str | None, str | None], int] = defaultdict(int)
 
     def resolve_query(self, query: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -373,14 +378,19 @@ class Reconciler:
             _add_pair(stats, "missingMetadata", duration_ms)
             _add_pair(item_stats, "missingMetadata", duration_ms)
         else:
+            self.grouped[(date_iso, artist, genre)] += duration_ms
             return
 
         row = event.get("row")
         if isinstance(row, bool) or not isinstance(row, int):
+            self.grouped[(date_iso, artist, genre)] += duration_ms
             return
         query = build_query(event)
         resolution = self.resolve_query(query)
         applied = apply_resolution(artist, genre, resolution)
+        self.grouped[
+            (date_iso, applied["effectiveArtist"], applied["effectiveGenre"])
+        ] += duration_ms
 
         observed = {
             "row": row,
@@ -821,6 +831,8 @@ def run_reconciliation(
     music_library_path: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
     oct28_date: str = OCT28_DATE,
+    dashboard_output_path: str | os.PathLike[str] | None = None,
+    dashboard_report_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     candidates = load_candidates(Path(input_path))
     if music_library_path is not None or itunes_cache is not None:
@@ -838,7 +850,40 @@ def run_reconciliation(
     )
     document = build_document(reconciler, dashboard_report, candidates)
     destination = write_json_atomic(output_path, document)
-    return {"document": document, "outputPath": destination}
+    result: dict[str, Any] = {"document": document, "outputPath": destination}
+    if dashboard_report_path is not None and dashboard_output_path is None:
+        raise ReconciliationError(
+            "--dashboard-report requires --dashboard-output"
+        )
+    if dashboard_output_path is not None:
+        try:
+            payload = reconcile_dashboard.build_dashboard_payload(
+                reconciler, dashboard_report
+            )
+            reconcile_dashboard.validate_dashboard_payload(payload)
+        except ValueError as exc:
+            raise ReconciliationError("Invalid reconciled dashboard payload") from exc
+        summary = reconcile_dashboard.build_provenance_summary(
+            payload, reconciler, dashboard_report, document
+        )
+        if not summary["conservation"]["preserved"]:
+            raise ReconciliationError("Reconciled dashboard conservation failed")
+        dashboard_destination = write_json_atomic(dashboard_output_path, payload)
+        report_destination = write_json_atomic(
+            dashboard_report_path
+            if dashboard_report_path is not None
+            else dashboard.report_path_for(dashboard_destination),
+            summary,
+        )
+        result.update(
+            {
+                "dashboard": payload,
+                "dashboardOutputPath": dashboard_destination,
+                "dashboardReportPath": report_destination,
+                "dashboardSummary": summary,
+            }
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -856,6 +901,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", default=DEFAULT_OUTPUT)
     parser.add_argument("--music-library", default=None, metavar="PATH")
     parser.add_argument("--itunes-cache", default=None, metavar="PATH")
+    parser.add_argument(
+        "--dashboard-output",
+        nargs="?",
+        const=reconcile_dashboard.DEFAULT_OUTPUT,
+        default=None,
+        metavar="PATH",
+        help=(
+            "Opt-in path for the reconciled schemaVersion 1 dashboard JSON "
+            "(default when flag is given without PATH: "
+            f"{reconcile_dashboard.DEFAULT_OUTPUT})"
+        ),
+    )
+    parser.add_argument(
+        "--dashboard-report",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Private aggregate provenance sidecar for --dashboard-output "
+            "(default: <dashboard-output>-report.json next to it)"
+        ),
+    )
     return parser
 
 
@@ -871,7 +937,7 @@ def format_summary(result: dict[str, Any]) -> str:
             for status in STATUSES
         )
 
-    return (
+    summary = (
         "reconciliation: "
         f"events={observed['includedRows']} "
         f"ms={observed['includedMs']} "
@@ -886,6 +952,25 @@ def format_summary(result: dict[str, Any]) -> str:
         f"preserved={observed['conservation']['preserved']} "
         f"output={result['outputPath']}"
     )
+    dashboard_summary = result.get("dashboardSummary")
+    if dashboard_summary is not None:
+        conservation = dashboard_summary["conservation"]
+        fills = dashboard_summary["fills"]
+        summary += (
+            " reconciled_dashboard: "
+            f"rows={conservation['rowsAfter']} "
+            f"ms={dashboard_summary['totals']['after']['ms']} "
+            f"rows_changed={dashboard_summary['rowsChanged']} "
+            f"filled_events={fills['events']} "
+            f"filled_artist_events={fills['artist']['events']} "
+            f"filled_genre_events={fills['genre']['events']} "
+            f"filled_ms={fills['ms']} "
+            f"unassigned_artist_ms={dashboard_summary['unassignedArtist']['after']['ms']} "
+            f"per_date_preserved={conservation['perDateTotalsMatch']} "
+            f"dashboard_output={result['dashboardOutputPath']} "
+            f"dashboard_report={result['dashboardReportPath']}"
+        )
+    return summary
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -896,6 +981,8 @@ def main(argv: list[str] | None = None) -> int:
             args.output,
             music_library_path=args.music_library,
             itunes_cache=args.itunes_cache,
+            dashboard_output_path=args.dashboard_output,
+            dashboard_report_path=args.dashboard_report,
         )
     except (ReconciliationError, dashboard.DashboardError) as exc:
         print(f"reconciliation failed: {exc}", file=sys.stderr)
