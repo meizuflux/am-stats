@@ -8,6 +8,31 @@ enum ChartScrollMetrics {
     static let minimumBarSlotWidth: CGFloat = 40
     /// Desired horizontal distance between scrolling date tick labels.
     static let xLabelTargetSpacing: CGFloat = 148
+    /// Points moved per line for non-precise mouse wheels (trackpads report
+    /// precise deltas in points and are applied 1:1).
+    static let nonPreciseWheelLineDelta: CGFloat = 14
+
+    /// Horizontal distance to scroll for a wheel/trackpad event, matching
+    /// NSScrollView's native subtraction from the content offset. AppKit has
+    /// already applied the user's natural-scrolling preference to
+    /// `scrollingDeltaX/Y`, so `isDirectionInvertedFromDevice` must not be
+    /// applied a second time. Returns nil when the event is a vertical scroll
+    /// that should pass through to the enclosing page scroll view.
+    static func horizontalWheelDelta(
+        dx: CGFloat,
+        dy: CGFloat,
+        hasPreciseDeltas: Bool,
+        shifted: Bool
+    ) -> CGFloat? {
+        let scale = hasPreciseDeltas ? 1.0 : nonPreciseWheelLineDelta
+        if abs(dx) > abs(dy), abs(dx) > 0 {
+            return dx * scale
+        }
+        if shifted, abs(dy) > 0 {
+            return dy * scale
+        }
+        return nil
+    }
 
     static func isScrollable(bucketCount: Int, plotWidth: CGFloat) -> Bool {
         guard bucketCount > 0, plotWidth > 0 else { return false }

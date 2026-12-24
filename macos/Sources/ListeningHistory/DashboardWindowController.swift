@@ -41,18 +41,74 @@ enum DashboardShortcuts {
 
 final class DashboardWindow: NSWindow {
     weak var dashboardScrollView: NSScrollView?
+    weak var dashboardBarChartView: MetalBarChartView?
     weak var sidebarNavigation: HistoryNavigation?
 
-    // The dashboard has one scrolling surface. Keep the same target across
-    // charts, labels and controls, including the momentum phase of a swipe.
+    private enum ScrollRoute {
+        case dashboard
+        case chart
+    }
+    private var activeScrollRoute: ScrollRoute?
+
+    // The dashboard has one vertical scrolling surface, except that horizontal
+    // wheel/swipe gestures over the scrollable daily chart belong to the chart.
+    // Latch the chosen target through the gesture and its momentum phase so a
+    // swipe cannot bounce between the page and the chart.
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .scrollWheel, let scroll = dashboardScrollView,
-           !scroll.isHidden, scroll.alphaValue > 0.01,
-           scroll.bounds.contains(scroll.convert(event.locationInWindow, from: nil)) {
-            scroll.scrollWheel(with: event)
-            return
+        if event.type == .scrollWheel {
+            switch scrollRoute(for: event) {
+            case .chart:
+                dashboardBarChartView?.scrollWheel(with: event)
+                return
+            case .dashboard:
+                if let scroll = dashboardScrollView {
+                    scroll.scrollWheel(with: event)
+                    return
+                }
+            case nil:
+                break
+            }
         }
         super.sendEvent(event)
+    }
+
+    private func scrollRoute(for event: NSEvent) -> ScrollRoute? {
+        guard let scroll = dashboardScrollView,
+              !scroll.isHidden, scroll.alphaValue > 0.01,
+              scroll.bounds.contains(scroll.convert(event.locationInWindow, from: nil)) else {
+            activeScrollRoute = nil
+            return nil
+        }
+        let phase = event.phase
+        let momentum = event.momentumPhase
+        let continuous = !phase.isEmpty || !momentum.isEmpty
+        if !continuous || phase.contains(.began) || phase.contains(.mayBegin) {
+            activeScrollRoute = nil
+        }
+        if activeScrollRoute == nil, event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
+            activeScrollRoute = chartHandlesScroll(event) ? .chart : .dashboard
+        }
+        let route = activeScrollRoute ?? .dashboard
+        if momentum.contains(.ended) || momentum.contains(.cancelled) || phase.contains(.cancelled) {
+            activeScrollRoute = nil
+        }
+        return route
+    }
+
+    private func chartHandlesScroll(_ event: NSEvent) -> Bool {
+        guard let chart = dashboardBarChartView,
+              !chart.isHiddenOrHasHiddenAncestor,
+              chart.isScrollable else {
+            return false
+        }
+        let local = chart.convert(event.locationInWindow, from: nil)
+        guard chart.bounds.contains(local) else { return false }
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        if abs(dx) > abs(dy), abs(dx) > 0 { return true }
+        // Shift + wheel maps a vertical wheel to horizontal chart browsing.
+        if event.modifierFlags.contains(.shift), abs(dy) > 0 { return true }
+        return false
     }
 
     var onEscapePressed: (() -> Bool)?
@@ -883,6 +939,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         navigation.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(navigation)
         (window as? DashboardWindow)?.sidebarNavigation = navigation
+        (window as? DashboardWindow)?.dashboardBarChartView = barChartView
 
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
         detailContainer.backgroundColorProvider = { Theme.canvas }

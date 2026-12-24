@@ -2,6 +2,38 @@ import AppKit
 import XCTest
 @testable import ListeningHistory
 
+
+private final class SyntheticScrollEvent: NSEvent {
+    var syntheticType: NSEvent.EventType = .scrollWheel
+    var dx: CGFloat = 0
+    var dy: CGFloat = 0
+    var precise = true
+    var syntheticPhase: NSEvent.Phase = []
+    var syntheticMomentumPhase: NSEvent.Phase = []
+    var syntheticModifiers: NSEvent.ModifierFlags = []
+    var inverted = false
+    var windowPoint: NSPoint = .zero
+
+    override var type: NSEvent.EventType { syntheticType }
+    override var scrollingDeltaX: CGFloat { dx }
+    override var scrollingDeltaY: CGFloat { dy }
+    override var hasPreciseScrollingDeltas: Bool { precise }
+    override var phase: NSEvent.Phase { syntheticPhase }
+    override var momentumPhase: NSEvent.Phase { syntheticMomentumPhase }
+    override var modifierFlags: NSEvent.ModifierFlags { syntheticModifiers }
+    override var isDirectionInvertedFromDevice: Bool { inverted }
+    override var locationInWindow: NSPoint { windowPoint }
+}
+
+@MainActor
+private final class RecordingScrollView: NSScrollView {
+    private(set) var wheelEvents: [NSEvent] = []
+
+    override func scrollWheel(with event: NSEvent) {
+        wheelEvents.append(event)
+    }
+}
+
 @MainActor
 final class ChartScrollTests: XCTestCase {
     private let chartHeight: CGFloat = 214
@@ -93,6 +125,28 @@ final class ChartScrollTests: XCTestCase {
             clickCount: 1,
             pressure: 1
         )!
+    }
+
+    private func scrollEvent(
+        dx: CGFloat = 0,
+        dy: CGFloat = 0,
+        precise: Bool = true,
+        phase: NSEvent.Phase = [],
+        momentum: NSEvent.Phase = [],
+        shift: Bool = false,
+        inverted: Bool = false,
+        location: NSPoint = .zero
+    ) -> NSEvent {
+        let event = SyntheticScrollEvent()
+        event.dx = dx
+        event.dy = dy
+        event.precise = precise
+        event.syntheticPhase = phase
+        event.syntheticMomentumPhase = momentum
+        event.syntheticModifiers = shift ? [.shift] : []
+        event.inverted = inverted
+        event.windowPoint = location
+        return event
     }
 
     // MARK: - Pure Geometry
@@ -472,4 +526,280 @@ final class ChartScrollTests: XCTestCase {
         XCTAssertFalse(chart.isTransitionLinkActive)
         XCTAssertFalse(chart.hasActiveTransition)
     }
+    // MARK: - Trackpad / Wheel Scrolling
+
+    func testThirtyAndNinetyDayChartsReachEveryDailyBarByHorizontalScroll() {
+        for count in [30, 90] {
+            for width in [CGFloat(900), CGFloat(480)] {
+                let chart = MetalBarChartView(frame: .zero)
+                let window = host(chart, size: NSSize(width: width, height: chartHeight))
+                defer { window.close() }
+                chart.animationsEnabledForTesting = false
+                apply(chart, series: series(count, range: .days90), range: .days90)
+                chart.layout()
+                XCTAssertTrue(chart.isScrollable)
+                XCTAssertEqual(chart.contentSlotWidth, 40, accuracy: 0.001)
+                XCTAssertEqual(chart.contentWidth, CGFloat(count) * 40, accuracy: 0.01)
+                chart.setScrollOffset(0, redraw: false)
+                XCTAssertEqual(chart.scrollOffset, 0, accuracy: 0.001)
+
+                let plotWidth = chart.bounds.width - 42 - 12
+                let y: CGFloat = 12 + 60
+                var reached = Set<Int>()
+                func collectVisible() {
+                    for idx in 0..<count {
+                        let slotCenter = 42 + (CGFloat(idx) + 0.5) * chart.contentSlotWidth - chart.scrollOffset
+                        guard slotCenter > 42, slotCenter < chart.bounds.width - 12 else { continue }
+                        guard let hit = chart.hitTestBarIndex(at: CGPoint(x: slotCenter, y: y)) else {
+                            XCTFail("Missing hit for bucket \(idx)")
+                            continue
+                        }
+                        XCTAssertEqual(hit, idx)
+                        reached.insert(idx)
+                    }
+                }
+                collectVisible()
+                XCTAssertTrue(reached.contains(0))
+
+                let step = max(40, plotWidth * 0.5)
+                var iterations = 0
+                while chart.scrollOffset < chart.maxScrollOffset - 0.001, iterations < 400 {
+                    let before = chart.scrollOffset
+                    chart.scrollWheel(with: scrollEvent(
+                        dx: -step,
+                        dy: 0,
+                        precise: true,
+                        phase: .changed
+                    ))
+                    XCTAssertGreaterThan(chart.scrollOffset, before)
+                    collectVisible()
+                    iterations += 1
+                }
+                XCTAssertEqual(chart.scrollOffset, chart.maxScrollOffset, accuracy: 0.01)
+                XCTAssertEqual(reached, Set(0..<count), "\(count) days at width \(width) must all be reachable")
+                chart.redrawNow()
+                XCTAssertGreaterThan(chart.lastBarInstanceCount, 0)
+                XCTAssertLessThanOrEqual(chart.lastBarInstanceCount, Int(ceil(plotWidth / 40)) + 2)
+            }
+        }
+    }
+
+    func testPreciseTrackpadDeltasMomentumDirectionAndClamping() {
+        let chart = MetalBarChartView(frame: .zero)
+        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        defer { window.close() }
+        chart.animationsEnabledForTesting = false
+        apply(chart, series: series(90, range: .days90), range: .days90)
+        chart.layout()
+
+        chart.setScrollOffset(1000, redraw: false)
+        // NSScrollView applies offset -= scrollingDeltaX. Negative precise dx
+        // advances toward later dates; positive dx moves back toward earlier.
+        chart.scrollWheel(with: scrollEvent(dx: -30, dy: 0, precise: true, phase: .began))
+        XCTAssertEqual(chart.scrollOffset, 1030, accuracy: 0.001)
+        chart.scrollWheel(with: scrollEvent(dx: 12, dy: 0, precise: true, phase: .changed))
+        XCTAssertEqual(chart.scrollOffset, 1018, accuracy: 0.001)
+
+        // AppKit already flips scrollingDeltaX for natural scrolling, so an
+        // inverted event uses the same native mapping (no second inversion).
+        chart.scrollWheel(with: scrollEvent(dx: -10, dy: 0, precise: true, phase: .changed, inverted: true))
+        XCTAssertEqual(chart.scrollOffset, 1028, accuracy: 0.001)
+
+        // Momentum phases continue applying decaying precise deltas with no timer.
+        chart.scrollWheel(with: scrollEvent(dx: -8, dy: 0, precise: true, momentum: .began))
+        chart.scrollWheel(with: scrollEvent(dx: -4, dy: 0, precise: true, momentum: .changed))
+        chart.scrollWheel(with: scrollEvent(dx: -1, dy: 0, precise: true, momentum: .ended))
+        XCTAssertEqual(chart.scrollOffset, 1041, accuracy: 0.001)
+
+        // Non-precise horizontal mouse wheel is scaled by line delta.
+        chart.scrollWheel(with: scrollEvent(dx: -2, dy: 0, precise: false))
+        XCTAssertEqual(chart.scrollOffset, 1041 + 2 * ChartScrollMetrics.nonPreciseWheelLineDelta, accuracy: 0.001)
+
+        // Clamps at trailing/leading edges and stays clamped without bounce.
+        chart.scrollWheel(with: scrollEvent(dx: -100_000, dy: 0, precise: true, phase: .changed))
+        XCTAssertEqual(chart.scrollOffset, chart.maxScrollOffset, accuracy: 0.001)
+        chart.settleTransition()
+        let atEndRequests = chart.redrawRequestCount
+        chart.scrollWheel(with: scrollEvent(dx: -40, dy: 0, precise: true, momentum: .changed))
+        XCTAssertEqual(chart.scrollOffset, chart.maxScrollOffset, accuracy: 0.001)
+        XCTAssertEqual(chart.redrawRequestCount, atEndRequests)
+
+        chart.scrollWheel(with: scrollEvent(dx: 100_000, dy: 0, precise: true, phase: .changed))
+        XCTAssertEqual(chart.scrollOffset, 0, accuracy: 0.001)
+        let atStartRequests = chart.redrawRequestCount
+        chart.scrollWheel(with: scrollEvent(dx: 40, dy: 0, precise: true, momentum: .changed))
+        XCTAssertEqual(chart.scrollOffset, 0, accuracy: 0.001)
+        XCTAssertEqual(chart.redrawRequestCount, atStartRequests)
+
+        // Shift + vertical wheel maps to horizontal chart browsing.
+        chart.setScrollOffset(500, redraw: false)
+        chart.scrollWheel(with: scrollEvent(dx: 0, dy: -25, precise: true, shift: true))
+        XCTAssertEqual(chart.scrollOffset, 525, accuracy: 0.001)
+        chart.scrollWheel(with: scrollEvent(dx: 0, dy: 2, precise: false, shift: true))
+        XCTAssertEqual(
+            chart.scrollOffset,
+            525 - 2 * ChartScrollMetrics.nonPreciseWheelLineDelta,
+            accuracy: 0.001
+        )
+
+        // A zero-delta gesture end must not touch the offset or schedule redraws.
+        chart.settleTransition()
+        let settledRequests = chart.redrawRequestCount
+        chart.scrollWheel(with: scrollEvent(dx: 0, dy: 0, precise: true, momentum: .ended))
+        XCTAssertEqual(chart.scrollOffset, 525 - 2 * ChartScrollMetrics.nonPreciseWheelLineDelta, accuracy: 0.001)
+        XCTAssertEqual(chart.redrawRequestCount, settledRequests)
+        XCTAssertFalse(chart.isTransitionLinkActive)
+        XCTAssertTrue(chart.mtkView.isPaused)
+    }
+
+    func testVerticalWheelPassesThroughToEnclosingPageScrollView() {
+        let chart = MetalBarChartView(frame: .zero)
+        let size = NSSize(width: 900, height: 400)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let pageScroll = RecordingScrollView(frame: NSRect(origin: .zero, size: size))
+        pageScroll.hasVerticalScroller = true
+        let document = FlippedView(frame: NSRect(x: 0, y: 0, width: size.width, height: 1200))
+        pageScroll.documentView = document
+        chart.frame = NSRect(x: 0, y: 20, width: size.width, height: chartHeight)
+        document.addSubview(chart)
+        window.contentView = pageScroll
+        window.orderFrontRegardless()
+        defer { window.close() }
+        chart.animationsEnabledForTesting = false
+        apply(chart, series: series(90, range: .days90), range: .days90)
+        chart.layout()
+        chart.setScrollOffset(700, redraw: false)
+        let beforeOffset = chart.scrollOffset
+
+        // A vertical-dominant wheel event traverses the responder chain to the
+        // enclosing page scroll view and leaves the chart offset untouched.
+        chart.scrollWheel(with: scrollEvent(dx: 3, dy: -45, precise: true, phase: .changed))
+        XCTAssertEqual(chart.scrollOffset, beforeOffset, accuracy: 0.001)
+        XCTAssertEqual(pageScroll.wheelEvents.count, 1)
+        XCTAssertEqual(pageScroll.wheelEvents.last?.scrollingDeltaY, -45)
+
+        // Horizontal swipes and Shift+wheel stay in the chart.
+        chart.scrollWheel(with: scrollEvent(dx: -30, dy: 0, precise: true, phase: .changed))
+        XCTAssertEqual(chart.scrollOffset, beforeOffset + 30, accuracy: 0.001)
+        chart.scrollWheel(with: scrollEvent(dx: 0, dy: -20, precise: false, shift: true))
+        XCTAssertEqual(
+            chart.scrollOffset,
+            beforeOffset + 30 + 20 * ChartScrollMetrics.nonPreciseWheelLineDelta,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(pageScroll.wheelEvents.count, 1)
+        XCTAssertFalse(chart.isTransitionLinkActive)
+        XCTAssertTrue(chart.mtkView.isPaused)
+    }
+
+    func testHoverAndTooltipRefreshAfterHorizontalScroll() {
+        let chart = MetalBarChartView(frame: .zero)
+        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        defer { window.close() }
+        chart.animationsEnabledForTesting = false
+        apply(chart, series: series(90, range: .days90), range: .days90)
+        chart.layout()
+        chart.setScrollOffset(1000, redraw: false)
+        let hoverPoint = CGPoint(x: 42 + 125, y: 12 + 80)
+        let move = NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: chart.convert(hoverPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 0,
+            pressure: 0
+        )!
+        chart.mouseMoved(with: move)
+        let beforeHover = chart.hoveredIndex
+        XCTAssertNotNil(beforeHover)
+        XCTAssertFalse(chart.isTooltipHidden)
+        let beforeTooltip = chart.tooltipFrame
+
+        // Scrolling later moves new bars under the stationary pointer.
+        chart.scrollWheel(with: scrollEvent(dx: -60, dy: 0, precise: true, phase: .changed))
+        XCTAssertEqual(chart.scrollOffset, 1060, accuracy: 0.001)
+        XCTAssertNotNil(chart.hoveredIndex)
+        XCTAssertNotEqual(chart.hoveredIndex, beforeHover)
+        XCTAssertFalse(chart.isTooltipHidden)
+        XCTAssertNotEqual(chart.tooltipFrame, beforeTooltip)
+
+        // Scrolling back restores the original bucket under the pointer.
+        chart.scrollWheel(with: scrollEvent(dx: 60, dy: 0, precise: true, momentum: .changed))
+        XCTAssertEqual(chart.hoveredIndex, beforeHover)
+        XCTAssertEqual(chart.tooltipFrame.origin.x, beforeTooltip.origin.x, accuracy: 0.5)
+    }
+
+    func testDashboardWindowRoutesHorizontalChartGesturesAndVerticalPageScroll() {
+        _ = NSApplication.shared
+        let size = NSSize(width: 900, height: 400)
+        let window = DashboardWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let root = FlippedView(frame: NSRect(origin: .zero, size: size))
+        window.contentView = root
+        let pageScroll = RecordingScrollView(frame: root.bounds)
+        pageScroll.hasVerticalScroller = true
+        root.addSubview(pageScroll)
+        let document = FlippedView(frame: NSRect(x: 0, y: 0, width: size.width, height: 1200))
+        pageScroll.documentView = document
+        let chart = MetalBarChartView(frame: NSRect(x: 0, y: 20, width: size.width, height: chartHeight))
+        chart.animationsEnabledForTesting = false
+        document.addSubview(chart)
+        window.dashboardScrollView = pageScroll
+        window.dashboardBarChartView = chart
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        apply(chart, series: series(90, range: .days90), range: .days90)
+        chart.layout()
+        chart.setScrollOffset(600, redraw: false)
+        let chartPoint = chart.convert(CGPoint(x: 450, y: 100), to: nil)
+        let outsideChart = chart.convert(CGPoint(x: 450, y: chart.bounds.height + 80), to: nil)
+
+        // Horizontal trackpad gesture over the chart goes to the chart, not page.
+        window.sendEvent(scrollEvent(dx: -20, dy: -2, precise: true, phase: .began, location: chartPoint))
+        XCTAssertEqual(chart.scrollOffset, 620, accuracy: 0.001)
+        XCTAssertTrue(pageScroll.wheelEvents.isEmpty)
+
+        // Momentum stays latched to the chart even if the pointer drifts away.
+        window.sendEvent(scrollEvent(dx: -10, dy: 0, precise: true, momentum: .changed, location: outsideChart))
+        XCTAssertEqual(chart.scrollOffset, 630, accuracy: 0.001)
+        XCTAssertTrue(pageScroll.wheelEvents.isEmpty)
+        window.sendEvent(scrollEvent(dx: 0, dy: 0, precise: true, momentum: .ended, location: outsideChart))
+        XCTAssertEqual(chart.scrollOffset, 630, accuracy: 0.001)
+
+        // Vertical two-finger scroll over chart scrolls the page.
+        window.sendEvent(scrollEvent(dx: 2, dy: -30, precise: true, phase: .began, location: chartPoint))
+        window.sendEvent(scrollEvent(dx: 2, dy: -30, precise: true, phase: .changed, location: chartPoint))
+        XCTAssertEqual(chart.scrollOffset, 630, accuracy: 0.001)
+        XCTAssertEqual(pageScroll.wheelEvents.count, 2)
+
+        // Shift+wheel and horizontal mouse wheel over chart scroll the chart.
+        window.sendEvent(scrollEvent(dx: 0, dy: -20, precise: false, shift: true, location: chartPoint))
+        let afterShift = 630 + 20 * ChartScrollMetrics.nonPreciseWheelLineDelta
+        XCTAssertEqual(chart.scrollOffset, afterShift, accuracy: 0.001)
+        window.sendEvent(scrollEvent(dx: -2, dy: 0, precise: false, location: chartPoint))
+        let afterMouseWheel = afterShift + 2 * ChartScrollMetrics.nonPreciseWheelLineDelta
+        XCTAssertEqual(chart.scrollOffset, afterMouseWheel, accuracy: 0.001)
+        XCTAssertEqual(pageScroll.wheelEvents.count, 2)
+
+        // Horizontal event outside the chart still scrolls the page surface.
+        window.sendEvent(scrollEvent(dx: -20, dy: 0, precise: true, location: outsideChart))
+        XCTAssertEqual(pageScroll.wheelEvents.count, 3)
+        XCTAssertEqual(chart.scrollOffset, afterMouseWheel, accuracy: 0.001)
+    }
+
 }

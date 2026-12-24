@@ -201,7 +201,9 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
+        // Keep the graphite horizontal indicator visible whenever the daily
+        // series overflows so it is clear all days are reachable by scrolling.
+        scrollView.autohidesScrollers = false
         scrollView.scrollerStyle = .overlay
         scrollView.horizontalScrollElasticity = .none
         scrollView.verticalScrollElasticity = .none
@@ -659,21 +661,21 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         }
         let dx = event.scrollingDeltaX
         let dy = event.scrollingDeltaY
-        let shifted = event.modifierFlags.contains(.shift)
-        // Horizontal trackpad gestures and horizontal wheels are native scroll
-        // events for the inner scroll view. Shift + vertical wheel is mapped.
-        if abs(dx) > abs(dy) && abs(dx) > 0 {
-            scrollView.scrollWheel(with: event)
+        guard dx != 0 || dy != 0 else { return }
+        if let delta = ChartScrollMetrics.horizontalWheelDelta(
+            dx: dx,
+            dy: dy,
+            hasPreciseDeltas: event.hasPreciseScrollingDeltas,
+            shifted: event.modifierFlags.contains(.shift)
+        ) {
+            // Apply directly instead of forwarding to the nested NSScrollView:
+            // the outer dashboard scroll surface intercepts wheel events, and
+            // direct clamped offsets keep momentum/precise trackpad deltas
+            // smooth without nested live-scroll or elastic fights.
+            setScrollOffset(scrollOffset - delta, redraw: true)
             return
         }
-        if shifted && abs(dy) > 0 {
-            let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1.0 : 14.0
-            let delta = (dx != 0 ? dx : dy) * scale
-            let direction: CGFloat = event.isDirectionInvertedFromDevice ? -1 : 1
-            // Wheel toward the user advances toward later dates (larger offset).
-            setScrollOffset(scrollOffset - delta * direction, redraw: true)
-            return
-        }
+        // Vertical gestures are not captured; they scroll the page.
         super.scrollWheel(with: event)
     }
 
