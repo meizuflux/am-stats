@@ -406,15 +406,10 @@ def profile_tracks(tracks):
     duration_missing = 0
     for track in tracks:
         raw = track.get("Track Duration")
-        if not nonempty(raw):
-            duration_missing += 1
-            continue
-        try:
-            if Decimal(str(raw).strip()) > 0:
-                duration_positive += 1
-            else:
-                duration_missing += 1
-        except (InvalidOperation, ValueError):
+        value, category = parse_duration_ms(raw)
+        if value is not None and category == "positive_integer":
+            duration_positive += 1
+        else:
             duration_missing += 1
 
     favorites_coverage = {
@@ -956,10 +951,7 @@ def profile_daily_tracks(rows, tracks):
                 continue
             except ValueError:
                 pass
-        try:
-            dates.append(dt.datetime.strptime(raw, "%Y%m%d").date())
-        except ValueError:
-            bad_dates += 1
+        bad_dates += 1
 
     duration_categories = Counter()
     positive_duration_ms = 0

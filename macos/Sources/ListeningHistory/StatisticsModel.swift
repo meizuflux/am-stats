@@ -116,11 +116,15 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
         if key == "all" { return true }
         let parts = key.split(separator: "-", omittingEmptySubsequences: false)
         if parts.count == 1 {
-            guard key.count == 4, let year = Int(key), year == firstDay.year else { return false }
+            guard key.count == 4, parts[0].count == 4,
+                  parts[0].allSatisfy(\.isNumber),
+                  let year = Int(parts[0]), year == firstDay.year else { return false }
             return true
         }
         if parts.count == 2 {
-            guard key.count == 7, let year = Int(parts[0]), let month = Int(parts[1]),
+            guard key.count == 7, parts[0].count == 4, parts[1].count == 2,
+                  parts[0].allSatisfy(\.isNumber), parts[1].allSatisfy(\.isNumber),
+                  let year = Int(parts[0]), let month = Int(parts[1]),
                   (1...12).contains(month), year == firstDay.year, month == firstDay.month else { return false }
             return true
         }
@@ -243,87 +247,24 @@ enum StatisticsPresentation {
 /// Caches normalized `statistics.json` keyed by path, modification date, byte
 /// size, and inode so revisiting Statistics avoids redundant decoding while
 /// atomic replacement, missing, or corrupt files clear the single entry.
-actor StatisticsLoadCache {
-    static let shared = StatisticsLoadCache()
+enum StatisticsLoadCache {
+    static let shared = FileStampedLoadCache<StatisticsArchive>()
+}
 
-    struct CacheKey: Equatable, Sendable {
-        let path: String
-        let modifiedAt: Date?
-        let fileSize: UInt64?
-        let fileNumber: UInt64?
-    }
-
-    private var cachedKey: CacheKey?
-    private var cachedArchive: StatisticsArchive?
-    var cachedEntryCount: Int { cachedArchive == nil ? 0 : 1 }
-
-    func clear() {
-        cachedKey = nil
-        cachedArchive = nil
-    }
-
-    private func cacheKey(for fileURL: URL) -> CacheKey? {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: fileURL.path),
-              let attrs = try? fm.attributesOfItem(atPath: fileURL.path) else { return nil }
-        return CacheKey(
-            path: fileURL.path,
-            modifiedAt: attrs[.modificationDate] as? Date,
-            fileSize: attrs[.size] as? UInt64,
-            fileNumber: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
-        )
-    }
-
+extension FileStampedLoadCache where Value == StatisticsArchive {
     func load(fileURL: URL) async -> StatisticsArchive? {
-        await load(fileURL: fileURL, attempt: 0)
-    }
-
-    private func load(fileURL: URL, attempt: Int) async -> StatisticsArchive? {
-        if Task.isCancelled { return nil }
-        guard let key = cacheKey(for: fileURL) else {
-            cachedKey = nil
-            cachedArchive = nil
-            return nil
-        }
-        if key == cachedKey, let cachedArchive {
-            return cachedArchive
-        }
-        if cachedKey != key {
-            cachedKey = nil
-            cachedArchive = nil
-        }
-        let task = Task.detached(priority: .userInitiated) { () -> StatisticsArchive? in
-            if Task.isCancelled { return nil }
-            guard let data = try? Data(contentsOf: fileURL) else { return nil }
-            if Task.isCancelled { return nil }
+        let outcome = await load(
+            fileURL: fileURL,
+            priority: .userInitiated,
+            stampChangePolicy: .retry(limit: 2)
+        ) { data, fileURL -> HandoffLoadOutcome<StatisticsArchive> in
             guard let decoded = StatisticsArchive.decode(data),
-                  HandoffContract.throughCompatibleWithDashboard(decoded.through, inDirectoryOf: fileURL) else { return nil }
-            return decoded
-        }
-        let decoded = await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-        if Task.isCancelled { return nil }
-        guard let currentKey = cacheKey(for: fileURL) else {
-            cachedKey = nil
-            cachedArchive = nil
-            return nil
-        }
-        if currentKey != key {
-            if attempt < 2 {
-                return await load(fileURL: fileURL, attempt: attempt + 1)
+                  HandoffContract.throughCompatibleWithDashboard(decoded.through, inDirectoryOf: fileURL) else {
+                return .invalid
             }
-            return decoded
+            return .loaded(decoded)
         }
-        if let decoded {
-            cachedKey = key
-            cachedArchive = decoded
-        } else {
-            cachedKey = nil
-            cachedArchive = nil
-        }
-        return decoded
+        if case let .loaded(archive) = outcome { return archive }
+        return nil
     }
 }

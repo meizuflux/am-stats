@@ -251,6 +251,26 @@ class DateParsingTests(unittest.TestCase):
         for falsy in (False, None, "", "false", "0", "no", 0, [], {}):
             self.assertFalse(nb(falsy))
 
+    def test_local_event_start_semantics(self):
+        parse = library_insights._parse_local_event_start
+        self.assertEqual(
+            parse("2024-01-01T02:00:00.000Z", "-14400").isoformat(),
+            "2023-12-31T22:00:00",
+        )
+        self.assertEqual(
+            parse("2024-01-01T00:00:00-05:00", "-18000").isoformat(),
+            "2024-01-01T00:00:00",
+        )
+        for timestamp, offset in (
+            ("2024-01-01T00:00:00", "0"),
+            ("bad-timestamp", "0"),
+            ("2024-01-01T00:00:00Z", ""),
+            ("2024-01-01T00:00:00Z", "1.5"),
+            ("2024-01-01T00:00:00Z", "50401"),
+        ):
+            with self.subTest(timestamp=timestamp, offset=offset):
+                self.assertIsNone(parse(timestamp, offset))
+
 
 class MissingAndMalformedTests(unittest.TestCase):
     def test_empty_directory_graceful(self):
@@ -520,6 +540,50 @@ class FixtureContractTests(unittest.TestCase):
         self.assertEqual(listening["ambiguousRows"], 1)
         self.assertEqual(listening["unmatchedRows"], 1)
         self.assertEqual(listening["includedRows"], 4)
+        self.assertEqual(listening["includedMs"], 200000)
+        self.assertEqual(
+            listening["notInLibraryMs"],
+            listening["ambiguousMs"] + listening["unmatchedMs"],
+        )
+        self.assertEqual(
+            listening["includedRows"],
+            listening["libraryMatchingRows"]
+            + listening["ambiguousRows"]
+            + listening["unmatchedRows"],
+        )
+
+    def test_container_only_activity_does_not_claim_underivable_track_deltas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            activity = root / "Apple Music Activity"
+            activity.mkdir()
+            rows = [
+                {"Transaction Type": "addContainer", "Transaction Date": "2024-04-05T00:00:00Z",
+                 "Playlist": {"Container Identifier": 10}},
+                {"Transaction Type": "subscribeToPlaylist", "Transaction Date": "2024-05-02T00:00:00Z"},
+            ]
+            write_json_zip(activity / library_insights.ACTIVITY_ZIP, rows)
+            payload = library_insights.build_insights(root)
+            self.assertEqual(payload["activity"]["addedTracks"], 0)
+            self.assertEqual(payload["activity"]["removedTracks"], 0)
+            self.assertEqual(payload["activity"]["addedPlaylists"], 2)
+            self.assertFalse(
+                any("not derivable" in item for item in payload["limitations"])
+            )
+
+    def test_unrecognized_activity_type_reports_underivable_track_deltas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            activity = root / "Apple Music Activity"
+            activity.mkdir()
+            rows = [
+                {"Transaction Type": "unexpectedTransaction", "Transaction Date": "2024-04-05T00:00:00Z"},
+            ]
+            write_json_zip(activity / library_insights.ACTIVITY_ZIP, rows)
+            payload = library_insights.build_insights(root)
+            self.assertTrue(
+                any("not derivable" in item for item in payload["limitations"])
+            )
 
     def test_determinism(self):
         first = library_insights.build_insights(self.root)
@@ -555,6 +619,26 @@ class FixtureContractTests(unittest.TestCase):
         self.assertEqual(data, self.payload)
         leftover = [path.name for path in output.parent.iterdir() if path.name != output.name]
         self.assertEqual(leftover, [])
+
+    def test_write_json_atomic_hardens_output_and_refuses_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "private" / "nested" / "out.json"
+            library_insights.write_json_atomic(output, {"name": "Årtist"})
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(output.parent.stat().st_mode), 0o700)
+            self.assertEqual(
+                output.read_text(encoding="utf-8"),
+                '{\n  "name": "Årtist"\n}\n',
+            )
+            target = root / "target.json"
+            target.write_text("original", encoding="utf-8")
+            link = root / "link.json"
+            link.symlink_to(target)
+            with self.assertRaises(OSError):
+                library_insights.write_json_atomic(link, {"name": "changed"})
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(target.read_text(encoding="utf-8"), "original")
 
     def test_cli_missing_input_is_safe(self):
         stderr = io.StringIO()

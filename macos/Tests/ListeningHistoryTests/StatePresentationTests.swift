@@ -121,7 +121,7 @@ final class StatePresentationTests: XCTestCase {
             panel.layoutSubtreeIfNeeded()
             XCTAssertFalse(panel.hasAmbiguousLayout, "Ambiguous layout at \(size)")
             XCTAssertFalse(panel.card.hasAmbiguousLayout, "Ambiguous card layout at \(size)")
-            XCTAssertGreaterThanOrEqual(panel.card.frame.width, 0)
+            XCTAssertGreaterThan(panel.card.frame.width, 0, "Zero-width card at \(size)")
             XCTAssertLessThanOrEqual(panel.card.frame.width, StatePresentation.cardMaxWidth + 0.5)
             XCTAssertGreaterThanOrEqual(panel.documentView.frame.height, panel.scrollView.contentView.bounds.height - 0.5)
             XCTAssertGreaterThanOrEqual(panel.documentView.frame.height, panel.card.frame.height + StatePresentation.cardVerticalMargin * 2 - 1)

@@ -5,24 +5,6 @@ import XCTest
 @testable import ListeningHistory
 
 final class MetalChartEngineTests: XCTestCase {
-    private func bucket(_ key: String, _ milliseconds: Int64) -> ChartBucket {
-        ChartBucket(
-            key: key,
-            isoStart: key,
-            isoEnd: key,
-            shortLabel: key,
-            weekdayLabel: key,
-            tooltipLabel: key,
-            milliseconds: milliseconds,
-            minutes: Int(milliseconds / 60_000),
-            topArtist: "Synthetic",
-            topArtistMilliseconds: milliseconds,
-            topArtistMinutes: Int(milliseconds / 60_000),
-            artistCount: milliseconds > 0 ? 1 : 0,
-            hasUnknownArtist: false
-        )
-    }
-
     private func genre(_ index: Int, milliseconds: Int64) -> GenreStat {
         GenreStat(
             index: index,
@@ -68,9 +50,9 @@ final class MetalChartEngineTests: XCTestCase {
         donut.animationsEnabledForTesting = false
 
         let windows: [[ChartBucket]] = [
-            (0..<7).map { bucket("d\($0)", Int64(60_000 * ($0 + 1))) },
-            (0..<30).map { bucket("d\($0)", Int64(30_000 * ($0 + 1))) },
-            (0..<90).map { bucket("d\($0)", Int64(10_000 * ($0 + 1))) }
+            (0..<7).map { bucket("d\($0)", Int64(60_000 * ($0 + 1)), tooltipLabel: "d\($0)") },
+            (0..<30).map { bucket("d\($0)", Int64(30_000 * ($0 + 1)), tooltipLabel: "d\($0)") },
+            (0..<90).map { bucket("d\($0)", Int64(10_000 * ($0 + 1)), tooltipLabel: "d\($0)") }
         ]
         let genres = (0..<12).map { genre($0, milliseconds: Int64(60_000 * ($0 + 1))) }
 

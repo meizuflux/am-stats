@@ -1235,7 +1235,8 @@ def analyze_facts(
             scan = scans[width]
             near = [
                 b for b in scan["boundaries"]
-                if abs((b["boundary_week"] - boundary).days) <= 13 * WEEK_DAYS
+                if b["run_id"] == peak["run_id"]
+                and abs((b["boundary_week"] - boundary).days) <= 13 * WEEK_DAYS
             ]
             if not near:
                 cross_width.append({"width": width, "found": False})
@@ -1338,7 +1339,7 @@ def analyze_facts(
     return {
         "protocol": {
             "primary_mode": "AUTO_OFF",
-            "primary_width_weeks": PRIMARY_WIDTH,
+            "primary_width_weeks": primary_width,
             "widths_sensitivity": list(widths),
             "min_week_plays": min_week_plays,
             "min_window_plays": min_window_plays,
@@ -1419,7 +1420,7 @@ def render_markdown(
     )
     add(
         f"- Multiple testing: {proto['multiple_testing']}. "
-        "Width comparisons are descriptive; W=8 is the single primary width."
+        f"Width comparisons are descriptive; W={proto['primary_width_weeks']} is the single primary width."
     )
     add("- No causal claims, no training, no network, no shared edits.")
     add("")

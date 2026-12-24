@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _THIS_DIR = Path(__file__).resolve().parent
@@ -583,6 +584,111 @@ class SyntheticExportTest(unittest.TestCase):
         markdown = events.render_markdown(report)
         self.assertIn("Missing/blank Item Type", markdown)
         self.assertIn("Item Type categories", markdown)
+
+    def test_offset_is_stored_fixed_and_daily_lookup_uses_utc_date(self) -> None:
+        # 23:30 UTC on Jan 1 is Jan 2 local at +02:00, but the Daily Tracks
+        # fallback indexes by UTC date (Jan 1), so the Jan 2 daily row must not
+        # match. Out-of-range offsets (beyond +/-14 h) are excluded separately.
+        rows = [
+            make_row(
+                **{
+                    "Event Start Timestamp": "2025-01-01T23:30:00Z",
+                    "UTC Offset In Seconds": "7200",
+                    "Play Duration Milliseconds": "1000",
+                    "Song Name": "Daily Song",
+                    "Album Name": "Missing",
+                }
+            ),
+            make_row(
+                **{
+                    "Event Start Timestamp": "2025-01-01T23:30:00Z",
+                    "UTC Offset In Seconds": "50401",
+                    "Play Duration Milliseconds": "500",
+                }
+            ),
+            make_row(
+                **{
+                    "Event Start Timestamp": "2025-01-01T23:30:00Z",
+                    "UTC Offset In Seconds": "-50400",
+                    "Play Duration Milliseconds": "500",
+                }
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = write_export(Path(directory), rows)
+            loaded, report = events.load_events_with_report(root)
+        self.assertEqual(len(loaded), 2)
+        by_offset = {event.offset_s: event for event in loaded}
+        self.assertIsNone(by_offset[7200].artist)
+        self.assertIsNone(by_offset[7200].genre)
+        self.assertEqual(by_offset[7200].start_ms, start_ms("2025-01-01T23:30:00Z"))
+        self.assertEqual(by_offset[-50400].offset_s, -50400)
+        self.assertEqual(by_offset[-50400].start_ms, start_ms("2025-01-01T23:30:00Z"))
+        self.assertEqual(report["coverage"]["distinct_local_dates"], 2)
+        self.assertEqual(
+            report["input"]["excluded_time_by_reason"],
+            {"out_of_range_offset": 1},
+        )
+        self.assertEqual(report["input"]["excluded_time_ms"], 500)
+        self.assertEqual(report["reconciliation"]["duration_conservation"]["delta_ms"], 0)
+
+    def test_coverage_gap_boundaries(self) -> None:
+        day = 86_400_000
+        base = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+        def iso(ms: int) -> str:
+            return (base + timedelta(milliseconds=ms)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        # Touching intervals do not create a gap. Gaps strictly >24 h and >7 d
+        # are counted; gaps at exactly 24 h and 7 d are not.
+        starts = [0, 1_000]
+        starts.append(starts[-1] + 1_000 + day)
+        starts.append(starts[-1] + 1_000 + day + 1_000)
+        starts.append(starts[-1] + 1_000 + 7 * day)
+        starts.append(starts[-1] + 1_000 + 7 * day + 1_000)
+        rows = [
+            make_row(
+                **{
+                    "Event Start Timestamp": iso(start),
+                    "Play Duration Milliseconds": "1000",
+                }
+            )
+            for start in starts
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = write_export(Path(directory), rows)
+            loaded, report = events.load_events_with_report(root)
+        self.assertEqual(len(loaded), 6)
+        intervals = report["anomalies"]["intervals"]
+        self.assertEqual(intervals["gap_count"], 4)
+        self.assertEqual(intervals["gaps_over_24h"], 3)
+        self.assertEqual(intervals["gaps_over_7d"], 1)
+        self.assertEqual(intervals["gaps_over_30d"], 0)
+        self.assertEqual(intervals["gap_max_ms"], 7 * day + 1_000)
+        self.assertEqual(intervals["overlap_ms"], 0)
+
+    def test_cross_device_overlap_and_over_7d_duration_anomalies(self) -> None:
+        week = 7 * 86_400_000
+        rows = [
+            make_row(**{"Device Identifier": "devA"}),
+            make_row(**{"Device Identifier": "devB"}),
+            make_row(
+                **{
+                    "Event Start Timestamp": "2025-01-02T00:00:00Z",
+                    "Play Duration Milliseconds": str(week + 1),
+                    "Media Duration In Milliseconds": str(week + 1),
+                }
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = write_export(Path(directory), rows)
+            _loaded, report = events.load_events_with_report(root)
+        anom = report["anomalies"]
+        self.assertEqual(anom["intervals"]["overlap_ms"], 1000)
+        self.assertEqual(anom["per_device_union_ms"], week + 1 + 2_000)
+        self.assertEqual(anom["cross_device_overlap_ms"], 1000)
+        self.assertEqual(anom["over_7d"], {"events": 1, "ms": week + 1})
+        self.assertEqual(anom["over_24h"], {"events": 1, "ms": week + 1})
 
     def test_bad_input_fails_safely(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

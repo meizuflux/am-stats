@@ -30,6 +30,58 @@ struct ReplayRank: Codable, Sendable, Equatable {
     let name: String
     let milliseconds: Int64
     let plays: Int?
+    /// Additive album playback-context breakdown. Missing or null means the
+    /// breakdown is unavailable (for example in legacy archives); zero means
+    /// the context was observed with no time. `milliseconds` remains the
+    /// all-context ranking total.
+    let albumContextMilliseconds: Int64?
+    let unknownContextMilliseconds: Int64?
+
+    init(
+        name: String,
+        milliseconds: Int64,
+        plays: Int?,
+        albumContextMilliseconds: Int64? = nil,
+        unknownContextMilliseconds: Int64? = nil
+    ) {
+        self.name = name
+        self.milliseconds = milliseconds
+        self.plays = plays
+        self.albumContextMilliseconds = albumContextMilliseconds
+        self.unknownContextMilliseconds = unknownContextMilliseconds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, milliseconds, plays, albumContextMilliseconds, unknownContextMilliseconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        milliseconds = try container.decode(Int64.self, forKey: .milliseconds)
+        plays = try container.decodeIfPresent(Int.self, forKey: .plays)
+        let album = try? container.decodeIfPresent(Int64.self, forKey: .albumContextMilliseconds)
+        let unknown = try? container.decodeIfPresent(Int64.self, forKey: .unknownContextMilliseconds)
+        let clean = ReplayRank.sanitizedContexts(milliseconds: milliseconds, album: album, unknown: unknown)
+        albumContextMilliseconds = clean.album
+        unknownContextMilliseconds = clean.unknown
+    }
+
+    /// Invalid, negative, or over-total context values are treated as
+    /// unavailable rather than rejecting an otherwise usable legacy archive.
+    static func sanitizedContexts(
+        milliseconds: Int64,
+        album: Int64?,
+        unknown: Int64?
+    ) -> (album: Int64?, unknown: Int64?) {
+        var cleanAlbum = album.flatMap { $0 >= 0 && $0 <= milliseconds ? $0 : nil }
+        var cleanUnknown = unknown.flatMap { $0 >= 0 && $0 <= milliseconds ? $0 : nil }
+        if let a = cleanAlbum, let u = cleanUnknown, a > milliseconds - u {
+            cleanAlbum = nil
+            cleanUnknown = nil
+        }
+        return (cleanAlbum, cleanUnknown)
+    }
 }
 
 struct InsightArchive: Codable, Sendable {
@@ -182,9 +234,20 @@ extension ReplayArchive {
     }
 
     private static func validRank(_ rank: ReplayRank) -> Bool {
-        !rank.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            HandoffContract.isCleanText(rank.name) &&
-            rank.milliseconds >= 0 && (rank.plays.map { $0 >= 0 } ?? true)
+        guard !rank.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              HandoffContract.isCleanText(rank.name),
+              rank.milliseconds >= 0,
+              rank.plays.map({ $0 >= 0 }) ?? true else { return false }
+        if let album = rank.albumContextMilliseconds {
+            guard album >= 0, album <= rank.milliseconds else { return false }
+            if let unknown = rank.unknownContextMilliseconds {
+                guard unknown >= 0, album <= rank.milliseconds - unknown else { return false }
+            }
+        }
+        if let unknown = rank.unknownContextMilliseconds {
+            guard unknown >= 0, unknown <= rank.milliseconds else { return false }
+        }
+        return true
     }
 
     func insights(beside path: String?) -> [ListeningInsight] {

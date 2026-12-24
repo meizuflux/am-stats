@@ -89,8 +89,9 @@ func eraLabel(_ text: String = "", font: NSFont, color: NSColor, lines: Int = 1,
     label.isBordered = false
     label.drawsBackground = false
     label.translatesAutoresizingMaskIntoConstraints = false
-    if lines > 1 {
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    if lines != 1 {
+        // Unlimited paragraphs (lines == 0) wrap to the offered column as well.
+        label.setContentCompressionResistancePriority(.init(49), for: .horizontal)
     }
     return label
 }

@@ -160,6 +160,40 @@ final class SongBehaviorViewTests: XCTestCase {
     }
 
     @MainActor
+    func testHeatmapUpdateClearsHoverCaption() throws {
+        let archive = behaviorArchive()
+        let song = try XCTUnwrap(archive.song(id: "song-099"))
+        let heatmap = try XCTUnwrap(SongBehaviorHeatmap(song: song, through: archive.through))
+        let view = SongBehaviorHeatmapView(frame: NSRect(x: 0, y: 0, width: 520, height: 90))
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 520, height: 90))
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+        view.update(heatmap: heatmap, mode: .plays)
+
+        var hoverEvents: [SongBehaviorHeatmapCell?] = []
+        view.onHover = { hoverEvents.append($0) }
+        let point = view.convert(NSPoint(x: 40, y: 18), to: nil)
+        let move = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: point,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 0,
+            pressure: 0
+        ))
+        view.mouseMoved(with: move)
+        XCTAssertEqual(hoverEvents.count, 1)
+        XCTAssertNotNil(hoverEvents[0])
+
+        view.update(heatmap: heatmap, mode: .skips)
+        XCTAssertEqual(hoverEvents.count, 2)
+        XCTAssertNil(hoverEvents[1])
+    }
+
+    @MainActor
     func testDetailBehaviorHeatmapSummaryOutliersAndSelection() throws {
         let dir = try tempDir(withBehavior: behaviorArchive())
         defer { try? FileManager.default.removeItem(at: dir) }

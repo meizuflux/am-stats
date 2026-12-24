@@ -152,13 +152,18 @@ final class AlbumArtView: NSView {
     private(set) var request: Task<Void, Never>?
     private var pendingDisplay: PendingDisplay?
     private var requestGeneration: UInt64 = 0
+    private var observedRemoteFetchEnabled = false
     nonisolated(unsafe) private var clipObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var settingsObserver: NSObjectProtocol?
     private weak var observedClipView: NSClipView?
 
     deinit {
         request?.cancel()
         if let clipObserver {
             NotificationCenter.default.removeObserver(clipObserver)
+        }
+        if let settingsObserver {
+            NotificationCenter.default.removeObserver(settingsObserver)
         }
     }
 
@@ -168,13 +173,23 @@ final class AlbumArtView: NSView {
         artwork = nil
         let name = title ?? album ?? artist ?? ""
         monogram = name.split(whereSeparator: { $0.isWhitespace }).prefix(2).compactMap(\.first).map(String.init).joined()
-        guard let library, !name.isEmpty else { return }
+        guard let library, !name.isEmpty else {
+            observedRemoteFetchEnabled = false
+            return
+        }
+        observedRemoteFetchEnabled = library.canFetchRemotely
 
         let generation = requestGeneration
         let pending = PendingDisplay(library: library, id: id, title: title, artist: artist, album: album)
         pendingDisplay = pending
 
         let task = Task { [weak self] in
+            defer {
+                if let self, self.requestGeneration == generation {
+                    library.unregisterRemoteTask(for: self)
+                    self.request = nil
+                }
+            }
             let local = await library.localImage(id: id, title: title, artist: artist, album: album)
             guard !Task.isCancelled, let self, self.requestGeneration == generation else { return }
             if let local {
@@ -229,8 +244,8 @@ final class AlbumArtView: NSView {
         guard isDisplayedInViewport(requireVisibleWindow: library.requireVisibleWindow) else {
             if request != nil {
                 cancelActiveRequest(clearPending: false)
-                attachClipObserverIfNeeded()
             }
+            attachClipObserverIfNeeded()
             return
         }
         guard request == nil else { return }
@@ -450,6 +465,38 @@ final class AlbumArtView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         updateAccessibility()
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: .appSettingsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.handleSettingsDidChange()
+                }
+            } else {
+                Task { @MainActor in
+                    self?.handleSettingsDidChange()
+                }
+            }
+        }
+    }
+
+    private func handleSettingsDidChange() {
+        guard let pending = pendingDisplay else {
+            observedRemoteFetchEnabled = false
+            return
+        }
+        let enabled = pending.library?.canFetchRemotely ?? false
+        let wasEnabled = observedRemoteFetchEnabled
+        observedRemoteFetchEnabled = enabled
+        guard enabled, !wasEnabled, pending.localAttempted, artwork == nil else { return }
+        // Replacing any cancelled/stale task bumps the generation so the old
+        // task cannot clear or overwrite the new retry request.
+        if request != nil {
+            cancelActiveRequest(clearPending: false)
+        }
+        scheduleRemoteFetchIfNeeded()
     }
 
     override var isFlipped: Bool { true }

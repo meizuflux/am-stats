@@ -612,97 +612,6 @@ final class DayDetailCacheTests: XCTestCase {
         XCTAssertEqual(view.displayedSongRows.map(\.title), ["Song Beta"])
     }
 
-    // MARK: - Synthetic timing comparison
-
-    func testSyntheticRepeatedDrilldownBeforeAndAfterTiming() async throws {
-        let dayCount = 180
-        let rowsPerDay = 60
-        let endDay = 2_000_000
-        var rawRows: [DashboardRow] = []
-        var days: [String: [[String: Any]]] = [:]
-        for dayOffset in 0..<dayCount {
-            let civil = CivilDate.fromDayNumber(endDay - dayOffset)
-            let iso = civil.isoString
-            var dayRows: [[String: Any]] = []
-            for rowIndex in 0..<rowsPerDay {
-                let artist = String(format: "Synthetic Artist %03d", rowIndex % 40)
-                let genre = String(format: "Synthetic Genre %02d", rowIndex % 8)
-                let ms = Int64(1_000 + rowIndex * 37)
-                rawRows.append(DashboardRow(date: iso, artist: artist, genre: genre, milliseconds: ms))
-                dayRows.append([
-                    "title": String(format: "Synthetic Track %03d", rowIndex),
-                    "album": String(format: "Synthetic Album %03d", rowIndex % 25),
-                    "artist": artist,
-                    "genre": genre,
-                    "reason": "",
-                    "milliseconds": ms
-                ])
-            }
-            days[iso] = dayRows
-        }
-        let endDate = CivilDate.fromDayNumber(endDay)
-        let store = DashboardStore(rawRows: rawRows, endDate: endDate)
-        let dir = try DayDetailTestSupport.makeDirectory(includeDashboard: false)
-        defer { DayDetailTestSupport.remove(dir) }
-        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
-        try DayDetailTestSupport.daysData(days).write(
-            to: dir.appendingPathComponent("days.json"), options: .atomic
-        )
-        let isoDay = CivilDate.fromDayNumber(endDay - 5).isoString
-        let repeats = 10
-
-        // Before: each drill-down synchronously re-reads and re-decodes days.json.
-        let beforeStart = Date()
-        var beforeSummary: DayDetailSummary?
-        for _ in 0..<repeats {
-            let archive = try XCTUnwrap(DayDetailArchive.load(beside: dashboardPath))
-            beforeSummary = DayDetailBuilder.build(
-                isoDay: isoDay, store: store, archive: archive, selectedArtistIndex: nil
-            )
-        }
-        let beforeMs = Date().timeIntervalSince(beforeStart) * 1000
-
-        // After: first drill-down parses asynchronously once; repeats reuse snapshot.
-        let cache = DayDetailLoadCache(maxSnapshots: 2)
-        let coldStart = Date()
-        let coldResult = await cache.load(beside: dashboardPath)
-        guard case let .loaded(coldArchive, _) = coldResult else {
-            return XCTFail("Expected synthetic archive, got \(coldResult)")
-        }
-        let coldSummary = DayDetailBuilder.build(
-            isoDay: isoDay, store: store, archive: coldArchive, selectedArtistIndex: nil
-        )
-        let coldMs = Date().timeIntervalSince(coldStart) * 1000
-
-        let warmStart = Date()
-        var warmSummary: DayDetailSummary?
-        for _ in 0..<(repeats - 1) {
-            guard case let .loaded(archive, _) = await cache.load(beside: dashboardPath) else {
-                return XCTFail("Expected warm synthetic archive")
-            }
-            warmSummary = DayDetailBuilder.build(
-                isoDay: isoDay, store: store, archive: archive, selectedArtistIndex: nil
-            )
-        }
-        let warmMs = Date().timeIntervalSince(warmStart) * 1000
-        let totalAfterMs = coldMs + warmMs
-
-        XCTAssertEqual(beforeSummary, coldSummary)
-        XCTAssertEqual(warmSummary, coldSummary)
-        let decodeStarts = await cache.decodeStartCount()
-        XCTAssertEqual(decodeStarts, 1)
-        XCTAssertLessThan(
-            totalAfterMs,
-            beforeMs,
-            "Cached async drill-downs should beat synchronous re-decodes"
-        )
-        print(String(
-            format: "DayDetail synthetic (%d days x %d rows): before=%.1fms for %d clicks (%.1fms/click), cold=%.1fms, warm=%.2fms for %d clicks (%.2fms/click), after total=%.1fms",
-            dayCount, rowsPerDay, beforeMs, repeats, beforeMs / Double(repeats),
-            coldMs, warmMs, repeats - 1, warmMs / Double(repeats - 1), totalAfterMs
-        ))
-    }
-
     func testStaleOrFailedOldDecodeDoesNotEvictNewerCachedSnapshot() async throws {
         let dir = try DayDetailTestSupport.makeDirectory(includeDashboard: false)
         defer { DayDetailTestSupport.remove(dir) }
@@ -773,5 +682,66 @@ final class DayDetailCacheTests: XCTestCase {
         XCTAssertEqual(cachedAfter, v2Identity, "Late V1 failure must not evict newer cached V2 snapshot")
         let countAfter = await cache.cachedSnapshotCount()
         XCTAssertEqual(countAfter, 1)
+    }
+
+    func testStaleCompletionAfterClearDoesNotDropNewerInFlightTask() async throws {
+        let dir = try DayDetailTestSupport.makeDirectory(includeDashboard: false)
+        defer { DayDetailTestSupport.remove(dir) }
+        let fileURL = dir.appendingPathComponent("days.json")
+        try DayDetailTestSupport.daysData().write(to: fileURL, options: .atomic)
+
+        let decodedCalls = DecodeCounter()
+        let oldDecodeStarted = AsyncStream<Void>.makeStream()
+        let releaseOldDecode = DispatchSemaphore(value: 0)
+        let releaseNewDecodes = DispatchSemaphore(value: 0)
+
+        let cache = DayDetailLoadCache(maxSnapshots: 2) { data in
+            let call = decodedCalls.increment()
+            if call == 1 {
+                oldDecodeStarted.continuation.yield()
+                oldDecodeStarted.continuation.finish()
+                releaseOldDecode.wait()
+            } else {
+                releaseNewDecodes.wait()
+            }
+            return DayDetailArchive.decode(data)
+        }
+
+        let oldLoad = Task { await cache.load(fileURL: fileURL) }
+        for await _ in oldDecodeStarted.stream { break }
+
+        await cache.clear()
+        let newLoad = Task { await cache.load(fileURL: fileURL) }
+
+        let deadline = Date().addingTimeInterval(2)
+        while decodedCalls.value < 2 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(decodedCalls.value, 2)
+
+        releaseOldDecode.signal()
+        let oldResult = await oldLoad.value
+        XCTAssertEqual(oldResult, .cancelled)
+
+        // A third load must coalesce with the newer in-flight decode; if the
+        // stale completion removed the newer task entry, it would start a third.
+        let coalescedLoad = Task { await cache.load(fileURL: fileURL) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let startsAfterStaleCompletion = await cache.decodeStartCount()
+        XCTAssertEqual(startsAfterStaleCompletion, 2, "Stale completion must not remove newer in-flight task")
+
+        releaseNewDecodes.signal()
+        releaseNewDecodes.signal()
+        releaseNewDecodes.signal()
+        let newResult = await newLoad.value
+        let coalescedResult = await coalescedLoad.value
+        guard case .loaded = newResult else {
+            return XCTFail("Expected new load to succeed, got \(newResult)")
+        }
+        guard case .loaded = coalescedResult else {
+            return XCTFail("Expected coalesced load to succeed, got \(coalescedResult)")
+        }
+        let finalStarts = await cache.decodeStartCount()
+        XCTAssertEqual(finalStarts, 2)
     }
 }

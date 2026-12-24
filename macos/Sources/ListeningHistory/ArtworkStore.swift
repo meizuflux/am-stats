@@ -65,8 +65,6 @@ struct ArtworkIndex: Equatable, Sendable, Codable {
 
 /// Privacy-safe errors: never include file paths, album names, or artwork titles.
 enum ArtworkStoreError: Error, Equatable {
-    case missingManifest
-    case unreadableManifest
     case invalidManifest
     case unsupportedSchema(Int)
     case invalidArtworkFile
@@ -109,7 +107,7 @@ enum ArtworkKeyHasher {
 
 // MARK: - Bounded thread-safe LRU cache
 
-private final class BoundedArtworkCache: @unchecked Sendable {
+final class BoundedImageCache: @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String: (image: NSImage, cost: Int)] = [:]
     private var order: [String] = []
@@ -117,7 +115,7 @@ private final class BoundedArtworkCache: @unchecked Sendable {
     private let maxBytes: Int
     private var totalCost = 0
 
-    init(maxEntries: Int, maxBytes: Int) {
+    init(maxEntries: Int = 64, maxBytes: Int = 32 * 1024 * 1024) {
         self.maxEntries = max(1, maxEntries)
         self.maxBytes = max(1, maxBytes)
     }
@@ -136,7 +134,7 @@ private final class BoundedArtworkCache: @unchecked Sendable {
     func set(_ key: String, image: NSImage, cost: Int) {
         lock.lock()
         defer { lock.unlock() }
-        let boundedCost = max(1, cost)
+        let boundedCost = min(max(1, cost), maxBytes)
         if let existing = storage[key] {
             totalCost -= existing.cost
             if let index = order.firstIndex(of: key) {
@@ -145,7 +143,8 @@ private final class BoundedArtworkCache: @unchecked Sendable {
         }
         storage[key] = (image, boundedCost)
         order.append(key)
-        totalCost += boundedCost
+        let (addedCost, overflow) = totalCost.addingReportingOverflow(boundedCost)
+        totalCost = overflow ? Int.max : addedCost
         while order.count > maxEntries || totalCost > maxBytes {
             let oldest = order.removeFirst()
             if let removed = storage.removeValue(forKey: oldest) {
@@ -178,14 +177,13 @@ private final class BoundedArtworkCache: @unchecked Sendable {
 /// never performs network requests, never exposes raw manifest values in
 /// errors, and returns `nil` for absent, invalid, or missing artwork files.
 final class ArtworkStore: @unchecked Sendable {
-    static let manifestRelativePath = "artwork/manifest.json"
     static let defaultCacheEntryLimit = 64
     static let defaultCacheByteLimit = 32 * 1024 * 1024
 
     let manifestURL: URL
     let manifest: ArtworkManifest
     private let entriesByID: [String: ArtworkEntry]
-    private let cache: BoundedArtworkCache
+    private let cache: BoundedImageCache
     private let dataLoader: @Sendable (URL) throws -> Data
 
     /// Returns the shared artwork directory beside a dashboard snapshot (independent of generation UUID).
@@ -264,7 +262,7 @@ final class ArtworkStore: @unchecked Sendable {
         self.manifest = manifest
         self.manifestURL = manifestURL
         self.entriesByID = byID
-        self.cache = BoundedArtworkCache(maxEntries: cacheEntryLimit, maxBytes: cacheByteLimit)
+        self.cache = BoundedImageCache(maxEntries: cacheEntryLimit, maxBytes: cacheByteLimit)
         self.dataLoader = dataLoader
     }
 
@@ -295,10 +293,6 @@ final class ArtworkStore: @unchecked Sendable {
         return entriesByID[id]
     }
 
-    func entry(byID id: String) -> ArtworkEntry? {
-        entriesByID[id]
-    }
-
     var entryCount: Int { entriesByID.count }
     var cachedImageCount: Int { cache.count() }
 
@@ -311,10 +305,6 @@ final class ArtworkStore: @unchecked Sendable {
 
     func cachedImage(for entry: ArtworkEntry) -> NSImage? {
         cache.get(entry.id)
-    }
-
-    func cachedImage(for entryID: String) -> NSImage? {
-        cache.get(entryID)
     }
 
     func prepareImage(for entry: ArtworkEntry) async {
@@ -340,9 +330,19 @@ final class ArtworkStore: @unchecked Sendable {
         }
         guard !Task.isCancelled, let data, !data.isEmpty else { return nil }
         guard let image = Self.decodeImage(data) else { return nil }
-        let pixelCost = max(entry.width * entry.height * 4, entry.byteSize)
-        cache.set(entry.id, image: image, cost: pixelCost)
+        cache.set(entry.id, image: image, cost: Self.pixelCost(for: entry))
         return image
+    }
+
+    /// Clamped cache cost for an entry. Manifest dimensions and byte sizes are
+    /// unvalidated input, so use checked math and clamp negatives to zero.
+    static func pixelCost(for entry: ArtworkEntry) -> Int {
+        let width = max(0, entry.width)
+        let height = max(0, entry.height)
+        let (pixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
+        let (pixelBytes, byteOverflow) = pixels.multipliedReportingOverflow(by: 4)
+        let decodedCost = pixelOverflow || byteOverflow ? Int.max : pixelBytes
+        return max(max(0, entry.byteSize), decodedCost)
     }
 
     private static func decodeImage(_ data: Data) -> NSImage? {

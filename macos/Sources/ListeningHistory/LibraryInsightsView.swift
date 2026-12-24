@@ -43,11 +43,6 @@ final class LibraryMissingStateView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func refreshAppearance() {
-        setLayerBackground(StatePresentation.canvas)
-        panel.refreshAppearance()
-    }
 }
 
 // MARK: - Reusable bars, rows and tiles
@@ -891,10 +886,13 @@ final class LibraryMetricGrid: NSView {
     override func layout() {
         super.layout()
         guard !tiles.isEmpty else {
-            heightConstraint?.constant = 0
+            setGridHeight(0)
             return
         }
-        guard bounds.width >= 120 else { return }
+        guard bounds.width >= 120 else {
+            setGridHeight(0)
+            return
+        }
         let columns = columnCount(for: bounds.width)
         let gap: CGFloat = 10
         let rows = Int(ceil(Double(tiles.count) / Double(columns)))
@@ -912,9 +910,12 @@ final class LibraryMetricGrid: NSView {
             tile.layoutSubtreeIfNeeded()
         }
         let totalHeight = CGFloat(rows) * tileHeight + CGFloat(max(0, rows - 1)) * gap
-        if let heightConstraint, abs(heightConstraint.constant - totalHeight) > 0.5 {
-            heightConstraint.constant = totalHeight
-        }
+        setGridHeight(totalHeight)
+    }
+
+    private func setGridHeight(_ height: CGFloat) {
+        guard let heightConstraint, abs(heightConstraint.constant - height) > 0.5 else { return }
+        heightConstraint.constant = height
     }
 }
 
@@ -1124,14 +1125,18 @@ final class LibraryInsightsView: NSView {
 
     // MARK: Construction helpers
 
-    private func makeCard() -> InsightSurfaceView {
-        let card = InsightSurfaceView()
+    private func configureCard(_ card: InsightSurfaceView) {
         card.cornerRadius = 16
         card.fillColor = InsightPalette.surface
         card.borderColor = Theme.hairline
         card.borderWidth = 0.5
         card.shadowOpacity = 0.032
         card.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    private func makeCard() -> InsightSurfaceView {
+        let card = InsightSurfaceView()
+        configureCard(card)
         return card
     }
 
@@ -1160,34 +1165,40 @@ final class LibraryInsightsView: NSView {
         return label
     }
 
-    private func makeSubtitle(_ text: String) -> NSTextField {
+    private func makeSubtitle(_ text: String, fontSize: CGFloat = 12.5) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: text)
-        label.font = InsightType.system(12.5, .regular)
+        label.font = InsightType.system(fontSize, .regular)
         label.textColor = InsightPalette.secondary
         label.maximumNumberOfLines = 0
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return label
     }
 
-    private func makeCaption(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: "")
+    private func configureCaption(_ label: NSTextField, text: String, toolTip: String? = nil) {
         label.attributedStringValue = NSAttributedString(string: text, attributes: [
             .font: InsightType.system(9.5, .semibold),
             .foregroundColor: InsightPalette.tertiary,
             .kern: 0.7
         ])
         label.lineBreakMode = .byTruncatingTail
-        label.toolTip = text
+        label.toolTip = toolTip ?? text
+    }
+
+    private func makeCaption(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: "")
+        configureCaption(label, text: text)
         return label
     }
 
-    private func makeEmptyLabel(_ text: String) -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: text)
-        label.font = InsightType.system(12.5, .regular)
-        label.textColor = InsightPalette.secondary
+    private func configureEmptyLabel(_ label: NSTextField, fontSize: CGFloat = 12.5,
+                                     color: NSColor = InsightPalette.secondary,
+                                     compressible: Bool = false) {
+        label.font = InsightType.system(fontSize, .regular)
+        label.textColor = color
         label.maximumNumberOfLines = 0
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return label
+        if compressible {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
     }
 
     private func configureVerticalStack(_ stack: NSStackView, spacing: CGFloat) {
@@ -1209,11 +1220,11 @@ final class LibraryInsightsView: NSView {
     private func setVisible(_ view: NSView, _ visible: Bool) {
         let key = ObjectIdentifier(view)
         if visible {
-            if view.isHidden { view.isHidden = false }
+            view.isHidden = false
             fullWidthConstraints[key]?.isActive = true
         } else {
             fullWidthConstraints[key]?.isActive = false
-            if !view.isHidden { view.isHidden = true }
+            view.isHidden = true
         }
     }
 
@@ -1326,11 +1337,7 @@ final class LibraryInsightsView: NSView {
             badge.trailingAnchor.constraint(lessThanOrEqualTo: titleRow.trailingAnchor)
         ])
 
-        let subtitle = NSTextField(wrappingLabelWithString: "What you've saved, independent of what you've played.")
-        subtitle.font = InsightType.system(13, .regular)
-        subtitle.textColor = InsightPalette.secondary
-        subtitle.maximumNumberOfLines = 0
-        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let subtitle = makeSubtitle("What you've saved, independent of what you've played.", fontSize: 13)
 
         throughLabel.font = InsightType.digits(11.5, .medium)
         throughLabel.textColor = InsightPalette.tertiary
@@ -1360,12 +1367,7 @@ final class LibraryInsightsView: NSView {
     }
 
     private func makeGrowthCard() -> NSView {
-        growthCard.cornerRadius = 16
-        growthCard.fillColor = InsightPalette.surface
-        growthCard.borderColor = Theme.hairline
-        growthCard.borderWidth = 0.5
-        growthCard.shadowOpacity = 0.032
-        growthCard.translatesAutoresizingMaskIntoConstraints = false
+        configureCard(growthCard)
         let stack = makeCardStack(growthCard, spacing: 9)
 
         growthMetricControl.selectedSegment = 0
@@ -1377,10 +1379,7 @@ final class LibraryInsightsView: NSView {
         growthRangeControl.action = #selector(growthControlsChanged(_:))
 
         configureVerticalStack(growthRowsStack, spacing: 4)
-        growthEmptyLabel.font = InsightType.system(12.5, .regular)
-        growthEmptyLabel.textColor = InsightPalette.secondary
-        growthEmptyLabel.maximumNumberOfLines = 0
-        growthEmptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        configureEmptyLabel(growthEmptyLabel, compressible: true)
 
         growthFootnoteLabel.font = InsightType.system(11.5, .regular)
         growthFootnoteLabel.textColor = InsightPalette.tertiary
@@ -1405,12 +1404,7 @@ final class LibraryInsightsView: NSView {
     }
 
     private func makeListeningCard() -> NSView {
-        listeningCard.cornerRadius = 16
-        listeningCard.fillColor = InsightPalette.surface
-        listeningCard.borderColor = Theme.hairline
-        listeningCard.borderWidth = 0.5
-        listeningCard.shadowOpacity = 0.032
-        listeningCard.translatesAutoresizingMaskIntoConstraints = false
+        configureCard(listeningCard)
         let stack = makeCardStack(listeningCard, spacing: 10)
 
         overlapBar.heightAnchor.constraint(equalToConstant: 14).isActive = true
@@ -1447,26 +1441,15 @@ final class LibraryInsightsView: NSView {
         addFullWidth(legendRow, to: overlapSection)
 
         listeningEmptyLabel.stringValue = "No recorded listening to compare with the saved library yet."
-        listeningEmptyLabel.font = InsightType.system(12.5, .regular)
-        listeningEmptyLabel.textColor = InsightPalette.secondary
-        listeningEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(listeningEmptyLabel)
 
-        topArtistsTitleLabel.attributedStringValue = NSAttributedString(
-            string: "TOP LIBRARY ARTISTS BY LISTENING TIME",
-            attributes: [
-                .font: InsightType.system(9.5, .semibold),
-                .foregroundColor: InsightPalette.tertiary,
-                .kern: 0.7
-            ]
-        )
-        topArtistsTitleLabel.lineBreakMode = .byTruncatingTail
-        topArtistsTitleLabel.toolTip = "Top library artists by listening time"
+        configureCaption(topArtistsTitleLabel,
+                         text: "TOP LIBRARY ARTISTS BY LISTENING TIME",
+                         toolTip: "Top library artists by listening time")
         configureVerticalStack(topArtistsStack, spacing: 0)
 
         topArtistsEmptyLabel.stringValue = "No library artists with recorded listening in this snapshot."
-        topArtistsEmptyLabel.font = InsightType.system(12.5, .regular)
-        topArtistsEmptyLabel.textColor = InsightPalette.secondary
-        topArtistsEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(topArtistsEmptyLabel)
 
         let noteBox = listeningNoteBox
         noteBox.cornerRadius = 11
@@ -1509,12 +1492,7 @@ final class LibraryInsightsView: NSView {
     }
 
     private func makePlaylistsCard() -> NSView {
-        playlistsCard.cornerRadius = 16
-        playlistsCard.fillColor = InsightPalette.surface
-        playlistsCard.borderColor = Theme.hairline
-        playlistsCard.borderWidth = 0.5
-        playlistsCard.shadowOpacity = 0.032
-        playlistsCard.translatesAutoresizingMaskIntoConstraints = false
+        configureCard(playlistsCard)
         let stack = makeCardStack(playlistsCard, spacing: 10)
 
         playlistSummaryLabel.font = InsightType.digits(12.5, .medium)
@@ -1539,13 +1517,9 @@ final class LibraryInsightsView: NSView {
         configureVerticalStack(largestStack, spacing: 2)
         configureVerticalStack(recentlyStack, spacing: 2)
         largestEmptyLabel.stringValue = "No largest playlists reported in this snapshot."
-        largestEmptyLabel.font = InsightType.system(12, .regular)
-        largestEmptyLabel.textColor = InsightPalette.secondary
-        largestEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(largestEmptyLabel, fontSize: 12)
         recentlyEmptyLabel.stringValue = "No recent playlist additions reported in this snapshot."
-        recentlyEmptyLabel.font = InsightType.system(12, .regular)
-        recentlyEmptyLabel.textColor = InsightPalette.secondary
-        recentlyEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(recentlyEmptyLabel, fontSize: 12)
 
         configureVerticalStack(playlistColumns, spacing: 16)
         configureVerticalStack(playlistLeftColumn, spacing: 6)
@@ -1565,9 +1539,7 @@ final class LibraryInsightsView: NSView {
         addFullWidth(playlistColumns, to: playlistContentStack)
 
         playlistEmptyLabel.stringValue = "No playlists saved in this library."
-        playlistEmptyLabel.font = InsightType.system(12.5, .regular)
-        playlistEmptyLabel.textColor = InsightPalette.secondary
-        playlistEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(playlistEmptyLabel)
 
         addFullWidth(makeTitle("Playlists"), to: stack)
         addFullWidth(makeSubtitle("Saved playlists, what they contain, and which ones arrived most recently."), to: stack)
@@ -1577,12 +1549,7 @@ final class LibraryInsightsView: NSView {
     }
 
     private func makeFavoritesCard() -> NSView {
-        favoritesCard.cornerRadius = 16
-        favoritesCard.fillColor = InsightPalette.surface
-        favoritesCard.borderColor = Theme.hairline
-        favoritesCard.borderWidth = 0.5
-        favoritesCard.shadowOpacity = 0.032
-        favoritesCard.translatesAutoresizingMaskIntoConstraints = false
+        configureCard(favoritesCard)
         let stack = makeCardStack(favoritesCard, spacing: 10)
 
         favoritesSummaryLabel.font = InsightType.digits(13, .semibold)
@@ -1605,9 +1572,7 @@ final class LibraryInsightsView: NSView {
         let byYearCaption = makeCaption("FAVORITES BY YEAR ADDED")
         configureVerticalStack(favoritesByYearStack, spacing: 4)
         favoritesByYearEmptyLabel.stringValue = "No favorite additions by year reported in this snapshot."
-        favoritesByYearEmptyLabel.font = InsightType.system(12, .regular)
-        favoritesByYearEmptyLabel.textColor = InsightPalette.secondary
-        favoritesByYearEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(favoritesByYearEmptyLabel, fontSize: 12)
 
         configureVerticalStack(favoritesContentStack, spacing: 10)
         addFullWidth(favoritesSummaryLabel, to: favoritesContentStack)
@@ -1617,9 +1582,7 @@ final class LibraryInsightsView: NSView {
         addFullWidth(favoritesByYearEmptyLabel, to: favoritesContentStack)
 
         favoritesEmptyLabel.stringValue = "No favorites saved in this library."
-        favoritesEmptyLabel.font = InsightType.system(12.5, .regular)
-        favoritesEmptyLabel.textColor = InsightPalette.secondary
-        favoritesEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(favoritesEmptyLabel)
 
         addFullWidth(makeTitle("Favorites"), to: stack)
         addFullWidth(makeSubtitle("Favorites saved across tracks, albums, artists and playlists."), to: stack)
@@ -1629,12 +1592,7 @@ final class LibraryInsightsView: NSView {
     }
 
     private func makeActivityCard() -> NSView {
-        activityCard.cornerRadius = 16
-        activityCard.fillColor = InsightPalette.surface
-        activityCard.borderColor = Theme.hairline
-        activityCard.borderWidth = 0.5
-        activityCard.shadowOpacity = 0.032
-        activityCard.translatesAutoresizingMaskIntoConstraints = false
+        configureCard(activityCard)
         let stack = makeCardStack(activityCard, spacing: 10)
 
         activitySummaryLabel.font = InsightType.digits(12, .medium)
@@ -1642,16 +1600,9 @@ final class LibraryInsightsView: NSView {
         activitySummaryLabel.maximumNumberOfLines = 0
         activitySummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        activityChartTitleLabel.attributedStringValue = NSAttributedString(
-            string: "ACTIVITY OVER TIME",
-            attributes: [
-                .font: InsightType.system(9.5, .semibold),
-                .foregroundColor: InsightPalette.tertiary,
-                .kern: 0.7
-            ]
-        )
-        activityChartTitleLabel.lineBreakMode = .byTruncatingTail
-        activityChartTitleLabel.toolTip = "Added versus removed tracks and playlists over time"
+        configureCaption(activityChartTitleLabel,
+                         text: "ACTIVITY OVER TIME",
+                         toolTip: "Added versus removed tracks and playlists over time")
 
         activityRangeControl.selectedSegment = 0
         activityRangeControl.target = self
@@ -1689,26 +1640,15 @@ final class LibraryInsightsView: NSView {
 
         configureVerticalStack(activityChartRowsStack, spacing: 4)
         activityChartEmptyLabel.stringValue = "No dated activity to chart in this snapshot."
-        activityChartEmptyLabel.font = InsightType.system(12, .regular)
-        activityChartEmptyLabel.textColor = InsightPalette.secondary
-        activityChartEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(activityChartEmptyLabel, fontSize: 12)
 
         configureVerticalStack(activityRowsStack, spacing: 2)
         activityRowsEmptyLabel.stringValue = "No yearly activity breakdown reported in this snapshot."
-        activityRowsEmptyLabel.font = InsightType.system(12, .regular)
-        activityRowsEmptyLabel.textColor = InsightPalette.secondary
-        activityRowsEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(activityRowsEmptyLabel, fontSize: 12)
 
-        transactionTitleLabel.attributedStringValue = NSAttributedString(
-            string: "TRANSACTION TYPES",
-            attributes: [
-                .font: InsightType.system(9.5, .semibold),
-                .foregroundColor: InsightPalette.tertiary,
-                .kern: 0.7
-            ]
-        )
-        transactionTitleLabel.lineBreakMode = .byTruncatingTail
-        transactionTitleLabel.toolTip = "Transaction types recorded in library activity"
+        configureCaption(transactionTitleLabel,
+                         text: "TRANSACTION TYPES",
+                         toolTip: "Transaction types recorded in library activity")
         configureVerticalStack(transactionStack, spacing: 0)
 
         configureVerticalStack(activityContentStack, spacing: 10)
@@ -1724,9 +1664,7 @@ final class LibraryInsightsView: NSView {
         addFullWidth(transactionStack, to: activityContentStack)
 
         activityEmptyLabel.stringValue = "No library change activity recorded in this snapshot."
-        activityEmptyLabel.font = InsightType.system(12.5, .regular)
-        activityEmptyLabel.textColor = InsightPalette.secondary
-        activityEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(activityEmptyLabel)
 
         addFullWidth(makeTitle("Activity"), to: stack)
         addFullWidth(makeSubtitle("Library additions and removals recorded in this snapshot."), to: stack)
@@ -1739,9 +1677,7 @@ final class LibraryInsightsView: NSView {
         let caption = makeCaption("LIMITATIONS")
         configureVerticalStack(limitationsStack, spacing: 4)
         limitationsEmptyLabel.stringValue = "No limitations reported for this snapshot."
-        limitationsEmptyLabel.font = InsightType.system(11.5, .regular)
-        limitationsEmptyLabel.textColor = InsightPalette.tertiary
-        limitationsEmptyLabel.maximumNumberOfLines = 0
+        configureEmptyLabel(limitationsEmptyLabel, fontSize: 11.5, color: InsightPalette.tertiary)
 
         let divider = HairlineView(axis: .horizontal, color: Theme.hairline)
         sourceLabel.font = InsightType.digits(11, .medium)
@@ -1865,8 +1801,8 @@ final class LibraryInsightsView: NSView {
         } else {
             setVisible(overlapSection, true)
             setVisible(listeningEmptyLabel, false)
-            let fraction = CGFloat(listening.inLibraryMs) / CGFloat(total)
-            overlapBar.inLibraryFraction = fraction
+            let share = CGFloat(listening.inLibraryShare)
+            overlapBar.inLibraryFraction = share
             inLibraryValueLabel.stringValue = "\(LibraryInsightsPresentation.formatDuration(milliseconds: listening.inLibraryMs)) · \(LibraryInsightsPresentation.formatShare(listening.inLibraryShare))"
             notInLibraryValueLabel.stringValue = "\(LibraryInsightsPresentation.formatDuration(milliseconds: listening.notInLibraryMs)) · \(LibraryInsightsPresentation.formatShare(1 - listening.inLibraryShare))"
             inLibraryValueLabel.toolTip = "In library: \(inLibraryValueLabel.stringValue)"
@@ -1892,7 +1828,9 @@ final class LibraryInsightsView: NSView {
 
     private func updatePlaylists(with insights: LibraryInsights) {
         let playlists = insights.playlists
-        let isEmpty = playlists.total == 0 && playlists.largest.isEmpty && playlists.recentlyAdded.isEmpty
+        let isEmpty = playlists.total == 0 && playlists.withItems == 0
+            && playlists.totalItems == 0 && playlists.averageItems == 0
+            && playlists.byType.isEmpty && playlists.largest.isEmpty && playlists.recentlyAdded.isEmpty
         setVisible(playlistEmptyLabel, isEmpty)
         setVisible(playlistContentStack, !isEmpty)
         guard !isEmpty else { return }
@@ -1931,7 +1869,8 @@ final class LibraryInsightsView: NSView {
 
     private func updateFavorites(with insights: LibraryInsights) {
         let favorites = insights.favorites
-        let isEmpty = favorites.total == 0 && favorites.byType.isEmpty && favorites.byYear.isEmpty
+        let isEmpty = favorites.total == 0 && favorites.byType.isEmpty
+            && favorites.byYear.isEmpty && favorites.byMonth.isEmpty
         setVisible(favoritesEmptyLabel, isEmpty)
         setVisible(favoritesContentStack, !isEmpty)
         guard !isEmpty else { return }
@@ -2011,8 +1950,6 @@ final class LibraryInsightsView: NSView {
         setVisible(activityChartRowsStack, !points.isEmpty)
         setVisible(activityChartEmptyLabel, points.isEmpty)
         setVisible(activityChartLegendStack, !points.isEmpty)
-        setVisible(activityChartTitleLabel, true)
-        setVisible(activityRangeControl, true)
     }
 
     private func updateFootnote(with insights: LibraryInsights) {

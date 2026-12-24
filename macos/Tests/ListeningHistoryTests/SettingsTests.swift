@@ -222,9 +222,28 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(SettingsDataInspector.snapshotExists(for: snapshot.path))
 
         let statuses = SettingsDataInspector.siblingStatuses(for: snapshot.path)
+        XCTAssertEqual(SettingsDataInspector.siblingFileNames, [
+            "days.json",
+            "replay.json",
+            "insights.json",
+            "statistics.json",
+            "songs.json",
+            "song_behavior.json",
+            "eras.json",
+            "library_insights.json",
+            "discovery.json"
+        ])
         XCTAssertEqual(statuses.map(\.fileName), SettingsDataInspector.siblingFileNames)
         XCTAssertEqual(statuses.filter(\.isAvailable).map(\.fileName), ["days.json", "eras.json"])
-        XCTAssertEqual(statuses.filter { !$0.isAvailable }.map(\.fileName), ["replay.json", "insights.json", "statistics.json", "songs.json", "discovery.json"])
+        XCTAssertEqual(statuses.filter { !$0.isAvailable }.map(\.fileName), [
+            "replay.json",
+            "insights.json",
+            "statistics.json",
+            "songs.json",
+            "song_behavior.json",
+            "library_insights.json",
+            "discovery.json"
+        ])
 
         XCTAssertTrue(SettingsDataInspector.siblingStatuses(for: nil).allSatisfy { !$0.isAvailable })
         XCTAssertFalse(SettingsDataInspector.snapshotExists(for: nil))

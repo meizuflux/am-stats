@@ -456,7 +456,10 @@ final class SongBehaviorHeatmapView: NSView {
         let changed = self.heatmap != heatmap || self.mode != mode
         self.heatmap = heatmap
         self.mode = mode
-        hoveredCell = nil
+        if hoveredCell != nil {
+            hoveredCell = nil
+            onHover?(nil)
+        }
         if changed {
             invalidateIntrinsicContentSize()
             needsDisplay = true
@@ -587,7 +590,6 @@ final class SongBehaviorHeatmapView: NSView {
             let y = 14 + CGFloat(row) * 15
             label.draw(at: NSPoint(x: 0, y: y + 1), withAttributes: attrs)
         }
-        _ = maxValue
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -715,7 +717,6 @@ final class SongBehaviorOutliersStrip: NSView {
     let availableCategories: [SongBehaviorOutlierCategory] = [
         .mostSkipped, .mostReplayed, .heldToEnd, .skipBacks
     ]
-    private(set) var renderedCategories: [SongBehaviorOutlierCategory] = []
     private(set) var buttons: [SongBehaviorOutlierButton] = []
 
     override init(frame frameRect: NSRect) {
@@ -770,7 +771,6 @@ final class SongBehaviorOutliersStrip: NSView {
             view.removeFromSuperview()
         }
         buttons = []
-        renderedCategories = []
         guard let archive else {
             columnsStack.isHidden = true
             messageLabel.isHidden = false
@@ -799,7 +799,6 @@ final class SongBehaviorOutliersStrip: NSView {
         }
         columnsStack.isHidden = false
         messageLabel.isHidden = true
-        renderedCategories = categories
         for category in categories {
             let entries = archive.outliers(category).filter { songsByID[$0.id] != nil }
             guard let top = entries.first, let song = songsByID[top.id] else { continue }

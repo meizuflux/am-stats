@@ -97,17 +97,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return
             }
             currentDataDir = dataDir
-            let target = dataDir.appendingPathComponent("dashboard.json")
             let inputRaw = options.inputPath ?? "temp"
             let inputURL = SnapshotPreparer.resolveInputPath(inputRaw, repoRoot: repoRoot, cwd: cwd)
 
-            if !options.generate, !options.importOnly, SnapshotValidator.isValid(target) {
+            if !options.generate, !options.importOnly,
+               let target = try? SnapshotGeneration.current(in: dataDir, matching: inputURL),
+               SnapshotValidator.isValid(target) {
                 openDashboard(snapshotURL: target)
                 return
             }
             if options.noGenerate {
-                let detail = SnapshotValidator.errorMessage(for: target) ?? "No valid dashboard.json exists in \(dataDir.path)."
-                showWelcome(error: "Could not open the existing dashboard.\n\(detail)")
+                showWelcome(error: "No verified snapshot exists for this export. Import it to continue.")
                 return
             }
             if !fm.fileExists(atPath: inputURL.path) {
@@ -118,15 +118,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 showWelcome(error: ImportFailure.invalidExport(inputURL.path).message)
                 return
             }
-            startImport(input: inputURL, dataDir: dataDir, reuseExisting: false)
+            startImport(input: inputURL, dataDir: dataDir)
             return
         }
 
-        // Default launch: use analysis/local/dashboard.json when valid, else Welcome.
+        // Default launch also supports legacy flat dashboards.
         let dataDir = try? SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
         currentDataDir = dataDir
         if let dataDir {
-            let target = dataDir.appendingPathComponent("dashboard.json")
+            guard let target = try? SnapshotGeneration.current(in: dataDir) else {
+                showWelcome(error: "The current import is incomplete. Reimport or open a saved dashboard.")
+                return
+            }
             if SnapshotValidator.isValid(target) {
                 openDashboard(snapshotURL: target)
                 return
@@ -174,8 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func openDashboardIfPossible() {
         guard let dataDir = currentImportJob?.dataDir ?? currentDataDir else { return }
-        let target = dataDir.appendingPathComponent("dashboard.json")
-        guard SnapshotValidator.isValid(target) else {
+        let resolved = SnapshotGeneration.isGeneration(dataDir)
+            ? try? SnapshotGeneration.checkedDashboard(in: dataDir, matching: nil)
+            : try? SnapshotGeneration.current(in: dataDir)
+        guard let target = resolved, SnapshotValidator.isValid(target) else {
             showWelcome(error: "No valid dashboard snapshot exists in \(dataDir.path) yet.")
             return
         }
@@ -238,7 +243,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func existingLocalDashboardURL() -> URL? {
-        repoRoot?.appendingPathComponent("analysis/local/dashboard.json")
+        guard let repoRoot else { return nil }
+        return try? SnapshotGeneration.current(in: repoRoot.appendingPathComponent("analysis/local"))
     }
 
     private func existingLocalDashboardExists() -> Bool {
@@ -272,18 +278,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             showWelcome(error: error.localizedDescription)
             return
         }
-        startImport(input: url, dataDir: dataDir, reuseExisting: false)
+        startImport(input: url, dataDir: dataDir)
     }
 
-    private func startImport(input: URL, dataDir: URL, reuseExisting: Bool) {
-        if reuseExisting {
-            let target = dataDir.appendingPathComponent("dashboard.json")
-            if SnapshotValidator.isValid(target) {
-                currentDataDir = dataDir
-                openDashboard(snapshotURL: target)
-                return
-            }
-        }
+    private func startImport(input: URL, dataDir: URL) {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: input.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             showWelcome(error: ImportFailure.missingExport(input.path).message)
@@ -378,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func retryCurrentImport() {
         guard let job = currentImportJob else { return }
-        startImport(input: job.input, dataDir: job.dataDir, reuseExisting: false)
+        startImport(input: job.input, dataDir: job.dataDir)
     }
 
     private func finishImport(_ result: Result<URL, ImportFailure>, input: URL, dataDir: URL) {
@@ -386,10 +384,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         currentImportRunner = nil
         switch result {
         case .success(let dashboardURL):
-            recentStore.add(path: input.path, kind: .exportFolder, dataDir: dataDir.path)
+            let published = dashboardURL.deletingLastPathComponent()
+            recentStore.add(path: input.path, kind: .exportFolder, dataDir: published.path)
             refreshRecentMenu()
-            currentDataDir = dataDir
-            importView?.apply(.succeeded(dataDir: dataDir.path))
+            currentImportJob = nil
+            currentDataDir = published
+            importView?.apply(.succeeded(dataDir: published.path))
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self, self.importView != nil, self.onboardingWindow != nil else { return }
                 self.openDashboard(snapshotURL: dashboardURL)
@@ -470,11 +470,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 showWelcome(error: ImportFailure.invalidConfiguration("Could not resolve the data directory for that recent export.").message)
                 return
             }
-            if SnapshotValidator.isValid(dataDir.appendingPathComponent("dashboard.json")) {
-                currentDataDir = dataDir
-                openDashboard(snapshotURL: dataDir.appendingPathComponent("dashboard.json"))
+            let pinned = SnapshotGeneration.isGeneration(dataDir)
+            let dashboard = pinned
+                ? try? SnapshotGeneration.checkedDashboard(in: dataDir, matching: url)
+                : try? SnapshotGeneration.current(in: dataDir, matching: url)
+            if let dashboard, SnapshotValidator.isValid(dashboard) {
+                openDashboard(snapshotURL: dashboard)
             } else {
-                startImport(input: url, dataDir: dataDir, reuseExisting: false)
+                let root = pinned ? dataDir.deletingLastPathComponent().deletingLastPathComponent() : dataDir
+                startImport(input: url, dataDir: root)
             }
         }
     }

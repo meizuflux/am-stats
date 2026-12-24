@@ -271,6 +271,40 @@ class SessionizationConservationTest(unittest.TestCase):
         plays = sessions.reconstruct(events)
         self.assertEqual(plays[0].session_id, plays[1].session_id)
 
+    def test_session_inactivity_uses_last_stitched_segment_end(self) -> None:
+        # First play is stitched from a 120 s pause segment (ends 120 s) and a
+        # 60 s continuation starting at 150 s (ends 210 s). A next play at
+        # 235.001 s has 25.001 s inactivity from the play's last segment end,
+        # but would be 115.001 s from the first segment end.
+        events = [
+            ev(1, 0, 120_000, end_reason="PAUSE"),
+            ev(2, 150_000, 60_000, end_reason="NATURAL_END"),
+            ev(3, 235_001, 60_000, track="T2", end_reason="NATURAL_END"),
+        ]
+        plays = sessions.reconstruct(events)
+        self.assertEqual(len(plays), 2)
+        self.assertEqual(rows(plays[:1]), [1, 2])
+        self.assertEqual(plays[0].session_id, plays[1].session_id)
+        # At the exact 30 min boundary after the last segment end it splits.
+        boundary = [
+            events[0],
+            events[1],
+            ev(3, 210_000 + 30 * MIN, 60_000, track="T2", end_reason="NATURAL_END"),
+        ]
+        split = sessions.reconstruct(boundary)
+        self.assertEqual([p.session_id for p in split], [1, 2])
+
+    def test_overlapping_unstitched_segments_stay_in_same_session(self) -> None:
+        events = [
+            ev(1, 0, 120_000, track="T1", end_reason="NATURAL_END"),
+            ev(2, 60_000, 120_000, track="T2", end_reason="NATURAL_END"),
+        ]
+        plays = sessions.reconstruct(events)
+        self.assertEqual(len(plays), 2)
+        self.assertEqual(rows(plays[:1]), [1])
+        self.assertEqual(rows(plays[1:]), [2])
+        self.assertEqual(plays[0].session_id, plays[1].session_id)
+
 
 class DiagnosticsAndCliTest(unittest.TestCase):
     def fixture(self):

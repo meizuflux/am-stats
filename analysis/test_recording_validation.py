@@ -275,6 +275,23 @@ class RecordingValidationTests(unittest.TestCase):
         _, violations = rv.validate_response(overridden, query, candidates)
         self.assertIn("known_artist_overridden", violations)
 
+        dropped_artist = dict(good, artist=None)
+        _, violations = rv.validate_response(dropped_artist, query, candidates)
+        self.assertIn("known_artist_overridden", violations)
+
+        dropped_genre = dict(good, genre=None)
+        _, violations = rv.validate_response(dropped_genre, query, candidates)
+        self.assertIn("known_genre_overridden", violations)
+
+        confirmed_missing_key = dict(good, recording_key=None)
+        _, violations = rv.validate_response(confirmed_missing_key, query, candidates)
+        self.assertIn("confirmed_key_missing", violations)
+
+        confirmed_blank_key = dict(good, recording_key="   ")
+        _, violations = rv.validate_response(confirmed_blank_key, query, candidates)
+        self.assertIn("invalid_recording_key", violations)
+        self.assertIn("confirmed_key_missing", violations)
+
         missing_fields = {"status": "unresolved"}
         _, violations = rv.validate_response(missing_fields, query, candidates)
         self.assertIn("missing_response_fields", violations)

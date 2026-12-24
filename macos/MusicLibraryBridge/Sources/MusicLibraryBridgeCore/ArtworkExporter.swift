@@ -54,9 +54,7 @@ public struct ArtworkExportStats: Equatable, Sendable {
 public struct ArtworkMergeStats: Equatable, Sendable {
     public var existingEntriesKept = 0
     public var newEntriesAdded = 0
-    public var existingKeysPreserved = 0
     public var newKeysAdded = 0
-    public var keyConflictsKeptExisting = 0
 
     public init() {}
 }
@@ -102,14 +100,9 @@ public enum ArtworkManifestMerger {
             _ new: [String: String]
         ) -> [String: String] {
             var merged = old
-            stats.existingKeysPreserved += old.count
-            for (key, value) in new {
-                if let current = merged[key] {
-                    if current != value { stats.keyConflictsKeptExisting += 1 }
-                } else {
-                    merged[key] = value
-                    stats.newKeysAdded += 1
-                }
+            for (key, value) in new where merged[key] == nil {
+                merged[key] = value
+                stats.newKeysAdded += 1
             }
             return merged
         }
@@ -133,7 +126,6 @@ public enum ArtworkManifestMerger {
 public enum ArtworkExporter {
     public static let defaultMaxPixel = 512
     public static let defaultJPEGQuality = 0.82
-    public static let defaultOutputRelativePath = "analysis/local/artwork"
 
     /// Detects a format label from magic bytes without decoding.
     public static func detectFormat(_ data: Data) -> String {
@@ -206,22 +198,24 @@ public enum ArtworkExporter {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Ensures a private (`0700`) directory exists.
+    /// Ensures a private (`0700`) directory exists, hardening existing directories too.
     public static func ensurePrivateDirectory(_ url: URL) throws {
         let fileManager = FileManager.default
         var isDirectory: ObjCBool = false
         if fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) {
             guard isDirectory.boolValue else { throw ArtworkExportError.directoryCreationFailed }
-            return
+        } else {
+            do {
+                try fileManager.createDirectory(
+                    at: url,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            } catch {
+                throw ArtworkExportError.directoryCreationFailed
+            }
         }
-        do {
-            try fileManager.createDirectory(
-                at: url,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            _ = chmod(url.path, 0o700)
-        } catch {
+        guard chmod(url.path, 0o700) == 0 else {
             throw ArtworkExportError.directoryCreationFailed
         }
     }
@@ -274,22 +268,17 @@ public enum ArtworkExporter {
                 pendingByHash[hash] = Pending(entry: entry, data: thumbnail.data)
             }
 
-            var indexedAny = false
             if let key = ArtworkKey.albumArtist(album: item.album, artist: item.artist) {
-                if albumArtistIndex[key] == nil { albumArtistIndex[key] = entry.id; indexedAny = true }
-                else if albumArtistIndex[key] != entry.id { albumArtistIndex[key] = entry.id }
+                albumArtistIndex[key] = entry.id
             }
             if let key = ArtworkKey.titleArtist(title: item.title, artist: item.artist) {
-                if titleArtistIndex[key] == nil { titleArtistIndex[key] = entry.id; indexedAny = true }
-                else if titleArtistIndex[key] != entry.id { titleArtistIndex[key] = entry.id }
+                titleArtistIndex[key] = entry.id
             }
             for rawID in item.catalogIds {
                 if let key = ArtworkKey.catalogID(rawID) {
-                    if catalogIndex[key] == nil { catalogIndex[key] = entry.id; indexedAny = true }
-                    else if catalogIndex[key] != entry.id { catalogIndex[key] = entry.id }
+                    catalogIndex[key] = entry.id
                 }
             }
-            _ = indexedAny
             stats.itemsExported += 1
         }
 
@@ -310,19 +299,22 @@ public enum ArtworkExporter {
         let manifestURL = outputDirectory.appendingPathComponent("manifest.json")
         var existingManifest: ArtworkManifest?
         if mergeExistingManifest, FileManager.default.fileExists(atPath: manifestURL.path) {
+            let existingData: Data
             do {
-                let existingData = try Data(contentsOf: manifestURL)
+                existingData = try Data(contentsOf: manifestURL)
+            } catch {
+                throw ArtworkExportError.writeFailed
+            }
+            do {
                 existingManifest = try JSONDecoder().decode(ArtworkManifest.self, from: existingData)
             } catch {
                 // Keep a private backup of a corrupt/incompatible manifest, then rebuild.
-                if let corruptData = try? Data(contentsOf: manifestURL) {
-                    let backupURL = outputDirectory.appendingPathComponent("manifest.json.corrupt")
-                    do {
-                        try SnapshotWriter.writeAtomically(corruptData, to: backupURL)
-                        _ = chmod(backupURL.path, 0o600)
-                    } catch {
-                        throw ArtworkExportError.writeFailed
-                    }
+                let backupURL = outputDirectory.appendingPathComponent("manifest.json.corrupt")
+                do {
+                    try SnapshotWriter.writeAtomically(existingData, to: backupURL)
+                    _ = chmod(backupURL.path, 0o600)
+                } catch {
+                    throw ArtworkExportError.writeFailed
                 }
                 stats.existingManifestCorrupt = true
                 existingManifest = nil
@@ -342,9 +334,6 @@ public enum ArtworkExporter {
         do {
             for pending in sortedPending {
                 let entry = pending.entry
-                guard entry.file.hasPrefix("images/"), !entry.file.contains("..") else {
-                    throw ArtworkExportError.writeFailed
-                }
                 let fileURL = outputDirectory.appendingPathComponent(entry.file)
                 try SnapshotWriter.writeAtomically(pending.data, to: fileURL)
                 _ = chmod(fileURL.path, 0o600)

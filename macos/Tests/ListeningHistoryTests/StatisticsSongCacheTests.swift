@@ -363,6 +363,26 @@ final class StatisticsSongCacheTests: XCTestCase {
         XCTAssertEqual(bounded, 1)
     }
 
+    func testStatisticsRejectsMalformedSignedPeriodKeys() {
+        func normalized(key: String, first: String, last: String) -> StatisticsArchive? {
+            let period = StatisticsPeriod(
+                key: key, firstDay: first, lastDay: last,
+                plays: 1, skips: 0, milliseconds: 1_000, activeDays: 1,
+                artists: [], songs: []
+            )
+            return StatisticsArchive.normalized(StatisticsArchive(
+                schemaVersion: 1, through: "2024-03-15", periods: [period]
+            ))
+        }
+        XCTAssertNotNil(normalized(key: "2024-03", first: "2024-03-01", last: "2024-03-15"))
+        XCTAssertNotNil(normalized(key: "2024", first: "2024-01-01", last: "2024-03-15"))
+        XCTAssertNil(normalized(key: "2024-+3", first: "2024-03-01", last: "2024-03-15"))
+        XCTAssertNil(normalized(key: "2024- 3", first: "2024-03-01", last: "2024-03-15"))
+        XCTAssertNil(normalized(key: "2024-3", first: "2024-03-01", last: "2024-03-15"))
+        XCTAssertNil(normalized(key: "+024", first: "2024-01-01", last: "2024-03-15"))
+        XCTAssertNil(normalized(key: "2024", first: "2023-01-01", last: "2023-12-31"))
+    }
+
     func testStatisticsCancellationAndStaleCacheInvalidation() async throws {
         let dir = try makeDir("stats-cancel")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -391,61 +411,5 @@ final class StatisticsSongCacheTests: XCTestCase {
         let second = try XCTUnwrap(secondValue)
         XCTAssertEqual(second.periods.count, 2)
         XCTAssertNotEqual(second, first)
-    }
-
-    // MARK: - Synthetic before/after timings
-
-    func testSyntheticTimingsPreparedReuseVersusNaiveSortFilter() throws {
-        let raw = try XCTUnwrap(SongsArchive.normalized(syntheticSongs(count: 3_000)))
-        let ref = raw.songs
-        let queries = ["", "cafe", "artist 00", "track", "the same", "zzzz"]
-        let sorts = SongSort.allCases
-
-        var naiveTotal = 0.0
-        for _ in 0..<10 {
-            let start = CFAbsoluteTimeGetCurrent()
-            _ = naiveSongResults(ref, query: queries[1], sort: .time)
-            naiveTotal += (CFAbsoluteTimeGetCurrent() - start) * 1000
-        }
-        let naiveMs = naiveTotal / 10
-
-        let coldStart = CFAbsoluteTimeGetCurrent()
-        let prepared = try XCTUnwrap(SongExplorerPreparedData.build(from: raw))
-        let prepareMs = (CFAbsoluteTimeGetCurrent() - coldStart) * 1000
-
-        var preparedTotal = 0.0
-        for _ in 0..<50 {
-            for query in queries {
-                for sort in sorts {
-                    let start = CFAbsoluteTimeGetCurrent()
-                    _ = prepared.results(query: query, sort: sort)
-                    preparedTotal += (CFAbsoluteTimeGetCurrent() - start) * 1000
-                }
-            }
-        }
-        let preparedAvgMs = preparedTotal / (50.0 * Double(queries.count * sorts.count))
-        print(String(format: "Synthetic 3,000 songs: naive filter+sort=%.3fms/search, prepared cold=%.2fms, prepared avg=%.4fms/interaction",
-                     naiveMs, prepareMs, preparedAvgMs))
-
-        // Statistics repeated sorts vs view-cached rankings.
-        let rankSet = syntheticStatistics(periods: 1, ranks: 100).periods[0]
-        let iterations = 200
-        let sortStart = CFAbsoluteTimeGetCurrent()
-        for _ in 0..<iterations {
-            _ = StatisticsPresentation.sort(rankSet.artists, by: .time)
-            _ = StatisticsPresentation.sort(rankSet.songs, by: .name)
-        }
-        let repeatedSortMs = (CFAbsoluteTimeGetCurrent() - sortStart) * 1000 / Double(iterations)
-        var cached = [StatisticsSort: [StatisticsRank]]()
-        for sort in StatisticsSort.allCases { cached[sort] = StatisticsPresentation.sort(rankSet.artists, by: sort) }
-        let cachedStart = CFAbsoluteTimeGetCurrent()
-        var checksum = 0
-        for _ in 0..<iterations {
-            for sort in StatisticsSort.allCases { checksum += cached[sort]?.count ?? 0 }
-        }
-        let cachedMs = (CFAbsoluteTimeGetCurrent() - cachedStart) * 1000 / Double(iterations)
-        print(String(format: "Synthetic 100 ranks: repeated sort=%.3fms/interaction, cached lookup=%.5fms/interaction (checksum %d)",
-                     repeatedSortMs, cachedMs, checksum))
-        XCTAssertLessThan(cachedMs, repeatedSortMs)
     }
 }

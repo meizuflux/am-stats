@@ -66,11 +66,16 @@ private func mode(_ url: URL) throws -> Int {
 
 @Test func scannerHandlesArtworkSkipsDedupeLoopsAndDownscale() throws {
     let root = temporaryDirectory()
-    defer {
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.appendingPathComponent("locked").path)
-        try? FileManager.default.removeItem(at: root)
-    }
     let media = root.appendingPathComponent("media", isDirectory: true)
+    let locked = media.appendingPathComponent("locked", isDirectory: true)
+    defer {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path)
+        do {
+            try FileManager.default.removeItem(at: root)
+        } catch {
+            Issue.record("Failed to remove temporary directory: \(error)")
+        }
+    }
     let red = syntheticPNG(width: 1024, height: 2048, red: 0.8, green: 0.1, blue: 0.1)
     let blue = syntheticPNG(width: 64, height: 64, red: 0.1, green: 0.2, blue: 0.9)
 
@@ -83,8 +88,7 @@ private func mode(_ url: URL) throws -> Int {
     try writeFile(Data([0x01]), to: media.appendingPathComponent("b/noart.m4a"))
     try writeFile(Data([0x01]), to: media.appendingPathComponent("b/corrupt.m4a"))
     try writeFile(Data([0x01]), to: media.appendingPathComponent("b/unreadable.m4a"))
-    try writeFile(Data([0x01]), to: media.appendingPathComponent("locked/hidden.m4a"))
-    let locked = media.appendingPathComponent("locked")
+    try writeFile(Data([0x01]), to: locked.appendingPathComponent("hidden.m4a"))
     try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
 
     // Symlink loops and symlinked files must be skipped, not followed.

@@ -427,7 +427,7 @@ final class HistoryNavigation: NSView {
     private var cachedYearPeriods: [ListeningPeriod] = []
     private var cachedEraPeriods: [ListeningPeriod] = []
     private var artists: [ArtistStat] = []
-    private var artistComboIndices: Set<Int> = []
+    private var artistComboIndices: [Int] = []
 
     init(store: DashboardStore) {
         self.store = store
@@ -843,7 +843,7 @@ final class HistoryNavigation: NSView {
             insight.isHidden = false
         }
         let ranked = snapshot.rankedArtists
-        let rankedIndices = Set(ranked.map(\.index))
+        let rankedIndices = ranked.map(\.index)
         if rankedIndices != artistComboIndices {
             artistComboIndices = rankedIndices
             artists = ranked

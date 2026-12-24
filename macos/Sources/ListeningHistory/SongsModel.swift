@@ -64,9 +64,10 @@ struct SongsArchive: Codable, Sendable, Equatable {
         return normalized(raw)
     }
 
-    /// Validates the v1 contract: unique non-empty song ids and titles, an ISO
-    /// through date, valid `YYYY-MM` months on or before `through`, and
-    /// non-negative monthly counts. Months are ordered chronologically.
+    /// Validates the v1 contract: unique non-empty clean song ids and titles,
+    /// clean artists, an ISO `through` date, valid `YYYY-MM` months on or
+    /// before `through`, non-negative monthly counts, and safe totals. Months
+    /// are ordered chronologically.
     static func normalized(_ archive: Self, checkCancellation: Bool = false) -> Self? {
         if archive.isNormalized { return archive }
         guard archive.schemaVersion == 1,
@@ -80,8 +81,11 @@ struct SongsArchive: Codable, Sendable, Equatable {
         for (idx, song) in archive.songs.enumerated() {
             if checkCancellation && idx & 255 == 0 && Task.isCancelled { return nil }
             guard !song.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  HandoffContract.isCleanText(song.id),
                   ids.insert(song.id).inserted,
-                  !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                  !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  HandoffContract.isCleanText(song.title),
+                  song.artist.map(HandoffContract.isCleanText) ?? true else { return nil }
             var months = Set<String>()
             var played: Int64 = 0
             var skipped: Int64 = 0
@@ -176,71 +180,103 @@ enum SongExplorerLoadResult: Sendable {
     case cancelled
 }
 
-/// In-memory cache keyed by file path, modification timestamp, byte size and
-/// inode so revisiting Statistics reuses the prepared song explorer, while
-/// atomic file replacement always invalidates the single retained entry.
-actor SongExplorerLoadCache {
-    static let shared = SongExplorerLoadCache()
+// MARK: - Shared file-stamped handoff cache
 
-    struct CacheKey: Equatable, Sendable {
-        let path: String
-        let modifiedAt: Date?
-        let fileSize: UInt64?
-        let fileNumber: UInt64?
-    }
+/// File identity stamp used to invalidate sibling handoff caches when a file is
+/// replaced, truncated, or removed. Includes the inode so atomic replacement
+/// with an identical byte size and modification date still invalidates.
+struct HandoffFileStamp: Equatable, Sendable {
+    let path: String
+    let modifiedAt: Date?
+    let fileSize: UInt64?
+    let fileNumber: UInt64?
 
-    private var cachedKey: CacheKey?
-    private var cachedData: SongExplorerPreparedData?
-    var cachedEntryCount: Int { cachedData == nil ? 0 : 1 }
-
-    func clear() {
-        cachedKey = nil
-        cachedData = nil
-    }
-
-    private func cacheKey(for fileURL: URL) -> CacheKey? {
+    init?(fileURL: URL) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: fileURL.path),
               let attrs = try? fm.attributesOfItem(atPath: fileURL.path) else { return nil }
-        return CacheKey(
-            path: fileURL.path,
-            modifiedAt: attrs[.modificationDate] as? Date,
-            fileSize: attrs[.size] as? UInt64,
-            fileNumber: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
+        path = fileURL.path
+        modifiedAt = attrs[.modificationDate] as? Date
+        fileSize = attrs[.size] as? UInt64
+        fileNumber = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
+    }
+}
+
+/// Outcome of reading, decoding, validating, and preparing a sibling handoff
+/// off-actor. Only `.loaded` populates the cache.
+enum HandoffLoadOutcome<Value: Sendable>: Sendable {
+    case loaded(Value)
+    case missing
+    case invalid
+    case cancelled
+}
+
+/// How a cache reacts when the file stamp changes while a load is in flight.
+enum HandoffStampChangePolicy: Sendable {
+    /// Retry up to `limit` times when the stamp changes, and clear/return
+    /// `.missing` if the file disappears before the post-load stamp check.
+    case retry(limit: Int)
+    /// Return the loaded result without caching it (no retry).
+    case discard
+}
+
+/// Single-entry, file-stamped async cache shared by the sibling handoff
+/// loaders (`songs.json`, `statistics.json`, and the artwork catalog index).
+/// Heavy file I/O and preparation run in a detached task; actor isolation
+/// serializes cache access and cancellation propagates to the detached work.
+actor FileStampedLoadCache<Value: Sendable> {
+    private var cachedStamp: HandoffFileStamp?
+    private var cachedValue: Value?
+
+    var cachedEntryCount: Int { cachedValue == nil ? 0 : 1 }
+
+    func clear() {
+        cachedStamp = nil
+        cachedValue = nil
+    }
+
+    func load(
+        fileURL: URL,
+        priority: TaskPriority = .userInitiated,
+        stampChangePolicy: HandoffStampChangePolicy = .retry(limit: 2),
+        transform: @escaping @Sendable (Data, URL) -> HandoffLoadOutcome<Value>
+    ) async -> HandoffLoadOutcome<Value> {
+        await load(
+            fileURL: fileURL,
+            attempt: 0,
+            priority: priority,
+            stampChangePolicy: stampChangePolicy,
+            transform: transform
         )
     }
 
-    func load(fileURL: URL) async -> SongExplorerLoadResult {
-        await load(fileURL: fileURL, attempt: 0)
-    }
-
-    private func load(fileURL: URL, attempt: Int) async -> SongExplorerLoadResult {
+    private func load(
+        fileURL: URL,
+        attempt: Int,
+        priority: TaskPriority,
+        stampChangePolicy: HandoffStampChangePolicy,
+        transform: @escaping @Sendable (Data, URL) -> HandoffLoadOutcome<Value>
+    ) async -> HandoffLoadOutcome<Value> {
         if Task.isCancelled { return .cancelled }
-        guard let key = cacheKey(for: fileURL) else {
-            cachedKey = nil
-            cachedData = nil
+        guard let key = HandoffFileStamp(fileURL: fileURL) else {
+            clear()
             return .missing
         }
-        if key == cachedKey, let cachedData {
-            return .loaded(cachedData)
+        if key == cachedStamp, let cachedValue {
+            return .loaded(cachedValue)
         }
-        if cachedKey != key {
-            cachedKey = nil
-            cachedData = nil
+        if cachedStamp != key {
+            clear()
         }
 
-        // Perform heavy file read, JSON decode, validation, folding, and sorting off-actor.
-        let task = Task.detached(priority: .userInitiated) { () -> SongExplorerLoadResult in
+        // Perform heavy file read, decode, validation, folding, and sorting off-actor.
+        let task = Task.detached(priority: priority) { () -> HandoffLoadOutcome<Value> in
             if Task.isCancelled { return .cancelled }
             guard let data = try? Data(contentsOf: fileURL) else { return .missing }
             if Task.isCancelled { return .cancelled }
-            guard let raw = try? JSONDecoder().decode(SongsArchive.self, from: data) else { return .invalid }
-            guard HandoffContract.throughCompatibleWithDashboard(raw.through, inDirectoryOf: fileURL) else { return .invalid }
+            let outcome = transform(data, fileURL)
             if Task.isCancelled { return .cancelled }
-            guard let prepared = SongExplorerPreparedData.build(from: raw, checkCancellation: true) else {
-                return Task.isCancelled ? .cancelled : .invalid
-            }
-            return .loaded(prepared)
+            return outcome
         }
         let result = await withTaskCancellationHandler {
             await task.value
@@ -249,28 +285,78 @@ actor SongExplorerLoadCache {
         }
         if Task.isCancelled { return .cancelled }
 
-        guard let currentKey = cacheKey(for: fileURL) else {
-            cachedKey = nil
-            cachedData = nil
-            return .missing
+        guard let currentKey = HandoffFileStamp(fileURL: fileURL) else {
+            switch stampChangePolicy {
+            case .retry:
+                clear()
+                return .missing
+            case .discard:
+                return result
+            }
         }
         if currentKey != key {
-            if attempt < 2 {
-                return await load(fileURL: fileURL, attempt: attempt + 1)
+            switch stampChangePolicy {
+            case let .retry(limit):
+                if attempt < limit {
+                    return await load(
+                        fileURL: fileURL,
+                        attempt: attempt + 1,
+                        priority: priority,
+                        stampChangePolicy: stampChangePolicy,
+                        transform: transform
+                    )
+                }
+                return result
+            case .discard:
+                return result
             }
-            return result
         }
         switch result {
-        case let .loaded(prepared):
-            cachedKey = key
-            cachedData = prepared
+        case let .loaded(value):
+            cachedStamp = key
+            cachedValue = value
         case .missing, .invalid:
-            cachedKey = nil
-            cachedData = nil
+            clear()
         case .cancelled:
             break
         }
         return result
+    }
+}
+
+/// In-memory cache keyed by file path, modification timestamp, byte size and
+/// inode so revisiting Statistics reuses the prepared song explorer, while
+/// atomic file replacement always invalidates the single retained entry.
+enum SongExplorerLoadCache {
+    static let shared = FileStampedLoadCache<SongExplorerPreparedData>()
+}
+
+extension FileStampedLoadCache where Value == SongExplorerPreparedData {
+    func load(fileURL: URL) async -> SongExplorerLoadResult {
+        let outcome = await load(
+            fileURL: fileURL,
+            priority: .userInitiated,
+            stampChangePolicy: .retry(limit: 2)
+        ) { data, fileURL -> HandoffLoadOutcome<SongExplorerPreparedData> in
+            guard let raw = try? JSONDecoder().decode(SongsArchive.self, from: data) else { return .invalid }
+            guard HandoffContract.throughCompatibleWithDashboard(raw.through, inDirectoryOf: fileURL) else {
+                return .invalid
+            }
+            guard let prepared = SongExplorerPreparedData.build(from: raw, checkCancellation: true) else {
+                return Task.isCancelled ? .cancelled : .invalid
+            }
+            return .loaded(prepared)
+        }
+        switch outcome {
+        case let .loaded(prepared):
+            return .loaded(prepared)
+        case .missing:
+            return .missing
+        case .invalid:
+            return .invalid
+        case .cancelled:
+            return .cancelled
+        }
     }
 }
 
@@ -510,32 +596,6 @@ enum SongsPresentation {
             }
         case .title:
             return songs.sorted(by: titleOrder)
-        }
-    }
-
-    static func rowOrder(_ lhs: SongExplorerRow, _ rhs: SongExplorerRow, by sort: SongSort) -> Bool {
-        switch sort {
-        case .plays:
-            if lhs.song.totalPlays != rhs.song.totalPlays { return lhs.song.totalPlays > rhs.song.totalPlays }
-            if lhs.song.totalMilliseconds != rhs.song.totalMilliseconds {
-                return lhs.song.totalMilliseconds > rhs.song.totalMilliseconds
-            }
-            return titleOrder(lhs.song, rhs.song)
-        case .time:
-            if lhs.song.totalMilliseconds != rhs.song.totalMilliseconds {
-                return lhs.song.totalMilliseconds > rhs.song.totalMilliseconds
-            }
-            if lhs.song.totalPlays != rhs.song.totalPlays { return lhs.song.totalPlays > rhs.song.totalPlays }
-            return titleOrder(lhs.song, rhs.song)
-        case .skips:
-            if lhs.song.totalSkips != rhs.song.totalSkips { return lhs.song.totalSkips > rhs.song.totalSkips }
-            if lhs.song.totalPlays != rhs.song.totalPlays { return lhs.song.totalPlays > rhs.song.totalPlays }
-            if lhs.song.totalMilliseconds != rhs.song.totalMilliseconds {
-                return lhs.song.totalMilliseconds > rhs.song.totalMilliseconds
-            }
-            return titleOrder(lhs.song, rhs.song)
-        case .title:
-            return titleOrder(lhs.song, rhs.song)
         }
     }
 

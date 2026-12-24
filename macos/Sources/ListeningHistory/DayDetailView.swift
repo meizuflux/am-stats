@@ -609,12 +609,23 @@ final class DayDetailView: NSView {
             renderedSongShowPlays = summary.playCountsAvailable
             renderedSongMaxPlays = max(summary.songs.reduce(0) { max($0, $1.plays ?? 0) }, 1)
             renderedSongMaxMs = max(summary.songs.reduce(Int64(0)) { max($0, $1.milliseconds) }, 1)
-            let target = showAllSongs
-                ? summary.songs.count
-                : min(summary.songs.count, Self.initialSongLimit)
-            appendSongRows(summary: summary, start: 0, end: target)
-            displayedSongRows = Array(summary.songs.prefix(target))
-            updateSongsHeaderAndButton(summary: summary, displayedCount: target, fullExpansion: showAllSongs)
+            let total = summary.songs.count
+            if showAllSongs {
+                displayedSongRows = summary.songs
+                if total <= Self.immediateSongExpansionLimit {
+                    appendSongRows(summary: summary, start: 0, end: total)
+                } else {
+                    let firstTarget = min(total, Self.firstAsyncSongBatch)
+                    appendSongRows(summary: summary, start: 0, end: firstTarget)
+                    scheduleSongExpansion(summary: summary, start: firstTarget, total: total)
+                }
+                updateSongsHeaderAndButton(summary: summary, displayedCount: total, fullExpansion: true)
+            } else {
+                let target = min(total, Self.initialSongLimit)
+                appendSongRows(summary: summary, start: 0, end: target)
+                displayedSongRows = Array(summary.songs.prefix(target))
+                updateSongsHeaderAndButton(summary: summary, displayedCount: target, fullExpansion: false)
+            }
         } else {
             displayedSongRows = []
             showAllSongsButton.isHidden = true
@@ -920,10 +931,13 @@ final class DayDetailView: NSView {
         let firstTarget = min(total, songRowViews.count + Self.firstAsyncSongBatch)
         appendSongRows(summary: summary, start: songRowViews.count, end: firstTarget)
         updateSongsHeaderAndButton(summary: summary, displayedCount: total, fullExpansion: true)
+        scheduleSongExpansion(summary: summary, start: firstTarget, total: total)
+    }
 
+    private func scheduleSongExpansion(summary: DayDetailSummary, start: Int, total: Int) {
         let generation = songExpansionGeneration
         songExpansionTask = Task { @MainActor [weak self] in
-            var next = firstTarget
+            var next = start
             while next < total {
                 try? await Task.sleep(nanoseconds: 1_000_000)
                 guard let self, !Task.isCancelled, self.songExpansionGeneration == generation else { return }

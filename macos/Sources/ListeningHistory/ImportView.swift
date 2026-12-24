@@ -151,6 +151,7 @@ final class ImportView: NSView {
     private(set) var stepRows: [ImportStepRow] = []
     private(set) var state: State = .idle
     private(set) var activeStepIndex: Int?
+    private var skippedOptionalStepIndices: Set<Int> = []
     private(set) var logText: String = ""
     let contentStack = NSStackView()
 
@@ -166,6 +167,7 @@ final class ImportView: NSView {
     func configure(steps: [Step], inputPath: String, dataDir: String) {
         self.steps = steps
         self.activeStepIndex = nil
+        skippedOptionalStepIndices.removeAll()
         stepRows.forEach { $0.removeFromSuperview() }
         stepRows = steps.map { ImportStepRow(title: $0.title, isOptional: $0.isOptional) }
         for row in stepRows { stepsStack.addArrangedSubview(row) }
@@ -394,6 +396,7 @@ final class ImportView: NSView {
         state = newState
         switch newState {
         case .idle:
+            skippedOptionalStepIndices.removeAll()
             statusLabel.stringValue = "Ready to import."
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
@@ -454,7 +457,9 @@ final class ImportView: NSView {
             openDashboardButton.isHidden = false
             errorLabel.stringValue = ""
             errorDetailsLabel.stringValue = ""
-            resetRows(to: .done)
+            for (index, row) in stepRows.enumerated() {
+                row.setStatus(skippedOptionalStepIndices.contains(index) ? .skipped : .done)
+            }
         case .cancelled:
             statusLabel.stringValue = "Import cancelled. No dashboard was changed."
             progressIndicator.stopAnimation(nil)
@@ -482,10 +487,12 @@ final class ImportView: NSView {
     /// Marks the currently active step complete without advancing to another step.
     func completeActiveStep() {
         guard let index = activeStepIndex, index < stepRows.count else { return }
+        if skippedOptionalStepIndices.contains(index) { return }
         stepRows[index].setStatus(.done)
     }
 
     func appendLog(_ line: String) {
+        recordOptionalStepSkipIfNeeded(in: line)
         if logText.isEmpty {
             logText = line
         } else {
@@ -502,11 +509,27 @@ final class ImportView: NSView {
     private func updateRows(active index: Int) {
         for (i, row) in stepRows.enumerated() {
             if i < index {
-                row.setStatus(.done)
+                row.setStatus(skippedOptionalStepIndices.contains(i) ? .skipped : .done)
             } else if i == index {
                 row.setStatus(.active)
             } else {
                 row.setStatus(.pending)
+            }
+        }
+    }
+
+    /// ImportService reports an optional step failure only through the
+    /// aggregate stream log. Record it so later steps and the final success
+    /// state never repaint that row as completed.
+    private func recordOptionalStepSkipIfNeeded(in line: String) {
+        let prefix = "Optional step "
+        guard line.hasPrefix(prefix) else { return }
+        let remainder = line.dropFirst(prefix.count)
+        for (index, step) in steps.enumerated() where step.isOptional && index < stepRows.count {
+            if remainder.hasPrefix("\(step.title) skipped") {
+                skippedOptionalStepIndices.insert(index)
+                stepRows[index].setStatus(.skipped)
+                return
             }
         }
     }

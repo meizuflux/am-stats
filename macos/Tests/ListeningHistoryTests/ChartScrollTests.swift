@@ -38,44 +38,9 @@ private final class RecordingScrollView: NSScrollView {
 final class ChartScrollTests: XCTestCase {
     private let chartHeight: CGFloat = 214
 
-    private func bucket(_ key: String, _ milliseconds: Int64) -> ChartBucket {
-        ChartBucket(
-            key: key,
-            isoStart: key,
-            isoEnd: key,
-            shortLabel: key,
-            weekdayLabel: key,
-            tooltipLabel: "Synthetic \(key)",
-            milliseconds: milliseconds,
-            minutes: Int(milliseconds / 60_000),
-            topArtist: "Synthetic",
-            topArtistMilliseconds: milliseconds,
-            topArtistMinutes: Int(milliseconds / 60_000),
-            artistCount: milliseconds > 0 ? 1 : 0,
-            hasUnknownArtist: false
-        )
-    }
-
     private func series(_ count: Int, range: TimeRange, value: (Int) -> Int64 = { Int64(60_000 * ($0 % 12 + 1)) }) -> [ChartBucket] {
         let prefix = "r\(range.rawValue)-"
         return (0..<count).map { bucket("\(prefix)\($0)", value($0)) }
-    }
-
-    private func host(_ view: NSView, size: NSSize) -> NSWindow {
-        _ = NSApplication.shared
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        let container = FlippedView(frame: NSRect(origin: .zero, size: size))
-        view.frame = NSRect(origin: .zero, size: size)
-        container.addSubview(view)
-        window.contentView = container
-        window.orderFrontRegardless()
-        return window
     }
 
     private func apply(
@@ -95,21 +60,6 @@ final class ChartScrollTests: XCTestCase {
             dailyAverage: average,
             yAxisUpperBound: bound
         )
-    }
-
-    private func keyEvent(_ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
-        NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: modifiers,
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "",
-            charactersIgnoringModifiers: "",
-            isARepeat: false,
-            keyCode: keyCode
-        )!
     }
 
     private func mouseDownEvent(at point: CGPoint, in chart: MetalBarChartView, window: NSWindow) -> NSEvent {
@@ -224,7 +174,7 @@ final class ChartScrollTests: XCTestCase {
 
     func testArbitraryLengthSeriesFitOverflowAndBoundedVisibleRendering() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 900, height: chartHeight))
         defer { window.close() }
         chart.animationsEnabledForTesting = false
 
@@ -292,7 +242,7 @@ final class ChartScrollTests: XCTestCase {
 
     func testFitSeriesHasNoScrollAreaAndOverflowUsesNativeScrollContainer() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 900, height: chartHeight))
         defer { window.close() }
 
         let seven = series(7, range: .days7)
@@ -329,7 +279,7 @@ final class ChartScrollTests: XCTestCase {
 
     func testHitTestingAndTooltipMappingAfterOffset() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 900, height: chartHeight))
         defer { window.close() }
         let thirty = series(30, range: .days30)
         apply(chart, series: thirty, range: .days30)
@@ -363,7 +313,7 @@ final class ChartScrollTests: XCTestCase {
 
     func testSelectionRevealOnKeyboardClickAndEscape() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 900, height: chartHeight))
         defer { window.close() }
         let thirty = series(30, range: .days30)
         apply(chart, series: thirty, range: .days30)
@@ -407,7 +357,7 @@ final class ChartScrollTests: XCTestCase {
 
     func testRangeFilterResizeAndSessionScrollBehavior() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 900, height: chartHeight))
         defer { window.close() }
         let thirty = series(30, range: .days30)
         apply(chart, series: thirty, range: .days30)
@@ -487,7 +437,7 @@ final class ChartScrollTests: XCTestCase {
 
     func testAccessibilityScrollActionsAndNoIdleDisplayLink() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 900, height: chartHeight))
         defer { window.close() }
         apply(chart, series: series(7, range: .days7), range: .days7)
         chart.layout()
@@ -532,7 +482,7 @@ final class ChartScrollTests: XCTestCase {
         for count in [30, 90] {
             for width in [CGFloat(900), CGFloat(480)] {
                 let chart = MetalBarChartView(frame: .zero)
-                let window = host(chart, size: NSSize(width: width, height: chartHeight))
+                let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: width, height: chartHeight))
                 defer { window.close() }
                 chart.animationsEnabledForTesting = false
                 apply(chart, series: series(count, range: .days90), range: .days90)
@@ -586,7 +536,7 @@ final class ChartScrollTests: XCTestCase {
 
     func testPreciseTrackpadDeltasMomentumDirectionAndClamping() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 900, height: chartHeight))
         defer { window.close() }
         chart.animationsEnabledForTesting = false
         apply(chart, series: series(90, range: .days90), range: .days90)
@@ -700,7 +650,7 @@ final class ChartScrollTests: XCTestCase {
 
     func testHoverAndTooltipRefreshAfterHorizontalScroll() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 900, height: chartHeight))
         defer { window.close() }
         chart.animationsEnabledForTesting = false
         apply(chart, series: series(90, range: .days90), range: .days90)

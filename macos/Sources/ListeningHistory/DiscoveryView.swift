@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 
 // Local accessible ink tokens (>= 4.5:1 contrast on dark surfaces).
 // Surface, border, and iris accent colors pull from InsightPalette so views
@@ -10,8 +9,6 @@ private enum DiscoveryTone {
     static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.65) }
     static let meterTrack = NSColor(hex: 0x30303A)
     static let rowTint = InsightPalette.surfaceMuted
-    static let successText = NSColor(hex: 0x7BD69F)
-    static let successFill = NSColor(hex: 0x1C3226)
 }
 
 private enum DiscoveryCopy {
@@ -60,11 +57,6 @@ final class DiscoveryMissingStateView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func refreshAppearance() {
-        setLayerBackground(StatePresentation.canvas)
-        panel.refreshAppearance()
-    }
 }
 
 // MARK: - Seed search result
@@ -434,12 +426,12 @@ final class DiscoverySeedGroupButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        Motion.animateBackground(self, color: InsightPalette.surfaceHover, key: "motion.seedGroupHover")
+        applyBackground()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
-        Motion.animateBackground(self, color: DiscoveryTone.rowTint.withAlphaComponent(0.85), key: "motion.seedGroupHover")
+        applyBackground()
     }
 
     override func resetCursorRects() {
@@ -903,7 +895,6 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     private(set) var seedButtons: [DiscoverySeedResultButton] = []
     private var seedButtonPool: [DiscoverySeedResultButton] = []
     private(set) var seedGroupButtons: [DiscoverySeedGroupButton] = []
-    private var seedGroupButtonPool: [DiscoverySeedGroupButton] = []
     private(set) var neighborRows: [DiscoveryNeighborRowView] = []
     private var neighborRowPool: [DiscoveryNeighborRowView] = []
     private var seedHistory: [String] = []
@@ -1650,7 +1641,6 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         }
         seedButtonPool.append(contentsOf: seedButtons.reversed())
         seedButtons = []
-        seedGroupButtonPool.append(contentsOf: seedGroupButtons)
         seedGroupButtons = []
         clearSearchButton.isHidden = searchQuery.isEmpty
 

@@ -24,18 +24,24 @@ final class EraTimelineAccessibilityElement: NSAccessibilityElement {
     }
 
     override func accessibilityFrame() -> NSRect {
-        guard let owner, let window = owner.window else { return .zero }
-        let rects = owner.eraRects(in: owner.bounds)
-        guard rects.indices.contains(eraIndex) else { return .zero }
-        let rectInWindow = owner.convert(rects[eraIndex], to: nil)
-        return window.convertToScreen(rectInWindow)
+        // These AppKit overrides are nonisolated. Only read live geometry on the UI thread.
+        guard Thread.isMainThread, let owner else { return .zero }
+        return MainActor.assumeIsolated { [eraIndex] in
+            guard let window = owner.window else { return .zero }
+            let rects = owner.eraRects(in: owner.bounds)
+            guard rects.indices.contains(eraIndex) else { return .zero }
+            return window.convertToScreen(owner.convert(rects[eraIndex], to: nil))
+        }
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let owner, owner.eras.indices.contains(eraIndex) else { return false }
-        owner.window?.makeFirstResponder(owner)
-        owner.onSelect?(eraIndex)
-        return true
+        guard Thread.isMainThread, let owner else { return false }
+        return MainActor.assumeIsolated { [eraIndex] in
+            guard owner.eras.indices.contains(eraIndex) else { return false }
+            owner.window?.makeFirstResponder(owner)
+            owner.onSelect?(eraIndex)
+            return true
+        }
     }
 
     func update(era: ListeningErasReport.Era, isSelected: Bool) {
@@ -288,7 +294,8 @@ final class EraTimelineView: NSView {
             guard selectedIndex != eras.count - 1 else { return false }
             onSelect?(eras.count - 1)
             return true
-        case 36, 49 where selectedIndex == nil: // return, space
+        case 36, 49: // return, space
+            guard selectedIndex == nil else { return false }
             onSelect?(0)
             return true
         default:
@@ -659,15 +666,5 @@ final class EraTimelineView: NSView {
     override func accessibilitySelectedChildren() -> [Any]? {
         guard let selectedIndex, eraAccessibilityElements.indices.contains(selectedIndex) else { return [] }
         return [eraAccessibilityElements[selectedIndex]]
-    }
-
-    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        guard let window else { return super.accessibilityHitTest(point) }
-        let windowPoint = window.convertPoint(fromScreen: point)
-        let localPoint = convert(windowPoint, from: nil)
-        if let index = eraIndex(at: localPoint), eraAccessibilityElements.indices.contains(index) {
-            return eraAccessibilityElements[index]
-        }
-        return super.accessibilityHitTest(point)
     }
 }

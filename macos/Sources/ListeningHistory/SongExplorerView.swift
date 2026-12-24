@@ -29,8 +29,6 @@ final class SongListCellView: NSTableCellView {
     let artistLabel = NSTextField(labelWithString: "")
     let metricsLabel = NSTextField(labelWithString: "")
     private let separator = NSView()
-    private(set) var songID: String?
-    private var currentSort: SongSort = .plays
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -90,19 +88,6 @@ final class SongListCellView: NSTableCellView {
         didSet { updateEmphasis() }
     }
 
-    func setSelected(_ selected: Bool, emphasized: Bool) {
-        if selected && emphasized {
-            titleLabel.textColor = InsightPalette.violetDeep
-            artistLabel.textColor = ExplorerTone.secondaryInk
-            metricsLabel.textColor = InsightPalette.violetDeep
-            separator.isHidden = true
-        } else {
-            titleLabel.textColor = InsightPalette.graphite
-            artistLabel.textColor = ExplorerTone.secondaryInk
-            metricsLabel.textColor = ExplorerTone.mutedInk
-        }
-    }
-
     private func updateEmphasis() {
         // Keep text legible against our soft tonal pill selection.
         titleLabel.textColor = InsightPalette.graphite
@@ -110,15 +95,8 @@ final class SongListCellView: NSTableCellView {
         metricsLabel.textColor = ExplorerTone.mutedInk
     }
 
-    func refreshAppearance() {
-        separator.layer?.backgroundColor = resolvedCGColor(ExplorerTone.hairline.withAlphaComponent(0.5))
-        updateEmphasis()
-    }
-
     func configure(song: SongRecord, sort: SongSort = .plays, isLast: Bool = false, covers: CoverLibrary? = nil) {
         cover.display(using: covers, id: song.id, title: song.title, artist: song.displayArtist)
-        songID = song.id
-        currentSort = sort
         titleLabel.stringValue = song.title
         titleLabel.toolTip = song.title
         let artist = song.displayArtist ?? "Artist not listed"
@@ -161,11 +139,6 @@ final class SongTableRowView: NSTableRowView {
         fill.setFill()
         path.fill()
     }
-
-    override func drawBackground(in dirtyRect: NSRect) {
-        NSColor.clear.setFill()
-        dirtyRect.fill()
-    }
 }
 
 final class SongMonthRowView: NSView {
@@ -179,7 +152,6 @@ final class SongMonthRowView: NSView {
     private let separator = NSView()
     private var barWidthConstraint: NSLayoutConstraint?
     private var configuredIsPeak = false
-    private var configuredIsLast = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -285,7 +257,6 @@ final class SongMonthRowView: NSView {
         let ratio = maxPlays > 0 ? max(0.03, min(1.0, CGFloat(entry.plays) / CGFloat(maxPlays))) : 0
         barFill.isHidden = entry.plays <= 0
         configuredIsPeak = isPeak
-        configuredIsLast = isLast
         applyColors()
         separator.isHidden = isLast || isPeak
 
@@ -318,34 +289,6 @@ final class SongMonthRowView: NSView {
 
     func refreshAppearance() {
         applyColors()
-    }
-}
-
-final class SongMonthCellView: NSTableCellView {
-    let label = NSTextField(labelWithString: "")
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        label.font = InsightType.digits(12, .medium)
-        label.textColor = InsightPalette.graphite
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(_ text: String, alignment: NSTextAlignment, color: NSColor = InsightPalette.graphite,
-                   weight: NSFont.Weight = .medium) {
-        label.stringValue = text
-        label.alignment = alignment
-        label.textColor = color
-        label.font = alignment == .right ? InsightType.digits(12, weight) : InsightType.system(12, weight)
     }
 }
 
@@ -404,7 +347,6 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     )
     private let tableHeaderRow = NSView()
     private let tableHeaderLine = NSView()
-    private let monthColumns = ["Month", "Plays", "Skips", "Time"]
     private var maxMonthPlays: Int = 0
     private var peakMonthKey: String?
 
@@ -787,12 +729,6 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             behaviorCaptionLabel.toolTip = nil
             return
         }
-        let modeName: String
-        switch behaviorMode {
-        case .plays: modeName = "plays"
-        case .skips: modeName = "skips"
-        case .replays: modeName = "replays"
-        }
         let time = FormatSupport.formatDuration(milliseconds: cell.milliseconds)
         let text: String
         if cell.hasData {
@@ -804,7 +740,6 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         }
         behaviorCaptionLabel.stringValue = text
         behaviorCaptionLabel.toolTip = text
-        _ = modeName
     }
 
     private func setBehaviorPlaceholder(_ text: String) {
@@ -888,7 +823,6 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         let heatmap = SongBehaviorHeatmap(song: behavior, through: archive.through)
         behaviorHeatmap = heatmap
         let hasSkips = (behavior.months ?? []).contains { $0.skips > 0 } || summary.totalSkips > 0
-        let hasReplays = (behavior.months ?? []).contains { ($0.repeatPlays ?? 0) > 0 } || repeats > 0
         behaviorModeControl.isHidden = heatmap == nil
         behaviorHeatmapView.isHidden = heatmap == nil
         if let heatmap {
@@ -904,7 +838,6 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             }
             let truncation = heatmap.truncatedYears ? " · showing most recent \(rows) years" : ""
             let skipNote = hasSkips ? " · dot marks months with skips" : ""
-            _ = hasReplays
             behaviorLegendText = "Each cell = month · number = \(modeName) · dim = no data\(skipNote)\(truncation)"
             behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
             behaviorCaptionLabel.stringValue = behaviorLegendText

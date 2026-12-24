@@ -33,8 +33,8 @@ Definitions (also embedded in the JSON ``definitions`` object):
 * ``hours`` counts Daily Tracks rows per parsed local ``Hours`` value (0-23);
   multiple comma/semicolon-separated hours on one row count once each.
 * ``months`` carries sparse active year-month cells; months with no source
-  row are absent (no data is distinct from a recorded zero). At most
-  ``maxMonthsPerSong`` (240) active months are retained per song.
+  row are absent (no data is distinct from a recorded zero). At most the most
+  recent ``maxMonthsPerSong`` (240) active months are retained per song.
 * Outliers are deterministic, labeled, minimum-sample findings; every entry
   includes its sample sizes. Missing or invalid Play Activity leaves segment
   fields and segment-based outliers explicitly unavailable rather than zeroed.
@@ -97,9 +97,6 @@ DEFINITIONS = {
     "missingData": "Songs absent from the behavior list have no included Daily Tracks rows; Play Activity segment fields are null when the file is unavailable or the song has no unambiguous match.",
 }
 
-MIN_RECENT_RATE_SHIFT = THRESHOLDS["minSkipRateShift"]
-
-
 class SongBehaviorError(Exception):
     """Expected user-facing error without raw rows or personal metadata."""
 
@@ -107,7 +104,6 @@ class SongBehaviorError(Exception):
 @dataclass(frozen=True)
 class DailyBehaviorRow:
     day: str
-    month: str
     track_id: str
     description: str
     plays: int
@@ -197,7 +193,6 @@ def _read_daily_rows(input_path: str | os.PathLike[str]) -> tuple[list[DailyBeha
                 rows.append(
                     DailyBehaviorRow(
                         day=day_iso,
-                        month=day_iso[:7],
                         track_id=library.clean_display(raw.get("Track Identifier")),
                         description=description,
                         plays=plays,
@@ -207,8 +202,6 @@ def _read_daily_rows(input_path: str | os.PathLike[str]) -> tuple[list[DailyBeha
                         hours=_parse_hours(raw.get("Hours")),
                     )
                 )
-    except SongBehaviorError:
-        raise
     except (UnicodeError, csv.Error, OSError) as exc:
         raise SongBehaviorError("Daily Tracks CSV could not be read") from exc
     except (OverflowError, ValueError, TypeError, KeyError) as exc:
@@ -231,7 +224,6 @@ def _read_play_activity(
         "playEndAudioRows": 0,
         "matchedRows": 0,
         "unmatchedRows": 0,
-        "ambiguousTitleArtistRows": 0,
     }
     result: dict[str, dict[str, Any]] = {}
     if path is None or not path.is_file():
@@ -294,7 +286,6 @@ def _read_play_activity(
                         "naturalEndSegments": 0,
                         "skippedForwardSegments": 0,
                         "skippedBackwardSegments": 0,
-                        "manualSelectSegments": 0,
                         "repeatPlaySegments": 0,
                         "playedMs": 0,
                         "mediaMs": 0,
@@ -309,8 +300,6 @@ def _read_play_activity(
                     bucket["skippedForwardSegments"] += 1
                 elif reason == "TRACK_SKIPPED_BACKWARDS":
                     bucket["skippedBackwardSegments"] += 1
-                elif reason == "MANUALLY_SELECTED_PLAYBACK_OF_A_DIFF_ITEM":
-                    bucket["manualSelectSegments"] += 1
                 if has_repeat and library.clean_display(raw.get("Repeat Play")).casefold() in (
                     "true",
                     "1",
@@ -320,8 +309,8 @@ def _read_play_activity(
                 media_ms = statistics_export.parse_nonnegative_int(
                     raw.get("Media Duration In Milliseconds")
                 )
-                bucket["playedMs"] += duration
                 if media_ms:
+                    bucket["playedMs"] += duration
                     bucket["mediaMs"] += media_ms
                     bucket["mediaDurationKnownSegments"] += 1
     except (UnicodeError, csv.Error, OSError):
@@ -395,19 +384,17 @@ def build_behavior(
                 "plays": 0,
                 "skips": 0,
                 "milliseconds": 0,
-                "end_reasons": Counter(),
-                "natural_days": 0,
-                "reason_days": 0,
+                "natural_day": False,
+                "reason_day": False,
             }
             days[row.day] = cell
         cell["plays"] += row.plays
         cell["skips"] += row.skips
         cell["milliseconds"] += row.milliseconds
         if row.end_reason:
-            cell["reason_days"] += 1
-            cell["end_reasons"][row.end_reason] += 1
+            cell["reason_day"] = True
             if row.end_reason.upper() == "NATURAL_END_OF_TRACK":
-                cell["natural_days"] += 1
+                cell["natural_day"] = True
         if row.hours:
             for hour in row.hours:
                 hours_by_id[row.track_id][hour] += 1
@@ -464,16 +451,13 @@ def build_behavior(
         first_day: str | None = None
         last_day: str | None = None
         months: dict[str, dict[str, int]] = {}
-        recent_plays = 0
-        recent_skips = 0
-        prior_plays = 0
-        prior_skips = 0
         for day in sorted(days):
             cell = days[day]
             plays = cell["plays"]
             skips = cell["skips"]
             milliseconds = cell["milliseconds"]
-            active_days += 1
+            if plays > 0 or skips > 0 or milliseconds > 0:
+                active_days += 1
             total_plays += plays
             total_skips += skips
             total_ms += milliseconds
@@ -481,8 +465,10 @@ def build_behavior(
             repeat_plays += extra
             if plays >= 2:
                 repeat_days += 1
-            natural_days += cell["natural_days"]
-            reason_days += cell["reason_days"]
+            day_natural = int(cell["natural_day"])
+            day_reason = int(cell["reason_day"])
+            natural_days += day_natural
+            reason_days += day_reason
             first_day = first_day or day
             last_day = day
             month = day[:7]
@@ -500,18 +486,12 @@ def build_behavior(
             bucket["skips"] += skips
             bucket["milliseconds"] += milliseconds
             bucket["repeatPlays"] += extra
-            bucket["naturalEndDays"] += cell["natural_days"]
-            if day >= recent_cutoff:
-                recent_plays += plays
-                recent_skips += skips
-            else:
-                prior_plays += plays
-                prior_skips += skips
+            bucket["naturalEndDays"] += day_natural
         attempts = total_plays + total_skips
         month_keys = sorted(months)
         truncated = len(month_keys) > MAX_MONTHS_PER_SONG
         if truncated:
-            month_keys = month_keys[:MAX_MONTHS_PER_SONG]
+            month_keys = month_keys[-MAX_MONTHS_PER_SONG:]
         months_list = [{"month": month, **months[month]} for month in month_keys]
         segment = activity.get(track_id)
         activity_summary: dict[str, Any] | None = None

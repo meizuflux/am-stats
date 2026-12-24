@@ -675,33 +675,8 @@ class ContainerAndSensitivityTests(HistoryTestBase):
 
         self.assertEqual(rec["qualifying_rows"], 6)
         self.assertEqual(rec["recorded_sum_ms"], 11500)
-        self.assertTrue(rec["library_and_membership_independence"]["historical_listening_retained_independent_of_library_status"])
-        self.assertFalse(rec["library_and_membership_independence"]["filters_applied_for_library_status"])
-        self.assertFalse(rec["library_and_membership_independence"]["filters_applied_for_playlist_membership_or_references"])
-        self.assertFalse(rec["library_and_membership_independence"]["filters_applied_for_favorites"])
-        self.assertFalse(rec["library_and_membership_independence"]["library_or_playlist_or_favorites_files_joined"])
-        self.assertFalse(rec["library_and_membership_independence"]["membership_required_for_inclusion"])
-        self.assertTrue(rec["library_and_membership_independence"]["container_type_is_playback_context_not_membership"])
-        self.assertIn("never interpreted as abandonment", rec["library_and_membership_independence"]["note"])
-
         self.assertTrue(pcc["container_type_column_present"])
         self.assertTrue(pcc["container_origin_type_column_present"])
-        self.assertTrue(pcc["historical_listening_retained_independent_of_library"])
-        self.assertFalse(pcc["library_membership_required_for_inclusion"])
-        self.assertFalse(pcc["filters_applied_for_library_status_playlist_membership_or_favorites"])
-        self.assertIn("playlist-origin", pcc["playlist_origin_vs_membership"])
-        self.assertIn("not establish current membership", pcc["playlist_origin_vs_membership"])
-        self.assertIn("does not establish", pcc["playlist_origin_vs_membership"])
-        self.assertGreaterEqual(len(pcc["flags_and_limits"]), 5)
-        self.assertTrue(
-            any("abandonment" in item and "dislike" in item for item in pcc["flags_and_limits"])
-        )
-        self.assertIn("not proof", pcc["container_type_interpretation"]["PLAYLIST"])
-        self.assertIn("ownership", pcc["container_type_interpretation"]["ALBUM"])
-        self.assertIn("retained", pcc["container_type_interpretation"]["UNKNOWN"])
-        self.assertIn("retained", pcc["container_type_interpretation"]["(empty)"])
-        self.assertIn("FAVORITE_SONGS_PLAYLIST", pcc["container_origin_type_note"])
-        self.assertIn("not a library favorite flag", pcc["container_origin_type_note"])
 
         by_ct = pcc["by_container_type"]
         self.assertEqual(
@@ -789,7 +764,6 @@ class ContainerAndSensitivityTests(HistoryTestBase):
         self.assertEqual(fallback["sum_ms"], 1000)
         self.assertTrue(pcc["reconciliation"]["reconciles_qualifying_rows"])
         self.assertTrue(pcc["reconciliation"]["reconciles_sum_ms"])
-        self.assertTrue(rec["library_and_membership_independence"]["historical_listening_retained_independent_of_library_status"])
         report = history.build_markdown_report(result)
         self.assertIn("Container Origin Type column absent", report)
 

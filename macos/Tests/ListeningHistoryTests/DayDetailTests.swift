@@ -154,6 +154,8 @@ final class DayDetailTests: XCTestCase {
         XCTAssertEqual(summary.unassignedTotalMilliseconds, 180_000)
         XCTAssertEqual(summary.unassignedReasons.count, 2)
         XCTAssertEqual(summary.unassignedReasons.map(\.code), ["missing_title_or_album", "not_in_library"])
+        XCTAssertEqual(DayDetailReasonPresentation.label(for: "non_catalog_aggregate"), "Non-catalog aggregate")
+        XCTAssertEqual(DayDetailReasonPresentation.label(for: "radio_stream"), "Radio or live stream")
 
         // Hover another bar, then exit: persistent selection stays on Oct 28!
         chart.setHoveredIndex(oct29Idx)

@@ -28,12 +28,10 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
-import hashlib
 import json
 import os
 import re
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.parse

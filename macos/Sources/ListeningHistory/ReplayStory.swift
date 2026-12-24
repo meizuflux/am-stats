@@ -226,11 +226,57 @@ struct ReplayRankItem: Equatable {
     let milliseconds: Int64
     let plays: Int?
     let share: Double
+    let albumContextMilliseconds: Int64?
+    let unknownContextMilliseconds: Int64?
+
+    init(
+        rank: Int,
+        name: String,
+        milliseconds: Int64,
+        plays: Int?,
+        share: Double,
+        albumContextMilliseconds: Int64? = nil,
+        unknownContextMilliseconds: Int64? = nil
+    ) {
+        self.rank = rank
+        self.name = name
+        self.milliseconds = milliseconds
+        self.plays = plays
+        self.share = share
+        self.albumContextMilliseconds = albumContextMilliseconds
+        self.unknownContextMilliseconds = unknownContextMilliseconds
+    }
 
     var durationText: String { ReplayStoryFormat.duration(milliseconds: milliseconds) }
     var playsText: String? {
         guard let plays else { return nil }
         return "\(ReplayStoryFormat.integer(plays)) \(plays == 1 ? "play" : "plays")"
+    }
+    /// All-context time is the existing `durationText`; album context stays
+    /// optional so legacy data reads as unavailable rather than zero.
+    var albumContextText: String? {
+        albumContextMilliseconds.map { ReplayStoryFormat.duration(milliseconds: $0) }
+    }
+    var albumContextDisplayText: String {
+        if let albumContextText { return "Album \(albumContextText)" }
+        return "Album unavailable"
+    }
+    var albumContextAccessibilityText: String {
+        if let albumContextText { return "album context \(albumContextText)" }
+        return "album context unavailable"
+    }
+    var unknownContextDisplayText: String? {
+        guard let unknownContextMilliseconds, unknownContextMilliseconds > 0 else { return nil }
+        return "Unknown \(ReplayStoryFormat.duration(milliseconds: unknownContextMilliseconds))"
+    }
+    var unknownContextAccessibilityText: String? {
+        guard let unknownContextMilliseconds, unknownContextMilliseconds > 0 else { return nil }
+        return "unknown context \(ReplayStoryFormat.duration(milliseconds: unknownContextMilliseconds))"
+    }
+    var albumContextRowAccessibilityText: String {
+        var parts = ["all contexts \(durationText)", albumContextAccessibilityText]
+        if let unknown = unknownContextAccessibilityText { parts.append(unknown) }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -287,6 +333,8 @@ struct ReplayRanking: Equatable {
     let items: [ReplayRankItem]
     let showsPlays: Bool
     let emptyMessage: String
+
+    static let albumContextNote = "Album context is recorded Container Type, not proof of user intent or exact Apple Replay equivalence. Album identities are title-based."
 }
 
 struct ReplayGenres: Equatable {
@@ -599,21 +647,38 @@ enum ReplayStoryBuilder {
             spotlightLabel = "Top album"
             kicker = "Albums"
             title = "Most-played albums"
-            lede = "Ranked by detailed album minutes."
+            lede = "All-context Play Activity album time. Albums are matched by title."
             emptyMessage = "No album detail was recorded for this period."
-            measureLabel = "Minutes only"
+            measureLabel = "All-context Play Activity time"
         }
         let sorted = sortedRanks(raw).filter { $0.milliseconds > 0 || $0.plays != nil || $0.name != "" }
         let showsPlays = kind != .albums
-        let items = sorted.prefix(featuredRankCount).enumerated().map { index, item in
-            ReplayRankItem(
+        let items = sorted.prefix(featuredRankCount).enumerated().map { index, item -> ReplayRankItem in
+            let clean: (album: Int64?, unknown: Int64?)
+            if kind == .albums {
+                let sanitized = ReplayRank.sanitizedContexts(
+                    milliseconds: item.milliseconds,
+                    album: item.albumContextMilliseconds,
+                    unknown: item.unknownContextMilliseconds
+                )
+                clean = (sanitized.album, sanitized.unknown)
+            } else {
+                clean = (nil, nil)
+            }
+            return ReplayRankItem(
                 rank: index + 1,
                 name: item.name,
                 milliseconds: max(0, item.milliseconds),
                 plays: kind == .albums ? nil : item.plays,
-                share: share(item.milliseconds, of: totalMillis)
+                // Album time comes from Play Activity, so dividing it by the
+                // Daily Tracks period total (or by a truncated top list) would
+                // be a misleading mixed-source share.
+                share: kind == .albums ? 0 : share(item.milliseconds, of: totalMillis),
+                albumContextMilliseconds: clean.album,
+                unknownContextMilliseconds: clean.unknown
             )
         }
+        let usesPlayActivityAlbums = kind == .albums
         var facts: [ReplayFact] = []
         var metric: ReplayMetric?
         var spotlightName = ""
@@ -621,7 +686,9 @@ enum ReplayStoryBuilder {
             spotlightName = top.name
             metric = ReplayMetric(
                 value: .duration(milliseconds: top.milliseconds),
-                caption: "\(ReplayStoryFormat.percent(top.share, precise: true)) of listening time"
+                caption: usesPlayActivityAlbums
+                    ? "All-context Play Activity album time"
+                    : "\(ReplayStoryFormat.percent(top.share, precise: true)) of listening time"
             )
             let topShare = items.reduce(0.0) { $0 + $1.share }
             switch kind {
@@ -634,9 +701,10 @@ enum ReplayStoryBuilder {
                 if let measureLabel {
                     facts.append(ReplayFact(label: "Album measure", value: measureLabel))
                 }
+                facts.append(ReplayFact(label: "Album identity", value: "Title-based"))
             }
-            facts.append(ReplayFact(label: "Top \(items.count) share", value: ReplayStoryFormat.percent(topShare)))
-            if kind != .albums {
+            if !usesPlayActivityAlbums {
+                facts.append(ReplayFact(label: "Top \(items.count) share", value: ReplayStoryFormat.percent(topShare)))
                 facts.append(ReplayFact(label: "Plays", value: ReplayStoryFormat.integer(max(0, period.plays))))
             }
         } else {

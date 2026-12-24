@@ -7,7 +7,6 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT = ROOT.parent / "analysis/local/dashboard.json"
 
 
 def inputs():
@@ -34,7 +33,7 @@ def stop(app):
             app.wait()
 
 
-def watch(snapshot):
+def watch(arguments):
     developer = Path("/Applications/Xcode.app/Contents/Developer")
     if developer.is_dir():
         os.environ.setdefault("DEVELOPER_DIR", str(developer))
@@ -57,7 +56,7 @@ def watch(snapshot):
             if current != inputs():
                 continue
             stop(app)
-            app = subprocess.Popen([ROOT / ".build/debug/ListeningHistory", snapshot],
+            app = subprocess.Popen([ROOT / ".build/debug/ListeningHistory", *arguments],
                                    cwd=ROOT, start_new_session=True)
             print(f"Running debug PID {app.pid}. Watching Sources and Package.swift. Ctrl-C stops.", flush=True)
     finally:
@@ -66,12 +65,17 @@ def watch(snapshot):
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    snapshot = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and sys.argv[1] else DEFAULT
-    if snapshot == DEFAULT and not snapshot.exists():
-        subprocess.run([sys.executable, "analysis/dashboard.py"], cwd=ROOT.parent, check=True)
-    if not snapshot.is_file():
-        sys.exit(f"Missing snapshot: {snapshot}")
+    arguments = []
+    if len(sys.argv) > 1 and sys.argv[1]:
+        snapshot = Path(sys.argv[1]).resolve()
+        if not snapshot.is_file():
+            sys.exit(f"Missing snapshot: {snapshot}")
+        arguments.append(snapshot)
+    else:
+        local = ROOT.parent / "analysis/local"
+        if not (local / "current.json").exists() and not (local / "dashboard.json").exists() and (ROOT.parent / "temp").is_dir():
+            subprocess.run([sys.executable, "analysis/dashboard.py"], cwd=ROOT.parent, check=True)
     try:
-        watch(snapshot)
+        watch(arguments)
     except KeyboardInterrupt:
         pass

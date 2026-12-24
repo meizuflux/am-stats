@@ -13,8 +13,6 @@ private enum StatisticsTone {
     static let barOther = NSColor(hex: 0x9C8CFF, alpha: 0.75)
     static let barSkips = NSColor(hex: 0xE09A82, alpha: 0.75)
     static let barSkipsTop = NSColor(hex: 0xD98A6A)
-    static let successText = NSColor(hex: 0x7BD69F)
-    static let successFill = NSColor(hex: 0x1C3226)
 }
 
 // MARK: - Missing guidance
@@ -72,11 +70,9 @@ final class StatisticsMetricView: NSView {
     let valueLabel = NSTextField(labelWithString: "")
     let footnoteLabel = NSTextField(labelWithString: "")
     let caption: String
-    private let isAccent: Bool
 
     init(caption: String, value: String, accent: Bool = false) {
         self.caption = caption
-        self.isAccent = accent
         super.init(frame: .zero)
 
         captionLabel.attributedStringValue = NSAttributedString(string: caption.uppercased(), attributes: [
@@ -164,7 +160,6 @@ final class StatisticsSummaryCard: InsightSurfaceView {
         font: InsightType.system(9.5, .semibold),
         horizontalInset: 7.5, verticalInset: 3
     )
-    private(set) var period: StatisticsPeriod?
     private let divider = NSView()
     private var columnDividers: [NSView] = []
 
@@ -312,7 +307,6 @@ final class StatisticsSummaryCard: InsightSurfaceView {
     required init?(coder: NSCoder) { fatalError() }
 
     func update(period: StatisticsPeriod, sourceSummary: String, sourceToolTip: String?) {
-        self.period = period
         let title = StatisticsPresentation.periodTitle(for: period.key)
         periodLabel.stringValue = title
         rangeLabel.stringValue = StatisticsPresentation.rangeLabel(for: period)
@@ -390,7 +384,6 @@ final class StatisticsRankRowView: NSView {
     private var formattedMetrics = ""
     private var formattedTime = ""
     private var formattedTooltip = ""
-    private var formattedAccessibility = ""
     var onOpen: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
@@ -534,7 +527,6 @@ final class StatisticsRankRowView: NSView {
             formattedTime = duration
             timeLabel.stringValue = duration
             formattedTooltip = "\(rank.name)\n\(Self.integer(rank.plays)) \(playsWord) · \(Self.integer(rank.skips)) \(skipsWord) · \(duration)"
-            formattedAccessibility = "Rank \(position), \(rank.name), \(rank.plays) \(playsWord), \(rank.skips) \(skipsWord), \(duration)"
         } else {
             duration = formattedTime
         }
@@ -553,7 +545,6 @@ final class StatisticsRankRowView: NSView {
             nameLabel.toolTip = formattedTooltip
             toolTip = formattedTooltip
             let positionLabel = "Rank \(position), \(rank.name), \(rank.plays) \(rank.plays == 1 ? "play" : "plays"), \(rank.skips) \(rank.skips == 1 ? "skip" : "skips"), \(duration)"
-            formattedAccessibility = positionLabel
             setAccessibilityLabel(positionLabel)
         }
     }
@@ -700,7 +691,6 @@ final class StatisticsRankCardView: InsightSurfaceView {
     private var onClearSearch: (() -> Void)?
     private var onToggleExpanded: (() -> Void)?
     var onOpenRank: ((StatisticsRank) -> Void)?
-    private(set) var isExpanded = false
     private(set) var rows: [StatisticsRankRowView] = []
     private var allRows: [StatisticsRankRowView] = []
     private(set) var rowViewCreationCount = 0
@@ -870,7 +860,6 @@ final class StatisticsRankCardView: InsightSurfaceView {
         self.onClearSearch = onClearSearch
         self.onToggleExpanded = onToggleExpanded
         self.onOpenRank = onOpen
-        self.isExpanded = isExpanded
         titleLabel.stringValue = title
         let total = totalCount ?? ranks.count
         let canToggle = query.isEmpty && ranks.count > defaultLimit
@@ -1706,12 +1695,5 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
 
     @objc func searchChanged(_ sender: NSSearchField) {
         setSearchQuery(sender.stringValue)
-    }
-}
-
-extension StatisticsMetricView {
-    func refreshAppearance() {
-        valueLabel.textColor = isAccent ? InsightPalette.violetDeep : InsightPalette.graphite
-        footnoteLabel.textColor = StatisticsTone.mutedInk
     }
 }

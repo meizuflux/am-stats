@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import calendar
 import csv
-import hashlib
 import importlib.util
 import json
 import os
@@ -230,16 +229,11 @@ def _is_within(path: Path, parent: Path) -> bool:
 def validate_output_path(path: Path, label: str) -> Path:
     resolved = path.expanduser().resolve()
     real_temp = (REPO_ROOT / "temp").resolve()
-    real_local = (REPO_ROOT / "analysis" / "local").resolve()
     if resolved == Path(resolved.anchor) or resolved == Path.home().resolve() or resolved == REPO_ROOT:
         raise DemoError(f"Refusing unsafe {label}: {path}")
     if resolved == real_temp or _is_within(resolved, real_temp):
         raise DemoError(f"Refusing to write inside the real export directory for {label}")
     if _is_within(resolved, REPO_ROOT) and not _is_within(resolved, DEMO_ROOT):
-        if resolved == real_local or _is_within(resolved, real_local):
-            raise DemoError(
-                f"Demo {label} inside the repository must stay under analysis/local/demo"
-            )
         raise DemoError(
             f"Demo {label} inside the repository must stay under analysis/local/demo"
         )
@@ -289,14 +283,6 @@ def _write_json_zip(path: Path, payload: Any) -> None:
         info.external_attr = 0o600 << 16
         archive.writestr(info, data)
     _chmod_private(path, False)
-
-
-def _hash_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _iso(dt: datetime) -> str:
@@ -884,7 +870,7 @@ def _generate_plays(
 
 
 def _make_extra_rows(
-    rng: random.Random, catalog: dict[str, Any], plays: list[dict[str, Any]]
+    rng: random.Random, catalog: dict[str, Any]
 ) -> list[dict[str, Any]]:
     base = [t for t in catalog["base_tracks"] if t["playable"] and t["artist"]]
     extras: list[dict[str, Any]] = []
@@ -897,26 +883,21 @@ def _make_extra_rows(
         end_reason: str,
         item_type: str = "ITUNES_STORE_CONTENT",
         media: str = "AUDIO",
-        end_ts_delta_ms: int | None = None,
         song_override: str | None = None,
         album_override: str | None = None,
         artist_override: str | None = None,
         device: dict[str, Any] | None = None,
         media_duration: int | None = None,
-        event_type: str = "PLAY_END",
         transition: str = "",
         user_transition: str = "",
-        count_play: bool = False,
     ) -> None:
         offset_s = _offset_for_day(local_dt.date())
-        duration_for_end = end_ts_delta_ms if end_ts_delta_ms is not None else duration
         start_ms = _epoch_ms(local_dt, offset_s)
-        end_local = local_dt + timedelta(milliseconds=duration_for_end)
+        end_local = local_dt + timedelta(milliseconds=duration)
         dev = device or rng.choice(DEVICES)
         extras.append(
             {
                 "kind": "extra",
-                "event_type": event_type,
                 "media_type": media,
                 "item_type": item_type,
                 "start_local": local_dt,
@@ -939,7 +920,6 @@ def _make_extra_rows(
                 "user_transition": user_transition,
                 "start_position": 0,
                 "end_position": duration,
-                "count_play": count_play,
             }
         )
 
@@ -1187,9 +1167,6 @@ def _build_play_rows(plays: list[dict[str, Any]], extras: list[dict[str, Any]]) 
             )
         )
     for extra in extras:
-        if extra.get("event_type", "PLAY_END") != "PLAY_END":
-            continue
-        track = extra["track"]
         entries.append(
             (
                 extra["start_ms"],
@@ -1341,7 +1318,7 @@ def _library_track_row(track: dict[str, Any]) -> dict[str, Any]:
         "Title": title,
         "Album": track["album"],
         "Artist": track["artist"],
-        "Genre": track["genre"] if track["genre"] is not None else None,
+        "Genre": track["genre"],
         "Track Duration": track["duration"],
         "Track Play Count": track["play_count"],
         "Last Played Date": track["last_played"] or "",
@@ -1363,7 +1340,7 @@ def _library_track_row(track: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_imports(
-    rng: random.Random, catalog: dict[str, Any]
+    catalog: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     base = [t for t in catalog["base_tracks"] if t["artist"]][:6]
     imported: list[dict[str, Any]] = []
@@ -1403,7 +1380,7 @@ def _build_imports(
 
 
 def _build_activity(
-    rng: random.Random, catalog: dict[str, Any], playlists: list[dict[str, Any]]
+    catalog: dict[str, Any], playlists: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     transactions: list[dict[str, Any]] = []
     tracks = [t for t in catalog["tracks"] if t["content_type"] == "Song" and t["added"]]
@@ -1547,7 +1524,7 @@ def generate_export(
     playlists, playlist_tracks = _build_playlists(rng, catalog)
 
     plays, play_meta = _generate_plays(rng, catalog, playlist_tracks, scale=scale)
-    extras = _make_extra_rows(rng, catalog, plays)
+    extras = _make_extra_rows(rng, catalog)
 
     # Update library play counts / last played dates from non-skipped plays.
     latest: dict[int, datetime] = {}
@@ -1568,9 +1545,9 @@ def generate_export(
 
     # JSON archives.
     track_rows = [_library_track_row(track) for track in catalog["tracks"]]
-    imported_tracks, import_playlists = _build_imports(rng, catalog)
+    imported_tracks, import_playlists = _build_imports(catalog)
     albums, artists = _build_albums_artists(catalog)
-    activity = _build_activity(rng, catalog, playlists)
+    activity = _build_activity(catalog, playlists)
 
     favorite_rows = []
     for track in catalog["tracks"]:
@@ -1633,17 +1610,6 @@ def generate_export(
 
 # ---------------------------------------------------------------------------
 # Pipeline execution
-
-
-PIPELINE_STEPS = [
-    ("dashboard", "dashboard.py"),
-    ("replay", "replay.py"),
-    ("insights", "insights.py"),
-    ("statistics", "statistics_export.py"),
-    ("songs", "song_explorer.py"),
-    ("eras", "eras.py"),
-    ("discovery", "discovery.py"),
-]
 
 
 def _ml_available() -> bool:

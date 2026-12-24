@@ -3,7 +3,11 @@ import XCTest
 @testable import ListeningHistory
 
 final class DayDetailShowAllTests: XCTestCase {
-    private func syntheticSummary(count: Int) -> DayDetailSummary {
+    private func syntheticSummary(
+        count: Int,
+        artistCount: Int = 1,
+        isoDay: String = "2024-03-15"
+    ) -> DayDetailSummary {
         let songs = (0..<count).map { index in
             DayDetailSummary.SongItem(
                 title: "Synthetic Song \(index)",
@@ -18,14 +22,21 @@ final class DayDetailShowAllTests: XCTestCase {
             )
         }
         let total = songs.reduce(Int64(0)) { $0 + $1.milliseconds }
-        let artist = DayDetailSummary.ArtistItem(
-            name: "Artist 0",
-            artistIndex: 0,
-            genre: "Synthetic Genre",
-            milliseconds: total,
-            shareOfTotal: 1,
-            isUnassigned: false
-        )
+        let resolvedArtistCount = max(1, artistCount)
+        let artists = (0..<resolvedArtistCount).map { index in
+            DayDetailSummary.ArtistItem(
+                name: "Artist \(index)",
+                artistIndex: index,
+                genre: "Synthetic Genre",
+                milliseconds: index == 0
+                    ? total - Int64(resolvedArtistCount - 1) * 1_000
+                    : 1_000,
+                shareOfTotal: index == 0
+                    ? Double(total - Int64(resolvedArtistCount - 1) * 1_000) / Double(max(total, 1))
+                    : Double(1_000) / Double(max(total, 1)),
+                isUnassigned: false
+            )
+        }
         let reason = DayDetailSummary.ReasonItem(
             code: "missing_title",
             label: "Missing title",
@@ -34,7 +45,7 @@ final class DayDetailShowAllTests: XCTestCase {
             shareOfDay: 0.001
         )
         return DayDetailSummary(
-            isoDay: "2024-03-15",
+            isoDay: isoDay,
             displayDate: "March 15, 2024",
             source: .daysFile,
             filteredArtistName: nil,
@@ -42,15 +53,15 @@ final class DayDetailShowAllTests: XCTestCase {
             totalMilliseconds: total,
             dayTotalMilliseconds: total,
             songs: songs,
-            artists: [artist],
-            attributedArtistCount: 1,
+            artists: artists,
+            attributedArtistCount: resolvedArtistCount,
             unassignedTotalMilliseconds: 0,
             unassignedReasons: [reason],
             missingTitleRowCount: 0,
             totalsMatchDashboard: true,
             emptyMessage: nil,
             playCountsAvailable: true,
-            playCoverageThrough: "2024-03-15"
+            playCoverageThrough: isoDay
         )
     }
 
@@ -190,5 +201,51 @@ final class DayDetailShowAllTests: XCTestCase {
         XCTAssertLessThan(frozenCount, 400)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(view.realizedSongRows.count, frozenCount)
+    }
+
+    @MainActor
+    func testSameDayArtistToggleWithShowAllSongsKeepsAsyncBatching() async throws {
+        _ = NSApplication.shared
+        let view = DayDetailView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 700))
+        defer { window.close() }
+
+        let summary = syntheticSummary(count: 1_000, artistCount: 12)
+        view.configure(
+            summary: summary,
+            canStepPrevious: true,
+            canStepNext: false,
+            resetExpansion: true
+        )
+        view.layoutSubtreeIfNeeded()
+        XCTAssertFalse(view.showAllArtistsButton.isHidden)
+
+        view.showAllSongsButton.performClick(nil)
+        XCTAssertTrue(view.showAllSongs)
+        XCTAssertLessThan(view.realizedSongRows.count, 1_000)
+        let deadline = Date().addingTimeInterval(5)
+        while view.realizedSongRows.count < 1_000 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(view.realizedSongRows.count, 1_000)
+
+        // Toggling artists reconfigured the same day. It must retain showAllSongs
+        // without synchronously rebuilding all 1,000 song rows.
+        view.showAllArtistsButton.performClick(nil)
+        XCTAssertTrue(view.showAllArtists)
+        XCTAssertTrue(view.showAllSongs)
+        XCTAssertEqual(view.displayedSongRows.count, 1_000)
+        XCTAssertLessThan(
+            view.realizedSongRows.count,
+            1_000,
+            "Same-day reconfigure must batch expanded song rows asynchronously"
+        )
+        XCTAssertGreaterThan(view.realizedSongRows.count, 0)
+
+        let expandDeadline = Date().addingTimeInterval(5)
+        while view.realizedSongRows.count < 1_000 && Date() < expandDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(view.realizedSongRows.count, 1_000)
     }
 }

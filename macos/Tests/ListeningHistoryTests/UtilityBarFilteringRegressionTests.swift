@@ -91,22 +91,6 @@ final class UtilityBarFilteringRegressionTests: XCTestCase {
     }
 
     @MainActor
-    private func keyEvent(_ characters: String, keyCode: UInt16, window: NSWindow) -> NSEvent {
-        NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: characters,
-            charactersIgnoringModifiers: characters,
-            isARepeat: false,
-            keyCode: keyCode
-        )!
-    }
-
-    @MainActor
     func testUtilityBarHitTestingReachesRangeResetAndArtistControls() throws {
         let (controller, window, content, dir) = try makeController()
         defer {

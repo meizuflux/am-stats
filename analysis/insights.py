@@ -16,9 +16,8 @@ import os
 import private_io
 import re
 import sys
-import tempfile
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -91,8 +90,6 @@ class Candidate:
     comparison: str | None
     support: float
     effect: float
-    novelty: float
-    diversity: float
     raw_score: float
     presentation: dict[str, Any] | None = None
 
@@ -119,12 +116,17 @@ def period_granularity(key: str) -> str:
 
 
 def calendar_bounds(key: str) -> tuple[date, date]:
-    year = int(key[:4])
-    if len(key) == 4:
-        return date(year, 1, 1), date(year, 12, 31)
-    month = int(key[5:7])
-    last = calendar.monthrange(year, month)[1]
-    return date(year, month, 1), date(year, month, last)
+    try:
+        year = int(key[:4])
+        if year < 1:
+            raise ValueError("year must be >= 1")
+        if len(key) == 4:
+            return date(year, 1, 1), date(year, 12, 31)
+        month = int(key[5:7])
+        last = calendar.monthrange(year, month)[1]
+        return date(year, month, 1), date(year, month, last)
+    except (ValueError, OverflowError) as exc:
+        raise ArchiveError("invalid period key") from exc
 
 
 def previous_key(key: str) -> str | None:
@@ -506,6 +508,79 @@ def _artist_mix(period: dict[str, Any], *, limit: int = 5, title: str = "Top art
     }
 
 
+def _artist_entry_pairs(
+    period: dict[str, Any], prior: dict[str, Any], *, rank_mode: bool
+) -> tuple[list[tuple[Any, dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]] | None:
+    cur_all = _ranked(period, "artists")
+    prev_all = _ranked(prior, "artists")
+    cur = cur_all[:MAX_TOP]
+    prev = prev_all[:MAX_TOP]
+    if not cur or not prev:
+        return None
+    cur_total = period.get("milliseconds", 0)
+    prev_total = prior.get("milliseconds", 0)
+    if not is_int(cur_total) or not is_int(prev_total) or cur_total <= 0 or prev_total <= 0:
+        return None
+    cur_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(cur)}
+    prev_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(prev)}
+    entries: list[tuple[Any, dict[str, Any]]] = []
+    for name in sorted(set(cur_map) | set(prev_map)):
+        current = cur_map.get(name)
+        previous = prev_map.get(name)
+        cur_share = clamp(current[1] / cur_total) if current and current[1] > 0 else None
+        prev_share = clamp(previous[1] / prev_total) if previous and previous[1] > 0 else None
+        if cur_share is None and prev_share is None:
+            continue
+        if current and previous and (rank_mode or (cur_share is not None and prev_share is not None)):
+            delta_pts = (cur_share - prev_share) * 100.0
+            rank_delta = abs(previous[0] - current[0])
+            if rank_mode:
+                if previous[0] == current[0] and abs(delta_pts) < 0.5:
+                    status = "steady"
+                elif current[0] < previous[0] or delta_pts > 0:
+                    status = "up"
+                else:
+                    status = "down"
+                sort_key: Any = (0.0, -float(rank_delta), -abs(delta_pts), name)
+            else:
+                if abs(delta_pts) < 0.5 and rank_delta == 0:
+                    status = "steady"
+                elif delta_pts > 0 or (abs(delta_pts) < 0.5 and current[0] < previous[0]):
+                    status = "up"
+                else:
+                    status = "down"
+                sort_key = (-abs(delta_pts), -rank_delta, name)
+        elif current and (rank_mode or cur_share is not None):
+            status = "new"
+            sort_key = (
+                (1.0, -float(MAX_TOP), -abs((cur_share or 0.0) * 100.0), name)
+                if rank_mode
+                else (-cur_share * 100.0, -1.0, name)
+            )
+        else:
+            status = "dropped"
+            sort_key = (
+                (1.0, -float(MAX_TOP), -abs((prev_share or 0.0) * 100.0), name)
+                if rank_mode
+                else (-(prev_share or 0.0) * 100.0, -1.0, name)
+            )
+        entry = _artist_entry_base(
+            name,
+            status=status,
+            prior_rank=previous[0] if previous else None,
+            current_rank=current[0] if current else None,
+            prior_share=prev_share,
+            current_share=cur_share,
+            prior_ms=previous[1] if previous else None,
+            current_ms=current[1] if current else None,
+        )
+        entries.append((sort_key, entry))
+    if not entries:
+        return None
+    entries.sort(key=lambda item: item[0])
+    return entries, cur_all, prev_all
+
+
 def _artist_comparison(
     period: dict[str, Any],
     prior: dict[str, Any],
@@ -523,56 +598,10 @@ def _artist_comparison(
         return None
     if p_first != calendar_bounds(period["key"])[0] or q_first != calendar_bounds(prior["key"])[0]:
         return None
-    cur_all = _ranked(period, "artists")
-    prev_all = _ranked(prior, "artists")
-    cur = cur_all[:MAX_TOP]
-    prev = prev_all[:MAX_TOP]
-    if not cur or not prev:
+    comparison = _artist_entry_pairs(period, prior, rank_mode=False)
+    if comparison is None:
         return None
-    cur_total = period.get("milliseconds", 0)
-    prev_total = prior.get("milliseconds", 0)
-    if not is_int(cur_total) or not is_int(prev_total) or cur_total <= 0 or prev_total <= 0:
-        return None
-    cur_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(cur)}
-    prev_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(prev)}
-    entries: list[tuple[tuple[float, float, str], dict[str, Any]]] = []
-    for name in sorted(set(cur_map) | set(prev_map)):
-        current = cur_map.get(name)
-        previous = prev_map.get(name)
-        cur_share = clamp(current[1] / cur_total) if current and current[1] > 0 else None
-        prev_share = clamp(previous[1] / prev_total) if previous and previous[1] > 0 else None
-        if cur_share is None and prev_share is None:
-            continue
-        if current and previous and cur_share is not None and prev_share is not None:
-            delta_pts = (cur_share - prev_share) * 100.0
-            rank_delta = abs(previous[0] - current[0])
-            if abs(delta_pts) < 0.5 and rank_delta == 0:
-                status = "steady"
-            elif delta_pts > 0 or (abs(delta_pts) < 0.5 and current[0] < previous[0]):
-                status = "up"
-            else:
-                status = "down"
-            sort_key = (-abs(delta_pts), -rank_delta, name)
-        elif current and cur_share is not None:
-            status = "new"
-            sort_key = (-cur_share * 100.0, -1.0, name)
-        else:
-            status = "dropped"
-            sort_key = (-(prev_share or 0.0) * 100.0, -1.0, name)
-        entry = _artist_entry_base(
-            name,
-            status=status,
-            prior_rank=previous[0] if previous else None,
-            current_rank=current[0] if current else None,
-            prior_share=prev_share,
-            current_share=cur_share,
-            prior_ms=previous[1] if previous else None,
-            current_ms=current[1] if current else None,
-        )
-        entries.append((sort_key, entry))
-    if not entries:
-        return None
-    entries.sort(key=lambda item: item[0])
+    entries, cur_all, prev_all = comparison
     changed = any(
         entry["status"] != "steady" and (abs(entry["shareDeltaPct"]) >= 0.5 or entry["priorRank"] != entry["currentRank"])
         for _, entry in entries
@@ -600,56 +629,10 @@ def _artist_comparison(
 def _artist_rank_entries(
     period: dict[str, Any], prior: dict[str, Any]
 ) -> dict[str, Any] | None:
-    cur_all = _ranked(period, "artists")
-    prev_all = _ranked(prior, "artists")
-    cur = cur_all[:MAX_TOP]
-    prev = prev_all[:MAX_TOP]
-    if not cur or not prev:
+    ranked = _artist_entry_pairs(period, prior, rank_mode=True)
+    if ranked is None:
         return None
-    cur_total = period.get("milliseconds", 0)
-    prev_total = prior.get("milliseconds", 0)
-    if not is_int(cur_total) or cur_total <= 0 or not is_int(prev_total) or prev_total <= 0:
-        return None
-    cur_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(cur)}
-    prev_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(prev)}
-    ranked_entries: list[tuple[tuple[float, int, str], dict[str, Any]]] = []
-    for name in sorted(set(cur_map) | set(prev_map)):
-        current = cur_map.get(name)
-        previous = prev_map.get(name)
-        cur_share = clamp(current[1] / cur_total) if current and current[1] > 0 else None
-        prev_share = clamp(previous[1] / prev_total) if previous and previous[1] > 0 else None
-        if cur_share is None and prev_share is None:
-            continue
-        if current and previous:
-            delta_pts = (cur_share - prev_share) * 100.0
-            if previous[0] == current[0] and abs(delta_pts) < 0.5:
-                status = "steady"
-            elif current[0] < previous[0] or delta_pts > 0:
-                status = "up"
-            else:
-                status = "down"
-            move = abs(previous[0] - current[0])
-            sort_key = (0.0, -float(move), -abs(delta_pts), name)
-        elif current:
-            status = "new"
-            sort_key = (1.0, -float(MAX_TOP), -abs((cur_share or 0.0) * 100.0), name)
-        else:
-            status = "dropped"
-            sort_key = (1.0, -float(MAX_TOP), -abs((prev_share or 0.0) * 100.0), name)
-        entry = _artist_entry_base(
-            name,
-            status=status,
-            prior_rank=previous[0] if previous else None,
-            current_rank=current[0] if current else None,
-            prior_share=prev_share,
-            current_share=cur_share,
-            prior_ms=previous[1] if previous else None,
-            current_ms=current[1] if current else None,
-        )
-        ranked_entries.append((sort_key, entry))
-    if not ranked_entries:
-        return None
-    ranked_entries.sort(key=lambda item: item[0])
+    ranked_entries, cur_all, prev_all = ranked
     movers = [entry for _, entry in ranked_entries[:MAX_ARTIST_MOVERS]]
     return {
         "title": "Artist rankings",
@@ -700,6 +683,7 @@ def validate_archive(archive: Any) -> None:
         _require(isinstance(period, dict), "period must be an object")
         key = period.get("key")
         _require(isinstance(key, str) and KEY_RE.match(key) is not None, "invalid period key")
+        _require(int(key[:4]) >= 1, "invalid period key")
         _require(key not in seen_keys, "duplicate period key")
         seen_keys.add(key)
 
@@ -877,8 +861,6 @@ def _make_candidate(
         comparison=comparison,
         support=support,
         effect=effect,
-        novelty=novelty,
-        diversity=diversity,
         raw_score=raw_score,
         presentation=presentation,
     )
@@ -888,57 +870,25 @@ def _make_candidate(
 # Insight builders
 
 
-def _volume_comparison(
-    period: dict[str, Any], prior: dict[str, Any]
+def _matched_volume_candidate(
+    period: dict[str, Any],
+    prior: dict[str, Any],
+    *,
+    mode: str,
+    window_days: int,
+    prior_window_days: int,
+    prior_cutoff: date,
 ) -> Candidate | None:
-    # A partial prior period cannot supply a full matched baseline. A partial
-    # current period is allowed below when it starts on day one.
-    if prior.get("partial") is True:
-        return None
     p_key = period["key"]
     q_key = prior["key"]
-    if q_key != previous_key(p_key):
-        return None
-    if period_granularity(p_key) != period_granularity(q_key):
-        return None
-
     p_first, p_last = _dates(period)
-    q_first, q_last = _dates(prior)
-    p_start, p_end = calendar_bounds(p_key)
-    q_start, q_end = calendar_bounds(q_key)
-    if p_first != p_start:
-        return None
-    if not has_full_coverage(prior):
-        return None
-    if not is_effectively_partial(period) and p_last != p_end:
-        return None
-    if p_last > p_end:
-        return None
-
-    window_days = (p_last - p_first).days + 1
-    # Match the same calendar month/day in the prior period, clipping leap-day
-    # and shorter-month cutoffs to the prior period's last day.
-    if period_granularity(p_key) == "month":
-        q_cutoff = q_first.replace(
-            day=min(p_last.day, calendar.monthrange(q_first.year, q_first.month)[1])
-        )
-    else:
-        q_cutoff = q_first.replace(
-            month=p_last.month,
-            day=min(p_last.day, calendar.monthrange(q_first.year, p_last.month)[1]),
-        )
-    if q_cutoff > q_end:
-        q_cutoff = q_end
-    if q_cutoff > q_last:
-        return None
-    prior_window_days = (q_cutoff - q_first).days + 1
-
+    q_first, _ = _dates(prior)
     p_rows = _daily_rows(period)
     q_rows = _daily_rows(prior)
     if not p_rows or not q_rows:
         return None
     cur_ms, cur_plays, cur_active = _window_stats(p_rows, p_first, p_last)
-    prev_ms, prev_plays, prev_active = _window_stats(q_rows, q_first, q_cutoff)
+    prev_ms, prev_plays, prev_active = _window_stats(q_rows, q_first, prior_cutoff)
     if window_days < MIN_WINDOW_DAYS:
         return None
     if cur_active < MIN_ACTIVE_DAYS or prev_active < MIN_ACTIVE_DAYS:
@@ -970,35 +920,69 @@ def _volume_comparison(
     else:
         title = f"Your listening in {p_label} {verb_phrase} versus {q_label}"
 
-    if p_first == p_start and p_last == p_end:
-        p_window = "the full period"
-    else:
-        p_window = f"{p_first.isoformat()} through {p_last.isoformat()}"
-    detail = (
-        f"You logged {format_duration(cur_ms)} across {cur_active} active days in {p_window} "
-        f"({p_first.isoformat()} to {p_last.isoformat()}), compared with "
-        f"{format_duration(prev_ms)} across {prev_active} active days in the matched "
-        f"{q_label} window through {q_cutoff.isoformat()}: "
-        f"{pct:+.1f}% ({direction})."
-    )
-    if partial_current:
-        detail += (
-            f" This period is still in progress; both sides cover the same "
-            f"{window_days}-day calendar cutoff, and later days are excluded."
+    if mode == "volume_comparison":
+        p_start, p_end = calendar_bounds(p_key)
+        if p_first == p_start and p_last == p_end:
+            p_window = "the full period"
+        else:
+            p_window = f"{p_first.isoformat()} through {p_last.isoformat()}"
+        detail = (
+            f"You logged {format_duration(cur_ms)} across {cur_active} active days in {p_window} "
+            f"({p_first.isoformat()} to {p_last.isoformat()}), compared with "
+            f"{format_duration(prev_ms)} across {prev_active} active days in the matched "
+            f"{q_label} window through {prior_cutoff.isoformat()}: "
+            f"{pct:+.1f}% ({direction})."
         )
+        if partial_current:
+            detail += (
+                f" This period is still in progress; both sides cover the same "
+                f"{window_days}-day calendar cutoff, and later days are excluded."
+            )
+        else:
+            detail += (
+                f" Both sides use daily rows from the start of each period through the "
+                f"{window_days}-day matched cutoff."
+            )
     else:
-        detail += (
-            f" Both sides use daily rows from the start of each period through the "
-            f"{window_days}-day matched cutoff."
-        )
+        if prior_window_days == window_days:
+            detail = (
+                f"You logged {format_duration(cur_ms)} across {cur_active} active days in "
+                f"{p_label}, compared with {format_duration(prev_ms)} across {prev_active} "
+                f"active days in the matched {q_label} window through {prior_cutoff.isoformat()}: "
+                f"{pct:+.1f}% ({direction}). This compares the same calendar month one year "
+                f"apart over {window_days} calendar days on each side."
+            )
+        else:
+            detail = (
+                f"You logged {format_duration(cur_ms)} across {cur_active} active days in "
+                f"{p_label}, compared with {format_duration(prev_ms)} across {prev_active} "
+                f"active days in the matched {q_label} window through {prior_cutoff.isoformat()}: "
+                f"{pct:+.1f}% ({direction}). This compares the same calendar month one year "
+                f"apart over {window_days} calendar days in {p_label} versus "
+                f"{prior_window_days} calendar days in {q_label}."
+            )
+        if partial_current:
+            if prior_window_days == window_days:
+                detail += (
+                    " The current month is still in progress; both sides cover the same "
+                    f"{window_days}-day cutoff and later days are excluded."
+                )
+            else:
+                detail += (
+                    " The current month is still in progress; the current side covers "
+                    f"{window_days} days and the prior side covers {prior_window_days} days "
+                    "through the matched cutoff, and later days are excluded."
+                )
     detail += " " + _coverage_sentence(period)
     evidence = (
         f"currentMs={cur_ms}; priorMs={prev_ms}; changePct={pct:+.2f}; "
         f"currentActiveDays={cur_active}; priorActiveDays={prev_active}; "
         f"currentPlays={cur_plays}; priorPlays={prev_plays}; "
         f"windowDays={window_days}; priorWindowDays={prior_window_days}; "
-        f"priorCutoff={q_cutoff.isoformat()}"
+        f"priorCutoff={prior_cutoff.isoformat()}"
     )
+    if mode == "year_over_year":
+        evidence += f"; priorPeriod={q_key}; yearsApart=1"
     support = min(
         base_support(cur_ms, cur_active),
         base_support(prev_ms, prev_active),
@@ -1028,7 +1012,7 @@ def _volume_comparison(
         _compact_duration(prev_ms),
     )
     presentation = _presentation(
-        kicker="Listening time",
+        kicker="Listening time" if mode == "volume_comparison" else "Year over year",
         statement=statement,
         context=context,
         delta=_delta_payload(pct, caption=f"vs {q_label}"),
@@ -1043,11 +1027,11 @@ def _volume_comparison(
             prior,
             window_days=window_days,
             prior_window_days=prior_window_days,
-            prior_cutoff=q_cutoff,
+            prior_cutoff=prior_cutoff,
         ),
     )
     return _make_candidate(
-        "volume_comparison",
+        mode,
         p_key,
         title,
         detail,
@@ -1056,6 +1040,60 @@ def _volume_comparison(
         support,
         effect,
         presentation,
+    )
+
+
+def _volume_comparison(
+    period: dict[str, Any], prior: dict[str, Any]
+) -> Candidate | None:
+    # A partial prior period cannot supply a full matched baseline. A partial
+    # current period is allowed below when it starts on day one.
+    if prior.get("partial") is True:
+        return None
+    p_key = period["key"]
+    q_key = prior["key"]
+    if q_key != previous_key(p_key):
+        return None
+    if period_granularity(p_key) != period_granularity(q_key):
+        return None
+
+    p_first, p_last = _dates(period)
+    q_first, q_last = _dates(prior)
+    p_start, p_end = calendar_bounds(p_key)
+    _, q_end = calendar_bounds(q_key)
+    if p_first != p_start:
+        return None
+    if not has_full_coverage(prior):
+        return None
+    if not is_effectively_partial(period) and p_last != p_end:
+        return None
+    if p_last > p_end:
+        return None
+
+    window_days = (p_last - p_first).days + 1
+    # Match the same calendar month/day in the prior period, clipping leap-day
+    # and shorter-month cutoffs to the prior period's last day.
+    if period_granularity(p_key) == "month":
+        q_cutoff = q_first.replace(
+            day=min(p_last.day, calendar.monthrange(q_first.year, q_first.month)[1])
+        )
+    else:
+        q_cutoff = q_first.replace(
+            month=p_last.month,
+            day=min(p_last.day, calendar.monthrange(q_first.year, p_last.month)[1]),
+        )
+    if q_cutoff > q_end:
+        q_cutoff = q_end
+    if q_cutoff > q_last:
+        return None
+    prior_window_days = (q_cutoff - q_first).days + 1
+    return _matched_volume_candidate(
+        period,
+        prior,
+        mode="volume_comparison",
+        window_days=window_days,
+        prior_window_days=prior_window_days,
+        prior_cutoff=q_cutoff,
     )
 
 
@@ -1141,7 +1179,7 @@ def _top_five_share(period: dict[str, Any]) -> Candidate | None:
         },
         metrics=[
             _metric("Top artist", _share_text(lead_share), lead["name"]),
-            _metric("Top 5 share", format_pct(share, 0), _compact_duration(top_ms)),
+            _metric(f"Top {count} share", format_pct(share, 0), _compact_duration(top_ms)),
             _metric("Listed artists", str(len(artists)), f"of {artist_count} counted"),
             _metric("Total time", _compact_duration(total), label),
         ],
@@ -1468,7 +1506,7 @@ def _artist_rank_change(period: dict[str, Any], prior: dict[str, Any]) -> Candid
     if len(cur) < 5 or len(prev) < 5:
         return None
     prev_rank = {entry["name"]: index + 1 for index, entry in enumerate(prev)}
-    moves: list[tuple[int, int, int, str]] = []
+    moves: list[tuple[int, int, str, int, int]] = []
     for index, entry in enumerate(cur):
         name = entry["name"]
         if name not in prev_rank:
@@ -2433,116 +2471,13 @@ def _year_over_year(
     if q_cutoff > q_last:
         return None
     prior_window_days = (q_cutoff - q_first).days + 1
-    p_rows = _daily_rows(period)
-    q_rows = _daily_rows(prior)
-    if not p_rows or not q_rows:
-        return None
-    cur_ms, cur_plays, cur_active = _window_stats(p_rows, p_first, p_last)
-    prev_ms, prev_plays, prev_active = _window_stats(q_rows, q_first, q_cutoff)
-    if window_days < MIN_WINDOW_DAYS:
-        return None
-    if cur_active < MIN_ACTIVE_DAYS or prev_active < MIN_ACTIVE_DAYS:
-        return None
-    if cur_ms <= 0 or prev_ms <= 0:
-        return None
-    change = (cur_ms - prev_ms) / prev_ms
-    pct = change * 100.0
-    partial_current = is_effectively_partial(period)
-    p_label = period_label(p_key)
-    q_label = period_label(q_key)
-    if abs(pct) < 2.0:
-        verb_phrase = "held about steady"
-        direction = "flat"
-    elif pct > 0:
-        verb_phrase = f"rose {abs(pct):.0f}%"
-        direction = "up"
-    else:
-        verb_phrase = f"fell {abs(pct):.0f}%"
-        direction = "down"
-    if partial_current:
-        title = (
-            f"Your listening in {p_label} so far {verb_phrase} versus the same "
-            f"stretch of {q_label}"
-        )
-    else:
-        title = f"Your listening in {p_label} {verb_phrase} versus {q_label}"
-    detail = (
-        f"You logged {format_duration(cur_ms)} across {cur_active} active days in "
-        f"{p_label}, compared with {format_duration(prev_ms)} across {prev_active} "
-        f"active days in the matched {q_label} window through {q_cutoff.isoformat()}: "
-        f"{pct:+.1f}% ({direction}). This compares the same calendar month one year "
-        f"apart over {window_days} calendar days on each side."
-    )
-    if partial_current:
-        detail += (
-            " The current month is still in progress; both sides cover the same "
-            f"{window_days}-day cutoff and later days are excluded."
-        )
-    detail += " " + _coverage_sentence(period)
-    evidence = (
-        f"currentMs={cur_ms}; priorMs={prev_ms}; changePct={pct:+.2f}; "
-        f"currentActiveDays={cur_active}; priorActiveDays={prev_active}; "
-        f"currentPlays={cur_plays}; priorPlays={prev_plays}; "
-        f"windowDays={window_days}; priorWindowDays={prior_window_days}; "
-        f"priorCutoff={q_cutoff.isoformat()}; priorPeriod={q_key}; yearsApart=1"
-    )
-    support = min(
-        base_support(cur_ms, cur_active),
-        base_support(prev_ms, prev_active),
-    ) * (0.7 + 0.3 * min(1.0, window_days / 14.0))
-    effect = min(1.0, abs(change) / 0.5)
-    if direction == "flat":
-        statement = f"Listening time held about steady versus {q_label}" + (" so far" if partial_current else "")
-    elif direction == "up":
-        statement = f"Listening time rose {abs(pct):.0f}% versus {q_label}" + (" so far" if partial_current else "")
-    else:
-        statement = f"Listening time fell {abs(pct):.0f}% versus {q_label}" + (" so far" if partial_current else "")
-    window_text = (
-        f"matched {window_days}-day window"
-        if prior_window_days == window_days
-        else f"{window_days}-day window vs {prior_window_days}-day prior"
-    )
-    context = f"{p_label} vs {q_label} · {window_text}"
-    if partial_current:
-        context += " · in progress"
-    comparison = _comparison_pair(
-        "hours",
-        f"{p_label}{' so far' if partial_current else ''}",
-        cur_ms / 3_600_000,
-        _compact_duration(cur_ms),
-        f"{q_label} {'same stretch' if prior_window_days == window_days else 'matched cutoff'}",
-        prev_ms / 3_600_000,
-        _compact_duration(prev_ms),
-    )
-    presentation = _presentation(
-        kicker="Year over year",
-        statement=statement,
-        context=context,
-        delta=_delta_payload(pct, caption=f"vs {q_label}"),
-        comparison=comparison,
-        metrics=_volume_metrics(cur_ms, prev_ms, cur_plays, prev_plays, cur_active, prev_active),
-        visual={"type": "comparison"},
-        drivers=_volume_drivers(
-            cur_ms, prev_ms, cur_plays, prev_plays, cur_active, prev_active, window_days, prior_window_days
-        ),
-        artists=_artist_comparison(
-            period,
-            prior,
-            window_days=window_days,
-            prior_window_days=prior_window_days,
-            prior_cutoff=q_cutoff,
-        ),
-    )
-    return _make_candidate(
-        "year_over_year",
-        p_key,
-        title,
-        detail,
-        evidence,
-        q_key,
-        support,
-        effect,
-        presentation,
+    return _matched_volume_candidate(
+        period,
+        prior,
+        mode="year_over_year",
+        window_days=window_days,
+        prior_window_days=prior_window_days,
+        prior_cutoff=q_cutoff,
     )
 
 
@@ -2551,19 +2486,17 @@ def _year_over_year(
 
 
 def deduplicate(candidates: list[Candidate]) -> list[Candidate]:
-    """Keep the strongest candidate per id, kind/period, and normalized text."""
+    """Keep the strongest candidate per kind/period and normalized text."""
     ordered = sorted(
         candidates,
         key=lambda c: (-c.raw_score, -c.support, -c.effect, c.id),
     )
-    seen_ids: set[str] = set()
     seen_signatures: set[tuple[str, str]] = set()
     unique: list[Candidate] = []
     for candidate in ordered:
         signature = (candidate.kind, candidate.period)
-        if candidate.id in seen_ids or signature in seen_signatures:
+        if signature in seen_signatures:
             continue
-        seen_ids.add(candidate.id)
         seen_signatures.add(signature)
         unique.append(candidate)
     seen_text: set[tuple[str, str]] = set()
@@ -2604,7 +2537,6 @@ def rank_candidates(candidates: list[Candidate]) -> list[Candidate]:
 
 def build_candidates(archive: dict[str, Any]) -> list[Candidate]:
     periods = archive["periods"]
-    through = parse_iso(archive["through"])
     by_key = {period["key"]: period for period in periods}
     ordered = sorted(periods, key=lambda p: p["key"])
     candidates: list[Candidate] = []

@@ -19,12 +19,10 @@ import bisect
 import csv
 import datetime as dt
 import hashlib
-import json
+import math
 import os
 import statistics
 import sys
-import tempfile
-import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,7 +55,6 @@ class NonCatRow:
     idx: int
     play_ms: int
     media_ms: int | None
-    media_cat: str
     start_pos_ms: int | None
     end_pos_ms: int | None
     start_utc: dt.datetime | None
@@ -68,7 +65,6 @@ class NonCatRow:
     device_bucket: str
     device_os: str
     device_type: str
-    app_name: str
     app_version: str
     source_type: str
     container_type: str
@@ -77,7 +73,6 @@ class NonCatRow:
     shuffle: str
     ownership_type: str
     exact_lib_class: str
-    exact_lib_count: int
     exact_lib_proxy: str
     exact_lib_ext: str
     has_nonempty_song: bool
@@ -117,7 +112,7 @@ def _parse_int_allow_zero(raw: str | None) -> int | None:
             fval = float(text)
         except ValueError:
             return None
-        if fval != int(fval):
+        if not math.isfinite(fval) or fval != int(fval):
             return None
         val = int(fval)
     return val
@@ -247,16 +242,9 @@ def tolerance_sweep_with_neg_control(
     return out
 
 
-def _load_json_zip(path: Path) -> Any:
-    with zipfile.ZipFile(path) as archive:
-        members = [
-            item
-            for item in archive.infolist()
-            if not item.is_dir() and item.filename.lower().endswith(".json")
-        ]
-        members.sort(key=lambda item: (item.filename.startswith("__MACOSX"), -item.file_size))
-        with archive.open(members[0]) as handle:
-            return json.load(handle)
+def _load_json_zip(path: Path) -> list[Any]:
+    """Load a JSON array archive via the canonical library helper."""
+    return library.load_json_zip(path)
 
 
 def _index_library_durations(tracks: list[dict[str, Any]]) -> tuple[dict[int, list[dict[str, Any]]], list[int], set[tuple[str, str]], set[str]]:
@@ -675,7 +663,7 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
                 if idx < len(row) and row[idx].strip():
                     nonempty_cols[col_name] += 1
 
-            media_ms, media_cat = library.parse_duration_ms(cell(row, "Media Duration In Milliseconds"))
+            media_ms, _ = library.parse_duration_ms(cell(row, "Media Duration In Milliseconds"))
             start_pos = _parse_int_allow_zero(cell(row, "Start Position In Milliseconds"))
             end_pos = _parse_int_allow_zero(cell(row, "End Position In Milliseconds"))
             s_utc = _parse_utc(cell(row, "Event Start Timestamp"))
@@ -684,14 +672,13 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
                 cell(row, "Event Start Timestamp"), cell(row, "UTC Offset In Seconds")
             )
             off_s = library.parse_utc_offset_seconds(cell(row, "UTC Offset In Seconds"))
-            cls, cnt, proxy, ext = _classify_lib_match(media_ms, lib_by_dur)
+            cls, _cnt, proxy, ext = _classify_lib_match(media_ms, lib_by_dur)
 
             noncat_rows.append(
                 NonCatRow(
                     idx=row_idx,
                     play_ms=play_ms,
                     media_ms=media_ms,
-                    media_cat=media_cat,
                     start_pos_ms=start_pos,
                     end_pos_ms=end_pos,
                     start_utc=s_utc,
@@ -702,7 +689,6 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
                     device_bucket=bucket_device(cell(row, "Device Identifier")),
                     device_os=library.clean_display(cell(row, "Device OS Name")),
                     device_type=library.clean_display(cell(row, "Device Type")),
-                    app_name=library.clean_display(cell(row, "Device App Name")),
                     app_version=library.clean_display(cell(row, "Device App Version")),
                     source_type=library.clean_display(cell(row, "Source Type")),
                     container_type=library.clean_display(cell(row, "Container Type")),
@@ -711,7 +697,6 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
                     shuffle=library.clean_display(cell(row, "Shuffle Play")),
                     ownership_type=library.clean_display(cell(row, "Ownership Type")),
                     exact_lib_class=cls,
-                    exact_lib_count=cnt,
                     exact_lib_proxy=proxy,
                     exact_lib_ext=ext,
                     has_nonempty_song=bool(library.clean_display(cell(row, "Song Name"))),

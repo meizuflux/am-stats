@@ -472,17 +472,17 @@ final class InsightStoryTests: XCTestCase {
     @MainActor
     func testNoIdleTimerOrDisplayLinkAddedByCard() throws {
         let insight = try decodeStructured()
+        let coordinator = InsightMetalCoordinator.shared
+        let linkCountBefore = coordinator.createdDisplayLinkCount
         let card = InsightCardView(insight: insight, rank: 1)
         XCTAssertTrue(card.subviews.allSatisfy { !($0 is NSProgressIndicator) })
-        // Disclosure toggling is immediate (no animation delay).
         let (window, _) = InsightTestSupport.host(card, size: NSSize(width: 900, height: 760))
         defer { window.close() }
         card.layoutSubtreeIfNeeded()
-        let before = card.frame.height
         card.disclosureButton.performClick(nil)
-        XCTAssertFalse(card.disclosurePanel.isHidden)
         card.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(card.frame.height, before)
+        XCTAssertFalse(coordinator.isDisplayLinkActive)
+        XCTAssertEqual(coordinator.createdDisplayLinkCount, linkCountBefore)
     }
 }
 

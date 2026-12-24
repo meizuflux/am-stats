@@ -725,6 +725,64 @@ class HellingerAndDpTests(unittest.TestCase):
             self.assertEqual(result["starts"][0], 0)
             self.assertEqual(result["ends"][-1], len(planted))
 
+    def test_calibration_reports_failure_when_target_rate_not_reached(self) -> None:
+        cfg = small_config(null_replicates=4, null_max_rounds=2)
+        prepared = eras._prepare_vectors(
+            planted_weekly(24, boundary=12), "artist", "duration", False
+        )
+        with mock.patch.object(
+            eras,
+            "_segmentation_from_costs",
+            return_value={"n_eras": 2},
+        ):
+            result = eras.calibrate_penalty(prepared, cfg, random.Random(1))
+        self.assertFalse(result["calibrated"])
+        self.assertGreater(result["null_false_break_rate"], cfg.null_alpha)
+        self.assertEqual(len(result["rounds"]), cfg.null_max_rounds)
+        self.assertEqual(result["penalty"], result["rounds"][-1]["penalty"])
+        self.assertIn("reason", result)
+
+    def test_confidence_separation_uses_category_specific_hellinger(self) -> None:
+        cfg = small_config(stability_replicates=2)
+        weeks = []
+        for idx in range(12):
+            if idx < 6:
+                artists = {"A": 0.8, "B": 0.2}
+                genres = {"Rock": 0.9, "Jazz": 0.1}
+            else:
+                artists = {"A": 0.79, "B": 0.21}
+                genres = {"Rock": 0.6, "Jazz": 0.4}
+            weeks.append(
+                make_week(
+                    MONDAY + timedelta(days=7 * idx),
+                    artists,
+                    genre_shares=genres,
+                )
+            )
+        genre_block = eras.analyze_block(
+            weeks,
+            0,
+            cfg,
+            category="genre",
+            detailed=False,
+            fixed_penalty=0.0,
+        )
+        self.assertEqual(len(genre_block["eras"]), 2)
+        cmp = genre_block["comparisons"][0]
+        self.assertLess(cmp["hellinger_artist"], cfg.confidence_high_hellinger)
+        self.assertGreaterEqual(cmp["hellinger_genre"], cfg.confidence_high_hellinger)
+        self.assertTrue(all(e["separation_ok"] for e in genre_block["eras"]))
+        artist_block = eras.analyze_block(
+            weeks,
+            0,
+            cfg,
+            category="artist",
+            detailed=False,
+            fixed_penalty=0.0,
+        )
+        self.assertEqual(len(artist_block["eras"]), 2)
+        self.assertFalse(any(e["separation_ok"] for e in artist_block["eras"]))
+
     def test_penalty_monotonic_era_count(self) -> None:
         prepared = eras._prepare_vectors(planted_weekly(48, boundary=24), "artist", "duration", False)
         counts = []
@@ -796,6 +854,10 @@ class PlantedAndNullTests(unittest.TestCase):
         # Representative linked tracks are pseudonymized, never raw keys.
         self.assertTrue(rising["ArtistC"].get("representative_tracks"))
         self.assertTrue(rising["ArtistC"]["representative_tracks"][0]["track_ref"].startswith("track-"))
+        self.assertEqual(
+            {t["side"] for t in rising["ArtistC"]["representative_tracks"]},
+            {"current", "prior"},
+        )
         # Era metrics and uncertainty exist and intervals bracket observed values.
         era = block["eras"][0]
         self.assertIn("uncertainty", era)

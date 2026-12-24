@@ -134,57 +134,6 @@ private struct RemoteMissCache: Codable, Sendable {
     var expiresAt: [String: TimeInterval] = [:]
 }
 
-private final class BoundedRemoteImageCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [String: (image: NSImage, cost: Int)] = [:]
-    private var order: [String] = []
-    private let maxEntries: Int
-    private let maxBytes: Int
-    private var totalCost = 0
-
-    init(maxEntries: Int = 64, maxBytes: Int = 32 * 1024 * 1024) {
-        self.maxEntries = max(1, maxEntries)
-        self.maxBytes = max(1, maxBytes)
-    }
-
-    func get(_ key: String) -> NSImage? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let item = storage[key] else { return nil }
-        if let idx = order.firstIndex(of: key) { order.remove(at: idx) }
-        order.append(key)
-        return item.image
-    }
-
-    func set(_ key: String, image: NSImage, cost: Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        let bounded = max(1, cost)
-        if let existing = storage[key] {
-            totalCost -= existing.cost
-            if let idx = order.firstIndex(of: key) { order.remove(at: idx) }
-        }
-        storage[key] = (image, bounded)
-        order.append(key)
-        totalCost += bounded
-        while order.count > maxEntries || totalCost > maxBytes {
-            let oldest = order.removeFirst()
-            if let removed = storage.removeValue(forKey: oldest) {
-                totalCost -= removed.cost
-            }
-            if order.isEmpty { break }
-        }
-    }
-
-    func removeAll() {
-        lock.lock()
-        defer { lock.unlock() }
-        storage.removeAll()
-        order.removeAll()
-        totalCost = 0
-    }
-}
-
 // MARK: - AppleArtworkFetcher
 
 /// Single-item, rate-limited, cached, and deduplicated Apple artwork fetcher.
@@ -211,7 +160,7 @@ actor AppleArtworkFetcher {
     private let country: String
     private let clock: @Sendable () -> Date
     private let sleeper: @Sendable (TimeInterval) async throws -> Void
-    private let memoryCache = BoundedRemoteImageCache()
+    private let memoryCache = BoundedImageCache()
     private let maxDiskEntries: Int
 
     private var missCache = RemoteMissCache()
@@ -395,16 +344,6 @@ actor AppleArtworkFetcher {
     }
 
     // MARK: Public API
-
-    func cachedImage(catalogID rawID: String?) -> NSImage? {
-        guard let id = Self.validatedCatalogID(rawID),
-              let hash = ArtworkKeyHasher.catalogID(id) else { return nil }
-        return memoryCache.get(hash)
-    }
-
-    func clearMemoryCache() {
-        memoryCache.removeAll()
-    }
 
     /// Returns cached image (memory or private disk) or fetches via Apple iTunes Lookup.
     /// Deduplicates concurrent requests for the same catalog ID and cancels only when

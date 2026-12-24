@@ -351,6 +351,120 @@ final class UtilityControlTests: XCTestCase {
     }
 
     @MainActor
+    func testCustomPopoverReturnKeyEquivalentAndFieldCommitDoNotDoubleApply() {
+        let editor = CustomRangePopoverController(maxDays: 91, initialDays: 30)
+        _ = editor.view
+        XCTAssertEqual(editor.applyButton.keyEquivalent, "\r")
+        XCTAssertEqual(editor.applyButton.keyEquivalentModifierMask, [])
+        XCTAssertEqual(editor.cancelButton.keyEquivalent, "\u{1b}")
+        XCTAssertEqual(editor.cancelButton.keyEquivalentModifierMask, [])
+
+        var applied: [Int] = []
+        editor.onApply = { applied.append($0) }
+        editor.daysField.stringValue = "14"
+        let handled = editor.control(
+            editor.daysField,
+            textView: NSTextView(),
+            doCommandBy: #selector(NSResponder.insertNewline(_:))
+        )
+        XCTAssertTrue(handled)
+        XCTAssertEqual(applied, [14])
+
+        let bubbled = editor.control(
+            editor.daysField,
+            textView: NSTextView(),
+            doCommandBy: #selector(NSResponder.cancelOperation(_:))
+        )
+        XCTAssertFalse(bubbled)
+        XCTAssertEqual(applied, [14])
+    }
+
+    @MainActor
+    func testRangeControlMouseTrackingUsesReleaseLocationForHover() throws {
+        _ = NSApplication.shared
+        let window = TrackingEventWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 40),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 40))
+        window.contentView = host
+        let control = UtilityRangeControl(
+            labels: ["A", "B", "C"],
+            accessibilityLabels: ["A", "B", "C"],
+            segmentWidths: [40, 40, 40],
+            height: UtilityRangeControl.controlHeight
+        )
+        control.frame = NSRect(x: 10, y: 7, width: 120, height: 26)
+        host.addSubview(control)
+        let downPoint = control.convert(NSPoint(x: 20, y: 13), to: nil)
+        let outsidePoint = control.convert(NSPoint(x: 180, y: 13), to: nil)
+        let down = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: downPoint,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let drag = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: outsidePoint,
+            modifierFlags: [],
+            timestamp: 0.01,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let up = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: outsidePoint,
+            modifierFlags: [],
+            timestamp: 0.02,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0
+        ))
+        let selectedBefore = control.selectedSegment
+        window.queuedEvents = [drag, up]
+        control.mouseDown(with: down)
+        XCTAssertNil(control.hoveredSegment)
+        XCTAssertNil(control.pressedSegment)
+        XCTAssertEqual(control.selectedSegment, selectedBefore)
+    }
+
+    @MainActor
+    func testHistoryNavigationRebuildsArtistComboWhenPeriodReordersSameArtists() throws {
+        _ = NSApplication.shared
+        let endDate = try XCTUnwrap(CivilDate.parseISO("2024-03-31"))
+        let store = DashboardStore(rawRows: [
+            DashboardRow(date: "2024-03-30", artist: "Artist A", genre: "Pop", milliseconds: 1_000),
+            DashboardRow(date: "2024-03-29", artist: "Artist B", genre: "Rock", milliseconds: 2_000),
+            DashboardRow(date: "2024-03-10", artist: "Artist A", genre: "Pop", milliseconds: 20_000)
+        ], endDate: endDate)
+        let nav = HistoryNavigation(store: store)
+        nav.update(store.snapshot)
+        func comboItems() -> [String] {
+            (0..<nav.artist.numberOfItems).compactMap { nav.artist.itemObjectValue(at: $0) as? String }
+        }
+        XCTAssertEqual(comboItems(), ["Artist A", "Artist B"])
+
+        XCTAssertTrue(store.setRange(.days7))
+        nav.update(store.snapshot)
+        XCTAssertEqual(comboItems(), ["Artist B", "Artist A"])
+    }
+
+    @MainActor
     func testCustomRangeKeyboardAndPopoverControllerPath() throws {
         let (controller, window, content, _, dir) = try makeController()
         defer {
@@ -853,6 +967,15 @@ final class UtilityControlTests: XCTestCase {
             artist.refreshAppearance()
         }
         window.orderOut(nil)
+    }
+}
+
+private final class TrackingEventWindow: NSWindow {
+    var queuedEvents: [NSEvent] = []
+
+    override func nextEvent(matching mask: NSEvent.EventTypeMask) -> NSEvent? {
+        guard !queuedEvents.isEmpty else { return nil }
+        return queuedEvents.removeFirst()
     }
 }
 

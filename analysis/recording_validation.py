@@ -232,7 +232,7 @@ def validate_response(
         known = query.get(field)
         if isinstance(known, str) and known.strip():
             returned = response.get(field)
-            if returned is not None and returned != known:
+            if returned != known:
                 violations.append(f"known_{field}_overridden")
 
     key = response.get("recording_key")
@@ -240,11 +240,14 @@ def validate_response(
         violations.append("invalid_recording_key")
     if status != "confirmed" and key is not None:
         violations.append("recording_key_not_confirmed")
-    if status == "confirmed" and key is not None and isinstance(key, str) and key.strip():
-        key_isrcs = isrcs_in_key(key)
-        corroborated = corroborated_isrcs(query, candidates)
-        if not key_isrcs or not (key_isrcs & corroborated):
-            violations.append("confirmed_key_not_corroborated")
+    if status == "confirmed":
+        if not isinstance(key, str) or not key.strip():
+            violations.append("confirmed_key_missing")
+        else:
+            key_isrcs = isrcs_in_key(key)
+            corroborated = corroborated_isrcs(query, candidates)
+            if not key_isrcs or not (key_isrcs & corroborated):
+                violations.append("confirmed_key_not_corroborated")
 
     normalized = {
         "status": status if status in STATUSES else None,

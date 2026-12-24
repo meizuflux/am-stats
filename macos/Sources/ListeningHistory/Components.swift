@@ -58,52 +58,6 @@ final class BrandBadgeView: NSView {
     }
 }
 
-// MARK: - Pill Label
-
-final class PillBadgeView: NSView {
-    private let label = NSTextField(labelWithString: "")
-
-    init(text: String) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 0.75
-        applyAppearance()
-
-        label.stringValue = text
-        label.font = FontSupport.system(size: 10.5, weight: .semibold)
-        label.textColor = Theme.raspberryDeep
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 2.5),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2.5)
-        ])
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func refreshAppearance() {
-        applyAppearance()
-    }
-
-    private func applyAppearance() {
-        let appearance = effectiveAppearance
-        layer?.backgroundColor = appearance.resolvedCGColor(Theme.raspberryTint)
-        layer?.borderColor = appearance.resolvedCGColor(Theme.raspberryBorder.withAlphaComponent(0.85))
-    }
-
-    override func layout() {
-        super.layout()
-        layer?.cornerRadius = bounds.height * 0.5
-    }
-}
-
 // MARK: - Active Filter Chip (Clickable NSButton)
 
 final class FilterChipButton: NSButton {
@@ -147,12 +101,6 @@ final class FilterChipButton: NSButton {
         toolTip = "Clear artist filter: \(artistTitle) (Esc)"
         setAccessibilityLabel("Clear artist filter: \(artistTitle)")
         invalidateIntrinsicContentSize()
-    }
-
-    func refreshAppearance() {
-        updateAppearance()
-        contentTintColor = Theme.raspberryDeep
-        applyTitle()
     }
 
     override var intrinsicContentSize: NSSize {
@@ -277,10 +225,6 @@ final class AccentButton: NSButton {
         return NSSize(width: max(48, base.width + 16), height: 26)
     }
 
-    func refreshAppearance() {
-        updateAppearance()
-    }
-
     private func updateAppearance() {
         let appearance = effectiveAppearance
         let color: NSColor
@@ -379,7 +323,6 @@ final class AccentButton: NSButton {
 
 final class LegendSwatchView: NSView {
     enum Style {
-        case solidBar
         case dashedLine
     }
 
@@ -396,7 +339,6 @@ final class LegendSwatchView: NSView {
 
     override var intrinsicContentSize: NSSize {
         switch style {
-        case .solidBar: return NSSize(width: 8, height: 8)
         case .dashedLine: return NSSize(width: 14, height: 4)
         }
     }
@@ -404,11 +346,6 @@ final class LegendSwatchView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         switch style {
-        case .solidBar:
-            ctx.setFillColor(Theme.raspberry.cgColor)
-            let path = CGPath(roundedRect: bounds, cornerWidth: 2, cornerHeight: 2, transform: nil)
-            ctx.addPath(path)
-            ctx.fillPath()
         case .dashedLine:
             ctx.setStrokeColor(Theme.raspberryDeep.withAlphaComponent(0.5).cgColor)
             ctx.setLineWidth(1.4)
@@ -716,10 +653,6 @@ final class HairlineView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func refreshAppearance() {
-        applyAppearance()
-    }
 
     private func applyAppearance() {
         layer?.backgroundColor = effectiveAppearance.resolvedCGColor(color)

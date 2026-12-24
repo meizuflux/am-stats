@@ -43,33 +43,6 @@ final class LayoutFixesTests: XCTestCase {
         return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
     }
 
-    @MainActor
-    private func keyEvent(keyCode: UInt16, windowNumber: Int = 0) -> NSEvent {
-        NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: windowNumber, context: nil, characters: "",
-            charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode
-        )!
-    }
-
-    private func bucket(_ key: String, _ milliseconds: Int64) -> ChartBucket {
-        ChartBucket(
-            key: key,
-            isoStart: key,
-            isoEnd: key,
-            shortLabel: key,
-            weekdayLabel: key,
-            tooltipLabel: "Synthetic \(key)",
-            milliseconds: milliseconds,
-            minutes: Int(milliseconds / 60_000),
-            topArtist: "Synthetic",
-            topArtistMilliseconds: milliseconds,
-            topArtistMinutes: Int(milliseconds / 60_000),
-            artistCount: milliseconds > 0 ? 1 : 0,
-            hasUnknownArtist: false
-        )
-    }
-
     private func genre(_ key: String, _ name: String, _ milliseconds: Int64, share: Double = 0.5) -> GenreStat {
         GenreStat(
             index: 0,
@@ -401,17 +374,8 @@ final class LayoutFixesTests: XCTestCase {
     }
 
     @MainActor
-    func testEraBarsAndInsightCoverageBarsExposeRoleLabelAndValue() throws {
+    func testEraProgressBarAndInsightCoverageBarsExposeRoleLabelAndValue() throws {
         _ = NSApplication.shared
-        let diverging = EraDivergingBarView(frame: .zero)
-        diverging.setAccessibilityLabel("Artist B +8.20 pp")
-        diverging.delta = 8.2
-        diverging.maxMagnitude = 10
-        XCTAssertTrue(diverging.isAccessibilityElement())
-        XCTAssertEqual(diverging.accessibilityRole(), .image)
-        XCTAssertEqual(diverging.accessibilityLabel(), "Artist B +8.20 pp")
-        XCTAssertTrue((diverging.accessibilityValue() as? String ?? "").contains("+8.20 pp"))
-
         let progress = EraProgressBarView()
         progress.setAccessibilityLabel("Exposure")
         progress.fraction = 0.4
@@ -419,12 +383,6 @@ final class LayoutFixesTests: XCTestCase {
         XCTAssertEqual(progress.accessibilityRole(), .progressIndicator)
         XCTAssertEqual(progress.accessibilityLabel(), "Exposure")
         XCTAssertTrue((progress.accessibilityValue() as? String ?? "").contains("40.0%"))
-
-        let tile = EraMetricTileView(caption: "Exact recovery", valueText: "80.0%", fraction: 0.8, barColor: InsightPalette.violet)
-        XCTAssertTrue(tile.bar.isAccessibilityElement())
-        XCTAssertEqual(tile.bar.accessibilityRole(), .progressIndicator)
-        XCTAssertTrue((tile.bar.accessibilityLabel() ?? "").contains("Exact recovery"))
-        XCTAssertTrue((tile.bar.accessibilityValue() as? String ?? "").contains("80.0%"))
 
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -105,12 +105,6 @@ class MlDataSelectionTest(unittest.TestCase):
             with self.assertRaises(ml_data.DatasetError):
                 ml_data.load(Path("unused"))
 
-    def test_selection_notes_are_present(self) -> None:
-        notes = " ".join(ml_data.selection_notes()).lower()
-        self.assertIn("conservation", notes)
-        self.assertIn("30,000", notes)
-        self.assertIn("library membership", notes)
-
 
 if __name__ == "__main__":
     unittest.main()

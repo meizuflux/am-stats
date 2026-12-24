@@ -350,6 +350,39 @@ final class InsightPeriodPickerButton: NSButton {
 
 // MARK: - Filter pill button (reversible signal kind filter)
 
+/// Wrap whole buttons instead of compressing their custom-drawn titles.
+final class InsightFilterRow: NSView {
+    override var isFlipped: Bool { true }
+    private var rowHeight: CGFloat = 0
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: rowHeight)
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 0 else { return }
+        let gap: CGFloat = 6
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var bottom: CGFloat = 0
+        for button in subviews where !button.isHidden {
+            let size = button.intrinsicContentSize
+            if x > 0, x + size.width > bounds.width {
+                x = 0
+                y = bottom + gap
+            }
+            button.frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+            x += size.width + gap
+            bottom = max(bottom, y + size.height)
+        }
+        if rowHeight != bottom {
+            rowHeight = bottom
+            invalidateIntrinsicContentSize()
+        }
+    }
+}
+
 private final class InsightFilterPill: NSButton {
     let filterKey: String?
     var isSelectedPill = false { didSet { needsDisplay = true } }
@@ -525,6 +558,24 @@ private final class InsightTimelineChip: NSButton {
 // MARK: - Horizontal chip strip
 
 final class InsightTimelineScrollView: NSScrollView {
+    weak var selectedChip: NSView?
+    private var previousWidth: CGFloat = 0
+
+    override func layout() {
+        super.layout()
+        let width = contentView.bounds.width
+        guard width > 0, width != previousWidth else { return }
+        previousWidth = width
+        revealSelection()
+    }
+
+    func revealSelection() {
+        guard let chip = selectedChip, let documentView, chip.bounds.width > 0 else { return }
+        let rect = chip.convert(chip.bounds, to: documentView)
+        documentView.scrollToVisible(rect.insetBy(dx: -8, dy: 0))
+        reflectScrolledClipView(contentView)
+    }
+
     override func scrollWheel(with event: NSEvent) {
         guard let document = documentView,
               document.frame.width > contentView.bounds.width + 1 else {
@@ -1221,6 +1272,10 @@ final class InsightMetricView: NSView {
         ])
         if let barView {
             barView.setAccessibilityLabel("\(caption) coverage")
+            // The bar's width tracks the tile proportionally; its intrinsic 80pt
+            // width must not impose a minimum width on the whole metrics row.
+            barView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            barView.setContentHuggingPriority(.defaultLow, for: .horizontal)
             NSLayoutConstraint.activate([
                 barView.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.72),
                 barView.heightAnchor.constraint(equalToConstant: 4)
@@ -1264,6 +1319,11 @@ final class InsightCoverageCard: InsightSurfaceView {
     private let gapNoteLabel = NSTextField(labelWithString: "")
     let sourceLabel = NSTextField(labelWithString: "")
     private let divider = NSView()
+    private let sourceRow = NSView()
+    private var compactMode = false
+    private var stackTopConstraint: NSLayoutConstraint?
+    private var stackBottomConstraint: NSLayoutConstraint?
+    private let stack = NSStackView()
     private(set) var coverage: InsightCoverage?
 
     override init(frame frameRect: NSRect) {
@@ -1330,7 +1390,6 @@ final class InsightCoverageCard: InsightSurfaceView {
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let sourceRow = NSView()
         sourceRow.translatesAutoresizingMaskIntoConstraints = false
         sourceRow.addSubview(sourceIcon)
         sourceRow.addSubview(sourceLabel)
@@ -1341,7 +1400,11 @@ final class InsightCoverageCard: InsightSurfaceView {
         headGroup.spacing = 3
         headGroup.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [headGroup, metricsRow, gapNoteLabel, divider, sourceRow])
+        stack.addArrangedSubview(headGroup)
+        stack.addArrangedSubview(metricsRow)
+        stack.addArrangedSubview(gapNoteLabel)
+        stack.addArrangedSubview(divider)
+        stack.addArrangedSubview(sourceRow)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 11
@@ -1350,11 +1413,16 @@ final class InsightCoverageCard: InsightSurfaceView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
+        let topConstraint = stack.topAnchor.constraint(equalTo: topAnchor, constant: 15)
+        let bottomConstraint = stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14)
+        stackTopConstraint = topConstraint
+        stackBottomConstraint = bottomConstraint
+
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 15),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
+            topConstraint,
+            bottomConstraint,
 
             headGroup.widthAnchor.constraint(equalTo: stack.widthAnchor),
             topRow.widthAnchor.constraint(equalTo: headGroup.widthAnchor),
@@ -1386,6 +1454,24 @@ final class InsightCoverageCard: InsightSurfaceView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func setCompact(_ compact: Bool) {
+        guard compactMode != compact else { return }
+        compactMode = compact
+        eyebrowLabel.isHidden = compact
+        divider.isHidden = compact
+        sourceRow.isHidden = compact
+        stackTopConstraint?.constant = compact ? 11 : 15
+        stackBottomConstraint?.constant = compact ? -10 : -14
+        stack.spacing = compact ? 7 : 11
+        if let headGroup = stack.arrangedSubviews.first {
+            stack.setCustomSpacing(compact ? 8 : 13, after: headGroup)
+        }
+        if stack.arrangedSubviews.count > 1 {
+            stack.setCustomSpacing(compact ? 6 : 9, after: stack.arrangedSubviews[1])
+        }
+        needsLayout = true
+    }
+
     override func refreshAppearance() {
         super.refreshAppearance()
         divider.layer?.backgroundColor = resolvedCGColor(InsightsTone.hairline)
@@ -1396,7 +1482,9 @@ final class InsightCoverageCard: InsightSurfaceView {
         self.coverage = coverage
         periodLabel.stringValue = coverage.periodTitle
         rangeLabel.stringValue = coverage.rangeText
+        rangeLabel.toolTip = sourceToolTip.map { "Recorded coverage · Daily Tracks\n\($0)" } ?? "Recorded coverage · Daily Tracks"
         partialBadge.isHidden = !coverage.isPartial
+        partialBadge.toolTip = coverage.isPartial ? "Partial period: totals reflect recorded active days so far." : nil
         recordedMetric.update(caption: "Recorded", value: coverage.recordedText)
         activeMetric.update(caption: "Active days", value: coverage.activeDaysText, barFraction: coverage.activeFraction, isPartial: coverage.isPartial)
         playsMetric.update(caption: "Plays", value: coverage.playsText)
@@ -1406,8 +1494,10 @@ final class InsightCoverageCard: InsightSurfaceView {
         gapNoteLabel.textColor = coverage.activeFraction < 0.5 ? InsightsTone.partialText : InsightsTone.secondary
         sourceLabel.stringValue = sourceSummary
         sourceLabel.toolTip = sourceToolTip
+        toolTip = sourceToolTip ?? sourceSummary
         let partialSpeech = coverage.isPartial ? " (partial)" : ""
-        setAccessibilityLabel("Recorded coverage for \(coverage.periodTitle)\(partialSpeech): \(coverage.rangeText), \(coverage.recordedText) recorded, \(coverage.activeDaysText) active days, \(coverage.coverageNote), \(coverage.playsText) plays.")
+        let sourceDetail = sourceToolTip ?? sourceSummary
+        setAccessibilityLabel("Recorded coverage for \(coverage.periodTitle)\(partialSpeech): \(coverage.rangeText), \(coverage.recordedText) recorded, \(coverage.activeDaysText) active days, \(coverage.coverageNote), \(coverage.playsText) plays. Source: \(sourceDetail)")
     }
 }
 
@@ -1455,8 +1545,7 @@ final class InsightsView: NSView {
     private var rankedByPeriod: [String: [ListeningInsight]] = [:]
     private var cachedCardsByPeriod: [String: [InsightCardView]] = [:]
     private var cachedCardPeriodOrder: [String] = []
-    private let filterRow = NSStackView()
-    private var filterPills: [InsightFilterPill] = []
+    private let filterRow = InsightFilterRow()
     private let clearFilterButton = InsightReplayButton(title: "Clear filter", style: .quiet)
 
     private let titleLabel = NSTextField(labelWithString: "Listening insights")
@@ -1465,6 +1554,13 @@ final class InsightsView: NSView {
     private let sectionCountLabel = NSTextField(labelWithString: "")
     private let rankHintLabel = NSTextField(labelWithString: "Strongest signals first")
     private let contentStack = NSStackView()
+    private let sectionGroup = NSStackView()
+    private var isCompactLayout = false
+    private var contentTopConstraint: NSLayoutConstraint?
+    private var controlsTopConstraint: NSLayoutConstraint?
+    private var dividerTopConstraint: NSLayoutConstraint?
+    private var stripTopConstraint: NSLayoutConstraint?
+    private var stripBottomConstraint: NSLayoutConstraint?
 
     init(archive: ReplayArchive?, insights: [ListeningInsight], sourcePath: String?) {
         self.archive = archive
@@ -1757,10 +1853,19 @@ final class InsightsView: NSView {
         periodBar.addSubview(stripDivider)
         periodBar.addSubview(stripRow)
 
+        let controlsTop = controlsRow.topAnchor.constraint(equalTo: periodBar.topAnchor, constant: 10)
+        let dividerTop = stripDivider.topAnchor.constraint(equalTo: controlsRow.bottomAnchor, constant: 8)
+        let stripTop = stripRow.topAnchor.constraint(equalTo: stripDivider.bottomAnchor, constant: 6)
+        let stripBottom = stripRow.bottomAnchor.constraint(equalTo: periodBar.bottomAnchor, constant: -7)
+        controlsTopConstraint = controlsTop
+        dividerTopConstraint = dividerTop
+        stripTopConstraint = stripTop
+        stripBottomConstraint = stripBottom
+
         NSLayoutConstraint.activate([
             controlsRow.leadingAnchor.constraint(equalTo: periodBar.leadingAnchor, constant: 12),
             controlsRow.trailingAnchor.constraint(equalTo: periodBar.trailingAnchor, constant: -14),
-            controlsRow.topAnchor.constraint(equalTo: periodBar.topAnchor, constant: 10),
+            controlsTop,
             controlsRow.heightAnchor.constraint(equalToConstant: 32),
 
             previousButton.leadingAnchor.constraint(equalTo: controlsRow.leadingAnchor),
@@ -1777,13 +1882,13 @@ final class InsightsView: NSView {
 
             stripDivider.leadingAnchor.constraint(equalTo: periodBar.leadingAnchor, constant: 12),
             stripDivider.trailingAnchor.constraint(equalTo: periodBar.trailingAnchor, constant: -12),
-            stripDivider.topAnchor.constraint(equalTo: controlsRow.bottomAnchor, constant: 8),
+            dividerTop,
             stripDivider.heightAnchor.constraint(equalToConstant: 1),
 
             stripRow.leadingAnchor.constraint(equalTo: periodBar.leadingAnchor, constant: 12),
             stripRow.trailingAnchor.constraint(equalTo: periodBar.trailingAnchor, constant: -14),
-            stripRow.topAnchor.constraint(equalTo: stripDivider.bottomAnchor, constant: 6),
-            stripRow.bottomAnchor.constraint(equalTo: periodBar.bottomAnchor, constant: -7),
+            stripTop,
+            stripBottom,
             stripRow.heightAnchor.constraint(equalToConstant: 26),
 
             timelineBackButton.leadingAnchor.constraint(equalTo: stripRow.leadingAnchor),
@@ -1848,20 +1953,19 @@ final class InsightsView: NSView {
             rankHintLabel.centerYAnchor.constraint(equalTo: sectionRow.centerYAnchor)
         ])
 
-        filterRow.orientation = .horizontal
-        filterRow.alignment = .centerY
-        filterRow.spacing = 6
         filterRow.translatesAutoresizingMaskIntoConstraints = false
         clearFilterButton.target = self
         clearFilterButton.action = #selector(clearFilter)
         clearFilterButton.isHidden = true
 
-        let sectionGroup = NSStackView(views: [sectionRow, filterRow])
+        sectionGroup.addArrangedSubview(sectionRow)
+        sectionGroup.addArrangedSubview(filterRow)
         sectionGroup.orientation = .vertical
         sectionGroup.alignment = .leading
         sectionGroup.spacing = 9
         sectionGroup.translatesAutoresizingMaskIntoConstraints = false
         sectionRow.widthAnchor.constraint(equalTo: sectionGroup.widthAnchor).isActive = true
+        filterRow.widthAnchor.constraint(equalTo: sectionGroup.widthAnchor).isActive = true
 
         cardsStack.orientation = .vertical
         cardsStack.alignment = .leading
@@ -1881,6 +1985,9 @@ final class InsightsView: NSView {
         }
         document.addSubview(contentStack)
 
+        let contentTop = contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 18)
+        contentTopConstraint = contentTop
+
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1892,7 +1999,7 @@ final class InsightsView: NSView {
             document.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 18),
+            contentTop,
             contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
             contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
@@ -1972,7 +2079,27 @@ final class InsightsView: NSView {
         ])
     }
 
+    private func updateCompactLayout() {
+        guard missingStateView == nil, bounds.width > 0, bounds.height > 0 else { return }
+        let compact = bounds.width <= 760 || bounds.height <= 700
+        guard compact != isCompactLayout else { return }
+        isCompactLayout = compact
+        titleLabel.font = InsightType.system(compact ? 24 : 30, .bold)
+        titleLabel.toolTip = compact ? subtitleLabel.stringValue : nil
+        subtitleLabel.isHidden = compact
+        rankHintLabel.isHidden = compact
+        contentTopConstraint?.constant = compact ? 12 : 18
+        contentStack.spacing = compact ? 10 : 15
+        sectionGroup.spacing = compact ? 6 : 9
+        controlsTopConstraint?.constant = compact ? 7 : 10
+        dividerTopConstraint?.constant = compact ? 5 : 8
+        stripTopConstraint?.constant = compact ? 4 : 6
+        stripBottomConstraint?.constant = compact ? -5 : -7
+        coverageCard.setCompact(compact)
+    }
+
     override func layout() {
+        updateCompactLayout()
         super.layout()
         updateTimelineScrollAffordances()
     }
@@ -2103,18 +2230,24 @@ final class InsightsView: NSView {
             chip.isCurrent = chip.periodKey == key
         }
         if let activeChip = timelineChips.first(where: { $0.periodKey == key }) {
+            timelineScroll.selectedChip = activeChip
             timelineScroll.layoutSubtreeIfNeeded()
-            timelineScroll.contentView.scrollToVisible(activeChip.frame.insetBy(dx: -16, dy: 0))
-            timelineScroll.reflectScrolledClipView(timelineScroll.contentView)
+            timelineScroll.revealSelection()
         }
         updateTimelineScrollAffordances()
 
-        let sourceSummary = InsightPresentation.sourceSummary(
+        let through = archive?.through ?? ""
+        let throughText = InsightPresentation.formattedDate(through)
+        let countLabel = "\(allInsights.count) \(allInsights.count == 1 ? "insight" : "insights")"
+        let sourceSummary = "Through \(throughText) · \(countLabel)"
+        let provenance = InsightPresentation.sourceSummary(
             sourcePath: sourcePath,
-            through: archive?.through ?? "",
+            through: through,
             insightCount: allInsights.count
         )
-        let tooltip: String? = sourcePath.map { "\($0)\nreplay.json (recorded totals) + insights.json (derived signals)" }
+        let tooltip = sourcePath.map {
+            "\(provenance)\n\($0)\nreplay.json (recorded totals) + insights.json (derived signals)"
+        } ?? provenance
         coverageCard.update(period: period, sourceSummary: sourceSummary, sourceToolTip: tooltip)
 
         // Reset filter only if switching periods leaves the active filter with zero results across this period.
@@ -2237,11 +2370,8 @@ final class InsightsView: NSView {
     }
 
     private func rebuildFilterBar(kinds: [String], totalCount: Int) {
-        for view in filterRow.arrangedSubviews {
-            filterRow.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        filterPills = []
+        filterRow.subviews.forEach { $0.removeFromSuperview() }
+        filterRow.needsLayout = true
         guard kinds.count > 1, totalCount > 1 else {
             filterRow.isHidden = true
             return
@@ -2251,20 +2381,18 @@ final class InsightsView: NSView {
         allPill.isSelectedPill = selectedKindFilter == nil
         allPill.target = self
         allPill.action = #selector(selectFilterPill(_:))
-        filterRow.addArrangedSubview(allPill)
-        filterPills.append(allPill)
+        filterRow.addSubview(allPill)
 
         for kind in kinds {
             let pill = InsightFilterPill(title: InsightPresentation.kindLabel(kind), filterKey: kind)
             pill.isSelectedPill = selectedKindFilter == kind
             pill.target = self
             pill.action = #selector(selectFilterPill(_:))
-            filterRow.addArrangedSubview(pill)
-            filterPills.append(pill)
+            filterRow.addSubview(pill)
         }
         if selectedKindFilter != nil {
             clearFilterButton.isHidden = false
-            filterRow.addArrangedSubview(clearFilterButton)
+            filterRow.addSubview(clearFilterButton)
         } else {
             clearFilterButton.isHidden = true
         }

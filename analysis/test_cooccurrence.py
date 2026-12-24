@@ -258,6 +258,35 @@ class CooccurrenceTests(unittest.TestCase):
         self.assertGreaterEqual(net["discovery"]["replication_summary"].get("no_replication_cooccurrence", 0), 1)
         self.assertEqual(net["discovery"]["selected_not_confirmed_count"], net["discovery"]["selected"])
 
+    def test_replication_summary_classifies_zero_cooccurrence_mutually_exclusively(self) -> None:
+        events: list[SimpleNamespace] = []
+        row = 1
+        for date_iso in ["2025-01-01", "2025-01-02", "2025-01-03", "2025-01-04"]:
+            sessions = [
+                [("trk_p", "Artist P", "Library"), ("trk_q", "Artist Q", "Library")],
+                [("trk_p", "Artist P", "Library"), ("trk_q", "Artist Q", "Library")],
+                [("trk_r", "Artist R", "Library"), ("trk_s", "Artist S", "Library")],
+                [("trk_t", "Artist T", "Library"), ("trk_u", "Artist U", "Library")],
+            ]
+            chunk, row = _day_sessions(date_iso, sessions, row_start=row)
+            events.extend(chunk)
+        events.append(_event(row, _ms("2025-09-01", hour=0), track="trk_z", artist="Artist Z"))
+        result = cooccurrence.analyze_events(
+            events,
+            expected_segments=len(events),
+            expected_ms=sum(e.duration_ms for e in events),
+            run_sensitivity=False,
+        )
+        discovery = result["networks"]["artist"]["discovery"]
+        summary = discovery["replication_summary"]
+        self.assertGreaterEqual(discovery["selected"], 1)
+        self.assertEqual(summary.get("no_replication_cooccurrence"), discovery["selected"])
+        self.assertEqual(summary.get("opposite_direction", 0), 0)
+        self.assertEqual(summary.get("insufficient_replication_support", 0), 0)
+        self.assertEqual(summary.get("not_confirmed", 0), 0)
+        self.assertEqual(summary.get("confirmed", 0), 0)
+        self.assertEqual(sum(summary.values()), discovery["selected"])
+
     def test_bh_adjustment_controls_multiplicity(self) -> None:
         q = cooccurrence._bh_adjust([("a", 0.01), ("b", 0.04), ("c", 0.2)])
         self.assertAlmostEqual(q["a"], 0.03)

@@ -925,6 +925,7 @@ def stream_play_activity(
                         "album": album,
                         "artist": artist,
                         "genre": genre,
+                        "reason": primary_reason if artist is None else None,
                         "duration_ms": duration_ms,
                         "media_duration_ms": media_ms,
                         "item_type": library.clean_display(cell(row, "Item Type")) or None,

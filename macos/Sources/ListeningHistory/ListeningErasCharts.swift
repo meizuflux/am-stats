@@ -51,61 +51,6 @@ final class EraProgressBarView: NSView {
     }
 }
 
-/// Centered-zero diverging bar scaled to the driver group's largest magnitude.
-/// Retained for the app's era bar accessibility contract.
-final class EraDivergingBarView: NSView {
-    var delta: Double = 0 {
-        didSet {
-            needsDisplay = true
-            updateAccessibilityValue()
-        }
-    }
-    var maxMagnitude: Double = 1 { didSet { needsDisplay = true } }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityElement(true)
-        setAccessibilityRole(.image)
-        setAccessibilityLabel("Listening share change")
-        updateAccessibilityValue()
-    }
-
-    private func updateAccessibilityValue() {
-        setAccessibilityValue(ListeningErasPresentation.signedPoints(delta))
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: 120, height: 14)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let barHeight: CGFloat = 6
-        let y = (bounds.height - barHeight) / 2
-        EraPalette.meterTrack.setFill()
-        NSRect(x: 0, y: y, width: bounds.width, height: barHeight).fill()
-
-        let midX = bounds.midX
-        let halfWidth = max(1, bounds.width / 2 - 1)
-        let norm = maxMagnitude > 0 ? min(abs(delta) / maxMagnitude, 1) : 0
-        if norm > 0.001 {
-            let length = max(3, halfWidth * CGFloat(norm))
-            let color = delta >= 0 ? EraPalette.mint : EraPalette.coral
-            let barRect = delta >= 0
-                ? NSRect(x: midX, y: y, width: length, height: barHeight)
-                : NSRect(x: midX - length, y: y, width: length, height: barHeight)
-            color.setFill()
-            barRect.fill()
-        }
-        EraPalette.meterZero.setFill()
-        NSRect(x: midX - 0.5, y: y - 2, width: 1, height: barHeight + 4).fill()
-    }
-}
-
 /// Diverging share-change bar with a 95% confidence whisker, used in the
 /// "What changed" rows. Reads the delta as an image with a spoken value.
 final class EraDriverPlotView: NSView {
@@ -175,57 +120,5 @@ final class EraDriverPlotView: NSView {
         // Center tick on top so zero stays legible.
         EraPalette.ash.setFill()
         NSRect(x: midX - 0.5, y: bounds.midY - 7, width: 1, height: 14).fill()
-    }
-}
-
-/// Flat metric readout with an optional thin meter. Kept for the existing
-/// era metric-tile accessibility contract and reused as a compact figure.
-final class EraMetricTileView: NSView {
-    let caption: String
-    let valueLabel = NSTextField(labelWithString: "")
-    let bar: EraProgressBarView
-
-    init(caption: String, valueText: String, fraction: Double, barColor: NSColor) {
-        self.caption = caption
-        self.bar = EraProgressBarView(height: 4, fillColor: barColor, trackColor: EraPalette.meterTrack)
-        super.init(frame: .zero)
-        wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = false
-        refreshAppearance()
-
-        let captionLabel = eraLabel(caption, font: EraType.text(11.5, .medium), color: EraPalette.ash)
-        valueLabel.stringValue = valueText
-        valueLabel.font = EraType.figures(18, .semibold)
-        valueLabel.textColor = EraPalette.paper
-        valueLabel.lineBreakMode = .byTruncatingTail
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        bar.fraction = fraction
-        bar.setAccessibilityLabel("\(caption), \(valueText)")
-
-        let stack = NSStackView(views: [captionLabel, valueLabel, bar])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        stack.setCustomSpacing(7, after: valueLabel)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            captionLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
-            bar.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityLabel("\(caption), \(valueText)")
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func refreshAppearance() {
-        valueLabel.textColor = EraPalette.paper
     }
 }

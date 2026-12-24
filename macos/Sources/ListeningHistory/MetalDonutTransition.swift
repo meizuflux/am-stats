@@ -131,7 +131,9 @@ struct MetalDonutTransition: Equatable {
             return Self.firstSegment(in: fromSegments, atAngle: angle)
         }
         let progress = Float(Motion.easeOutCubic(Motion.progress(elapsed: elapsed, duration: duration)))
-        for index in toSegments.indices {
+        // The shader composites segments in ascending index order with later
+        // segments on top, so the highest matching index wins the hit test.
+        for index in toSegments.indices.reversed() {
             let span = interpolatedSpan(at: index, progress: progress)
             if span.end - span.start > 0.0001, angle >= span.start, angle <= span.end {
                 return toSegments[index].key

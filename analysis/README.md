@@ -131,6 +131,7 @@ Aggregate reports extend `inferredArtist.byBasis` with `album_metadata`, `album_
 
 Reconciled dashboard rules:
 
+- `--days-output PATH` can be supplied with `--dashboard-output` to emit day details using the same reconciled artist and genre values. The app import uses these paired outputs with export-local evidence; optional supplemental caches are not automatically applied to imports.
 - Only resolver results with status `confirmed` or `probable` fill fields missing from the observed dashboard row. Known observed artist/genre values are never overwritten.
 - Ambiguous and unresolved rows stay unchanged with null attribution where observed is null.
 - Rows are grouped and sorted deterministically exactly like `dashboard.py` (date, then artist, then genre, with nulls last). Total milliseconds and per-date totals are conserved exactly and checked before writing.
@@ -195,6 +196,12 @@ The ignored aggregate sidecar (`analysis/local/dashboard-report.json` by default
 - A positive-duration row without a usable local timestamp/offset cannot be placed in the date-keyed handoff; see the excluded local-time report.
 - An export with no included rows fails with a safe error because `endDate` would be undefined.
 - Single-user, local-only analysis: no network, no cross-user aggregation, and no personal data should be committed or logged.
+
+## Replay album context
+
+`analysis/replay.py` keeps `schemaVersion: 1` and existing all-context album rankings (`albums[].name`, `milliseconds`, `plays: null`) unchanged. Each ranked album adds optional fields `albumContextMilliseconds` and `unknownContextMilliseconds`, computed from the same eligible catalog AUDIO `PLAY_END` rows, exact cleaned album label, and local year/month period boundaries as the all-context total.
+
+Container Type is case-insensitive: `ALBUM` counts toward album context; blank and `UNKNOWN` count toward unknown context; other known contexts (for example playlists or radio) remain in the all-context total only. Album context plus unknown context never exceeds all-context milliseconds. These labels describe export playback containers, not user intent or verified container identity. When the optional `Container Type` column is absent, both fields are `null` (unavailable); when the column is present, an album with no matching rows in a context reports `0`.
 
 ## Replay insights and presentation schema
 

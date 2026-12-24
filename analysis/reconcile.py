@@ -213,14 +213,15 @@ def make_resolver(
     candidates: list[dict[str, Any]],
     *,
     infer_missing_artist: bool = True,
+    infer_missing_genre: bool = True,
     album_metadata: list[dict[str, Any]] | None = None,
 ) -> Any:
-    """Construct recording_identity.Resolver with the missing-artist tier.
+    """Construct recording_identity.Resolver with conservative inference tiers.
 
-    The inference tier is opt-in on the resolver and default-on for
-    reconciliation. Album metadata and history-only candidate sources are
-    optional extensions; older resolver doubles without those keywords still
-    work in strict mode.
+    The inference tiers are opt-in on the resolver and default-on for
+    reconciliation. Album metadata, missing-genre inference, and history-only
+    candidate sources are optional extensions; older resolver doubles without
+    those keywords still work in strict mode.
     """
     try:
         import recording_identity
@@ -234,7 +235,29 @@ def make_resolver(
                 resolver = recording_identity.Resolver(
                     candidates,
                     infer_missing_artist=infer_missing_artist,
+                    infer_missing_genre=infer_missing_genre,
                     album_metadata=album_metadata,
+                )
+            except TypeError:
+                try:
+                    resolver = recording_identity.Resolver(
+                        candidates,
+                        infer_missing_artist=infer_missing_artist,
+                        album_metadata=album_metadata,
+                    )
+                except TypeError:
+                    try:
+                        resolver = recording_identity.Resolver(
+                            candidates, infer_missing_artist=infer_missing_artist
+                        )
+                    except TypeError:
+                        resolver = recording_identity.Resolver(candidates)
+        else:
+            try:
+                resolver = recording_identity.Resolver(
+                    candidates,
+                    infer_missing_artist=infer_missing_artist,
+                    infer_missing_genre=infer_missing_genre,
                 )
             except TypeError:
                 try:
@@ -243,13 +266,6 @@ def make_resolver(
                     )
                 except TypeError:
                     resolver = recording_identity.Resolver(candidates)
-        else:
-            try:
-                resolver = recording_identity.Resolver(
-                    candidates, infer_missing_artist=infer_missing_artist
-                )
-            except TypeError:
-                resolver = recording_identity.Resolver(candidates)
     except Exception:
         raise ReconciliationError("recording_identity.Resolver failed") from None
     if not callable(getattr(resolver, "resolve", None)):
@@ -519,6 +535,7 @@ class Reconciler:
             "album": album,
             "artist": artist,
             "genre": genre,
+            "reason": event.get("reason"),
             "duration_ms": duration_ms,
             "media_duration_ms": media_duration_ms,
             "item_type": item_type if isinstance(item_type, str) else None,
@@ -587,6 +604,7 @@ def _summarize_inferred(entries: list[dict[str, Any]]) -> dict[str, Any]:
             "album_metadata": pair(),
             "album_consensus": pair(),
             "title_history": pair(),
+            "corroborated_album_conflict": pair(),
         },
     }
     filled_artist = pair()
@@ -620,6 +638,8 @@ def _summarize_inferred(entries: list[dict[str, Any]]) -> dict[str, Any]:
                     add(inferred_artist["byBasis"]["edition_album"], ms)
                 elif "album:missing" in evidence:
                     add(inferred_artist["byBasis"]["missing_album"], ms)
+                elif "album:conflict_corroborated" in evidence:
+                    add(inferred_artist["byBasis"]["corroborated_album_conflict"], ms)
                 elif "album:container_details_exact" in evidence:
                     add(inferred_artist["byBasis"]["album_metadata"], ms)
                 elif "album:consensus_exact" in evidence:
@@ -1001,6 +1021,8 @@ def run_reconciliation(
     dashboard_report_path: str | os.PathLike[str] | None = None,
     auto_supplements: bool = False,
     infer_missing_artist: bool = True,
+    infer_missing_genre: bool = True,
+    days_output_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     if auto_supplements:
         music_library_path, itunes_cache = discover_supplemental_paths(
@@ -1016,14 +1038,19 @@ def run_reconciliation(
     resolver = make_resolver(
         candidates,
         infer_missing_artist=infer_missing_artist,
+        infer_missing_genre=infer_missing_genre,
         album_metadata=album_metadata,
     )
     reconciler = Reconciler(resolver, oct28_date=oct28_date)
+    days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = (
+        {} if days_output_path is not None else None
+    )
     _payload, dashboard_report = dashboard.analyze_export(
         input_path,
         music_library_path=music_library_path,
         itunes_cache=itunes_cache,
         event_callback=reconciler.on_event,
+        days_grouped=days_grouped,
     )
     document = build_document(
         reconciler, dashboard_report, candidates, album_metadata=album_metadata
@@ -1032,6 +1059,8 @@ def run_reconciliation(
         raise ReconciliationError(
             "--dashboard-report requires --dashboard-output"
         )
+    if days_output_path is not None and dashboard_output_path is None:
+        raise ReconciliationError("--days-output requires --dashboard-output")
     outputs: list[tuple[str | os.PathLike[str], dict[str, Any]]] = [
         (output_path, document)
     ]
@@ -1063,6 +1092,48 @@ def run_reconciliation(
                 summary,
             )
         )
+    if days_grouped is not None:
+        for entry in reconciler.rows.values():
+            observed, inferred = entry["observed"], entry["inferred"]
+            artist, genre = inferred["effectiveArtist"], inferred["effectiveGenre"]
+            item_type = observed.get("item_type")
+            if artist is not None:
+                new_reason = None
+            elif item_type == "AGGREGATE_NON_CATALOG_PLAY_TIME":
+                new_reason = "non_catalog_aggregate"
+            elif item_type == "STREAM":
+                new_reason = "radio_stream"
+            else:
+                new_reason = observed["reason"]
+            if (artist, genre, new_reason) == (
+                observed["artist"],
+                observed["genre"],
+                observed["reason"],
+            ):
+                continue
+            bucket = days_grouped[observed["date"]]
+            old = (
+                observed["title"], observed["album"], observed["artist"],
+                observed["genre"], observed["reason"],
+            )
+            new = (
+                observed["title"], observed["album"], artist, genre,
+                new_reason,
+            )
+            ms = observed["duration_ms"]
+            if bucket.get(old, 0) < ms:
+                raise ReconciliationError("Day reconciliation did not match observed events")
+            bucket[old] -= ms
+            if not bucket[old]:
+                del bucket[old]
+            bucket[new] = bucket.get(new, 0) + ms
+        activity_dir = dashboard.locate_activity_dir(input_path)
+        counts, coverage = dashboard.load_daily_tracks_day_counts(
+            activity_dir / library.DAILY_TRACKS_CSV
+        )
+        outputs.append(
+            (days_output_path, dashboard.build_days_payload(days_grouped, counts, coverage))
+        )
     destinations = dashboard.write_json_outputs_atomic(outputs)
     destination = destinations[0]
     result: dict[str, Any] = {"document": document, "outputPath": destination}
@@ -1091,6 +1162,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--input", default=DEFAULT_INPUT)
     parser.add_argument("--output", default=DEFAULT_OUTPUT)
+    parser.add_argument("--days-output", default=None, metavar="PATH")
     parser.add_argument("--music-library", default=None, metavar="PATH")
     parser.add_argument("--itunes-cache", default=None, metavar="PATH")
     parser.add_argument(
@@ -1212,6 +1284,7 @@ def main(argv: list[str] | None = None) -> int:
             dashboard_report_path=args.dashboard_report,
             auto_supplements=args.auto_supplements,
             infer_missing_artist=args.infer_missing_artist,
+            days_output_path=args.days_output,
         )
     except (ReconciliationError, dashboard.DashboardError) as exc:
         print(f"reconciliation failed: {exc}", file=sys.stderr)

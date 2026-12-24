@@ -505,11 +505,11 @@ def run_network(
         q = repl_q.get(pair, 1.0)
         if rep["sessions"] == 0:
             replication_summary["no_replication_cooccurrence"] += 1
-        if rep["days"] < MIN_REPLICATION_DAYS or rep["sessions"] < MIN_REPLICATION_SESSIONS:
+        elif rep["days"] < MIN_REPLICATION_DAYS or rep["sessions"] < MIN_REPLICATION_SESSIONS:
             replication_summary["insufficient_replication_support"] += 1
-        if rep["log2_effect"] <= 0:
+        elif rep["log2_effect"] <= 0:
             replication_summary["opposite_direction"] += 1
-        if (
+        elif (
             q <= CONFIRM_Q_THRESHOLD
             and rep["log2_effect"] > 0
             and rep["days"] >= MIN_REPLICATION_DAYS

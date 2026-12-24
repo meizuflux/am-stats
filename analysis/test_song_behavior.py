@@ -148,6 +148,63 @@ class SongBehaviorTests(unittest.TestCase):
         self.assertEqual(stats["songs"], 3)
         self.assertEqual(stats["songsWithRepeats"], 2)
 
+    def test_average_listen_share_uses_only_rows_with_media_duration(self) -> None:
+        daily = [daily_row(**{"Play Count": "1"})]
+        play = [
+            play_row(**{"Play Duration Milliseconds": "180000", "Media Duration In Milliseconds": "200000"}),
+            play_row(**{"Event Start Timestamp": "2024-01-01T12:05:00Z", "Play Duration Milliseconds": "500000", "Media Duration In Milliseconds": ""}),
+            play_row(**{"Event Start Timestamp": "2024-01-01T12:10:00Z", "Play Duration Milliseconds": "400000", "Media Duration In Milliseconds": "0"}),
+        ]
+        export = self.fixture(daily, play)
+        payload, _stats = song_behavior.build_behavior(export)
+        activity = payload["songs"][0]["summary"]["playActivity"]
+        self.assertEqual(activity["segments"], 3)
+        self.assertAlmostEqual(activity["averageListenShare"], 0.9)
+        self.assertLessEqual(activity["averageListenShare"], 1.0)
+
+    def test_month_truncation_keeps_most_recent_months(self) -> None:
+        daily = []
+        for index in range(250):
+            year = 2000 + index // 12
+            month = index % 12 + 1
+            daily.append(daily_row(**{"Date Played": f"{year:04d}{month:02d}01"}))
+        export = self.fixture(daily, None)
+        payload, stats = song_behavior.build_behavior(export)
+        song = payload["songs"][0]
+        self.assertTrue(song["monthsTruncated"])
+        self.assertEqual(len(song["months"]), 240)
+        self.assertEqual(song["months"][0]["month"], "2000-11")
+        self.assertEqual(song["months"][-1]["month"], "2020-10")
+        months = [cell["month"] for cell in song["months"]]
+        self.assertEqual(months, sorted(months))
+        self.assertNotIn("2000-01", months)
+        self.assertEqual(stats["monthCells"], 240)
+        self.assertEqual(song["summary"]["totalPlays"], 250)
+        self.assertEqual(song["summary"]["activeDays"], 250)
+
+    def test_active_days_and_end_reasons_count_distinct_song_days(self) -> None:
+        daily = [
+            daily_row(**{"Date Played": "20240101"}),
+            daily_row(**{"Date Played": "20240101"}),
+            daily_row(**{"Date Played": "20240102", "End Reason Type": "TRACK_SKIPPED_FORWARDS"}),
+            daily_row(**{
+                "Date Played": "20240103",
+                "Play Count": "0",
+                "Skip Count": "0",
+                "Play Duration Milliseconds": "0",
+                "End Reason Type": "",
+            }),
+        ]
+        export = self.fixture(daily, None)
+        payload, _stats = song_behavior.build_behavior(export)
+        song = payload["songs"][0]
+        summary = song["summary"]
+        self.assertEqual(summary["activeDays"], 2)
+        self.assertEqual(summary["naturalEndDays"], 1)
+        self.assertEqual(summary["completionEvidenceDays"], 2)
+        self.assertAlmostEqual(summary["naturalEndDayRate"], 0.5)
+        self.assertEqual(song["months"][0]["naturalEndDays"], 1)
+
     def test_missing_play_activity_is_honest_and_thresholds_gate_outliers(self) -> None:
         daily = [
             daily_row(**{"Play Count": "4", "Skip Count": "2", "End Reason Type": ""}),

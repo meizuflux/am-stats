@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Metal
 
 enum MetalCaptureHelper {
@@ -45,23 +46,115 @@ enum SnapshotCapture {
         .posixPermissions: 0o600
     ]
 
+    private static func posixError(_ code: Int32) -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+
     static func preparePrivateDirectory(_ url: URL) throws {
         let fileManager = FileManager.default
+        let target = url.standardizedFileURL
         var isDirectory: ObjCBool = false
-        let exists = fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory)
-        if exists && !isDirectory.boolValue {
-            throw CocoaError(.fileWriteFileExists)
+        if fileManager.fileExists(atPath: target.path, isDirectory: &isDirectory) {
+            guard isDirectory.boolValue else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            try fileManager.setAttributes(privateDirectoryAttributes, ofItemAtPath: target.path)
+            return
         }
-        if !exists {
-            try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+
+        // Collect every missing path component and create each one owner-only
+        // from the moment it exists (including intermediate directories).
+        var missing: [URL] = []
+        var cursor = target
+        while !fileManager.fileExists(atPath: cursor.path) {
+            missing.append(cursor)
+            let parent = cursor.deletingLastPathComponent()
+            if parent.path == cursor.path { break }
+            cursor = parent
         }
-        // Only the explicit capture directory itself is restricted to owner-only.
-        try fileManager.setAttributes(privateDirectoryAttributes, ofItemAtPath: url.path)
+        for directory in missing.reversed() {
+            try createPrivateDirectory(directory)
+        }
+        try fileManager.setAttributes(privateDirectoryAttributes, ofItemAtPath: target.path)
+    }
+
+    private static func createPrivateDirectory(_ url: URL) throws {
+        let path = url.path
+        let created = path.withCString { mkdir($0, 0o700) }
+        if created != 0 {
+            let code = errno
+            if code == EEXIST {
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+                   isDirectory.boolValue {
+                    try FileManager.default.setAttributes(
+                        privateDirectoryAttributes,
+                        ofItemAtPath: path
+                    )
+                    return
+                }
+                throw CocoaError(.fileWriteFileExists)
+            }
+            throw posixError(code)
+        }
+        if path.withCString({ chmod($0, 0o700) }) != 0 {
+            throw posixError(errno)
+        }
     }
 
     static func writePrivatePNG(_ data: Data, to url: URL) throws {
-        try data.write(to: url, options: [.atomic])
-        try FileManager.default.setAttributes(privateFileAttributes, ofItemAtPath: url.path)
+        let target = url.standardizedFileURL
+        let directory = target.deletingLastPathComponent()
+        let tempURL = directory.appendingPathComponent(
+            ".\(target.lastPathComponent).\(UUID().uuidString).tmp"
+        )
+        let tempPath = tempURL.path
+        let tempCString = tempPath.withCString { strdup($0) }
+        guard let tempCString else { throw posixError(ENOMEM) }
+        defer { free(tempCString) }
+        let targetCString = strdup(target.path)
+        guard let targetCString else { throw posixError(ENOMEM) }
+        defer { free(targetCString) }
+
+        let descriptor = open(tempCString, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard descriptor >= 0 else { throw posixError(errno) }
+        var closed = false
+        func cleanup() {
+            if !closed {
+                _ = close(descriptor)
+                closed = true
+            }
+            _ = unlink(tempCString)
+        }
+        do {
+            try data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    return
+                }
+                var offset = 0
+                while offset < rawBuffer.count {
+                    let written = write(descriptor, base.advanced(by: offset), rawBuffer.count - offset)
+                    if written < 0 {
+                        if errno == EINTR { continue }
+                        throw posixError(errno)
+                    }
+                    if written == 0 { throw posixError(EIO) }
+                    offset += written
+                }
+            }
+            if fchmod(descriptor, 0o600) != 0 { throw posixError(errno) }
+            if close(descriptor) != 0 {
+                closed = true
+                throw posixError(errno)
+            }
+            closed = true
+            if rename(tempCString, targetCString) != 0 {
+                throw posixError(errno)
+            }
+        } catch {
+            cleanup()
+            throw error
+        }
     }
 
     static func capture(

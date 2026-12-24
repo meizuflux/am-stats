@@ -239,22 +239,66 @@ final class ReplayRankPanel: ReplayPanelView {
         case .tracks: heading = "Top tracks"
         default: heading = "Top albums"
         }
-        let summary = ranking.items.map { "\($0.rank), \($0.name), \($0.durationText)" }.joined(separator: "; ")
-        setAccessibilityLabel("\(heading). \(summary)")
-        toolTip = ranking.items.map { "\($0.rank). \($0.name) — \($0.durationText)" }.joined(separator: "\n")
+        let isAlbums = kind == .albums
+        let summary = ranking.items.map { item in
+            isAlbums
+                ? "\(item.rank), \(item.name), \(item.albumContextRowAccessibilityText)"
+                : "\(item.rank), \(item.name), \(item.durationText)"
+        }.joined(separator: "; ")
+        if isAlbums {
+            setAccessibilityLabel("\(heading). \(summary). \(ReplayRanking.albumContextNote)")
+            let lines = ranking.items.map { item -> String in
+                var line = "\(item.rank). \(item.name) — all contexts \(item.durationText), \(item.albumContextAccessibilityText)"
+                if let unknown = item.unknownContextAccessibilityText { line += ", \(unknown)" }
+                return line
+            }
+            toolTip = (lines + ["", ReplayRanking.albumContextNote]).joined(separator: "\n")
+        } else {
+            setAccessibilityLabel("\(heading). \(summary)")
+            toolTip = ranking.items.map { "\($0.rank). \($0.name) — \($0.durationText)" }.joined(separator: "\n")
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    static func albumTrailingWidth(panelWidth: CGFloat) -> CGFloat {
+        min(180, max(150, panelWidth * 0.42))
+    }
+
+    static func albumContextLine(for item: ReplayRankItem, stacked: Bool) -> String? {
+        guard item.albumContextDisplayText.isEmpty == false else { return nil }
+        if stacked, item.unknownContextDisplayText != nil {
+            return nil
+        }
+        if let unknown = item.unknownContextDisplayText {
+            return "\(item.albumContextDisplayText) · \(unknown)"
+        }
+        return item.albumContextDisplayText
+    }
+
+    /// Shrinks the combined album/unknown line just enough to stay fully
+    /// visible inside the trailing column at compact panel widths.
+    static func fittedAlbumFont(_ text: String, maxWidth: CGFloat, maximum: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let minimum: CGFloat = 8
+        var size = maximum
+        while size > minimum {
+            let font = ReplayType.font(size, weight)
+            if ReplayDraw.textSize(text, font: font, maxWidth: maxWidth).width <= maxWidth { return font }
+            size -= 0.5
+        }
+        return ReplayType.font(minimum, weight)
+    }
+
     override func drawPanelContent() {
         let w = bounds.width, h = bounds.height
         let pad = ReplayPlate.padX
+        let isAlbums = kind == .albums
         let heading: String
         let detail: String
         switch kind {
         case .artists: heading = "Top artists"; detail = "by listening time"
         case .tracks: heading = "Top tracks"; detail = "by listening time"
-        default: heading = "Top albums"; detail = "by detailed minutes"
+        default: heading = "Top albums"; detail = "all-context Play Activity"
         }
         let listTop = ReplayPlate.drawHeading(heading, detail: detail, in: bounds, y: 20)
 
@@ -266,15 +310,20 @@ final class ReplayRankPanel: ReplayPanelView {
             return
         }
 
-        let listBottom: CGFloat = 16
+        let albumFooterH: CGFloat = isAlbums ? 32 : 0
+        let listBottom: CGFloat = 16 + albumFooterH
         let available = max(40, h - listTop - listBottom)
         let rowH = min(66, available / CGFloat(items.count))
         let maxMs = max(1, items[0].milliseconds)
-        let trailingW: CGFloat = min(108, max(78, w * 0.22))
+        let trailingW: CGFloat = isAlbums ? Self.albumTrailingWidth(panelWidth: w) : min(108, max(78, w * 0.22))
         let rankW: CGFloat = 26
         let nameX = pad + rankW
         let nameW = max(60, w - nameX - trailingW - pad - 12)
         let ease = 1 - pow(1 - CGFloat(revealProgress), 3)
+        let albumLineFont = ReplayType.font(10.5, .medium)
+        let unknownLineFont = ReplayType.font(10, .regular)
+        let albumLineH = ceil(albumLineFont.ascender - albumLineFont.descender + albumLineFont.leading)
+        let unknownLineH = ceil(unknownLineFont.ascender - unknownLineFont.descender + unknownLineFont.leading)
 
         for (index, item) in items.enumerated() {
             let rowY = listTop + CGFloat(index) * rowH
@@ -317,16 +366,43 @@ final class ReplayRankPanel: ReplayPanelView {
                 NSBezierPath(roundedRect: fillRect, xRadius: barH / 2, yRadius: barH / 2).fill()
             }
 
-            // Trailing duration and plays, right aligned.
+            // Trailing duration and plays (or album context), right aligned.
             let trailingX = w - pad - trailingW
             let durationFont = ReplayType.digits(13, isTop ? .semibold : .medium)
             let durH = ceil(durationFont.ascender - durationFont.descender + durationFont.leading)
-            let trailingBlockH = (ranking.showsPlays && item.playsText != nil) ? durH + 15 : durH
+            let unknownLine = isAlbums ? item.unknownContextDisplayText : nil
+            let stackUnknown = unknownLine != nil && rowH >= 48
+            let albumLine = isAlbums ? item.albumContextDisplayText : nil
+            var trailingBlockH: CGFloat
+            if isAlbums {
+                trailingBlockH = durH + 1 + albumLineH
+                if stackUnknown { trailingBlockH += 1 + unknownLineH }
+            } else {
+                trailingBlockH = (ranking.showsPlays && item.playsText != nil) ? durH + 15 : durH
+            }
             let trailingTop = rowY + max(3, floor((rowH - 1 - trailingBlockH) / 2))
             ReplayDraw.draw(ReplayDraw.attributed(item.durationText, font: durationFont,
                                                   color: ReplayPalette.ink, alignment: .right),
                             in: CGRect(x: trailingX, y: trailingTop, width: trailingW, height: durH + 2))
-            if ranking.showsPlays, let playsText = item.playsText {
+            if isAlbums, let albumLine {
+                let albumY = trailingTop + durH + 1
+                if stackUnknown, let unknownLine {
+                    ReplayDraw.draw(ReplayDraw.attributed(albumLine, font: albumLineFont,
+                                                          color: ReplayPalette.secondary, alignment: .right),
+                                    in: CGRect(x: trailingX, y: albumY, width: trailingW, height: albumLineH + 2))
+                    ReplayDraw.draw(ReplayDraw.attributed(unknownLine, font: unknownLineFont,
+                                                          color: ReplayPalette.tertiary, alignment: .right),
+                                    in: CGRect(x: trailingX, y: albumY + albumLineH + 1, width: trailingW, height: unknownLineH + 2))
+                } else {
+                    let text = Self.albumContextLine(for: item, stacked: false) ?? albumLine
+                    let fitted = Self.fittedAlbumFont(text, maxWidth: trailingW, maximum: 10.5, weight: .medium)
+                    let fittedH = ceil(fitted.ascender - fitted.descender + fitted.leading)
+                    ReplayDraw.draw(ReplayDraw.attributed(text, font: fitted,
+                                                          color: ReplayPalette.secondary, alignment: .right,
+                                                          lineBreak: .byClipping),
+                                    in: CGRect(x: trailingX, y: albumY, width: trailingW, height: fittedH + 2))
+                }
+            } else if ranking.showsPlays, let playsText = item.playsText {
                 ReplayDraw.draw(ReplayDraw.attributed(playsText, font: ReplayType.font(11, .regular),
                                                       color: ReplayPalette.tertiary, alignment: .right),
                                 in: CGRect(x: trailingX, y: trailingTop + durH + 1, width: trailingW, height: 15))
@@ -334,6 +410,22 @@ final class ReplayRankPanel: ReplayPanelView {
 
             if index < items.count - 1 {
                 ReplayDraw.rule(in: CGRect(x: pad, y: dividerY, width: w - pad * 2, height: 1), color: ReplayPalette.ruleSoft)
+            }
+        }
+
+        if isAlbums {
+            let footLines = [
+                "Album context: recorded Container Type, not user intent.",
+                "Not exact Apple Replay; albums matched by title."
+            ]
+            let footWidth = max(60, w - pad * 2)
+            let fitted = footLines.map { Self.fittedAlbumFont($0, maxWidth: footWidth, maximum: 10.5, weight: .regular) }
+            let footH = ceil((fitted.map { $0.ascender - $0.descender + $0.leading }.max() ?? 12))
+            let footY = h - ReplayPlate.padBottom - footH * 2 - 1
+            for (lineIndex, line) in footLines.enumerated() {
+                ReplayDraw.drawLine(line, font: fitted[lineIndex], color: ReplayPalette.tertiary,
+                                    in: CGRect(x: pad, y: footY + CGFloat(lineIndex) * footH, width: footWidth, height: footH + 1),
+                                    alignment: .left, lineBreak: .byClipping)
             }
         }
     }

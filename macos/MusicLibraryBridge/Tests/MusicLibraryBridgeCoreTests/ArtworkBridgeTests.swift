@@ -32,6 +32,11 @@ private func temporaryDirectory() -> URL {
         .appendingPathComponent("artwork-bridge-tests-\(UUID().uuidString)", isDirectory: true)
 }
 
+private func posixPermissions(_ url: URL) throws -> Int {
+    let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+    return (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+}
+
 @Test func artworkKeyNormalizationMatchesDocumentedVectors() {
     #expect(ArtworkKey.normalize("  Example \t  Album \n") == "example album")
     #expect(ArtworkKey.albumArtist(album: "  ", artist: "Artist") == nil)
@@ -166,6 +171,27 @@ private func temporaryDirectory() -> URL {
 
     let catalogKey = try #require(ArtworkKey.catalogID("123456"))
     #expect(manifest.index.catalogId[catalogKey] == albumEntryID)
+}
+
+@Test func ensurePrivateDirectoryHardensExistingDirectories() throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let output = root.appendingPathComponent("artwork", isDirectory: true)
+    let images = output.appendingPathComponent("images", isDirectory: true)
+    try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: output.path)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: images.path)
+    #expect(try posixPermissions(output) & 0o777 == 0o755)
+    #expect(try posixPermissions(images) & 0o777 == 0o755)
+
+    try ArtworkExporter.ensurePrivateDirectory(output)
+    #expect(try posixPermissions(output) & 0o777 == 0o700)
+    #expect(try posixPermissions(images) & 0o777 == 0o755)
+
+    // Export also hardens pre-existing output and images directories.
+    _ = try ArtworkExporter.export(items: [], to: output)
+    #expect(try posixPermissions(output) & 0o777 == 0o700)
+    #expect(try posixPermissions(images) & 0o777 == 0o700)
 }
 
 @Test func exporterCountsCorruptArtworkAndWritesEmptyManifest() throws {

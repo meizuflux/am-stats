@@ -95,69 +95,25 @@ struct ArtworkCatalogIndex: Sendable {
     }
 }
 
-private actor ArtworkCatalogIndexCache {
-    static let shared = ArtworkCatalogIndexCache()
+private enum ArtworkCatalogIndexCache {
+    static let shared = FileStampedLoadCache<ArtworkCatalogIndex>()
+}
 
-    struct CacheKey: Equatable, Sendable {
-        let path: String
-        let modifiedAt: Date?
-        let fileSize: UInt64?
-        let fileNumber: UInt64?
-    }
-
-    private var cachedKey: CacheKey?
-    private var cachedIndex: ArtworkCatalogIndex?
-
-    var cachedEntryCount: Int { cachedIndex == nil ? 0 : 1 }
-
-    func clear() {
-        cachedKey = nil
-        cachedIndex = nil
-    }
-
-    private func cacheKey(for fileURL: URL) -> CacheKey? {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: fileURL.path),
-              let attrs = try? fm.attributesOfItem(atPath: fileURL.path) else { return nil }
-        return CacheKey(
-            path: fileURL.path,
-            modifiedAt: attrs[.modificationDate] as? Date,
-            fileSize: attrs[.size] as? UInt64,
-            fileNumber: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
-        )
-    }
-
+extension FileStampedLoadCache where Value == ArtworkCatalogIndex {
     func load(fileURL: URL) async -> ArtworkCatalogIndex? {
-        if Task.isCancelled { return nil }
-        guard let key = cacheKey(for: fileURL) else {
-            cachedKey = nil
-            cachedIndex = nil
-            return nil
-        }
-        if key == cachedKey, let cachedIndex { return cachedIndex }
-        cachedKey = nil
-        cachedIndex = nil
-
-        let result = await Task.detached(priority: .utility) { () -> ArtworkCatalogIndex? in
-            if Task.isCancelled { return nil }
-            guard let data = try? Data(contentsOf: fileURL) else { return nil }
-            guard let archive = SongsArchive.decode(data) else { return nil }
+        let outcome = await load(
+            fileURL: fileURL,
+            priority: .utility,
+            stampChangePolicy: .discard
+        ) { data, fileURL -> HandoffLoadOutcome<ArtworkCatalogIndex> in
+            guard let archive = SongsArchive.decode(data) else { return .invalid }
             guard HandoffContract.throughCompatibleWithDashboard(archive.through, inDirectoryOf: fileURL) else {
-                return nil
+                return .invalid
             }
-            if Task.isCancelled { return nil }
-            return ArtworkCatalogIndex(songs: archive.songs)
-        }.value
-
-        if Task.isCancelled { return nil }
-        guard let currentKey = cacheKey(for: fileURL), currentKey == key else { return result }
-        if let result {
-            cachedKey = key
-            cachedIndex = result
-        } else {
-            cachedKey = nil
-            cachedIndex = nil
+            if Task.isCancelled { return .cancelled }
+            return .loaded(ArtworkCatalogIndex(songs: archive.songs))
         }
-        return result
+        if case let .loaded(index) = outcome { return index }
+        return nil
     }
 }

@@ -156,6 +156,10 @@ enum DayDetailReasonPresentation {
             return "Reason not recorded"
         }
         switch trimmed {
+        case "non_catalog_aggregate":
+            return "Non-catalog aggregate"
+        case "radio_stream":
+            return "Radio or live stream"
         case "missing_title_or_album":
             return "Missing title or album"
         case "not_in_library":

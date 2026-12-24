@@ -496,6 +496,8 @@ class MetricTests(unittest.TestCase):
         self.assertIn("listedArtists=6; artistCount=100", row["evidence"])
         self.assertIn("48%", row["title"])
         self.assertIn("denominator remains the full period milliseconds", row["detail"])
+        labels = [metric["label"] for metric in row["presentation"]["metrics"]]
+        self.assertIn("Top 5 share", labels)
 
     def test_top_five_fewer_than_five(self):
         p = period(
@@ -509,6 +511,9 @@ class MetricTests(unittest.TestCase):
         self.assertIn("topFiveMs=10000; periodMs=20000; sharePct=50.00", row["evidence"])
         self.assertIn("Only 3 artists", row["detail"])
         self.assertIn("3 retained artists", row["title"])
+        labels = [metric["label"] for metric in row["presentation"]["metrics"]]
+        self.assertIn("Top 3 share", labels)
+        self.assertNotIn("Top 5 share", labels)
 
     def test_top_artist_tie_uses_alphabetical_order(self):
         p = period(
@@ -915,6 +920,18 @@ class NewDescriptiveKindTests(unittest.TestCase):
         data = insights.generate_insights(archive([y2024, y2025, annual, annual_prior]))
         self.assertFalse(by_kind_period(data, "year_over_year", "2025"))
 
+    def test_year_over_year_leap_detail_reports_prior_window_length(self):
+        prior = full_month("2023-02", 20 * HOUR_MS)
+        current = full_month("2024-02", 30 * HOUR_MS)
+        data = insights.generate_insights(archive([prior, current]))
+        row = by_kind_period(data, "year_over_year", "2024-02")[0]
+        self.assertIn("windowDays=29; priorWindowDays=28", row["evidence"])
+        self.assertIn(
+            "29 calendar days in February 2024 versus 28 calendar days in February 2023",
+            row["detail"],
+        )
+        self.assertNotIn("29 calendar days on each side", row["detail"])
+
 
 class DedupAndScoringTests(unittest.TestCase):
     def candidate(self, kind, period_key, support, effect, *, title=None, detail=None, comparison=None):
@@ -1075,6 +1092,8 @@ class ValidationAndCliTests(unittest.TestCase):
         mutate(lambda d: d.update(through="2025-02-30"))
         mutate(lambda d: d["periods"][0].update(key="2025-13"))
         mutate(lambda d: d["periods"][0].update(key="25-01"))
+        mutate(lambda d: d["periods"][0].update(key="0000"))
+        mutate(lambda d: d["periods"][0].update(key="0000-01"))
         mutate(lambda d: d["periods"][1].update(key="2025-01"))
         mutate(lambda d: d["periods"][0].update(firstDay="2025-01-02"))
         mutate(lambda d: d["periods"][0].update(lastDay="2025-03-01"))
@@ -1088,6 +1107,27 @@ class ValidationAndCliTests(unittest.TestCase):
         mutate(lambda d: d["periods"][0]["albums"].append({"name": "Bad", "milliseconds": 5, "plays": -1}))
         mutate(lambda d: d["periods"][0].pop("daily"))
         mutate(lambda d: d.update(periods=[]))
+
+    def test_year_zero_period_key_is_clean_archive_error(self):
+        data = self.simple_archive()
+        data["periods"][0]["key"] = "0000"
+        with self.assertRaises(insights.ArchiveError) as caught:
+            insights.validate_archive(data)
+        self.assertEqual(str(caught.exception), "invalid period key")
+        with self.assertRaises(insights.ArchiveError):
+            insights.calendar_bounds("0000")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "replay.json"
+            output = root / "insights.json"
+            source.write_text(json.dumps(data), encoding="utf-8")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = insights.main(["--input", str(source), "--output", str(output)])
+            self.assertEqual(code, 2)
+            self.assertIn("error: invalid period key", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            self.assertFalse(output.exists())
 
     def test_validation_accepts_partial_and_null_streak(self):
         data = self.simple_archive()
@@ -1124,10 +1164,6 @@ class ValidationAndCliTests(unittest.TestCase):
                 insights.os.replace = original
             self.assertEqual(target.read_text(encoding="utf-8"), "old")
             self.assertEqual([p.name for p in root.iterdir()], ["insights.json"])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PresentationPayloadTests(unittest.TestCase):
@@ -1451,3 +1487,7 @@ class PresentationPayloadTests(unittest.TestCase):
             [(r["id"], r["score"]) for r in data["insights"]],
             [(r["id"], r["score"]) for r in again["insights"]],
         )
+
+
+if __name__ == "__main__":
+    unittest.main()

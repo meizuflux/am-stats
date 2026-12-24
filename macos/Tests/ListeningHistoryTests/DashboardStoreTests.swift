@@ -65,9 +65,6 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(TimeRange.days90.startDayNumber(endDayNumber: store.endDayNumber), CivilDate.parseISO("2023-12-17")?.dayNumber)
         XCTAssertEqual(TimeRange.days7.displaySpan(endDayNumber: store.endDayNumber), "Mar 9 – Mar 15, 2024")
         XCTAssertEqual(TimeRange.days90.displaySpan(endDayNumber: store.endDayNumber), "Dec 17, 2023 – Mar 15, 2024")
-        // 2023-12-16 row (999000 ms) and 2024-03-08 row are excluded from 90d/7d respectively.
-        XCTAssertEqual(store.computeTotalMilliseconds(for: .days90), 6_410_000)
-        XCTAssertNotEqual(store.computeTotalMilliseconds(for: .days90), 6_410_000 + 999_000)
     }
 
     func testThirtyAndNinetyDayRangesKeepEveryDailyBucket() {

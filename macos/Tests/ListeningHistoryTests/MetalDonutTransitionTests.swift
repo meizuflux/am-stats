@@ -75,6 +75,23 @@ final class MetalDonutTransitionTests: XCTestCase {
         XCTAssertEqual(end.segments.filter { $0.end - $0.start > 0.0001 }, [range("keep", 0, 1.5), range("new", 1.5, 2)])
     }
 
+    func testSegmentKeyPrefersTopmostOverlappingInterpolatedSegment() {
+        // Keys reorder across segments, so their interpolated spans overlap mid-transition.
+        let transition = MetalDonutTransition(
+            fromSegments: [range("a", 0, 1), range("b", 1, 2)],
+            toSegments: [range("b", 0, 1), range("a", 1, 2)],
+            startTime: 0,
+            duration: 1
+        )
+        let mid = transition.sample(at: 0.5)
+        XCTAssertEqual(mid.segments.map(\.key), ["b", "a"])
+        // At elapsed 0.5 the eased progress overlaps b (0.125...1.125) and a (0.875...1.875).
+        // The shader composites later indices on top, so the topmost segment wins.
+        XCTAssertEqual(transition.segmentKey(atAngle: 1.0, at: 0.5), "a")
+        XCTAssertEqual(transition.segmentKey(atAngle: 0.5, at: 0.5), "b")
+        XCTAssertEqual(transition.segmentKey(atAngle: 1.5, at: 0.5), "a")
+    }
+
     func testInterruptedTransitionStartsAtPresentedStateWithoutJump() {
         let first = MetalDonutTransition(
             fromSegments: [range("a", 0, 1), range("b", 1, 2)],

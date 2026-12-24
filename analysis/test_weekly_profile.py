@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -417,6 +419,22 @@ class WeeklyProfileTest(unittest.TestCase):
         ):
             with self.assertRaises(weekly_profile.WeeklyProfileError):
                 weekly_profile.build_profile(events, **kwargs)
+
+    def test_main_missing_input_is_clean_exit_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stderr = io.StringIO()
+            out_dir = Path(tmp) / "out"
+            with contextlib.redirect_stderr(stderr):
+                code = weekly_profile.main(
+                    [
+                        "--input", str(Path(tmp) / "does-not-exist"),
+                        "--out-dir", str(out_dir),
+                    ]
+                )
+            self.assertEqual(code, 2)
+            self.assertIn("weekly_profile: error:", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            self.assertFalse(out_dir.exists())
 
 
 if __name__ == "__main__":

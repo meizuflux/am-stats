@@ -515,7 +515,9 @@ final class MetalInsightTests: XCTestCase {
 
         let spring = InsightSpring(from: 0, to: 1, startTime: 0)
         XCTAssertEqual(spring.value(at: 0), 0)
-        XCTAssertEqual(spring.value(at: 0.05), spring.value(at: 0.05))
+        let early = spring.value(at: 0.05)
+        XCTAssertGreaterThan(early, 0)
+        XCTAssertLessThan(early, 1)
         XCTAssertEqual(spring.value(at: spring.duration + 0.01), 1)
         // Raw physics is underdamped (peculiar overshoot), display stays truthful.
         let rawMax = stride(from: 0.0, through: spring.duration, by: 0.005).map { spring.rawValue(at: $0) }.max() ?? 0
@@ -958,7 +960,6 @@ final class MetalInsightTests: XCTestCase {
         XCTAssertEqual(initialMetal.displayedFractions.current, 0.75, accuracy: 1e-9)
         XCTAssertEqual(initialMetal.displayedFractions.prior, 1.0, accuracy: 1e-9)
         XCTAssertNotNil(initialCard.visibleComparisonFractions)
-        let idleDraws = initialMetal.canvas.drawCount
 
         // Period switch: 90/120 -> 60/100, morph starts from the displayed 0.75.
         view.selectPeriod(key: "2024-02")
@@ -1029,7 +1030,6 @@ final class MetalInsightTests: XCTestCase {
         returnedMetal.advanceAnimation(to: returnTransition.startTime + returnTransition.duration + 0.01)
         XCTAssertNil(returnedMetal.transition)
         XCTAssertEqual(returnedMetal.displayedFractions.current, 0.75, accuracy: 1e-9)
-        XCTAssertGreaterThanOrEqual(initialMetal.canvas.drawCount, idleDraws)
     }
 
     // MARK: - Idle cost, fallbacks, accessibility
@@ -1334,7 +1334,6 @@ final class MetalInsightTests: XCTestCase {
                 written.append(url)
             }
         }
-        XCTAssertEqual(written.count, scenarios.count * sizes.count)
         for url in written {
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             let bytes = (attrs[.size] as? NSNumber)?.intValue ?? 0

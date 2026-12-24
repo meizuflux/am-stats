@@ -126,8 +126,12 @@ def write_outputs_atomic(
 
     Every payload is staged to a unique owner-only same-directory temporary
     file, flushed and fsynced. Destinations are replaced only after all temps
-    are ready. On failure temps are removed and destinations already replaced
-    by this call are unlinked, so no partial private output set remains.
+    are ready; any pre-existing destinations are first moved to unique
+    same-directory backups. On failure, already-replaced destinations are
+    restored from their backups (or unlinked when newly created) and all
+    temps/backups are cleaned up, so the previous output set is preserved and
+    no partial private output set remains. Backups are removed only after the
+    entire replace phase succeeds.
     """
     planned: list[tuple[Path, Path, int]] = []
     destinations: list[Path] = []
@@ -159,22 +163,56 @@ def write_outputs_atomic(
                 if descriptor != -1:
                     os.close(descriptor)
             os.chmod(temporary, PRIVATE_FILE_MODE)
-        replaced: list[Path] = []
+        committed: list[tuple[Path, Path | None]] = []
         try:
             for destination, temporary, _ in planned:
-                os.replace(temporary, destination)
+                backup: Path | None = None
+                if destination.exists():
+                    backup_fd, backup_name = tempfile.mkstemp(
+                        prefix=f".{destination.name}.",
+                        suffix=".bak",
+                        dir=str(destination.parent),
+                    )
+                    os.close(backup_fd)
+                    backup = Path(backup_name)
+                    try:
+                        os.replace(destination, backup)
+                    except BaseException:
+                        try:
+                            backup.unlink()
+                        except OSError:
+                            pass
+                        raise
+                try:
+                    os.replace(temporary, destination)
+                except BaseException:
+                    if backup is not None:
+                        try:
+                            os.replace(backup, destination)
+                        except OSError:
+                            pass
+                    raise
+                committed.append((destination, backup))
                 try:
                     os.chmod(destination, PRIVATE_FILE_MODE)
                 except OSError:
                     pass
-                replaced.append(destination)
         except BaseException:
-            for destination in replaced:
+            for destination, backup in reversed(committed):
                 try:
-                    destination.unlink()
+                    if backup is not None:
+                        os.replace(backup, destination)
+                    else:
+                        destination.unlink()
                 except OSError:
                     pass
             raise
+        for _, backup in committed:
+            if backup is not None:
+                try:
+                    backup.unlink()
+                except OSError:
+                    pass
         for directory in {p.parent for p in destinations}:
             _fsync_directory(directory)
     except BaseException:

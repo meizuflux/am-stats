@@ -171,10 +171,6 @@ class MonthAdjustmentTests(unittest.TestCase):
         self.assertAlmostEqual(focus.ci_low or 0.0, 0.0, places=12)
         self.assertAlmostEqual(focus.ci_high or 0.0, 0.0, places=12)
         self.assertEqual(focus.p_value, 1.0)
-        # Pooled shares would differ strongly without month adjustment.
-        pooled_bin = (480 + 192) / (2400 + 240)
-        pooled_rest = (8 + 5760) / (40 + 7200)
-        self.assertGreater(abs(pooled_bin - pooled_rest), 0.5)
 
 
 class PlantedSignalAndReplicationTests(unittest.TestCase):

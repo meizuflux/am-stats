@@ -5,24 +5,6 @@ import XCTest
 
 @MainActor
 final class MetalChartViewBehaviorTests: XCTestCase {
-    private func bucket(_ key: String, _ milliseconds: Int64) -> ChartBucket {
-        ChartBucket(
-            key: key,
-            isoStart: key,
-            isoEnd: key,
-            shortLabel: key,
-            weekdayLabel: key,
-            tooltipLabel: "Synthetic \(key)",
-            milliseconds: milliseconds,
-            minutes: Int(milliseconds / 60_000),
-            topArtist: "Synthetic",
-            topArtistMilliseconds: milliseconds,
-            topArtistMinutes: Int(milliseconds / 60_000),
-            artistCount: milliseconds > 0 ? 1 : 0,
-            hasUnknownArtist: false
-        )
-    }
-
     private func genre(_ key: String, _ name: String, _ milliseconds: Int64) -> GenreStat {
         GenreStat(
             index: 0,
@@ -38,23 +20,6 @@ final class MetalChartViewBehaviorTests: XCTestCase {
             isUnknown: false,
             memberCount: 1
         )
-    }
-
-    private func host(_ view: NSView, size: NSSize) -> NSWindow {
-        _ = NSApplication.shared
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        let container = FlippedView(frame: NSRect(origin: .zero, size: size))
-        view.frame = NSRect(origin: .zero, size: size)
-        container.addSubview(view)
-        window.contentView = container
-        window.orderFrontRegardless()
-        return window
     }
 
     private func applyBar(_ chart: MetalBarChartView, _ series: [ChartBucket]) {
@@ -77,7 +42,7 @@ final class MetalChartViewBehaviorTests: XCTestCase {
 
     func testBarHiddenChartDefersRedrawUntilUnhidden() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 400, height: 200))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 400, height: 200))
         chart.isHidden = true
         chart.mtkView.needsDisplay = false
         let requests = chart.redrawRequestCount
@@ -94,7 +59,7 @@ final class MetalChartViewBehaviorTests: XCTestCase {
 
     func testDonutHiddenChartDefersRedrawUntilUnhidden() {
         let chart = MetalDonutChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 300, height: 300))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 300, height: 300))
         chart.isHidden = true
         chart.mtkView.needsDisplay = false
         let requests = chart.redrawRequestCount
@@ -111,7 +76,7 @@ final class MetalChartViewBehaviorTests: XCTestCase {
 
     func testSameSizeLayoutAndUnchangedUpdateDoNotRequestExtraDraws() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 400, height: 200))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 400, height: 200))
         let series = [bucket("a", 60_000), bucket("b", 120_000)]
         chart.layout()
         applyBar(chart, series)
@@ -132,7 +97,7 @@ final class MetalChartViewBehaviorTests: XCTestCase {
 
     func testDonutSameSizeLayoutAndUnchangedUpdateDoNotRequestExtraDraws() {
         let chart = MetalDonutChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 300, height: 300))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 300, height: 300))
         let genres = [genre("metal", "Metal", 60_000), genre("rock", "Rock", 120_000)]
         chart.layout()
         applyDonut(chart, genres)
@@ -153,7 +118,7 @@ final class MetalChartViewBehaviorTests: XCTestCase {
 
     func testHidingDuringTransitionSettlesToExactDestinationWithoutLink() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 400, height: 200))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 400, height: 200))
         chart.animationsEnabledForTesting = true
         applyBar(chart, [bucket("a", 60_000), bucket("b", 120_000)])
         let final = [bucket("a", 300_000), bucket("b", 0)]
@@ -169,7 +134,7 @@ final class MetalChartViewBehaviorTests: XCTestCase {
 
     func testHidingDonutDuringTransitionSettlesToExactDestinationWithoutLink() {
         let chart = MetalDonutChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 300, height: 300))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 300, height: 300))
         chart.animationsEnabledForTesting = true
         applyDonut(chart, [genre("metal", "Metal", 60_000), genre("rock", "Rock", 120_000)])
         applyDonut(chart, [genre("metal", "Metal", 240_000), genre("rock", "Rock", 60_000)])
@@ -186,7 +151,7 @@ final class MetalChartViewBehaviorTests: XCTestCase {
 
     func testReduceMotionMidTransitionSettlesAndNeverRequestsIdleAdvance() {
         let chart = MetalBarChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 400, height: 200))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 400, height: 200))
         chart.animationsEnabledForTesting = true
         applyBar(chart, [bucket("a", 60_000), bucket("b", 120_000)])
         applyBar(chart, [bucket("a", 240_000), bucket("b", 60_000)])
@@ -205,7 +170,7 @@ final class MetalChartViewBehaviorTests: XCTestCase {
 
     func testReducedMotionProviderHonoredMidDonutTransition() {
         let chart = MetalDonutChartView(frame: .zero)
-        let window = host(chart, size: NSSize(width: 300, height: 300))
+        let window = InsightTestSupport.borderlessHost(chart, size: NSSize(width: 300, height: 300))
         chart.animationsEnabledForTesting = true
         applyDonut(chart, [genre("metal", "Metal", 60_000), genre("rock", "Rock", 60_000)])
         applyDonut(chart, [genre("metal", "Metal", 180_000), genre("rock", "Rock", 30_000)])
@@ -239,7 +204,9 @@ final class MetalChartViewBehaviorTests: XCTestCase {
             let segments = transition.sample(at: time).segments
             for step in 0...360 {
                 let angle = Float(step) / 360 * Float.pi * 2
-                let expected = segments.first {
+                // The shader composites segments in ascending index order, so the
+                // last matching segment is painted on top and wins the hit test.
+                let expected = segments.last {
                     $0.end - $0.start > 0.0001 && angle >= $0.start && angle <= $0.end
                 }?.key
                 XCTAssertEqual(

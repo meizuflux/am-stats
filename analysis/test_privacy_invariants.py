@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import privacy_check  # noqa: E402
@@ -88,6 +90,53 @@ class PrivateIOTests(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), "original")
             self.assertEqual([p.name for p in directory.iterdir()], ["data.json"])
 
+    def test_write_outputs_atomic_restores_existing_files_on_partial_failure(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "out"
+            directory.mkdir()
+            existing_a = directory / "a.txt"
+            new_b = directory / "b.txt"
+            existing_c = directory / "c.txt"
+            new_d = directory / "d.txt"
+            existing_a.write_text("old-a", encoding="utf-8")
+            existing_c.write_text("old-c", encoding="utf-8")
+            original_replace = os.replace
+            failed = False
+
+            def fail_on_c(src, dst):
+                nonlocal failed
+                if (
+                    Path(dst) == existing_c
+                    and str(src).endswith(".tmp")
+                    and not failed
+                ):
+                    failed = True
+                    raise OSError("simulated replace failure")
+                return original_replace(src, dst)
+
+            with mock.patch.object(
+                private_io.os, "replace", side_effect=fail_on_c
+            ):
+                with self.assertRaises(OSError):
+                    private_io.write_outputs_atomic(
+                        [
+                            (existing_a, "new-a"),
+                            (new_b, "new-b"),
+                            (existing_c, "new-c"),
+                            (new_d, "new-d"),
+                        ]
+                    )
+            self.assertEqual(existing_a.read_text(encoding="utf-8"), "old-a")
+            self.assertFalse(new_b.exists())
+            self.assertEqual(existing_c.read_text(encoding="utf-8"), "old-c")
+            self.assertFalse(new_d.exists())
+            self.assertEqual(
+                sorted(p.name for p in directory.iterdir()),
+                ["a.txt", "c.txt"],
+            )
+
     def test_representative_writers_create_0600_files_and_0700_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -126,6 +175,41 @@ class PrivacyHelperTests(unittest.TestCase):
         self.assertEqual(counts.get("home_path"), 1)
         self.assertEqual(counts.get("secret_pattern"), 1)
         self.assertEqual(privacy_check.scan_text("plain documentation text"), {})
+
+
+class PrivacyWriterRootTests(unittest.TestCase):
+    def test_writer_permissions_use_modules_from_alternate_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            alternate_root = Path(tmp)
+            alternate_analysis = alternate_root / "analysis"
+            alternate_analysis.mkdir()
+            for source in sorted(Path(__file__).resolve().parent.glob("*.py")):
+                if source.name.startswith("test_"):
+                    continue
+                shutil.copy2(source, alternate_analysis / source.name)
+            private_io_source = alternate_analysis / "private_io.py"
+            text = private_io_source.read_text(encoding="utf-8")
+            self.assertIn("PRIVATE_FILE_MODE = 0o600", text)
+            private_io_source.write_text(
+                text.replace(
+                    "PRIVATE_FILE_MODE = 0o600",
+                    "PRIVATE_FILE_MODE = 0o644",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            failures, checked = privacy_check.check_writer_permissions(
+                alternate_root
+            )
+            self.assertEqual(checked, 10)
+            self.assertGreater(failures.get("writer_file_mode", 0), 0)
+            self.assertFalse(
+                any(rule.startswith("writer_error_") for rule in failures),
+                msg=f"alternate writer errors: {failures}",
+            )
+            # Repository modules remain loaded and unchanged after the isolated check.
+            self.assertEqual(private_io.PRIVATE_FILE_MODE, 0o600)
+            self.assertEqual(sys.modules["private_io"], private_io)
 
 
 class RepositoryPrivacyTests(unittest.TestCase):

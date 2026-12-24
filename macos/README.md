@@ -10,17 +10,21 @@ From the repository root (or any working directory):
 macos/run.command
 ```
 
-`run.command` builds the release binary, assembles `.build/ListeningHistory.app` with bundle identifier `com.meizuflux.amstats.listeninghistory`, precompiles `ChartShaders.metal` into `default.metallib` when the Metal offline toolchain is available (otherwise it bundles the `.metal` source for runtime compilation), ad-hoc signs the app, and launches it.
+`run.command` builds the release binary, assembles `.build/ListeningHistory.app` with bundle identifier `com.meizuflux.amstats.listeninghistory`, precompiles `ChartShaders.metal` into `default.metallib` when the Metal offline toolchain is available (otherwise it bundles the `.metal` source for runtime compilation), ad-hoc signs the app, and launches it. It forwards arguments unchanged and injects no positional snapshot.
 
-By default the launcher passes the absolute path of the shared handoff snapshot:
+On a bare launch (no positional snapshot and no `--input`/`--import-only`), the app resolves the data directory (default `<repo>/analysis/local`, or `--data-dir DIR`):
 
-```text
-<repo>/analysis/local/dashboard.json
-```
+- If `<data-dir>/current.json` exists, it points to `snapshots/<UUID>/dashboard.json`. The app validates that generation's `manifest.json` and report files before opening it. A present but unreadable, incomplete, or mismatched `current.json` is an error; it does not fall back to the flat file.
+- Only when `current.json` is absent does the app fall back to the legacy/manual flat `<data-dir>/dashboard.json`.
+- If neither a valid generation nor a valid flat snapshot exists, the app shows the native Welcome/import screen.
 
-Pass another snapshot explicitly with an absolute path:
+Every pipeline publication creates a new `<data-dir>/snapshots/<UUID>/` generation (never overwriting an old one), writes its `manifest.json`, and atomically replaces `<data-dir>/current.json`. Older generations remain on disk for rollback or explicit opening. A failed or cancelled import removes only its incomplete new generation directory.
+
+Explicit snapshot paths are always literal: they are not resolved through `current.json` or joined to `--data-dir`.
 
 ```sh
+macos/run.command                              # bare: current.json generation, else flat fallback
+macos/run.command --data-dir local/research    # bare lookup in another data directory
 macos/run.command /absolute/path/to/dashboard.json
 # or
 macos/run.command --snapshot /absolute/path/to/dashboard.json
@@ -30,15 +34,15 @@ Build and open the dashboard directly from an Apple Music export folder without 
 
 ```sh
 macos/run.command --input temp
-# force a rebuild into a different output directory
+# force a new generation in a different output directory
 macos/run.command --input temp --data-dir local/research --generate
 # run the import pipeline headlessly and exit (no window)
 macos/run.command --input temp --import-only
 ```
 
-When `--input` is supplied, a valid `<data-dir>/dashboard.json` is reopened immediately (fast path) unless `--generate` or `--import-only` is set. Otherwise the app resolves the export folder (relative paths check the working directory first, then the repository root), shows the native Import screen with step-by-step progress and an aggregate-only streaming log, runs the offline pipeline into `<data-dir>` (default `analysis/local`), validates the produced `dashboard.json`, and then transitions straight into the dashboard. All sibling files in that data directory (`days.json`, `replay.json`, `insights.json`, `statistics.json`, `songs.json`, optional `song_behavior.json`, `eras.json`, optional `discovery.json`) are discovered automatically. `--skip-discovery` omits the optional ML discovery step.
+When `--input` is supplied, the app computes a source identity from the export folder's canonical resolved path and records it in the generation manifest. A verified current generation whose manifest matches that source path is reopened immediately (fast path) unless `--generate` or `--import-only` is set. A mismatched current generation (a different export path) or a legacy flat `dashboard.json` cannot prove its source and is regenerated instead. `--generate` always runs the pipeline into a new generation, refreshing even same-path export changes; with no `--input` and no explicit snapshot it uses `<repo>/temp`. `--no-generate` never runs the pipeline: with `--input` it requires a current generation matching that source path and errors otherwise; without `--input` it resolves `current.json`, or the legacy flat snapshot when `current.json` is absent. For GUI imports, the app resolves the export folder (relative paths check the working directory first, then the repository root), shows the native Import screen with step-by-step progress and an aggregate-only streaming log, runs the offline pipeline into a new generation under `<data-dir>` (default `analysis/local`), validates the produced `dashboard.json` and reports, updates `current.json`, and then transitions straight into the dashboard. All sibling files in that generation directory (`days.json`, `replay.json`, `insights.json`, `statistics.json`, `songs.json`, `song_behavior.json`, `eras.json`, optional `library_insights.json`, optional `discovery.json`) are discovered automatically. `--skip-discovery` omits only the optional ML discovery step.
 
-`just run` is the root recipe wrapper: it builds `analysis/local/dashboard.json` and `days.json` from `temp` first if the snapshot is missing, then invokes the launcher. `just dev` runs the debug watcher (`macos/dev.py`) on a snapshot (default `analysis/local/dashboard.json`) and relaunches on Swift/Metal source edits.
+`just run` invokes the launcher unchanged after checking for an existing snapshot. Bare `just run` therefore resolves `current.json` or the legacy flat fallback; explicit paths and flags pass through literally. `just dev` runs the debug watcher (`macos/dev.py`), which rebuilds and relaunches on Swift/Metal source edits; bare `just dev` passes no positional snapshot (same `current.json`/legacy-flat resolution), and `just dev "/path/to/snapshot.json"` uses that existing snapshot path literally. Both bootstrap a flat dashboard from temp only on bare launch if the export directory exists and both current.json and dashboard.json are absent. `just dashboard` and `just analyze` remain manual flat workflows under `analysis/local`; when `current.json` exists, open their flat result explicitly with `macos/run.command "$PWD/analysis/local/dashboard.json"` or `just dev "$PWD/analysis/local/dashboard.json"`.
 
 To try the app without a real Apple Music export, generate the synthetic demo dataset and launch
 it from its ignored directory:
@@ -51,8 +55,9 @@ macos/run.command --verify "$PWD/analysis/local/demo/data/dashboard.json"
 ```
 
 The demo export, snapshot, `days.json`, and optional sibling analysis files all live under
-`analysis/local/demo/` and are fictional/synthetic; they never replace the real
-`analysis/local/dashboard.json` or read `temp/`.
+`analysis/local/demo/` and are fictional/synthetic; they never replace the real active
+generation, flat `analysis/local/dashboard.json`, or read `temp/`. The demo directory is a
+manual flat workflow; passing its `dashboard.json` uses that path literally.
 
 The app deliberately does not also look for a bundled dataset. If the snapshot is missing or invalid, the window shows the supplied path and concrete instructions for generating or passing the shared handoff instead of silently rendering synthetic or empty data.
 
@@ -62,48 +67,70 @@ The app deliberately does not bundle a dataset. On launch with no usable snapsho
 
 - **Welcome** explains the local-only, private listening observatory, notes that no data is bundled, and offers "Import Apple Music Export Folder…", "Open Dashboard Snapshot…", and (when present) "Use existing analysis/local". Recent sources are stored in `UserDefaults` and can be reopened with one click or from File → Open Recent.
 - Drag an export folder or `.json` snapshot onto the Welcome window. Invalid types, missing folders, wrong export layout, and invalid snapshots show clear inline errors without ever rendering partial data.
-- **Import** lists every pipeline step (Dashboard + days, Replay, Insights, Statistics, Songs, Listening eras, optional Discovery), streams aggregate-only script output, and provides Cancel, Retry, error details, and "Open Data Folder" / "Open Dashboard" on success. Cancel terminates the active child process. Every pipeline process is forced offline (`UV_OFFLINE=1`); nothing is sent over the network.
+- **Import** lists every pipeline step (Dashboard + days, Replay, Insights, Statistics, Songs, Listening eras, optional Library insights, optional Discovery), streams aggregate-only script output, and provides Cancel, Retry, error details, and "Open Data Folder" / "Open Dashboard" on success. Cancel terminates the active child process. Every pipeline process is forced offline (`UV_OFFLINE=1`); nothing is sent over the network.
 - The File menu exposes Import Export Folder… (`⌘I`), Open Snapshot… (`⌘O`), Open Recent, Close Window (`⌘W`), and Reveal Data Folder. The standard Edit menu (Undo/Redo, Cut/Copy/Paste, Paste and Match Style, Delete, Select All) works in every text field, search field, and the Settings window. `Esc`, range shortcuts, and the rest of the dashboard menus work unchanged once the dashboard opens.
 
 ### CLI flags
 
 `ListeningHistory` parses these arguments directly (the launcher forwards them). `--flag=value` forms are also accepted:
 
-- Positional snapshot path, or `--snapshot <path>`.
-- `--input <folder>`: Apple Music export folder (absolute, or relative to the current directory / repository root).
-- `--data-dir <dir>`: pipeline output directory. The default is `<repo>/analysis/local`; relative values resolve against the repository root.
-- `--generate`: force the pipeline to run even when `<data-dir>/dashboard.json` already exists. With no `--input`, uses `<repo>/temp`.
-- `--no-generate`: never run the pipeline; only use an existing snapshot.
-- `--skip-discovery`: skip the optional `discovery.py` step (requires the `ml` extra when run through `uv`).
-- `--import-only`: run the pipeline headlessly, validate `dashboard.json`, print aggregate progress, and exit with status 0/1 without opening a window.
-- `--verify`: resolves/generates the snapshot (including from `--input`/`--generate`), loads it, checks the Metal engine, and prints an aggregate-only JSON report (row count, schema/endDate, 7/30/90/all-time millisecond and minute totals, all-time day/active-day/chart-bucket/granularity stats, 30-day artist/genre counts and unassigned totals, Metal device name, shader source kind). It never prints artist or genre names. Exits non-zero on load/import error or unavailable Metal. Pipeline progress goes to stderr so stdout stays parseable JSON.
+- Positional snapshot path, or `--snapshot <path>`: always literal; bypasses `current.json`/data-dir resolution. Siblings resolve only if the file is literally named `dashboard.json`.
+- `--input <folder>`: Apple Music export folder (absolute, or relative to the current directory / repository root). Its canonical resolved path identifies the generation source; a mismatch with the current generation regenerates, or errors under `--no-generate`.
+- `--data-dir <dir>`: data directory for generation lookup and pipeline output. The default is `<repo>/analysis/local`; relative values resolve against the repository root. Bare launch, `--verify`, and related lookup resolve `<data-dir>/current.json` to `snapshots/<UUID>/dashboard.json`, with legacy flat `<data-dir>/dashboard.json` only when `current.json` is absent.
+- `--generate`: force the pipeline to run into a new generation and update `current.json`, even when a matching generation exists; this refreshes same-path export changes. With no `--input` (and no explicit snapshot), uses `<repo>/temp`. Older generations are retained.
+- `--no-generate`: never run the pipeline. With `--input`, requires the current generation's manifest to match that source path and errors on mismatch or missing generation; without `--input`, resolves `current.json` or the legacy flat snapshot.
+- `--skip-discovery`: skip the optional `discovery.py` step (requires the `ml` extra when run through `uv`). Optional `library_insights.py` still runs.
+- `--import-only`: run the pipeline headlessly into a new generation, validate the reports, update `current.json`, print aggregate progress, and exit with status 0/1 without opening a window. With no `--input`, uses `<repo>/temp`.
+- `--verify`: resolves/generates the snapshot using the same rules (bare: `current.json` generation, or legacy flat only without `current.json`; explicit path literal; `--input` matching/regeneration), loads it, checks the Metal engine, and prints an aggregate-only JSON report (row count, schema/endDate, 7/30/90/all-time millisecond and minute totals, all-time day/active-day/chart-bucket/granularity stats, 30-day artist/genre counts and unassigned totals, Metal device name, shader source kind). It never prints artist or genre names. Exits non-zero on load/import error or unavailable Metal. Pipeline progress goes to stderr so stdout stays parseable JSON.
 - `--capture-dir <dir>`: resolves/generates the snapshot the same way, then runs a headless (`activationPolicy = .prohibited`) render pass that writes 2× PNG captures into the directory: overview at 1140×854 and 900×660, collapsed-sidebar overview at 900×660, eras at both sizes, discovery at 1140×854, replay at both sizes, and an overview day-drilldown at both sizes (using `days.json` synchronously when present, selecting the last day with unknown artist or the peak day). Exits non-zero on load, import, or capture error.
 
 `--verify` example through the launcher:
 
 ```sh
+# active shared snapshot: analysis/local/current.json generation, or legacy flat if absent
 just verify
-# or against a specific snapshot:
+# or against a specific snapshot path literally:
 macos/run.command --verify /absolute/path/to/dashboard.json
-# or build from an export, verify, and capture without clicking:
+# explicit manual flat workflow even when a generation is active:
+macos/run.command --verify "$PWD/analysis/local/dashboard.json"
+# or build a new generation from an export, verify, and capture without clicking:
 macos/run.command --input temp --data-dir local/demo --verify
 macos/run.command --input temp --data-dir local/demo --capture-dir /tmp/captures
 ```
 
-The import pipeline runs the repository scripts with explicit paths and stays offline:
+The import pipeline runs the repository scripts with explicit paths and stays offline, writing a new generation directory `<data-dir>/snapshots/<UUID>/` (`<generation>` below), then publishing its manifest and `current.json`:
 
-1. `analysis/dashboard.py --input <export> --output <data-dir>/dashboard.json --days-output <data-dir>/days.json`
-2. `analysis/replay.py --input <export> --output <data-dir>/replay.json`
-3. `analysis/insights.py --input <data-dir>/replay.json --output <data-dir>/insights.json`
-4. `analysis/statistics_export.py --input <export> --output <data-dir>/statistics.json --weekdays`
-5. `analysis/song_explorer.py --input <export> --output <data-dir>/songs.json`
-6. `analysis/song_behavior.py --input <export> --output <data-dir>/song_behavior.json`
-7. `analysis/eras.py --input <export> --output-prefix <data-dir>/eras`
-8. optional `analysis/discovery.py --input <export> --output <data-dir>/discovery.json` (best-effort, skipped on failure or with `--skip-discovery`)
+1. The app reads its local Music library (including synchronized iCloud items) and passes an ephemeral private metadata snapshot to `analysis/reconcile.py` alongside the export. Reconciliation fills missing attribution in both dashboard and day details. If the library is unavailable, import continues using the export alone. No media is downloaded and the temporary library snapshot is removed after the import. Other supplemental caches are not automatically used.
+2. `analysis/replay.py --input <export> --output <generation>/replay.json`
+3. `analysis/insights.py --input <generation>/replay.json --output <generation>/insights.json`
+4. `analysis/statistics_export.py --input <export> --output <generation>/statistics.json --weekdays`
+5. `analysis/song_explorer.py --input <export> --output <generation>/songs.json`
+6. `analysis/song_behavior.py --input <export> --output <generation>/song_behavior.json`
+7. `analysis/eras.py --input <export> --output-prefix <generation>/eras`
+8. optional `analysis/library_insights.py --input <export> --output <generation>/library_insights.json` (best-effort, skipped on failure; still runs with `--skip-discovery`)
+9. optional `analysis/discovery.py --input <export> --output <generation>/discovery.json` (best-effort, skipped on failure or with `--skip-discovery`)
 
 Python resolution prefers `analysis/.venv/bin/python` when executable; otherwise it finds `uv` on `PATH` plus fallback locations (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`) and runs `uv run --project analysis [--extra ml] python`. The repository root is resolved from `AM_STATS_ROOT` (exported by `run.command`), then by walking up from the working directory, then from the executable/bundle location looking for `analysis/` and `justfile`.
 
 `--verify` and `--capture-dir` with `--input` resolve/generate the snapshot first; they print only aggregate pipeline and verification output (never private listening values).
+
+### Snapshot generation layout
+
+Pipeline imports publish immutable generations under `<data-dir>/snapshots/<UUID>/`:
+
+```text
+<data-dir>/
+  current.json                 # {"id":"<UUID>"}; atomically replaced on publication
+  snapshots/<UUID>/
+    manifest.json              # version 1, id, generatedAt, source, per-report schema/bytes/digest/through
+    dashboard.json             # plus days, replay, insights, statistics, songs, song_behavior, eras
+    ...                        # optional library_insights.json, discovery.json
+  dashboard.json               # legacy/manual flat fallback, only when current.json is absent
+```
+
+The manifest records a SHA-256 digest of the export folder’s canonical path. Use `--generate` when replacing data in the same folder. Each managed import requires dashboard, days, Replay, Insights, Statistics, Songs, Song Behavior and Eras. Library and Discovery are optional.
+
+On managed lookup, the app checks the generation ID, report membership, schema versions, byte counts and SHA-256 digests. An explicit input also requires a matching source path. Publication atomically replaces `current.json` and retains prior generations for Open Recent. Artwork stays in the shared cache at `<data-dir>/artwork/`. Manual recipes such as `just dashboard` still write flat files that can be opened explicitly.
 
 ### Snapshot handoff contract
 
@@ -129,9 +156,9 @@ The loader rejects relative paths, missing files, unsupported schema versions, i
 
 ## Sibling JSON files
 
-Siblings are discovered only beside a snapshot literally named `dashboard.json`; for any other snapshot filename they are treated as absent. All are read-only and optional; a missing or invalid file never crashes the app.
+The app discovers sibling reports beside files named `dashboard.json`. Explicit paths open the file directly, bypassing managed lookup. This supports standalone dashboards with only a subset of reports.
 
-Sibling handoffs carry a `through` date from their own source coverage. The dashboard `endDate` reflects Play Activity, while Daily Tracks aggregates (`replay.json`, `statistics.json`, `songs.json`) can end earlier. A sibling is accepted when its `through` is a supported ISO `YYYY-MM-DD` date on or before the dashboard `endDate` (and `insights.json` shares `replay.json`'s `through`). Future dates, malformed dates, or unsupported schema versions are treated as invalid/missing; stale siblings may keep their own earlier cutoff.
+Dashboard `endDate` reflects Play Activity. Daily Tracks can have a different cutoff. Publication checks ISO dates for Daily Tracks reports and requires matching `through` dates within each dependent pair (Replay and Insights, Songs and Song Behavior).
 
 | File | Produced by | Used by / fallback |
 | --- | --- | --- |
@@ -140,7 +167,7 @@ Sibling handoffs carry a `through` date from their own source coverage. The dash
 | `replay.json` | `just replay` (`analysis/replay.py`) | Replay and Insights archive (schema 1: `through` + daily-track monthly/yearly `periods` with artists, songs, albums, genres, daily series). Missing/invalid → Replay shows a missing-archive card; Insights shows its missing-archive card. |
 | `insights.json` | `just replay` or `just insights` (`analysis/insights.py`) | Ranked signals for Insights/Replay. Optional: only used when schema 1, its `through` matches `replay.json`, and insight periods exist in the replay periods; otherwise Insights still browses periods with no signals. |
 | `statistics.json` | `just statistics` (`analysis/statistics_export.py --weekdays`) | Statistics → Rankings (schema 1, top 100 artists/songs per period, including `all`; Daily Tracks aggregates excluding explicit radio). Missing/invalid → missing-handoff card with expected path and Copy button. |
-| `songs.json` | `just songs` (`analysis/song_explorer.py`) | Statistics → Song explorer (all songs with monthly plays, skips and milliseconds). Missing/invalid → in-mode missing state; the rest of Statistics still works. |
+| `songs.json` | `just songs` (`analysis/song_explorer.py`) | Songs destination (all songs with monthly plays, skips and milliseconds). Missing/invalid → honest empty state with expected path and Copy button; Statistics remains independent. |
 | `song_behavior.json` | `just song-behavior` or `just songs` (`analysis/song_behavior.py`) | Optional per-song behavior sibling for Song Explorer (summary, behavior heatmap, patterns/outliers). Missing/invalid/uncovered states are shown honestly; Song Explorer still works without it. |
 | `discovery.json` | `just discovery` (`analysis/discovery.py`, needs `--extra ml`) | Discovery (schema 1, unique tracks with neighbor IDs that must exist in the file; scores finite in -1…1). Missing/invalid → "Discovery not found" card showing the `just discovery` command and Copy button. |
 | `weekly_profile.json` / `.md` | `analysis/weekly_profile.py` | Optional offline analysis report that may sit in `analysis/local/`; the macOS app does not load it. |
@@ -152,11 +179,11 @@ Regenerate `eras.json`, `insights.json`, `days.json`, etc. from the same export;
 The compact native sidebar has two groups:
 
 - **Library**: Overview, Years, Listening eras.
-- **Explore**: Insights, Replay, Statistics, Discovery.
+- **Explore**: Insights, Replay, Statistics, Songs, Discovery, Library.
 
 It collapses from 192 pt (labels) to 56 pt (icons only) with the header button, View → Toggle Sidebar, `⌘\`, or `Ctrl-⌘-S`, respecting Reduce Motion. Years and Listening eras are disabled when no dated records or valid `eras.json` are available.
 
-Global window shortcuts (dashboard sections): `⌘1` / `⌘2` / `⌘3` / `⌘4` select 7 / 30 / 90 days / All Time, `⌘0` resets range/filter/day (or returns from another section to Overview), `⌘F` focuses the artist finder, and `⌘\` / `Ctrl-⌘-S` toggles the sidebar. View also lists section navigation shortcuts: `⇧⌘1` Overview, `⇧⌘2` Years, `⇧⌘3` Listening eras, `⇧⌘4` Insights, `⇧⌘5` Replay, `⇧⌘6` Statistics, `⇧⌘7` Discovery, and `⇧⌘8` Library; these no-op/disable when no dashboard is open or a section is unavailable. The Time Range and View menus advertise the same shortcuts. `Esc` on Explore sections returns to Overview; on dashboard sections it clears the selected day first, then the artist filter.
+Global window shortcuts (dashboard sections): `⌘1` / `⌘2` / `⌘3` / `⌘4` select 7 / 30 / 90 days / All Time, `⌘0` resets range/filter/day (or returns from another section to Overview), `⌘F` focuses the artist finder, and `⌘\` / `Ctrl-⌘-S` toggles the sidebar. View also lists section navigation shortcuts: `⇧⌘1` Overview, `⇧⌘2` Years, `⇧⌘3` Listening eras, `⇧⌘4` Insights, `⇧⌘5` Replay, `⇧⌘6` Statistics, `⇧⌘7` Songs, `⇧⌘8` Discovery, and `⇧⌘9` Library; these no-op/disable when no dashboard is open or a section is unavailable. The Time Range and View menus advertise the same shortcuts. `Esc` on Explore sections returns to Overview; on dashboard sections it clears the selected day first, then the artist filter.
 
 The app menu includes About (custom credits with the local-only privacy line), Settings… (`⌘,`), Services, Hide/Hide Others/Show All, and Quit. Window includes Minimize (`⌘M`), Zoom, Bring All to Front, and the standard window list; View includes Enter Full Screen (`Ctrl-⌘-F`). The Help menu is fully local and offers Listening History Help (Quick Start), Privacy & Data, and Reveal README — no external URLs or network calls.
 
@@ -191,11 +218,13 @@ Reads `replay.json` plus optional matching `insights.json`. Shows recorded cover
 
 Immersive chaptered story deck built from `replay.json` (`ReplayStoryBuilder` derives chapters from period metrics, ranks, daily series and optional insights). Header year/month chips select periods; `←` / `→` step chapters, `↑` / `↓` move older/newer periods, `Home` / `End` jump to first/last chapter, `R` restarts the story, and footer buttons provide previous/next/restart. `Esc` returns to Overview from the section level. Chapter reveals and transitions honor Reduce Motion.
 
-### Statistics and Song explorer
+### Statistics
 
-- **Mode switch**: `Rankings | Song explorer` segmented control; Song explorer shows its song count.
-- **Rankings**: period-scoped (`all`, years, months from `statistics.json`) top 100 artists and songs. Period controls step older/newer or pick from a period menu, sort the displayed results by Plays / Time / Skips / Name, and search within the displayed top 100 per list (case/diacritic/width-insensitive; `Esc` or Clear restores all). Rank cards expand between the default top 20 rows and all results (when no search is active). The summary shows recorded plays, skips, time and active days for the selected period. A missing `statistics.json` shows an expected-path card with a Copy button (no copying of ranking rows).
-- **Song explorer**: searchable all-time catalog from `songs.json` beyond the top 100; search matches every song title/artist (tokens, case/diacritic/width-folded; `Esc` or Clear restores all), sort by Plays / Time / Skips / Title (Plays default). Selecting a song shows total plays/skips/time, highlights (peak month, first seen), a **behavior view** (plays/skips/repeat-play summary, skip rate, completion/skip-backs when Play Activity matched, sample confidence), a year×month heatmap with Plays / Skips / Replays modes, numeric cell labels, a no-data vs recorded-zero distinction, text legend and action-driven hover details (no idle animation), plus the month-by-month table. A **Patterns** strip surfaces clickable outlier findings (Most skipped, Most replayed, Held to the end, Skip-backs) with thresholds/sample sizes in tooltips and accessibility help; clicking selects that song (clearing a hiding search) in the detail pane. Missing/invalid/uncovered `song_behavior.json` states are distinct and honest; missing/invalid `songs.json` shows an in-mode missing state with expected path and Copy button. Missing `song_behavior.json` suggests `just song-behavior`.
+Period-scoped (`all`, years, months from `statistics.json`) top 100 artists and songs. Period controls step older/newer or pick from a period menu, sort the displayed results by Plays / Time / Skips / Name, and search within the displayed top 100 per list (case/diacritic/width-insensitive; `Esc` or Clear restores all). Rank cards expand between the default top 20 rows and all results (when no search is active). The summary shows recorded plays, skips, time and active days for the selected period. A missing `statistics.json` shows an expected-path card with a Copy button (no copying of ranking rows).
+
+### Songs
+
+Dedicated all-time Song Explorer destination backed by `songs.json` beyond the top 100. Search matches every song title/artist (tokens, case/diacritic/width-folded; `Esc` or Clear restores all), sort by Plays / Time / Skips / Title (Plays default). Selecting a song shows total plays/skips/time, highlights (peak month, first seen), a **behavior view** (plays/skips/repeat-play summary, skip rate, completion/skip-backs when Play Activity matched, sample confidence), a year×month heatmap with Plays / Skips / Replays modes, numeric cell labels, a no-data vs recorded-zero distinction, text legend and action-driven hover details (no idle animation), plus the month-by-month table. A **Patterns** strip surfaces clickable outlier findings (Most skipped, Most replayed, Held to the end, Skip-backs) with thresholds/sample sizes in tooltips and accessibility help; clicking selects that song (clearing a hiding search) in the detail pane. Missing/invalid/uncovered `song_behavior.json` states are distinct and honest; missing/invalid `songs.json` shows an empty state with expected path and Copy button. Missing `song_behavior.json` suggests `just song-behavior`.
 
 ### Discovery
 
@@ -203,10 +232,10 @@ Seed-based similar-song exploration from `discovery.json` (ranked by cosine simi
 
 ## Caching, performance and privacy
 
-- Heavy sibling JSON decoding and indexing runs off the main actor: `days.json` uses `DayDetailLoadCache.shared` keyed by file device/inode/mtime/size with generation tokens to discard stale results; Statistics/Song explorer preload in background when launching from `dashboard.json` and reuse `StatisticsLoadCache` / `SongExplorerLoadCache` by path, modification date and size.
-- Views and caches are reused rather than rebuilt: the Statistics view (including its Song explorer) is cached across section switches, artist/unassigned/genre/day-detail row views are reused, pre-folded/pre-sorted song index avoids re-folding per keystroke/sort, rankings sort caches are keyed by period/sort, and Metal charts render on demand with zero idle redraws using a shared device/command queue/shader library and buffer rings.
+- Heavy sibling JSON decoding and indexing runs off the main actor: `days.json` uses `DayDetailLoadCache.shared` keyed by file device/inode/mtime/size with generation tokens to discard stale results; Statistics and Songs destinations preload in background when launching from `dashboard.json` and reuse `StatisticsLoadCache` / `SongExplorerLoadCache` by path, modification date and size.
+- Views and caches are reused rather than rebuilt: Statistics and Songs destinations are cached across section switches, artist/unassigned/genre/day-detail row views are reused, pre-folded/pre-sorted song index avoids re-folding per keystroke/sort, rankings sort caches are keyed by period/sort, and Metal charts render on demand with zero idle redraws using a shared device/command queue/shader library and buffer rings.
 - Dashboard window session state (clamped window frame, active section, Overview range and period bounds, sidebar collapsed flag) is stored locally in UserDefaults under `amstats.sessionState` and restored on the next launch. Only structural values are saved — never artist names, search queries or other labels — and invalid/corrupt/offscreen values safely fall back to defaults. A saved sidebar state takes precedence over the Settings "start collapsed" preference; Cmd+0 Reset only resets the active view, not the saved frame or sidebar state.
-- The app has no background tracker or network access: it only reads the snapshot and sibling files you point it at on launch. `itunes-fetch` is a separate explicit offline-except-network analysis recipe, not part of the app. Tests use only synthetic fixtures; private `analysis/local/` data is never bundled.
+- Analysis stays offline and no background tracker is used: the app reads the snapshot and sibling files you point it at on launch, and imports run offline (`UV_OFFLINE=1`). An optional **Fetch missing artwork from Apple** switch (default on on Welcome/Import, adjustable anytime in Settings → Privacy) fetches covers only for displayed items missing local art by sending solely validated numeric Apple Music catalog IDs to `https://itunes.apple.com/lookup` and downloading images from `https://*.mzstatic.com` (rate-limited, deduplicated, cached privately under `artwork/remote/`). No titles, artists, albums, or bulk lists are sent, and network artwork fetching is disabled during imports, tests, headless checks, and captures. `itunes-fetch` remains a separate explicit CLI recipe. Tests use only synthetic fixtures; private `analysis/local/` data is never bundled.
 
 ## Verify and test
 
@@ -221,7 +250,7 @@ fish -c 'cd macos && env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Develope
 # Loader + Metal/shader smoke check on the synthetic fixture (prints only counts/totals, never names)
 fish -c 'macos/run.command --verify "$PWD/macos/Tests/ListeningHistoryTests/Fixtures/synthetic_snapshot.json"'
 
-# Verify the real app against analysis/local/dashboard.json (aggregate output only)
+# Verify the real app against the active generation (or legacy flat if no current.json)
 just verify
 
 # Deterministic headless layout captures
@@ -231,7 +260,7 @@ macos/run.command --snapshot /absolute/path/to/dashboard.json --capture-dir /abs
 just test
 ```
 
-To check a real snapshot without emitting any names, run `--verify` with its absolute path; it reports only load status, counts, durations, Metal device, and shader source kind.
+To check a real snapshot without emitting any names, run `--verify` with its absolute path (literal) or use `just verify` for the active generation; it reports only load status, counts, durations, Metal device, and shader source kind.
 
 ## Limitations
 

@@ -96,8 +96,8 @@ REQUIRED_COLUMNS = (
     "Track Description",
 )
 
-DATE_RE = re.compile(r"^\d{8}$")
-NONNEG_INT_RE = re.compile(r"^\d+$")
+DATE_RE = re.compile(r"^[0-9]{8}$")
+NONNEG_INT_RE = re.compile(r"^[0-9]+$")
 WEEKDAY_NAMES = (
     "Monday",
     "Tuesday",
@@ -126,9 +126,7 @@ class IncludedRow:
 
 def parse_nonnegative_int(raw: Any) -> int | None:
     text = "" if raw is None else str(raw).strip()
-    if text.isascii() and text.isdigit():
-        return int(text)
-    if not NONNEG_INT_RE.match(text):
+    if not text or not text.isascii() or not NONNEG_INT_RE.match(text):
         return None
     try:
         return int(text)
@@ -138,9 +136,8 @@ def parse_nonnegative_int(raw: Any) -> int | None:
 
 def parse_day(raw: Any) -> date | None:
     text = "" if raw is None else str(raw).strip()
-    if len(text) != 8 or not (text.isascii() and text.isdigit()):
-        if not DATE_RE.match(text):
-            return None
+    if not text.isascii() or not DATE_RE.match(text):
+        return None
     try:
         return date(int(text[:4]), int(text[4:6]), int(text[6:8]))
     except ValueError:

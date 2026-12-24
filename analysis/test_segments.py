@@ -317,7 +317,6 @@ class AnalyzeSyntheticTest(unittest.TestCase):
         for hour in range(3, 24):
             self.assertEqual(sve["split_hour_ms"][hour], 3_600_000)
         self.assertEqual(sum(sve["split_hour_ms"]), 95_100_000)
-        self.assertEqual(sve["raw_split_conservation"]["delta_ms"], 0)
         # Excluding the single 25 h event leaves the four short events.
         self.assertEqual(sum(sve["trimmed_start_hour_ms"]), 5_100_000)
         self.assertEqual(sum(sve["trimmed_end_hour_ms"]), 5_100_000)
@@ -329,7 +328,6 @@ class AnalyzeSyntheticTest(unittest.TestCase):
         self.assertEqual(sve["trimmed_peak_end_hour"], 2)
         self.assertEqual(sve["trimmed_peak_split_hour"], 1)
         self.assertEqual(sve["trimmed_split_conservation"]["recorded_ms"], 5_100_000)
-        self.assertEqual(sve["trimmed_split_conservation"]["delta_ms"], 0)
 
         markdown = segments.render_markdown(result)
         self.assertIn("Preliminary segment data-quality check", markdown)

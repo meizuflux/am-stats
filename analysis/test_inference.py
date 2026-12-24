@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import inference  # noqa: E402
@@ -649,6 +651,78 @@ class ReplicationTests(unittest.TestCase):
         self.assertNotIn("FutureGenre", result["test"].panel)
         self.assertEqual(len(result["replication"].rows), 20)
         self.assertFalse(result["replication"].rows[0]["confirmatory"])
+
+
+class SensitivityTests(unittest.TestCase):
+    def test_sensitivity_including_over_24h_plays_differs_from_excluded(self) -> None:
+        events = []
+        row = 0
+        week_start = date(2024, 3, 4)
+        for week_index in range(8):
+            day = week_start + timedelta(days=7 * week_index)
+            for hour_index, hour in enumerate((0, 3, 6, 9, 12, 15, 18, 21)):
+                genre = "A" if hour_index % 2 == 0 else "B"
+                events.append(
+                    ev(
+                        row,
+                        utc_ms(day.year, day.month, day.day, hour),
+                        180_000,
+                        track=f"T{row}",
+                        genre=genre,
+                        artist=f"Artist{genre}",
+                        shuffle=False,
+                        autoplay=False,
+                        end_reason="NATURAL_END_OF_TRACK",
+                    )
+                )
+                row += 1
+        over_day = week_start + timedelta(days=7)
+        events.append(
+            ev(
+                row,
+                utc_ms(over_day.year, over_day.month, over_day.day, 1),
+                inference.DAY_MS + 5_000,
+                track="Over24h",
+                genre="A",
+                artist="ArtistA",
+                shuffle=False,
+                autoplay=False,
+                end_reason="NATURAL_END_OF_TRACK",
+            )
+        )
+        events.sort(key=lambda event: (event.start_ms, event.row))
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "inference.md"
+            with mock.patch.object(
+                inference.events_module, "load_events", return_value=events
+            ):
+                inference.analyze(
+                    tmp,
+                    output,
+                    bootstrap_replicates=10,
+                    block_length=2,
+                    seed=3,
+                )
+            report = output.read_text(encoding="utf-8")
+
+        def section(label: str) -> str:
+            marker = f"### {label}"
+            start = report.index(marker) + len(marker)
+            ends = [
+                position
+                for position in (
+                    report.find("\n### ", start),
+                    report.find("\n## ", start),
+                )
+                if position != -1
+            ]
+            return report[start:min(ends)]
+
+        included = section(
+            "AUTO_OFF count include over-24h plays (anomaly inclusion)"
+        )
+        excluded = section("AUTO_OFF count exclude crossfade plays")
+        self.assertNotEqual(included, excluded)
 
 
 if __name__ == "__main__":

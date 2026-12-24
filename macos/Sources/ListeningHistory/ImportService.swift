@@ -428,17 +428,20 @@ struct ImportService: Sendable {
     let python: PythonRunner
     let baseEnvironment: [String: String]
     let fallbackDirectories: [String]
+    let musicLibraryExport: (@Sendable (URL) throws -> Void)?
 
     init(
         repoRoot: URL,
         python: PythonRunner,
         baseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
-        fallbackDirectories: [String] = PythonRunnerResolver.defaultFallbackDirectories
+        fallbackDirectories: [String] = PythonRunnerResolver.defaultFallbackDirectories,
+        musicLibraryExport: (@Sendable (URL) throws -> Void)? = nil
     ) {
         self.repoRoot = repoRoot.standardizedFileURL
         self.python = python
         self.baseEnvironment = baseEnvironment
         self.fallbackDirectories = fallbackDirectories
+        self.musicLibraryExport = musicLibraryExport
     }
 
     static func resolve(
@@ -471,7 +474,8 @@ struct ImportService: Sendable {
             repoRoot: root,
             python: runner,
             baseEnvironment: environment,
-            fallbackDirectories: fallbackDirectories
+            fallbackDirectories: fallbackDirectories,
+            musicLibraryExport: { try MusicLibrarySnapshot.export(to: $0) }
         )
     }
 
@@ -534,7 +538,13 @@ struct ImportService: Sendable {
 
     /// Full plan in execution order. Every script receives explicit input/output
     /// flags writing into the chosen data directory; no repository defaults are used.
-    func commands(input: URL, dataDir: URL, skipDiscovery: Bool = false) -> [ImportCommand] {
+    func commands(
+        input: URL,
+        dataDir: URL,
+        skipDiscovery: Bool = false,
+        musicLibrary: URL? = nil,
+        itunesCache: URL? = nil
+    ) -> [ImportCommand] {
         let inputPath = input.standardizedFileURL.path
         let dataPath = dataDir.standardizedFileURL.path
         let dashboard = (dataPath as NSString).appendingPathComponent("dashboard.json")
@@ -545,18 +555,22 @@ struct ImportService: Sendable {
         let songs = (dataPath as NSString).appendingPathComponent("songs.json")
         let songBehavior = (dataPath as NSString).appendingPathComponent("song_behavior.json")
         let erasPrefix = (dataPath as NSString).appendingPathComponent("eras")
+        let libraryInsights = (dataPath as NSString).appendingPathComponent("library_insights.json")
         let discovery = (dataPath as NSString).appendingPathComponent("discovery.json")
 
         var plan: [ImportCommand] = [
             makeCommand(
                 id: "dashboard",
                 title: "Dashboard + days",
-                script: "dashboard.py",
+                script: "reconcile.py",
                 arguments: [
                     "--input", inputPath,
-                    "--output", dashboard,
+                    "--output", (dataPath as NSString).appendingPathComponent("reconciliation.json"),
+                    "--dashboard-output", dashboard,
                     "--days-output", days
-                ],
+                ]
+                    + (musicLibrary.map { ["--music-library", $0.path] } ?? [])
+                    + (itunesCache.map { ["--itunes-cache", $0.path] } ?? []),
                 requiresML: false,
                 isOptional: false
             ),
@@ -611,6 +625,14 @@ struct ImportService: Sendable {
                 arguments: ["--input", inputPath, "--output-prefix", erasPrefix],
                 requiresML: false,
                 isOptional: false
+            ),
+            makeCommand(
+                id: "library_insights",
+                title: "Library insights (optional)",
+                script: "library_insights.py",
+                arguments: ["--input", inputPath, "--output", libraryInsights],
+                requiresML: false,
+                isOptional: true
             )
         ]
         if !skipDiscovery {
@@ -652,7 +674,43 @@ struct ImportService: Sendable {
             throw ImportFailure.invalidConfiguration("Could not create data directory: \(error.localizedDescription)")
         }
 
-        let plan = commands(input: inputURL, dataDir: dataURL, skipDiscovery: skipDiscovery)
+        let generation = try SnapshotGeneration(root: dataURL, input: inputURL)
+        var published = false
+        defer {
+            if !published { try? fm.removeItem(at: generation.directory) }
+        }
+        var successful = Set<String>()
+        let musicSnapshot = generation.directory.appendingPathComponent("music-library-temporary.json")
+        defer { try? fm.removeItem(at: musicSnapshot) }
+        var availableMusicSnapshot: URL?
+        if let musicLibraryExport {
+            if runner.isCancelled { throw ImportFailure.cancelled }
+            do {
+                try musicLibraryExport(musicSnapshot)
+                availableMusicSnapshot = musicSnapshot
+                onOutput("Music library metadata available for artist matching.")
+            } catch {
+                try? fm.removeItem(at: musicSnapshot)
+                onOutput("Music library unavailable; continuing with export metadata.")
+            }
+        }
+        let candidateITunesCache = dataURL.appendingPathComponent("itunes-lookup/cache.json")
+        var cacheIsDirectory: ObjCBool = false
+        let availableITunesCache: URL? = (
+            fm.fileExists(atPath: candidateITunesCache.path, isDirectory: &cacheIsDirectory)
+            && !cacheIsDirectory.boolValue
+            && fm.isReadableFile(atPath: candidateITunesCache.path)
+        ) ? candidateITunesCache : nil
+        if availableITunesCache != nil {
+            onOutput("iTunes lookup cache available for artist and genre matching.")
+        }
+        let plan = commands(
+            input: inputURL,
+            dataDir: generation.directory,
+            skipDiscovery: skipDiscovery,
+            musicLibrary: availableMusicSnapshot,
+            itunesCache: availableITunesCache
+        )
         let environment = processEnvironment
         for (index, command) in plan.enumerated() {
             if runner.isCancelled { throw ImportFailure.cancelled }
@@ -691,10 +749,11 @@ struct ImportService: Sendable {
                     output: captured.snapshot()
                 )
             }
+            successful.insert(command.id)
         }
         if runner.isCancelled { throw ImportFailure.cancelled }
-        let dashboardURL = dataURL.appendingPathComponent("dashboard.json")
-        try SnapshotValidator.validate(dashboardURL)
+        let dashboardURL = try generation.publish(successful: successful, cancelled: { runner.isCancelled })
+        published = true
         return dashboardURL
     }
 }
@@ -749,8 +808,7 @@ enum SnapshotPreparer {
     }
 
     /// Resolves the dashboard snapshot for CLI/headless use, running the import
-    /// pipeline when appropriate. Fast path: an existing valid dashboard.json in
-    /// the data directory is used unless `--generate` (or `forcePipeline`) is set.
+    /// pipeline when appropriate. An explicit input requires a matching source.
     static func resolveSnapshotPath(
         options: LaunchOptions,
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -784,7 +842,8 @@ enum SnapshotPreparer {
         if options.noGenerate {
             if let explicitSnapshot { return explicitSnapshot }
             let dataDir = try resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
-            return dataDir.appendingPathComponent("dashboard.json")
+            let input = defaultInputPath.map { resolveInputPath($0, repoRoot: repoRoot, cwd: cwd) }
+            return try SnapshotGeneration.current(in: dataDir, matching: input)
         }
         if explicitSnapshot != nil && !shouldForce {
             return explicitSnapshot!
@@ -793,7 +852,7 @@ enum SnapshotPreparer {
         guard let inputRaw = defaultInputPath else {
             // No input and no explicit snapshot: default data dir dashboard.
             let dataDir = try resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
-            return dataDir.appendingPathComponent("dashboard.json")
+            return try SnapshotGeneration.current(in: dataDir)
         }
         guard let repoRoot else {
             throw ImportFailure.invalidConfiguration(
@@ -801,10 +860,10 @@ enum SnapshotPreparer {
             )
         }
         let dataDir = try resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
-        let dashboardURL = dataDir.appendingPathComponent("dashboard.json")
         let inputURL = resolveInputPath(inputRaw, repoRoot: repoRoot, cwd: cwd)
 
-        if !shouldForce, SnapshotValidator.isValid(dashboardURL) {
+        if !shouldForce, let dashboardURL = try? SnapshotGeneration.current(in: dataDir, matching: inputURL),
+           SnapshotValidator.isValid(dashboardURL) {
             return dashboardURL
         }
         guard ExportFolderInspector.looksLikeAppleMusicExport(inputURL) else {

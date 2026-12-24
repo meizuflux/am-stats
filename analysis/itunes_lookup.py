@@ -12,16 +12,12 @@ Stdout contains aggregate counts only: no names, IDs, URLs, or credentials.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import json
 import os
 import re
 import sys
-import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
@@ -88,55 +84,11 @@ def normalize_country(value: str) -> str:
     return cc
 
 
-def _utc_now_iso(now_ts: float | None = None) -> str:
-    ts = time.time() if now_ts is None else now_ts
-    return dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _parse_iso_ts(value: str | None) -> float | None:
-    if not value:
-        return None
-    text = str(value).strip()
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = dt.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.timestamp()
-
-
-def _write_private_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> Path:
-    return private_io.write_json_atomic(path, payload)
-
-
-def _default_http_get(
-    url: str, headers: dict[str, str], timeout: float = 15.0
-) -> tuple[int, dict[str, str], str]:
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            return int(resp.status), resp_headers, body
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        resp_headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
-        return int(exc.code), resp_headers, body
-
-
-def _parse_retry_after(headers: dict[str, str], default_seconds: float) -> float:
-    raw = headers.get("retry-after", "").strip()
-    if raw:
-        try:
-            val = float(raw)
-            if 0.0 <= val <= 120.0:
-                return val
-        except ValueError:
-            pass
-    return default_seconds
+# Shared helpers live in enrichment.py; alias them so module-local seams remain.
+_utc_now_iso = enrichment._utc_now_iso
+_parse_iso_ts = enrichment._parse_iso_ts
+_default_http_get = enrichment._default_http_get
+_parse_retry_after = enrichment._parse_retry_after
 
 
 def sanitize_itunes_item(raw: Any) -> dict[str, Any] | None:
@@ -265,7 +217,7 @@ class ItunesLookupCache:
             "updatedAt": _utc_now_iso(self._clock()),
             "entries": dict(sorted(self._entries.items())),
         }
-        written = _write_private_json_atomic(self.path, payload)
+        written = private_io.write_json_atomic(self.path, payload)
         self.dirty = False
         return written
 

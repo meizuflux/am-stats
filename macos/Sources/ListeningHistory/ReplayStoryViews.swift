@@ -197,8 +197,9 @@ final class ReplayHeaderView: FlippedView {
         titleLabel.text = ReplayStoryFormat.periodLabel(for: story.period.key)
         titleLabel.setAccessibilityLabel(titleLabel.text)
         metaLabel.text = "\(story.spanText). \(story.statusText)."
-        metaLabel.setAccessibilityLabel("\(metaLabel.text) Private local archive.")
-        metaLabel.toolTip = "\(metaLabel.text)\nLocal Replay archive, stored on this Mac."
+        let coverage = "Replay totals use Daily Tracks and exclude Apple radio stations. Album rankings use Play Activity album time, which can cover different dates; Overview also uses Play Activity."
+        metaLabel.setAccessibilityLabel("\(metaLabel.text) \(coverage)")
+        metaLabel.toolTip = "\(metaLabel.text)\n\(coverage)"
         brandLabel.setAccessibilityLabel("Listening Replay")
 
         for button in yearButtons { button.removeFromSuperview() }
@@ -424,7 +425,7 @@ final class ReplayChapterView: FlippedView {
     private var insightsPanel: ReplayInsightsPanel?
     private var recapPanel: ReplayRecapPanel?
     private var rightView: NSView?
-    private let footnoteView = ReplayTextView("Source: local Replay archive on this Mac.", font: ReplayType.font(11.5, .regular),
+    private let footnoteView = ReplayTextView("Daily Tracks · excludes Apple radio", font: ReplayType.font(11.5, .regular),
                                               color: ReplayPalette.tertiary, maxLines: 1)
     private var folioRuleY: CGFloat = 30
 
@@ -450,6 +451,9 @@ final class ReplayChapterView: FlippedView {
         addSubview(kickerView)
         addSubview(titleView)
         addSubview(footnoteView)
+        if chapter.kind == .albums {
+            footnoteView.text = "Play Activity album time · title-based albums"
+        }
         buildBody()
     }
 

@@ -282,6 +282,49 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNotNil(store.cachedImage(for: entries[1]))
     }
 
+    func testOversizedAndNegativeManifestDimensionsClampCacheCostWithoutCrashing() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = makePNG(width: 12, height: 12, red: 0.4, green: 0.2, blue: 0.8)
+        let huge = ArtworkFixture.entry(
+            id: "huge",
+            file: "images/huge.png",
+            width: Int.max,
+            height: Int.max,
+            byteSize: Int.max
+        )
+        let negative = ArtworkFixture.entry(
+            id: "negative",
+            file: "images/negative.png",
+            width: -16,
+            height: -16,
+            byteSize: -1_024
+        )
+        let manifest = ArtworkManifest(
+            source: "synthetic",
+            entries: [huge, negative],
+            index: ArtworkIndex()
+        )
+        let manifestURL = try ArtworkFixture.writeManifest(manifest, in: dir)
+        try png.write(to: manifestURL.deletingLastPathComponent().appendingPathComponent(huge.file))
+        try png.write(to: manifestURL.deletingLastPathComponent().appendingPathComponent(negative.file))
+
+        XCTAssertEqual(ArtworkStore.pixelCost(for: huge), Int.max)
+        XCTAssertEqual(ArtworkStore.pixelCost(for: negative), 0)
+
+        let store = try XCTUnwrap(ArtworkStore.load(
+            manifestURL: manifestURL,
+            cacheEntryLimit: 1,
+            cacheByteLimit: 4_096
+        ))
+        let hugeImage = await store.loadImage(for: huge)
+        XCTAssertNotNil(hugeImage)
+        XCTAssertEqual(store.cachedImageCount, 1)
+        let negativeImage = await store.loadImage(for: negative)
+        XCTAssertNotNil(negativeImage)
+        XCTAssertEqual(store.cachedImageCount, 1)
+    }
+
     func testCancelledLoaderReturnsNilAndDoesNotCache() async throws {
         let dir = ArtworkFixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -695,6 +738,60 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNotNil(resolvedTile.artwork)
         XCTAssertEqual(transport.count, 4)
         XCTAssertTrue(transport.requestedURLs.contains { $0.absoluteString == "https://itunes.apple.com/lookup?id=222222&country=us" })
+    }
+
+    @MainActor
+    func testReenablingArtworkFetchRetriesAlreadyDisplayedTile() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let remotePNG = makePNG(width: 16, height: 16, red: 0, green: 1, blue: 0)
+        let lookupData = mockLookupJSON()
+        let transport = MockArtworkTransport { url in
+            if url.host == "itunes.apple.com" { return (lookupData, 200, nil) }
+            return (remotePNG, 200, nil)
+        }
+        let fetcher = AppleArtworkFetcher(
+            cacheDirectory: dir.appendingPathComponent("artwork/remote", isDirectory: true),
+            transport: transport,
+            minInterval: 0,
+            sleeper: { _ in }
+        )
+
+        var enabled = false
+        let library = try XCTUnwrap(CoverLibrary(
+            sourcePath: dir.appendingPathComponent("dashboard.json").path,
+            remoteFetcher: fetcher,
+            isRemoteFetchEnabled: { enabled },
+            requireVisibleWindow: false,
+            scrollDebounce: 0.02
+        ))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        window.contentView = container
+
+        let tile = AlbumArtView(frame: NSRect(x: 0, y: 0, width: 44, height: 44))
+        container.addSubview(tile)
+        tile.display(using: library, id: "555555", title: "Disabled Song", artist: "Disabled Artist")
+        await tile.request?.value
+        XCTAssertNil(tile.artwork)
+        XCTAssertNil(tile.request)
+        XCTAssertEqual(transport.count, 0)
+
+        enabled = true
+        NotificationCenter.default.post(name: .appSettingsDidChange, object: nil)
+        let deadline = Date().addingTimeInterval(1.0)
+        while tile.artwork == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotNil(tile.artwork)
+        XCTAssertEqual(transport.count, 2)
     }
 
     @MainActor

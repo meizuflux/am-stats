@@ -31,6 +31,8 @@ import zlib
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+import private_io
+
 CACHE_SCHEMA_VERSION = 1
 ENV_CACHE = "AM_STATS_EXPORT_CACHE"
 ENV_REFRESH = "AM_STATS_EXPORT_CACHE_REFRESH"
@@ -175,20 +177,10 @@ def _entry_dir(root: Path, component: str, key: str) -> Path:
     return Path(root) / component / key
 
 
-def _atomic_write(
-    path: Path, data: bytes, *, mode: int = 0o600, private_parent: bool = False
-) -> None:
-    parent = path.parent
-    if private_parent:
-        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        try:
-            os.chmod(parent, 0o700)
-        except OSError:
-            pass
-    else:
-        parent.mkdir(parents=True, exist_ok=True)
+def _atomic_write(path: Path, data: bytes, *, mode: int = 0o600) -> None:
     if path.is_symlink():
         raise CacheError("Refusing to replace a symlink cache path")
+    parent = private_io.ensure_private_parent(path)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(parent)
     )
@@ -214,7 +206,7 @@ def _atomic_write(
 
 
 def write_atomic_bytes(path: str | os.PathLike[str], data: bytes) -> Path:
-    """Write report bytes atomically via a same-directory temporary file."""
+    """Write report bytes atomically, creating new private parent dirs (0700)."""
     destination = Path(path)
     _atomic_write(destination, data, mode=0o600)
     return destination
@@ -327,7 +319,6 @@ def store_cached(
                 entry / (name + ".gz"),
                 compressed,
                 mode=0o600,
-                private_parent=True,
             )
             manifest_files[name] = {
                 "size": len(data),
@@ -343,9 +334,7 @@ def store_cached(
         encoded = json.dumps(
             manifest, ensure_ascii=True, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")
-        _atomic_write(
-            entry / "manifest.json", encoded, mode=0o600, private_parent=True
-        )
+        _atomic_write(entry / "manifest.json", encoded, mode=0o600)
         try:
             directory_fd = os.open(str(entry), os.O_RDONLY)
             try:

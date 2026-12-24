@@ -50,24 +50,6 @@ final class ReviewRegressionTests: XCTestCase {
         return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
     }
 
-    private func bucket(_ key: String, _ milliseconds: Int64) -> ChartBucket {
-        ChartBucket(
-            key: key,
-            isoStart: key,
-            isoEnd: key,
-            shortLabel: key,
-            weekdayLabel: key,
-            tooltipLabel: "Synthetic \(key)",
-            milliseconds: milliseconds,
-            minutes: Int(milliseconds / 60_000),
-            topArtist: "Synthetic",
-            topArtistMilliseconds: milliseconds,
-            topArtistMinutes: Int(milliseconds / 60_000),
-            artistCount: milliseconds > 0 ? 1 : 0,
-            hasUnknownArtist: false
-        )
-    }
-
     private func genre(_ key: String, _ name: String, _ milliseconds: Int64) -> GenreStat {
         GenreStat(
             index: 0,

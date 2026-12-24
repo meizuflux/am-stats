@@ -358,15 +358,6 @@ final class UtilityRangeControl: NSSegmentedControl {
     static let segmentWidth: CGFloat = 40
     static let controlHeight: CGFloat = 26
 
-    convenience init(labels: [String], accessibilityLabels: [String]) {
-        self.init(
-            labels: labels,
-            accessibilityLabels: accessibilityLabels,
-            segmentWidths: nil,
-            height: Self.controlHeight
-        )
-    }
-
     init(labels: [String], accessibilityLabels: [String], segmentWidths: [CGFloat]?, height: CGFloat) {
         self.labels = labels
         self.segmentAccessibilityLabels = accessibilityLabels
@@ -548,8 +539,10 @@ final class UtilityRangeControl: NSSegmentedControl {
         needsDisplay = true
 
         var tracking = initial
+        var releasePoint = point
         while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             let local = convert(next.locationInWindow, from: nil)
+            releasePoint = local
             let current = segmentIndex(at: local)
             if current != tracking {
                 tracking = current ?? -1
@@ -561,11 +554,15 @@ final class UtilityRangeControl: NSSegmentedControl {
                 break
             }
         }
+        completeMouseTracking(initialSegment: initial, releasePoint: releasePoint)
+    }
+
+    private func completeMouseTracking(initialSegment: Int, releasePoint: NSPoint) {
         let released = hoveredSegment
         pressedSegment = nil
-        hoveredSegment = segmentIndex(at: convert(event.locationInWindow, from: nil))
+        hoveredSegment = segmentIndex(at: releasePoint)
         needsDisplay = true
-        if let released, released == initial {
+        if let released, released == initialSegment {
             selectSegment(released, postAction: true)
         }
     }
@@ -765,7 +762,6 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
     let applyButton = AccentButton(title: "Apply")
     let cancelButton = AccentButton(title: "Cancel")
     private(set) var presetButtons: [AccentButton] = []
-    private(set) var resolvedDays: Int?
     var onApply: ((Int) -> Void)?
     var onCancel: (() -> Void)?
 
@@ -775,7 +771,6 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         self.maxDays = max(1, maxDays)
         let clampedInitial = Self.clampDays(initialDays, maxDays: self.maxDays)
         self.initialDays = clampedInitial
-        self.resolvedDays = clampedInitial
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = Self.panelSize
     }
@@ -786,14 +781,6 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
 
     static func clampDays(_ days: Int, maxDays: Int) -> Int {
         min(max(1, days), max(1, maxDays))
-    }
-
-    static func parseDays(_ text: String, maxDays: Int) -> (days: Int, clamped: Bool)? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let raw = Int(trimmed) else { return nil }
-        guard raw >= 1 else { return nil }
-        let clamped = clampDays(raw, maxDays: maxDays)
-        return (clamped, clamped != raw)
     }
 
     override func loadView() {
@@ -837,8 +824,6 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         daysField.layer?.borderWidth = 0.75
         daysField.layer?.masksToBounds = true
         daysField.delegate = self
-        daysField.target = self
-        daysField.action = #selector(applyPressed)
         daysField.setAccessibilityLabel("Number of days")
         daysField.setAccessibilityHelp("Enter a value from 1 to \(maxDays) days.")
         daysField.translatesAutoresizingMaskIntoConstraints = false
@@ -888,6 +873,7 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         cancelButton.toolTip = "Cancel custom range (Esc)"
         cancelButton.setAccessibilityLabel("Cancel custom range")
         cancelButton.keyEquivalent = "\u{1b}"
+        cancelButton.keyEquivalentModifierMask = []
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
         cancelButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
 
@@ -896,6 +882,8 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         applyButton.action = #selector(applyPressed)
         applyButton.toolTip = "Apply custom range (Return)"
         applyButton.setAccessibilityLabel("Apply custom range")
+        applyButton.keyEquivalent = "\r"
+        applyButton.keyEquivalentModifierMask = []
         applyButton.translatesAutoresizingMaskIntoConstraints = false
         applyButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
 
@@ -960,6 +948,15 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         validateInput()
     }
 
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === daysField,
+              commandSelector == #selector(NSResponder.insertNewline(_:)) else {
+            return false
+        }
+        applyPressed()
+        return true
+    }
+
     /// Validates the current text, updates the hint and Apply availability,
     /// and returns the clamped day count when valid.
     @discardableResult
@@ -967,7 +964,6 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
         let rawText = daysField.stringValue
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            resolvedDays = nil
             hintLabel.stringValue = "Enter a number of days."
             hintLabel.textColor = NSColor(hex: 0xFF9B8B)
             stepper.isEnabled = false
@@ -976,7 +972,6 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
             return nil
         }
         guard let raw = Int(trimmed), raw >= 1 else {
-            resolvedDays = nil
             hintLabel.stringValue = "Enter at least 1 day."
             hintLabel.textColor = NSColor(hex: 0xFF9B8B)
             stepper.isEnabled = false
@@ -985,7 +980,6 @@ final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate 
             return nil
         }
         let clamped = Self.clampDays(raw, maxDays: maxDays)
-        resolvedDays = clamped
         stepper.isEnabled = true
         stepper.integerValue = clamped
         applyButton.isEnabled = true

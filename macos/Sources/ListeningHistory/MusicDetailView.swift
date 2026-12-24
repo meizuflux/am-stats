@@ -806,7 +806,11 @@ final class MusicDetailView: NSView {
             ensureBehaviorLoaded()
             songDetailView.covers = covers
             songDetailView.update(song: record)
-            songDetailView.updateBehavior(archive: behaviorArchive, loadState: behaviorLoadState)
+            if behaviorLoadTask != nil {
+                showBehaviorLoadingPlaceholder(for: record)
+            } else {
+                songDetailView.updateBehavior(archive: behaviorArchive, loadState: behaviorLoadState)
+            }
             songDetailView.isHidden = false
             updateSongMonthsHeight(for: record)
         } else {
@@ -919,11 +923,29 @@ final class MusicDetailView: NSView {
                 self.behaviorLoadTask = nil
                 self.behaviorWasSet = false
                 self.behaviorFileStamp = nil
+                self.applyBehaviorLoadResult(.missing)
                 return
             }
             self.behaviorLoadTask = nil
             self.applyBehaviorLoadResult(result)
         }
+    }
+
+    /// Renders a neutral in-flight state for `SongDetailView` instead of its
+    /// default `.missing` placeholder while the asynchronous behavior load runs.
+    private func showBehaviorLoadingPlaceholder(for record: SongRecord) {
+        songDetailView.behaviorSummaryLabel.stringValue = "Loading behavior data…"
+        songDetailView.behaviorSummaryLabel.textColor = InsightPalette.tertiary
+        songDetailView.behaviorSummaryLabel.toolTip = nil
+        songDetailView.behaviorModeControl.isHidden = true
+        songDetailView.behaviorHeatmapView.update(heatmap: nil, mode: songDetailView.behaviorMode)
+        songDetailView.behaviorHeatmapView.isHidden = true
+        songDetailView.behaviorCaptionLabel.stringValue = ""
+        songDetailView.behaviorCaptionLabel.toolTip = nil
+        let artist = record.displayArtist ?? "Artist not listed"
+        songDetailView.setAccessibilityLabel(
+            "Song detail for \(record.title) by \(artist): \(songDetailView.summaryLabel.stringValue). Loading behavior data."
+        )
     }
 
     private func applyBehaviorLoadResult(_ result: SongBehaviorLoadResult) {

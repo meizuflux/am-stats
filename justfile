@@ -8,15 +8,17 @@ default:
     @just --list
 
 # Watch Swift and Metal sources and restart the debug app on successful builds.
+# Bare dev resolves current.json (or legacy flat dashboard.json); an explicit path is literal.
 [positional-arguments]
 dev snapshot="":
     # fish includes the recipe name in $argv[1].
     uv run --project analysis python macos/dev.py "$argv[2]"
 
-# Launch the macOS app (builds the shared snapshot from temp/ first if missing).
+# Launch the macOS app (bare launch resolves current.json generation or legacy flat snapshot).
+[positional-arguments]
 run *args:
-    @if test -z '{{args}}'; and not test -e analysis/local/dashboard.json; uv run --project analysis python analysis/dashboard.py --input temp --output analysis/local/dashboard.json --days-output analysis/local/days.json; end
-    macos/run.command {{args}}
+    @if not set -q argv[2]; and not test -e analysis/local/current.json; and not test -e analysis/local/dashboard.json; and test -d temp; uv run --project analysis python analysis/dashboard.py --input temp --output analysis/local/dashboard.json --days-output analysis/local/days.json; end
+    macos/run.command $argv[2..]
 
 # Regenerate the private grouped dashboard handoff and per-day detail sibling.
 dashboard:
@@ -152,6 +154,19 @@ test-swift:
     cd macos
     swift test
 
+# Run the MusicLibraryBridge Swift package tests (uses local full Xcode developer tools if present).
+test-bridge:
+    #!/usr/bin/env fish
+    set -l xcode /Applications/Xcode.app/Contents/Developer
+    if test -d $xcode; and not set -q DEVELOPER_DIR
+        set -gx DEVELOPER_DIR $xcode
+    end
+    cd macos/MusicLibraryBridge
+    swift test
+
+# Run all offline checks: Python tests, Swift tests, bridge tests, and privacy check.
+check: test test-bridge privacy
+
 # Regenerate the private history report (analysis/local/history.{json,md}).
 history:
     uv run --project analysis python analysis/history.py --input temp --output-prefix analysis/local/history
@@ -173,15 +188,15 @@ demo *args:
     uv run --project analysis --extra ml python analysis/demo.py {{args}}
 
 # Verify the real app against the shared private snapshot (aggregate output only).
+# Resolves analysis/local/current.json to its generation, or legacy flat dashboard.json.
 verify:
     #!/usr/bin/env fish
     set -l xcode /Applications/Xcode.app/Contents/Developer
     if test -d $xcode; and not set -q DEVELOPER_DIR
         set -gx DEVELOPER_DIR $xcode
     end
-    set -l snapshot analysis/local/dashboard.json
-    if not test -f $snapshot
-        echo "Missing $snapshot; run 'just analyze' first." >&2
+    if not test -e analysis/local/current.json; and not test -f analysis/local/dashboard.json
+        echo "Missing analysis/local/current.json or analysis/local/dashboard.json; import an export or run 'just analyze' first." >&2
         exit 1
     end
-    macos/run.command --verify (pwd)/$snapshot
+    macos/run.command --verify

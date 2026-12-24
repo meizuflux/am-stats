@@ -176,8 +176,10 @@ enum SettingsDataInspector {
         "insights.json",
         "statistics.json",
         "songs.json",
-        "discovery.json",
-        "eras.json"
+        "song_behavior.json",
+        "eras.json",
+        "library_insights.json",
+        "discovery.json"
     ]
 
     static func snapshotURL(for sourcePath: String?) -> URL? {

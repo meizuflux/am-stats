@@ -62,7 +62,22 @@ Let $G$ be a small, pre-specified set of top genres defined on the training peri
 
 *Exit gate:* Reconstructed play/session counts, duration totals, UTC-offset anomalies, and join-missingness tables are documented, and Phase 2 conclusions are designated to be checked for invariance across the threshold grid.
 
+### Concrete session semantics and limitations (as implemented)
+
+The following rules are the current conservative defaults in `analysis/events.py` and `analysis/sessions.py`; they are descriptive geometry, not claims about intent or preference.
+
+- **Segment:** one qualifying `PLAY_END`/`AUDIO` row with a finite positive integer duration, a valid UTC start and recorded integer offset within +/-14 hours. Rows failing timing or duration checks are excluded and audited separately; positive included plus excluded duration is conserved against qualifying input rows.
+- **Stitch eligibility:** a continuity segment may extend the previous play only if *all* hold: both sides have the same known non-null track, same known non-null device, equal context (including both `None`), equal shuffle and autoplay flags (including both `None`), positive durations, no crossfade mark on either side, neither duration exceeds 24 h under default rules, the previous end reason is pause, scrub or suspension, and the gap `next.start_ms - (prev.start_ms + prev.duration_ms)` lies in `[0, stitch_seconds]` (`30 s` default; `0` disables stitching). Missing track/device never stitches; natural ends, skips, exits, errors, unknown reasons and overlaps never stitch; the chain is only with the immediately preceding play (an intervening track prevents stitching back).
+- **Sessionization:** plays are ordered by `(start_ms, row)`; a new session starts on the first play, whenever device/context/shuffle/autoplay differ from the previous play, or when inactivity `first.start_ms - prev_last.start_ms - prev_last.duration_ms >= gap_minutes` (`30 min` default). Inactivity is measured from the previous play's last stitched segment end, so overlapping (unstitched) plays have negative inactivity and remain in the same session by default. Session ids start at 1 and increase monotonically.
+- **Sensitivity and anomalies:** diagnostics recompute under 15/30/60 min session gaps, stitch `0/30 s`, `allow_crossfade`, `allow_scrub=False`, `allow_gt24h`, and exclusion of >24 h events. >24 h rows remain in the dataset (not capped or dropped) for the primary definition but cannot stitch; >7 d durations and over-media-duration excess are audited. Coverage-gap counts use merged half-open intervals `[start_ms, start_ms + duration_ms)`; touching intervals are not gaps, and gaps are counted only when strictly greater than 24 h, 7 d or 30 d. Cross-device overlap is per-device union time minus overall union time.
+- **Offsets and dates:** timestamps are converted to UTC milliseconds using the recorded fixed offset only for local-date/local-hour derivation; no DST rules, timezone inference or travel reconstruction is applied. Daily Tracks artist fallback indexes by UTC date, not local date.
+- **Conservation:** reconstruction retains every input segment row and its recorded duration exactly once; row and duration conservation are asserted in the report, including sensitivity variants except the explicitly labelled >24 h exclusion subset.
+
+Limitations and unresolved questions: pause/scrub/suspension reasons are inferred from string tokens in an undocumented export field and must be validated empirically; a 30 s stitch gap and 30/60 min session gaps are policy defaults, not derived from this user's inter-event distribution; segments are not plays and missing rows are not proof of disinterest; crossfade and >24 h rules are conservative defaults with sensitivity variants; overlaps are not de-duplicated by default; fixed offsets do not capture DST or travel; the sensitivity grid still needs threshold selection (and a contemporaneous device/context handling rule) before downstream inference. Run synthetic regression tests in `analysis/test_sessions.py` and `analysis/test_events.py` before changing any rule.
+
 ---
+
+### Phase 2:
 
 ### Phase 2: Classical Statistical Inference for Time-of-Day Preference
 *Goal:* Test diurnal genre/artist preference honestly while controlling exposure, dependence, drift, sparsity, and multiplicity.

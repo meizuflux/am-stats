@@ -24,7 +24,6 @@ import os
 import re
 import struct
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -38,6 +37,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import enrichment  # noqa: E402
 import library  # noqa: E402
 
@@ -120,16 +120,7 @@ def _default_http_json(url: str, headers: dict[str, str], timeout: float = 20.0)
     return status, resp_headers, body[:MAX_ARTWORK_BYTES].decode("utf-8", errors="replace")
 
 
-def _parse_retry_after(headers: dict[str, str], default_seconds: float) -> float:
-    raw = headers.get("retry-after", "").strip()
-    if raw:
-        try:
-            value = float(raw)
-            if 0.0 <= value <= 120.0:
-                return value
-        except ValueError:
-            pass
-    return default_seconds
+_parse_retry_after = enrichment._parse_retry_after
 
 
 def validate_artwork_url(url: Any) -> str | None:
@@ -155,15 +146,12 @@ def select_artwork_url(item: dict[str, Any], prefer_large: bool = True) -> str |
         if candidate is None:
             continue
         if prefer_large:
-            try:
-                parsed = urllib.parse.urlsplit(candidate)
-                replaced = SIZE_TOKEN_RE.sub("/600x600bb.\\1", parsed.path)
-                if replaced != parsed.path:
-                    candidate = urllib.parse.urlunsplit(
-                        (parsed.scheme, parsed.netloc, replaced, parsed.query, parsed.fragment)
-                    )
-            except Exception:
-                pass
+            parsed = urllib.parse.urlsplit(candidate)
+            replaced = SIZE_TOKEN_RE.sub("/600x600bb.\\1", parsed.path)
+            if replaced != parsed.path:
+                candidate = urllib.parse.urlunsplit(
+                    (parsed.scheme, parsed.netloc, replaced, parsed.query, parsed.fragment)
+                )
         return candidate
     return None
 
@@ -208,36 +196,22 @@ def parse_image_dimensions(data: bytes, fmt: str) -> tuple[int, int] | None:
 
 
 def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
+    # private_io derives the directory to create from a destination path.
+    private_io.ensure_private_parent(path / "manifest.json")
     try:
-        os.chmod(path, 0o700)
+        os.chmod(path, private_io.PRIVATE_DIR_MODE)
     except OSError:
         pass
 
 
 def _write_private_bytes_atomic(data: bytes, destination: Path) -> None:
     _ensure_private_dir(destination.parent)
-    fd, tmp_path = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent)
-    try:
-        os.chmod(tmp_path, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, destination)
-        os.chmod(destination, 0o600)
-    except BaseException:
-        try:
-            os.unlink(tmp_path)
-        except FileNotFoundError:
-            pass
-        raise
+    private_io.write_bytes_atomic(destination, data)
 
 
 def _write_private_json_atomic(payload: dict[str, Any], destination: Path) -> None:
-    encoded = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n"
-    _write_private_bytes_atomic(encoded, destination)
+    _ensure_private_dir(destination.parent)
+    private_io.write_json_atomic(destination, payload, sort_keys=True)
 
 
 def load_existing_manifest(path: Path) -> dict[str, Any] | None:
@@ -344,7 +318,8 @@ class ArtworkLookupClient:
         title_artist_index: dict[str, str] = {}
         catalog_index: dict[str, str] = {}
 
-        existing = load_existing_manifest(output_dir / "manifest.json")
+        manifest_path = output_dir / "manifest.json"
+        existing = load_existing_manifest(manifest_path)
         if existing is not None:
             for entry in existing.get("entries", []):
                 if isinstance(entry, dict) and isinstance(entry.get("id"), str):
@@ -357,6 +332,16 @@ class ArtworkLookupClient:
             if isinstance(idx.get("catalogId"), dict):
                 catalog_index.update(idx["catalogId"])
             counts["existingEntries"] = len(entries_by_id)
+        elif manifest_path.exists():
+            # Preserve an unreadable/incompatible manifest before replacing it.
+            counts["existingManifestCorrupt"] = 1
+            try:
+                corrupt_bytes = manifest_path.read_bytes()
+                _write_private_bytes_atomic(corrupt_bytes, output_dir / "manifest.json.corrupt")
+                counts["corruptManifestBackedUp"] = 1
+            except OSError:
+                counts["manifest_failed"] += 1
+                return dict(counts)
 
         batches = [catalog_ids[i : i + ITUNES_LOOKUP_BATCH_SIZE] for i in range(0, len(catalog_ids), ITUNES_LOOKUP_BATCH_SIZE)]
         if max_batches is not None:
@@ -514,6 +499,9 @@ def main(
         print(f"requestsMade={requests_made}")
         for key in (
             "validIds",
+            "existingEntries",
+            "existingManifestCorrupt",
+            "corruptManifestBackedUp",
             "batches_sent",
             "batch_errors",
             "lookup_ok",
@@ -523,10 +511,14 @@ def main(
             "download_failed",
             "invalid_image",
             "write_failed",
+            "manifest_failed",
             "manifestEntries",
             "manifestKeys",
         ):
             print(f"{key}={counts.get(key, 0)}")
+        if counts.get("manifest_failed", 0) > 0:
+            print("Artwork fallback failed: manifest write failed", file=sys.stderr)
+            return 1
         return 0
     except (ArtworkFallbackError, FileNotFoundError):
         print("Artwork fallback failed: input or options are invalid", file=sys.stderr)

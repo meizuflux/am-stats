@@ -417,6 +417,14 @@ class StatisticsExportTests(unittest.TestCase):
             code3 = statistics_export.main(["--input", str(bad), "--output", str(output)])
         self.assertEqual(code3, 1)
 
+    def test_non_ascii_digits_are_rejected(self) -> None:
+        self.assertIsNone(statistics_export.parse_nonnegative_int("\u0661\u0662"))
+        self.assertIsNone(statistics_export.parse_nonnegative_int("\uff11\uff12"))
+        self.assertIsNone(statistics_export.parse_day("\u0662\u0660\u0662\u0665\u0660\u0661\u0660\u0662"))
+        self.assertIsNone(statistics_export.parse_day("\uff12\uff10\uff12\uff15\uff10\uff11\uff10\uff12"))
+        self.assertEqual(statistics_export.parse_nonnegative_int(" 42 "), 42)
+        self.assertEqual(statistics_export.parse_day("20250102").isoformat(), "2025-01-02")
+
     def test_errors_are_safe_and_empty_input_fails(self) -> None:
         with self.assertRaises(statistics_export.StatisticsExportError):
             statistics_export.build_statistics(self.root / "missing")

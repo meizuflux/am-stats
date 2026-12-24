@@ -18,6 +18,7 @@ and private paths are never echoed.
 from __future__ import annotations
 
 import ast
+import importlib
 import os
 import re
 import stat
@@ -246,10 +247,7 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def check_writer_permissions(root: Path) -> tuple[dict[str, int], int]:
-    del root  # writes happen only in an isolated temporary directory
-    if str(_THIS_DIR) not in sys.path:
-        sys.path.insert(0, str(_THIS_DIR))
+def _import_writers() -> tuple[list[tuple[str, Any]], Any]:
     import dashboard  # noqa: PLC0415
     import enrichment  # noqa: PLC0415
     import insights  # noqa: PLC0415
@@ -260,7 +258,7 @@ def check_writer_permissions(root: Path) -> tuple[dict[str, int], int]:
     import statistics_export  # noqa: PLC0415
     import song_behavior  # noqa: PLC0415
 
-    writers: list[tuple[str, Any]] = [
+    writers = [
         ("private_io_json", lambda p: private_io.write_json_atomic(p, {"ok": True})),
         ("private_io_text", lambda p: private_io.write_text_atomic(p, "ok\n")),
         ("dashboard_json", lambda p: dashboard.write_json_atomic(p, {"ok": True})),
@@ -272,6 +270,23 @@ def check_writer_permissions(root: Path) -> tuple[dict[str, int], int]:
         ("statistics_json", lambda p: statistics_export.write_json_atomic(p, {"ok": True})),
         ("song_behavior_json", lambda p: song_behavior.write_json_atomic(p, {"ok": True})),
     ]
+    return writers, private_io
+
+
+def _module_under(module: Any, directory: Path) -> bool:
+    file = getattr(module, "__file__", None)
+    if not file:
+        return False
+    try:
+        path = Path(file).resolve()
+    except OSError:
+        return False
+    return path == directory or directory in path.parents
+
+
+def _run_writer_checks(
+    writers: list[tuple[str, Any]], private_io: Any
+) -> tuple[dict[str, int], int]:
     failures: dict[str, int] = {}
 
     def fail(rule: str) -> None:
@@ -302,6 +317,58 @@ def check_writer_permissions(root: Path) -> tuple[dict[str, int], int]:
         except Exception:  # noqa: BLE001 - aggregate failure only
             fail("writer_existing_parent_error")
     return failures, len(writers)
+
+
+def _check_alternate_writer_permissions(
+    analysis_dir: Path,
+) -> tuple[dict[str, int], int]:
+    repo_analysis = _THIS_DIR.resolve()
+    saved_modules = {
+        name: module
+        for name, module in sys.modules.items()
+        if name != "__main__"
+        and not name.startswith("test_")
+        and _module_under(module, repo_analysis)
+    }
+    saved_path = list(sys.path)
+    try:
+        for name in saved_modules:
+            sys.modules.pop(name, None)
+        filtered_path: list[str] = []
+        for entry in saved_path:
+            try:
+                resolved = Path(entry or os.getcwd()).resolve()
+            except OSError:
+                filtered_path.append(entry)
+                continue
+            if resolved != repo_analysis:
+                filtered_path.append(entry)
+        sys.path[:] = [str(analysis_dir), *filtered_path]
+        importlib.invalidate_caches()
+        writers, private_io = _import_writers()
+        return _run_writer_checks(writers, private_io)
+    finally:
+        for name, module in list(sys.modules.items()):
+            if name in saved_modules:
+                sys.modules.pop(name, None)
+                continue
+            if _module_under(module, analysis_dir) or _module_under(module, repo_analysis):
+                sys.modules.pop(name, None)
+        sys.modules.update(saved_modules)
+        sys.path[:] = saved_path
+        importlib.invalidate_caches()
+
+
+def check_writer_permissions(root: Path) -> tuple[dict[str, int], int]:
+    analysis_dir = (Path(root) / "analysis").resolve()
+    if not analysis_dir.is_dir():
+        raise FileNotFoundError("analysis directory not found under provided root")
+    if analysis_dir != _THIS_DIR.resolve():
+        return _check_alternate_writer_permissions(analysis_dir)
+    if str(analysis_dir) not in sys.path:
+        sys.path.insert(0, str(analysis_dir))
+    writers, private_io = _import_writers()
+    return _run_writer_checks(writers, private_io)
 
 
 def run_checks(root: Path | None = None) -> dict[str, Any]:

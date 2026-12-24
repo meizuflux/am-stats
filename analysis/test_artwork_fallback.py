@@ -11,6 +11,7 @@ import os
 import struct
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 import zlib
 from pathlib import Path
@@ -252,6 +253,49 @@ class ArtworkFallbackTests(unittest.TestCase):
         self.assertEqual(len(manifest["entries"]), 1)
         self.assertEqual(manifest["entries"][0]["id"], "oldid")
         self.assertEqual(manifest["index"]["albumArtist"], {"oldkey": "oldid"})
+
+    def test_manifest_write_failure_is_reported_and_exits_nonzero(self) -> None:
+        with mock.patch.object(af, "_write_private_json_atomic", side_effect=OSError("disk full")):
+            rc, out, err = self.run_main(
+                ["--input", str(self.activity), "--output-dir", str(self.output), "--enable-network"],
+                http_get_json=lambda *_: (200, {}, json.dumps({"results": []})),
+                http_get_bytes=lambda *_: (500, {}, b""),
+                sleep_fn=lambda _: None,
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("manifest_failed=1", out)
+        self.assertIn("existingEntries=0", out)
+        self.assertIn("manifest write failed", err)
+        for private in ("Synthetic", "123", "456", "mzstatic", "http"):
+            self.assertNotIn(private, out + err)
+
+    def test_corrupt_and_unsupported_manifests_are_backed_up_and_reported(self) -> None:
+        cases = [
+            ("corrupt-json", b"{not-valid-json"),
+            ("unsupported-schema", json.dumps({"schemaVersion": 99, "entries": [], "index": {}}).encode("utf-8")),
+        ]
+        for index, (label, original) in enumerate(cases):
+            output = self.root / f"out-{index}"
+            af._ensure_private_dir(output)
+            manifest_path = output / "manifest.json"
+            manifest_path.write_bytes(original)
+            with self.subTest(label=label):
+                rc, out, err = self.run_main(
+                    ["--input", str(self.activity), "--output-dir", str(output), "--enable-network"],
+                    http_get_json=lambda *_: (200, {}, json.dumps({"results": []})),
+                    http_get_bytes=lambda *_: (500, {}, b""),
+                    sleep_fn=lambda _: None,
+                )
+                self.assertEqual(rc, 0, err)
+                self.assertIn("existingManifestCorrupt=1", out)
+                self.assertIn("corruptManifestBackedUp=1", out)
+                self.assertIn("manifest_failed=0", out)
+                backup = output / "manifest.json.corrupt"
+                self.assertEqual(backup.read_bytes(), original)
+                self.assertEqual(os.stat(backup).st_mode & 0o777, 0o600)
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["schemaVersion"], 1)
+                self.assertEqual(manifest["entries"], [])
 
     def test_throttles_between_requests_and_parses_allowed_urls(self) -> None:
         self.assertIsNone(af.validate_artwork_url("http://is1-ssl.mzstatic.com/x.jpg"))

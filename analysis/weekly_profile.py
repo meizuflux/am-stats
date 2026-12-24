@@ -1366,6 +1366,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         WeeklyProfileError,
         events_module.EventsError,
+        events_module.dashboard.DashboardError,
         ValueError,
         OSError,
     ) as exc:

@@ -916,6 +916,73 @@ final class LibraryInsightsViewTests: XCTestCase {
     }
 
     @MainActor
+    func testOverlapBarMatchesValidatedShareWhenDurationsDisagree() throws {
+        let json = LibraryInsightsTestSupport.validJSON
+            .replacingOccurrences(of: "\"inLibraryMs\": 8640000", with: "\"inLibraryMs\": 7200000")
+            .replacingOccurrences(of: "\"notInLibraryMs\": 5760000", with: "\"notInLibraryMs\": 2800000")
+        let (view, window, dir) = try makeHostedView(json: json)
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+
+        // Raw durations are 72/28, but the validated share used by the legend labels is 60/40.
+        XCTAssertEqual(view.overlapBar.inLibraryFraction, 0.6, accuracy: 0.001)
+        XCTAssertTrue(view.inLibraryValueLabel.stringValue.hasSuffix("60.0%"))
+        XCTAssertTrue(view.notInLibraryValueLabel.stringValue.hasSuffix("40.0%"))
+    }
+
+    @MainActor
+    func testBreakdownOnlyPlaylistsAndFavoritesAreNotTreatedAsEmpty() throws {
+        let playlistJSON = LibraryInsightsTestSupport.emptyJSON.replacingOccurrences(
+            of: "\"byType\": [], \"largest\": [], \"recentlyAdded\": []",
+            with: "\"byType\": [{\"type\": \"regular\", \"count\": 2}], \"largest\": [], \"recentlyAdded\": []"
+        )
+        let (playlistView, playlistWindow, playlistDir) = try makeHostedView(json: playlistJSON)
+        defer { playlistWindow.close(); try? FileManager.default.removeItem(at: playlistDir) }
+        XCTAssertFalse(playlistView.playlistContentStack.isHidden)
+        XCTAssertTrue(playlistView.playlistEmptyLabel.isHidden)
+        XCTAssertEqual(playlistView.playlistByTypeLabel.stringValue, "Regular 2")
+
+        let favoriteJSON = LibraryInsightsTestSupport.emptyJSON.replacingOccurrences(
+            of: "\"favorites\": {\"total\": 0, \"byType\": [], \"byYear\": [], \"byMonth\": []}",
+            with: "\"favorites\": {\"total\": 0, \"byType\": [], \"byYear\": [], \"byMonth\": [{\"month\": \"2024-03\", \"count\": 2}]}"
+        )
+        let (favoriteView, favoriteWindow, favoriteDir) = try makeHostedView(json: favoriteJSON)
+        defer { favoriteWindow.close(); try? FileManager.default.removeItem(at: favoriteDir) }
+        XCTAssertFalse(favoriteView.favoritesContentStack.isHidden)
+        XCTAssertTrue(favoriteView.favoritesEmptyLabel.isHidden)
+        XCTAssertEqual(favoriteView.favoritesByTypeLabel.stringValue, "No type breakdown reported.")
+        XCTAssertTrue(favoriteView.favoritesRows.isEmpty)
+        XCTAssertFalse(favoriteView.favoritesByYearEmptyLabel.isHidden)
+    }
+
+    @MainActor
+    func testMetricGridNarrowWidthClearsStaleHeight() throws {
+        let grid = LibraryMetricGrid()
+        let tiles = (0..<6).map {
+            LibraryMetricTile(caption: "Metric \($0)", value: "\($0)", detail: "detail")
+        }
+        grid.setTiles(tiles)
+
+        let container = NSView()
+        let (window, host) = InsightTestSupport.host(container, size: NSSize(width: 600, height: 500))
+        defer { window.close() }
+        host.addSubview(grid)
+        let widthConstraint = grid.widthAnchor.constraint(equalToConstant: 420)
+        NSLayoutConstraint.activate([
+            grid.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            grid.topAnchor.constraint(equalTo: host.topAnchor),
+            widthConstraint
+        ])
+        host.layoutSubtreeIfNeeded()
+        // 420pt yields two columns and three rows: 3 * 86 + 2 * 10.
+        XCTAssertEqual(grid.frame.height, 278, accuracy: 1)
+
+        widthConstraint.constant = 80
+        host.layoutSubtreeIfNeeded()
+        grid.layoutSubtreeIfNeeded()
+        XCTAssertEqual(grid.frame.height, 0, accuracy: 0.5)
+    }
+
+    @MainActor
     func testResponsiveLayoutAcrossWidthsWithoutAmbiguity() throws {
         let (view, window, dir) = try makeHostedView()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }

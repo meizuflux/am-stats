@@ -3,24 +3,6 @@ import XCTest
 @testable import ListeningHistory
 
 final class MetalBarTransitionTests: XCTestCase {
-    private func bucket(_ key: String, _ milliseconds: Int64) -> ChartBucket {
-        ChartBucket(
-            key: key,
-            isoStart: key,
-            isoEnd: key,
-            shortLabel: key,
-            weekdayLabel: key,
-            tooltipLabel: key,
-            milliseconds: milliseconds,
-            minutes: Int(milliseconds / 60_000),
-            topArtist: "Synthetic",
-            topArtistMilliseconds: milliseconds,
-            topArtistMinutes: Int(milliseconds / 60_000),
-            artistCount: milliseconds > 0 ? 1 : 0,
-            hasUnknownArtist: false
-        )
-    }
-
     func testSampleEndpointsAndMonotonicMidpoint() {
         let transition = MetalBarTransition(
             keys: ["a", "b"],
@@ -122,13 +104,13 @@ final class MetalBarTransitionTests: XCTestCase {
     @MainActor
     func testViewFirstUpdateIsImmediateAndLaterUpdatesAnimateToExactEndpoint() {
         let chart = makeChart()
-        let initial = [bucket("a", 60_000), bucket("b", 120_000)]
+        let initial = [bucket("a", 60_000, tooltipLabel: "a"), bucket("b", 120_000, tooltipLabel: "b")]
         apply(chart, initial, average: 1)
         XCTAssertNil(chart.activeTransition)
         XCTAssertFalse(chart.isTransitionLinkActive)
         XCTAssertEqual(chart.displayedBarMilliseconds(at: 0).map(Int64.init), [60_000, 120_000])
 
-        let next = [bucket("a", 300_000), bucket("b", 0)]
+        let next = [bucket("a", 300_000, tooltipLabel: "a"), bucket("b", 0, tooltipLabel: "b")]
         apply(chart, next, average: 2)
         XCTAssertNotNil(chart.activeTransition)
         XCTAssertTrue(chart.isTransitionLinkActive)
@@ -149,9 +131,9 @@ final class MetalBarTransitionTests: XCTestCase {
     @MainActor
     func testReduceMotionSettlesImmediatelyAndNeverDrivesFrames() {
         let chart = makeChart()
-        apply(chart, [bucket("a", 60_000)], average: 1)
+        apply(chart, [bucket("a", 60_000, tooltipLabel: "a")], average: 1)
         chart.reduceMotionProvider = { true }
-        apply(chart, [bucket("a", 240_000)], average: 4)
+        apply(chart, [bucket("a", 240_000, tooltipLabel: "a")], average: 4)
         XCTAssertNil(chart.activeTransition)
         XCTAssertFalse(chart.isTransitionLinkActive)
         XCTAssertEqual(chart.displayedBarMilliseconds(at: 0), [240_000])
@@ -161,14 +143,14 @@ final class MetalBarTransitionTests: XCTestCase {
     @MainActor
     func testRapidUpdatesRetargetFromPresentedValuesAndPreserveHover() {
         let chart = makeChart()
-        apply(chart, [bucket("a", 60_000), bucket("b", 60_000)], average: 1)
-        apply(chart, [bucket("a", 180_000), bucket("b", 180_000)], average: 3)
+        apply(chart, [bucket("a", 60_000, tooltipLabel: "a"), bucket("b", 60_000, tooltipLabel: "b")], average: 1)
+        apply(chart, [bucket("a", 180_000, tooltipLabel: "a"), bucket("b", 180_000, tooltipLabel: "b")], average: 3)
         let first = try! XCTUnwrap(chart.activeTransition)
         chart.advanceTransition(to: first.startTime + 0.12)
         chart.setHoveredIndex(1)
         XCTAssertEqual(chart.hoveredIndex, 1)
 
-        apply(chart, [bucket("a", 30_000), bucket("b", 240_000)], average: 4)
+        apply(chart, [bucket("a", 30_000, tooltipLabel: "a"), bucket("b", 240_000, tooltipLabel: "b")], average: 4)
         let second = try! XCTUnwrap(chart.activeTransition)
         XCTAssertEqual(second.fromMilliseconds.count, 2)
         XCTAssertGreaterThan(second.fromMilliseconds[0], 60_000)
@@ -187,9 +169,9 @@ final class MetalBarTransitionTests: XCTestCase {
     func testRapidPeriodSwitchingRetargetsWithoutAccumulatingFramesOrLosingEndpoint() {
         let chart = makeChart()
         let windows: [[ChartBucket]] = [
-            (0..<7).map { bucket("d\($0)", Int64(60_000 * ($0 + 1))) },
-            (0..<30).map { bucket("d\($0)", Int64(30_000 * ($0 + 1))) },
-            (0..<90).map { bucket("d\($0)", Int64(10_000 * ($0 + 1))) }
+            (0..<7).map { bucket("d\($0)", Int64(60_000 * ($0 + 1)), tooltipLabel: "d\($0)") },
+            (0..<30).map { bucket("d\($0)", Int64(30_000 * ($0 + 1)), tooltipLabel: "d\($0)") },
+            (0..<90).map { bucket("d\($0)", Int64(10_000 * ($0 + 1)), tooltipLabel: "d\($0)") }
         ]
         apply(chart, windows[0], average: 1)
         for index in 0..<45 {

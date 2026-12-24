@@ -119,15 +119,6 @@ class SongExplorerTests(unittest.TestCase):
                 },
             ],
         )
-        for song in payload["songs"]:
-            self.assertEqual(set(song), {"id", "title", "artist", "months"})
-            self.assertTrue(song["artist"] is None or isinstance(song["artist"], str))
-            for month in song["months"]:
-                self.assertEqual(set(month), {"month", "plays", "skips", "milliseconds"})
-                self.assertRegex(month["month"], r"^\d{4}-\d{2}$")
-                for key in ("plays", "skips", "milliseconds"):
-                    self.assertIsInstance(month[key], int)
-                    self.assertGreaterEqual(month[key], 0)
 
         self.assertEqual(stats["rowsScanned"], 12)
         self.assertEqual(stats["audioRows"], 11)

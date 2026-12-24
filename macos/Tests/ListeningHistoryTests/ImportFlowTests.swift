@@ -106,24 +106,120 @@ private func makeFakeExport(in parent: URL) throws -> URL {
     return export
 }
 
-private func outputPath(in command: ImportCommand) -> String? {
-    guard let index = command.arguments.firstIndex(of: "--output"), index + 1 < command.arguments.count else {
+private func flagValue(_ flag: String, in command: ImportCommand) -> String? {
+    guard let index = command.arguments.firstIndex(of: flag), index + 1 < command.arguments.count else {
         return nil
     }
     return command.arguments[index + 1]
 }
 
-private func dashboardWritingHandler() -> @Sendable (ImportCommand, @escaping @Sendable (String) -> Void) throws -> Int32 {
-    let fixture = fixtureURL()
+private func outputPath(in command: ImportCommand) -> String? {
+    flagValue("--output", in: command)
+}
+
+private func writeJSONObject(_ object: [String: Any], to path: String) throws {
+    let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    let url = URL(fileURLWithPath: path)
+    let fm = FileManager.default
+    if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+    try data.write(to: url)
+}
+
+private func writeSyntheticReport(for command: ImportCommand, through: String = "2024-03-15") throws {
+    let fm = FileManager.default
+    switch command.id {
+    case "dashboard":
+        if let destination = flagValue("--dashboard-output", in: command) {
+            if fm.fileExists(atPath: destination) { try fm.removeItem(atPath: destination) }
+            try fm.copyItem(at: fixtureURL(), to: URL(fileURLWithPath: destination))
+        }
+        if let daysPath = flagValue("--days-output", in: command) {
+            try writeJSONObject(["schemaVersion": 1, "days": [:]], to: daysPath)
+        }
+    case "replay":
+        if let destination = outputPath(in: command) {
+            try writeJSONObject(["schemaVersion": 1, "through": through, "periods": []], to: destination)
+        }
+    case "insights":
+        if let destination = outputPath(in: command) {
+            try writeJSONObject(["schemaVersion": 1, "through": through, "insights": []], to: destination)
+        }
+    case "statistics":
+        if let destination = outputPath(in: command) {
+            try writeJSONObject(["schemaVersion": 1, "through": through, "periods": []], to: destination)
+        }
+    case "songs":
+        if let destination = outputPath(in: command) {
+            try writeJSONObject(["schemaVersion": 1, "through": through, "songs": []], to: destination)
+        }
+    case "song_behavior":
+        if let destination = outputPath(in: command) {
+            try writeJSONObject(["schemaVersion": 1, "through": through, "songs": []], to: destination)
+        }
+    case "eras":
+        if let prefix = flagValue("--output-prefix", in: command) {
+            try writeJSONObject(["schema_version": 1, "through": through, "primary": [:]], to: "\(prefix).json")
+        }
+    case "library_insights":
+        if let destination = outputPath(in: command) {
+            try writeJSONObject(["schemaVersion": 1, "throughDate": through, "summary": [:]], to: destination)
+        }
+    case "discovery":
+        if let destination = outputPath(in: command) {
+            try writeJSONObject(["schemaVersion": 1, "through": through, "tracks": []], to: destination)
+        }
+    default:
+        break
+    }
+}
+
+private func dashboardWritingHandler(through: String = "2024-03-15") -> @Sendable (ImportCommand, @escaping @Sendable (String) -> Void) throws -> Int32 {
     return { command, onOutput in
         onOutput("aggregate output for \(command.id)")
-        if command.id == "dashboard", let destination = outputPath(in: command) {
-            let fm = FileManager.default
-            if fm.fileExists(atPath: destination) { try fm.removeItem(atPath: destination) }
-            try fm.copyItem(at: fixture, to: URL(fileURLWithPath: destination))
-        }
+        try writeSyntheticReport(for: command, through: through)
         return 0
     }
+}
+
+private func generationDirectories(in dataDir: URL) -> [URL] {
+    let snapshots = dataDir.appendingPathComponent("snapshots", isDirectory: true)
+    let entries = (try? FileManager.default.contentsOfDirectory(
+        at: snapshots,
+        includingPropertiesForKeys: nil,
+        options: [.skipsHiddenFiles]
+    )) ?? []
+    return entries.filter { SnapshotGeneration.isGeneration($0) }
+}
+
+private func assertPublishedGeneration(
+    _ dashboard: URL,
+    in dataDir: URL,
+    matching input: URL? = nil,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) throws {
+    let standardized = dashboard.standardizedFileURL
+    let generationDir = standardized.deletingLastPathComponent()
+    XCTAssertEqual(standardized.lastPathComponent, "dashboard.json", file: file, line: line)
+    XCTAssertTrue(SnapshotGeneration.isGeneration(generationDir), file: file, line: line)
+    XCTAssertEqual(
+        generationDir.deletingLastPathComponent().standardizedFileURL.path,
+        dataDir.appendingPathComponent("snapshots").standardizedFileURL.path,
+        file: file,
+        line: line
+    )
+    XCTAssertEqual(
+        try SnapshotGeneration.current(in: dataDir, matching: input).standardizedFileURL.path,
+        standardized.path,
+        file: file,
+        line: line
+    )
+    XCTAssertEqual(
+        try SnapshotGeneration.checkedDashboard(in: generationDir, matching: input).standardizedFileURL.path,
+        standardized.path,
+        file: file,
+        line: line
+    )
 }
 
 private func makeService(repo: URL, python: PythonRunner? = nil) throws -> ImportService {
@@ -361,6 +457,80 @@ final class ImportResolutionTests: XCTestCase {
 // MARK: - ImportService pipeline tests
 
 final class ImportServiceTests: XCTestCase {
+    func testUnavailableMusicLibraryDoesNotBlockImport() throws {
+        let repo = try makeFakeRepo()
+        let input = try makeTempDirectory("input")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = ImportService(
+            repoRoot: repo,
+            python: .virtualEnvironment(python: repo.appendingPathComponent("analysis/.venv/bin/python")),
+            musicLibraryExport: { _ in throw CocoaError(.fileReadNoPermission) }
+        )
+        let runner = MockImportRunner(handler: dashboardWritingHandler())
+        let output = LockedBox<[String]>([])
+        _ = try service.runPipeline(input: input, dataDir: dataDir, runner: runner, onOutput: { line in
+            output.withValue { $0.append(line) }
+        })
+        let command = try XCTUnwrap(runner.invocations.first?.command)
+        XCTAssertNil(flagValue("--music-library", in: command))
+        XCTAssertTrue(output.current.contains("Music library unavailable; continuing with export metadata."))
+    }
+    func testMusicSnapshotIsPassedToReconciliationAndRemoved() throws {
+        let repo = try makeFakeRepo()
+        let input = try makeTempDirectory("input")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = ImportService(
+            repoRoot: repo,
+            python: .virtualEnvironment(python: repo.appendingPathComponent("analysis/.venv/bin/python")),
+            musicLibraryExport: { url in try Data("{}".utf8).write(to: url) }
+        )
+        let runner = MockImportRunner(handler: dashboardWritingHandler())
+        let dashboard = try service.runPipeline(input: input, dataDir: dataDir, runner: runner)
+        let command = try XCTUnwrap(runner.invocations.first?.command)
+        let snapshot = try XCTUnwrap(flagValue("--music-library", in: command))
+        XCTAssertTrue(snapshot.hasSuffix("music-library-temporary.json"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshot))
+        XCTAssertNil(flagValue("--itunes-cache", in: command))
+        try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
+    }
+    func testITunesLookupCacheInDataDirIsPassedToReconciliation() throws {
+        let repo = try makeFakeRepo()
+        let input = try makeTempDirectory("input")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let cacheURL = dataDir.appendingPathComponent("itunes-lookup/cache.json")
+        try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: cacheURL)
+        let service = try makeService(repo: repo)
+        let runner = MockImportRunner(handler: dashboardWritingHandler())
+        let output = LockedBox<[String]>([])
+        let dashboard = try service.runPipeline(input: input, dataDir: dataDir, runner: runner, onOutput: { line in
+            output.withValue { $0.append(line) }
+        })
+        let command = try XCTUnwrap(runner.invocations.first?.command)
+        let passedCache = try XCTUnwrap(flagValue("--itunes-cache", in: command))
+        XCTAssertEqual(
+            URL(fileURLWithPath: passedCache).standardizedFileURL.path,
+            cacheURL.standardizedFileURL.path
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cacheURL.path))
+        XCTAssertTrue(output.current.contains("iTunes lookup cache available for artist and genre matching."))
+        try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
+    }
     func testCommandPlanUsesExplicitOfflineSafeArguments() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")
@@ -373,8 +543,8 @@ final class ImportServiceTests: XCTestCase {
         let service = try makeService(repo: repo)
         let commands = service.commands(input: input, dataDir: dataDir)
 
-        XCTAssertEqual(commands.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "discovery"])
-        XCTAssertEqual(commands.map(\.isOptional), [false, false, false, false, false, false, false, true])
+        XCTAssertEqual(commands.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "discovery"])
+        XCTAssertEqual(commands.map(\.isOptional), [false, false, false, false, false, false, false, true, true])
 
         let python = repo.appendingPathComponent("analysis/.venv/bin/python").path
         let analysis = repo.appendingPathComponent("analysis").path
@@ -383,9 +553,10 @@ final class ImportServiceTests: XCTestCase {
 
         XCTAssertEqual(commands[0].executable, python)
         XCTAssertEqual(commands[0].arguments, [
-            "\(analysis)/dashboard.py",
+            "\(analysis)/reconcile.py",
             "--input", inputPath,
-            "--output", "\(dataPath)/dashboard.json",
+            "--output", "\(dataPath)/reconciliation.json",
+            "--dashboard-output", "\(dataPath)/dashboard.json",
             "--days-output", "\(dataPath)/days.json"
         ])
         XCTAssertEqual(commands[1].arguments, [
@@ -407,11 +578,19 @@ final class ImportServiceTests: XCTestCase {
             "\(analysis)/eras.py", "--input", inputPath, "--output-prefix", "\(dataPath)/eras"
         ])
         XCTAssertEqual(commands[7].arguments, [
+            "\(analysis)/library_insights.py", "--input", inputPath, "--output", "\(dataPath)/library_insights.json"
+        ])
+        XCTAssertEqual(commands[8].arguments, [
             "\(analysis)/discovery.py", "--input", inputPath, "--output", "\(dataPath)/discovery.json"
         ])
+        XCTAssertEqual(
+            URL(fileURLWithPath: try XCTUnwrap(outputPath(in: commands[7]))).deletingLastPathComponent().path,
+            URL(fileURLWithPath: try XCTUnwrap(outputPath(in: commands[0]))).deletingLastPathComponent().path
+        )
 
         let withoutDiscovery = service.commands(input: input, dataDir: dataDir, skipDiscovery: true)
-        XCTAssertEqual(withoutDiscovery.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras"])
+        XCTAssertEqual(withoutDiscovery.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights"])
+        XCTAssertEqual(withoutDiscovery.map(\.isOptional), [false, false, false, false, false, false, false, true])
     }
 
     func testUVCommandAddsMLOnlyForDiscoveryAndEnvironmentIsOffline() throws {
@@ -433,10 +612,15 @@ final class ImportServiceTests: XCTestCase {
         let commands = service.commands(input: input, dataDir: dataDir)
         let analysis = repo.appendingPathComponent("analysis").path
         XCTAssertEqual(Array(commands[0].arguments.prefix(5)), [
-            "run", "--project", analysis, "python", "\(analysis)/dashboard.py"
+            "run", "--project", analysis, "python", "\(analysis)/reconcile.py"
         ])
         XCTAssertEqual(commands[0].executable, uv.path)
         XCTAssertFalse(commands[0].arguments.contains("--extra"))
+        let libraryInsights = try XCTUnwrap(commands.first(where: { $0.id == "library_insights" }))
+        XCTAssertEqual(Array(libraryInsights.arguments.prefix(5)), [
+            "run", "--project", analysis, "python", "\(analysis)/library_insights.py"
+        ])
+        XCTAssertFalse(libraryInsights.arguments.contains("--extra"))
         let discovery = try XCTUnwrap(commands.last)
         XCTAssertEqual(Array(discovery.arguments.prefix(7)), [
             "run", "--project", analysis, "--extra", "ml", "python", "\(analysis)/discovery.py"
@@ -476,15 +660,239 @@ final class ImportServiceTests: XCTestCase {
             onProgress: onProgress,
             onOutput: onOutput
         )
-        XCTAssertEqual(dashboard.path, dataDir.appendingPathComponent("dashboard.json").standardizedFileURL.path)
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "discovery"])
+        try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
+        let generationDir = dashboard.deletingLastPathComponent()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("library_insights.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("discovery.json").path))
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "discovery"])
         XCTAssertEqual(progress.current, [
-            "1/8:dashboard", "2/8:replay", "3/8:insights", "4/8:statistics",
-            "5/8:songs", "6/8:song_behavior", "7/8:eras", "8/8:discovery"
+            "1/9:dashboard", "2/9:replay", "3/9:insights", "4/9:statistics",
+            "5/9:songs", "6/9:song_behavior", "7/9:eras", "8/9:library_insights", "9/9:discovery"
         ])
         XCTAssertTrue(outputs.current.contains("aggregate output for dashboard"))
         XCTAssertTrue(outputs.current.contains(where: { $0.contains("Optional step Discovery (optional) skipped (exit 1)") }))
         XCTAssertEqual(runner.invocations.first?.environment["UV_OFFLINE"], "1")
+    }
+
+    func testRunPipelineLibraryInsightsOptionalFailureAndSkipDiscovery() throws {
+        let repo = try makeFakeRepo()
+        let input = try makeTempDirectory("input")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = try makeService(repo: repo)
+        let writeHandler = dashboardWritingHandler()
+
+        // Partial output written before optional exit failure must be removed (no stale data).
+        let exitRunner = MockImportRunner { command, onOutput in
+            if command.id == "library_insights" {
+                if let destination = outputPath(in: command) {
+                    try Data("{\"schemaVersion\":1".utf8).write(to: URL(fileURLWithPath: destination))
+                }
+                return 1
+            }
+            return try writeHandler(command, onOutput)
+        }
+        let exitOutputs = LockedBox<[String]>([])
+        let dashboard = try service.runPipeline(
+            input: input,
+            dataDir: dataDir,
+            runner: exitRunner,
+            onOutput: { line in exitOutputs.withValue { $0.append(line) } }
+        )
+        try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
+        let exitGenDir = dashboard.deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: exitGenDir.appendingPathComponent("library_insights.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: exitGenDir.appendingPathComponent("discovery.json").path))
+        XCTAssertEqual(exitRunner.invocations.map(\.command.id), [
+            "dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "discovery"
+        ])
+        XCTAssertTrue(exitOutputs.current.contains(where: {
+            $0.contains("Optional step Library insights (optional) skipped (exit 1)")
+        }))
+
+        // Launch failure with stale output and skipDiscovery: true must keep library_insights running and omit both optionals.
+        let launchDataDir = try makeTempDirectory("data-skip-discovery")
+        defer { try? FileManager.default.removeItem(at: launchDataDir) }
+        let launchRunner = MockImportRunner { command, onOutput in
+            if command.id == "library_insights" {
+                if let destination = outputPath(in: command) {
+                    try Data("{\"schemaVersion\":1,\"summary\":{}}".utf8).write(to: URL(fileURLWithPath: destination))
+                }
+                throw ImportFailure.launchFailed(stepID: command.id, message: "synthetic launch failure")
+            }
+            return try writeHandler(command, onOutput)
+        }
+        let launchOutputs = LockedBox<[String]>([])
+        let launchProgress = LockedBox<[String]>([])
+        let skipDashboard = try service.runPipeline(
+            input: input,
+            dataDir: launchDataDir,
+            skipDiscovery: true,
+            runner: launchRunner,
+            onProgress: { item in launchProgress.withValue { $0.append("\(item.stepNumber)/\(item.total):\(item.stepID)") } },
+            onOutput: { line in launchOutputs.withValue { $0.append(line) } }
+        )
+        try assertPublishedGeneration(skipDashboard, in: launchDataDir, matching: input)
+        let skipGenDir = skipDashboard.deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: skipGenDir.appendingPathComponent("library_insights.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: skipGenDir.appendingPathComponent("discovery.json").path))
+        XCTAssertEqual(launchRunner.invocations.map(\.command.id), [
+            "dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights"
+        ])
+        XCTAssertEqual(launchProgress.current.last, "8/8:library_insights")
+        XCTAssertTrue(launchOutputs.current.contains(where: {
+            $0.contains("Optional step Library insights (optional) skipped:")
+        }))
+
+        // Malformed optional output with exit 0 must also be dropped from manifest and deleted.
+        let malformedDataDir = try makeTempDirectory("data-malformed-optional")
+        defer { try? FileManager.default.removeItem(at: malformedDataDir) }
+        let malformedRunner = MockImportRunner { command, onOutput in
+            if command.id == "discovery" {
+                if let destination = outputPath(in: command) {
+                    try Data("{not json".utf8).write(to: URL(fileURLWithPath: destination))
+                }
+                return 0
+            }
+            return try writeHandler(command, onOutput)
+        }
+        let malformedDashboard = try service.runPipeline(
+            input: input,
+            dataDir: malformedDataDir,
+            runner: malformedRunner
+        )
+        try assertPublishedGeneration(malformedDashboard, in: malformedDataDir, matching: input)
+        let malformedGenDir = malformedDashboard.deletingLastPathComponent()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: malformedGenDir.appendingPathComponent("library_insights.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: malformedGenDir.appendingPathComponent("discovery.json").path))
+    }
+
+    func testFailedRequiredCancellationAndMalformedSiblingPreservePreviousPointer() throws {
+        let repo = try makeFakeRepo()
+        let inputA = try makeTempDirectory("input-a")
+        let inputB = try makeTempDirectory("input-b")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: inputA)
+            try? FileManager.default.removeItem(at: inputB)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = try makeService(repo: repo)
+        let writeHandler = dashboardWritingHandler()
+        let pointerURL = dataDir.appendingPathComponent("current.json")
+
+        let initialDashboard = try service.runPipeline(
+            input: inputA,
+            dataDir: dataDir,
+            runner: MockImportRunner(handler: writeHandler)
+        )
+        try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
+        let initialPointer = try Data(contentsOf: pointerURL)
+
+        // Missing dates in both reports must not count as matching dates.
+        let undated = MockImportRunner { command, onOutput in
+            if ["songs", "song_behavior"].contains(command.id), let path = outputPath(in: command) {
+                try writeJSONObject(["schemaVersion": 1, "songs": []], to: path)
+                return 0
+            }
+            return try writeHandler(command, onOutput)
+        }
+        XCTAssertThrowsError(try service.runPipeline(input: inputB, dataDir: dataDir, runner: undated))
+        XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
+
+        // Replacing a report with a file of equal length must invalidate the generation.
+        let songs = initialDashboard.deletingLastPathComponent().appendingPathComponent("songs.json")
+        let original = try Data(contentsOf: songs)
+        try Data(repeating: 32, count: original.count).write(to: songs)
+        XCTAssertThrowsError(try SnapshotGeneration.current(in: dataDir))
+        try original.write(to: songs)
+
+        // Required failure must preserve previous pointer and remove failed generation directory.
+        let requiredFailRunner = MockImportRunner { command, onOutput in
+            if command.id == "replay" { return 3 }
+            return try writeHandler(command, onOutput)
+        }
+        XCTAssertThrowsError(try service.runPipeline(
+            input: inputB,
+            dataDir: dataDir,
+            runner: requiredFailRunner
+        )) { error in
+            guard case .commandFailed(let stepID, _, let exitCode, _) = error as? ImportFailure else {
+                return XCTFail("Expected commandFailed, got \(error)")
+            }
+            XCTAssertEqual(stepID, "replay")
+            XCTAssertEqual(exitCode, 3)
+        }
+        XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
+        XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
+        try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
+
+        // Cancellation must preserve previous pointer and clean up uncommitted generation.
+        let cancelRunner = MockImportRunner()
+        cancelRunner.handler = { command, onOutput in
+            if command.id == "songs" {
+                cancelRunner.cancel()
+                return 143
+            }
+            return try writeHandler(command, onOutput)
+        }
+        XCTAssertThrowsError(try service.runPipeline(
+            input: inputB,
+            dataDir: dataDir,
+            runner: cancelRunner
+        )) { error in
+            XCTAssertEqual(error as? ImportFailure, .cancelled)
+        }
+        XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
+        XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
+        try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
+
+        // Malformed required sibling (eras missing schema_version/primary) must fail publish and preserve previous pointer.
+        let malformedSiblingRunner = MockImportRunner { command, onOutput in
+            if command.id == "eras", let prefix = flagValue("--output-prefix", in: command) {
+                try writeJSONObject(["schemaVersion": 1, "primary": []], to: "\(prefix).json")
+                return 0
+            }
+            return try writeHandler(command, onOutput)
+        }
+        XCTAssertThrowsError(try service.runPipeline(
+            input: inputB,
+            dataDir: dataDir,
+            runner: malformedSiblingRunner
+        )) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
+        XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
+        try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
+
+        // Mismatched coverage between dependent reports must fail publish and preserve previous pointer.
+        let coverageMismatchRunner = MockImportRunner { command, onOutput in
+            if command.id == "insights", let destination = outputPath(in: command) {
+                try writeJSONObject(["schemaVersion": 1, "through": "2024-03-01", "insights": []], to: destination)
+                return 0
+            }
+            return try writeHandler(command, onOutput)
+        }
+        XCTAssertThrowsError(try service.runPipeline(
+            input: inputB,
+            dataDir: dataDir,
+            runner: coverageMismatchRunner
+        )) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
+        XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
+        try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
     }
 
     func testRunPipelineStopsOnRequiredFailureWithDetails() throws {
@@ -519,6 +927,8 @@ final class ImportServiceTests: XCTestCase {
             XCTAssertTrue(output.contains("replay aggregate error line"))
         }
         XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("current.json").path))
+        XCTAssertTrue(generationDirectories(in: dataDir).isEmpty)
     }
 
     func testRunPipelineValidationFailureForMissingOrInvalidDashboard() throws {
@@ -608,9 +1018,13 @@ final class SnapshotPreparerTests: XCTestCase {
         }
         let export = try makeFakeExport(in: root)
         let dataDir = root.appendingPathComponent("data", isDirectory: true)
-        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
-        let existing = dataDir.appendingPathComponent("dashboard.json")
-        try FileManager.default.copyItem(at: fixtureURL(), to: existing)
+        let service = try makeService(repo: repo)
+        let existing = try service.runPipeline(
+            input: export,
+            dataDir: dataDir,
+            runner: MockImportRunner(handler: dashboardWritingHandler())
+        )
+        try assertPublishedGeneration(existing, in: dataDir, matching: export)
 
         let counter = LockedBox(0)
         let runner = MockImportRunner(handler: dashboardWritingHandler())
@@ -629,6 +1043,46 @@ final class SnapshotPreparerTests: XCTestCase {
         XCTAssertEqual(result.path, existing.standardizedFileURL.path)
         XCTAssertEqual(counter.current, 0)
         XCTAssertTrue(runner.invocations.isEmpty)
+    }
+
+    func testLegacyFlatDashboardSupportedOnlyForDefaultLaunchAndNotExplicitInput() throws {
+        let repo = try makeFakeRepo()
+        let root = try makeTempDirectory("prep-legacy")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let export = try makeFakeExport(in: root)
+        let dataDir = root.appendingPathComponent("data", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        let flatDashboard = dataDir.appendingPathComponent("dashboard.json")
+        try FileManager.default.copyItem(at: fixtureURL(), to: flatDashboard)
+
+        let defaultCounter = LockedBox(0)
+        let defaultResult = try SnapshotPreparer.resolveSnapshotPath(
+            options: LaunchOptions(args: ["app", "--data-dir", dataDir.path]),
+            environment: makeEnvironment(),
+            cwd: repo,
+            fallbackDirectories: [],
+            runnerFactory: {
+                defaultCounter.withValue { $0 += 1 }
+                return MockImportRunner(handler: dashboardWritingHandler())
+            }
+        )
+        XCTAssertEqual(defaultResult.path, flatDashboard.standardizedFileURL.path)
+        XCTAssertEqual(defaultCounter.current, 0)
+
+        let explicitRunner = MockImportRunner(handler: dashboardWritingHandler())
+        let explicitResult = try SnapshotPreparer.resolveSnapshotPath(
+            options: LaunchOptions(args: ["app", "--input", export.path, "--data-dir", dataDir.path]),
+            environment: makeEnvironment(),
+            cwd: repo,
+            fallbackDirectories: [],
+            runnerFactory: { explicitRunner }
+        )
+        XCTAssertFalse(explicitRunner.invocations.isEmpty)
+        XCTAssertNotEqual(explicitResult.path, flatDashboard.standardizedFileURL.path)
+        try assertPublishedGeneration(explicitResult, in: dataDir, matching: export)
     }
 
     func testMissingDashboardRunsPipelineWritesDataDirAndValidates() throws {
@@ -656,10 +1110,18 @@ final class SnapshotPreparerTests: XCTestCase {
             fallbackDirectories: [],
             runnerFactory: factory
         )
-        XCTAssertEqual(result.path, dataDir.appendingPathComponent("dashboard.json").standardizedFileURL.path)
+        try assertPublishedGeneration(result, in: dataDir, matching: export)
+        let generationDir = result.deletingLastPathComponent()
         XCTAssertEqual(counter.current, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: result.path))
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("days.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("library_insights.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("discovery.json").path))
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights"])
+        XCTAssertEqual(
+            outputPath(in: try XCTUnwrap(runner.invocations.last?.command)),
+            generationDir.appendingPathComponent("library_insights.json").standardizedFileURL.path
+        )
         XCTAssertEqual(runner.invocations.first?.command.arguments.contains("--days-output"), true)
     }
 
@@ -672,8 +1134,12 @@ final class SnapshotPreparerTests: XCTestCase {
         }
         let export = try makeFakeExport(in: root)
         let dataDir = root.appendingPathComponent("data", isDirectory: true)
-        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: fixtureURL(), to: dataDir.appendingPathComponent("dashboard.json"))
+        let service = try makeService(repo: repo)
+        let existing = try service.runPipeline(
+            input: export,
+            dataDir: dataDir,
+            runner: MockImportRunner(handler: dashboardWritingHandler())
+        )
 
         let runner = MockImportRunner(handler: dashboardWritingHandler())
         let options = LaunchOptions(args: [
@@ -686,7 +1152,8 @@ final class SnapshotPreparerTests: XCTestCase {
             fallbackDirectories: [],
             runnerFactory: { runner }
         )
-        XCTAssertEqual(result.path, dataDir.appendingPathComponent("dashboard.json").standardizedFileURL.path)
+        try assertPublishedGeneration(result, in: dataDir, matching: export)
+        XCTAssertNotEqual(result.path, existing.standardizedFileURL.path)
         XCTAssertFalse(runner.invocations.isEmpty)
     }
 
@@ -698,25 +1165,70 @@ final class SnapshotPreparerTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         let export = try makeFakeExport(in: root)
+        let otherRoot = root.appendingPathComponent("other", isDirectory: true)
+        let otherExport = try makeFakeExport(in: otherRoot)
         let dataDir = root.appendingPathComponent("data", isDirectory: true)
         let counter = LockedBox(0)
         let factory: @Sendable () -> any ImportProcessRunning = {
             counter.withValue { $0 += 1 }
             return MockImportRunner()
         }
-        let options = LaunchOptions(args: [
-            "app", "--input", export.path, "--data-dir", dataDir.path, "--no-generate"
-        ])
-        let result = try SnapshotPreparer.resolveSnapshotPath(
-            options: options,
+
+        // Default no-generate without pointer still resolves legacy flat path.
+        let defaultResult = try SnapshotPreparer.resolveSnapshotPath(
+            options: LaunchOptions(args: ["app", "--data-dir", dataDir.path, "--no-generate"]),
             environment: makeEnvironment(),
             cwd: repo,
             fallbackDirectories: [],
             runnerFactory: factory
         )
-        XCTAssertEqual(result.path, dataDir.appendingPathComponent("dashboard.json").standardizedFileURL.path)
+        XCTAssertEqual(defaultResult.path, dataDir.appendingPathComponent("dashboard.json").standardizedFileURL.path)
         XCTAssertEqual(counter.current, 0)
-        XCTAssertNotNil(SnapshotValidator.errorMessage(for: result))
+        XCTAssertNotNil(SnapshotValidator.errorMessage(for: defaultResult))
+
+        // Explicit input with --no-generate and no current pointer must throw.
+        XCTAssertThrowsError(try SnapshotPreparer.resolveSnapshotPath(
+            options: LaunchOptions(args: ["app", "--input", export.path, "--data-dir", dataDir.path, "--no-generate"]),
+            environment: makeEnvironment(),
+            cwd: repo,
+            fallbackDirectories: [],
+            runnerFactory: factory
+        )) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed, got \(error)")
+            }
+        }
+        XCTAssertEqual(counter.current, 0)
+
+        // Matching source succeeds; mismatched source throws without running pipeline.
+        let service = try makeService(repo: repo)
+        let published = try service.runPipeline(
+            input: export,
+            dataDir: dataDir,
+            runner: MockImportRunner(handler: dashboardWritingHandler())
+        )
+        let matched = try SnapshotPreparer.resolveSnapshotPath(
+            options: LaunchOptions(args: ["app", "--input", export.path, "--data-dir", dataDir.path, "--no-generate"]),
+            environment: makeEnvironment(),
+            cwd: repo,
+            fallbackDirectories: [],
+            runnerFactory: factory
+        )
+        XCTAssertEqual(matched.path, published.standardizedFileURL.path)
+        XCTAssertEqual(counter.current, 0)
+
+        XCTAssertThrowsError(try SnapshotPreparer.resolveSnapshotPath(
+            options: LaunchOptions(args: ["app", "--input", otherExport.path, "--data-dir", dataDir.path, "--no-generate"]),
+            environment: makeEnvironment(),
+            cwd: repo,
+            fallbackDirectories: [],
+            runnerFactory: factory
+        )) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed, got \(error)")
+            }
+        }
+        XCTAssertEqual(counter.current, 0)
     }
 
     func testRelativeInputAndDataDirResolveAgainstCwdAndRepoRoot() throws {
@@ -738,8 +1250,7 @@ final class SnapshotPreparerTests: XCTestCase {
             fallbackDirectories: [],
             runnerFactory: { runner }
         )
-        let expected = repo.appendingPathComponent("local/out/dashboard.json").standardizedFileURL.path
-        XCTAssertEqual(result.path, expected)
+        try assertPublishedGeneration(result, in: repo.appendingPathComponent("local/out"), matching: temp)
         let dashboard = try XCTUnwrap(runner.invocations.first)
         let inputArg = try XCTUnwrap(dashboard.command.arguments.firstIndex(of: "--input")).advanced(by: 1)
         XCTAssertEqual(dashboard.command.arguments[inputArg], temp.standardizedFileURL.path)
@@ -754,13 +1265,17 @@ final class SnapshotPreparerTests: XCTestCase {
         }
         let export = try makeFakeExport(in: root)
         let dataDir = root.appendingPathComponent("data", isDirectory: true)
-        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: fixtureURL(), to: dataDir.appendingPathComponent("dashboard.json"))
+        let service = try makeService(repo: repo)
+        let existing = try service.runPipeline(
+            input: export,
+            dataDir: dataDir,
+            runner: MockImportRunner(handler: dashboardWritingHandler())
+        )
         let runner = MockImportRunner(handler: dashboardWritingHandler())
         let options = LaunchOptions(args: [
             "app", "--input", export.path, "--data-dir", dataDir.path, "--import-only"
         ])
-        _ = try SnapshotPreparer.resolveSnapshotPath(
+        let result = try SnapshotPreparer.resolveSnapshotPath(
             options: options,
             environment: makeEnvironment(),
             cwd: repo,
@@ -768,6 +1283,8 @@ final class SnapshotPreparerTests: XCTestCase {
             runnerFactory: { runner }
         )
         XCTAssertFalse(runner.invocations.isEmpty)
+        XCTAssertNotEqual(result.path, existing.standardizedFileURL.path)
+        try assertPublishedGeneration(result, in: dataDir, matching: export)
 
         let emptyFolder = root.appendingPathComponent("empty", isDirectory: true)
         try FileManager.default.createDirectory(at: emptyFolder, withIntermediateDirectories: true)
@@ -784,6 +1301,75 @@ final class SnapshotPreparerTests: XCTestCase {
                 return XCTFail("Expected invalidExport, got \(error)")
             }
         }
+    }
+
+    func testSwitchingExportsKeepsPinnedRecentIdentity() throws {
+        let repo = try makeFakeRepo()
+        let root = try makeTempDirectory("prep-ab")
+        let suite = "SnapshotPreparerAB-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let parentA = root.appendingPathComponent("sourceA", isDirectory: true)
+        let parentB = root.appendingPathComponent("sourceB", isDirectory: true)
+        let exportA = try makeFakeExport(in: parentA)
+        let exportB = try makeFakeExport(in: parentB)
+        let dataDir = root.appendingPathComponent("data", isDirectory: true)
+        let store = RecentSourcesStore(defaults: defaults)
+
+        let dashA = try SnapshotPreparer.resolveSnapshotPath(
+            options: LaunchOptions(args: ["app", "--input", exportA.path, "--data-dir", dataDir.path]),
+            environment: makeEnvironment(),
+            cwd: repo,
+            fallbackDirectories: [],
+            runnerFactory: { MockImportRunner(handler: dashboardWritingHandler()) }
+        )
+        let genA = dashA.deletingLastPathComponent()
+        try assertPublishedGeneration(dashA, in: dataDir, matching: exportA)
+        store.add(path: exportA.path, kind: .exportFolder, dataDir: genA.path)
+
+        let dashB = try SnapshotPreparer.resolveSnapshotPath(
+            options: LaunchOptions(args: ["app", "--input", exportB.path, "--data-dir", dataDir.path]),
+            environment: makeEnvironment(),
+            cwd: repo,
+            fallbackDirectories: [],
+            runnerFactory: { MockImportRunner(handler: dashboardWritingHandler()) }
+        )
+        let genB = dashB.deletingLastPathComponent()
+        try assertPublishedGeneration(dashB, in: dataDir, matching: exportB)
+        store.add(path: exportB.path, kind: .exportFolder, dataDir: genB.path)
+
+        XCTAssertNotEqual(genA.path, genB.path)
+        XCTAssertEqual(try SnapshotGeneration.current(in: dataDir).standardizedFileURL.path, dashB.standardizedFileURL.path)
+        XCTAssertThrowsError(try SnapshotGeneration.current(in: dataDir, matching: exportA)) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed, got \(error)")
+            }
+        }
+
+        let loaded = store.load()
+        XCTAssertEqual(loaded.count, 2)
+        let recentB = loaded[0]
+        let recentA = loaded[1]
+        XCTAssertEqual(recentA.path, exportA.path)
+        XCTAssertEqual(recentA.dataDir, genA.path)
+        XCTAssertEqual(recentB.path, exportB.path)
+        XCTAssertEqual(recentB.dataDir, genB.path)
+
+        // Each pinned recent generation remains valid only for its own source identity.
+        XCTAssertEqual(
+            try SnapshotGeneration.checkedDashboard(in: genA, matching: exportA).standardizedFileURL.path,
+            dashA.standardizedFileURL.path
+        )
+        XCTAssertEqual(
+            try SnapshotGeneration.checkedDashboard(in: genB, matching: exportB).standardizedFileURL.path,
+            dashB.standardizedFileURL.path
+        )
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: genA, matching: exportB))
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: genB, matching: exportA))
     }
 }
 

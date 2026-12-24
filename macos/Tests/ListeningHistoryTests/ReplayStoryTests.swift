@@ -238,7 +238,7 @@ final class ReplayStoryTests: XCTestCase {
         XCTAssertTrue(albums.items.allSatisfy { $0.plays == nil })
         XCTAssertTrue(period.albums.allSatisfy { $0.plays == nil })
         XCTAssertEqual(albums.spotlightName, period.albums[0].name)
-        XCTAssertTrue(albums.facts.contains { $0.label == "Album measure" && $0.value == "Minutes only" })
+        XCTAssertTrue(albums.facts.contains { $0.label == "Album measure" && $0.value == "All-context Play Activity time" })
         XCTAssertTrue(albums.showsPlays == false)
 
         // Genres: shares are relative to tagged time, coverage relative to all listening.

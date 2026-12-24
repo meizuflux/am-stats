@@ -46,6 +46,7 @@ PLAY_HEADER = [
     "Album Name",
     "Song Name",
 ]
+PLAY_HEADER_WITH_CONTEXT = PLAY_HEADER + ["Container Type"]
 
 
 def daily_row(
@@ -81,8 +82,9 @@ def play_row(
     duration: str = "60000",
     album: str = "Album A",
     song: str = "Song A",
+    context: str | None = None,
 ) -> dict[str, str]:
-    return {
+    row = {
         "Event Type": event,
         "Media Type": media,
         "Item Type": item_type,
@@ -92,6 +94,9 @@ def play_row(
         "Album Name": album,
         "Song Name": song,
     }
+    if context is not None:
+        row["Container Type"] = context
+    return row
 
 
 def make_track(
@@ -124,6 +129,7 @@ def write_fixture(
     tracks: list[dict[str, str]] | None = None,
     daily: list[dict[str, str]] | None = None,
     play: list[dict[str, str]] | None = None,
+    play_header: list[str] | None = None,
 ) -> Path:
     activity = root / "Synthetic Export" / nde
     activity.mkdir(parents=True, exist_ok=True)
@@ -140,7 +146,7 @@ def write_fixture(
         writer.writeheader()
         writer.writerows(daily)
     with open(activity / replay.PLAY_ACTIVITY_CSV, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=PLAY_HEADER)
+        writer = csv.DictWriter(handle, fieldnames=play_header or PLAY_HEADER)
         writer.writeheader()
         writer.writerows(play)
     return activity
@@ -383,6 +389,135 @@ class ReplaySyntheticTests(unittest.TestCase):
         self.assertIn("Album 000", {item["name"] for item in period_by_key(archive, "2024-03")["albums"]})
         self.assertIn("Local Date Album", {item["name"] for item in period_by_key(archive, "2024-03")["albums"]})
         self.assertNotIn("2024-02", [period["key"] for period in archive["periods"]])
+
+    def test_album_context_breakdown_semantics(self) -> None:
+        daily = [
+            daily_row(track_id="song-1", date="2024-02-15", description="Artist - Feb Song"),
+            daily_row(track_id="song-1", date="2024-03-01", description="Artist - Mar Song"),
+        ]
+        play = [
+            # March rows for Album A across all context labels.
+            play_row(duration="1000", album="Album A", context="ALBUM"),
+            play_row(duration="2000", album="Album A", context="  album  "),
+            play_row(duration="4000", album="Album A", context="Playlist"),
+            play_row(duration="8000", album="Album A", context="UNKNOWN"),
+            play_row(duration="16000", album="Album A", context=""),
+            play_row(duration="32000", album="Album A", context="unknown"),
+            play_row(duration="64000", album="Album A", context=" Up Next "),
+            # Local date conversion moves this segment from Feb 29 to Mar 1.
+            play_row(
+                duration="128000",
+                album="Album A",
+                timestamp="2024-02-29T23:30:00Z",
+                offset="3600",
+                context="Album",
+            ),
+            # Album B appears only in a non-album context: known absence is 0.
+            play_row(duration="512000", album="Album B", context="Playlist"),
+            # February segment for Album C.
+            play_row(
+                duration="256000",
+                album="Album C",
+                timestamp="2024-02-15T12:00:00Z",
+                context="ALBUM",
+            ),
+            # Excluded rows must never influence any context totals.
+            play_row(event="PLAY_START", duration="999999", album="Album A", context="ALBUM"),
+            play_row(media="VIDEO", duration="999999", album="Album A", context="ALBUM"),
+            play_row(item_type="STREAM", duration="999999", album="Album A", context="ALBUM"),
+            play_row(duration="0", album="Album A", context="ALBUM"),
+            play_row(duration="-5", album="Album A", context="ALBUM"),
+            play_row(duration="12.5", album="Album A", context="ALBUM"),
+            play_row(duration="999999", album="Album A", timestamp="", context="ALBUM"),
+            play_row(duration="999999", album="Album A", offset="99999", context="ALBUM"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            activity = write_fixture(
+                Path(tmp),
+                daily=daily,
+                play=play,
+                play_header=PLAY_HEADER_WITH_CONTEXT,
+            )
+            archive = replay.build_archive(activity)
+
+        self.assertEqual(archive["schemaVersion"], 1)
+        self.assertEqual(
+            [period["key"] for period in archive["periods"]],
+            ["2024", "2024-02", "2024-03"],
+        )
+        march = period_by_key(archive, "2024-03")
+        albums = {item["name"]: item for item in march["albums"]}
+        self.assertEqual(
+            [(item["name"], item["milliseconds"]) for item in march["albums"]],
+            [("Album B", 512000), ("Album A", 255000)],
+        )
+        self.assertEqual(albums["Album A"]["milliseconds"], 255000)
+        self.assertEqual(albums["Album A"]["albumContextMilliseconds"], 131000)
+        self.assertEqual(albums["Album A"]["unknownContextMilliseconds"], 56000)
+        self.assertEqual(albums["Album B"]["milliseconds"], 512000)
+        self.assertEqual(albums["Album B"]["albumContextMilliseconds"], 0)
+        self.assertEqual(albums["Album B"]["unknownContextMilliseconds"], 0)
+        for item in march["albums"]:
+            self.assertIsNone(item["plays"])
+            self.assertLessEqual(
+                item["albumContextMilliseconds"] + item["unknownContextMilliseconds"],
+                item["milliseconds"],
+            )
+
+        annual = period_by_key(archive, "2024")
+        annual_albums = {item["name"]: item for item in annual["albums"]}
+        self.assertEqual(annual_albums["Album A"]["milliseconds"], 255000)
+        self.assertEqual(annual_albums["Album A"]["albumContextMilliseconds"], 131000)
+        self.assertEqual(annual_albums["Album A"]["unknownContextMilliseconds"], 56000)
+        self.assertEqual(annual_albums["Album C"]["milliseconds"], 256000)
+        self.assertEqual(annual_albums["Album C"]["albumContextMilliseconds"], 256000)
+        self.assertEqual(annual_albums["Album C"]["unknownContextMilliseconds"], 0)
+
+        february = period_by_key(archive, "2024-02")
+        feb_albums = {item["name"]: item for item in february["albums"]}
+        self.assertEqual(set(feb_albums), {"Album C"})
+        self.assertEqual(feb_albums["Album C"]["albumContextMilliseconds"], 256000)
+        self.assertEqual(feb_albums["Album C"]["unknownContextMilliseconds"], 0)
+
+    def test_missing_container_type_column_reports_unavailable_not_zero(self) -> None:
+        daily = [daily_row(track_id="song-1", date="2024-03-01", description="Artist - Song")]
+        play = [
+            play_row(duration="1000", album="Album A"),
+            play_row(duration="5000", album="Album B"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            activity = write_fixture(Path(tmp), daily=daily, play=play)
+            archive = replay.build_archive(activity)
+            legacy = replay.load_album_totals(activity / replay.PLAY_ACTIVITY_CSV)
+
+        march = period_by_key(archive, "2024-03")
+        self.assertEqual(
+            [(item["name"], item["milliseconds"]) for item in march["albums"]],
+            [("Album B", 5000), ("Album A", 1000)],
+        )
+        for item in march["albums"]:
+            self.assertIsNone(item["albumContextMilliseconds"])
+            self.assertIsNone(item["unknownContextMilliseconds"])
+        self.assertEqual(dict(legacy["2024-03"]), {"Album A": 1000, "Album B": 5000})
+
+    def test_album_context_zero_when_column_present_with_only_other_contexts(self) -> None:
+        daily = [daily_row(track_id="song-1", date="2024-03-01", description="Artist - Song")]
+        play = [
+            play_row(duration="1000", album="Album A", context="Playlist"),
+            play_row(duration="2000", album="Album B", context="Radio"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            activity = write_fixture(
+                Path(tmp),
+                daily=daily,
+                play=play,
+                play_header=PLAY_HEADER_WITH_CONTEXT,
+            )
+            archive = replay.build_archive(activity)
+        march = period_by_key(archive, "2024-03")
+        for item in march["albums"]:
+            self.assertEqual(item["albumContextMilliseconds"], 0)
+            self.assertEqual(item["unknownContextMilliseconds"], 0)
 
     def test_sparse_missing_metadata_attribution_and_collisions(self) -> None:
         tracks = [

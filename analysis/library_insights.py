@@ -2,8 +2,9 @@
 """Aggregate library insights from an offline Apple Music export.
 
 Reads the local export read-only and writes a private schemaVersion 1 JSON
-summary (0600, atomic replace) under analysis/local/ by default. Standard
-library only plus analysis/library.py helpers. No network access is used.
+summary (0600, atomic replace) under analysis/local/ by default. Uses standard
+library plus local analysis helpers (library, private_io, dashboard). No network
+access is used.
 Stdout prints aggregate counts and diagnostics only; never titles, names, IDs,
 or row values.
 """
@@ -17,7 +18,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import zipfile
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
@@ -28,7 +28,9 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import dashboard  # noqa: E402
 import library  # noqa: E402
+import private_io  # noqa: E402
 
 SCHEMA_VERSION = 1
 DEFAULT_INPUT = "temp"
@@ -54,7 +56,6 @@ KNOWN_FILES = (
     PLAY_ACTIVITY_CSV,
 )
 
-MAX_ABS_OFFSET_SECONDS = 14 * 3600
 PLAY_ACTIVITY_REQUIRED_COLUMNS = (
     "Event Type",
     "Media Type",
@@ -66,6 +67,19 @@ PLAY_ACTIVITY_REQUIRED_COLUMNS = (
 )
 TOP_LIST_LIMIT = 5
 DEFAULT_TOP_ARTISTS = 10
+KNOWN_TRANSACTION_TYPES = frozenset(
+    {
+        "addItems",
+        "deleteItems",
+        "addContainer",
+        "addContainers",
+        "subscribeToPlaylist",
+        "deleteContainer",
+        "updateItems",
+        "updateContainer",
+        "updatePlaylist",
+    }
+)
 
 
 class InsightsError(Exception):
@@ -289,7 +303,7 @@ def build_additions(
     artists: list[dict[str, Any]],
     playlists: list[dict[str, Any]],
     limitations: list[str],
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> dict[str, Any]:
     def collect(
         rows: list[dict[str, Any]],
         field: str,
@@ -316,7 +330,6 @@ def build_additions(
             "months": sorted_key_counts(months, "month"),
             "earliest": iso_utc(min(parsed_times)) if parsed_times else None,
             "latest": iso_utc(max(parsed_times)) if parsed_times else None,
-            "latest_date": date_utc(max(parsed_times)) if parsed_times else None,
         }
 
     track_info = collect(tracks, "Date Added To Library", "Tracks")
@@ -324,7 +337,7 @@ def build_additions(
     artist_info = collect(artists, "Date Created In Library", "Artists")
     playlist_info = collect(playlists, "Added Date", "Playlists")
 
-    additions = {
+    return {
         "tracksByYear": track_info["years"],
         "tracksByMonth": track_info["months"],
         "albumsByYear": album_info["years"],
@@ -337,7 +350,6 @@ def build_additions(
         "earliestAlbumAdded": album_info["earliest"],
         "latestAlbumAdded": album_info["latest"],
     }
-    return additions, {"latestTrackDate": track_info["latest_date"]}
 
 
 def build_playlists(
@@ -557,9 +569,14 @@ def build_activity(
             f"Activity: {undated} transaction(s) had a missing or unparseable date; they are counted in transactionTypes and top-level totals but omitted from byYear/byMonth."
         )
     if added_tracks == 0 and removed_tracks == 0 and rows:
-        limitations.append(
-            "Activity: track add/remove deltas were not derivable from the observed Transaction Type values; track deltas are zero."
+        unrecognized = any(
+            transaction_type not in KNOWN_TRANSACTION_TYPES
+            for transaction_type in transaction_types
         )
+        if unrecognized:
+            limitations.append(
+                "Activity: track add/remove deltas were not derivable from the observed Transaction Type values; track deltas are zero."
+            )
 
     first_date = date_utc(min(parsed_dates)) if parsed_dates else None
     last_date = date_utc(max(parsed_dates)) if parsed_dates else None
@@ -585,25 +602,8 @@ def _parse_local_event_start(
     timestamp_raw: str | None, offset_raw: str | None
 ) -> dt.datetime | None:
     """Match dashboard.py inclusion rules for local event timestamps."""
-    timestamp_text = "" if timestamp_raw is None else str(timestamp_raw).strip()
-    offset_text = "" if offset_raw is None else str(offset_raw).strip()
-    if not timestamp_text or not offset_text:
-        return None
-    offset = library.parse_utc_offset_seconds(offset_text)
-    if offset is None or abs(offset) > MAX_ABS_OFFSET_SECONDS:
-        return None
-    normalized = (
-        timestamp_text[:-1] + "+00:00"
-        if timestamp_text.endswith(("Z", "z"))
-        else timestamp_text
-    )
-    try:
-        parsed = dt.datetime.fromisoformat(normalized)
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is None:
-        return None
-    return library.local_from_event(normalized, offset_text)
+    local_dt, status = dashboard.parse_local_event_start(timestamp_raw, offset_raw)
+    return local_dt if status == "ok" else None
 
 
 def build_listening(
@@ -632,10 +632,7 @@ def build_listening(
         limitations.append(
             "Play Activity CSV file is missing; listening totals are zero."
         )
-        return {k: v for k, v in empty_listening.items() if not k.startswith("_")}, {
-            "latestDate": None,
-            "available": False,
-        }
+        return empty_listening, {"latestDate": None}
 
     index = library.build_track_index(tracks)
     key_to_track_indices: dict[tuple[str, str], list[int]] = defaultdict(list)
@@ -658,7 +655,6 @@ def build_listening(
     artist_display: dict[str, str] = {}
     latest_local_date: str | None = None
 
-    available = False
     try:
         with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.reader(handle)
@@ -668,20 +664,13 @@ def build_listening(
                 limitations.append(
                     "Play Activity CSV file is empty; listening totals are zero."
                 )
-                return {k: v for k, v in empty_listening.items()}, {
-                    "latestDate": None,
-                    "available": False,
-                }
+                return empty_listening, {"latestDate": None}
             column_index = {name: idx for idx, name in enumerate(header)}
             if any(name not in column_index for name in PLAY_ACTIVITY_REQUIRED_COLUMNS):
                 limitations.append(
                     "Play Activity CSV file is missing required columns; listening totals are zero."
                 )
-                return {k: v for k, v in empty_listening.items()}, {
-                    "latestDate": None,
-                    "available": False,
-                }
-            available = True
+                return empty_listening, {"latestDate": None}
             idx_event = column_index["Event Type"]
             idx_media = column_index["Media Type"]
             idx_timestamp = column_index["Event Start Timestamp"]
@@ -751,14 +740,13 @@ def build_listening(
         limitations.append(
             "Play Activity CSV file is unreadable; listening totals are zero."
         )
-        return {k: v for k, v in empty_listening.items()}, {
-            "latestDate": None,
-            "available": False,
-        }
+        return empty_listening, {"latestDate": None}
 
     included_ms = in_library_ms + not_in_library_ms
-    if in_library_ms + not_in_library_ms != included_ms:  # pragma: no cover - invariant
+    if not_in_library_ms != ambiguous_ms + unmatched_ms:  # pragma: no cover - invariant
         raise AssertionError("Listening totals did not conserve")
+    if included_rows != library_matching_rows + ambiguous_rows + unmatched_rows:  # pragma: no cover - invariant
+        raise AssertionError("Listening row counts did not conserve")
     top_artists = [
         {"name": artist_display.get(key, "Unknown"), "listenedMs": value}
         for key, value in sorted(
@@ -791,7 +779,7 @@ def build_listening(
     limitations.append(
         "Listening: only AUDIO PLAY_END rows with positive integer Play Duration Milliseconds and a valid local date are included; ambiguous exact title+album matches and unmatched rows are classified as notInLibraryMs."
     )
-    return listening, {"latestDate": latest_local_date, "available": available}
+    return listening, {"latestDate": latest_local_date}
 
 
 # ---------------------------------------------------------------------------
@@ -831,7 +819,7 @@ def build_insights(
     )
     favorites_rows = load_favorites(export_dir / FAVORITES_CSV, limitations)
 
-    additions, additions_meta = build_additions(
+    additions = build_additions(
         tracks, albums, artists, playlists, limitations
     )
     playlists_section, playlist_summary = build_playlists(
@@ -901,28 +889,8 @@ def build_insights(
 
 
 def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> Path:
-    """Write 0600 UTF-8 JSON atomically via same-directory temp file + replace."""
-    destination = Path(path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temp_name = tempfile.mkstemp(
-        prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
-    )
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, destination)
-        os.chmod(destination, 0o600)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except FileNotFoundError:
-            pass
-        raise
-    return destination
+    """Write 0600 UTF-8 JSON atomically via the shared private I/O helper."""
+    return private_io.write_json_atomic(path, payload)
 
 
 def format_summary(payload: dict[str, Any], output_path: str | os.PathLike[str]) -> str:

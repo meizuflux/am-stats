@@ -1712,28 +1712,28 @@ def analyze(
         )
         sensitivity_specs = [
             ("AUTO_OFF duration split across bins (recorded ms)",
-             duration_split, False, False, False, True),
+             duration_split, False, False, False),
             ("AUTO_OFF duration start bin (recorded ms)",
              ExposureSpec("duration_start", unit="duration", binning="start"),
-             False, False, False, True),
+             False, False, False),
             ("AUTO_OFF count end bin", ExposureSpec(
-                "count_end", unit="count", binning="end"), False, False, False, True),
+                "count_end", unit="count", binning="end"), False, False, False),
             ("AUTO_OFF count shifted bins [03,09,..]", ExposureSpec(
                 "count_shifted", unit="count", binning="start", shift_hours=3),
-             False, False, False, True),
+             False, False, False),
             ("AUTO_OFF count known-genre denominator only"
              + ("" if missingness_reliable else
                 " [UNRELIABLE: missingness CI beyond +/-5 pp]"),
-             count_spec, False, False, True, True),
+             count_spec, False, False, True),
             ("AUTO_OFF count exclude crossfade plays",
-             count_spec, False, True, False, True),
+             count_spec, False, True, False),
             ("AUTO_OFF count include over-24h plays (anomaly inclusion)",
-             count_spec, True, False, False, True),
+             count_spec, True, False, False),
         ]
-        for label, spec, include_over24, exclude_crossfade, known_only, exclude_over24 in sensitivity_specs:
+        for label, spec, include_over24, exclude_crossfade, known_only in sensitivity_specs:
             selected = filter_plays(
                 plays, mode="AUTO_OFF",
-                exclude_over24h=exclude_over24,
+                exclude_over24h=not include_over24,
                 exclude_crossfade=exclude_crossfade,
                 exclude_structural=gate.structural_gate_pass,
                 exclude_unknown_genre=known_only,

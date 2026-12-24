@@ -151,6 +151,38 @@ class ConfirmTests(unittest.TestCase):
                 self.assertEqual(result["reason"], "noncatalog")
                 self.assertIsNone(result["recording_key"])
 
+    def test_duplicate_isrc_sparse_metadata_confirmation_is_order_independent(self):
+        complete = candidate(catalog_id="1001")
+        sparse_variants = (
+            candidate(catalog_id="1002", artist=None),
+            candidate(catalog_id="1003", title=None),
+            candidate(catalog_id="1004", artist=None, title=None),
+        )
+        for sparse in sparse_variants:
+            expected = None
+            for ordered in ([complete, sparse], [sparse, complete]):
+                with self.subTest(
+                    sparse=sparse["catalog_id"],
+                    order=[item["catalog_id"] for item in ordered],
+                ):
+                    result = Resolver(ordered).resolve(query(isrc=ISRC_A))
+                    self.assertEqual(result["status"], "confirmed")
+                    self.assertEqual(result["recording_key"], ISRC_A)
+                    self.assertEqual(result["reason"], "isrc_confirmed")
+                    self.assertIn("artist:exact", result["evidence"])
+                    self.assertIn("title:exact", result["evidence"])
+                    if expected is None:
+                        expected = result
+                    else:
+                        self.assertEqual(result, expected)
+
+        # A sparse candidate alone cannot corroborate exact metadata.
+        for sparse in sparse_variants:
+            with self.subTest(sparse_only=sparse["catalog_id"]):
+                result = Resolver([sparse]).resolve(query(isrc=ISRC_A))
+                self.assertEqual(result["status"], "ambiguous")
+                self.assertIsNone(result["recording_key"])
+
     def test_zero_duration_treated_as_unknown(self):
         resolver = Resolver([candidate(duration_ms=210000)])
         res = resolver.resolve(query(isrc=ISRC_A, duration_ms=0))
@@ -1044,6 +1076,97 @@ class MissingArtistInferenceTests(unittest.TestCase):
         self.assertEqual(forward, reverse)
         self.assertEqual(forward["status"], "probable")
         self.assertEqual(forward["artist"], "Artist A")
+
+    def test_edition_qualifiers_directors_cut_original_and_video_album(self):
+        cases = (
+            ("Album: DIRECTOR'S CUT", "Album"),
+            ("Album (Director's Cut)", "Album"),
+            ("Album (Video Album)", "Album"),
+            ("Track [Music from the HBO Original Series Show] - Single", "Track - Single"),
+        )
+        for query_album, cand_album in cases:
+            with self.subTest(query_album=query_album, cand_album=cand_album):
+                res = self.inferred_resolver(
+                    [candidate(album=cand_album, duration_ms=200000, genre="Hip-Hop")]
+                ).resolve(missing_artist_query(album=query_album, duration_ms=200000))
+                self.assertEqual(res["status"], "probable")
+                self.assertEqual(res["artist"], "Artist A")
+                self.assertEqual(res["reason"], "inferred_title_edition_album_duration")
+
+    def test_corroborated_album_conflict_accepts_dual_agreement_and_blocks_conflicts(self):
+        agreeing = [
+            candidate(album="Trilogy", artist="The Weeknd", genre="R&B/Soul", duration_ms=349033),
+            candidate(album=None, artist="The Weeknd", source="daily_tracks_history", duration_ms=None, isrc=None, catalog_id=None),
+            candidate(album=None, artist="The Weeknd", source="track_play_history", duration_ms=None, isrc=None, catalog_id=None),
+        ]
+        ok = self.inferred_resolver(agreeing).resolve(
+            missing_artist_query(album="Thursday (Original)", duration_ms=349050)
+        )
+        self.assertEqual(ok["status"], "probable")
+        self.assertEqual(ok["artist"], "The Weeknd")
+        self.assertEqual(ok["genre"], "R&B/Soul")
+        self.assertEqual(ok["reason"], "inferred_album_conflict_corroborated")
+        self.assertIn("album:conflict_corroborated", ok["evidence"])
+
+        # Catalog vs history artist disagreement (e.g. Summer Fling trap) stays blocked.
+        disagreeing = [
+            candidate(album="Status Update", artist="Other Artist", genre="Local Files", duration_ms=241958),
+            candidate(album=None, artist="Real Artist", source="daily_tracks_history", duration_ms=None, isrc=None, catalog_id=None),
+            candidate(album=None, artist="Real Artist", source="track_play_history", duration_ms=None, isrc=None, catalog_id=None),
+        ]
+        blocked = self.inferred_resolver(disagreeing).resolve(
+            missing_artist_query(album="Single Name - Single", duration_ms=242000)
+        )
+        self.assertEqual(blocked["status"], "unresolved")
+        self.assertEqual(blocked["reason"], "inferred_album_conflict")
+        self.assertIsNone(blocked["artist"])
+
+        # Multiple duration-compatible catalog artists block corroboration.
+        ambig = [
+            candidate(album="Status Update", artist="Other Artist", genre="Local Files", duration_ms=241958),
+            candidate(album="Single Name", artist="Real Artist", genre=None, duration_ms=242021, source="library_import_tracks"),
+            candidate(album=None, artist="Real Artist", source="daily_tracks_history", duration_ms=None, isrc=None, catalog_id=None),
+            candidate(album=None, artist="Real Artist", source="track_play_history", duration_ms=None, isrc=None, catalog_id=None),
+        ]
+        blocked2 = self.inferred_resolver(ambig).resolve(
+            missing_artist_query(album="Single Name - Single", duration_ms=242000)
+        )
+        self.assertEqual(blocked2["status"], "unresolved")
+        self.assertIsNone(blocked2["artist"])
+
+    def test_infer_missing_genre_opt_in_and_skips_local_files(self):
+        candidates = [
+            candidate(title="Track A", artist="Artist G", album="Album G", genre="Dance", catalog_id="1"),
+            candidate(title="Track B", artist="Artist Local", album="Album L", genre="Local Files", catalog_id="2"),
+            candidate(title="Track C1", artist="Artist Multi", album="Album M1", genre="Pop", catalog_id="3"),
+            candidate(title="Track C2", artist="Artist Multi", album="Album M2", genre="Rock", catalog_id="4"),
+        ]
+        strict = Resolver(candidates, infer_missing_artist=True, infer_missing_genre=False)
+        self.assertIsNone(
+            strict.resolve({"artist": "Artist G", "title": "Unseen Track", "album": "Album G"})["genre"]
+        )
+
+        with_genre = Resolver(candidates, infer_missing_artist=True, infer_missing_genre=True)
+        album_hit = with_genre.resolve({"artist": "Artist G", "title": "Unseen Track", "album": "Album G"})
+        self.assertEqual(album_hit["status"], "probable")
+        self.assertEqual(album_hit["genre"], "Dance")
+        self.assertIn("genre:artist_album_unique", album_hit["evidence"])
+
+        artist_hit = with_genre.resolve({"artist": "Artist G", "title": "Other Track", "album": "Other Album"})
+        self.assertEqual(artist_hit["genre"], "Dance")
+        self.assertIn("genre:artist_unique", artist_hit["evidence"])
+
+        # Synthetic "Local Files" genre is ignored.
+        local_skip = with_genre.resolve({"artist": "Artist Local", "title": "Other", "album": "Album L"})
+        self.assertIsNone(local_skip["genre"])
+
+        # Multi-genre artist does not guess when album doesn't match.
+        multi_skip = with_genre.resolve({"artist": "Artist Multi", "title": "Other", "album": "Other Album"})
+        self.assertIsNone(multi_skip["genre"])
+
+        # Known query genre is preserved.
+        preserved = with_genre.resolve({"artist": "Artist G", "title": "Unseen", "album": "Album G", "genre": "Electronic"})
+        self.assertEqual(preserved["genre"], "Electronic")
 
 
 if __name__ == "__main__":

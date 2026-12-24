@@ -40,10 +40,6 @@ struct ListeningErasReport: Equatable {
             let maxFalling = falling.map { abs($0.deltaPP) }.max() ?? 0
             return max(maxRising, maxFalling)
         }
-
-        var isEmpty: Bool {
-            rising.isEmpty && falling.isEmpty
-        }
     }
 
     struct BoundaryEvidence: Equatable {
@@ -132,10 +128,8 @@ struct ListeningErasReport: Equatable {
 
     static func orderedIntervals(for era: Era) -> [DisplayInterval] {
         var result: [DisplayInterval] = []
-        var seen = Set<String>()
-        for spec in uncertaintyOrder where !seen.contains(spec.key) {
+        for spec in uncertaintyOrder {
             guard let interval = era.uncertainty[spec.key] else { continue }
-            seen.insert(spec.key)
             result.append(DisplayInterval(
                 key: spec.key,
                 label: spec.label,
@@ -210,7 +204,10 @@ struct ListeningErasReport: Equatable {
                   isValidCount(coverage.supported_weeks),
                   isValidCount(coverage.unsupported_weeks) else { return nil }
         }
+        let suppressedBlocks: [SuppressedBlock]
         if let suppressed = primary.coverage?.suppressed_blocks {
+            var parsed: [SuppressedBlock] = []
+            parsed.reserveCapacity(suppressed.count)
             for block in suppressed {
                 guard let startText = block.start_monday,
                       let endText = block.end_sunday,
@@ -221,7 +218,14 @@ struct ListeningErasReport: Equatable {
                       isValidCount(block.supported_weeks),
                       isValidCount(block.plays),
                       isValidNonNegative(block.duration_ms) else { return nil }
+                parsed.append(SuppressedBlock(
+                    start: start, end: end, supportedWeeks: block.supported_weeks,
+                    plays: block.plays, durationMs: block.duration_ms
+                ))
             }
+            suppressedBlocks = parsed
+        } else {
+            suppressedBlocks = []
         }
         let sourceEras: [RawEra]
         if let blocks = primary.blocks, !blocks.isEmpty {
@@ -242,15 +246,7 @@ struct ListeningErasReport: Equatable {
         return Self(
             eras: eras,
             gaps: gaps(between: eras),
-            suppressedBlocks: (primary.coverage?.suppressed_blocks ?? []).compactMap { block in
-                guard let start = block.start_monday.flatMap(CivilDate.parseISO),
-                      let end = block.end_sunday.flatMap(CivilDate.parseISO),
-                      start.dayNumber <= end.dayNumber else { return nil }
-                return SuppressedBlock(
-                    start: start, end: end, supportedWeeks: block.supported_weeks,
-                    plays: block.plays, durationMs: block.duration_ms
-                )
-            },
+            suppressedBlocks: suppressedBlocks,
             observedWeeks: primary.coverage?.observed_weeks,
             supportedWeeks: primary.coverage?.supported_weeks,
             unsupportedWeeks: primary.coverage?.unsupported_weeks
@@ -377,7 +373,6 @@ private struct RawEvidence: Decodable {
 }
 
 private struct RawEra: Decodable {
-    let era_index: Int?
     var block_start_monday: String?
     let start_monday: String?
     let end_sunday: String?

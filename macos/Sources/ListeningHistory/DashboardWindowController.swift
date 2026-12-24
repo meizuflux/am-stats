@@ -258,6 +258,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private var didLoadDiscoveryArchive = false
     private var cachedDiscoveryArchive: DiscoveryArchive?
     private var sectionPreloadTask: Task<Void, Never>?
+    private var unassignedBreakdownLoaded = false
+    private var unassignedBreakdownSummary: String?
     private lazy var covers: CoverLibrary? = CoverLibrary(sourcePath: store.sourcePath)
     private var artworkCatalog: ArtworkCatalogIndex?
     private var artworkCatalogTask: Task<Void, Never>?
@@ -845,6 +847,38 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
         isDayArchiveLoading = false
+    }
+
+    private func loadUnassignedBreakdownSummary() -> String? {
+        if unassignedBreakdownLoaded { return unassignedBreakdownSummary }
+        unassignedBreakdownLoaded = true
+        guard let sourcePath = store.sourcePath, !sourcePath.isEmpty else { return nil }
+        let reportURL = URL(fileURLWithPath: sourcePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("dashboard-report.json")
+        guard let data = try? Data(contentsOf: reportURL),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let breakdown = root["unassignedArtistBreakdown"] as? [String: Any] else {
+            return nil
+        }
+        func ms(for key: String) -> Int64 {
+            (breakdown[key] as? [String: Any])?["ms"] as? Int64
+                ?? ((breakdown[key] as? [String: Any])?["ms"] as? Int).map(Int64.init)
+                ?? 0
+        }
+        let nonCatalog = ms(for: "nonCatalogAggregate")
+        let radio = ms(for: "radioStream")
+        let unidentified = ms(for: "unidentifiedTracks")
+        let ambiguous = ms(for: "ambiguous")
+        let other = ms(for: "other")
+        var parts: [String] = []
+        if nonCatalog > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: nonCatalog)) non-catalog") }
+        if radio > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: radio)) radio/stream") }
+        if unidentified > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: unidentified)) unidentified tracks") }
+        if ambiguous > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: ambiguous)) ambiguous") }
+        if other > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: other)) other") }
+        unassignedBreakdownSummary = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return unassignedBreakdownSummary
     }
 
     /// Loads sibling `days.json` synchronously on demand (used by headless verification captures).
@@ -2248,7 +2282,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             unassignedSection.isHidden = false
             let scale = Double(max(s.maxArtistMilliseconds, unassigned.milliseconds, 1))
             let isSelected = s.selectedArtistIndex == unassigned.index
-            let unassignedNote = "\(FormatSupport.formatDuration(milliseconds: unassigned.milliseconds)) (\(FormatSupport.formatPercent(unassigned.share))) · \(UnassignedArtistStat.explanation)"
+            let detail: String
+            if s.range == .allTime, let breakdown = loadUnassignedBreakdownSummary() {
+                detail = breakdown
+            } else {
+                detail = UnassignedArtistStat.explanation
+            }
+            let unassignedNote = "\(FormatSupport.formatDuration(milliseconds: unassigned.milliseconds)) (\(FormatSupport.formatPercent(unassigned.share))) · \(detail)"
             if unassignedNoteLabel.stringValue != unassignedNote { unassignedNoteLabel.stringValue = unassignedNote }
             unassignedRow.configure(
                 stat: unassigned,

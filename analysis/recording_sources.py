@@ -164,13 +164,18 @@ def _candidate(
     }
 
 
-def _find_single(root: Path, filename: str) -> Path | None:
+def _find_matches(root: Path, filename: str) -> list[Path]:
     matches: list[Path] = []
     for current, dirs, files in os.walk(root):
         dirs.sort()
         for name in sorted(files):
             if name == filename:
                 matches.append(Path(current) / name)
+    return matches
+
+
+def _find_single(root: Path, filename: str) -> Path | None:
+    matches = _find_matches(root, filename)
     if len(matches) > 1:
         raise RecordingSourcesError(f"Ambiguous input: multiple {filename} files")
     return matches[0] if matches else None
@@ -327,12 +332,7 @@ def _play_activity(path: Path) -> list[dict[str, Any]]:
 
 
 def _find_optional_single(root: Path, filename: str) -> Path | None:
-    matches: list[Path] = []
-    for current, dirs, files in os.walk(root):
-        dirs.sort()
-        for name in sorted(files):
-            if name == filename:
-                matches.append(Path(current) / name)
+    matches = _find_matches(root, filename)
     return matches[0] if len(matches) == 1 else None
 
 

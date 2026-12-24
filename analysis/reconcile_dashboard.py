@@ -121,13 +121,38 @@ def build_provenance_summary(
         for status in ("confirmed", "probable", "ambiguous", "unresolved")
     }
     rows_changed = 0
+    unassigned_breakdown: dict[str, dict[str, int]] = {
+        key: {"events": 0, "ms": 0}
+        for key in (
+            "nonCatalogAggregate",
+            "radioStream",
+            "unidentifiedTracks",
+            "ambiguous",
+            "other",
+        )
+    }
     for entry in reconciler.rows.values():
+        observed = entry["observed"]
         inferred = entry["inferred"]
-        duration_ms = int(entry["observed"]["duration_ms"])
+        duration_ms = int(observed["duration_ms"])
         status = inferred["status"]
         if status in by_status:
             by_status[status]["events"] += 1
             by_status[status]["ms"] += duration_ms
+        if inferred.get("effectiveArtist") is None:
+            item_type = observed.get("item_type")
+            if item_type == "AGGREGATE_NON_CATALOG_PLAY_TIME":
+                bucket = unassigned_breakdown["nonCatalogAggregate"]
+            elif item_type == "STREAM":
+                bucket = unassigned_breakdown["radioStream"]
+            elif status == "ambiguous":
+                bucket = unassigned_breakdown["ambiguous"]
+            elif item_type == "ITUNES_STORE_CONTENT":
+                bucket = unassigned_breakdown["unidentifiedTracks"]
+            else:
+                bucket = unassigned_breakdown["other"]
+            bucket["events"] += 1
+            bucket["ms"] += duration_ms
         filled_artist = inferred.get("filledArtist") is not None
         filled_genre = inferred.get("filledGenre") is not None
         if not filled_artist and not filled_genre:
@@ -165,6 +190,7 @@ def build_provenance_summary(
             "before": _unassigned_events(reconciler, "artist"),
             "after": _unassigned(rows, "artist"),
         },
+        "unassignedArtistBreakdown": unassigned_breakdown,
         "unassignedGenre": {
             "before": _unassigned_events(reconciler, "genre"),
             "after": _unassigned(rows, "genre"),

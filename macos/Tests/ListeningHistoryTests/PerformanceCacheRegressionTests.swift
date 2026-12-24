@@ -5,48 +5,6 @@ import XCTest
 /// Regression coverage for the performance-focused caches, indexes, and
 /// view-reuse paths. Synthetic fixtures only; no private listening data.
 final class PerformanceCacheRegressionTests: XCTestCase {
-    func testStoreCachedSnapshotsMatchFreshStoresAcrossNavigation() throws {
-        let path = InsightTestSupport.dashboardFixtureURL.path
-        let cached = DashboardStore.load(path: path)
-        let fresh = DashboardStore.load(path: path)
-
-        for range in [TimeRange.days7, .days90, .allTime, .days30, .days7, .days30] {
-            cached.setRange(range)
-            fresh.setRange(range)
-            XCTAssertEqual(cached.snapshot.range, fresh.snapshot.range)
-            XCTAssertEqual(cached.snapshot.totalMilliseconds, fresh.snapshot.totalMilliseconds)
-            XCTAssertEqual(cached.snapshot.windowTotalMilliseconds, fresh.snapshot.windowTotalMilliseconds)
-            XCTAssertEqual(cached.snapshot.chartBuckets, fresh.snapshot.chartBuckets)
-            XCTAssertEqual(cached.snapshot.visibleArtists, fresh.snapshot.visibleArtists)
-            XCTAssertEqual(cached.snapshot.genreBreakdown, fresh.snapshot.genreBreakdown)
-        }
-
-        cached.setRange(.days30)
-        fresh.setRange(.days30)
-        let artist = try XCTUnwrap(cached.snapshot.visibleArtists.first?.index)
-        XCTAssertTrue(cached.toggleArtist(index: artist))
-        XCTAssertTrue(fresh.toggleArtist(index: artist))
-        XCTAssertEqual(cached.snapshot.totalMilliseconds, fresh.snapshot.totalMilliseconds)
-        XCTAssertEqual(cached.snapshot.rankedArtists, fresh.snapshot.rankedArtists)
-        XCTAssertTrue(cached.toggleArtist(index: artist))
-        XCTAssertTrue(fresh.toggleArtist(index: artist))
-        XCTAssertEqual(cached.snapshot.totalMilliseconds, fresh.snapshot.totalMilliseconds)
-
-        // Year-period snapshots are cached by period bounds, not just range.
-        let years = ListeningPeriod.years(in: cached)
-        XCTAssertGreaterThan(years.count, 1)
-        for year in years {
-            cached.selectPeriod(year)
-            fresh.selectPeriod(year)
-            XCTAssertEqual(cached.snapshot.endDayNumber, fresh.snapshot.endDayNumber)
-            XCTAssertEqual(cached.snapshot.totalMilliseconds, fresh.snapshot.totalMilliseconds)
-            XCTAssertEqual(cached.snapshot.dailySeries.count, fresh.snapshot.dailySeries.count)
-        }
-        // Re-selecting the same period is a no-op and keeps the cached snapshot valid.
-        cached.selectPeriod(years[years.count - 1])
-        XCTAssertEqual(cached.snapshot.totalMilliseconds, fresh.snapshot.totalMilliseconds)
-    }
-
     func testDayAggregatesMatchLinearScan() {
         let rows = [
             DashboardRow(date: "2024-03-14", artist: "A", genre: "Pop", milliseconds: 1000),

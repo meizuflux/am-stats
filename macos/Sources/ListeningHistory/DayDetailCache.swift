@@ -57,8 +57,14 @@ actor DayDetailLoadCache {
         var lastUsed: UInt64
     }
 
+    private struct InFlightTask {
+        let token: UInt64
+        let task: Task<DayDetailLoadResult, Never>
+    }
+
     private var entries: [String: Entry] = [:]
-    private var inFlight: [DayDetailSnapshotIdentity: Task<DayDetailLoadResult, Never>] = [:]
+    private var inFlight: [DayDetailSnapshotIdentity: InFlightTask] = [:]
+    private var nextInFlightToken: UInt64 = 0
     private var useClock: UInt64 = 0
     private var decodesStarted = 0
     private var generation: UInt64 = 0
@@ -76,7 +82,7 @@ actor DayDetailLoadCache {
 
     func clear() {
         generation &+= 1
-        let tasks = Array(inFlight.values)
+        let tasks = inFlight.values.map(\.task)
         inFlight.removeAll(keepingCapacity: false)
         entries.removeAll(keepingCapacity: false)
         for task in tasks {
@@ -114,7 +120,7 @@ actor DayDetailLoadCache {
 
         let key = identity
         if let existing = inFlight[key] {
-            let result = await existing.value
+            let result = await existing.task.value
             return finish(result, fileURL: fileURL, identity: identity, requestGeneration: requestGeneration)
         }
 
@@ -130,9 +136,15 @@ actor DayDetailLoadCache {
             if Task.isCancelled { return .cancelled }
             return .loaded(archive, identity)
         }
-        inFlight[key] = task
+        nextInFlightToken &+= 1
+        let token = nextInFlightToken
+        inFlight[key] = InFlightTask(token: token, task: task)
         let result = await task.value
-        inFlight.removeValue(forKey: key)
+        // Only the matching task may remove itself; a stale completion left
+        // over from before clear() must not drop a newer in-flight task.
+        if inFlight[key]?.token == token {
+            inFlight.removeValue(forKey: key)
+        }
         return finish(result, fileURL: fileURL, identity: identity, requestGeneration: requestGeneration)
     }
 

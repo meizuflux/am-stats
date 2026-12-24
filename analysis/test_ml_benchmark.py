@@ -334,9 +334,7 @@ class MetricTests(unittest.TestCase):
         repeated = baseline.recommend([listen("T", 2, 3)], k=1)
         self.assertEqual(repeated, ["T"])
         unseen_prefix = baseline.recommend([listen("UNSEEN", 3, 4)], k=10)
-        self.assertNotIn("UNSEEN", unseen_prefix)
         self.assertEqual(unseen_prefix, ["P", "T"])
-        self.assertLessEqual(set(unseen_prefix), {"P", "T"})
 
     def test_cold_target_retained_in_denominator_and_non_train_filtered(self) -> None:
         ranker = RecordingRanker({"P1": ["NOT_IN_TRAIN", "A"]})

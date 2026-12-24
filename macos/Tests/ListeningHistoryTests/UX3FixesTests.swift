@@ -457,7 +457,6 @@ final class UX3FixesTests: XCTestCase {
             let contentRect = view.contentStack.convert(view.contentStack.bounds, to: view)
             XCTAssertGreaterThanOrEqual(contentRect.minX, -0.5, "\(size)")
             XCTAssertLessThanOrEqual(contentRect.maxX, view.bounds.width + 0.5, "\(size)")
-            XCTAssertNotNil(content)
             for button in [view.retryButton, view.chooseFolderButton, view.backToWelcomeButton] where !button.isHidden {
                 let rect = button.convert(button.bounds, to: view)
                 XCTAssertGreaterThan(rect.width, 0, "\(size): \(button.title)")

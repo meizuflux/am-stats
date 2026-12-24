@@ -911,8 +911,11 @@ final class MusicDetailNavigationTests: XCTestCase {
         defer { window.close() }
 
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
-        // The behavior file must not be decoded synchronously on main during render.
+        // The behavior file must not be decoded synchronously on main during render,
+        // and the in-flight state must not flash the missing-file placeholder.
         XCTAssertNil(view.songDetailView.behaviorArchive)
+        XCTAssertEqual(view.songDetailView.behaviorSummaryLabel.stringValue, "Loading behavior data…")
+        XCTAssertFalse(view.songDetailView.behaviorSummaryLabel.stringValue.contains("just song-behavior"))
         for _ in 0..<200 {
             if view.songDetailView.behaviorArchive != nil { break }
             try? await Task.sleep(nanoseconds: 5_000_000)

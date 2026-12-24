@@ -457,18 +457,52 @@ def load_daily_period_buckets(
     return buckets
 
 
-def load_album_totals(play_activity_path: Path) -> dict[str, Counter[str]]:
-    """Aggregate catalog AUDIO PLAY_END positive durations by local year/month."""
+def _classify_album_context(raw: Any) -> str:
+    """Classify Play Activity Container Type for album-context breakdown.
+
+    Only exact ALBUM labels count as album context; blank and UNKNOWN labels
+    are unknown. Other known contexts (for example playlist) remain part of
+    the all-context total only.
+    """
+    label = clean_display(raw).casefold()
+    if label == "album":
+        return "album"
+    if not label or label == "unknown":
+        return "unknown"
+    return "other"
+
+
+def _load_album_totals(
+    play_activity_path: Path,
+) -> tuple[
+    dict[str, Counter[str]],
+    dict[str, Counter[str]],
+    dict[str, Counter[str]],
+    bool,
+]:
+    """Aggregate catalog AUDIO PLAY_END durations by local year/month.
+
+    Returns all-context, ALBUM-context, and unknown-context counters per
+    period, plus whether the optional Container Type column was present.
+    """
     albums_by_period: dict[str, Counter[str]] = defaultdict(Counter)
+    album_context_by_period: dict[str, Counter[str]] = defaultdict(Counter)
+    unknown_context_by_period: dict[str, Counter[str]] = defaultdict(Counter)
     with open(play_activity_path, "r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.reader(handle)
         try:
             header = next(reader)
         except StopIteration:
-            return albums_by_period
+            return (
+                albums_by_period,
+                album_context_by_period,
+                unknown_context_by_period,
+                False,
+            )
         column_index = {name: index for index, name in enumerate(header)}
         if any(name not in column_index for name in PLAY_ACTIVITY_REQUIRED_COLUMNS):
             raise ReplayError("Play Activity CSV is missing required columns")
+        context_available = "Container Type" in column_index
 
         i_event = column_index["Event Type"]
         i_media = column_index["Media Type"]
@@ -477,7 +511,10 @@ def load_album_totals(play_activity_path: Path) -> dict[str, Counter[str]]:
         i_album = column_index["Album Name"]
         i_start = column_index["Event Start Timestamp"]
         i_offset = column_index["UTC Offset In Seconds"]
+        i_context = column_index.get("Container Type")
         get_album = albums_by_period.__getitem__
+        get_album_context = album_context_by_period.__getitem__
+        get_unknown_context = unknown_context_by_period.__getitem__
 
         for row in reader:
             nrow = len(row)
@@ -501,9 +538,50 @@ def load_album_totals(play_activity_path: Path) -> dict[str, Counter[str]]:
             )
             if local_date is None:
                 continue
-            get_album(local_date[:4])[album] += milliseconds
-            get_album(local_date[:7])[album] += milliseconds
+            context = "other"
+            if context_available and i_context is not None:
+                context = _classify_album_context(
+                    row[i_context] if i_context < nrow else ""
+                )
+            for key in (local_date[:4], local_date[:7]):
+                get_album(key)[album] += milliseconds
+                if context == "album":
+                    get_album_context(key)[album] += milliseconds
+                elif context == "unknown":
+                    get_unknown_context(key)[album] += milliseconds
+    return (
+        albums_by_period,
+        album_context_by_period,
+        unknown_context_by_period,
+        context_available,
+    )
+
+
+def load_album_totals(play_activity_path: Path) -> dict[str, Counter[str]]:
+    """Aggregate catalog AUDIO PLAY_END positive durations by local year/month."""
+    albums_by_period, _album_context, _unknown_context, _available = _load_album_totals(
+        play_activity_path
+    )
     return albums_by_period
+
+
+def annotate_album_context(
+    albums: list[dict[str, Any]],
+    album_context: Counter[str],
+    unknown_context: Counter[str],
+    *,
+    available: bool,
+) -> list[dict[str, Any]]:
+    """Attach optional per-album context milliseconds to ranked albums."""
+    for item in albums:
+        name = item["name"]
+        if available:
+            item["albumContextMilliseconds"] = int(album_context[name])
+            item["unknownContextMilliseconds"] = int(unknown_context[name])
+        else:
+            item["albumContextMilliseconds"] = None
+            item["unknownContextMilliseconds"] = None
+    return albums
 
 
 def longest_active_streak(days: dict[str, list[int]]) -> tuple[int, str | None, str | None]:
@@ -593,7 +671,12 @@ def build_archive(input_path: str | os.PathLike[str]) -> dict[str, Any]:
     )
     if not buckets:
         raise ReplayError("No retained daily AUDIO rows were found")
-    albums_by_period = load_album_totals(activity_dir / PLAY_ACTIVITY_CSV)
+    (
+        albums_by_period,
+        album_context_by_period,
+        unknown_context_by_period,
+        context_available,
+    ) = _load_album_totals(activity_dir / PLAY_ACTIVITY_CSV)
 
     all_dates = [
         date for bucket in buckets.values() for date in bucket["days"].keys()
@@ -630,8 +713,13 @@ def build_archive(input_path: str | os.PathLike[str]) -> dict[str, Any]:
             }
             for date_iso in sorted(days)
         ]
-        albums = rank_records(
-            albums_by_period.get(key, Counter()), Counter(), include_plays=False
+        albums = annotate_album_context(
+            rank_records(
+                albums_by_period.get(key, Counter()), Counter(), include_plays=False
+            ),
+            album_context_by_period.get(key, Counter()),
+            unknown_context_by_period.get(key, Counter()),
+            available=context_available,
         )
         periods.append(
             {

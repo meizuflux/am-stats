@@ -100,6 +100,13 @@ final class SongsModelTests: XCTestCase {
         XCTAssertNil(norm([SongTestSupport.song("a", "Valid", months: [SongTestSupport.month("2024-03", plays: 1, ms: -1)])]))
         XCTAssertNil(norm([SongTestSupport.song(" ", "Valid")]))
         XCTAssertNil(norm([SongTestSupport.song("a", "  ")]))
+        // Control characters are rejected in ids, titles, and artists.
+        XCTAssertNil(norm([SongTestSupport.song("a\u{0}", "Valid")]))
+        XCTAssertNil(norm([SongTestSupport.song("a\n", "Valid")]))
+        XCTAssertNil(norm([SongTestSupport.song("a", "Bad\u{1}Title")]))
+        XCTAssertNil(norm([SongTestSupport.song("a", "Bad\u{7F}Title")]))
+        XCTAssertNil(norm([SongTestSupport.song("a", "Valid", artist: "Bad\u{7}Artist")]))
+        XCTAssertNotNil(norm([SongTestSupport.song("a", "Valid", artist: "Good Artist")]))
         XCTAssertNil(norm([
             SongTestSupport.song("a", "One"),
             SongTestSupport.song("a", "Two")

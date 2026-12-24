@@ -1002,6 +1002,7 @@ def calibrate_penalty(
     penalty = start_penalty
     rounds: list[dict[str, Any]] = []
     false_rate = 1.0
+    calibrated = False
     min_len = config.min_era_weeks
     matrices = [
         _build_cost_matrix(sample, min_len)
@@ -1027,10 +1028,12 @@ def calibrate_penalty(
             }
         )
         if false_rate <= alpha + 1e-12:
+            calibrated = True
             break
-        penalty *= config.null_scale_step
-    return {
-        "calibrated": True,
+        if round_idx + 1 < config.null_max_rounds:
+            penalty *= config.null_scale_step
+    result: dict[str, Any] = {
+        "calibrated": calibrated,
         "penalty": penalty,
         "start_penalty": start_penalty,
         "single_split_quantile": ordered[idx],
@@ -1041,6 +1044,12 @@ def calibrate_penalty(
         "rounds": rounds,
         "seed": config.seed,
     }
+    if not calibrated:
+        result["reason"] = (
+            f"target false-break rate not achieved after "
+            f"{config.null_max_rounds} rounds"
+        )
+    return result
 
 
 def _resample_within_eras(
@@ -1594,8 +1603,6 @@ def _compare_eras(
                     ]
                     side_rows.sort(key=lambda r: (-r["duration_ms"], r["track_ref"]))
                     chosen.extend(side_rows[:2])
-                    if chosen:
-                        break
                 row["representative_tracks"] = chosen
         out[f"{category}_drivers"] = {
             "candidates_tested": len(candidates),
@@ -1816,9 +1823,10 @@ def analyze_block(
             for r in recoveries
         )
         adjacent_cmps = cmp_by_era.get(idx, [])
+        distance_key = "hellinger_genre" if category == "genre" else "hellinger_artist"
         max_hell = max(
             [
-                c.get("hellinger_artist") or 0.0
+                c.get(distance_key) or 0.0
                 for c in adjacent_cmps
             ],
             default=0.0,

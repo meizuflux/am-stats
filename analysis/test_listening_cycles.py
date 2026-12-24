@@ -206,6 +206,20 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(marked3, set())
 
 
+    def test_burst_detection_marks_chained_overlapping_windows(self) -> None:
+        cfg = lc.ListeningConfig()
+        plays = [
+            lc.PlayRec("trk_a", event_time(0, hour), 70_000, False, False, False, BASE_MONDAY, utc_ms(BASE_MONDAY), "2025Q1", "2025-01")
+            for hour in (0, 20, 40)
+        ]
+        marked, sizes = lc.burst_indices(plays, cfg)
+        self.assertEqual(marked, {0, 1, 2})
+        self.assertEqual(sizes, [3])
+        marked3, sizes3 = lc.burst_indices(plays, cfg, burst_min_plays=3)
+        self.assertEqual(marked3, set())
+        self.assertEqual(sizes3, [])
+
+
 class FiltersAndCoverageTests(unittest.TestCase):
     def test_conservative_filters_modes_over24_and_threshold(self) -> None:
         start = BASE_MONDAY

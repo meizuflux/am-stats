@@ -646,6 +646,46 @@ final class DiscoveryViewTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectedVersionGroupHeaderPreservesSelectedHighlightThroughHover() throws {
+        _ = NSApplication.shared
+        let trackA = DiscoveryTrack(id: "g1", title: "Hold Me", artist: "Aurora Lane", album: "Standard", neighbors: [])
+        let trackB = DiscoveryTrack(id: "g2", title: "Hold Me", artist: "Aurora Lane", album: "Deluxe", neighbors: [])
+        let group = DiscoverySearchGroup(key: "aurora|hold me", tracks: [trackA, trackB])
+        let selected = DiscoverySeedGroupButton(group: group, isExpanded: false, containsSelectedSeed: true)
+        selected.frame = NSRect(x: 0, y: 0, width: 320, height: 36)
+        let unselected = DiscoverySeedGroupButton(group: group, isExpanded: false, containsSelectedSeed: false)
+        unselected.frame = NSRect(x: 0, y: 0, width: 320, height: 36)
+
+        let selectedColor = selected.resolvedCGColor(InsightPalette.violetSoft.withAlphaComponent(0.7))
+        let rowColor = unselected.resolvedCGColor(InsightPalette.surfaceMuted.withAlphaComponent(0.85))
+        let hoverColor = unselected.resolvedCGColor(InsightPalette.surfaceHover)
+        XCTAssertEqual(selected.layer?.backgroundColor, selectedColor)
+        XCTAssertEqual(unselected.layer?.backgroundColor, rowColor)
+
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 0,
+            pressure: 0
+        ))
+        selected.mouseEntered(with: event)
+        XCTAssertEqual(selected.layer?.backgroundColor, selectedColor)
+        XCTAssertNotEqual(selected.layer?.backgroundColor, hoverColor)
+        selected.mouseExited(with: event)
+        XCTAssertEqual(selected.layer?.backgroundColor, selectedColor)
+
+        unselected.mouseEntered(with: event)
+        XCTAssertEqual(unselected.layer?.backgroundColor, hoverColor)
+        unselected.mouseExited(with: event)
+        XCTAssertEqual(unselected.layer?.backgroundColor, rowColor)
+    }
+
+    @MainActor
     func testLongSeedResultTitleTruncatesInsideButtonBoundsWithFullTooltip() throws {
         let longTitle = String(repeating: "An Extraordinarily Long Song Title That Keeps Going ", count: 6)
         let longArtist = String(repeating: "A Very Long Artist Collective Name ", count: 5)

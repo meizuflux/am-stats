@@ -564,23 +564,35 @@ def _cutoff_ms(events: Iterable[Any]) -> tuple[int, date]:
 
 
 def burst_indices(plays: Sequence[PlayRec], cfg: ListeningConfig, burst_min_plays: int | None = None) -> tuple[set[int], list[int]]:
+    """Return burst-participating play indices and sizes of maximal burst runs.
+
+    A play participates when some 24 h (``cfg.burst_hours``) window anchored at
+    that play or an earlier one contains at least ``minimum`` plays. Overlapping
+    qualifying windows are scanned independently so chained repeats are not
+    skipped; contiguous marked plays form one burst episode for ``sizes``.
+    """
     minimum = cfg.burst_min_plays if burst_min_plays is None else burst_min_plays
     window = cfg.burst_hours * HOUR_MS
     marked: set[int] = set()
     sizes: list[int] = []
     n = len(plays)
-    i = 0
-    while i < n:
-        j = i + 1
+    j = 0
+    for i in range(n):
+        if j < i + 1:
+            j = i + 1
         while j < n and plays[j].start_ms - plays[i].start_ms < window:
             j += 1
-        size = j - i
-        if size >= minimum:
+        if j - i >= minimum:
             marked.update(range(i, j))
-            sizes.append(size)
-            i = j
-        else:
-            i += 1
+    if marked:
+        ordered = sorted(marked)
+        run_start = prev = ordered[0]
+        for idx in ordered[1:]:
+            if idx != prev + 1:
+                sizes.append(prev - run_start + 1)
+                run_start = idx
+            prev = idx
+        sizes.append(prev - run_start + 1)
     return marked, sizes
 
 

@@ -642,6 +642,35 @@ class LibraryFixtureTest(unittest.TestCase):
             1,
         )
 
+    def test_track_duration_non_finite_is_missing(self):
+        tracks = [
+            {"Track Duration": "Infinity"},
+            {"Track Duration": "NaN"},
+            {"Track Duration": "-Infinity"},
+            {"Track Duration": "1500"},
+            {"Track Duration": 200000},
+            {"Track Duration": "0"},
+            {"Track Duration": ""},
+        ]
+        profile = library.profile_tracks(tracks)
+        self.assertEqual(profile["track_duration_positive"], 2)
+        self.assertEqual(profile["track_duration_missing_or_invalid"], 5)
+
+    def test_daily_profile_rejects_short_numeric_dates(self):
+        rows = [
+            make_daily_row("1", "20240102", "1", "1000"),
+            make_daily_row("2", "202411", "1", "1000"),
+            make_daily_row("3", "2024111", "1", "1000"),
+            make_daily_row("4", "202401", "1", "1000"),
+            make_daily_row("5", "2024-01-02", "1", "1000"),
+        ]
+        daily = library.profile_daily_tracks(rows, [])
+        self.assertEqual(daily["total_rows"], 5)
+        self.assertEqual(daily["date_range"]["min"], "2024-01-02")
+        self.assertEqual(daily["date_range"]["max"], "2024-01-02")
+        self.assertEqual(daily["date_range"]["distinct_days"], 1)
+        self.assertEqual(daily["date_range"]["unparsed_dates"], 4)
+
     def test_outputs_and_safe_summary(self):
         self.assertTrue(self.report_path.is_file())
         self.assertTrue(self.json_path.is_file())

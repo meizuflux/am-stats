@@ -1308,10 +1308,6 @@ class AtomicWriteAndDefaultsTests(unittest.TestCase):
         self.assertEqual(args.output, "somewhere/out.json")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DaysPlayEnrichmentTests(unittest.TestCase):
     def test_days_rows_gain_conservative_daily_tracks_plays_and_skips(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1372,3 +1368,7 @@ class DaysPlayEnrichmentTests(unittest.TestCase):
                 self.assertEqual(row["plays"], 2)
             missing = [row for row in day1 if row["title"] == "unmatched"][0]
             self.assertNotIn("plays", missing)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,7 +3,6 @@ set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
-DEFAULT_SNAPSHOT="$REPO_ROOT/analysis/local/dashboard.json"
 
 cd "$SCRIPT_DIR"
 
@@ -90,6 +89,8 @@ cat > "$APP_CONTENTS/Info.plist" <<'PLIST'
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSAppleMusicUsageDescription</key>
+    <string>Read your Music library to identify artists in your listening history.</string>
 </dict>
 </plist>
 PLIST
@@ -102,33 +103,11 @@ fi
 # default snapshot from the repository root even though the build runs in macos/.
 export AM_STATS_ROOT="$REPO_ROOT"
 
-# Default to the shared handoff snapshot at analysis/local/dashboard.json only
-# for a bare launch. Any CLI flag (including --input, --data-dir, --verify,
-# --capture-dir, --generate, --no-generate, --import-only, --skip-discovery)
-# suppresses the implicit positional snapshot.
-if [ "$#" -eq 0 ]; then
-    set -- "$DEFAULT_SNAPSHOT"
-else
-    needs_default=1
-    for arg in "$@"; do
-        case "$arg" in
-            --snapshot|--input|--data-dir|--capture-dir|--verify|--generate|--no-generate|--skip-discovery|--import-only|--help|-h)
-                needs_default=0
-                ;;
-            --snapshot=*|--input=*|--data-dir=*|--capture-dir=*)
-                needs_default=0
-                ;;
-            -*)
-                ;;
-            *)
-                needs_default=0
-                ;;
-        esac
-    done
-    if [ "$needs_default" -eq 1 ]; then
-        set -- "$DEFAULT_SNAPSHOT" "$@"
-    fi
-fi
-
+# Forward arguments unchanged. A bare launch resolves the data directory's
+# current.json generation (or legacy flat dashboard.json when current.json is
+# absent); explicit snapshot paths are always literal.
 echo "Launching $APP_BUNDLE"
-exec "$APP_MACOS/ListeningHistory" "$@"
+case " ${*} " in
+    *" --verify "*|*" --import-only "*|*" --capture-dir "*) exec "$APP_MACOS/ListeningHistory" "$@" ;;
+    *) exec /usr/bin/open -n -W "$APP_BUNDLE" --args "$@" ;;
+esac

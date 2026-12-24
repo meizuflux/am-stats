@@ -5,24 +5,6 @@ import XCTest
 /// Synthetic offline benchmark for the Metal chart views' CPU-side work.
 /// It intentionally never claims frame rate: no GPU frames are timed here.
 final class MetalChartPerformanceTests: XCTestCase {
-    private func bucket(_ key: String, _ milliseconds: Int64) -> ChartBucket {
-        ChartBucket(
-            key: key,
-            isoStart: key,
-            isoEnd: key,
-            shortLabel: key,
-            weekdayLabel: key,
-            tooltipLabel: "Synthetic \(key)",
-            milliseconds: milliseconds,
-            minutes: Int(milliseconds / 60_000),
-            topArtist: "Synthetic",
-            topArtistMilliseconds: milliseconds,
-            topArtistMinutes: Int(milliseconds / 60_000),
-            artistCount: milliseconds > 0 ? 1 : 0,
-            hasUnknownArtist: false
-        )
-    }
-
     private func genre(_ index: Int, _ milliseconds: Int64) -> GenreStat {
         GenreStat(
             index: index,

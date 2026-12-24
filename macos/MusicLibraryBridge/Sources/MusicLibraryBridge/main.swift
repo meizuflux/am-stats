@@ -164,8 +164,8 @@ private func runExportArtwork(mediaDirectory explicitMediaDirectory: String?) ->
             return 1
         }
     } else {
-        let defaultPath = (ExportArguments.defaultMediaDirectoryRelativeToHome as NSString)
-            .expandingTildeInPath
+        let defaultPath = fileManager.homeDirectoryForCurrentUser
+            .appendingPathComponent(ExportArguments.defaultMediaDirectoryRelativeToHome, isDirectory: true).path
         var isDirectory: ObjCBool = false
         if fileManager.fileExists(atPath: defaultPath, isDirectory: &isDirectory), isDirectory.boolValue {
             mediaURL = URL(fileURLWithPath: defaultPath, isDirectory: true)

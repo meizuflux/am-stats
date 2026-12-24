@@ -61,9 +61,18 @@ _EDITION_WORDS = (
     "reissue",
     "complete",
     "box",
+    "original",
+    "directors",
+    "director's",
+    "cut",
+    "video",
 )
 _EDITION_RE = re.compile(
     r"\b(?:" + "|".join(_EDITION_WORDS) + r")\b",
+    re.IGNORECASE,
+)
+_TRAILING_COLON_EDITION_RE = re.compile(
+    r"\s*:\s*(?:director'?s\s+cut|deluxe(?:\s+edition)?|expanded(?:\s+edition)?|video\s+album|original)\s*$",
     re.IGNORECASE,
 )
 _BRACKET_RE = re.compile(r"\s*[\(\[\{]\s*([^)\]\}]*)\s*[\)\]\}]\s*")
@@ -104,6 +113,15 @@ _UNTRUSTED_ALBUM_ARTISTS = frozenset(
 _ALBUM_METADATA_SOURCE = "container_details_album"
 _ALBUM_CONSENSUS_MIN_TRACKS = 2
 _HISTORY_MIN_SOURCES = 2
+_UNTRUSTED_GENRES = frozenset(
+    {
+        "local files",
+        "local file",
+        "unknown",
+        "unknown genre",
+        "n/a",
+    }
+)
 
 
 def normalize_isrc(value: Any) -> str | None:
@@ -145,6 +163,7 @@ def _album_base(value: Any) -> str:
         return match.group(0)
 
     without_brackets = _BRACKET_RE.sub(_drop_edition, raw)
+    without_brackets = _TRAILING_COLON_EDITION_RE.sub("", without_brackets)
     # Also drop trailing bare edition phrases like "album deluxe edition".
     words = without_brackets.split()
     while words and _EDITION_RE.search(words[-1]):
@@ -241,9 +260,11 @@ class Resolver:
         candidates: Iterable[dict[str, Any]] | None = None,
         *,
         infer_missing_artist: bool = False,
+        infer_missing_genre: bool = False,
         album_metadata: Iterable[dict[str, Any]] | None = None,
     ) -> None:
         self.infer_missing_artist = bool(infer_missing_artist)
+        self.infer_missing_genre = bool(infer_missing_genre)
         self._candidates: list[_Candidate] = []
         self._by_isrc: dict[str, list[_Candidate]] = {}
         self._by_artist_title: dict[tuple[str, str], list[_Candidate]] = {}
@@ -251,6 +272,10 @@ class Resolver:
         self._history_by_title: dict[str, dict[str, dict[str, Any]]] = {}
         self._known_album_artists: dict[str, dict[str, Counter[str]]] = {}
         self._known_album_titles: dict[str, dict[str, set[str]]] = {}
+        self._genres_by_artist_title: dict[tuple[str, str], dict[str, list[str]]] = {}
+        self._genres_by_artist_album: dict[tuple[str, str], dict[str, list[str]]] = {}
+        self._genres_by_album: dict[str, dict[str, list[str]]] = {}
+        self._genres_by_artist: dict[str, dict[str, list[str]]] = {}
         for raw in candidates or ():
             if not isinstance(raw, dict):
                 continue
@@ -293,6 +318,24 @@ class Resolver:
                         ).setdefault(candidate.n_artist, set()).add(
                             candidate.n_title
                         )
+            n_genre = normalize_text(candidate.genre)
+            if candidate.genre and n_genre and n_genre not in _UNTRUSTED_GENRES:
+                if candidate.n_artist and candidate.n_title:
+                    self._genres_by_artist_title.setdefault(
+                        (candidate.n_artist, candidate.n_title), {}
+                    ).setdefault(n_genre, []).append(candidate.genre)
+                if candidate.n_artist and candidate.n_album:
+                    self._genres_by_artist_album.setdefault(
+                        (candidate.n_artist, candidate.n_album), {}
+                    ).setdefault(n_genre, []).append(candidate.genre)
+                if candidate.n_album:
+                    self._genres_by_album.setdefault(
+                        candidate.n_album, {}
+                    ).setdefault(n_genre, []).append(candidate.genre)
+                if candidate.n_artist:
+                    self._genres_by_artist.setdefault(
+                        candidate.n_artist, {}
+                    ).setdefault(n_genre, []).append(candidate.genre)
         self._album_metadata: dict[str, dict[str, Counter[str]]] = {}
         self._album_metadata_conflicted: set[str] = set()
         for raw in album_metadata or ():
@@ -531,9 +574,16 @@ class Resolver:
                 evidence=evidence,
             )
 
-        # Confirmation still requires exact metadata on the selected release.
+        # Confirmation still requires exact metadata on at least one selected
+        # candidate. Sparse duplicate ISRC entries with missing artist/title
+        # neither conflict nor corroborate, so inspect every chosen entry in a
+        # deterministic order-independent way.
+        normalized_query_artist = normalize_text(query_artist)
+        normalized_query_title = normalize_text(query_title)
+        exact_metadata = False
+        duration_match = False
         for c in chosen:
-            if c.n_artist != normalize_text(query_artist):
+            if c.n_artist and c.n_artist != normalized_query_artist:
                 evidence.append("conflict:artist")
                 return self._result(
                     "ambiguous",
@@ -543,7 +593,7 @@ class Resolver:
                     reason="artist_conflict",
                     evidence=evidence,
                 )
-            if c.n_title != normalize_text(query_title):
+            if c.n_title and c.n_title != normalized_query_title:
                 evidence.append("conflict:title")
                 return self._result(
                     "ambiguous",
@@ -553,6 +603,11 @@ class Resolver:
                     reason="title_conflict",
                     evidence=evidence,
                 )
+            if (
+                c.n_artist != normalized_query_artist
+                or c.n_title != normalized_query_title
+            ):
+                continue
             rel = _duration_compatible(query_duration, c.duration_ms)
             if rel == "conflict":
                 evidence.append("conflict:duration")
@@ -564,12 +619,37 @@ class Resolver:
                     reason="duration_conflict",
                     evidence=evidence,
                 )
+            exact_metadata = True
             if rel == "match":
-                evidence.append("duration:within_1000ms")
-            else:
-                evidence.append("duration:unavailable")
-            break
+                duration_match = True
 
+        if not exact_metadata:
+            if any(
+                c.n_artist != normalized_query_artist for c in chosen
+            ):
+                evidence.append("conflict:artist")
+                return self._result(
+                    "ambiguous",
+                    artist=artist_out,
+                    genre=query_genre or None,
+                    recording_key=None,
+                    reason="artist_conflict",
+                    evidence=evidence,
+                )
+            evidence.append("conflict:title")
+            return self._result(
+                "ambiguous",
+                artist=artist_out,
+                genre=query_genre or None,
+                recording_key=None,
+                reason="title_conflict",
+                evidence=evidence,
+            )
+
+        if duration_match:
+            evidence.append("duration:within_1000ms")
+        else:
+            evidence.append("duration:unavailable")
         evidence.append("artist:exact")
         evidence.append("title:exact")
         genre_out = self._resolved_genre(query_genre, chosen, evidence)
@@ -926,6 +1006,128 @@ class Resolver:
             evidence=evidence,
         )
 
+    def _unique_genre(self, mapping: dict[str, list[str]]) -> str | None:
+        if len(mapping) != 1:
+            return None
+        return self._choose_display(next(iter(mapping.values())))
+
+    def _infer_genre(
+        self,
+        *,
+        artist: str | None,
+        title: str,
+        album: str,
+    ) -> tuple[str | None, str | None]:
+        """Conservatively fill a missing genre from unanimous trusted evidence."""
+        n_artist = normalize_text(artist)
+        n_title = normalize_text(title)
+        n_album = normalize_album(album)
+        if n_artist and n_title:
+            g = self._unique_genre(
+                self._genres_by_artist_title.get((n_artist, n_title), {})
+            )
+            if g:
+                return g, "genre:artist_title_unique"
+        if n_artist and n_album:
+            g = self._unique_genre(
+                self._genres_by_artist_album.get((n_artist, n_album), {})
+            )
+            if g:
+                return g, "genre:artist_album_unique"
+        if n_album and len(self._known_album_artists.get(n_album, {})) == 1:
+            g = self._unique_genre(self._genres_by_album.get(n_album, {}))
+            if g:
+                return g, "genre:album_unique"
+        if n_artist:
+            g = self._unique_genre(self._genres_by_artist.get(n_artist, {}))
+            if g:
+                return g, "genre:artist_unique"
+        return None, None
+
+    def _maybe_fill_genre(
+        self,
+        result: dict[str, Any],
+        *,
+        query_artist: str,
+        query_title: str,
+        query_genre: str,
+        query_album: str,
+    ) -> dict[str, Any]:
+        if not self.infer_missing_genre or query_genre or result.get("genre"):
+            return result
+        effective_artist = result.get("artist") or query_artist
+        if not effective_artist:
+            return result
+        inferred_genre, token = self._infer_genre(
+            artist=effective_artist,
+            title=query_title,
+            album=query_album,
+        )
+        if not inferred_genre or not token:
+            return result
+        updated = dict(result)
+        updated["genre"] = inferred_genre
+        updated["evidence"] = list(updated.get("evidence") or []) + [token]
+        if updated["status"] == "unresolved":
+            updated["status"] = "probable"
+            updated["recording_key"] = None
+            updated["reason"] = f"inferred_{token.replace(':', '_')}"
+        return updated
+
+    def _corroborated_album_conflict(
+        self,
+        *,
+        enhanced: dict[str, Any],
+        query_title: str,
+        query_genre: str,
+        query_duration: int | None,
+    ) -> dict[str, Any] | None:
+        """Accept an album-conflict inference only with dual corroboration.
+
+        Requires that the enhanced album/history inference produces a single
+        probable artist AND that all duration-compatible catalog candidates for
+        the exact title agree on that same normalized artist.
+        """
+        if enhanced.get("status") != "probable" or not enhanced.get("artist"):
+            return None
+        title_matches = self._by_title.get(normalize_text(query_title), [])
+        compatible = [
+            c
+            for c in title_matches
+            if c.artist
+            and c.n_artist
+            and _duration_compatible(query_duration, c.duration_ms) == "match"
+        ]
+        if not compatible:
+            return None
+        catalog_artists = {c.n_artist for c in compatible}
+        enhanced_norm = normalize_text(enhanced["artist"])
+        if catalog_artists != {enhanced_norm}:
+            return None
+        genre_out = query_genre or enhanced.get("genre")
+        evidence = list(enhanced.get("evidence") or []) + [
+            "album:conflict_corroborated",
+            "title:exact",
+            "duration:within_1000ms",
+        ]
+        if not genre_out:
+            by_norm: dict[str, list[str]] = {}
+            for c in compatible:
+                ng = normalize_text(c.genre)
+                if c.genre and ng and ng not in _UNTRUSTED_GENRES:
+                    by_norm.setdefault(ng, []).append(c.genre)
+            if len(by_norm) == 1:
+                genre_out = self._choose_display(next(iter(by_norm.values())))
+                evidence.append("genre:inferred_unique")
+        return self._result(
+            "probable",
+            artist=enhanced["artist"],
+            genre=genre_out,
+            recording_key=None,
+            reason="inferred_album_conflict_corroborated",
+            evidence=evidence,
+        )
+
     # -- public API -----------------------------------------------------
 
     def resolve(
@@ -994,8 +1196,45 @@ class Resolver:
                     query_duration=query_duration,
                 )
                 if enhanced is not None:
-                    return enhanced
-            return legacy
+                    return self._maybe_fill_genre(
+                        enhanced,
+                        query_artist=query_artist,
+                        query_title=query_title,
+                        query_genre=query_genre,
+                        query_album=query_album,
+                    )
+            elif (
+                legacy["status"] == "unresolved"
+                and legacy["reason"] == "inferred_album_conflict"
+            ):
+                enhanced = self._infer_from_album_or_history(
+                    query_title=query_title,
+                    query_genre=query_genre,
+                    query_album=query_album,
+                    query_duration=query_duration,
+                )
+                if enhanced is not None:
+                    corroborated = self._corroborated_album_conflict(
+                        enhanced=enhanced,
+                        query_title=query_title,
+                        query_genre=query_genre,
+                        query_duration=query_duration,
+                    )
+                    if corroborated is not None:
+                        return self._maybe_fill_genre(
+                            corroborated,
+                            query_artist=query_artist,
+                            query_title=query_title,
+                            query_genre=query_genre,
+                            query_album=query_album,
+                        )
+            return self._maybe_fill_genre(
+                legacy,
+                query_artist=query_artist,
+                query_title=query_title,
+                query_genre=query_genre,
+                query_album=query_album,
+            )
 
         # Never merge on title alone (or artist alone).
         if not query_artist or not query_title:
@@ -1135,31 +1374,49 @@ class Resolver:
             evidence.append("conflict:duration")
         if not compatible:
             if duration_conflict:
-                return self._result(
+                return self._maybe_fill_genre(
+                    self._result(
+                        "unresolved",
+                        artist=query_artist,
+                        genre=query_genre or None,
+                        recording_key=None,
+                        reason="duration_conflict",
+                        evidence=evidence + ["match:duration_conflict_only"],
+                    ),
+                    query_artist=query_artist,
+                    query_title=query_title,
+                    query_genre=query_genre,
+                    query_album=query_album,
+                )
+            evidence.append("match:none")
+            return self._maybe_fill_genre(
+                self._result(
                     "unresolved",
                     artist=query_artist,
                     genre=query_genre or None,
                     recording_key=None,
-                    reason="duration_conflict",
-                    evidence=evidence + ["match:duration_conflict_only"],
-                )
-            evidence.append("match:none")
-            return self._result(
-                "unresolved",
-                artist=query_artist,
-                genre=query_genre or None,
-                recording_key=None,
-                reason="noncatalog",
-                evidence=evidence,
+                    reason="noncatalog",
+                    evidence=evidence,
+                ),
+                query_artist=query_artist,
+                query_title=query_title,
+                query_genre=query_genre,
+                query_album=query_album,
             )
         evidence.append("artist:exact")
         evidence.append("title:exact")
-        return self._evaluate_matches(
-            compatible,
+        return self._maybe_fill_genre(
+            self._evaluate_matches(
+                compatible,
+                query_artist=query_artist,
+                query_title=query_title,
+                query_genre=query_genre,
+                query_album=query_album,
+                query_duration=query_duration,
+                isrc_supplied=False,
+            ),
             query_artist=query_artist,
             query_title=query_title,
             query_genre=query_genre,
             query_album=query_album,
-            query_duration=query_duration,
-            isrc_supplied=False,
         )

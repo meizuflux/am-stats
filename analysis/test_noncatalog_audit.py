@@ -139,6 +139,36 @@ def _write_synthetic_export(root: Path) -> Path:
 
 
 class TestNonCatalogAudit(unittest.TestCase):
+    def test_parse_int_allow_zero_handles_integral_and_non_finite_values(self) -> None:
+        self.assertIsNone(nca._parse_int_allow_zero(None))
+        self.assertIsNone(nca._parse_int_allow_zero(""))
+        self.assertIsNone(nca._parse_int_allow_zero("abc"))
+        self.assertIsNone(nca._parse_int_allow_zero("123.5"))
+        self.assertEqual(nca._parse_int_allow_zero("0"), 0)
+        self.assertEqual(nca._parse_int_allow_zero(" 42 "), 42)
+        self.assertEqual(nca._parse_int_allow_zero("123.0"), 123)
+        for non_finite in ("nan", "NaN", "inf", "-inf", "+inf", "Infinity", "1e309"):
+            with self.subTest(raw=non_finite):
+                self.assertIsNone(nca._parse_int_allow_zero(non_finite))
+
+    def test_load_json_zip_rejects_missing_member_and_non_list_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            no_json = root / "no-json.zip"
+            with zipfile.ZipFile(no_json, "w") as zf:
+                zf.writestr("readme.txt", "no json here")
+            with self.assertRaisesRegex(ValueError, "No JSON member"):
+                nca._load_json_zip(no_json)
+            non_list = root / "non-list.zip"
+            with zipfile.ZipFile(non_list, "w") as zf:
+                zf.writestr("data.json", json.dumps({"not": "a list"}))
+            with self.assertRaisesRegex(ValueError, "top-level JSON array"):
+                nca._load_json_zip(non_list)
+            valid = root / "valid.zip"
+            with zipfile.ZipFile(valid, "w") as zf:
+                zf.writestr("data.json", json.dumps([{"ok": True}]))
+            self.assertEqual(nca._load_json_zip(valid), [{"ok": True}])
+
     def test_synthetic_end_to_end_forensics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             act = _write_synthetic_export(Path(tmp))

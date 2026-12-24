@@ -73,7 +73,7 @@ class InsightSurfaceView: NSView {
         layer.cornerRadius = cornerRadius
         layer.cornerCurve = .continuous
         layer.shadowColor = Theme.cardShadowColor.cgColor
-        layer.shadowOpacity = shadowOpacity == 0 ? 0 : max(0.32, shadowOpacity)
+        layer.shadowOpacity = min(max(shadowOpacity, 0), 1)
         layer.shadowRadius = 10
         layer.shadowOffset = CGSize(width: 0, height: -2)
         layer.masksToBounds = false

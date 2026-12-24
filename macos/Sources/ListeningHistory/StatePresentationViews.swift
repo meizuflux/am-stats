@@ -43,10 +43,6 @@ enum StatePresentation {
     static let badgeBackground = InsightPalette.surfaceMuted
     static let success = NSColor(hex: 0x7BD69F)
     static let successFill = NSColor(hex: 0x1C3226)
-    static let errorBackground = NSColor(hex: 0x3B211E)
-    static let errorBorder = NSColor(hex: 0x7A3E36)
-    static let errorInk = NSColor(hex: 0xFFB4A8)
-    static let errorDetailInk = NSColor(hex: 0xE8B7AE)
 }
 
 /// Symbol view whose frame matches its layout alignment rect so SF Symbol

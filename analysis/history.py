@@ -22,7 +22,6 @@ import private_io
 import re
 import statistics
 import sys
-import tempfile
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -234,12 +233,6 @@ def _pct(part: int | float, total: int | float, digits: int = 6) -> float:
     if not total:
         return 0.0
     return round((part / total) * 100.0, digits)
-
-
-def _round(value: int | float | None, digits: int = 4) -> float | None:
-    if value is None:
-        return None
-    return round(float(value), digits)
 
 
 def _nearest_rank(sorted_values: list[int], permille: int) -> int | None:
@@ -520,7 +513,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
             header_raw = next(reader)
         except StopIteration:
             raise HistoryError("CSV file is empty (no header row)") from None
-        except csv.Error as exc:
+        except csv.Error:
             raise HistoryError(f"CSV parse error at line {reader.line_num}") from None
 
         header = list(header_raw)
@@ -2095,11 +2088,6 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _write_outputs_atomic(outputs: list[tuple[Path, str]]) -> None:
-    """Stage all private outputs as unique same-directory temps, then replace."""
-    private_io.write_outputs_atomic([(str(path), content) for path, content in outputs])
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -2169,7 +2157,9 @@ def main(argv: list[str] | None = None) -> int:
         md_text = build_markdown_report(result)
         json_bytes = json_text.encode("utf-8")
         md_bytes = md_text.encode("utf-8")
-        _write_outputs_atomic([(json_path, json_text), (md_path, md_text)])
+        private_io.write_outputs_atomic(
+            [(str(json_path), json_text), (str(md_path), md_text)]
+        )
 
         rec = result["recorded_audio_play_end"]
         # Safe aggregate summary only: no names, identifiers, or raw rows.

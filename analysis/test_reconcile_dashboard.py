@@ -39,6 +39,25 @@ class ReconcileDashboardTest(unittest.TestCase):
                 **kwargs,
             )
 
+    def test_reconciled_days_match_dashboard_attribution(self) -> None:
+        from collections import Counter
+
+        days_path = self.root / "days.json"
+        result = self.run_pipeline(days_output_path=days_path)
+        days = json.loads(days_path.read_text())["days"]
+        from_days = Counter()
+        for date, rows in days.items():
+            for row in rows:
+                from_days[(date, row["artist"], row["genre"])] += row["milliseconds"]
+        from_dashboard = Counter({
+            (row["date"], row["artist"], row["genre"]): row["milliseconds"]
+            for row in result["dashboard"]["rows"]
+        })
+        self.assertEqual(from_days, from_dashboard)
+        recovered = [r for r in days["2026-10-30"] if r["title"] == "Missing Both"]
+        self.assertEqual(recovered[0]["artist"], "Recovered Artist")
+        self.assertIsNone(recovered[0]["reason"])
+
     def test_schema_conservation_and_exact_grouping(self) -> None:
         result = self.run_pipeline()
         payload = result["dashboard"]

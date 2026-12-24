@@ -55,6 +55,39 @@ def synthetic_weeks(
     return out
 
 
+def fact_week(
+    index: int,
+    artist_counts: dict[str, int],
+    genre_counts: dict[str, int],
+) -> list[era_check.PlayFacts]:
+    monday = BASE_MONDAY + timedelta(days=7 * index)
+    iso_week = era_check._iso_week(monday)[1]
+    artists = [
+        key for key, count in artist_counts.items() for _ in range(count)
+    ]
+    genres = [
+        key for key, count in genre_counts.items() for _ in range(count)
+    ]
+    if len(artists) != len(genres):
+        raise ValueError("artist and genre totals must match")
+    return [
+        era_check.PlayFacts(
+            week_start=monday,
+            iso_week=iso_week,
+            local_date=monday.isoformat(),
+            autoplay=False,
+            shuffle=False,
+            mixed=False,
+            over24h=False,
+            crossfade=False,
+            duration_ms=60_000,
+            artist=artist,
+            genre=genre,
+        )
+        for artist, genre in zip(artists, genres)
+    ]
+
+
 def ev(
     row: int,
     start_ms: int,
@@ -296,6 +329,69 @@ class ScanSyntheticTest(unittest.TestCase):
                 abs((w - (BASE_MONDAY + timedelta(days=7 * 50))).days) <= 7
                 for w in peak_weeks
             ))
+
+    def test_primary_width_reports_selected_fallback_width(self) -> None:
+        facts = []
+        for idx in range(24):
+            facts.extend(
+                fact_week(idx, {"A": 8, "B": 2}, {"GA": 8, "GB": 2})
+            )
+        report = era_check.analyze_facts(
+            facts,
+            widths=(4, 6),
+            n_perm=15,
+            seed=3,
+            bootstraps=3,
+            min_jsd=0.05,
+        )
+        self.assertEqual(report["primary_width"], 6)
+        self.assertEqual(report["protocol"]["primary_width_weeks"], 6)
+        self.assertEqual(set(report["widths"]), {"4", "6"})
+
+    def test_cross_width_search_keeps_boundary_in_same_coverage_run(self) -> None:
+        facts = []
+        # Run 1: 11 weeks of A, then 1 week of B (strong width-1 boundary).
+        for idx in range(12):
+            if idx < 11:
+                facts.extend(fact_week(idx, {"A": 50}, {"GA": 50}))
+            else:
+                facts.extend(fact_week(idx, {"B": 50}, {"GB": 50}))
+        # Gap weeks 12..14 are unobserved; run 2 starts at week 15.
+        # Run 2: 8 weeks of C/D 80/20 then 8 weeks of C/D 20/80.
+        for idx in range(15, 31):
+            if idx < 23:
+                facts.extend(
+                    fact_week(idx, {"C": 40, "D": 10}, {"GC": 40, "GD": 10})
+                )
+            else:
+                facts.extend(
+                    fact_week(idx, {"C": 10, "D": 40}, {"GC": 10, "GD": 40})
+                )
+        report = era_check.analyze_facts(
+            facts,
+            widths=(1, 4),
+            n_perm=59,
+            seed=7,
+            bootstraps=3,
+            min_jsd=0.05,
+        )
+        self.assertEqual(report["primary_width"], 4)
+        self.assertEqual(report["protocol"]["primary_width_weeks"], 4)
+        candidate = next(
+            c
+            for c in report["candidates"]
+            if c["boundary_week"] == "2024-06-10"
+        )
+        by_width = {
+            item["width"]: item
+            for item in candidate["timing_stability"]["cross_width"]
+        }
+        self.assertEqual(
+            by_width[1]["best_boundary_iso"],
+            candidate["representative_iso_week"],
+        )
+        self.assertEqual(by_width[1]["offset_weeks"], 0)
+        self.assertLess(by_width[1]["max_jsd"], 1.0)
 
     def test_analyze_facts_synthetic_report_is_json_safe_and_no_names_in_stdout(self) -> None:
         weeks = synthetic_weeks(52, split=26)
