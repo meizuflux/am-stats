@@ -273,12 +273,12 @@ final class MetalBarChartView: NSView, MTKViewDelegate, AppearanceRefreshable {
         let previousSeries = self.series
         let previousBound = self.yAxisUpperBound
         let bound = max(yAxisUpperBound, 10)
-        let inputsChanged = previousSeries != series
-            || self.range != range
-            || self.granularity != granularity
+        let seriesChanged = previousSeries != series || self.range != range || self.granularity != granularity
+        let boundChanged = previousBound != bound
+        let axisChanged = seriesChanged || boundChanged
+        let inputsChanged = axisChanged
             || self.selectedArtist != selectedArtist
             || self.dailyAverage != dailyAverage
-            || previousBound != bound
         let hadAppliedUpdate = hasAppliedUpdate
         let hadActiveTransition = activeTransition != nil
         let previousHoveredIndex = hoveredIndex
@@ -343,7 +343,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate, AppearanceRefreshable {
         )
         updateAccessibilityValue()
         window?.invalidateCursorRects(for: self)
-        if inputsChanged || !hadAppliedUpdate {
+        if axisChanged || !hadAppliedUpdate {
             rebuildAxisLabels()
             layoutAxisLabels()
         }

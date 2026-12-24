@@ -161,6 +161,14 @@ final class DashboardWindowController: NSWindowController {
     private var preloadedStatisticsLoaded = false
     private var preloadedStatisticsArchive: StatisticsArchive?
     private var preloadedSongsData: SongExplorerPreparedData?
+    private var didLoadErasReport = false
+    private var cachedErasReport: ListeningErasReport?
+    private var didLoadReplaySources = false
+    private var cachedReplayArchive: ReplayArchive?
+    private var cachedReplayInsights: [ListeningInsight] = []
+    private var didLoadDiscoveryArchive = false
+    private var cachedDiscoveryArchive: DiscoveryArchive?
+    private var sectionPreloadTask: Task<Void, Never>?
 
     private(set) var currentSection: HistorySection = .overview
     private(set) var erasView: ListeningErasView?
@@ -1201,6 +1209,38 @@ final class DashboardWindowController: NSWindowController {
               URL(fileURLWithPath: sourcePath).lastPathComponent == "dashboard.json" else {
             return
         }
+        // Idle-time preload of the remaining sibling handoffs once the first
+        // frame has settled; cancelled automatically if the window goes away.
+        let expectedTotal = store.computeTotalMilliseconds(for: .allTime)
+        sectionPreloadTask = Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            let eras = ListeningErasReport.load(beside: sourcePath, expectedRecordedMilliseconds: expectedTotal)
+            guard !Task.isCancelled else { return }
+            let replay = ReplayArchive.load(beside: sourcePath)
+            guard !Task.isCancelled else { return }
+            let insights = replay?.insights(beside: sourcePath) ?? []
+            guard !Task.isCancelled else { return }
+            let discovery = DiscoveryArchive.load(beside: sourcePath)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                if !self.didLoadErasReport {
+                    self.didLoadErasReport = true
+                    self.cachedErasReport = eras
+                }
+                if !self.didLoadReplaySources {
+                    self.didLoadReplaySources = true
+                    self.cachedReplayArchive = replay
+                    self.cachedReplayInsights = insights
+                }
+                if !self.didLoadDiscoveryArchive {
+                    self.didLoadDiscoveryArchive = true
+                    self.cachedDiscoveryArchive = discovery
+                }
+            }
+        }
+
         // Preload Statistics and Song Explorer archives off main actor so opening
         // Statistics stays instant and never blocks UI clicks on JSON decode/sort.
         // Day detail stays lazy and loads through DayDetailView + DayDetailLoadCache
@@ -1345,11 +1385,14 @@ final class DashboardWindowController: NSWindowController {
         guard let host = erasHost else { return }
         if let existing = erasView, existing.superview === host { return }
         for view in host.subviews { view.removeFromSuperview() }
-        let expected = store.computeTotalMilliseconds(for: .allTime)
-        let loaded = store.sourcePath.flatMap {
-            ListeningErasReport.load(beside: $0, expectedRecordedMilliseconds: expected)
+        if !didLoadErasReport {
+            didLoadErasReport = true
+            let expected = store.computeTotalMilliseconds(for: .allTime)
+            cachedErasReport = store.sourcePath.flatMap {
+                ListeningErasReport.load(beside: $0, expectedRecordedMilliseconds: expected)
+            }
         }
-        let report = loaded ?? ListeningErasReport(
+        let report = cachedErasReport ?? ListeningErasReport(
             eras: [], gaps: [], suppressedBlocks: [],
             observedWeeks: nil, supportedWeeks: nil, unsupportedWeeks: nil
         )
@@ -1363,13 +1406,22 @@ final class DashboardWindowController: NSWindowController {
         erasView = view
     }
 
+    private func replaySources() -> (ReplayArchive?, [ListeningInsight]) {
+        if !didLoadReplaySources {
+            didLoadReplaySources = true
+            let archive = ReplayArchive.load(beside: store.sourcePath)
+            cachedReplayArchive = archive
+            cachedReplayInsights = archive?.insights(beside: store.sourcePath) ?? []
+        }
+        return (cachedReplayArchive, cachedReplayInsights)
+    }
+
     private func loadInsightsView() {
         guard let host = insightsHost else { return }
         // Reuse the cached InsightsView so its selected period survives section switches.
         if let existing = insightsView, existing.superview === host { return }
         for view in host.subviews { view.removeFromSuperview() }
-        let archive = ReplayArchive.load(beside: store.sourcePath)
-        let insights = archive?.insights(beside: store.sourcePath) ?? []
+        let (archive, insights) = replaySources()
         let view = InsightsView(archive: archive, insights: insights, sourcePath: store.sourcePath)
         view.onOpenReplay = { [weak self] key in
             self?.openReplay(period: key)
@@ -1402,7 +1454,8 @@ final class DashboardWindowController: NSWindowController {
         for view in host.subviews { view.removeFromSuperview() }
         replayView = nil
         activeReplayInitialPeriod = nil
-        guard let archive = ReplayArchive.load(beside: store.sourcePath) else {
+        let (archive, insights) = replaySources()
+        guard let archive else {
             let missing = InsightMissingStateView(
                 title: "Replay archive not found",
                 message: "Build the historical Replay archive beside dashboard.json. Run this from the repository root:",
@@ -1412,7 +1465,6 @@ final class DashboardWindowController: NSWindowController {
             pin(missing, to: host)
             return
         }
-        let insights = archive.insights(beside: store.sourcePath)
         let initial = requested.flatMap { key in
             archive.periods.contains(where: { $0.key == key }) ? key : nil
         }
@@ -1459,7 +1511,15 @@ final class DashboardWindowController: NSWindowController {
         // selected seed survive section switches without rebuilding.
         if let existing = discoveryView, existing.superview === host { return }
         for view in host.subviews { view.removeFromSuperview() }
-        let view = DiscoveryView(snapshotPath: store.sourcePath)
+        if !didLoadDiscoveryArchive {
+            didLoadDiscoveryArchive = true
+            cachedDiscoveryArchive = DiscoveryArchive.load(beside: store.sourcePath)
+        }
+        let view = DiscoveryView(
+            snapshotPath: store.sourcePath,
+            preloadedArchive: cachedDiscoveryArchive,
+            hasPreloadedArchive: true
+        )
         pin(view, to: host)
         discoveryView = view
     }
@@ -1483,13 +1543,17 @@ final class DashboardWindowController: NSWindowController {
         rangeControl.isHidden = store.period != nil
 
         // Utility strip context
+        let spanText: String
+        let subtitleText: String
         if let period = store.period {
-            spanLabel.stringValue = period.kind == .year ? "Your \(period.title) · \(period.span)" : "\(period.title) · \(period.span)"
-            subtitleTail.stringValue = period.note
+            spanText = period.kind == .year ? "Your \(period.title) · \(period.span)" : "\(period.title) · \(period.span)"
+            subtitleText = period.note
         } else {
-            spanLabel.stringValue = s.dateSpanLabel
-            subtitleTail.stringValue = s.selectedArtist == nil ? "Provisional recorded time" : ""
+            spanText = s.dateSpanLabel
+            subtitleText = s.selectedArtist == nil ? "Provisional recorded time" : ""
         }
+        if spanLabel.stringValue != spanText { spanLabel.stringValue = spanText }
+        if subtitleTail.stringValue != subtitleText { subtitleTail.stringValue = subtitleText }
 
         if let artist = s.selectedArtist {
             subtitleTail.isHidden = true
@@ -1565,14 +1629,17 @@ final class DashboardWindowController: NSWindowController {
 
         // Expressive Metal Bar Chart
         let chartBaseTitle = "\(s.chartGranularity.titleAdjective) listening"
-        chartTitleLabel.stringValue = s.selectedArtist.map { "\(chartBaseTitle) · \($0)" } ?? chartBaseTitle
-        chartSubtitleLabel.stringValue = s.chartGranularity == .day
+        let chartTitle = s.selectedArtist.map { "\(chartBaseTitle) · \($0)" } ?? chartBaseTitle
+        if chartTitleLabel.stringValue != chartTitle { chartTitleLabel.stringValue = chartTitle }
+        let chartSubtitle = s.chartGranularity == .day
             ? "Hover for preview · Click any day for details"
             : "Hover any \(s.chartGranularity.noun) for details"
+        if chartSubtitleLabel.stringValue != chartSubtitle { chartSubtitleLabel.stringValue = chartSubtitle }
         let avgRounded = FormatSupport.roundedMinutes(milliseconds: s.chartAverageMinutes * 60_000.0)
-        avgLegendLabel.stringValue = s.chartGranularity == .day
+        let avgText = s.chartGranularity == .day
             ? "Avg \(FormatSupport.formatDuration(minutes: avgRounded))"
             : "Avg \(FormatSupport.formatDuration(minutes: avgRounded)) / \(s.chartGranularity.noun)"
+        if avgLegendLabel.stringValue != avgText { avgLegendLabel.stringValue = avgText }
         barChartView.update(
             series: s.chartBuckets,
             range: s.range,
@@ -1593,17 +1660,19 @@ final class DashboardWindowController: NSWindowController {
         updateDayDetail(for: s)
 
         // Ranked Artists
+        let artistsSubtitle: String
         if s.selectedArtistIsUnknown {
-            artistsSubtitleLabel.stringValue = "Filtered to unassigned time"
+            artistsSubtitle = "Filtered to unassigned time"
         } else if s.selectedArtist != nil {
-            artistsSubtitleLabel.stringValue = s.pinnedSelectedArtist
+            artistsSubtitle = s.pinnedSelectedArtist
                 ? "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) + selected"
                 : "Filtered"
         } else if s.totalRankedArtistCount > s.maxVisibleArtists {
-            artistsSubtitleLabel.stringValue = "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) · click to filter"
+            artistsSubtitle = "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) · click to filter"
         } else {
-            artistsSubtitleLabel.stringValue = "Click to filter"
+            artistsSubtitle = "Click to filter"
         }
+        if artistsSubtitleLabel.stringValue != artistsSubtitle { artistsSubtitleLabel.stringValue = artistsSubtitle }
         showAllButton.isHidden = (s.selectedArtist == nil)
 
         let visibleArtists = s.visibleArtists
@@ -1634,7 +1703,8 @@ final class DashboardWindowController: NSWindowController {
             unassignedSection.isHidden = false
             let scale = Double(max(s.maxArtistMilliseconds, unassigned.milliseconds, 1))
             let isSelected = s.selectedArtistIndex == unassigned.index
-            unassignedNoteLabel.stringValue = "\(FormatSupport.formatDuration(milliseconds: unassigned.milliseconds)) (\(FormatSupport.formatPercent(unassigned.share))) · \(UnassignedArtistStat.explanation)"
+            let unassignedNote = "\(FormatSupport.formatDuration(milliseconds: unassigned.milliseconds)) (\(FormatSupport.formatPercent(unassigned.share))) · \(UnassignedArtistStat.explanation)"
+            if unassignedNoteLabel.stringValue != unassignedNote { unassignedNoteLabel.stringValue = unassignedNote }
             unassignedRow.configure(
                 stat: unassigned,
                 ratio: Double(unassigned.milliseconds) / scale,
@@ -1648,16 +1718,18 @@ final class DashboardWindowController: NSWindowController {
         }
 
         // Genre Breakdown
+        let genreSubtitle: String
         if let selected = s.selectedArtist {
-            genreSubtitleLabel.stringValue = s.otherGenreMemberCount > 0
+            genreSubtitle = s.otherGenreMemberCount > 0
                 ? "Filtered to \(selected) · \(s.otherGenreMemberCount) in Other"
                 : "Filtered to \(selected)"
         } else if s.totalGenreCount > s.genreBreakdown.count {
             let namedCount = s.genreBreakdown.filter { !$0.isOther }.count
-            genreSubtitleLabel.stringValue = "Top \(namedCount) of \(s.totalGenreCount) · \(s.otherGenreMemberCount) in Other"
+            genreSubtitle = "Top \(namedCount) of \(s.totalGenreCount) · \(s.otherGenreMemberCount) in Other"
         } else {
-            genreSubtitleLabel.stringValue = "Share of recorded time"
+            genreSubtitle = "Share of recorded time"
         }
+        if genreSubtitleLabel.stringValue != genreSubtitle { genreSubtitleLabel.stringValue = genreSubtitle }
         donutChartView.update(genres: s.genreBreakdown, totalMilliseconds: s.totalMilliseconds)
 
         while genreRowViews.count < s.genreBreakdown.count {
@@ -1682,10 +1754,10 @@ final class DashboardWindowController: NSWindowController {
 
         if let artist = s.selectedArtist, let primary = s.genreBreakdown.first, !primary.isOther {
             let subject = s.selectedArtistIsUnknown ? "Unassigned time" : artist
-            genreNoteLabel.stringValue =
-                "\(subject) accounts for \(FormatSupport.formatPercent(primary.shareOfWindowGenre)) of \(primary.name) time (\(FormatSupport.formatMinutes(milliseconds: primary.milliseconds)) of \(FormatSupport.formatMinutes(milliseconds: primary.windowMilliseconds))) in this window."
-            genreNoteBox.isHidden = false
-        } else {
+            let genreNote = "\(subject) accounts for \(FormatSupport.formatPercent(primary.shareOfWindowGenre)) of \(primary.name) time (\(FormatSupport.formatMinutes(milliseconds: primary.milliseconds)) of \(FormatSupport.formatMinutes(milliseconds: primary.windowMilliseconds))) in this window."
+            if genreNoteLabel.stringValue != genreNote { genreNoteLabel.stringValue = genreNote }
+            if genreNoteBox.isHidden { genreNoteBox.isHidden = false }
+        } else if !genreNoteBox.isHidden {
             genreNoteBox.isHidden = true
         }
 

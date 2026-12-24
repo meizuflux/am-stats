@@ -150,35 +150,34 @@ final class ArtistRowControl: NSControl, AppearanceRefreshable {
         hasAnySelection: Bool,
         onClick: @escaping (Int) -> Void
     ) {
+        let clampedRatio = max(0, min(1, ratio))
+        let sameArtist = self.artist == artist && self.ratio == clampedRatio
+        let selectionChanged = self.isSelected != isSelected
         self.artist = artist
-        self.ratio = max(0, min(1, ratio))
+        self.ratio = clampedRatio
         self.isSelected = isSelected
         self.hasAnySelection = hasAnySelection
         self.onClick = onClick
 
         setAccessibilitySelected(isSelected)
-        setAccessibilityLabel(
-            "\(artist.name), \(artist.genre), \(FormatSupport.formatMinutes(milliseconds: artist.milliseconds)), \(FormatSupport.formatWholePercent(artist.share))"
-        )
-
-        rankLabel.stringValue = "\(artist.rank)"
-
-        nameLabel.stringValue = artist.name
-        nameLabel.toolTip = artist.name
+        if !sameArtist {
+            setAccessibilityLabel(
+                "\(artist.name), \(artist.genre), \(FormatSupport.formatMinutes(milliseconds: artist.milliseconds)), \(FormatSupport.formatWholePercent(artist.share))"
+            )
+            rankLabel.stringValue = "\(artist.rank)"
+            nameLabel.stringValue = artist.name
+            nameLabel.toolTip = artist.name
+            genreLabel.stringValue = "\(artist.genre) · \(artist.activeDays)d"
+            genreLabel.toolTip = genreLabel.stringValue
+            durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: artist.milliseconds)
+            shareLabel.stringValue = FormatSupport.formatPercent(artist.share)
+        }
         nameLabel.font = FontSupport.system(size: 13.5, weight: isSelected ? .semibold : .medium)
-
-        genreLabel.stringValue = "\(artist.genre) · \(artist.activeDays)d"
-        genreLabel.toolTip = genreLabel.stringValue
-
         checkLabel.isHidden = !isSelected
-
-        durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: artist.milliseconds)
-        shareLabel.stringValue = FormatSupport.formatPercent(artist.share)
-
         toolTip = isSelected ? "Click to clear \(artist.name) filter" : "Filter chart and stats to \(artist.name)"
         applyColors()
         updateBackground()
-        needsLayout = true
+        if !sameArtist || selectionChanged { needsLayout = true }
     }
 
     private func applyColors() {
@@ -397,22 +396,33 @@ final class UnassignedArtistRowControl: NSControl, AppearanceRefreshable {
         hasAnySelection: Bool,
         onClick: @escaping (Int) -> Void
     ) {
+        let clampedRatio = max(0, min(1, ratio))
+        let sameStat = self.stat == stat && self.ratio == clampedRatio
+        let selectionChanged = self.isSelected != isSelected
         self.stat = stat
-        self.ratio = max(0, min(1, ratio))
+        self.ratio = clampedRatio
         self.isSelected = isSelected
         self.hasAnySelection = hasAnySelection
         self.onClick = onClick
 
         setAccessibilitySelected(isSelected)
-        setAccessibilityLabel(
-            "\(UnassignedArtistStat.displayName) bucket, \(FormatSupport.formatMinutes(milliseconds: stat.milliseconds)), \(FormatSupport.formatWholePercent(stat.share)) of recorded time"
-        )
-        setAccessibilityHelp(UnassignedArtistStat.explanation)
-
-        tagLabel.stringValue = "No artist attribution · \(stat.activeDays)d"
+        if !sameStat {
+            setAccessibilityLabel(
+                "\(UnassignedArtistStat.displayName) bucket, \(FormatSupport.formatMinutes(milliseconds: stat.milliseconds)), \(FormatSupport.formatWholePercent(stat.share)) of recorded time"
+            )
+            setAccessibilityHelp(UnassignedArtistStat.explanation)
+            tagLabel.stringValue = "No artist attribution · \(stat.activeDays)d"
+            durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: stat.milliseconds)
+            shareLabel.stringValue = FormatSupport.formatPercent(stat.share)
+        }
         checkLabel.isHidden = !isSelected
-        durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: stat.milliseconds)
-        shareLabel.stringValue = FormatSupport.formatPercent(stat.share)
+        toolTip = isSelected
+            ? "Click to clear the unassigned artist filter. \(UnassignedArtistStat.explanation)"
+            : UnassignedArtistStat.explanation
+        applyColors()
+        updateBackground()
+        if !sameStat || selectionChanged { needsLayout = true }
+        checkLabel.isHidden = !isSelected
         durationLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textTertiary : Theme.textSecondary
         nameLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textSecondary
         rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
@@ -421,7 +431,7 @@ final class UnassignedArtistRowControl: NSControl, AppearanceRefreshable {
             : UnassignedArtistStat.explanation
         applyColors()
         updateBackground()
-        needsLayout = true
+        if !sameStat { needsLayout = true }
     }
 
     private func applyColors() {
@@ -603,6 +613,7 @@ final class GenreRowView: NSView, AppearanceRefreshable {
     }
 
     func configure(genre: GenreStat) {
+        if self.genre == genre { return }
         self.genre = genre
         nameLabel.stringValue = genre.name
         nameLabel.toolTip = genre.name

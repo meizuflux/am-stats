@@ -119,6 +119,17 @@ enum ListeningDataLoader {
         let url: URL
     }
 
+    private static func containsControlCharacter(_ value: String) -> Bool {
+        for byte in value.utf8 {
+            if byte == 0 || (byte >= 10 && byte <= 13) { return true }
+        }
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            if v == 0x85 || v == 0x2028 || v == 0x2029 { return true }
+        }
+        return false
+    }
+
     static func validateAbsolutePath(_ path: String) throws -> URL {
         let trimmed = path
         guard !trimmed.isEmpty else { throw LoadError.pathMissing }
@@ -185,10 +196,10 @@ enum ListeningDataLoader {
             guard row.milliseconds > 0 else {
                 throw LoadError.invalidRow(path: displayPath, index: index, reason: "milliseconds must be a positive integer")
             }
-            if let artist = row.artist, artist.contains(where: { $0.isNewline || $0 == "\u{0}" }) {
+            if let artist = row.artist, containsControlCharacter(artist) {
                 throw LoadError.invalidRow(path: displayPath, index: index, reason: "artist contains control characters")
             }
-            if let genre = row.genre, genre.contains(where: { $0.isNewline || $0 == "\u{0}" }) {
+            if let genre = row.genre, containsControlCharacter(genre) {
                 throw LoadError.invalidRow(path: displayPath, index: index, reason: "genre contains control characters")
             }
             guard let nextTotal = SafeMath.adding(totalMilliseconds, row.milliseconds) else {
@@ -250,7 +261,7 @@ struct DashboardSnapshot: Sendable {
 
 // MARK: - Store
 
-final class DashboardStore {
+final class DashboardStore: @unchecked Sendable {
     static let maxVisibleArtists = 10
     static let maxGenreSegments = 8
 
@@ -269,6 +280,15 @@ final class DashboardStore {
 
     private let artistIndexByName: [String: Int]
     private let dayMetadataCache: [CivilDate]
+    private let rangeTotals: [TimeRange: Int64]
+    private struct SnapshotKey: Hashable {
+        let range: TimeRange
+        let endDayNumber: Int
+        let allTimeStartDayNumber: Int
+        let allTimeDayCount: Int
+        let selectedArtistIndex: Int?
+    }
+    private var snapshotCache: [SnapshotKey: DashboardSnapshot] = [:]
 
     private(set) var period: ListeningPeriod?
     private(set) var selectedRange: TimeRange = .days30
@@ -297,73 +317,121 @@ final class DashboardStore {
         var genreUnknown: [Bool] = []
         var unknownGenreIndex: Int?
 
-        func normalizedAttribution(_ raw: String?) -> String? {
-            guard let raw else { return nil }
+        var artistIndexByRaw: [String: Int] = [:]
+        var genreIndexByRaw: [String: Int] = [:]
+        var parsedDayByString: [String: Int] = [:]
+
+        func normalizedAttribution(_ raw: String) -> String? {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         }
 
         func genreIndex(for raw: String?) -> Int {
-            guard let name = normalizedAttribution(raw) else {
-                if let existing = unknownGenreIndex { return existing }
-                let idx = genres.count
-                genres.append("Unknown genre")
-                genreUnknown.append(true)
-                unknownGenreIndex = idx
-                return idx
+            if let raw, let cached = genreIndexByRaw[raw] { return cached }
+            let name = raw.flatMap(normalizedAttribution)
+            let result: Int
+            if let name {
+                if let existing = genreMap[name] {
+                    result = existing
+                } else {
+                    let idx = genres.count
+                    genreMap[name] = idx
+                    genres.append(name)
+                    genreUnknown.append(false)
+                    result = idx
+                }
+            } else {
+                if let existing = unknownGenreIndex {
+                    result = existing
+                } else {
+                    let idx = genres.count
+                    genres.append("Unknown genre")
+                    genreUnknown.append(true)
+                    unknownGenreIndex = idx
+                    result = idx
+                }
             }
-            if let existing = genreMap[name] { return existing }
-            let idx = genres.count
-            genreMap[name] = idx
-            genres.append(name)
-            genreUnknown.append(false)
-            return idx
+            if let raw { genreIndexByRaw[raw] = result }
+            return result
         }
 
         func artistIndex(for raw: String?) -> Int {
-            guard let name = normalizedAttribution(raw) else {
-                if let existing = unknownArtistIndex { return existing }
-                let idx = artists.count
-                artists.append(UnassignedArtistStat.displayName)
-                artistUnknown.append(true)
-                artistGenreTotals.append([:])
-                unknownArtistIndex = idx
-                return idx
+            if let raw, let cached = artistIndexByRaw[raw] { return cached }
+            let name = raw.flatMap(normalizedAttribution)
+            let result: Int
+            if let name {
+                if let existing = artistMap[name] {
+                    result = existing
+                } else {
+                    let idx = artists.count
+                    artistMap[name] = idx
+                    artists.append(name)
+                    artistUnknown.append(false)
+                    artistGenreTotals.append([:])
+                    result = idx
+                }
+            } else {
+                if let existing = unknownArtistIndex {
+                    result = existing
+                } else {
+                    let idx = artists.count
+                    artists.append(UnassignedArtistStat.displayName)
+                    artistUnknown.append(true)
+                    artistGenreTotals.append([:])
+                    unknownArtistIndex = idx
+                    result = idx
+                }
             }
-            if let existing = artistMap[name] { return existing }
-            let idx = artists.count
-            artistMap[name] = idx
-            artists.append(name)
-            artistUnknown.append(false)
-            artistGenreTotals.append([:])
-            return idx
+            if let raw { artistIndexByRaw[raw] = result }
+            return result
         }
 
         let endDay = endDate.dayNumber
         var indexed: [IndexedEntry] = []
         indexed.reserveCapacity(rawRows.count)
+        var allTimeTotal: Int64 = 0
+        var total7: Int64 = 0
+        var total30: Int64 = 0
+        var total90: Int64 = 0
 
         for row in rawRows {
-            guard let parsed = CivilDate.parseISO(row.date) else { continue }
-            let daysAgo = endDay - parsed.dayNumber
-            guard daysAgo >= 0,
-                  daysAgo <= CivilDate.maximumSupportedSpanDays else { continue }
+            let parsedDay: Int
+            if let cached = parsedDayByString[row.date] {
+                parsedDay = cached
+            } else {
+                guard let parsed = CivilDate.parseISO(row.date) else { continue }
+                parsedDay = parsed.dayNumber
+                parsedDayByString[row.date] = parsedDay
+            }
+            let daysAgo = endDay - parsedDay
+            guard daysAgo >= 0, daysAgo <= CivilDate.maximumSupportedSpanDays else { continue }
             let gIdx = genreIndex(for: row.genre)
             let aIdx = artistIndex(for: row.artist)
-            artistGenreTotals[aIdx][gIdx] = SafeMath.saturatingAdd(
-                artistGenreTotals[aIdx][gIdx] ?? 0,
-                row.milliseconds
-            )
+            let ms = row.milliseconds
+            artistGenreTotals[aIdx][gIdx] = SafeMath.saturatingAdd(artistGenreTotals[aIdx][gIdx] ?? 0, ms)
+            allTimeTotal = SafeMath.saturatingAdd(allTimeTotal, ms)
+            if daysAgo < 7 { total7 = SafeMath.saturatingAdd(total7, ms) }
+            if daysAgo < 30 { total30 = SafeMath.saturatingAdd(total30, ms) }
+            if daysAgo < 90 { total90 = SafeMath.saturatingAdd(total90, ms) }
             indexed.append(IndexedEntry(
                 daysAgo: daysAgo,
                 artistIndex: aIdx,
                 genreIndex: gIdx,
-                milliseconds: row.milliseconds
+                milliseconds: ms
             ))
         }
 
         // Sort oldest -> newest so days are contiguous for active-day tracking.
-        indexed.sort { $0.daysAgo > $1.daysAgo }
+        var alreadySorted = true
+        if indexed.count > 1 {
+            for i in 1..<indexed.count where indexed[i - 1].daysAgo < indexed[i].daysAgo {
+                alreadySorted = false
+                break
+            }
+        }
+        if !alreadySorted {
+            indexed.sort { $0.daysAgo > $1.daysAgo }
+        }
 
         // Primary genre per artist = largest total milliseconds; ties by genre display name.
         let primaryGenres: [Int] = artistGenreTotals.enumerated().map { (aIdx, totals) in
@@ -398,6 +466,12 @@ final class DashboardStore {
         self.allTimeStartDayNumber = allTimeStart
         self.allTimeDayCount = allTimeCount
         self.dayMetadataCache = metadataCache
+        self.rangeTotals = [
+            .days7: total7,
+            .days30: total30,
+            .days90: total90,
+            .allTime: allTimeTotal
+        ]
 
         let initialSnapshot = Self.buildSnapshot(
             entries: indexed,
@@ -416,6 +490,15 @@ final class DashboardStore {
             selectedArtistIndex: nil
         )
         self.snapshot = initialSnapshot
+        self.snapshotCache = [
+            SnapshotKey(
+                range: .days30,
+                endDayNumber: endDay,
+                allTimeStartDayNumber: allTimeStart,
+                allTimeDayCount: allTimeCount,
+                selectedArtistIndex: nil
+            ): initialSnapshot
+        ]
     }
 
     static func failed(loadError: String, sourcePath: String?) -> DashboardStore {
@@ -501,6 +584,7 @@ final class DashboardStore {
     }
 
     func computeTotalMilliseconds(for range: TimeRange) -> Int64 {
+        if let cached = rangeTotals[range] { return cached }
         let count = windowDayCount(for: range)
         var total: Int64 = 0
         for entry in entries where entry.daysAgo >= 0 && entry.daysAgo < count {
@@ -509,12 +593,65 @@ final class DashboardStore {
         return total
     }
 
+    /// Entries for one calendar day. `entries` is sorted oldest -> newest
+    /// (daysAgo descending), so each day is a contiguous slice.
+    func entries(forDaysAgo target: Int) -> ArraySlice<IndexedEntry> {
+        var lo = 0
+        var hi = entries.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if entries[mid].daysAgo > target { lo = mid + 1 } else { hi = mid }
+        }
+        let start = lo
+        lo = start
+        hi = entries.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if entries[mid].daysAgo >= target { lo = mid + 1 } else { hi = mid }
+        }
+        return entries[start..<lo]
+    }
+
+    /// Entries whose calendar day falls inside `days` (absolute day numbers).
+    /// Entries are sorted by daysAgo descending, so this is a contiguous slice.
+    func entries(inDays days: ClosedRange<Int>) -> ArraySlice<IndexedEntry> {
+        let minDaysAgo = endDayNumber - days.upperBound
+        let maxDaysAgo = endDayNumber - days.lowerBound
+        var lo = 0
+        var hi = entries.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if entries[mid].daysAgo > maxDaysAgo { lo = mid + 1 } else { hi = mid }
+        }
+        let start = lo
+        lo = start
+        hi = entries.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if entries[mid].daysAgo >= minDaysAgo { lo = mid + 1 } else { hi = mid }
+        }
+        return entries[start..<lo]
+    }
+
+    func dayAggregates(daysAgo: Int) -> (total: Int64, artistTotals: [Int: Int64], unknown: Int64) {
+        var total: Int64 = 0
+        var artistTotals: [Int: Int64] = [:]
+        var unknown: Int64 = 0
+        for entry in entries(forDaysAgo: daysAgo) {
+            total += entry.milliseconds
+            artistTotals[entry.artistIndex, default: 0] += entry.milliseconds
+            if artistIsUnknown[entry.artistIndex] { unknown += entry.milliseconds }
+        }
+        return (total, artistTotals, unknown)
+    }
+
     func computeTotalMinutes(for range: TimeRange) -> Int {
         FormatSupport.roundedMinutes(milliseconds: computeTotalMilliseconds(for: range))
     }
 
     func selectPeriod(_ value: ListeningPeriod) {
         guard value.days.lowerBound >= allTimeStartDayNumber, value.days.upperBound <= endDayNumber else { return }
+        if value == period && selectedRange == .allTime { return }
         period = value
         selectedRange = .allTime
         if let artist = selectedArtistIndex, !entries.contains(where: {
@@ -527,7 +664,20 @@ final class DashboardStore {
 
     private func recompute() {
         let end = period?.days.upperBound ?? endDayNumber
-        snapshot = Self.buildSnapshot(
+        let startDay = period?.days.lowerBound ?? allTimeStartDayNumber
+        let allCount = period?.days.count ?? allTimeDayCount
+        let key = SnapshotKey(
+            range: selectedRange,
+            endDayNumber: end,
+            allTimeStartDayNumber: startDay,
+            allTimeDayCount: allCount,
+            selectedArtistIndex: selectedArtistIndex
+        )
+        if let cached = snapshotCache[key] {
+            snapshot = cached
+            return
+        }
+        let built = Self.buildSnapshot(
             entries: entries,
             artistNames: artistNames,
             artistIsUnknown: artistIsUnknown,
@@ -537,13 +687,16 @@ final class DashboardStore {
             artistIndexByName: artistIndexByName,
             endDate: CivilDate.fromDayNumber(end),
             endDayNumber: end,
-            allTimeStartDayNumber: period?.days.lowerBound ?? allTimeStartDayNumber,
-            allTimeDayCount: period?.days.count ?? allTimeDayCount,
+            allTimeStartDayNumber: startDay,
+            allTimeDayCount: allCount,
             dayMetadataCache: dayMetadataCache,
             range: selectedRange,
             selectedArtistIndex: selectedArtistIndex,
             endOffset: endDayNumber - end
         )
+        if snapshotCache.count >= 48 { snapshotCache.removeAll(keepingCapacity: true) }
+        snapshotCache[key] = built
+        snapshot = built
     }
 
     private static func buildSnapshot(
@@ -580,10 +733,29 @@ final class DashboardStore {
         var dailyPerArtist = [[Int: Int64]](repeating: [:], count: dayCount)
         var lastActiveSlot = [Int](repeating: -1, count: artistCount)
 
-        // Entries are sorted oldest -> newest, so each day's rows are contiguous.
-        for entry in entries {
+        // Entries are sorted oldest -> newest (daysAgo descending), so the
+        // active window is a contiguous slice; skip out-of-window rows entirely.
+        let maxRawDaysAgo = endOffset + dayCount - 1
+        var windowStart = 0
+        var windowEnd = entries.count
+        do {
+            var lo = 0
+            var hi = entries.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if entries[mid].daysAgo > maxRawDaysAgo { lo = mid + 1 } else { hi = mid }
+            }
+            windowStart = lo
+            lo = windowStart
+            hi = entries.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if entries[mid].daysAgo >= endOffset { lo = mid + 1 } else { hi = mid }
+            }
+            windowEnd = lo
+        }
+        for entry in entries[windowStart..<windowEnd] {
             let daysAgo = entry.daysAgo - endOffset
-            guard daysAgo >= 0 && daysAgo < dayCount else { continue }
             let daySlot = (dayCount - 1) - daysAgo // 0 = oldest, dayCount-1 = endDate
 
             let ms = entry.milliseconds
