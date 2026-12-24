@@ -296,7 +296,8 @@ final class ReplayStoryTests: XCTestCase {
         XCTAssertEqual(insightBody.totalCount, 1)
 
         let partial = ReplayStoryBuilder.build(period: SyntheticReplay.period(archive, "2024-11"), insights: [])
-        XCTAssertTrue(partial.statusText.contains("Partial month"))
+        XCTAssertEqual(partial.statusText, "Partial month")
+        XCTAssertFalse(partial.statusText.contains("through"))
         XCTAssertTrue(partial.chapters.allSatisfy { $0.kind != .insights })
         XCTAssertEqual(partial.chapters.count, 8)
     }
@@ -504,13 +505,16 @@ final class ReplayViewInteractionTests: XCTestCase {
         XCTAssertEqual(view.chapterIndex, 0)
         XCTAssertEqual(view.chapterView?.revealProgress, 1)
 
-        // With motion allowed, the reveal starts at zero and advances only while the timer runs.
+        // With motion allowed, the artwork reveal starts at zero while the hero metric stays accurate immediately (never "0m").
         view.reduceMotionOverride = false
         view.nextChapter()
         XCTAssertEqual(view.chapterIndex, 1)
         XCTAssertEqual(view.chapterView?.revealProgress, 0)
         let metric = try? XCTUnwrap(view.chapterView?.subviews.compactMap { $0 as? ReplayMetricView }.first)
-        XCTAssertEqual(metric?.valueText, "0m")
+        if let metric {
+            XCTAssertEqual(metric.valueText, ReplayMetricFormat.finalText(for: metric.metric))
+            XCTAssertNotEqual(metric.valueText, "0m")
+        }
         view.finishAnimations()
         XCTAssertEqual(view.chapterView?.revealProgress, 1)
         XCTAssertEqual(view.chapterView?.alphaValue, 1)
@@ -524,6 +528,57 @@ final class ReplayViewInteractionTests: XCTestCase {
         view.finishAnimations()
         XCTAssertEqual(view.chapterView?.revealProgress, 1)
         XCTAssertEqual(view.currentChapter?.kind, .tracks)
+    }
+
+    func testEntryRendersNonZeroDurationImmediatelyWithAndWithoutReduceMotion() throws {
+        _ = NSApplication.shared
+        let archive = SyntheticReplay.archive()
+        let period = SyntheticReplay.period(archive, "2024-03")
+        let expected = ReplayStoryFormat.duration(milliseconds: period.milliseconds)
+        XCTAssertNotEqual(expected, "0m")
+
+        for reduceMotion in [false, true] {
+            let view = ReplayView(archive: archive, insights: SyntheticReplay.insights(), initialPeriod: "2024-03")
+            view.reduceMotionOverride = reduceMotion
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: NSSize(width: 1140, height: 854)),
+                                  styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            window.contentView = view
+            view.frame = NSRect(origin: .zero, size: NSSize(width: 1140, height: 854))
+            view.layoutSubtreeIfNeeded()
+            // Intentionally do NOT call finishAnimations() to verify initial entry frame.
+            let chapter = try XCTUnwrap(view.chapterView)
+            XCTAssertEqual(chapter.revealProgress, 1, "initial entry should paint at full reveal (reduceMotion=\(reduceMotion))")
+            let metric = try XCTUnwrap(chapter.subviews.compactMap { $0 as? ReplayMetricView }.first)
+            XCTAssertEqual(metric.valueText, expected)
+            XCTAssertNotEqual(metric.valueText, "0m")
+            XCTAssertEqual(metric.accessibilityValue() as? String, expected)
+            window.orderOut(nil)
+        }
+    }
+
+    func testHeaderFooterAndChapterTextExposeAXValues() throws {
+        let (view, window) = makeReplay(initialPeriod: "2024-03", size: NSSize(width: 900, height: 660))
+        defer { window.orderOut(nil) }
+
+        let headerValues = view.header.subviews.compactMap { ($0 as? ReplayTextView)?.accessibilityValue() as? String }
+        XCTAssertTrue(headerValues.contains("March 2024"), "header missing title AXValue: \(headerValues)")
+        XCTAssertTrue(headerValues.contains { $0.contains("Complete month") }, "header missing meta AXValue: \(headerValues)")
+
+        let footerValues = view.footer.subviews.compactMap { ($0 as? ReplayTextView)?.accessibilityValue() as? String }
+        XCTAssertTrue(footerValues.contains { $0.contains("Chapter 01 of") }, "footer missing caption AXValue: \(footerValues)")
+
+        let chapter = try XCTUnwrap(view.chapterView)
+        let chapterValues = chapter.subviews.compactMap { ($0 as? ReplayTextView)?.accessibilityValue() as? String }
+        XCTAssertTrue(chapterValues.contains("March 2024, in sound."))
+        let factValues = chapter.subviews.compactMap { ($0 as? ReplayFactView)?.accessibilityValue() as? String }
+        XCTAssertFalse(factValues.isEmpty)
+
+        // Check Insights chapter exposes evidence AXValue too.
+        view.jumpToChapter(7)
+        view.finishAnimations()
+        let insightsChapter = try XCTUnwrap(view.chapterView)
+        let evidence = try XCTUnwrap(insightsChapter.subviews.compactMap { $0 as? ReplayEvidenceView }.first)
+        XCTAssertEqual(evidence.accessibilityValue() as? String, evidence.evidence)
     }
 
     func testLongNamesStayWrappedAndAccessible() throws {

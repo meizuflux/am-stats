@@ -541,7 +541,7 @@ final class InsightCardView: InsightSurfaceView {
     let evidenceLabel: NSTextField
     private let scoreLabel: NSTextField
 
-    init(insight: ListeningInsight, rank: Int) {
+    init(insight: ListeningInsight, rank: Int, periodIsPartial: Bool = false) {
         self.insight = insight
         self.rank = rank
         rankBadge = InsightBadgeLabel(
@@ -558,9 +558,9 @@ final class InsightCardView: InsightSurfaceView {
         )
         titleLabel = NSTextField(labelWithString: insight.title)
         detailLabel = NSTextField(wrappingLabelWithString: insight.detail)
-        evidenceLabel = NSTextField(wrappingLabelWithString: insight.evidence)
+        evidenceLabel = NSTextField(wrappingLabelWithString: InsightPresentation.displayEvidence(insight.evidence, periodIsPartial: periodIsPartial))
 
-        if let comparison = insight.comparison, !comparison.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let comparison = InsightPresentation.displayComparison(insight.comparison, periodIsPartial: periodIsPartial) {
             // Borderless soft lavender pill with a crisp left accent bar (no double-nested box border).
             let box = NSView()
             box.wantsLayer = true
@@ -975,10 +975,11 @@ final class InsightCoverageCard: InsightSurfaceView {
         artistsMetric.update(caption: "Artists", value: coverage.artistsText)
         songsMetric.update(caption: "Songs", value: coverage.songsText)
         gapNoteLabel.stringValue = coverage.coverageNote
-        gapNoteLabel.textColor = (coverage.isPartial || coverage.activeFraction < 0.5) ? InsightsTone.partialText : InsightsTone.secondary
+        gapNoteLabel.textColor = coverage.activeFraction < 0.5 ? InsightsTone.partialText : InsightsTone.secondary
         sourceLabel.stringValue = sourceSummary
         sourceLabel.toolTip = sourceToolTip
-        setAccessibilityLabel("Recorded coverage for \(coverage.periodTitle): \(coverage.rangeText), \(coverage.recordedText) recorded, \(coverage.activeDaysText) active days, \(coverage.coverageNote), \(coverage.playsText) plays.")
+        let partialSpeech = coverage.isPartial ? " (partial)" : ""
+        setAccessibilityLabel("Recorded coverage for \(coverage.periodTitle)\(partialSpeech): \(coverage.rangeText), \(coverage.recordedText) recorded, \(coverage.activeDaysText) active days, \(coverage.coverageNote), \(coverage.playsText) plays.")
     }
 }
 
@@ -1262,7 +1263,7 @@ final class InsightsView: NSView {
             return chip
         }
 
-        let dotLegend = NSTextField(labelWithString: "Dot = has insights · amber = partial")
+        let dotLegend = NSTextField(labelWithString: "Dot = insights · amber = in progress")
         dotLegend.font = InsightType.system(10.5, .regular)
         dotLegend.textColor = InsightsTone.tertiary
         dotLegend.setContentHuggingPriority(.required, for: .horizontal)
@@ -1569,8 +1570,9 @@ final class InsightsView: NSView {
             cardsStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
+        let periodIsPartial = periods.first(where: { $0.key == key })?.partial ?? false
         cards = displayedInsights.enumerated().map { index, insight in
-            let card = InsightCardView(insight: insight, rank: index + 1)
+            let card = InsightCardView(insight: insight, rank: index + 1, periodIsPartial: periodIsPartial)
             card.onOpenReplay = { [weak self] item in
                 self?.onOpenReplay?(item.period)
             }

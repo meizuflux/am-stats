@@ -16,6 +16,7 @@ final class ReplayFactView: FlippedView {
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityLabel("\(fact.label): \(fact.value)")
+        setAccessibilityValue(fact.value)
         toolTip = "\(fact.label): \(fact.value)"
     }
 
@@ -74,6 +75,7 @@ final class ReplayEvidenceView: FlippedView {
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityLabel("Evidence: \(evidence)")
+        setAccessibilityValue(evidence)
         toolTip = "Evidence: \(evidence)"
     }
 
@@ -128,6 +130,7 @@ private final class ReplayComparisonPill: FlippedView {
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityLabel("Comparison: \(text)")
+        setAccessibilityValue(text)
         toolTip = text
     }
 
@@ -160,10 +163,10 @@ final class ReplayHeaderView: FlippedView {
                                             color: ReplayPalette.apricot, maxLines: 1, tracking: 1.9)
     private let titleLabel: ReplayTextView
     private let metaLabel: ReplayTextView
-    private let yearPrefix = ReplayTextView("YEAR", font: ReplayType.font(9, .semibold),
-                                            color: ReplayPalette.muted, maxLines: 1, tracking: 1.1)
-    private let monthPrefix = ReplayTextView("MONTH", font: ReplayType.font(9, .semibold),
-                                             color: ReplayPalette.muted, maxLines: 1, tracking: 1.1)
+    private let yearPrefix = ReplayTextView("YEAR", font: ReplayType.font(9.5, .semibold),
+                                            color: ReplayPalette.lavender, maxLines: 1, tracking: 1.1)
+    private let monthPrefix = ReplayTextView("MONTH", font: ReplayType.font(9.5, .semibold),
+                                             color: ReplayPalette.lavender, maxLines: 1, tracking: 1.1)
     private let monthEmptyLabel = ReplayTextView("No monthly detail", font: ReplayType.font(10.5, .medium),
                                                   color: ReplayPalette.muted, maxLines: 1, alignment: .right)
     private var yearButtons: [ReplayChipButton] = []
@@ -189,6 +192,7 @@ final class ReplayHeaderView: FlippedView {
         metaLabel = ReplayTextView("", font: ReplayType.font(11.5, .medium), color: ReplayPalette.lavender, maxLines: 1)
         super.init(frame: .zero)
         setAccessibilityElement(false)
+        setAccessibilityRole(.group)
         for view in [brandLabel, titleLabel, metaLabel, yearPrefix, monthPrefix, monthEmptyLabel] as [NSView] {
             addSubview(view)
         }
@@ -336,6 +340,8 @@ final class ReplayFooterView: FlippedView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        setAccessibilityElement(false)
+        setAccessibilityRole(.group)
         for view in [progress, captionLabel, hintLabel, backButton, nextButton, restartButton] as [NSView] {
             addSubview(view)
         }
@@ -791,8 +797,8 @@ final class ReplayChapterView: FlippedView {
 
     private func setReveal(_ raw: Double) {
         revealProgress = raw
-        let eased = 1 - pow(1 - min(1, max(0, raw)), 3)
-        metricView?.setProgress(eased)
+        // Always display the exact formatted metric immediately so users never see a fake "0m" frame.
+        metricView?.setProgress(1)
         artworkView?.setProgress(raw)
         rankPanel?.setRevealProgress(raw)
         genrePanel?.setRevealProgress(raw)

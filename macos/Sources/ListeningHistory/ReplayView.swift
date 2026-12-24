@@ -287,7 +287,8 @@ final class ReplayView: NSView {
             previous?.removeFromSuperview()
             newView.alphaValue = 1
             newView.frame = stageRect
-            newView.startReveal(reduceMotion: reduceMotion)
+            // Non-animated installation (initial entry / period reset) renders immediately at full reveal.
+            newView.finishReveal()
         }
     }
 
