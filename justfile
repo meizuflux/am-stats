@@ -1,5 +1,4 @@
-# Local development recipes for am-stats. No network access or private data is
-# sent anywhere by these recipes; reports write only under ignored paths.
+# Analysis stays offline except for the explicit itunes-fetch recipe.
 
 set shell := ["fish", "-c"]
 
@@ -34,7 +33,21 @@ insights:
 
 # Refresh historical play and skip rankings for the Statistics tab.
 statistics:
-    uv run --project analysis python analysis/statistics_export.py
+    uv run --project analysis python analysis/statistics_export.py --weekdays
+
+# Send eligible numeric song IDs to the US iTunes Lookup service.
+itunes-fetch:
+    uv run --project analysis python analysis/itunes_lookup.py --enable-network
+
+# Preview cached US genre and artist matches without replacing the main dashboard.
+[positional-arguments]
+itunes-preview library="":
+    #!/usr/bin/env fish
+    set -l extra
+    if test -n "$argv[1]"
+        set extra --music-library "$argv[1]" --music-duration-tolerance-ms 1000
+    end
+    uv run --project analysis python analysis/dashboard.py $extra --itunes-cache analysis/local/itunes-lookup/cache.json --output analysis/local/itunes-lookup/dashboard.json
 
 # Generate the optional Listening eras timeline from the export.
 eras:

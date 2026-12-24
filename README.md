@@ -20,6 +20,8 @@ just                       # list recipes
 just analyze               # regenerate history, library, and dashboard reports
 just replay                # generate historical Replay and insights from the export
 just statistics            # generate historical play and skip rankings
+just itunes-fetch          # opt in to US catalog lookups by numeric song ID
+just itunes-preview        # offline, write a separate dashboard using cached matches
 just insights              # rerank insights from the local Replay archive
 just dashboard             # regenerate analysis/local/dashboard.json only
 just history               # regenerate analysis/local/history.{json,md}
@@ -49,7 +51,13 @@ given. The app displays the shared snapshot path if the file is missing or inval
   only under `macos/`.
 - Python scripts and `--verify` print aggregate counts/diagnostics only. Test recipes use
   synthetic fixtures and never require or write the real snapshot.
-- Neither the justfile nor the recipes perform network requests, cleanup, or deletion of private
-  snapshots/reports. `macos/run.command` rebuilds its own `.build/ListeningHistory.app` bundle.
+- `just itunes-fetch` sends numeric song IDs and the storefront to Apple. The selection
+  can reveal listening interests. It omits names, timestamps and account credentials.
+  A US storefront miss says nothing about local files or availability elsewhere.
+- `just itunes-preview` uses the private cache offline. For a local Music snapshot, use
+  `just itunes-preview "/absolute/path/to/library.json"` to apply local matches first.
+  Open the result with `just dev analysis/local/itunes-lookup/dashboard.json`.
+  Both checks allow a one-second difference in track length. The catalog check requires
+  matching artist, title, album and ID. Aggregate non-catalog rows are excluded.
 
 See `analysis/README.md`, `analysis/methods.md`, and `macos/README.md` for method and app details.

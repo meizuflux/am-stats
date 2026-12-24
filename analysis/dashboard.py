@@ -824,9 +824,15 @@ def stream_play_activity(
             if enrich and catalog_metadata is not None and (
                 artist is None or genre is None
             ):
-                resolved_artist, resolved_genre, outcome = _apply_catalog_lookup(
-                    catalog_metadata, utc_date, song, album, artist, genre
-                )
+                if hasattr(catalog_metadata, "resolve_event"):
+                    resolved_artist, resolved_genre, outcome = catalog_metadata.resolve_event(
+                        utc_date, song, album, artist, genre, cell(row, "Item Type"),
+                        duration_ms, media_ms,
+                    )
+                else:
+                    resolved_artist, resolved_genre, outcome = _apply_catalog_lookup(
+                        catalog_metadata, utc_date, song, album, artist, genre
+                    )
                 if artist is None and resolved_artist is not None:
                     artist = resolved_artist
                     artist_prov = "catalog_metadata"
@@ -1067,6 +1073,7 @@ def analyze_export(
     music_library_path: str | os.PathLike[str] | None = None,
     music_duration_tolerance_ms: int = 0,
     catalog_metadata_path: str | os.PathLike[str] | None = None,
+    itunes_cache: str | os.PathLike[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a local export and return (handoff_payload, aggregate_report)."""
     if baseline:
@@ -1095,6 +1102,14 @@ def analyze_export(
         except music_metadata.MusicMetadataError as exc:
             raise DashboardError(str(exc)) from None
     catalog_metadata = None
+    if enrich and itunes_cache is not None:
+        from itunes_metadata import ITunesMetadata
+
+        if catalog_metadata_path is not None:
+            raise DashboardError("Select one catalog provider per run")
+        if not Path(itunes_cache).is_file():
+            raise DashboardError("Missing iTunes cache. Supply an existing cache or opt in with just itunes-fetch.")
+        catalog_metadata = ITunesMetadata(activity_dir / library.DAILY_TRACKS_CSV, itunes_cache)
     if enrich and catalog_metadata_path is not None:
         catalog_metadata = load_catalog_metadata(catalog_metadata_path)
     grouped, report = stream_play_activity(
@@ -1106,6 +1121,8 @@ def analyze_export(
         catalog_metadata=catalog_metadata,
     )
 
+    if enrich and itunes_cache is not None:
+        report["metadataRecovery"]["catalogMetadata"]["provider"] = "itunes-lookup-us"
     if not grouped or report["endDate"] is None:
         raise DashboardError("No included AUDIO PLAY_END rows with a valid local date")
 
@@ -1336,6 +1353,8 @@ def build_parser() -> argparse.ArgumentParser:
             "catalog_metadata.load(path) after local recovery."
         ),
     )
+    parser.add_argument("--itunes-cache", metavar="PATH",
+                        help="Fill gaps offline using an existing US iTunes Lookup cache")
     return parser
 
 
@@ -1348,6 +1367,7 @@ def main(argv: list[str] | None = None) -> int:
             music_library_path=args.music_library,
             music_duration_tolerance_ms=args.music_duration_tolerance_ms,
             catalog_metadata_path=args.catalog_metadata,
+            itunes_cache=args.itunes_cache,
         )
         destination = write_json_atomic(args.output, payload)
         report_destination = write_json_atomic(
