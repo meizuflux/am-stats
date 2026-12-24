@@ -145,6 +145,14 @@ final class InsightBadgeLabel: NSView {
         }
     }
 
+    func refreshAppearance() {
+        setLayerBackground(backgroundColor)
+        if let borderColor {
+            setLayerBorder(borderColor)
+        }
+        label.textColor = textColor
+    }
+
     override func layout() {
         super.layout()
         layer?.cornerRadius = bounds.height / 2
@@ -194,6 +202,10 @@ final class InsightActionButton: NSButton {
         let height: CGFloat = style == .primary ? 34 : 28
         let extra: CGFloat = style == .quiet ? 14 : 24
         return NSSize(width: max(style == .quiet ? 60 : 72, base.width + extra), height: height)
+    }
+
+    func refreshAppearance() {
+        applyAppearance()
     }
 
     private func applyAppearance() {
@@ -265,6 +277,10 @@ final class InsightIconButton: NSButton {
 
     override var intrinsicContentSize: NSSize { NSSize(width: 28, height: 28) }
 
+    func refreshAppearance() {
+        applyAppearance()
+    }
+
     private func applyAppearance() {
         setLayerBackground(isEnabled ? InsightPalette.surface : InsightPalette.surfaceMuted)
         setLayerBorder(InsightPalette.border)
@@ -292,7 +308,7 @@ final class InsightPeriodMenuButton: NSButton {
         layer?.cornerCurve = .continuous
         layer?.cornerRadius = 8
         layer?.borderWidth = 1
-        applyAppearance()
+        refreshAppearance()
         image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
         imagePosition = .imageTrailing
         imageScaling = .scaleProportionallyDown
@@ -315,7 +331,7 @@ final class InsightPeriodMenuButton: NSButton {
         invalidateIntrinsicContentSize()
     }
 
-    private func applyAppearance() {
+    func refreshAppearance() {
         setLayerBackground(InsightPalette.surfaceMuted)
         setLayerBorder(InsightPalette.border)
         contentTintColor = InsightPalette.secondary
@@ -372,7 +388,7 @@ private final class MissingStateSymbolView: NSImageView {
 /// command so the archive and insights can be built together.
 final class InsightMissingStateView: NSView {
     enum Style {
-        case canvas
+        case light
         case ink
     }
 
@@ -386,7 +402,7 @@ final class InsightMissingStateView: NSView {
     private let card = InsightSurfaceView()
     private let commandBox = NSView()
 
-    init(title: String, message: String, symbolName: String = "sparkles", style: Style = .canvas) {
+    init(title: String, message: String, symbolName: String = "sparkles", style: Style = .light) {
         self.titleText = title
         self.messageText = message
         self.symbolName = symbolName
@@ -407,7 +423,7 @@ final class InsightMissingStateView: NSView {
         setAccessibilityRole(.group)
         setAccessibilityLabel("\(title). \(message)")
 
-        let icon = MissingStateSymbolView(image: NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) ?? NSImage())
+        let icon = MissingStateSymbolView(image: NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)!)
         icon.contentTintColor = style == .ink ? InsightPalette.violetBright : InsightPalette.violet
         icon.symbolConfiguration = .init(pointSize: 22, weight: .semibold)
         icon.imageScaling = .scaleProportionallyDown
@@ -494,6 +510,11 @@ final class InsightMissingStateView: NSView {
     private func applyBoxColors() {
         commandBox.setLayerBackground(style == .ink ? InsightPalette.ink : InsightPalette.violetSoft)
         commandBox.setLayerBorder(style == .ink ? InsightPalette.inkBorder : InsightPalette.violetBorder)
+    }
+
+    func refreshAppearance() {
+        setLayerBackground(style == .ink ? InsightPalette.ink : InsightPalette.ivory)
+        applyBoxColors()
     }
 
 }

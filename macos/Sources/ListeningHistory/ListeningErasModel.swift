@@ -236,7 +236,7 @@ struct ListeningErasReport: Equatable {
             sourceEras = primary.eras_compact ?? []
         }
         let eras = sourceEras.enumerated().compactMap { offset, era -> Era? in
-            era.makeEra(index: offset)
+            era.makeEra(index: offset, titleIndex: offset)
         }
         guard eras.count == sourceEras.count else { return nil }
         return Self(
@@ -377,6 +377,7 @@ private struct RawEvidence: Decodable {
 }
 
 private struct RawEra: Decodable {
+    let era_index: Int?
     var block_start_monday: String?
     let start_monday: String?
     let end_sunday: String?
@@ -399,7 +400,7 @@ private struct RawEra: Decodable {
         let genre_drivers: RawDriverFamily?
     }
 
-    func makeEra(index: Int) -> ListeningErasReport.Era? {
+    func makeEra(index: Int, titleIndex: Int) -> ListeningErasReport.Era? {
         guard let start = start_monday.flatMap(CivilDate.parseISO),
               let end = end_sunday.flatMap(CivilDate.parseISO),
               CivilDate.isSupported(start), CivilDate.isSupported(end),
@@ -426,7 +427,7 @@ private struct RawEra: Decodable {
             return .init(low: low, high: high)
         } ?? [:]
         let boundary: ListeningErasReport.BoundaryEvidence?
-        if let evidence {
+        if let evidence, !(evidence.prior_boundary == nil) {
             let prior = evidence.prior_boundary
             boundary = .init(
                 startMonday: prior?.start_monday ?? "",
@@ -434,6 +435,14 @@ private struct RawEra: Decodable {
                 hellingerGenre: evidence.hellinger_genre_vs_prior,
                 recoveryExact: prior?.recovery_exact,
                 recoveryNear: prior?.recovery_near
+            )
+        } else if let evidence {
+            boundary = .init(
+                startMonday: "",
+                hellingerArtist: evidence.hellinger_artist_vs_prior,
+                hellingerGenre: evidence.hellinger_genre_vs_prior,
+                recoveryExact: nil,
+                recoveryNear: nil
             )
         } else {
             boundary = nil
@@ -443,7 +452,7 @@ private struct RawEra: Decodable {
             || drivers_vs_prior != nil || representative_tracks != nil
         return .init(
             index: index,
-            title: "Era \(index + 1)",
+            title: "Era \(titleIndex + 1)",
             blockStartMonday: block_start_monday,
             start: start,
             end: end,

@@ -151,7 +151,7 @@ enum InsightPresentation {
             counts[key, default: 0] += 1
         }
         return counts.keys.sorted { lhs, rhs in
-            if counts[lhs] != counts[rhs] { return (counts[lhs] ?? 0) > (counts[rhs] ?? 0) }
+            if counts[lhs] != counts[rhs] { return counts[lhs]! > counts[rhs]! }
             return kindLabel(lhs) < kindLabel(rhs)
         }
     }
