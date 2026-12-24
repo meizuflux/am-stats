@@ -745,7 +745,7 @@ private final class DaySongRowView: NSView {
 
         let clamped = max(0.03, min(1.0, ratio))
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 44),
+            heightAnchor.constraint(equalToConstant: 46),
 
             rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
             rankLabel.widthAnchor.constraint(equalToConstant: 24),
@@ -764,8 +764,8 @@ private final class DaySongRowView: NSView {
 
             track.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             track.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            track.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            track.heightAnchor.constraint(equalToConstant: 2.5),
+            track.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            track.heightAnchor.constraint(equalToConstant: 2.0),
 
             fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
             fill.topAnchor.constraint(equalTo: track.topAnchor),

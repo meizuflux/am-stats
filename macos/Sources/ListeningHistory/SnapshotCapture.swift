@@ -88,7 +88,34 @@ enum SnapshotCapture {
         content.displayIfNeeded()
         let discoveryFile = dirURL.appendingPathComponent("\(namePrefix)discovery-1140x854.png")
         try renderView(content, controller: controller, scale: 2.0, to: discoveryFile)
+
+        // Capture Replay contained inside the sidebar pane at both breakpoints.
+        controller.navigation.select(.replay)
+        for size in sizes {
+            window.setContentSize(size)
+            content.layoutSubtreeIfNeeded()
+            (controller.replayView as? ReplayView)?.finishAnimations()
+            content.layoutSubtreeIfNeeded()
+            content.displayIfNeeded()
+            let replayFile = dirURL.appendingPathComponent("\(namePrefix)replay-\(Int(size.width))x\(Int(size.height)).png")
+            try renderView(content, controller: controller, scale: 2.0, to: replayFile)
+        }
+
+        // Capture Overview day drilldown with persistent bar selection.
         controller.navigation.select(.overview)
+        controller.loadDayDetailArchiveSynchronouslyIfPresent()
+        if let targetDay = controller.store.snapshot.chartBuckets.last(where: { $0.hasUnknownArtist })?.key
+            ?? controller.store.snapshot.peakDay?.isoDay {
+            controller.selectDay(targetDay)
+            for size in sizes {
+                window.setContentSize(size)
+                content.layoutSubtreeIfNeeded()
+                content.displayIfNeeded()
+                let dayFile = dirURL.appendingPathComponent("\(namePrefix)day-detail-\(Int(size.width))x\(Int(size.height)).png")
+                try renderView(content, controller: controller, scale: 2.0, to: dayFile)
+            }
+            controller.clearSelectedDay()
+        }
     }
 
     static func renderView(

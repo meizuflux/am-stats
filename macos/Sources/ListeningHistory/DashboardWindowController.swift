@@ -130,6 +130,19 @@ final class DashboardWindowController: NSWindowController {
     // Menu hook to keep Reset menu item enabled state synced
     weak var resetMenuItem: NSMenuItem?
 
+    // Native day drilldown
+    let dayDetailView = DayDetailView()
+    private(set) var selectedDayISO: String?
+    private(set) var dayDetailArchive: DayDetailArchive?
+    private(set) var isDayArchiveLoading = false
+
+    // Background preloads so opening Statistics or clicking a day never blocks UI.
+    private var dayArchiveLoadTask: Task<Void, Never>?
+    private var statisticsPreloadTask: Task<Void, Never>?
+    private var preloadedStatisticsLoaded = false
+    private var preloadedStatisticsArchive: StatisticsArchive?
+    private var preloadedSongsData: SongExplorerPreparedData?
+
     private(set) var currentSection: HistorySection = .overview
     private(set) var erasView: ListeningErasView?
     private(set) var insightsView: InsightsView?
@@ -191,7 +204,13 @@ final class DashboardWindowController: NSWindowController {
         } else {
             buildDashboardUI()
             render(store.snapshot)
+            startBackgroundPreloads()
         }
+    }
+
+    deinit {
+        dayArchiveLoadTask?.cancel()
+        statisticsPreloadTask?.cancel()
     }
 
     required init?(coder: NSCoder) {
@@ -244,8 +263,71 @@ final class DashboardWindowController: NSWindowController {
             navigation.select(.overview)
             return
         }
-        guard store.reset() else { return }
+        let hadDay = (selectedDayISO != nil)
+        selectedDayISO = nil
+        barChartView.setSelectedIndex(nil, notify: false)
+        if !store.reset() && !hadDay {
+            return
+        }
         render(store.snapshot)
+    }
+
+    /// Selects a daily bar by ISO date (or clears selection when nil).
+    /// Returns false when not on a daily chart or when the date is not in the active window.
+    @discardableResult
+    func selectDay(_ isoDay: String?) -> Bool {
+        guard let isoDay else {
+            guard selectedDayISO != nil else { return false }
+            selectedDayISO = nil
+            barChartView.setSelectedIndex(nil, notify: false)
+            updateDayDetail(for: store.snapshot)
+            return true
+        }
+        let s = store.snapshot
+        guard s.chartGranularity == .day,
+              let idx = s.chartBuckets.firstIndex(where: { $0.key == isoDay }) else {
+            return false
+        }
+        selectedDayISO = isoDay
+        barChartView.setSelectedIndex(idx, notify: false)
+        updateDayDetail(for: s)
+        return true
+    }
+
+    @discardableResult
+    func clearSelectedDay() -> Bool {
+        selectDay(nil)
+    }
+
+    @discardableResult
+    func stepSelectedDay(_ delta: Int) -> Bool {
+        let s = store.snapshot
+        guard s.chartGranularity == .day,
+              let current = selectedDayISO,
+              let idx = s.chartBuckets.firstIndex(where: { $0.key == current }) else {
+            return false
+        }
+        let next = idx + delta
+        guard s.chartBuckets.indices.contains(next) else { return false }
+        return selectDay(s.chartBuckets[next].key)
+    }
+
+    /// Injects a validated day archive synchronously (used by synthetic tests & verification).
+    func setDayDetailArchiveForTesting(_ archive: DayDetailArchive?) {
+        dayArchiveLoadTask?.cancel()
+        dayArchiveLoadTask = nil
+        dayDetailArchive = archive
+        isDayArchiveLoading = false
+        updateDayDetail(for: store.snapshot)
+    }
+
+    /// Loads sibling `days.json` synchronously on demand (used by headless verification captures).
+    func loadDayDetailArchiveSynchronouslyIfPresent() {
+        dayArchiveLoadTask?.cancel()
+        dayArchiveLoadTask = nil
+        dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
+        isDayArchiveLoading = false
+        updateDayDetail(for: store.snapshot)
     }
 
     func toggleSidebar(animated: Bool = true) {
@@ -256,6 +338,9 @@ final class DashboardWindowController: NSWindowController {
     private func handleEscape() -> Bool {
         if currentSection != .overview && currentSection != .years {
             navigation.select(.overview)
+            return true
+        }
+        if clearSelectedDay() {
             return true
         }
         return clearArtistFilter()
@@ -358,6 +443,8 @@ final class DashboardWindowController: NSWindowController {
 
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
         detailContainer.wantsLayer = true
+        detailContainer.clipsToBounds = true
+        detailContainer.layer?.masksToBounds = true
         detailContainer.layer?.backgroundColor = Theme.canvas.cgColor
         content.addSubview(detailContainer)
 
@@ -425,6 +512,9 @@ final class DashboardWindowController: NSWindowController {
         let discoveryHost = NSView()
         for host in [erasHost, insightsHost, replayHost, statisticsHost, discoveryHost] {
             host.translatesAutoresizingMaskIntoConstraints = false
+            host.wantsLayer = true
+            host.clipsToBounds = true
+            host.layer?.masksToBounds = true
             host.isHidden = true
             detailContainer.addSubview(host)
             NSLayoutConstraint.activate([
@@ -434,7 +524,6 @@ final class DashboardWindowController: NSWindowController {
                 host.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
             ])
         }
-        replayHost.wantsLayer = true
         replayHost.layer?.backgroundColor = InsightPalette.ink.cgColor
         self.erasHost = erasHost
         self.insightsHost = insightsHost
@@ -448,6 +537,16 @@ final class DashboardWindowController: NSWindowController {
 
         let heroBand = makeHeroBand()
         let chartSection = makeChartSection()
+        dayDetailView.isHidden = true
+        dayDetailView.onClose = { [weak self] in
+            self?.clearSelectedDay()
+        }
+        dayDetailView.onStepDay = { [weak self] delta in
+            self?.stepSelectedDay(delta)
+        }
+        dayDetailView.onToggleArtist = { [weak self] artistIndex in
+            self?.toggleArtist(index: artistIndex)
+        }
         let sectionDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
         let breakdownSection = makeBreakdownSection()
 
@@ -456,6 +555,7 @@ final class DashboardWindowController: NSWindowController {
             navigation.insight,
             heroBand,
             chartSection,
+            dayDetailView,
             sectionDivider,
             breakdownSection
         ])
@@ -465,7 +565,8 @@ final class DashboardWindowController: NSWindowController {
         mainStack.setCustomSpacing(14, after: navigation.previews)
         mainStack.setCustomSpacing(12, after: navigation.insight)
         mainStack.setCustomSpacing(24, after: heroBand)
-        mainStack.setCustomSpacing(20, after: chartSection)
+        mainStack.setCustomSpacing(14, after: chartSection)
+        mainStack.setCustomSpacing(20, after: dayDetailView)
         mainStack.setCustomSpacing(20, after: sectionDivider)
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         scrollDocument.addSubview(mainStack)
@@ -497,9 +598,24 @@ final class DashboardWindowController: NSWindowController {
             navigation.insight.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             heroBand.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             chartSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            dayDetailView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             sectionDivider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             breakdownSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
         ])
+
+        barChartView.onSelectBucket = { [weak self] index in
+            guard let self else { return }
+            let s = self.store.snapshot
+            guard s.chartGranularity == .day,
+                  let index,
+                  s.chartBuckets.indices.contains(index) else {
+                self.selectedDayISO = nil
+                self.updateDayDetail(for: s)
+                return
+            }
+            self.selectedDayISO = s.chartBuckets[index].key
+            self.updateDayDetail(for: s)
+        }
 
         let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -64)
         fillWidth.priority = .defaultHigh
@@ -890,8 +1006,64 @@ final class DashboardWindowController: NSWindowController {
 
     // MARK: - Sections
 
+    private func startBackgroundPreloads() {
+        guard let sourcePath = store.sourcePath,
+              URL(fileURLWithPath: sourcePath).lastPathComponent == "dashboard.json" else {
+            return
+        }
+        // Only start background load for days.json if the sibling file exists,
+        // so missing-sibling setups immediately show the honest legacy fallback.
+        if let daysURL = DayDetailArchive.siblingURL(beside: sourcePath),
+           FileManager.default.fileExists(atPath: daysURL.path) {
+            isDayArchiveLoading = true
+            dayArchiveLoadTask = Task { [weak self] in
+                let loaded = await Task.detached(priority: .userInitiated) {
+                    DayDetailArchive.load(beside: sourcePath)
+                }.value
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.dayDetailArchive = loaded
+                    self.isDayArchiveLoading = false
+                    if self.selectedDayISO != nil {
+                        self.updateDayDetail(for: self.store.snapshot)
+                    }
+                }
+            }
+        }
+
+        // Preload Statistics and Song Explorer archives off main actor so opening
+        // Statistics stays instant and never blocks UI clicks on JSON decode/sort.
+        statisticsPreloadTask = Task { [weak self] in
+            async let statsTask = StatisticsArchive.loadPrepared(beside: sourcePath)
+            async let songsTask = SongsArchive.loadPrepared(beside: sourcePath)
+            let stats = await statsTask
+            let songsResult = await songsTask
+            guard !Task.isCancelled else { return }
+            let songsData: SongExplorerPreparedData?
+            if case .loaded(let prepared) = songsResult {
+                songsData = prepared
+            } else {
+                songsData = nil
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.preloadedStatisticsArchive = stats
+                self.preloadedStatisticsLoaded = true
+                self.preloadedSongsData = songsData
+                if let existingStats = self.statisticsView, let songsData, existingStats.songExplorer.archive == nil {
+                    existingStats.applyPreparedSongs(songsData)
+                }
+            }
+        }
+    }
+
     private func show(section: HistorySection) {
+        let previousSection = currentSection
         currentSection = section
+        if previousSection == .statistics && section != .statistics {
+            statisticsView?.cancelPendingLoads()
+        }
         if (section != .overview && section != .years), let window {
             window.makeFirstResponder(nil)
         }
@@ -1022,9 +1194,31 @@ final class DashboardWindowController: NSWindowController {
 
     private func loadStatisticsView() {
         guard let host = statisticsHost else { return }
+        // Reuse cached StatisticsView to eliminate repeat JSON decoding, sorting,
+        // and view recreation when switching back to Statistics.
+        if let existing = statisticsView, existing.superview === host {
+            if existing.songExplorer.archive == nil {
+                if let songsData = preloadedSongsData {
+                    existing.applyPreparedSongs(songsData)
+                } else {
+                    existing.songExplorer.startAsyncLoad()
+                }
+            }
+            return
+        }
         for view in host.subviews { view.removeFromSuperview() }
-        let archive = StatisticsArchive.load(beside: store.sourcePath)
-        let view = StatisticsView(archive: archive, sourcePath: store.sourcePath)
+        let archive = preloadedStatisticsLoaded
+            ? preloadedStatisticsArchive
+            : StatisticsArchive.load(beside: store.sourcePath)
+        let shouldLoadSongsAsync = (preloadedSongsData == nil)
+        let view = StatisticsView(
+            archive: archive,
+            sourcePath: store.sourcePath,
+            loadSongsAsync: shouldLoadSongsAsync
+        )
+        if let songsData = preloadedSongsData {
+            view.applyPreparedSongs(songsData)
+        }
         pin(view, to: host)
         statisticsView = view
     }
@@ -1126,7 +1320,9 @@ final class DashboardWindowController: NSWindowController {
         // Expressive Metal Bar Chart
         let chartBaseTitle = "\(s.chartGranularity.titleAdjective) listening"
         chartTitleLabel.stringValue = s.selectedArtist.map { "\(chartBaseTitle) · \($0)" } ?? chartBaseTitle
-        chartSubtitleLabel.stringValue = "Hover any \(s.chartGranularity.noun) for details"
+        chartSubtitleLabel.stringValue = s.chartGranularity == .day
+            ? "Hover for preview · Click any day for details"
+            : "Hover any \(s.chartGranularity.noun) for details"
         let avgRounded = FormatSupport.roundedMinutes(milliseconds: s.chartAverageMinutes * 60_000.0)
         avgLegendLabel.stringValue = s.chartGranularity == .day
             ? "Avg \(FormatSupport.formatDuration(minutes: avgRounded))"
@@ -1139,6 +1335,16 @@ final class DashboardWindowController: NSWindowController {
             dailyAverage: s.chartAverageMinutes,
             yAxisUpperBound: s.yAxisUpperBound
         )
+        // Preserve open day drilldown only when still on a daily chart containing that date.
+        if s.chartGranularity == .day,
+           let selected = selectedDayISO,
+           s.chartBuckets.contains(where: { $0.key == selected }) {
+            barChartView.setSelectedKey(selected, notify: false)
+        } else if selectedDayISO != nil {
+            selectedDayISO = nil
+            barChartView.setSelectedIndex(nil, notify: false)
+        }
+        updateDayDetail(for: s)
 
         // Ranked Artists
         if s.selectedArtistIsUnknown {
@@ -1235,6 +1441,39 @@ final class DashboardWindowController: NSWindowController {
             genreNoteBox.isHidden = false
         } else {
             genreNoteBox.isHidden = true
+        }
+    }
+
+    private func updateDayDetail(for s: DashboardSnapshot) {
+        guard s.chartGranularity == .day,
+              let isoDay = selectedDayISO,
+              let bucketIdx = s.chartBuckets.firstIndex(where: { $0.key == isoDay }),
+              let summary = DayDetailBuilder.build(
+                  isoDay: isoDay,
+                  store: store,
+                  archive: dayDetailArchive,
+                  isArchiveLoading: isDayArchiveLoading,
+                  selectedArtistIndex: s.selectedArtistIndex
+              ) else {
+            dayDetailView.isHidden = true
+            return
+        }
+        let wasHidden = dayDetailView.isHidden
+        dayDetailView.configure(
+            summary: summary,
+            canStepPrevious: bucketIdx > 0,
+            canStepNext: bucketIdx < s.chartBuckets.count - 1
+        )
+        dayDetailView.isHidden = false
+        if wasHidden && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            dayDetailView.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                dayDetailView.animator().alphaValue = 1
+            }
+        } else {
+            dayDetailView.alphaValue = 1
         }
     }
 }
