@@ -38,6 +38,7 @@ just dev                   # watch Swift, Metal, resources and Package.swift in 
 just dev "/abs/path.json"  # use an existing snapshot instead
 just run                   # build/launch macos/run.command; generates dashboard if missing
 just run /abs/path.json    # launch with an explicit snapshot
+just demo                  # generate synthetic demo export + pipeline under analysis/local/demo/
 just verify                # run the real app --verify against analysis/local/dashboard.json
 just test                  # all Python and Swift tests
 just test-python           # discover all Python test modules
@@ -55,6 +56,14 @@ given. The app displays the shared snapshot path if the file is missing or inval
 ## Data placement and privacy
 
 - `temp/` holds the extracted local Apple Music export (ignored; keep it local).
+- `analysis/local/demo/` holds the synthetic demo export and pipeline outputs created by
+  `just demo` (`analysis/local/demo/export` and `analysis/local/demo/data`). It is fictional,
+  deterministic, ignored by git, and never reads or replaces `temp/` or the real
+  `analysis/local/*.json` handoffs. Launch it with
+  `macos/run.command "$PWD/analysis/local/demo/data/dashboard.json"`; sibling outputs
+  (`days.json`, `replay.json`, `insights.json`, `statistics.json`, `songs.json`, `eras.json`,
+  `discovery.json`) load from the same directory. A real Apple Music export is only needed for
+  your own listening history, not to try the app.
 - `analysis/local/` holds private generated reports, the shared `dashboard.json` snapshot,
   the optional sibling `days.json` per-day song detail used by day drilldown, and the
   opt-in `reconciliation/` preview outputs (ignored by git). `just reconcile` also

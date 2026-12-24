@@ -28,6 +28,20 @@ macos/run.command --snapshot /absolute/path/to/dashboard.json
 
 `just run` is the root recipe wrapper: it builds `analysis/local/dashboard.json` and `days.json` from `temp` first if the snapshot is missing, then invokes the launcher. `just dev` runs the debug watcher (`macos/dev.py`) on a snapshot (default `analysis/local/dashboard.json`) and relaunches on Swift/Metal source edits.
 
+To try the app without a real Apple Music export, generate the synthetic demo dataset and launch
+it from its ignored directory:
+
+```sh
+just demo
+macos/run.command "$PWD/analysis/local/demo/data/dashboard.json"
+# or verify headlessly first:
+macos/run.command --verify "$PWD/analysis/local/demo/data/dashboard.json"
+```
+
+The demo export, snapshot, `days.json`, and optional sibling analysis files all live under
+`analysis/local/demo/` and are fictional/synthetic; they never replace the real
+`analysis/local/dashboard.json` or read `temp/`.
+
 The app deliberately does not also look for a bundled dataset. If the snapshot is missing or invalid, the window shows the supplied path and concrete instructions for generating or passing the shared handoff instead of silently rendering synthetic or empty data.
 
 ### CLI flags
