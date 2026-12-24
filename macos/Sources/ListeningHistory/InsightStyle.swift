@@ -3,25 +3,25 @@ import AppKit
 /// Local design tokens for the navigation and Insights surfaces owned by this
 /// slice. Kept independent from the chart/theme components so both can evolve.
 enum InsightPalette {
-    static let ivory = NSColor.adaptive(light: 0xFCFCFA, dark: 0x141418)
-    static let surface = NSColor.adaptive(light: 0xFFFFFF, dark: 0x1C1C22)
-    static let surfaceMuted = NSColor.adaptive(light: 0xF3F2EE, dark: 0x24242B)
-    static let surfaceHover = NSColor.adaptive(light: 0xF4F2FB, dark: 0x2A2636)
-    static let border = NSColor.adaptive(light: 0xE6E4DC, dark: 0x363640)
-    static let borderSubtle = NSColor.adaptive(light: 0xECEAE3, dark: 0x2C2C35)
+    static let ivory = NSColor(hex: 0x141418)
+    static let surface = NSColor(hex: 0x1C1C22)
+    static let surfaceMuted = NSColor(hex: 0x24242B)
+    static let surfaceHover = NSColor(hex: 0x2A2636)
+    static let border = NSColor(hex: 0x363640)
+    static let borderSubtle = NSColor(hex: 0x2C2C35)
 
-    static let graphite = NSColor.adaptive(light: 0x16161B, dark: 0xF4F3EF)
-    static let secondary = NSColor.adaptive(light: 0x5A5864, dark: 0xB6B4C0)
-    static let tertiary = NSColor.adaptive(light: 0x6B6975, dark: 0x9694A2)
+    static let graphite = NSColor(hex: 0xF4F3EF)
+    static let secondary = NSColor(hex: 0xB6B4C0)
+    static let tertiary = NSColor(hex: 0x9694A2)
 
-    static let violet = NSColor.adaptive(light: 0x5B3FD9, dark: 0x6C52E8)
+    static let violet = NSColor(hex: 0x6C52E8)
     /// Accent ink for text and glyphs (light lavender in dark mode).
-    static let violetDeep = NSColor.adaptive(light: 0x4A2FC0, dark: 0xB9ABFF)
-    static let violetSoft = NSColor.adaptive(light: 0xEFEBFF, dark: 0x2A2442)
-    static let violetBorder = NSColor.adaptive(light: 0xD1C7FC, dark: 0x4A3F78)
+    static let violetDeep = NSColor(hex: 0xB9ABFF)
+    static let violetSoft = NSColor(hex: 0x2A2442)
+    static let violetBorder = NSColor(hex: 0x4A3F78)
 
-    // Replay sits apart on deep ink with warm highlights (intentionally dark
-    // in both appearances so Replay's artwork presentation stays consistent).
+    // Replay sits apart on deep ink with warm highlights so its artwork
+    // presentation stays consistent with the dark-only shell.
     static let ink = NSColor(hex: 0x0F0E17)
     static let inkSurface = NSColor(hex: 0x191725)
     static let inkBorder = NSColor(hex: 0x2A2739)
@@ -44,7 +44,7 @@ enum InsightType {
 }
 
 /// A rounded surface used by insight cards and empty states.
-class InsightSurfaceView: NSView, AppearanceRefreshable {
+class InsightSurfaceView: NSView {
     var cornerRadius: CGFloat = 16
     var fillColor: NSColor = InsightPalette.surface { didSet { apply() } }
     var borderColor: NSColor = InsightPalette.border { didSet { apply() } }
@@ -72,19 +72,14 @@ class InsightSurfaceView: NSView, AppearanceRefreshable {
         layer.borderWidth = borderWidth
         layer.cornerRadius = cornerRadius
         layer.cornerCurve = .continuous
-        layer.shadowColor = NSColor.black.cgColor
-        layer.shadowOpacity = shadowOpacity == 0 ? 0 : (isDarkAppearance ? max(0.32, shadowOpacity) : shadowOpacity)
+        layer.shadowColor = Theme.cardShadowColor.cgColor
+        layer.shadowOpacity = shadowOpacity == 0 ? 0 : max(0.32, shadowOpacity)
         layer.shadowRadius = 10
         layer.shadowOffset = CGSize(width: 0, height: -2)
         layer.masksToBounds = false
     }
 
     func refreshAppearance() {
-        apply()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
         apply()
     }
 
@@ -100,7 +95,7 @@ class InsightSurfaceView: NSView, AppearanceRefreshable {
 }
 
 /// Small capsule label for kinds, partial periods and comparisons.
-final class InsightBadgeLabel: NSView, AppearanceRefreshable {
+final class InsightBadgeLabel: NSView {
     private let label = NSTextField(labelWithString: "")
     private let horizontalInset: CGFloat
     private let verticalInset: CGFloat
@@ -158,11 +153,6 @@ final class InsightBadgeLabel: NSView, AppearanceRefreshable {
         label.textColor = textColor
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshAppearance()
-    }
-
     override func layout() {
         super.layout()
         layer?.cornerRadius = bounds.height / 2
@@ -170,7 +160,7 @@ final class InsightBadgeLabel: NSView, AppearanceRefreshable {
 }
 
 /// Layer-backed rounded button with primary, secondary and quiet styles.
-final class InsightActionButton: NSButton, AppearanceRefreshable {
+final class InsightActionButton: NSButton {
     enum Style {
         case primary
         case secondary
@@ -218,11 +208,6 @@ final class InsightActionButton: NSButton, AppearanceRefreshable {
         applyAppearance()
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
     private func applyAppearance() {
         let color: NSColor
         switch style {
@@ -265,7 +250,7 @@ final class InsightActionButton: NSButton, AppearanceRefreshable {
 }
 
 /// Circular icon-only button used for period stepping.
-final class InsightIconButton: NSButton, AppearanceRefreshable {
+final class InsightIconButton: NSButton {
     override var isEnabled: Bool {
         didSet { applyAppearance() }
     }
@@ -296,11 +281,6 @@ final class InsightIconButton: NSButton, AppearanceRefreshable {
         applyAppearance()
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
     private func applyAppearance() {
         setLayerBackground(isEnabled ? InsightPalette.surface : InsightPalette.surfaceMuted)
         setLayerBorder(InsightPalette.border)
@@ -314,7 +294,7 @@ final class InsightIconButton: NSButton, AppearanceRefreshable {
 
 /// Menu-backed period picker that keeps the native menu behaviour with a
 /// custom quiet surface.
-final class InsightPeriodMenuButton: NSButton, AppearanceRefreshable {
+final class InsightPeriodMenuButton: NSButton {
     var onSelect: ((String) -> Void)?
     var menuItems: [InsightPeriodMenuItem] = []
     private var currentTitle = ""
@@ -363,11 +343,6 @@ final class InsightPeriodMenuButton: NSButton, AppearanceRefreshable {
         }
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshAppearance()
-    }
-
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
         return NSSize(width: max(118, base.width + 24), height: 30)
@@ -411,7 +386,7 @@ private final class MissingStateSymbolView: NSImageView {
 
 /// Shared missing-data state. It always offers the single `just replay`
 /// command so the archive and insights can be built together.
-final class InsightMissingStateView: NSView, AppearanceRefreshable {
+final class InsightMissingStateView: NSView {
     enum Style {
         case light
         case ink
@@ -542,8 +517,4 @@ final class InsightMissingStateView: NSView, AppearanceRefreshable {
         applyBoxColors()
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshAppearance()
-    }
 }

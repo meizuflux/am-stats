@@ -324,6 +324,36 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(positional.snapshotPath, "/tmp/third.json")
     }
 
+    // MARK: - Dark-only shell
+
+    func testSettingsSectionsExcludeAppearance() {
+        XCTAssertEqual(SettingsSection.allCases, [.general, .motion, .data, .diagnostics, .privacy])
+        XCTAssertEqual(SettingsSection.allCases.map(\.title), ["General", "Motion", "Data", "Diagnostics", "Privacy"])
+        XCTAssertFalse(SettingsSection.allCases.map(\.rawValue).contains("appearance"))
+        XCTAssertFalse(SettingsSection.allCases.map(\.title).contains("Appearance"))
+    }
+
+    @MainActor
+    func testSettingsWindowIsAlwaysDark() throws {
+        _ = NSApplication.shared
+        let (settings, defaults, suite) = makeSettings()
+        defer { cleanup(defaults, suite: suite) }
+        let store = DashboardStore.load(path: fixtureURL.path)
+        let controller = SettingsWindowController(store: store, settings: settings)
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertEqual(window.appearance?.name, .darkAqua)
+        XCTAssertTrue(window.effectiveAppearance.isDarkAppearance)
+        let toolbar = try XCTUnwrap(window.toolbar)
+        XCTAssertEqual(toolbar.items.count, 5)
+        XCTAssertFalse(toolbar.items.map(\.label).contains("Appearance"))
+        for section in SettingsSection.allCases {
+            controller.selectSection(section)
+            XCTAssertEqual(controller.selectedSection, section)
+            let content = try XCTUnwrap(window.contentView)
+            XCTAssertGreaterThan(content.frame.width, 0)
+        }
+    }
+
     @MainActor
     private func firstAmbiguousSubview(in view: NSView) -> NSView? {
         for subview in view.subviews {

@@ -57,7 +57,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
 }
 
 /// Compact editorial preview tiles for calendar Years and Listening eras.
-final class PeriodTile: NSButton, AppearanceRefreshable {
+final class PeriodTile: NSButton {
     private var bars = [Int64](repeating: 0, count: 18)
     private let heading: String
     private let caption: String
@@ -65,11 +65,6 @@ final class PeriodTile: NSButton, AppearanceRefreshable {
     private var recorded: Int64 = 0
     private let detail: String
     var selected = false { didSet { if oldValue != selected { needsDisplay = true } } }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
 
     init(period: ListeningPeriod, store: DashboardStore) {
         let first = CivilDate.fromDayNumber(period.days.lowerBound)
@@ -166,7 +161,7 @@ final class PeriodTile: NSButton, AppearanceRefreshable {
 }
 
 /// Borderless native sidebar destination button supporting expanded and icon-only states.
-final class SidebarItemButton: NSButton, AppearanceRefreshable {
+final class SidebarItemButton: NSButton {
     let section: HistorySection
     private let iconView = NSImageView()
     private let captionLabel = NSTextField(labelWithString: "")
@@ -321,11 +316,6 @@ final class SidebarItemButton: NSButton, AppearanceRefreshable {
         CATransaction.commit()
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
-    }
-
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
@@ -375,7 +365,7 @@ final class SidebarItemButton: NSButton, AppearanceRefreshable {
 }
 
 /// Compact collapsible native sidebar replacing the crowded top segmented bar.
-final class HistoryNavigation: NSView, AppearanceRefreshable {
+final class HistoryNavigation: NSView {
     static let expandedWidth: CGFloat = 192
     static let collapsedWidth: CGFloat = 56
     static let sectionTitles = HistorySection.allCases.map(\.title)

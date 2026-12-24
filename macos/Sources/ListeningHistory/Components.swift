@@ -19,11 +19,6 @@ final class BrandBadgeView: NSView {
         NSSize(width: 24, height: 24)
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let rect = bounds
@@ -65,7 +60,7 @@ final class BrandBadgeView: NSView {
 
 // MARK: - Pill Label
 
-final class PillBadgeView: NSView, AppearanceRefreshable {
+final class PillBadgeView: NSView {
     private let label = NSTextField(labelWithString: "")
 
     init(text: String) {
@@ -97,11 +92,6 @@ final class PillBadgeView: NSView, AppearanceRefreshable {
         applyAppearance()
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
     private func applyAppearance() {
         let appearance = effectiveAppearance
         layer?.backgroundColor = appearance.resolvedCGColor(Theme.raspberryTint)
@@ -116,7 +106,7 @@ final class PillBadgeView: NSView, AppearanceRefreshable {
 
 // MARK: - Active Filter Chip (Clickable NSButton)
 
-final class FilterChipButton: NSButton, AppearanceRefreshable {
+final class FilterChipButton: NSButton {
     private var isHovered = false
     private var isPressed = false
     private var trackingArea: NSTrackingArea?
@@ -162,11 +152,6 @@ final class FilterChipButton: NSButton, AppearanceRefreshable {
         updateAppearance()
         contentTintColor = Theme.raspberryDeep
         applyTitle()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshAppearance()
     }
 
     override var intrinsicContentSize: NSSize {
@@ -254,7 +239,7 @@ final class FilterChipButton: NSButton, AppearanceRefreshable {
 
 // MARK: - Quiet Action Button
 
-final class AccentButton: NSButton, AppearanceRefreshable {
+final class AccentButton: NSButton {
     var activeStyle = false {
         didSet { if oldValue != activeStyle { updateAppearance() } }
     }
@@ -292,11 +277,6 @@ final class AccentButton: NSButton, AppearanceRefreshable {
     }
 
     func refreshAppearance() {
-        updateAppearance()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
         updateAppearance()
     }
 
@@ -418,11 +398,6 @@ final class LegendSwatchView: NSView {
         case .solidBar: return NSSize(width: 8, height: 8)
         case .dashedLine: return NSSize(width: 14, height: 4)
         }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -590,7 +565,7 @@ final class QuietMetricView: NSView {
 }
 
 /// Thin 1px horizontal or vertical hairline separator.
-final class HairlineView: NSView, AppearanceRefreshable {
+final class HairlineView: NSView {
     enum Axis { case horizontal, vertical }
     private let axis: Axis
     private let color: NSColor
@@ -612,11 +587,6 @@ final class HairlineView: NSView, AppearanceRefreshable {
     required init?(coder: NSCoder) { fatalError() }
 
     func refreshAppearance() {
-        applyAppearance()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
         applyAppearance()
     }
 

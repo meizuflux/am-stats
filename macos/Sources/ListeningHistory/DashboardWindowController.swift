@@ -93,7 +93,7 @@ final class DashboardWindowController: NSWindowController {
     let donutChartView = MetalDonutChartView()
 
     // Compact top utility strip controls
-    private let utilityBar = AppearanceAwareLayerView()
+    private let utilityBar = LayerSurfaceView()
     private let spanLabel = NSTextField(labelWithString: "")
     private let subtitleTail = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
@@ -139,7 +139,7 @@ final class DashboardWindowController: NSWindowController {
     // Genre section
     private let genreSubtitleLabel = NSTextField(labelWithString: "")
     private let genreRowsStack = NSStackView()
-    private let genreNoteBox = AppearanceAwareLayerView()
+    private let genreNoteBox = LayerSurfaceView()
     private let genreNoteLabel = NSTextField(wrappingLabelWithString: "")
     private var genreRowViews: [GenreRowView] = []
 
@@ -179,7 +179,7 @@ final class DashboardWindowController: NSWindowController {
     private(set) var discoveryView: DiscoveryView?
     private(set) var libraryView: LibraryInsightsView?
 
-    private let detailContainer = AppearanceAwareLayerView()
+    private let detailContainer = LayerSurfaceView()
     private var erasHost: NSView?
     private var insightsHost: NSView?
     private var replayHost: NSView?
@@ -204,16 +204,14 @@ final class DashboardWindowController: NSWindowController {
         )
         window.title = "Listening History"
         window.backgroundColor = Theme.canvas
+        DarkAppearance.apply(to: window)
         window.isReleasedWhenClosed = false
         NativeChrome.configureWindow(window)
         let initialContentFrame = window.contentView?.frame
             ?? NSRect(origin: .zero, size: window.frame.size)
-        let appearanceRoot = AppearanceAwareLayerView(frame: initialContentFrame)
+        let appearanceRoot = LayerSurfaceView(frame: initialContentFrame)
         appearanceRoot.autoresizingMask = [.width, .height]
         appearanceRoot.backgroundColorProvider = { Theme.canvas }
-        appearanceRoot.onAppearanceChange = { [weak window] in
-            window?.backgroundColor = Theme.canvas
-        }
         window.contentView = appearanceRoot
         appearanceRoot.frame = initialContentFrame
         window.center()
@@ -254,23 +252,11 @@ final class DashboardWindowController: NSWindowController {
             name: .appSettingsDidChange,
             object: nil
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(appearanceDidChange(_:)),
-            name: .appearanceDidChange,
-            object: nil
-        )
-        AppearanceSupport.installRelay(on: window)
-        refreshAppearance()
+        applyInitialDarkAppearance()
     }
 
-    @objc private func appearanceDidChange(_ notification: Notification) {
-        refreshAppearance()
-    }
-
-    /// Re-resolves every controller-owned dynamic layer color and refreshes
-    /// custom charts/sections after a live light/dark appearance switch.
-    func refreshAppearance() {
+    /// Applies the fixed dark layer colors once after the window hierarchy exists.
+    private func applyInitialDarkAppearance() {
         guard let window else { return }
         window.backgroundColor = Theme.canvas
         if let content = window.contentView, content.layer != nil {
@@ -292,11 +278,11 @@ final class DashboardWindowController: NSWindowController {
         navigation.refreshAppearance()
         barChartView.refreshAppearance()
         donutChartView.refreshAppearance()
-        (dayDetailView as? AppearanceRefreshable)?.refreshAppearance()
+        dayDetailView.refreshAppearance()
         erasView?.refreshAppearance()
         insightsView?.refreshAppearance()
-        (statisticsView as? AppearanceRefreshable)?.refreshAppearance()
-        (discoveryView as? AppearanceRefreshable)?.refreshAppearance()
+        statisticsView?.refreshAppearance()
+        discoveryView?.refreshAppearance()
     }
 
     deinit {
@@ -672,7 +658,7 @@ final class DashboardWindowController: NSWindowController {
         // Secondary section hosts fill the full detail container (no dashboard utility bar).
         let erasHost = NSView()
         let insightsHost = NSView()
-        let replayHost = AppearanceAwareLayerView()
+        let replayHost = LayerSurfaceView()
         replayHost.backgroundColorProvider = { InsightPalette.ink }
         let statisticsHost = NSView()
         let discoveryHost = NSView()

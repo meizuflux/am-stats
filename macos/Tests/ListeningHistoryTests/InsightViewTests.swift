@@ -221,7 +221,7 @@ final class InsightViewTests: XCTestCase {
         func snapshot(_ view: NSView, size: NSSize, name: String) throws {
             let (window, _) = InsightTestSupport.host(view, size: size)
             defer { window.close() }
-            window.appearance = NSAppearance(named: .aqua)
+            window.appearance = NSAppearance(named: .darkAqua)
             view.layoutSubtreeIfNeeded()
             view.displayIfNeeded()
             guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
@@ -390,7 +390,7 @@ final class InsightViewTests: XCTestCase {
             let view = InsightsView(archive: archive, insights: insights, sourcePath: "/tmp/dashboard.json")
             let (window, _) = InsightTestSupport.host(view, size: size)
             defer { window.close() }
-            window.appearance = NSAppearance(named: .aqua)
+            window.appearance = NSAppearance(named: .darkAqua)
             view.layoutSubtreeIfNeeded()
             view.displayIfNeeded()
             guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }

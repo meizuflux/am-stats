@@ -1,18 +1,6 @@
 import AppKit
 import QuartzCore
 
-// Resolve dynamic semantic colors against a view's current appearance so
-// layer-backed colors update live when the system or app appearance changes.
-private extension NSColor {
-    func libraryCGColor(for appearance: NSAppearance) -> CGColor {
-        var resolved = cgColor
-        appearance.performAsCurrentDrawingAppearance {
-            resolved = self.cgColor
-        }
-        return resolved
-    }
-}
-
 // MARK: - Copy command button
 
 @MainActor
@@ -60,16 +48,10 @@ private final class LibraryCopyButton: NSButton {
             .font: InsightType.system(11.5, .semibold),
             .foregroundColor: color
         ])
-        let appearance = effectiveAppearance
-        layer?.borderColor = Theme.hairline.libraryCGColor(for: appearance)
+        layer?.borderColor = Theme.hairline.cgColor
         layer?.backgroundColor = (copied ? InsightPalette.violetSoft : InsightPalette.surface)
-            .libraryCGColor(for: appearance)
+            .cgColor
         invalidateIntrinsicContentSize()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyState(copied: copiedState)
     }
 
     @objc private func copyText() {
@@ -235,21 +217,15 @@ final class LibraryMissingStateView: NSView {
     }
 
     private func applyAppearance() {
-        let appearance = effectiveAppearance
-        layer?.backgroundColor = InsightPalette.ivory.libraryCGColor(for: appearance)
-        iconWell.layer?.backgroundColor = InsightPalette.violetSoft.libraryCGColor(for: appearance)
+        layer?.backgroundColor = InsightPalette.ivory.cgColor
+        iconWell.layer?.backgroundColor = InsightPalette.violetSoft.cgColor
         commandBox.layer?.backgroundColor = InsightPalette.violetSoft
             .withAlphaComponent(0.75)
-            .libraryCGColor(for: appearance)
+            .cgColor
         card.fillColor = InsightPalette.surface
         card.borderColor = Theme.hairline
         card.needsDisplay = true
         needsDisplay = true
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -273,11 +249,6 @@ final class LibraryBarView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
 
     override func draw(_ dirtyRect: NSRect) {
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -462,16 +433,9 @@ final class LibraryBadgeView: NSView {
     }
 
     private func applyAppearance() {
-        let appearance = effectiveAppearance
         layer?.backgroundColor = (isFavorite ? InsightPalette.violetSoft : InsightPalette.surfaceMuted)
-            .libraryCGColor(for: appearance)
+            .cgColor
         textLabel.textColor = isFavorite ? InsightPalette.violetDeep : InsightPalette.secondary
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-        needsDisplay = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -789,13 +753,7 @@ final class LibraryMetricTile: NSView {
     private func applyTileAppearance() {
         layer?.backgroundColor = InsightPalette.surfaceMuted
             .withAlphaComponent(0.72)
-            .libraryCGColor(for: effectiveAppearance)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyTileAppearance()
-        needsDisplay = true
+            .cgColor
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -912,10 +870,6 @@ final class LibraryOverlapBarView: NSView {
         }
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
 }
 
 // MARK: - Library section view
@@ -1042,7 +996,7 @@ final class LibraryInsightsView: NSView {
     }
 
     private func applyRootAppearance() {
-        layer?.backgroundColor = InsightPalette.ivory.libraryCGColor(for: effectiveAppearance)
+        layer?.backgroundColor = InsightPalette.ivory.cgColor
         needsDisplay = true
     }
 
@@ -1056,15 +1010,6 @@ final class LibraryInsightsView: NSView {
         listeningNoteBox.fillColor = InsightPalette.violetSoft.withAlphaComponent(0.55)
         listeningNoteBox.borderColor = .clear
         listeningNoteBox.needsDisplay = true
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        if insights == nil {
-            applyRootAppearance()
-        } else {
-            applyAppearance()
-        }
     }
 
     required init?(coder: NSCoder) { fatalError() }

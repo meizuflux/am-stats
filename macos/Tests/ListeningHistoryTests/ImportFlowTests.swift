@@ -915,7 +915,7 @@ final class WelcomeImportViewTests: XCTestCase {
         XCTAssertEqual(opened.first?.kind, .snapshot)
     }
 
-    func testOnboardingViewsResolveColorsForLightAndDarkAppearances() throws {
+    func testOnboardingViewsUseFixedDarkColorsRegardlessOfAppearance() throws {
         let light = try XCTUnwrap(NSAppearance(named: .aqua))
         let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
 
@@ -926,24 +926,24 @@ final class WelcomeImportViewTests: XCTestCase {
             }
             return description
         }
-        XCTAssertNotEqual(
-            resolvedDescription(OnboardingPalette.errorText, in: light),
-            resolvedDescription(OnboardingPalette.errorText, in: dark)
-        )
-        XCTAssertNotEqual(
-            resolvedDescription(OnboardingPalette.errorBackground, in: light),
-            resolvedDescription(OnboardingPalette.errorBackground, in: dark)
-        )
+        for color in [OnboardingPalette.errorText, OnboardingPalette.errorBackground,
+                      OnboardingPalette.errorBorder, OnboardingPalette.successText,
+                      OnboardingPalette.failureText] {
+            XCTAssertEqual(resolvedDescription(color, in: light), resolvedDescription(color, in: dark))
+        }
+        XCTAssertEqual(OnboardingPalette.errorBackground, NSColor(hex: 0x3B211E))
+        XCTAssertEqual(OnboardingPalette.successText, NSColor(hex: 0x6FD69A))
 
         let welcome = WelcomeView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
         welcome.setState(.error("Something went wrong."))
         welcome.appearance = light
-        welcome.viewDidChangeEffectiveAppearance()
-        let welcomeLight = String(describing: welcome.errorBox.layer?.backgroundColor)
+        welcome.layoutSubtreeIfNeeded()
+        let welcomeAqua = welcome.errorBox.layer?.backgroundColor
         welcome.appearance = dark
-        welcome.viewDidChangeEffectiveAppearance()
-        let welcomeDark = String(describing: welcome.errorBox.layer?.backgroundColor)
-        XCTAssertNotEqual(welcomeLight, welcomeDark)
+        welcome.layoutSubtreeIfNeeded()
+        let welcomeDark = welcome.errorBox.layer?.backgroundColor
+        XCTAssertEqual(welcomeAqua, OnboardingPalette.errorBackground.cgColor)
+        XCTAssertEqual(welcomeAqua, welcomeDark)
 
         let importView = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
         importView.configure(
@@ -954,25 +954,15 @@ final class WelcomeImportViewTests: XCTestCase {
         importView.setStep(ImportProgress(index: 0, total: 1, stepID: "dashboard", stepTitle: "Dashboard + days", isOptional: false))
         importView.apply(.failed(message: "The Dashboard + days step failed.", details: "exit 1"))
         importView.appearance = light
-        importView.viewDidChangeEffectiveAppearance()
-        let rowLight = String(describing: importView.stepRows[0].layer?.backgroundColor)
-        let errorBoxLight = String(describing: importView.errorBox.layer?.backgroundColor)
+        importView.layoutSubtreeIfNeeded()
+        let rowAqua = String(describing: importView.stepRows[0].layer?.backgroundColor)
+        let errorAqua = String(describing: importView.errorBox.layer?.backgroundColor)
         importView.appearance = dark
-        importView.viewDidChangeEffectiveAppearance()
-        let rowDark = String(describing: importView.stepRows[0].layer?.backgroundColor)
-        let errorBoxDark = String(describing: importView.errorBox.layer?.backgroundColor)
-        XCTAssertNotEqual(rowLight, rowDark)
-        XCTAssertNotEqual(errorBoxLight, errorBoxDark)
-        // Theme text/surface tokens resolve through the current effective
-        // appearance (the app-wide dark-theme branch makes them dynamic).
-        XCTAssertNotEqual(
-            resolvedDescription(OnboardingPalette.successText, in: light),
-            resolvedDescription(OnboardingPalette.successText, in: dark)
-        )
-        XCTAssertNotEqual(
-            resolvedDescription(OnboardingPalette.failureText, in: light),
-            resolvedDescription(OnboardingPalette.failureText, in: dark)
-        )
+        importView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(rowAqua, String(describing: importView.stepRows[0].layer?.backgroundColor))
+        XCTAssertEqual(errorAqua, String(describing: importView.errorBox.layer?.backgroundColor))
+        XCTAssertEqual(importView.errorBox.layer?.backgroundColor, OnboardingPalette.errorBackground.cgColor)
+        XCTAssertEqual(importView.errorLabel.textColor, OnboardingPalette.errorText)
     }
 
     func testImportViewStateTransitionsAndCallbacks() throws {

@@ -5,19 +5,19 @@ import QuartzCore
 // Surface, border, and iris accent colors pull from InsightPalette so views
 // stay seamlessly aligned with the borderless iris-accented shell.
 private enum DiscoveryTone {
-    static let mutedInk = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
-    static let secondaryInk = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
+    static let mutedInk = NSColor(hex: 0xA9A7B4)
+    static let secondaryInk = NSColor(hex: 0xC0BEC9)
     static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.65) }
-    static let meterTrack = NSColor.adaptive(light: 0xECEAE6, dark: 0x30303A)
+    static let meterTrack = NSColor(hex: 0x30303A)
     static let rowTint = InsightPalette.surfaceMuted
-    static let successText = NSColor.adaptive(light: 0x2B7A4B, dark: 0x7BD69F)
-    static let successFill = NSColor.adaptive(light: 0xEAF6EE, dark: 0x1C3226)
+    static let successText = NSColor(hex: 0x7BD69F)
+    static let successFill = NSColor(hex: 0x1C3226)
 }
 
 // MARK: - Copy command feedback button
 
 @MainActor
-private final class DiscoveryCopyButton: NSButton, AppearanceRefreshable {
+private final class DiscoveryCopyButton: NSButton {
     private let textToCopy: String
     private let idleTitle: String
     private var resetWorkItem: DispatchWorkItem?
@@ -91,7 +91,7 @@ private final class DiscoveryCopyButton: NSButton, AppearanceRefreshable {
 // MARK: - Missing discovery state
 
 @MainActor
-final class DiscoveryMissingStateView: NSView, AppearanceRefreshable {
+final class DiscoveryMissingStateView: NSView {
     static let discoveryCommand = DiscoveryPresentation.missingCommand
 
     let titleText: String
@@ -261,7 +261,7 @@ private enum DiscoverySymbols {
 }
 
 @MainActor
-final class DiscoverySeedResultButton: NSButton, AppearanceRefreshable {
+final class DiscoverySeedResultButton: NSButton {
     private(set) var track: DiscoveryTrack
     private var contentIndent: CGFloat = 6
     private var isCurrentSeed = false
@@ -514,7 +514,7 @@ private final class DiscoveryPillButtonCell: NSButtonCell {
 // MARK: - Expandable version group header
 
 @MainActor
-final class DiscoverySeedGroupButton: NSButton, AppearanceRefreshable {
+final class DiscoverySeedGroupButton: NSButton {
     let group: DiscoverySearchGroup
     let isExpanded: Bool
     private let containsSelectedSeed: Bool
@@ -644,7 +644,7 @@ final class DiscoverySeedGroupButton: NSButton, AppearanceRefreshable {
 // MARK: - Quick-start suggestion pill
 
 @MainActor
-private final class DiscoveryStarterPillButton: NSButton, AppearanceRefreshable {
+private final class DiscoveryStarterPillButton: NSButton {
     let track: DiscoveryTrack
 
     override func highlight(_ flag: Bool) {
@@ -695,7 +695,7 @@ private final class DiscoveryStarterPillButton: NSButton, AppearanceRefreshable 
 // MARK: - Ranked neighbor row
 
 @MainActor
-final class DiscoveryNeighborRowView: NSView, AppearanceRefreshable {
+final class DiscoveryNeighborRowView: NSView {
     private(set) var neighbor: DiscoveryResolvedNeighbor
     private(set) var rank: Int
     let rankLabel = NSTextField(labelWithString: "")
@@ -922,7 +922,7 @@ final class DiscoveryNeighborRowView: NSView, AppearanceRefreshable {
 // MARK: - Discovery view
 
 @MainActor
-final class DiscoveryView: NSView, NSSearchFieldDelegate, AppearanceRefreshable {
+final class DiscoveryView: NSView, NSSearchFieldDelegate {
     let sourcePath: String?
     private(set) var archive: DiscoveryArchive?
     private let searchIndex: DiscoverySearchIndex?

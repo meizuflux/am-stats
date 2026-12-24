@@ -34,14 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var executablePath: String? { Bundle.main.executableURL?.path }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let settings = AppSettings.shared
-        AppearanceSupport.apply(options.appearance ?? settings.appearance, to: NSApp)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(appSettingsDidChange(_:)),
-            name: .appSettingsDidChange,
-            object: nil
-        )
+        DarkAppearance.apply(to: NSApp)
         repoRoot = RepoRootResolver.resolve(
             environment: ProcessInfo.processInfo.environment,
             cwd: cwd,
@@ -57,12 +50,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
-    }
-
-    @objc private func appSettingsDidChange(_ notification: Notification) {
-        guard options.appearance == nil,
-              let changed = notification.object as? AppSettings, changed === AppSettings.shared else { return }
-        AppearanceSupport.apply(changed.appearance, to: NSApp)
     }
 
     // MARK: - Launch routing
@@ -210,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
             window.title = title
             window.backgroundColor = Theme.canvas
+            DarkAppearance.apply(to: window)
             window.minSize = NSSize(width: 860, height: 640)
             window.isReleasedWhenClosed = false
             window.center()
@@ -669,6 +657,7 @@ if let parseError = options.parseError {
 }
 
 if options.verify {
+    DarkAppearance.apply(to: NSApplication.shared)
     let snapshotURL: URL
     do {
         snapshotURL = try runImportPipelineHeadless(options: options, force: false, toStdout: false)
@@ -745,7 +734,7 @@ if let captureDir = options.captureDir {
     }
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
-    AppearanceSupport.apply(options.appearance ?? .light, to: app)
+    DarkAppearance.apply(to: app)
     let store = DashboardStore.load(path: snapshotURL.path)
     if let err = store.loadError {
         fputs("ERROR: \(err)\n", stderr)
@@ -779,6 +768,7 @@ if options.importOnly {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
+DarkAppearance.apply(to: app)
 let delegate = AppDelegate(options: options)
 app.delegate = delegate
 app.run()

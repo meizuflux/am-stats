@@ -87,20 +87,6 @@ final class ReplayView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool { true }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        repaintForAppearance(in: self)
-    }
-
-    /// Dynamic palette colors resolve at draw time; repaint every custom-drawn
-    /// descendant so light/dark switches update the whole deck without rebuilding.
-    private func repaintForAppearance(in view: NSView) {
-        view.needsDisplay = true
-        for subview in view.subviews {
-            repaintForAppearance(in: subview)
-        }
-    }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {

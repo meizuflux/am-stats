@@ -81,11 +81,6 @@ final class AlbumArtView: NSView {
 
     override var intrinsicContentSize: NSSize { NSSize(width: 44, height: 44) }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        if artwork == nil { needsDisplay = true }
-    }
-
     private static func sanitizedMonogram(_ value: String) -> String {
         let letters = value.uppercased().filter { $0.isLetter || $0.isNumber }
         return String(letters.prefix(2))
@@ -150,8 +145,8 @@ final class AlbumArtView: NSView {
         }
         context.restoreGraphicsState()
 
-        // Hairline edge keeps light artwork readable on light surfaces.
-        NSColor.separatorColor.withAlphaComponent(0.35).setStroke()
+        // Hairline edge keeps artwork readable on dark surfaces.
+        Theme.borderSubtle.withAlphaComponent(0.65).setStroke()
         let border = cornerPath(in: bounds.insetBy(dx: 0.5, dy: 0.5))
         border.lineWidth = 1
         border.stroke()
@@ -159,12 +154,11 @@ final class AlbumArtView: NSView {
 
     private func drawPlaceholder(in rect: NSRect) {
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let seed = _monogram.unicodeScalars.reduce(0) { (($0 &* 31) &+ Int($1.value)) & 0xFFFF }
         let hue = CGFloat(seed % 360) / 360
         // Opaque tonal fill in every mode; no materials or transparency needed.
         let saturation: CGFloat = reduceTransparency ? 0.30 : 0.38
-        let brightness: CGFloat = isDark ? 0.34 : 0.86
+        let brightness: CGFloat = 0.34
         let fill = NSColor(
             calibratedHue: hue,
             saturation: saturation,
@@ -178,9 +172,7 @@ final class AlbumArtView: NSView {
         let side = min(rect.width, rect.height)
         let fontSize = max(9, min(side * 0.36, 64))
         let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
-        let textColor = isDark
-            ? NSColor(calibratedWhite: 0.96, alpha: 1)
-            : NSColor(calibratedWhite: 0.18, alpha: 1)
+        let textColor = NSColor(calibratedWhite: 0.96, alpha: 1)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: textColor,

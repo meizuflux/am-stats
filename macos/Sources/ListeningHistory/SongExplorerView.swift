@@ -3,25 +3,25 @@ import QuartzCore
 
 // Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF, #F5F4F0, #F7F7F3)
 private enum ExplorerTone {
-    static let mutedInk = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
-    static let secondaryInk = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
+    static let mutedInk = NSColor(hex: 0xA9A7B4)
+    static let secondaryInk = NSColor(hex: 0xC0BEC9)
     static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.65) }
     static let detailSurface = InsightPalette.surfaceMuted
-    static let listSurface = NSColor.adaptive(light: 0xFCFCFA, dark: 0x1A1A20)
+    static let listSurface = NSColor(hex: 0x1A1A20)
     static let rowHover = InsightPalette.surfaceHover
-    static let inactiveSelection = NSColor.adaptive(light: 0xEAE8E2, dark: 0x2B2B34)
-    static let barTrack = NSColor.adaptive(light: 0xE7E5DF, dark: 0x30303A)
+    static let inactiveSelection = NSColor(hex: 0x2B2B34)
+    static let barTrack = NSColor(hex: 0x30303A)
     static let barPeak = InsightPalette.violet
-    static let barNormal = NSColor.adaptive(light: 0x5B3FD9, dark: 0x9C8CFF, lightAlpha: 0.5, darkAlpha: 0.75)
+    static let barNormal = NSColor(hex: 0x9C8CFF, alpha: 0.75)
     static let peakPill = InsightPalette.violetSoft
-    static let neutralPill = NSColor.adaptive(light: 0xEAE9E4, dark: 0x2C2C35)
-    static let successText = NSColor.adaptive(light: 0x2B7A4B, dark: 0x7BD69F)
-    static let successFill = NSColor.adaptive(light: 0xEAF6EE, dark: 0x1C3226)
+    static let neutralPill = NSColor(hex: 0x2C2C35)
+    static let successText = NSColor(hex: 0x7BD69F)
+    static let successFill = NSColor(hex: 0x1C3226)
 }
 
 // MARK: - Copy path button
 
-private final class ExplorerCopyButton: NSButton, AppearanceRefreshable {
+private final class ExplorerCopyButton: NSButton {
     private let textToCopy: String
     private var resetWorkItem: DispatchWorkItem?
     private var copiedState = false
@@ -94,7 +94,7 @@ private final class ExplorerCopyButton: NSButton, AppearanceRefreshable {
 
 // MARK: - Table cells
 
-final class SongListCellView: NSTableCellView, AppearanceRefreshable {
+final class SongListCellView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("SongListCellView")
 
     let titleLabel = NSTextField(labelWithString: "")
@@ -234,7 +234,7 @@ final class SongTableRowView: NSTableRowView {
     }
 }
 
-final class SongMonthRowView: NSView, AppearanceRefreshable {
+final class SongMonthRowView: NSView {
     private let monthLabel = NSTextField(labelWithString: "")
     private let playsLabel = NSTextField(labelWithString: "")
     private let skipsLabel = NSTextField(labelWithString: "")

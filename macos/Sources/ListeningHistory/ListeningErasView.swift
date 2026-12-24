@@ -3,13 +3,13 @@ import AppKit
 // MARK: - Local accessible tokens (>= 4.5:1 contrast on #FFFFFF, #FCFCFA, #F3F2EE)
 
 private enum EraTone {
-    static let secondaryInk = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
-    static let mutedInk = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
+    static let secondaryInk = NSColor(hex: 0xC0BEC9)
+    static let mutedInk = NSColor(hex: 0xA9A7B4)
     static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.75) }
     static let hairlineSoft = InsightPalette.borderSubtle
-    static let meterTrack = NSColor.adaptive(light: 0xECEAE6, dark: 0x30303A)
-    static let meterStrong = NSColor.adaptive(light: 0xC6C3CE, dark: 0x55555F)
-    static let tileFill = NSColor.adaptive(light: 0xF7F6F2, dark: 0x22222A)
+    static let meterTrack = NSColor(hex: 0x30303A)
+    static let meterStrong = NSColor(hex: 0x55555F)
+    static let tileFill = NSColor(hex: 0x22222A)
     static var rowHover: NSColor { InsightPalette.surfaceHover }
 
     // Semantic confidence tones (all text >= 4.5:1 on fill)
@@ -18,36 +18,36 @@ private enum EraTone {
     static let highBorder = InsightPalette.violetBorder
     static let highStripe = InsightPalette.violet
 
-    static let mediumText = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
-    static let mediumFill = NSColor.adaptive(light: 0xF2F1EC, dark: 0x28282F)
-    static let mediumBorder = NSColor.adaptive(light: 0xDCD9D0, dark: 0x3C3C46)
-    static let mediumStripe = NSColor.adaptive(light: 0x7E7C88, dark: 0xA6A4B2)
+    static let mediumText = NSColor(hex: 0xC0BEC9)
+    static let mediumFill = NSColor(hex: 0x28282F)
+    static let mediumBorder = NSColor(hex: 0x3C3C46)
+    static let mediumStripe = NSColor(hex: 0xA6A4B2)
 
-    static let lowText = NSColor.adaptive(light: 0x8A4B12, dark: 0xF0B25E)
-    static let lowFill = NSColor.adaptive(light: 0xFFF2E6, dark: 0x3A2B18)
-    static let lowBorder = NSColor.adaptive(light: 0xF0D1B0, dark: 0x5A4326)
-    static let lowStripe = NSColor.adaptive(light: 0xC67A30, dark: 0xE0A24A)
+    static let lowText = NSColor(hex: 0xF0B25E)
+    static let lowFill = NSColor(hex: 0x3A2B18)
+    static let lowBorder = NSColor(hex: 0x5A4326)
+    static let lowStripe = NSColor(hex: 0xE0A24A)
 
-    static let unknownText = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
-    static let unknownFill = NSColor.adaptive(light: 0xF3F2EE, dark: 0x24242B)
-    static let unknownBorder = NSColor.adaptive(light: 0xE2E0D8, dark: 0x383842)
-    static let unknownBar = NSColor.adaptive(light: 0x8E8C96, dark: 0xA5A3AF)
+    static let unknownText = NSColor(hex: 0xA9A7B4)
+    static let unknownFill = NSColor(hex: 0x24242B)
+    static let unknownBorder = NSColor(hex: 0x383842)
+    static let unknownBar = NSColor(hex: 0xA5A3AF)
 
     // Semantic driver tones (all text >= 4.5:1 on fill and white)
-    static let risingText = NSColor.adaptive(light: 0x1E6B45, dark: 0x7BD69F)
-    static let risingFill = NSColor.adaptive(light: 0xEAF5EE, dark: 0x1C3226)
-    static let risingBorder = NSColor.adaptive(light: 0xC7E5D3, dark: 0x2F5A40)
-    static let risingBar = NSColor.adaptive(light: 0x2E8B57, dark: 0x4EBE7C)
+    static let risingText = NSColor(hex: 0x7BD69F)
+    static let risingFill = NSColor(hex: 0x1C3226)
+    static let risingBorder = NSColor(hex: 0x2F5A40)
+    static let risingBar = NSColor(hex: 0x4EBE7C)
 
-    static let fallingText = NSColor.adaptive(light: 0x9E3B33, dark: 0xFF9A8F)
-    static let fallingFill = NSColor.adaptive(light: 0xFCEEEB, dark: 0x3A2220)
-    static let fallingBorder = NSColor.adaptive(light: 0xF0CCC6, dark: 0x5E3632)
-    static let fallingBar = NSColor.adaptive(light: 0xC45A4F, dark: 0xE5766B)
+    static let fallingText = NSColor(hex: 0xFF9A8F)
+    static let fallingFill = NSColor(hex: 0x3A2220)
+    static let fallingBorder = NSColor(hex: 0x5E3632)
+    static let fallingBar = NSColor(hex: 0xE5766B)
 
-    static let genreBar = NSColor.adaptive(light: 0x3E60B8, dark: 0x6C8FE8)
-    static let tealBar = NSColor.adaptive(light: 0x2D7E79, dark: 0x4FB3AE)
-    static let hatchStroke = NSColor.adaptive(light: 0xB4B2BE, dark: 0x6A6877, alpha: 0.55)
-    static let gapFill = NSColor.adaptive(light: 0xF4F3EF, dark: 0x24242B)
+    static let genreBar = NSColor(hex: 0x6C8FE8)
+    static let tealBar = NSColor(hex: 0x4FB3AE)
+    static let hatchStroke = NSColor(hex: 0x6A6877, alpha: 0.55)
+    static let gapFill = NSColor(hex: 0x24242B)
 
     static func confidenceStyle(for confidence: String?) -> (text: NSColor, fill: NSColor, border: NSColor, stripe: NSColor) {
         switch confidence?.lowercased() {
@@ -298,7 +298,7 @@ private final class EraCardView: InsightSurfaceView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-final class EraPillView: NSView, AppearanceRefreshable {
+final class EraPillView: NSView {
     private let label = NSTextField(labelWithString: "")
     private let dotView = NSView()
     private var lastTextColor: NSColor = EraTone.secondaryInk
@@ -1200,7 +1200,7 @@ final class EraCoveragePillRow: NSView {
 
 // MARK: - Selected Era Hero Card
 
-final class EraStatCellView: NSView, AppearanceRefreshable {
+final class EraStatCellView: NSView {
     private let dotView = NSView()
     private let captionLabel: NSTextField
     let valueLabel = NSTextField(labelWithString: "—")
@@ -1413,7 +1413,7 @@ final class EraHeroCardView: NSView {
 }
 
 /// Evenly spaced 4-column stat strip with subtle vertical dividers, switching to 2x2 when narrow.
-private final class EraUniformRowView: NSView, AppearanceRefreshable {
+private final class EraUniformRowView: NSView {
     private let items: [NSView]
     private let dividers: [NSView]
     private let dividerColor: NSColor
@@ -2149,7 +2149,7 @@ final class EraDriversCardView: NSView {
 
 // MARK: - Boundary Evidence & Uncertainty Card
 
-final class EraMetricTileView: NSView, AppearanceRefreshable {
+final class EraMetricTileView: NSView {
     let caption: String
     let valueLabel = NSTextField(labelWithString: "")
     let bar: EraProgressBarView
@@ -2291,7 +2291,7 @@ private final class EraResponsiveGridView: NSView {
     }
 }
 
-final class EraIntervalRowView: NSView, AppearanceRefreshable {
+final class EraIntervalRowView: NSView {
     let nameLabel = NSTextField(labelWithString: "")
     let rangeLabel = NSTextField(labelWithString: "")
     let metricKey: String
@@ -2344,7 +2344,7 @@ final class EraIntervalRowView: NSView, AppearanceRefreshable {
 
 }
 
-final class EraBoundaryUncertaintyCardView: NSView, AppearanceRefreshable {
+final class EraBoundaryUncertaintyCardView: NSView {
     private let card = EraCardView()
     private let boundaryHeading = makeEyebrowLabel("Boundary evidence")
     private let tilesGrid = EraResponsiveGridView(maxColumns: 4, minColumnWidth: 128, hSpacing: 10, vSpacing: 10)
@@ -2749,7 +2749,7 @@ final class EraTracksCardView: NSView {
 
 // MARK: - Era detail container
 
-final class EraDetailView: NSView, AppearanceRefreshable {
+final class EraDetailView: NSView {
     let heroCard = EraHeroCardView()
     let attributionCard = EraAttributionCardView()
     let artistDriversCard = EraDriversCardView(title: "Artist drivers vs prior era", category: "Artist")
@@ -2848,7 +2848,7 @@ final class EraDetailView: NSView, AppearanceRefreshable {
 
 // MARK: - Listening eras surface
 
-final class ListeningErasView: NSView, AppearanceRefreshable {
+final class ListeningErasView: NSView {
     let report: ListeningErasReport
     let scrollView = NSScrollView()
     let document = FlippedView()

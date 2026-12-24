@@ -249,6 +249,12 @@ final class MotionSettler {
             return
         }
         isAnimating = true
+        Timer.scheduledTimer(withTimeInterval: duration + 0.05, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == token else { return }
+                self.settle()
+            }
+        }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = duration
             context.timingFunction = Motion.timingFunction(curve)
