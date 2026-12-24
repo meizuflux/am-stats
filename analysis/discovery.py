@@ -13,7 +13,10 @@ establish preference, intent, or a causal recommendation.
 
 Labels are resolved from exact normalized (Title, Album) library rows keyed by
 the same opaque track key used by the event table. A key with conflicting
-display labels is rejected rather than guessed; blank artists stay null.
+title/artist display labels is rejected rather than guessed; blank artists
+stay null. The album label is included alongside title/artist so same-title
+versions on different albums remain distinguishable in the UI without merging
+track IDs; an inconsistent display album for one key stays null.
 Neighbors are restricted to included (label-resolved) track IDs.
 
 Working memory/time are bounded by ``max_tracks`` embedding rows,
@@ -73,6 +76,7 @@ class DiscoveryError(Exception):
 class TrackLabel:
     title: str
     artist: str | None
+    album: str | None = None
 
 
 def _validate_options(
@@ -104,8 +108,10 @@ def resolve_labels(track_rows: Iterable[Any]) -> tuple[dict[str, TrackLabel], di
     Rows are matched with the same exact normalized (Title, Album) key as
     ``events.track_key``. Multiple identical display rows are consistent; any
     conflicting (title, artist) display pair for one key rejects that key.
+    The display album is returned when consistent across rows for that key and
+    is null otherwise, without rejecting the resolved title/artist.
     """
-    candidates: dict[str, Counter[tuple[str, str | None]]] = {}
+    candidates: dict[str, Counter[tuple[str, str | None, str | None]]] = {}
     counts = Counter(
         {
             "library_rows": 0,
@@ -127,14 +133,18 @@ def resolve_labels(track_rows: Iterable[Any]) -> tuple[dict[str, TrackLabel], di
             counts["missing_title_or_album"] += 1
             continue
         artist = library.clean_display(row.get("Artist")) or None
-        candidates.setdefault(key, Counter())[(title, artist)] += 1
+        album_label = album or None
+        candidates.setdefault(key, Counter())[(title, artist, album_label)] += 1
 
     labels: dict[str, TrackLabel] = {}
     for key in sorted(candidates):
         choices = candidates[key]
-        if len(choices) == 1:
-            (title, artist), _count = next(iter(choices.items()))
-            labels[key] = TrackLabel(title=title, artist=artist)
+        identities = {(title, artist) for title, artist, _album in choices}
+        if len(identities) == 1:
+            title, artist = next(iter(identities))
+            albums = {album for _title, _artist, album in choices}
+            album_label = next(iter(albums)) if len(albums) == 1 else None
+            labels[key] = TrackLabel(title=title, artist=artist, album=album_label)
             counts["resolved_keys"] += 1
             if sum(choices.values()) > 1:
                 counts["consistent_duplicate_keys"] += 1
@@ -205,6 +215,7 @@ def _neighbor_payload(
             "id": track_id,
             "title": labels[track_id].title,
             "artist": labels[track_id].artist,
+            "album": labels[track_id].album,
             "neighbors": neighbors_by_id[track_id],
         }
         for track_id in included_ids
