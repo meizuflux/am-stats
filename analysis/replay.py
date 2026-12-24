@@ -261,7 +261,7 @@ def load_json_zip(path: Path) -> list[dict[str, Any]]:
             members.sort(key=lambda item: (item.filename.startswith("__MACOSX"), -item.file_size))
             with archive.open(members[0]) as handle:
                 data = json.load(handle)
-    except (zipfile.BadZipFile, OSError, json.JSONDecodeError) as exc:
+    except (zipfile.BadZipFile, OSError, json.JSONDecodeError, UnicodeError, RecursionError, TypeError, ValueError) as exc:
         raise ReplayError("Could not read Library Tracks JSON archive") from exc
     if not isinstance(data, list):
         raise ReplayError("Library Tracks JSON must be an array")
@@ -704,8 +704,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         archive = build_archive(args.input)
         destination = write_json_atomic(args.output, archive)
-    except (ReplayError, OSError, ValueError, csv.Error, zipfile.BadZipFile) as exc:
-        print(f"replay.py: error: {exc}", file=sys.stderr)
+    except (ReplayError, OSError, UnicodeError, RecursionError, TypeError, ValueError, csv.Error, zipfile.BadZipFile) as exc:
+        if isinstance(exc, ReplayError):
+            print(f"replay.py: error: {exc}", file=sys.stderr)
+        elif isinstance(exc, (OSError,)):
+            print(f"replay.py: error: I/O error ({exc.strerror or 'I/O error'})", file=sys.stderr)
+        else:
+            print("replay.py: error: Could not parse export input", file=sys.stderr)
         return 1
     print(format_summary(archive, destination))
     return 0

@@ -62,13 +62,17 @@ written under ignored ``analysis/local/eras.json`` and ``eras.md``.
 from __future__ import annotations
 
 import argparse
+import csv
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
 import json
 import math
+import os
 import random
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -2168,11 +2172,45 @@ def run_analysis(
     return report
 
 
+def _write_outputs_atomic(outputs: list[tuple[Path, str]]) -> None:
+    """Stage all outputs as unique same-directory temps, then replace."""
+    planned: list[tuple[Path, str]] = []
+    try:
+        for path, content in outputs:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists() and path.is_dir():
+                raise IsADirectoryError(f"Output path is a directory: {path.name}")
+            descriptor, temp_name = tempfile.mkstemp(
+                prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+            )
+            planned.append((path, temp_name))
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+        replaced: list[Path] = []
+        try:
+            for path, temp_name in planned:
+                os.replace(temp_name, path)
+                replaced.append(path)
+        except BaseException:
+            for path in replaced:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
+    except BaseException:
+        for _, temp_name in planned:
+            try:
+                os.unlink(temp_name)
+            except FileNotFoundError:
+                pass
+        raise
+
+
 def _atomic_write(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(path)
+    _write_outputs_atomic([(path, content)])
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -2190,14 +2228,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = run_analysis(
             segment_list, cfg, include_sensitivity=not args.skip_sensitivity
         )
-    except (ErasError, ValueError, OSError) as exc:
+        prefix = Path(args.output_prefix)
+        json_path = prefix.with_suffix(".json")
+        md_path = prefix.with_suffix(".md")
+        json_text = json.dumps(report, indent=2, sort_keys=False) + "\n"
+        md_text = render_markdown(report)
+        _write_outputs_atomic([(json_path, json_text), (md_path, md_text)])
+    except (ErasError, events.EventsError) as exc:
         print(f"eras: {exc}", file=sys.stderr)
         return 2
-    prefix = Path(args.output_prefix)
-    json_path = prefix.with_suffix(".json")
-    md_path = prefix.with_suffix(".md")
-    _atomic_write(json_path, json.dumps(report, indent=2, sort_keys=False) + "\n")
-    _atomic_write(md_path, render_markdown(report))
+    except zipfile.BadZipFile:
+        print("eras: Input archive is not a valid zip file", file=sys.stderr)
+        return 2
+    except UnicodeError:
+        print("eras: Input contains invalid text encoding", file=sys.stderr)
+        return 2
+    except csv.Error:
+        print("eras: CSV parse error", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        detail = exc.strerror or "I/O error"
+        print(f"eras: {detail}", file=sys.stderr)
+        return 2
+    except (OverflowError, ValueError):
+        print("eras: Input contains an out-of-range value", file=sys.stderr)
+        return 2
+    except (TypeError, KeyError, AttributeError):
+        print("eras: Input format is invalid", file=sys.stderr)
+        return 2
     val = report["validation"]
     prim = report["primary"]
     boundaries = ", ".join(b["start_monday"] for b in prim["boundaries"]) or "none"
