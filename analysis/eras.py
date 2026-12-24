@@ -80,6 +80,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import event_cache  # noqa: E402
 import private_io  # noqa: E402
 import events  # noqa: E402
 import sessions  # noqa: E402
@@ -552,12 +553,65 @@ def _segment_cost(
     return max(0.0, 0.5 * (q_sum - norm_s / n))
 
 
-def penalized_segmentation(
+_ERA_KEY_IDS: dict[str, int] = {}
+_ERA_DENSE_CACHE: dict[int, tuple[Any, list[tuple[int, float]]]] = {}
+
+
+def _dense_items(items: list[tuple[str, float]]) -> list[tuple[int, float]]:
+    cached = _ERA_DENSE_CACHE.get(id(items))
+    if cached is not None and cached[0] is items:
+        return cached[1]
+    converted: list[tuple[int, float]] = []
+    key_ids = _ERA_KEY_IDS
+    for key, x in items:
+        idx = key_ids.get(key)
+        if idx is None:
+            idx = len(key_ids) + 1
+            key_ids[key] = idx
+        converted.append((idx, x))
+    if len(_ERA_DENSE_CACHE) > 4096:
+        _ERA_DENSE_CACHE.clear()
+    _ERA_DENSE_CACHE[id(items)] = (items, converted)
+    return converted
+
+
+def _build_cost_matrix(
+    prepared: Sequence[tuple[list[tuple[str, float]], float]], min_len: int
+) -> list[list[float]]:
+    """Precompute clamped segment SSE costs for every valid start/end pair."""
+    n_weeks = len(prepared)
+    dense = [(_dense_items(items), norm2) for items, norm2 in prepared]
+    nkeys = len(_ERA_KEY_IDS) + 1
+    matrix: list[list[float]] = []
+    for i in range(n_weeks):
+        row = [0.0] * (n_weeks + 1)
+        sums = [0.0] * nkeys
+        norm_s = 0.0
+        q_sum = 0.0
+        for j in range(i + 1, n_weeks + 1):
+            items, norm2 = dense[j - 1]
+            q_sum += norm2
+            for idx, x in items:
+                old = sums[idx]
+                if old == 0.0:
+                    sums[idx] = x
+                    norm_s += x * x
+                else:
+                    sums[idx] = old + x
+                    norm_s += 2.0 * old * x + x * x
+            if j - i >= min_len:
+                cost = 0.5 * (q_sum - norm_s / (j - i))
+                row[j] = cost if cost > 0.0 else 0.0
+        matrix.append(row)
+    return matrix
+
+
+def _segmentation_from_costs(
+    matrix: Sequence[Sequence[float]],
     prepared: Sequence[tuple[list[tuple[str, float]], float]],
     penalty: float,
     min_len: int,
 ) -> dict[str, Any] | None:
-    """Optimal penalized partition with every segment at least min_len weeks."""
     n_weeks = len(prepared)
     if min_len < 1 or n_weeks < min_len:
         return None
@@ -570,27 +624,13 @@ def penalized_segmentation(
             continue
         if i > 0 and i < min_len:
             continue
-        sums: dict[str, float] = {}
-        norm_s = 0.0
-        q_sum = 0.0
         add_penalty = 0.0 if i == 0 else penalty
-        for j in range(i + 1, n_weeks + 1):
-            items, norm2 = prepared[j - 1]
-            q_sum += norm2
-            for key, x in items:
-                old = sums.get(key)
-                if old is None:
-                    sums[key] = x
-                    norm_s += x * x
-                else:
-                    sums[key] = old + x
-                    norm_s += 2.0 * old * x + x * x
-            if j - i < min_len:
-                continue
-            cost = 0.5 * (q_sum - norm_s / (j - i))
-            if cost < 0.0:
-                cost = 0.0
-            candidate = dp[i] + cost + add_penalty
+        row = matrix[i] if i < n_weeks else None
+        if row is None:
+            continue
+        base = dp[i] + add_penalty
+        for j in range(i + min_len, n_weeks + 1):
+            candidate = base + row[j]
             if candidate < dp[j]:
                 dp[j] = candidate
                 prev[j] = i
@@ -608,7 +648,7 @@ def penalized_segmentation(
         cursor = p
     starts.reverse()
     ends.reverse()
-    costs = [_segment_cost(prepared, s, e) for s, e in zip(starts, ends)]
+    costs = [matrix[s][e] for s, e in zip(starts, ends)]
     return {
         "starts": tuple(starts),
         "ends": tuple(ends),
@@ -617,6 +657,19 @@ def penalized_segmentation(
         "n_eras": len(starts),
         "objective": dp[n_weeks],
     }
+
+
+def penalized_segmentation(
+    prepared: Sequence[tuple[list[tuple[str, float]], float]],
+    penalty: float,
+    min_len: int,
+) -> dict[str, Any] | None:
+    """Optimal penalized partition with every segment at least min_len weeks."""
+    n_weeks = len(prepared)
+    if min_len < 1 or n_weeks < min_len:
+        return None
+    matrix = _build_cost_matrix(prepared, min_len)
+    return _segmentation_from_costs(matrix, prepared, penalty, min_len)
 
 
 def _prefix_suffix_norm2(
@@ -765,10 +818,19 @@ def calibrate_penalty(
     penalty = start_penalty
     rounds: list[dict[str, Any]] = []
     false_rate = 1.0
+    min_len = config.min_era_weeks
+    matrices = [
+        _build_cost_matrix(sample, min_len)
+        if len(sample) >= min_len
+        else None
+        for sample in null_samples
+    ]
     for round_idx in range(config.null_max_rounds):
         false_breaks = 0
-        for sample in null_samples:
-            seg = penalized_segmentation(sample, penalty, config.min_era_weeks)
+        for sample, matrix in zip(null_samples, matrices):
+            if matrix is None:
+                continue
+            seg = _segmentation_from_costs(matrix, sample, penalty, min_len)
             if seg is not None and seg["n_eras"] > 1:
                 false_breaks += 1
         false_rate = false_breaks / reps
@@ -2191,19 +2253,90 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=EraConfig.seed)
     parser.add_argument("--skip-sensitivity", action="store_true")
     args = parser.parse_args(argv)
+    prefix = Path(args.output_prefix)
+    json_path = prefix.with_suffix(".json")
+    md_path = prefix.with_suffix(".md")
+    key = None
     try:
-        segment_list = events.load_events(Path(args.input))
+        import export_cache
+
+        try:
+            activity_dir = events.dashboard.locate_activity_dir(Path(args.input))
+            modules = [
+                sys.modules[__name__],
+                events,
+                events.dashboard,
+                events.history,
+                events.library,
+                events.segments,
+                events.dashboard.music_metadata,
+                sessions,
+                event_cache,
+            ]
+            key = export_cache.compute_key(
+                "eras",
+                1,
+                inputs=[
+                    ("play_activity", activity_dir / events.library.PLAY_ACTIVITY_CSV),
+                    ("tracks", activity_dir / events.library.TRACKS_ZIP),
+                    ("daily_tracks", activity_dir / events.library.DAILY_TRACKS_CSV),
+                ],
+                options={
+                    "input": str(args.input),
+                    "output_prefix": str(args.output_prefix),
+                    "seed": args.seed,
+                    "skip_sensitivity": bool(args.skip_sensitivity),
+                },
+                modules=modules,
+            )
+            cached = export_cache.load_cached(
+                "eras", 1, key, ["json", "md", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(json_path, cached["json"])
+                export_cache.write_atomic_bytes(md_path, cached["md"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except export_cache.CacheError:
+            key = None
+        segment_list = event_cache.load_events(Path(args.input))
         cfg = EraConfig(seed=args.seed)
         report = run_analysis(
             segment_list, cfg, include_sensitivity=not args.skip_sensitivity
         )
-        prefix = Path(args.output_prefix)
-        json_path = prefix.with_suffix(".json")
-        md_path = prefix.with_suffix(".md")
         json_text = json.dumps(report, indent=2, sort_keys=False) + "\n"
         md_text = render_markdown(report)
+        json_bytes = json_text.encode("utf-8")
+        md_bytes = md_text.encode("utf-8")
         _write_outputs_atomic([(json_path, json_text), (md_path, md_text)])
-    except (ErasError, events.EventsError) as exc:
+        val = report["validation"]
+        prim = report["primary"]
+        boundaries = ", ".join(b["start_monday"] for b in prim["boundaries"]) or "none"
+        stdout_text = "\n".join(
+            [
+                f"validation: segments {val['actual_segments']}/{val['expected_segments']} "
+                f"ms {val['actual_recorded_ms']}/{val['expected_recorded_ms']} matches={val['matches']}",
+                f"eligible plays={report['extraction']['eligible_plays']} "
+                f"excluded_over_24h={report['extraction']['over_24h_plays']}",
+                f"primary duration artist eras={prim['era_count']} blocks={len(prim['blocks'])} "
+                f"supported_weeks={prim['coverage']['supported_weeks']} boundaries={boundaries}",
+                f"sensitivity_runs={len(report['sensitivity'])}",
+                f"wrote {json_path} and {md_path}",
+            ]
+        ) + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "eras",
+                1,
+                key,
+                {
+                    "json": json_bytes,
+                    "md": md_bytes,
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
+    except (ErasError, events.EventsError, events.dashboard.DashboardError) as exc:
         print(f"eras: {exc}", file=sys.stderr)
         return 2
     except zipfile.BadZipFile:
@@ -2225,23 +2358,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (TypeError, KeyError, AttributeError):
         print("eras: Input format is invalid", file=sys.stderr)
         return 2
-    val = report["validation"]
-    prim = report["primary"]
-    boundaries = ", ".join(b["start_monday"] for b in prim["boundaries"]) or "none"
-    print(
-        f"validation: segments {val['actual_segments']}/{val['expected_segments']} "
-        f"ms {val['actual_recorded_ms']}/{val['expected_recorded_ms']} matches={val['matches']}"
-    )
-    print(
-        f"eligible plays={report['extraction']['eligible_plays']} "
-        f"excluded_over_24h={report['extraction']['over_24h_plays']}"
-    )
-    print(
-        f"primary duration artist eras={prim['era_count']} blocks={len(prim['blocks'])} "
-        f"supported_weeks={prim['coverage']['supported_weeks']} boundaries={boundaries}"
-    )
-    print(f"sensitivity_runs={len(report['sensitivity'])}")
-    print(f"wrote {json_path} and {md_path}")
     return 0
 
 

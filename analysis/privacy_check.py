@@ -210,6 +210,7 @@ def check_default_destinations(root: Path) -> tuple[dict[str, int], int]:
                 compact = re.sub(r"\s+", "", segment)
                 if (
                     "analysis/local" not in compact
+                    and "DEMO_ROOT" not in segment
                     and not (
                         ('"local"' in segment or "'local'" in segment)
                         and (

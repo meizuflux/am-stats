@@ -187,15 +187,32 @@ def _resolve_enriched(
     index: dict[str, Any],
     daily_index: dict[str, Any] | None,
     utc_date: str | None,
+    *,
+    title_key: str | None = None,
+    album_key: str | None = None,
 ) -> tuple[str | None, str | None, str, str, str | None, str | None]:
     """Mirror dashboard.py enrich-mode attribution for one qualifying row.
 
     Returns (artist, genre, artist_provenance, genre_provenance,
     baseline_artist, baseline_genre).
     """
-    status, _reason, artist_key, genre_key = library.classify_match(
-        song, album, index
-    )
+    if title_key is None:
+        title_key = library.normalize_text(song)
+    if album_key is None:
+        album_key = library.normalize_text(album)
+    if not title_key or not album_key:
+        status, artist_key, genre_key = "unmatched", "", ""
+    else:
+        candidates = index["by_key"].get((title_key, album_key))
+        if not candidates:
+            status, artist_key, genre_key = "unmatched", "", ""
+        else:
+            metadata_pairs = set(candidates)
+            if len(metadata_pairs) != 1:
+                status, artist_key, genre_key = "ambiguous", "", ""
+            else:
+                artist_key, genre_key = next(iter(metadata_pairs))
+                status = "unique"
     baseline_artist = (
         dashboard._display_or_none(index, "artist_display", artist_key)
         if status == "unique"
@@ -212,9 +229,7 @@ def _resolve_enriched(
     genre_prov = "library_exact" if genre is not None else None
 
     if status == "ambiguous":
-        candidates = index["by_key"].get(
-            (library.normalize_text(song), library.normalize_text(album)), []
-        )
+        candidates = index["by_key"].get((title_key, album_key), [])
         artist_keys = {pair[0] for pair in candidates}
         genre_keys = {pair[1] for pair in candidates}
         if len(artist_keys) == 1:
@@ -235,9 +250,15 @@ def _resolve_enriched(
                                 genre_prov = "library_artist_consistent"
 
     if artist is None:
-        recovered_artist, _outcome = dashboard.lookup_daily_artist(
-            daily_index, utc_date, song
-        )
+        recovered_artist = None
+        if (
+            daily_index is not None
+            and daily_index.get("available")
+            and utc_date
+            and title_key
+        ):
+            lookup_key = (utc_date, title_key)
+            recovered_artist = daily_index.get("artists", {}).get(lookup_key)
         if recovered_artist is not None:
             artist = recovered_artist
             artist_prov = "daily_tracks_utc_date_title"
@@ -384,7 +405,7 @@ def load_events_with_report(
 
                 timestamp_raw = cell(raw_row, "Event Start Timestamp")
                 offset_raw = cell(raw_row, "UTC Offset In Seconds")
-                local_dt, time_status = dashboard.parse_local_event_start(
+                local_dt, start_dt, time_status = dashboard._parse_event_start(
                     timestamp_raw, offset_raw
                 )
                 if local_dt is None:
@@ -392,11 +413,9 @@ def load_events_with_report(
                     excluded_time_ms += duration_ms
                     excluded_time_reasons[time_status] += 1
                     continue
-                ts_status, start_dt = history.parse_utc_timestamp(timestamp_raw)
                 offset_status, offset_seconds = history.classify_offset(offset_raw)
                 if (
-                    ts_status != "ok"
-                    or start_dt is None
+                    start_dt is None
                     or offset_status != "valid"
                     or offset_seconds is None
                 ):  # pragma: no cover - dashboard invariant
@@ -409,6 +428,8 @@ def load_events_with_report(
 
                 song = library.clean_display(cell(raw_row, "Song Name"))
                 album = library.clean_display(cell(raw_row, "Album Name"))
+                title_key = library.normalize_text(song)
+                album_key = library.normalize_text(album)
                 (
                     artist,
                     genre,
@@ -416,7 +437,15 @@ def load_events_with_report(
                     genre_prov,
                     baseline_artist,
                     baseline_genre,
-                ) = _resolve_enriched(song, album, index, daily_index, utc_date)
+                ) = _resolve_enriched(
+                    song,
+                    album,
+                    index,
+                    daily_index,
+                    utc_date,
+                    title_key=title_key,
+                    album_key=album_key,
+                )
 
                 shuffle_raw = cell(raw_row, "Shuffle Play")
                 autoplay_raw = cell(raw_row, "Auto Play")
@@ -473,7 +502,11 @@ def load_events_with_report(
                 )
 
                 device = device_key(cell(raw_row, "Device Identifier"))
-                track = track_key(song, album)
+                track = (
+                    _hash_key("trk", title_key + "\x1f" + album_key)
+                    if title_key and album_key
+                    else None
+                )
                 context = context_label(cell(raw_row, "Container Type"))
                 item_type = item_type_label(cell(raw_row, "Item Type"))
                 if item_type is None:

@@ -126,6 +126,8 @@ class IncludedRow:
 
 def parse_nonnegative_int(raw: Any) -> int | None:
     text = "" if raw is None else str(raw).strip()
+    if text.isascii() and text.isdigit():
+        return int(text)
     if not NONNEG_INT_RE.match(text):
         return None
     try:
@@ -136,8 +138,9 @@ def parse_nonnegative_int(raw: Any) -> int | None:
 
 def parse_day(raw: Any) -> date | None:
     text = "" if raw is None else str(raw).strip()
-    if not DATE_RE.match(text):
-        return None
+    if len(text) != 8 or not (text.isascii() and text.isdigit()):
+        if not DATE_RE.match(text):
+            return None
     try:
         return date(int(text[:4]), int(text[4:6]), int(text[6:8]))
     except ValueError:
@@ -510,9 +513,47 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
+        import export_cache
+
+        key = None
+        destination = Path(args.output)
+        try:
+            csv_path = find_daily_tracks_csv(args.input)
+            key = export_cache.compute_key(
+                "statistics_export",
+                1,
+                inputs=[("daily_tracks", csv_path)],
+                options={
+                    "input": str(args.input),
+                    "output": str(args.output),
+                    "include_weekdays": bool(args.include_weekdays),
+                },
+                modules=[sys.modules[__name__], library],
+            )
+            cached = export_cache.load_cached(
+                "statistics_export", 1, key, ["json", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(destination, cached["json"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except export_cache.CacheError:
+            key = None
         _, stats = export_statistics(
             args.input, args.output, include_weekdays=args.include_weekdays
         )
+        stdout_text = format_summary(stats) + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "statistics_export",
+                1,
+                key,
+                {
+                    "json": Path(destination).read_bytes(),
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
     except StatisticsExportError as exc:
         print(f"statistics_export error: {exc}", file=sys.stderr)
         return 1
@@ -529,7 +570,6 @@ def main(argv: list[str] | None = None) -> int:
     except (OverflowError, ValueError, TypeError, KeyError):
         print("statistics_export error: Input contains a malformed value", file=sys.stderr)
         return 1
-    print(format_summary(stats))
     return 0
 
 

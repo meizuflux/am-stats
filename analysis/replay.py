@@ -76,11 +76,19 @@ class ReplayError(Exception):
     """Expected, user-facing Replay error without raw personal values."""
 
 
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
 def clean_display(value: Any) -> str:
     """Collapse whitespace and trim without changing wording."""
     if value is None:
         return ""
-    return re.sub(r"\s+", " ", str(value)).strip()
+    text = str(value)
+    if not text:
+        return ""
+    if _WHITESPACE_RE.search(text):
+        return _WHITESPACE_RE.sub(" ", text).strip()
+    return text
 
 
 def normalize_key(value: Any) -> str:
@@ -132,6 +140,13 @@ def parse_nonnegative_int(raw: Any) -> int | None:
     text = str(raw).strip()
     if not text:
         return None
+    if text.isascii():
+        if text.isdigit():
+            return int(text)
+        if len(text) > 1 and text[0] == "+" and text[1:].isdigit():
+            return int(text)
+        if len(text) > 1 and text[0] == "-" and text[1:].isdigit():
+            return None
     try:
         number = Decimal(text)
     except (InvalidOperation, ValueError):
@@ -160,6 +175,11 @@ def parse_offset_seconds(raw: Any) -> int | None:
     text = str(raw).strip()
     if not text:
         return None
+    if text.isascii():
+        digits = text[1:] if text[0] in "+-" else text
+        if digits.isdigit():
+            value = int(text)
+            return value if abs(value) <= MAX_ABS_OFFSET_SECONDS else None
     try:
         number = Decimal(text)
     except (InvalidOperation, ValueError):
@@ -450,32 +470,39 @@ def load_album_totals(play_activity_path: Path) -> dict[str, Counter[str]]:
         if any(name not in column_index for name in PLAY_ACTIVITY_REQUIRED_COLUMNS):
             raise ReplayError("Play Activity CSV is missing required columns")
 
-        def cell(row: list[str], name: str) -> str:
-            index = column_index[name]
-            if index >= len(row):
-                return ""
-            return row[index]
+        i_event = column_index["Event Type"]
+        i_media = column_index["Media Type"]
+        i_item = column_index["Item Type"]
+        i_duration = column_index["Play Duration Milliseconds"]
+        i_album = column_index["Album Name"]
+        i_start = column_index["Event Start Timestamp"]
+        i_offset = column_index["UTC Offset In Seconds"]
+        get_album = albums_by_period.__getitem__
 
         for row in reader:
-            if clean_display(cell(row, "Event Type")).upper() != "PLAY_END":
+            nrow = len(row)
+            if clean_display(row[i_event] if i_event < nrow else "").upper() != "PLAY_END":
                 continue
-            if clean_display(cell(row, "Media Type")).upper() != "AUDIO":
+            if clean_display(row[i_media] if i_media < nrow else "").upper() != "AUDIO":
                 continue
-            if clean_display(cell(row, "Item Type")).upper() != "ITUNES_STORE_CONTENT":
+            if clean_display(row[i_item] if i_item < nrow else "").upper() != "ITUNES_STORE_CONTENT":
                 continue
-            milliseconds = parse_positive_int(cell(row, "Play Duration Milliseconds"))
+            milliseconds = parse_positive_int(
+                row[i_duration] if i_duration < nrow else ""
+            )
             if milliseconds is None:
                 continue
-            album = clean_display(cell(row, "Album Name"))
+            album = clean_display(row[i_album] if i_album < nrow else "")
             if not album:
                 continue
             local_date = local_date_from_event(
-                cell(row, "Event Start Timestamp"), cell(row, "UTC Offset In Seconds")
+                row[i_start] if i_start < nrow else "",
+                row[i_offset] if i_offset < nrow else "",
             )
             if local_date is None:
                 continue
-            albums_by_period[local_date[:4]][album] += milliseconds
-            albums_by_period[local_date[:7]][album] += milliseconds
+            get_album(local_date[:4])[album] += milliseconds
+            get_album(local_date[:7])[album] += milliseconds
     return albums_by_period
 
 
@@ -685,8 +712,46 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        import export_cache
+
+        destination = Path(args.output)
+        key = None
+        try:
+            activity_dir = locate_activity_dir(args.input)
+            key = export_cache.compute_key(
+                "replay",
+                1,
+                inputs=[
+                    ("tracks", activity_dir / TRACKS_ZIP),
+                    ("daily_tracks", activity_dir / DAILY_TRACKS_CSV),
+                    ("play_activity", activity_dir / PLAY_ACTIVITY_CSV),
+                ],
+                options={"input": str(args.input), "output": str(args.output)},
+                modules=[sys.modules[__name__]],
+            )
+            cached = export_cache.load_cached(
+                "replay", 1, key, ["json", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(destination, cached["json"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except export_cache.CacheError:
+            key = None
         archive = build_archive(args.input)
         destination = write_json_atomic(args.output, archive)
+        stdout_text = format_summary(archive, destination) + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "replay",
+                1,
+                key,
+                {
+                    "json": Path(destination).read_bytes(),
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
     except (ReplayError, OSError, UnicodeError, RecursionError, TypeError, ValueError, csv.Error, zipfile.BadZipFile) as exc:
         if isinstance(exc, ReplayError):
             print(f"replay.py: error: {exc}", file=sys.stderr)
@@ -695,7 +760,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("replay.py: error: Could not parse export input", file=sys.stderr)
         return 1
-    print(format_summary(archive, destination))
     return 0
 
 
