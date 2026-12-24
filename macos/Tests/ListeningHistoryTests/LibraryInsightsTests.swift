@@ -876,6 +876,70 @@ final class LibraryInsightsViewTests: XCTestCase {
         XCTAssertNotNil(view.missingStateView)
         XCTAssertNil(LibraryInsights.load(beside: renamed.path))
     }
+    @MainActor
+    private func resolvedCGColor(_ color: NSColor, for appearance: NSAppearance) -> CGColor {
+        var result = color.cgColor
+        appearance.performAsCurrentDrawingAppearance {
+            result = color.cgColor
+        }
+        return result
+    }
+
+    @MainActor
+    func testAppearanceSwitchReappliesAdaptiveColorsWithoutRestart() throws {
+        let (view, window, dir) = try makeHostedView()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+
+        for appearance in [dark, light, dark] {
+            view.appearance = appearance
+            settle(view)
+            let effective = view.effectiveAppearance
+
+            // Root background and cards follow the effective appearance.
+            XCTAssertEqual(view.layer?.backgroundColor,
+                           resolvedCGColor(InsightPalette.ivory, for: effective))
+            XCTAssertEqual(view.growthCard.layer?.backgroundColor,
+                           resolvedCGColor(InsightPalette.surface, for: effective))
+            XCTAssertEqual(view.listeningNoteBox.layer?.backgroundColor,
+                           resolvedCGColor(InsightPalette.violetSoft.withAlphaComponent(0.55), for: effective))
+
+            // Custom layer-backed tiles and badges resolve dynamic colors on switch.
+            let tile = try XCTUnwrap(view.metricGrid.tiles.first)
+            XCTAssertEqual(tile.layer?.backgroundColor,
+                           resolvedCGColor(InsightPalette.surfaceMuted.withAlphaComponent(0.72), for: tile.effectiveAppearance))
+            let favoriteBadge = try XCTUnwrap(view.largestRows.first?.badgeLabels.first)
+            XCTAssertEqual(favoriteBadge.layer?.backgroundColor,
+                           resolvedCGColor(InsightPalette.violetSoft, for: favoriteBadge.effectiveAppearance))
+
+            // Custom-drawn bars repaint on appearance changes.
+            let bar = try XCTUnwrap(view.growthRows.first?.bar)
+            bar.needsDisplay = false
+            bar.viewDidChangeEffectiveAppearance()
+            XCTAssertTrue(bar.needsDisplay)
+            view.overlapBar.needsDisplay = false
+            view.overlapBar.viewDidChangeEffectiveAppearance()
+            XCTAssertTrue(view.overlapBar.needsDisplay)
+
+            // Layout remains intact after switching back and forth.
+            XCTAssertFalse(view.hasAmbiguousLayout)
+            XCTAssertFalse(view.document.hasAmbiguousLayout)
+            XCTAssertGreaterThan(view.growthRows.first?.bar.frame.width ?? 0, 100)
+        }
+
+        // Missing state also reapplies adaptive layer colors live.
+        let missingDir = try LibraryInsightsTestSupport.makeDirectory(json: nil)
+        defer { try? FileManager.default.removeItem(at: missingDir) }
+        let missing = LibraryInsightsView(snapshotPath: missingDir.appendingPathComponent("dashboard.json").path)
+        let (missingWindow, _) = InsightTestSupport.host(missing, size: NSSize(width: 900, height: 660))
+        defer { missingWindow.close() }
+        missing.appearance = dark
+        settle(missing)
+        XCTAssertEqual(missing.layer?.backgroundColor,
+                       resolvedCGColor(InsightPalette.ivory, for: missing.effectiveAppearance))
+        XCTAssertFalse(missing.hasAmbiguousLayout)
+    }
 }
 
 // MARK: - Sidebar / controller integration
