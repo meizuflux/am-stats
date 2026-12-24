@@ -32,6 +32,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 import library  # noqa: E402
+import music_metadata  # noqa: E402
 
 SCHEMA_VERSION = 1
 DEFAULT_INPUT = "temp"
@@ -73,11 +74,16 @@ ARTIST_PROVENANCE = (
     "library_exact",
     "library_artist_consistent",
     "daily_tracks_utc_date_title",
+    "music_library_snapshot",
+    "catalog_metadata",
     "unresolved",
 )
 GENRE_PROVENANCE = (
     "library_exact",
     "library_artist_consistent",
+    "daily_tracks_utc_date_title",
+    "music_library_snapshot",
+    "catalog_metadata",
     "unresolved",
 )
 RESIDUAL_REASONS = (
@@ -94,6 +100,18 @@ DAILY_FALLBACK_OUTCOMES = (
     "no_match",
     "unavailable",
     "missing_key",
+)
+METADATA_SOURCES = ("music_library", "catalog_metadata")
+METADATA_OUTCOMES = (
+    "matched",
+    "no_new_fields",
+    "collision",
+    "no_match",
+    "unavailable",
+    "missing_key",
+    "artist_conflict",
+    "genre_conflict",
+    "duration_conflict",
 )
 
 
@@ -373,6 +391,13 @@ def summarize_date_stats(
             outcome: _event_ms(totals, f"fallback:{outcome}")
             for outcome in DAILY_FALLBACK_OUTCOMES
         },
+        "metadataFallback": {
+            source: {
+                outcome: _event_ms(totals, f"meta:{source}:{outcome}")
+                for outcome in METADATA_OUTCOMES
+            }
+            for source in METADATA_SOURCES
+        },
         "unknown": {
             "artist": _event_ms(totals, "unknown_artist"),
             "genre": _event_ms(totals, "unknown_genre"),
@@ -430,6 +455,7 @@ def build_report_sidecar(report: dict[str, Any]) -> dict[str, Any]:
         "allTime": attribution.get("allTime", {}),
         "last30Days": attribution.get("last30Days", {}),
         "dailyTracksIndex": report.get("dailyTracks", {}),
+        "metadataRecovery": report.get("metadataRecovery", {}),
     }
 
 
@@ -480,6 +506,82 @@ def _display_or_none(index: dict[str, Any], display_map: str, key: str) -> str |
     return display or None
 
 
+def load_catalog_metadata(path: str | os.PathLike[str]) -> Any:
+    """Lazily load the optional catalog_metadata module and its index object."""
+    try:
+        import catalog_metadata as catalog_module
+    except ImportError:
+        raise DashboardError(
+            "catalog_metadata module is not available for --catalog-metadata"
+        ) from None
+    try:
+        metadata = catalog_module.load(Path(path))
+    except Exception:
+        raise DashboardError("Could not load catalog metadata") from None
+    if not callable(getattr(metadata, "lookup", None)):
+        raise DashboardError("Catalog metadata index does not provide lookup()")
+    return metadata
+
+
+def _catalog_lookup(
+    catalog_metadata: Any, utc_date: str, title: str, album: str, artist: str | None
+) -> tuple[str | None, str | None]:
+    try:
+        result = catalog_metadata.lookup(utc_date, title, album, artist)
+    except Exception:
+        raise DashboardError("Catalog metadata lookup failed") from None
+    if not isinstance(result, tuple) or len(result) != 2:
+        raise DashboardError("Catalog metadata lookup returned an invalid result")
+    recovered_artist, recovered_genre = result
+    for value in (recovered_artist, recovered_genre):
+        if value is not None and not isinstance(value, str):
+            raise DashboardError("Catalog metadata lookup returned an invalid result")
+    return (
+        library.clean_display(recovered_artist) or None,
+        library.clean_display(recovered_genre) or None,
+    )
+
+
+def _apply_catalog_lookup(
+    catalog_metadata: Any,
+    utc_date: str | None,
+    title: str,
+    album: str,
+    artist: str | None,
+    genre: str | None,
+) -> tuple[str | None, str | None, str]:
+    """Fill only missing fields from catalog lookup, rejecting contradictions."""
+    if (
+        not utc_date
+        or not library.normalize_text(title)
+        or not library.normalize_text(album)
+    ):
+        return artist, genre, "missing_key"
+    candidate_artist, candidate_genre = _catalog_lookup(
+        catalog_metadata, utc_date, title, album, artist
+    )
+    if artist is not None:
+        if candidate_artist is not None and (
+            library.normalize_text(candidate_artist)
+            != library.normalize_text(artist)
+        ):
+            return artist, genre, "artist_conflict"
+    if genre is not None and candidate_genre is not None and (
+        library.normalize_text(candidate_genre) != library.normalize_text(genre)
+    ):
+        return artist, genre, "genre_conflict"
+    if candidate_artist is None and candidate_genre is None:
+        return artist, genre, "no_match"
+    filled = False
+    if artist is None and candidate_artist is not None:
+        artist = candidate_artist
+        filled = True
+    if genre is None and candidate_genre is not None:
+        genre = candidate_genre
+        filled = True
+    return artist, genre, "matched" if filled else "no_new_fields"
+
+
 def stream_play_activity(
     csv_path: Path,
     index: dict[str, Any],
@@ -487,6 +589,8 @@ def stream_play_activity(
     enrich: bool = True,
     *,
     baseline: bool = False,
+    music_library: music_metadata.MusicLibraryIndex | None = None,
+    catalog_metadata: Any | None = None,
 ) -> tuple[dict[tuple[str, str | None, str | None], int], dict[str, Any]]:
     """Stream the Play Activity CSV into grouped millisecond totals plus audits.
 
@@ -535,6 +639,12 @@ def stream_play_activity(
     media_compared_events = 0
     over_media_events = 0
     over_media_excess_ms = 0
+
+    metadata_outcome_events: Counter[str] = Counter()
+    metadata_outcome_ms: Counter[str] = Counter()
+    metadata_recovered: dict[str, Counter[str]] = {
+        source: Counter() for source in METADATA_SOURCES
+    }
 
     match_events: Counter[str] = Counter()
     match_ms: Counter[str] = Counter()
@@ -686,6 +796,47 @@ def stream_play_activity(
                     artist = recovered_artist
                     artist_prov = "daily_tracks_utc_date_title"
 
+            metadata_outcomes: list[tuple[str, str]] = []
+            metadata_filled: list[tuple[str, str]] = []
+            if enrich and music_library is not None and (
+                artist is None or genre is None
+            ):
+                resolved_artist, resolved_genre, outcome = (
+                    music_library.resolve(
+                        song,
+                        album,
+                        known_artist=artist,
+                        known_genre=genre,
+                        play_duration_ms=duration_ms,
+                        media_duration_ms=media_ms,
+                    )
+                )
+                if artist is None and resolved_artist is not None:
+                    artist = resolved_artist
+                    artist_prov = "music_library_snapshot"
+                    metadata_filled.append(("music_library", "artist"))
+                if genre is None and resolved_genre is not None:
+                    genre = resolved_genre
+                    genre_prov = "music_library_snapshot"
+                    metadata_filled.append(("music_library", "genre"))
+                metadata_outcomes.append(("music_library", outcome))
+
+            if enrich and catalog_metadata is not None and (
+                artist is None or genre is None
+            ):
+                resolved_artist, resolved_genre, outcome = _apply_catalog_lookup(
+                    catalog_metadata, utc_date, song, album, artist, genre
+                )
+                if artist is None and resolved_artist is not None:
+                    artist = resolved_artist
+                    artist_prov = "catalog_metadata"
+                    metadata_filled.append(("catalog_metadata", "artist"))
+                if genre is None and resolved_genre is not None:
+                    genre = resolved_genre
+                    genre_prov = "catalog_metadata"
+                    metadata_filled.append(("catalog_metadata", "genre"))
+                metadata_outcomes.append(("catalog_metadata", outcome))
+
             if artist is None:
                 unknown_artist_events += 1
                 unknown_artist_ms += duration_ms
@@ -738,6 +889,21 @@ def stream_play_activity(
                 add_stat(stats, f"stratum:{stratum}:unknown_genre", duration_ms)
             if daily_outcome is not None:
                 add_stat(stats, f"fallback:{daily_outcome}", duration_ms)
+            for source, outcome in metadata_outcomes:
+                add_stat(stats, f"meta:{source}:{outcome}", duration_ms)
+                key = f"{source}:{outcome}"
+                metadata_outcome_events[key] += 1
+                metadata_outcome_ms[key] += duration_ms
+                counted_any = False
+                for filled_source, field in metadata_filled:
+                    if filled_source != source:
+                        continue
+                    metadata_recovered[source][field + "_events"] += 1
+                    metadata_recovered[source][field + "_ms"] += duration_ms
+                    if not counted_any:
+                        metadata_recovered[source]["any_events"] += 1
+                        metadata_recovered[source]["any_ms"] += duration_ms
+                        counted_any = True
 
     excluded_duration_rows = sum(
         duration_categories.get(category, 0)
@@ -828,12 +994,78 @@ def stream_play_activity(
                 },
             )
         ),
+        "metadataRecovery": {
+            "musicLibrary": {
+                "provided": music_library is not None,
+                "available": bool(
+                    music_library is not None and music_library.available
+                ),
+                "index": (
+                    dict(music_library.stats)
+                    if music_library is not None
+                    else music_metadata._empty_stats()
+                ),
+                "coverage": {
+                    outcome: {
+                        "events": metadata_outcome_events.get(
+                            f"music_library:{outcome}", 0
+                        ),
+                        "ms": metadata_outcome_ms.get(
+                            f"music_library:{outcome}", 0
+                        ),
+                    }
+                    for outcome in METADATA_OUTCOMES
+                },
+                "recovered": {
+                    field: {
+                        "events": metadata_recovered["music_library"].get(
+                            field + "_events", 0
+                        ),
+                        "ms": metadata_recovered["music_library"].get(
+                            field + "_ms", 0
+                        ),
+                    }
+                    for field in ("artist", "genre", "any")
+                },
+            },
+            "catalogMetadata": {
+                "provided": catalog_metadata is not None,
+                "available": catalog_metadata is not None,
+                "coverage": {
+                    outcome: {
+                        "events": metadata_outcome_events.get(
+                            f"catalog_metadata:{outcome}", 0
+                        ),
+                        "ms": metadata_outcome_ms.get(
+                            f"catalog_metadata:{outcome}", 0
+                        ),
+                    }
+                    for outcome in METADATA_OUTCOMES
+                },
+                "recovered": {
+                    field: {
+                        "events": metadata_recovered["catalog_metadata"].get(
+                            field + "_events", 0
+                        ),
+                        "ms": metadata_recovered["catalog_metadata"].get(
+                            field + "_ms", 0
+                        ),
+                    }
+                    for field in ("artist", "genre", "any")
+                },
+            },
+        },
     }
     return grouped, report
 
 
 def analyze_export(
-    input_path: str | os.PathLike[str], enrich: bool = True, *, baseline: bool = False
+    input_path: str | os.PathLike[str],
+    enrich: bool = True,
+    *,
+    baseline: bool = False,
+    music_library_path: str | os.PathLike[str] | None = None,
+    catalog_metadata_path: str | os.PathLike[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a local export and return (handoff_payload, aggregate_report)."""
     if baseline:
@@ -853,8 +1085,22 @@ def analyze_export(
     csv_path = activity_dir / library.PLAY_ACTIVITY_CSV
     if not csv_path.is_file():
         raise DashboardError("Play Activity CSV is missing from the export")
+    music_library = None
+    if enrich and music_library_path is not None:
+        try:
+            music_library = music_metadata.load(music_library_path)
+        except music_metadata.MusicMetadataError as exc:
+            raise DashboardError(str(exc)) from None
+    catalog_metadata = None
+    if enrich and catalog_metadata_path is not None:
+        catalog_metadata = load_catalog_metadata(catalog_metadata_path)
     grouped, report = stream_play_activity(
-        csv_path, index, daily_index=daily_index, enrich=enrich
+        csv_path,
+        index,
+        daily_index=daily_index,
+        enrich=enrich,
+        music_library=music_library,
+        catalog_metadata=catalog_metadata,
     )
 
     if not grouped or report["endDate"] is None:
@@ -939,6 +1185,8 @@ def format_summary(
             f"{part('library_exact')}; "
             f"{part('library_artist_consistent')}; "
             f"{part('daily_tracks_utc_date_title')}; "
+            f"{part('music_library_snapshot')}; "
+            f"{part('catalog_metadata')}; "
             f"residual={residual.get('events', 0)} ({residual.get('ms', 0)} ms)"
         )
 
@@ -1063,13 +1311,36 @@ def build_parser() -> argparse.ArgumentParser:
             "(default: enrich with conservative recovery)."
         ),
     )
+    parser.add_argument(
+        "--music-library",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Optional local music-library snapshot v1 JSON used after Daily "
+            "Tracks recovery to fill missing artist/genre fields."
+        ),
+    )
+    parser.add_argument(
+        "--catalog-metadata",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Optional catalog metadata file loaded lazily via "
+            "catalog_metadata.load(path) after local recovery."
+        ),
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        payload, report = analyze_export(args.input, enrich=not args.baseline)
+        payload, report = analyze_export(
+            args.input,
+            enrich=not args.baseline,
+            music_library_path=args.music_library,
+            catalog_metadata_path=args.catalog_metadata,
+        )
         destination = write_json_atomic(args.output, payload)
         report_destination = write_json_atomic(
             args.report if args.report is not None else report_path_for(args.output),
