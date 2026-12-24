@@ -59,31 +59,48 @@ final class ImportStepRow: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
     func setStatus(_ newStatus: ImportStepRowStatus) {
         status = newStatus
         switch newStatus {
         case .pending:
             indicatorLabel.stringValue = "○"
+        case .active:
+            indicatorLabel.stringValue = "●"
+        case .done:
+            indicatorLabel.stringValue = "✓"
+        case .failed:
+            indicatorLabel.stringValue = "✕"
+        case .skipped:
+            indicatorLabel.stringValue = "–"
+        }
+        applyAppearance()
+    }
+
+    func applyAppearance() {
+        wantsLayer = true
+        switch status {
+        case .pending:
             indicatorLabel.textColor = Theme.textTertiary
             titleLabel.textColor = Theme.textSecondary
             layer?.backgroundColor = NSColor.clear.cgColor
         case .active:
-            indicatorLabel.stringValue = "●"
             indicatorLabel.textColor = Theme.raspberry
             titleLabel.textColor = Theme.textPrimary
-            layer?.backgroundColor = Theme.raspberryTint.cgColor
+            layer?.backgroundColor = Theme.raspberryTint.onboardingCGColor(for: effectiveAppearance)
         case .done:
-            indicatorLabel.stringValue = "✓"
-            indicatorLabel.textColor = NSColor(hex: 0x2B7A4B)
+            indicatorLabel.textColor = OnboardingPalette.successText
             titleLabel.textColor = Theme.textPrimary
             layer?.backgroundColor = NSColor.clear.cgColor
         case .failed:
-            indicatorLabel.stringValue = "✕"
-            indicatorLabel.textColor = NSColor(hex: 0xB23A2E)
+            indicatorLabel.textColor = OnboardingPalette.failureText
             titleLabel.textColor = Theme.textPrimary
-            layer?.backgroundColor = NSColor(hex: 0xFFF1EF).cgColor
+            layer?.backgroundColor = OnboardingPalette.errorBackground.onboardingCGColor(for: effectiveAppearance)
         case .skipped:
-            indicatorLabel.stringValue = "–"
             indicatorLabel.textColor = Theme.textTertiary
             titleLabel.textColor = Theme.textTertiary
             layer?.backgroundColor = NSColor.clear.cgColor
@@ -156,12 +173,36 @@ final class ImportView: NSView {
         apply(.idle)
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        wantsLayer = true
+        layer?.backgroundColor = Theme.canvas.onboardingCGColor(for: effectiveAppearance)
+        errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.onboardingCGColor(for: effectiveAppearance)
+        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.onboardingCGColor(for: effectiveAppearance)
+        errorBox.layer?.borderWidth = 0.75
+        errorLabel.textColor = OnboardingPalette.errorText
+        errorDetailsLabel.textColor = OnboardingPalette.errorDetailText
+        titleLabel.textColor = Theme.textPrimary
+        subtitleLabel.textColor = Theme.textSecondary
+        statusLabel.textColor = Theme.textPrimary
+        logScrollView.backgroundColor = Theme.surfaceSubtle
+        logScrollView.layer?.backgroundColor = Theme.surfaceSubtle.onboardingCGColor(for: effectiveAppearance)
+        logTextView.textColor = Theme.textSecondary
+        cancelButton.contentTintColor = Theme.textPrimary
+        retryButton.bezelColor = Theme.raspberry
+        openFolderButton.contentTintColor = Theme.textPrimary
+        openDashboardButton.bezelColor = Theme.raspberry
+        for row in stepRows { row.applyAppearance() }
+    }
+
     private func build() {
         wantsLayer = true
-        layer?.backgroundColor = Theme.canvas.cgColor
 
         titleLabel.font = FontSupport.system(size: 26, weight: .semibold)
-        titleLabel.textColor = Theme.textPrimary
 
         subtitleLabel.font = FontSupport.system(size: 11.5)
         subtitleLabel.textColor = Theme.textSecondary
@@ -192,22 +233,17 @@ final class ImportView: NSView {
 
         // Error details
         errorBox.wantsLayer = true
-        errorBox.layer?.backgroundColor = NSColor(hex: 0xFFF1EF).cgColor
         errorBox.layer?.cornerRadius = 9
         errorBox.layer?.cornerCurve = .continuous
-        errorBox.layer?.borderWidth = 0.75
-        errorBox.layer?.borderColor = NSColor(hex: 0xE7B4AC).cgColor
         errorBox.translatesAutoresizingMaskIntoConstraints = false
         errorBox.isHidden = true
 
         errorLabel.font = FontSupport.system(size: 13, weight: .semibold)
-        errorLabel.textColor = NSColor(hex: 0x8C2F23)
         errorLabel.maximumNumberOfLines = 0
         errorLabel.isSelectable = true
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
 
         errorDetailsLabel.font = FontSupport.system(size: 11)
-        errorDetailsLabel.textColor = NSColor(hex: 0x6E3A33)
         errorDetailsLabel.maximumNumberOfLines = 0
         errorDetailsLabel.isSelectable = true
         errorDetailsLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -300,6 +336,7 @@ final class ImportView: NSView {
         ])
         contentStack.setCustomSpacing(18, after: stepsStack)
         contentStack.setCustomSpacing(14, after: errorBox)
+        applyAppearanceColors()
         apply(.idle)
     }
 
@@ -308,10 +345,7 @@ final class ImportView: NSView {
         button.controlSize = .large
         button.font = FontSupport.system(size: 13, weight: isPrimary ? .semibold : .medium)
         if isPrimary {
-            button.bezelColor = Theme.raspberry
             button.contentTintColor = .white
-        } else {
-            button.contentTintColor = Theme.textPrimary
         }
         button.setContentHuggingPriority(.required, for: .horizontal)
     }

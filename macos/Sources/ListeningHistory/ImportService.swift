@@ -94,19 +94,25 @@ enum RepoRootResolver {
         return fileManager.fileExists(atPath: url.appendingPathComponent("analysis/dashboard.py").path)
     }
 
-    static func walkUp(from start: URL) -> [URL] {
+    static func walkUp(from start: URL, maxDepth: Int = 512) -> [URL] {
         var result: [URL] = []
-        let startPath = start.path
-        var currentPath = startPath
+        var currentPath = start.path
         var isDir: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: currentPath, isDirectory: &isDir)
         if !exists || !isDir.boolValue {
             currentPath = (currentPath as NSString).deletingLastPathComponent
         }
-        while !currentPath.isEmpty {
-            result.append(URL(fileURLWithPath: currentPath))
-            let parent = (currentPath as NSString).deletingLastPathComponent
-            if parent == currentPath || parent.isEmpty { break }
+        var visited = Set<String>()
+        while !currentPath.isEmpty, result.count < maxDepth {
+            // Standardizing the string (not the URL) avoids Foundation's
+            // directory-URL trailing slash behavior that can keep producing
+            // `/..` parents at the filesystem root.
+            let normalized = (currentPath as NSString).standardizingPath
+            guard visited.insert(normalized).inserted else { break }
+            result.append(URL(fileURLWithPath: normalized))
+            if normalized == "/" { break }
+            let parent = (normalized as NSString).deletingLastPathComponent
+            if parent == normalized || parent.isEmpty { break }
             currentPath = parent
         }
         return result

@@ -276,6 +276,20 @@ final class ImportResolutionTests: XCTestCase {
         ))
     }
 
+    func testWalkUpAlwaysTerminatesAtRootAndIsBounded() {
+        let fromRoot = RepoRootResolver.walkUp(from: URL(fileURLWithPath: "/"))
+        XCTAssertEqual(fromRoot.map(\.path), ["/"])
+        let deep = RepoRootResolver.walkUp(from: URL(fileURLWithPath: "/a/b/c/d/e/f/g/h/i/j/k"))
+        XCTAssertEqual(deep.last?.path, "/")
+        XCTAssertLessThanOrEqual(deep.count, 512)
+        let relative = RepoRootResolver.walkUp(from: URL(fileURLWithPath: "relative/path"))
+        XCTAssertLessThanOrEqual(relative.count, 512)
+        // Non-existent start paths are trimmed to their parent before the walk.
+        let bounded = RepoRootResolver.walkUp(from: URL(fileURLWithPath: "/a/b/c/d/e"), maxDepth: 3)
+        XCTAssertEqual(bounded.count, 3)
+        XCTAssertEqual(bounded.map(\.path), ["/a/b/c/d", "/a/b/c", "/a/b"])
+    }
+
     func testPythonRunnerPrefersVenvThenUVAndFallbacks() throws {
         let repo = try makeFakeRepo(includeVenv: true)
         defer { try? FileManager.default.removeItem(at: repo) }
@@ -899,6 +913,66 @@ final class WelcomeImportViewTests: XCTestCase {
         view.recentRowButtons[1].performClick(nil)
         XCTAssertEqual(opened.first?.path, snapshot.path)
         XCTAssertEqual(opened.first?.kind, .snapshot)
+    }
+
+    func testOnboardingViewsResolveColorsForLightAndDarkAppearances() throws {
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+
+        func resolvedDescription(_ color: NSColor, in appearance: NSAppearance) -> String {
+            var description = ""
+            appearance.performAsCurrentDrawingAppearance {
+                description = String(describing: color.cgColor)
+            }
+            return description
+        }
+        XCTAssertNotEqual(
+            resolvedDescription(OnboardingPalette.errorText, in: light),
+            resolvedDescription(OnboardingPalette.errorText, in: dark)
+        )
+        XCTAssertNotEqual(
+            resolvedDescription(OnboardingPalette.errorBackground, in: light),
+            resolvedDescription(OnboardingPalette.errorBackground, in: dark)
+        )
+
+        let welcome = WelcomeView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
+        welcome.setState(.error("Something went wrong."))
+        welcome.appearance = light
+        welcome.viewDidChangeEffectiveAppearance()
+        let welcomeLight = String(describing: welcome.errorBox.layer?.backgroundColor)
+        welcome.appearance = dark
+        welcome.viewDidChangeEffectiveAppearance()
+        let welcomeDark = String(describing: welcome.errorBox.layer?.backgroundColor)
+        XCTAssertNotEqual(welcomeLight, welcomeDark)
+
+        let importView = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
+        importView.configure(
+            steps: [ImportView.Step(id: "dashboard", title: "Dashboard + days", isOptional: false)],
+            inputPath: "/tmp/export",
+            dataDir: "/tmp/data"
+        )
+        importView.setStep(ImportProgress(index: 0, total: 1, stepID: "dashboard", stepTitle: "Dashboard + days", isOptional: false))
+        importView.apply(.failed(message: "The Dashboard + days step failed.", details: "exit 1"))
+        importView.appearance = light
+        importView.viewDidChangeEffectiveAppearance()
+        let rowLight = String(describing: importView.stepRows[0].layer?.backgroundColor)
+        let errorBoxLight = String(describing: importView.errorBox.layer?.backgroundColor)
+        importView.appearance = dark
+        importView.viewDidChangeEffectiveAppearance()
+        let rowDark = String(describing: importView.stepRows[0].layer?.backgroundColor)
+        let errorBoxDark = String(describing: importView.errorBox.layer?.backgroundColor)
+        XCTAssertNotEqual(rowLight, rowDark)
+        XCTAssertNotEqual(errorBoxLight, errorBoxDark)
+        // Theme text/surface tokens resolve through the current effective
+        // appearance (the app-wide dark-theme branch makes them dynamic).
+        XCTAssertNotEqual(
+            resolvedDescription(OnboardingPalette.successText, in: light),
+            resolvedDescription(OnboardingPalette.successText, in: dark)
+        )
+        XCTAssertNotEqual(
+            resolvedDescription(OnboardingPalette.failureText, in: light),
+            resolvedDescription(OnboardingPalette.failureText, in: dark)
+        )
     }
 
     func testImportViewStateTransitionsAndCallbacks() throws {

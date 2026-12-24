@@ -33,7 +33,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var executablePath: String? { Bundle.main.executableURL?.path }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .aqua)
         repoRoot = RepoRootResolver.resolve(
             environment: ProcessInfo.processInfo.environment,
             cwd: cwd,
@@ -187,7 +186,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 defer: false
             )
             window.title = title
-            window.appearance = NSAppearance(named: .aqua)
             window.backgroundColor = Theme.canvas
             window.minSize = NSSize(width: 860, height: 640)
             window.isReleasedWhenClosed = false
@@ -712,7 +710,6 @@ if let captureDir = options.captureDir {
     }
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
-    NSApp.appearance = NSAppearance(named: .aqua)
     let store = DashboardStore.load(path: snapshotURL.path)
     if let err = store.loadError {
         fputs("ERROR: \(err)\n", stderr)

@@ -1,6 +1,39 @@
 import AppKit
 import QuartzCore
 
+// MARK: - Appearance-adaptive palette
+
+/// Dynamic colors for onboarding surfaces. Theme tokens are expected to be
+/// appearance-adaptive app-wide; layer colors are re-resolved whenever the
+/// effective appearance changes instead of snapshotting `.cgColor` once.
+enum OnboardingPalette {
+    static let errorBackground = dynamic(light: 0xFFF1EF, dark: 0x3B211E)
+    static let errorBorder = dynamic(light: 0xE7B4AC, dark: 0x7A3E36)
+    static let errorText = dynamic(light: 0x8C2F23, dark: 0xFFB4A8)
+    static let errorDetailText = dynamic(light: 0x6E3A33, dark: 0xE8B7AE)
+    static let successText = dynamic(light: 0x2B7A4B, dark: 0x6FD69A)
+    static let failureText = dynamic(light: 0xB23A2E, dark: 0xFF8A7A)
+
+    static func dynamic(light: UInt32, dark: UInt32) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return NSColor(hex: isDark ? dark : light)
+        }
+    }
+}
+
+extension NSColor {
+    /// Resolves a (possibly dynamic) color under the given appearance right
+    /// before assigning it to a CALayer, which cannot resolve dynamic colors itself.
+    func onboardingCGColor(for appearance: NSAppearance) -> CGColor {
+        var resolved = cgColor
+        appearance.performAsCurrentDrawingAppearance {
+            resolved = self.cgColor
+        }
+        return resolved
+    }
+}
+
 // MARK: - Recent sources
 
 enum RecentSourceKind: String, Codable, Sendable {
@@ -123,9 +156,34 @@ final class WelcomeView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        wantsLayer = true
+        layer?.backgroundColor = Theme.canvas.onboardingCGColor(for: effectiveAppearance)
+        errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.onboardingCGColor(for: effectiveAppearance)
+        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.onboardingCGColor(for: effectiveAppearance)
+        errorBox.layer?.borderWidth = 0.75
+        errorLabel.textColor = OnboardingPalette.errorText
+        titleLabel.textColor = Theme.textPrimary
+        subtitleLabel.textColor = Theme.textSecondary
+        privacyLabel.textColor = Theme.textTertiary
+        dropTitleLabel.textColor = Theme.textPrimary
+        dropDetailLabel.textColor = Theme.textSecondary
+        statusLabel.textColor = Theme.textSecondary
+        recentHeading.textColor = Theme.textSecondary
+        recentEmptyLabel.textColor = Theme.textTertiary
+        importButton.bezelColor = Theme.raspberry
+        openSnapshotButton.contentTintColor = Theme.textPrimary
+        existingLocalButton.contentTintColor = Theme.textPrimary
+        dropZone.applyAppearance()
+    }
+
     private func build() {
         wantsLayer = true
-        layer?.backgroundColor = Theme.canvas.cgColor
         translatesAutoresizingMaskIntoConstraints = true
 
         let brandRow = NSStackView()
@@ -159,11 +217,8 @@ final class WelcomeView: NSView {
         // Drop zone
         dropZone.translatesAutoresizingMaskIntoConstraints = false
         dropZone.wantsLayer = true
-        dropZone.layer?.backgroundColor = Theme.surface.cgColor
         dropZone.layer?.cornerRadius = 14
         dropZone.layer?.cornerCurve = .continuous
-        dropZone.layer?.borderWidth = 1.5
-        dropZone.layer?.borderColor = Theme.border.cgColor
         dropZone.heightAnchor.constraint(greaterThanOrEqualToConstant: 104).isActive = true
 
         dropTitleLabel.font = FontSupport.system(size: 14, weight: .semibold)
@@ -219,17 +274,13 @@ final class WelcomeView: NSView {
         statusLabel.maximumNumberOfLines = 0
 
         errorBox.wantsLayer = true
-        errorBox.layer?.backgroundColor = NSColor(hex: 0xFFF1EF).cgColor
         errorBox.layer?.cornerRadius = 9
         errorBox.layer?.cornerCurve = .continuous
-        errorBox.layer?.borderWidth = 0.75
-        errorBox.layer?.borderColor = NSColor(hex: 0xE7B4AC).cgColor
         errorBox.translatesAutoresizingMaskIntoConstraints = false
         errorBox.isHidden = true
         errorBox.setAccessibilityIdentifier("welcome.errorBox")
 
         errorLabel.font = FontSupport.system(size: 12.5)
-        errorLabel.textColor = NSColor(hex: 0x8C2F23)
         errorLabel.maximumNumberOfLines = 0
         errorLabel.isSelectable = true
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -289,6 +340,7 @@ final class WelcomeView: NSView {
         contentStack.setCustomSpacing(22, after: actions)
         contentStack.setCustomSpacing(18, after: recentStack)
         setContentHuggingPriority(.defaultLow, for: .vertical)
+        applyAppearanceColors()
         applyStateAppearance()
     }
 
@@ -296,8 +348,6 @@ final class WelcomeView: NSView {
         button.bezelStyle = .rounded
         button.controlSize = .large
         button.font = FontSupport.system(size: 13, weight: .semibold)
-        button.bezelColor = Theme.raspberry
-        button.contentTintColor = .white
         button.setContentHuggingPriority(.required, for: .horizontal)
     }
 
@@ -305,7 +355,6 @@ final class WelcomeView: NSView {
         button.bezelStyle = .rounded
         button.controlSize = .large
         button.font = FontSupport.system(size: 13, weight: .medium)
-        button.contentTintColor = Theme.textPrimary
         button.setContentHuggingPriority(.required, for: .horizontal)
     }
 
@@ -441,20 +490,31 @@ final class WelcomeView: NSView {
 @MainActor
 final class WelcomeDropZoneView: NSView {
     var isHighlighted = false {
-        didSet { updateAppearance() }
+        didSet { applyAppearance() }
     }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.cornerCurve = .continuous
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func updateAppearance() {
-        layer?.borderColor = (isHighlighted ? Theme.raspberry : Theme.border).cgColor
-        layer?.backgroundColor = (isHighlighted ? Theme.raspberryTint : Theme.surface).cgColor
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    func applyAppearance() {
+        wantsLayer = true
+        let borderColor = isHighlighted ? Theme.raspberry : Theme.border
+        let backgroundColor = isHighlighted ? Theme.raspberryTint : Theme.surface
+        layer?.borderColor = borderColor.onboardingCGColor(for: effectiveAppearance)
+        layer?.backgroundColor = backgroundColor.onboardingCGColor(for: effectiveAppearance)
         layer?.borderWidth = isHighlighted ? 2 : 1.5
     }
 }
