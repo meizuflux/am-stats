@@ -462,4 +462,56 @@ final class DiscoveryViewTests: XCTestCase {
             XCTAssertTrue(row.artistLabel.stringValue.contains("Night Drive"))
         }
     }
+
+    @MainActor
+    func testLongSeedResultTitleTruncatesInsideButtonBoundsWithFullTooltip() throws {
+        let longTitle = String(repeating: "An Extraordinarily Long Song Title That Keeps Going ", count: 6)
+        let longArtist = String(repeating: "A Very Long Artist Collective Name ", count: 5)
+        let archive = DiscoveryArchive(schemaVersion: 1, tracks: [
+            DiscoveryTrack(id: "long", title: longTitle, artist: longArtist, album: "Extended Deluxe Edition", neighbors: [])
+        ])
+        let dir = try DiscoveryTestSupport.makeDirectory(archive: archive)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let view = DiscoveryView(snapshotPath: dir.appendingPathComponent("dashboard.json").path)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        view.setSearchQuery("extraordinarily")
+
+        for size in [NSSize(width: 1140, height: 854), NSSize(width: 948, height: 800), NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
+            window.setContentSize(size)
+            window.contentView?.layoutSubtreeIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            view.document.layoutSubtreeIfNeeded()
+            let button = try XCTUnwrap(view.seedButtons.first)
+            let titleRect = try XCTUnwrap(button.cell?.titleRect(forBounds: button.bounds))
+            let attributed = button.attributedTitle
+            let attributedSize = attributed.size()
+
+            XCTAssertEqual(button.cell?.lineBreakMode, .byTruncatingTail)
+            XCTAssertEqual(button.cell?.wraps, false)
+            XCTAssertGreaterThanOrEqual(titleRect.minX, button.bounds.minX - 0.5)
+            XCTAssertLessThanOrEqual(titleRect.maxX, button.bounds.maxX + 0.5)
+            XCTAssertGreaterThan(titleRect.width, 100)
+            XCTAssertLessThanOrEqual(attributedSize.width, titleRect.width + 0.5, "Attributed title must fit inside title rect at \(size)")
+            XCTAssertLessThanOrEqual(attributedSize.width, button.bounds.width + 0.5)
+            let paragraph = attributed.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            XCTAssertEqual(paragraph?.lineBreakMode, .byTruncatingTail)
+            XCTAssertTrue(attributed.string.hasSuffix("…"), "Expected tail ellipsis for overflowing seed title")
+            let constrained = attributed.boundingRect(
+                with: CGSize(width: titleRect.width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            XCTAssertLessThanOrEqual(ceil(constrained.width), titleRect.width + 1)
+
+            // Full title + artist remain available via tooltip and accessibility.
+            let expectedTitle = longTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let expectedArtist = longArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tooltip = try XCTUnwrap(button.toolTip)
+            XCTAssertTrue(tooltip.contains(expectedTitle))
+            XCTAssertTrue(tooltip.contains(expectedArtist))
+            let axLabel = try XCTUnwrap(button.accessibilityLabel())
+            XCTAssertTrue(axLabel.contains(expectedTitle))
+            XCTAssertTrue(axLabel.contains(expectedArtist))
+        }
+    }
 }

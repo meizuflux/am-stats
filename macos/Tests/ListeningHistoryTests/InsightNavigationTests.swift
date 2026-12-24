@@ -104,7 +104,7 @@ final class InsightNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testOpenReplayAtCorrespondingPeriodAndReplaceInstanceOnEntry() throws {
+    func testOpenReplayAtCorrespondingPeriodAndCacheInstanceOnEntry() throws {
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
@@ -121,36 +121,47 @@ final class InsightNavigationTests: XCTestCase {
         XCTAssertEqual(nav.currentSection, .replay)
         XCTAssertTrue(scroll.isHidden)
         XCTAssertTrue(nav.artist.isHidden)
-        let firstReplay = try XCTUnwrap(controller.replayView)
-        XCTAssertTrue(firstReplay is ReplayView)
+        let firstReplay = try XCTUnwrap(controller.replayView as? ReplayView)
         XCTAssertEqual(controller.activeReplayInitialPeriod, "2024-02")
+        XCTAssertEqual(firstReplay.selectedPeriodKey, "2024-02")
         let replayHost = try XCTUnwrap(firstReplay.superview)
         XCTAssertFalse(replayHost.isHidden)
         XCTAssertEqual(replayHost.frame.width, content.bounds.width - nav.frame.width, accuracy: 1)
         XCTAssertEqual(replayHost.frame.height, content.bounds.height, accuracy: 1)
         XCTAssertEqual(replayHost.convert(replayHost.bounds, to: content).minX, nav.frame.maxX, accuracy: 1)
         XCTAssertEqual(firstReplay.frame, replayHost.bounds)
+        firstReplay.jumpToChapter(2)
+        firstReplay.finishAnimations()
+        XCTAssertEqual(firstReplay.chapterIndex, 2)
 
-        // Entering again from an insight card rebuilds and replaces the instance.
+        // Entering again from an insight card reuses the cached deck and jumps to
+        // the requested period (resetting the chapter to that period's overview).
         nav.select(.insights)
         content.layoutSubtreeIfNeeded()
         let secondInsights = try XCTUnwrap(controller.insightsView)
         secondInsights.selectPeriod(key: "2024-01")
         secondInsights.cards.first?.openButton.performClick(nil)
         content.layoutSubtreeIfNeeded()
-        let secondReplay = try XCTUnwrap(controller.replayView)
-        XCTAssertFalse(secondReplay === firstReplay)
+        let secondReplay = try XCTUnwrap(controller.replayView as? ReplayView)
+        XCTAssertTrue(secondReplay === firstReplay, "Replay deck should be cached across section switches")
         XCTAssertEqual(controller.activeReplayInitialPeriod, "2024-01")
+        XCTAssertEqual(secondReplay.selectedPeriodKey, "2024-01")
+        XCTAssertEqual(secondReplay.chapterIndex, 0)
+        secondReplay.jumpToChapter(3)
+        secondReplay.finishAnimations()
+        XCTAssertEqual(secondReplay.chapterIndex, 3)
 
-        // Direct tab entry also replaces the instance and uses the default period.
+        // Direct tab entry reuses the same cached deck and preserves the current
+        // period/chapter context instead of resetting to the default period.
         nav.select(.overview)
         content.layoutSubtreeIfNeeded()
         nav.select(.replay)
         content.layoutSubtreeIfNeeded()
-        let thirdReplay = try XCTUnwrap(controller.replayView)
-        XCTAssertFalse(thirdReplay === secondReplay)
+        let thirdReplay = try XCTUnwrap(controller.replayView as? ReplayView)
+        XCTAssertTrue(thirdReplay === secondReplay)
         XCTAssertNil(controller.activeReplayInitialPeriod)
-        XCTAssertTrue(controller.replayView is ReplayView)
+        XCTAssertEqual(thirdReplay.selectedPeriodKey, "2024-01")
+        XCTAssertEqual(thirdReplay.chapterIndex, 3)
     }
 
     @MainActor
@@ -325,5 +336,194 @@ final class InsightNavigationTests: XCTestCase {
         view.cards[0].openButton.performClick(nil)
         XCTAssertEqual(controller.currentSection, .replay)
         XCTAssertEqual(controller.activeReplayInitialPeriod, "2024-02")
+    }
+
+    @MainActor
+    func testOverviewContextAndExploreCachesSurviveSectionSwitches() throws {
+        let dir = try InsightTestSupport.makeDirectory()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(DiscoveryTestSupport.archive()).write(to: dir.appendingPathComponent("discovery.json"))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (controller, window, content, nav, scroll) = try makeController(directory: dir)
+        defer { window.close() }
+        content.layoutSubtreeIfNeeded()
+
+        // Establish an Overview context: 90 days + an artist filter.
+        controller.setRange(.days90)
+        let artist = try XCTUnwrap(controller.store.snapshot.rankedArtists.first)
+        controller.toggleArtist(index: artist.index)
+        XCTAssertEqual(controller.store.snapshot.range, .days90)
+        XCTAssertEqual(controller.store.selectedArtistIndex, artist.index)
+
+        // Explore each section and give it its own mutable state.
+        nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        let insights = try XCTUnwrap(controller.insightsView)
+        insights.selectPeriod(key: "2024-02")
+        XCTAssertEqual(insights.selectedPeriodKey, "2024-02")
+
+        nav.select(.discovery)
+        content.layoutSubtreeIfNeeded()
+        let discovery = try XCTUnwrap(controller.discoveryView)
+        discovery.setSearchQuery("aurora")
+        discovery.selectSeed(id: "a")
+        XCTAssertEqual(discovery.selectedSeedID, "a")
+
+        nav.select(.replay)
+        content.layoutSubtreeIfNeeded()
+        let replay = try XCTUnwrap(controller.replayView as? ReplayView)
+        replay.selectPeriod("2024-03", animated: false)
+        replay.jumpToChapter(1)
+        replay.finishAnimations()
+        XCTAssertEqual(replay.chapterIndex, 1)
+
+        nav.select(.statistics)
+        content.layoutSubtreeIfNeeded()
+        let statistics = try XCTUnwrap(controller.statisticsView)
+
+        // Returning to Overview must not reset its 90-day range or artist filter.
+        nav.select(.overview)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertFalse(scroll.isHidden)
+        XCTAssertNil(controller.store.period)
+        XCTAssertEqual(controller.store.snapshot.range, .days90)
+        XCTAssertEqual(controller.store.selectedArtistIndex, artist.index)
+
+        // Re-entering each Explore section reuses the cached view and its state.
+        nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertTrue(controller.insightsView === insights)
+        XCTAssertEqual(insights.selectedPeriodKey, "2024-02")
+
+        nav.select(.discovery)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertTrue(controller.discoveryView === discovery)
+        XCTAssertEqual(discovery.searchQuery, "aurora")
+        XCTAssertEqual(discovery.searchField.stringValue, "aurora")
+        XCTAssertEqual(discovery.selectedSeedID, "a")
+
+        nav.select(.replay)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertTrue(controller.replayView === replay)
+        XCTAssertEqual(replay.selectedPeriodKey, "2024-03")
+        XCTAssertEqual(replay.chapterIndex, 1)
+
+        nav.select(.statistics)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertTrue(controller.statisticsView === statistics)
+
+        // Years -> select 2024 -> Overview discards year context and restores
+        // Overview's own range/filter independent of the period selection.
+        nav.select(.overview)
+        content.layoutSubtreeIfNeeded()
+        nav.select(.years)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.period?.title, "2024")
+        nav.select(.overview)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertNil(controller.store.period)
+        XCTAssertEqual(controller.store.snapshot.range, .days90)
+        XCTAssertEqual(controller.store.selectedArtistIndex, artist.index)
+
+        // Explicit Reset clears Overview's range/filter...
+        controller.resetView()
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertEqual(controller.store.snapshot.range, .days30)
+        XCTAssertNil(controller.store.selectedArtistIndex)
+
+        // ...and Cmd+0 does too even from an Explore section.
+        controller.setRange(.days90)
+        controller.toggleArtist(index: artist.index)
+        nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        let cmd0 = keyEvent("0", keyCode: 29, modifiers: .command, window: window)
+        XCTAssertTrue(window.performKeyEquivalent(with: cmd0))
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertEqual(nav.currentSection, .overview)
+        XCTAssertEqual(controller.store.snapshot.range, .days30)
+        XCTAssertNil(controller.store.selectedArtistIndex)
+    }
+
+    @MainActor
+    func testEscapeInArtistComboFieldEditorClearsFilterAndEndsEditing() throws {
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (controller, window, content, nav, _) = try makeController(directory: dir)
+        defer { window.close() }
+        content.layoutSubtreeIfNeeded()
+
+        let artist = try XCTUnwrap(controller.store.snapshot.rankedArtists.first)
+        controller.toggleArtist(index: artist.index)
+        XCTAssertEqual(controller.store.selectedArtistIndex, artist.index)
+
+        // Focus the combo's field editor as happens while typing or after Return.
+        window.makeFirstResponder(nav.artist)
+        nav.artist.selectText(nil)
+        let editor = try XCTUnwrap(nav.artist.currentEditor() as? NSTextView)
+        XCTAssertTrue(window.firstResponder === editor)
+        editor.string = artist.name
+        let escape = keyEvent("\u{1b}", keyCode: 53, modifiers: [], window: window)
+        editor.keyDown(with: escape)
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertNil(controller.store.selectedArtistIndex)
+        XCTAssertNil(controller.store.period)
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertNil(nav.artist.currentEditor())
+        XCTAssertFalse(window.firstResponder === editor)
+        XCTAssertNotEqual(nav.artist.stringValue, artist.name)
+
+        // Window-level Escape paths remain intact: close a selected day, then exit Replay.
+        XCTAssertTrue(controller.selectDay("2024-03-15"))
+        XCTAssertNotNil(controller.selectedDayISO)
+        window.keyDown(with: escape)
+        XCTAssertNil(controller.selectedDayISO)
+        nav.select(.replay)
+        content.layoutSubtreeIfNeeded()
+        window.keyDown(with: escape)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .overview)
+    }
+
+    @MainActor
+    func testArtistRowsAndUnassignedBucketExposeAccessibleButtonsAndPress() throws {
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (controller, window, content, _, _) = try makeController(directory: dir)
+        defer { window.close() }
+        content.layoutSubtreeIfNeeded()
+
+        let views = InsightTestSupport.allViews(content)
+        let rows = views.compactMap { $0 as? ArtistRowControl }.filter { !$0.isHidden }
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertTrue(row.isAccessibilityElement())
+        XCTAssertEqual(row.accessibilityRole(), .button)
+        let rowLabel = try XCTUnwrap(row.accessibilityLabel())
+        XCTAssertTrue(rowLabel.contains(controller.store.snapshot.rankedArtists[0].name))
+        XCTAssertEqual(row.isAccessibilitySelected(), false)
+
+        XCTAssertTrue(row.accessibilityPerformPress())
+        XCTAssertEqual(controller.store.selectedArtistIndex, controller.store.snapshot.rankedArtists[0].index)
+        XCTAssertEqual(row.isAccessibilitySelected(), true)
+
+        // Clear and verify the unassigned bucket is also an accessible button.
+        XCTAssertTrue(controller.clearArtistFilter())
+        controller.navigation.layoutSubtreeIfNeeded()
+        let unassigned = try XCTUnwrap(
+            InsightTestSupport.allViews(content).compactMap { $0 as? UnassignedArtistRowControl }.first { $0.superview != nil }
+        )
+        XCTAssertFalse(unassigned.isHidden)
+        XCTAssertTrue(unassigned.isAccessibilityElement())
+        XCTAssertEqual(unassigned.accessibilityRole(), .button)
+        let unassignedLabel = try XCTUnwrap(unassigned.accessibilityLabel())
+        XCTAssertTrue(unassignedLabel.contains(UnassignedArtistStat.displayName))
+        XCTAssertTrue(unassigned.accessibilityPerformPress())
+        XCTAssertTrue(controller.store.snapshot.selectedArtistIsUnknown)
+        XCTAssertTrue(unassigned.isAccessibilitySelected())
     }
 }

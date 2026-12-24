@@ -585,6 +585,123 @@ final class EraViewTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testTimelineExposesPerEraAccessibleSelectableChildren() throws {
+        _ = NSApplication.shared
+        let report = try makeReport()
+        let view = ListeningErasView(report: report)
+        let window = host(view)
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+
+        let timeline = view.timeline
+        XCTAssertTrue(timeline.isAccessibilityElement())
+        XCTAssertEqual(timeline.accessibilityRole(), .radioGroup)
+        let children = try XCTUnwrap(timeline.accessibilityChildren())
+            .compactMap { $0 as? EraTimelineAccessibilityElement }
+        XCTAssertEqual(children.count, report.eras.count)
+        for (index, element) in children.enumerated() {
+            XCTAssertTrue(element.isAccessibilityElement())
+            XCTAssertEqual(element.accessibilityRole(), .radioButton)
+            let label = try XCTUnwrap(element.accessibilityLabel())
+            XCTAssertTrue(label.contains(report.eras[index].title))
+            XCTAssertTrue(label.contains(report.eras[index].span))
+            XCTAssertTrue(label.contains(report.eras[index].confidenceTitle))
+            XCTAssertEqual(element.isAccessibilitySelected(), index == view.selectedIndex)
+            let frame = element.accessibilityFrame()
+            XCTAssertGreaterThan(frame.width, 0)
+            XCTAssertGreaterThan(frame.height, 0)
+            XCTAssertTrue((element.accessibilityValue() as? NSNumber)?.boolValue == (index == view.selectedIndex))
+        }
+
+        let selectedChildren = try XCTUnwrap(timeline.accessibilitySelectedChildren())
+            .compactMap { $0 as? EraTimelineAccessibilityElement }
+        XCTAssertEqual(selectedChildren.count, 1)
+        XCTAssertTrue(selectedChildren[0] === children[2])
+
+        // AX press selects the era, updates selected state, and keeps timeline focus.
+        XCTAssertTrue(children[0].accessibilityPerformPress())
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.selectedIndex, 0)
+        XCTAssertEqual(view.detailView.titleLabel.stringValue, "Era 1")
+        XCTAssertTrue(window.firstResponder === timeline)
+        let updatedSelected = try XCTUnwrap(timeline.accessibilitySelectedChildren())
+            .compactMap { $0 as? EraTimelineAccessibilityElement }
+        XCTAssertTrue(updatedSelected.first === children[0])
+        XCTAssertEqual(children[0].isAccessibilitySelected(), true)
+        XCTAssertEqual(children[2].isAccessibilitySelected(), false)
+
+        // AX hit testing maps a point inside each era to its accessible element.
+        let rectInWindow = timeline.convert(timeline.eraRects(in: timeline.bounds)[1], to: nil)
+        let screenRect = try XCTUnwrap(timeline.window).convertToScreen(rectInWindow)
+        let hit = timeline.accessibilityHitTest(NSPoint(x: screenRect.midX, y: screenRect.midY))
+        XCTAssertTrue(hit as AnyObject? === children[1])
+    }
+
+    @MainActor
+    func testErasSidebarHighlightFocusAndCachedRevisit() throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboardURL = dir.appendingPathComponent("dashboard.json")
+        let store = DashboardStore.load(path: dashboardURL.path)
+        XCTAssertNil(store.loadError)
+        let total = store.computeTotalMilliseconds(for: .allTime)
+        let reportJSON = """
+        {"validation":{"actual_recorded_ms":\(total)},"primary":{"eras_compact":[
+        {"block_start_monday":"2023-12-11","start_monday":"2023-12-11","end_sunday":"2024-01-28","confidence":"low","supported_weeks":7},
+        {"block_start_monday":"2023-12-11","start_monday":"2024-01-29","end_sunday":"2024-03-17","confidence":"medium","supported_weeks":7}]}}
+        """
+        try reportJSON.write(to: dir.appendingPathComponent("eras.json"), atomically: true, encoding: .utf8)
+
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 900, height: 680))
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let nav = controller.navigation
+
+        nav.select(.eras)
+        content.layoutSubtreeIfNeeded()
+        let eras = try XCTUnwrap(controller.erasView)
+        XCTAssertEqual(eras.report.eras.count, 2)
+        XCTAssertEqual(eras.selectedIndex, 1)
+        XCTAssertEqual(store.period?.title, "Era 2")
+        XCTAssertEqual(controller.currentSection, .eras)
+        XCTAssertEqual(nav.currentSection, .eras)
+        XCTAssertTrue(nav.button(for: .eras)?.isSelectedItem ?? false)
+        XCTAssertTrue(window.firstResponder === eras.timeline)
+
+        // Arrow-key selection keeps sidebar highlight and timeline focus intact.
+        let left = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "",
+            charactersIgnoringModifiers: "", isARepeat: false, keyCode: 123
+        )!
+        eras.timeline.keyDown(with: left)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(eras.selectedIndex, 0)
+        XCTAssertEqual(store.period?.title, "Era 1")
+        XCTAssertEqual(controller.currentSection, .eras)
+        XCTAssertEqual(nav.currentSection, .eras)
+        XCTAssertTrue(nav.button(for: .eras)?.isSelectedItem ?? false)
+        XCTAssertTrue(window.firstResponder === eras.timeline)
+
+        // Revisiting Eras reuses the cached view and its selected era.
+        nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .insights)
+        nav.select(.eras)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertTrue(controller.erasView === eras)
+        XCTAssertEqual(eras.selectedIndex, 0)
+        XCTAssertEqual(store.period?.title, "Era 1")
+        XCTAssertEqual(controller.currentSection, .eras)
+        XCTAssertEqual(nav.currentSection, .eras)
+        XCTAssertTrue(nav.button(for: .eras)?.isSelectedItem ?? false)
+        XCTAssertTrue(window.firstResponder === eras.timeline)
+    }
+
     // Writes full-height synthetic preview PNGs when VISUAL_PREVIEW_DIR is set.
     @MainActor
     func testRenderSyntheticErasPreviewsWhenRequested() throws {

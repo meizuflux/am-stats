@@ -377,6 +377,82 @@ final class DayDetailTests: XCTestCase {
         XCTAssertTrue(firstStats === secondStats)
     }
 
+    // MARK: - Lazy async DayDetailCache controller wiring
+
+    @MainActor
+    private func waitForDayDetailSource(
+        _ source: DayDetailSummary.Source,
+        controller: DashboardWindowController,
+        timeout: TimeInterval = 3
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while controller.dayDetailView.summary?.source != source && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+    }
+
+    @MainActor
+    func testControllerLoadsDayDetailLazilyCoalescesAndInvalidatesReplacement() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (dashURL, daysURL) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
+        let store = DashboardStore.load(path: dashURL.path)
+        XCTAssertNil(store.loadError)
+        let cache = DayDetailLoadCache(maxSnapshots: 2)
+        let controller = DashboardWindowController(store: store)
+        controller.dayDetailView.loadCache = cache
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 1140, height: 854))
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        // No eager archive preload: day detail stays lazy until a bar is clicked.
+        let beforeDecodes = await cache.decodeStartCount()
+        XCTAssertEqual(beforeDecodes, 0)
+        XCTAssertNil(controller.dayDetailArchive)
+        XCTAssertFalse(controller.isDayArchiveLoading)
+
+        // Rapid clicks before decode finishes: loading state is immediate, the
+        // duplicate read coalesces, and the stale first completion is discarded.
+        XCTAssertTrue(controller.selectDay("2024-10-28"))
+        XCTAssertEqual(controller.dayDetailView.summary?.source, .loadingDaysFile)
+        XCTAssertEqual(controller.dayDetailView.summary?.isoDay, "2024-10-28")
+        XCTAssertTrue(controller.selectDay("2024-10-29"))
+        XCTAssertEqual(controller.dayDetailView.summary?.isoDay, "2024-10-29")
+        await waitForDayDetailSource(.daysFile, controller: controller)
+        XCTAssertEqual(controller.dayDetailView.summary?.source, .daysFile)
+        XCTAssertEqual(controller.dayDetailView.summary?.isoDay, "2024-10-29")
+        XCTAssertEqual(controller.dayDetailView.summary?.songs.map(\.title), ["Track One"])
+        XCTAssertFalse(controller.dayDetailView.isHidden)
+        let afterCold = await cache.decodeStartCount()
+        XCTAssertEqual(afterCold, 1, "Concurrent day clicks must share one detached decode")
+        XCTAssertFalse(controller.isDayArchiveLoading)
+
+        // Warm revisit reuses the cached archive without another decode.
+        XCTAssertTrue(controller.clearSelectedDay())
+        XCTAssertTrue(controller.dayDetailView.isHidden)
+        XCTAssertTrue(controller.selectDay("2024-10-28"))
+        await waitForDayDetailSource(.daysFile, controller: controller)
+        XCTAssertEqual(controller.dayDetailView.summary?.isoDay, "2024-10-28")
+        XCTAssertEqual(controller.dayDetailView.summary?.songs.count, 5)
+        XCTAssertEqual(controller.dayDetailView.summary?.songs.first?.title, "Track One")
+        let afterWarm = await cache.decodeStartCount()
+        XCTAssertEqual(afterWarm, 1)
+
+        // Atomic same-size replacement invalidates the cached snapshot and reloads.
+        let originalData = try Data(contentsOf: daysURL)
+        let originalText = String(decoding: originalData, as: UTF8.self)
+        let replacedText = originalText.replacingOccurrences(of: "Track One", with: "Track Uno")
+        XCTAssertNotEqual(replacedText, originalText)
+        try Data(replacedText.utf8).write(to: daysURL, options: .atomic)
+        XCTAssertTrue(controller.selectDay("2024-10-28"))
+        await waitForDayDetailSource(.daysFile, controller: controller)
+        XCTAssertEqual(controller.dayDetailView.summary?.songs.first?.title, "Track Uno")
+        let afterReplace = await cache.decodeStartCount()
+        XCTAssertEqual(afterReplace, 2, "Atomic replacement must invalidate the cached days.json snapshot")
+    }
+
     // MARK: - Optional synthetic visual preview export
 
     @MainActor

@@ -137,6 +137,10 @@ final class ReplayTextView: FlippedView {
             setAccessibilityLabel(text)
             setAccessibilityValue(text)
             toolTip = text
+            needsLayout = true
+            superview?.needsLayout = true
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
         }
     }
     var font: NSFont

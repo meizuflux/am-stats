@@ -758,6 +758,70 @@ final class ReplayViewInteractionTests: XCTestCase {
         spy.orderOut(nil)
     }
 
+    private func bitmap(of view: NSView) -> Data? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    func testPeriodAndChapterChangesRepaintHeaderMetaAndFooterImmediately() throws {
+        let (view, window) = makeReplay(initialPeriod: "2024-03")
+        defer { window.orderOut(nil) }
+        view.reduceMotionOverride = true
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+
+        let headerTextViews = view.header.subviews.compactMap { $0 as? ReplayTextView }
+        let headerTitle = try XCTUnwrap(headerTextViews.first { $0.text == "March 2024" })
+        let headerMeta = try XCTUnwrap(headerTextViews.first { $0.text.contains("Complete month") })
+        let footerCaption = try XCTUnwrap(
+            view.footer.subviews.compactMap { $0 as? ReplayTextView }.first { $0.text.contains("Chapter 01 of") }
+        )
+        view.header.displayIfNeeded()
+        view.footer.displayIfNeeded()
+        XCTAssertFalse(headerTitle.needsDisplay)
+        XCTAssertFalse(headerMeta.needsDisplay)
+        XCTAssertFalse(footerCaption.needsDisplay)
+
+        let beforeHeader = try XCTUnwrap(bitmap(of: view.header))
+        let beforeFooter = try XCTUnwrap(bitmap(of: view.footer))
+        let beforeCaption = footerCaption.text
+
+        // Clicking the Oct month chip must immediately dirty and repaint the
+        // title/meta views rather than leaving stale pixels until a full redraw.
+        let octoberChip = try XCTUnwrap(view.header.chip(for: "2024-10"))
+        octoberChip.performClick(nil)
+        view.finishAnimations()
+        XCTAssertEqual(view.selectedPeriodKey, "2024-10")
+        XCTAssertEqual(view.header.displayedTitle, "October 2024")
+        XCTAssertTrue(headerTitle.needsDisplay, "Title ReplayTextView must request display after text update")
+        XCTAssertTrue(headerMeta.needsDisplay, "Meta ReplayTextView must request display after text update")
+        XCTAssertEqual(headerTitle.text, "October 2024")
+        XCTAssertTrue(headerMeta.text.contains("Complete month"))
+        view.header.displayIfNeeded()
+        let afterHeader = try XCTUnwrap(bitmap(of: view.header))
+        XCTAssertNotEqual(beforeHeader, afterHeader, "Header must visually repaint after period change")
+
+        XCTAssertTrue(footerCaption.needsDisplay, "Footer caption must request display after period change")
+        XCTAssertNotEqual(footerCaption.text, beforeCaption)
+        XCTAssertTrue(footerCaption.text.contains("Chapter 01 of"))
+        view.footer.displayIfNeeded()
+        let afterPeriodFooter = try XCTUnwrap(bitmap(of: view.footer))
+        XCTAssertNotEqual(beforeFooter, afterPeriodFooter, "Footer must visually repaint after period change")
+
+        // Advancing a chapter must repaint the footer chapter caption immediately.
+        XCTAssertFalse(footerCaption.needsDisplay)
+        view.nextChapter()
+        view.finishAnimations()
+        XCTAssertEqual(view.chapterIndex, 1)
+        XCTAssertTrue(footerCaption.needsDisplay, "Footer caption must request display after chapter change")
+        XCTAssertTrue(footerCaption.text.contains("Chapter 02 of"))
+        XCTAssertNotEqual(footerCaption.text, beforeCaption)
+        view.footer.displayIfNeeded()
+        let afterFooter = try XCTUnwrap(bitmap(of: view.footer))
+        XCTAssertNotEqual(afterPeriodFooter, afterFooter, "Footer must visually repaint after chapter advance")
+    }
+
     // Writes synthetic preview PNGs when REPLAY_WRITE_PREVIEWS=1.
     func testRenderSyntheticPreviewsWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["REPLAY_WRITE_PREVIEWS"] == "1" else {
