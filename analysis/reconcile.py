@@ -1,0 +1,877 @@
+#!/usr/bin/env python3
+"""Offline recording attribution reconciliation over the dashboard pipeline.
+
+Reads an extracted Apple Music export (or an explicit input path), reuses
+``dashboard.py`` final attribution for every positive AUDIO PLAY_END row with a
+valid local date, and streams queries only for rows missing artist and/or genre
+metadata. Missing-metadata resolution is delegated to the shared, concurrently
+developed ``recording_sources`` and ``recording_identity`` modules:
+
+    recording_sources.load_candidates(root) -> list[dict]
+    recording_identity.Resolver(candidates).resolve(query) -> dict
+
+The reconciliation report keeps observed event facts and inferred recording
+metadata strictly separate in a private row-keyed overlay. Original dashboard
+totals and attribution are never modified. The output is written atomically to
+an ignored private path (``analysis/local/reconciliation.json`` by default);
+stdout prints aggregate counts only and never names, titles, identifiers, or
+row content.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import os
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Callable
+
+_THIS_DIR = Path(__file__).resolve().parent
+if str(_THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR))
+
+import dashboard  # noqa: E402
+import library  # noqa: E402
+
+DEFAULT_INPUT = "temp"
+DEFAULT_OUTPUT = "analysis/local/reconciliation.json"
+SCHEMA_VERSION = 1
+OCT28_DATE = "2026-10-28"
+
+STATUSES = ("confirmed", "probable", "ambiguous", "unresolved")
+APPLY_STATUSES = ("confirmed", "probable")
+QUERY_KEYS = (
+    "title",
+    "artist",
+    "album",
+    "genre",
+    "duration_ms",
+    "isrc",
+    "catalog_id",
+    "source",
+    "item_type",
+)
+OBSERVED_PROVENANCE = (
+    "library_exact",
+    "library_artist_consistent",
+    "daily_tracks_utc_date_title",
+    "music_library_snapshot",
+    "catalog_metadata",
+    "unresolved",
+)
+WINDOW_KEYS = ("total", "unknownArtist", "unknownGenre", "missingMetadata")
+
+
+class ReconciliationError(Exception):
+    """Expected user-facing error without raw personal metadata."""
+
+
+# ---------------------------------------------------------------------------
+# Shared-module loading (kept lazy so tests can mock the interfaces)
+
+
+def load_candidates(root: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """Load recording-source candidates via recording_sources.load_candidates."""
+    try:
+        import recording_sources
+    except ImportError:
+        raise ReconciliationError(
+            "recording_sources module is not available"
+        ) from None
+    try:
+        candidates = recording_sources.load_candidates(Path(root))
+    except Exception:
+        raise ReconciliationError(
+            "recording_sources.load_candidates failed"
+        ) from None
+    if not isinstance(candidates, list):
+        raise ReconciliationError("recording_sources candidates must be a list")
+    return candidates
+
+
+def make_resolver(candidates: list[dict[str, Any]]) -> Any:
+    """Construct recording_identity.Resolver(candidates)."""
+    try:
+        import recording_identity
+    except ImportError:
+        raise ReconciliationError(
+            "recording_identity module is not available"
+        ) from None
+    try:
+        resolver = recording_identity.Resolver(candidates)
+    except Exception:
+        raise ReconciliationError("recording_identity.Resolver failed") from None
+    if not callable(getattr(resolver, "resolve", None)):
+        raise ReconciliationError("recording identity resolver lacks resolve()")
+    return resolver
+
+
+# ---------------------------------------------------------------------------
+# Query construction and result normalization
+
+
+def _clean_optional(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return None
+    return library.clean_display(value) or None
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
+def build_query(event: dict[str, Any]) -> dict[str, Any]:
+    """Build a query from one streamed missing-metadata event.
+
+    The query carries the full media duration (not the possibly partial play
+    duration), the exact observed title/album without remix stripping, and the
+    row's item type. Missing media duration is represented as 0 so upstream
+    matching cannot treat an absent length as a valid duration match.
+    """
+    media_ms = _positive_int(event.get("media_duration_ms"))
+    query = {
+        "title": _clean_optional(event.get("title")),
+        "artist": _clean_optional(event.get("artist")),
+        "album": _clean_optional(event.get("album")),
+        "genre": _clean_optional(event.get("genre")),
+        "duration_ms": media_ms if media_ms is not None else 0,
+        "isrc": None,
+        "catalog_id": None,
+        "source": None,
+        "item_type": _clean_optional(event.get("item_type")),
+    }
+    return query
+
+
+def normalize_resolution(raw: Any) -> dict[str, Any]:
+    """Normalize a Resolver result to the shared result schema."""
+    invalid = {
+        "status": "unresolved",
+        "artist": None,
+        "genre": None,
+        "recording_key": None,
+        "reason": "invalid_result",
+        "evidence": [],
+    }
+    if not isinstance(raw, dict):
+        return invalid
+    status = raw.get("status")
+    if status not in STATUSES:
+        return invalid
+    artist = _clean_optional(raw.get("artist"))
+    genre = _clean_optional(raw.get("genre"))
+    recording_key_raw = raw.get("recording_key")
+    recording_key = (
+        recording_key_raw
+        if isinstance(recording_key_raw, str) and recording_key_raw
+        else None
+    )
+    reason_raw = raw.get("reason")
+    reason = (
+        reason_raw
+        if isinstance(reason_raw, str) and reason_raw
+        else "unspecified"
+    )
+    evidence_raw = raw.get("evidence")
+    evidence = (
+        [item for item in evidence_raw if isinstance(item, str)]
+        if isinstance(evidence_raw, list)
+        else []
+    )
+    return {
+        "status": status,
+        "artist": artist,
+        "genre": genre,
+        "recording_key": recording_key,
+        "reason": reason,
+        "evidence": evidence,
+    }
+
+
+def apply_resolution(
+    observed_artist: str | None,
+    observed_genre: str | None,
+    resolution: dict[str, Any],
+) -> dict[str, Any]:
+    """Fill only missing observed fields from confirmed/probable results.
+
+    Known observed fields are never overwritten. Conflicting candidate facts
+    are recorded for audit but ignored for application.
+    """
+    known_artist = _clean_optional(observed_artist)
+    known_genre = _clean_optional(observed_genre)
+    can_apply = resolution["status"] in APPLY_STATUSES
+    resolved_artist = resolution["artist"]
+    resolved_genre = resolution["genre"]
+
+    filled_artist = None
+    if (
+        known_artist is None
+        and can_apply
+        and resolved_artist is not None
+    ):
+        filled_artist = resolved_artist
+    filled_genre = None
+    if (
+        known_genre is None
+        and can_apply
+        and resolved_genre is not None
+    ):
+        filled_genre = resolved_genre
+
+    conflicts: list[str] = []
+    if (
+        known_artist is not None
+        and resolved_artist is not None
+        and library.normalize_text(known_artist)
+        != library.normalize_text(resolved_artist)
+    ):
+        conflicts.append("artist")
+    if (
+        known_genre is not None
+        and resolved_genre is not None
+        and library.normalize_text(known_genre)
+        != library.normalize_text(resolved_genre)
+    ):
+        conflicts.append("genre")
+
+    return {
+        "filledArtist": filled_artist,
+        "filledGenre": filled_genre,
+        "effectiveArtist": known_artist if known_artist is not None else filled_artist,
+        "effectiveGenre": known_genre if known_genre is not None else filled_genre,
+        "knownFieldConflicts": conflicts,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Streaming reconciliation
+
+
+def _add_pair(counter: Counter[str], prefix: str, ms: int) -> None:
+    counter[prefix + "_events"] += 1
+    counter[prefix + "_ms"] += ms
+
+
+def pair_zero() -> dict[str, int]:
+    return {"events": 0, "ms": 0}
+
+
+def _pair(counter: Counter[str], prefix: str) -> dict[str, int]:
+    return {
+        "events": int(counter.get(prefix + "_events", 0)),
+        "ms": int(counter.get(prefix + "_ms", 0)),
+    }
+
+
+class Reconciler:
+    """Dashboard event callback accumulating observed totals and inferences."""
+
+    def __init__(
+        self,
+        resolver: Any,
+        *,
+        oct28_date: str = OCT28_DATE,
+    ) -> None:
+        self.resolver = resolver
+        self.oct28_date = oct28_date
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.date_stats: dict[str, Counter[str]] = defaultdict(Counter)
+        self.date_item_stats: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+
+    def resolve_query(self, query: dict[str, Any]) -> dict[str, Any]:
+        try:
+            raw = self.resolver.resolve(query)
+        except Exception:
+            return {
+                "status": "unresolved",
+                "artist": None,
+                "genre": None,
+                "recording_key": None,
+                "reason": "resolver_error",
+                "evidence": [],
+            }
+        return normalize_resolution(raw)
+
+    def on_event(self, event: dict[str, Any]) -> None:
+        date_iso = event.get("date")
+        if not isinstance(date_iso, str) or not date_iso:
+            return
+        duration_ms = event.get("duration_ms")
+        if isinstance(duration_ms, bool) or not isinstance(duration_ms, int):
+            return
+        if duration_ms <= 0:
+            return
+
+        title = _clean_optional(event.get("title"))
+        album = _clean_optional(event.get("album"))
+        artist = _clean_optional(event.get("artist"))
+        genre = _clean_optional(event.get("genre"))
+        item_type = event.get("item_type")
+        item_type_label = (
+            item_type if isinstance(item_type, str) and item_type else "missing"
+        )
+        media_ms = event.get("media_duration_ms")
+        media_duration_ms = media_ms if isinstance(media_ms, int) and not isinstance(media_ms, bool) else None
+
+        stats = self.date_stats[date_iso]
+        _add_pair(stats, "total", duration_ms)
+        item_stats = self.date_item_stats[(date_iso, item_type_label)]
+        _add_pair(item_stats, "total", duration_ms)
+
+        artist_prov = event.get("artist_provenance")
+        if not isinstance(artist_prov, str) or artist_prov not in OBSERVED_PROVENANCE:
+            artist_prov = "unresolved" if artist is None else "library_exact"
+        genre_prov = event.get("genre_provenance")
+        if not isinstance(genre_prov, str) or genre_prov not in OBSERVED_PROVENANCE:
+            genre_prov = "unresolved" if genre is None else "library_exact"
+        _add_pair(stats, f"prov_artist:{artist_prov}", duration_ms)
+        _add_pair(stats, f"prov_genre:{genre_prov}", duration_ms)
+
+        if artist is None:
+            _add_pair(stats, "unknownArtist", duration_ms)
+            _add_pair(item_stats, "unknownArtist", duration_ms)
+        if genre is None:
+            _add_pair(stats, "unknownGenre", duration_ms)
+            _add_pair(item_stats, "unknownGenre", duration_ms)
+        if artist is None or genre is None:
+            _add_pair(stats, "missingMetadata", duration_ms)
+            _add_pair(item_stats, "missingMetadata", duration_ms)
+        else:
+            return
+
+        row = event.get("row")
+        if isinstance(row, bool) or not isinstance(row, int):
+            return
+        query = build_query(event)
+        resolution = self.resolve_query(query)
+        applied = apply_resolution(artist, genre, resolution)
+
+        observed = {
+            "row": row,
+            "date": date_iso,
+            "utcDate": event.get("utc_date"),
+            "title": title,
+            "album": album,
+            "artist": artist,
+            "genre": genre,
+            "duration_ms": duration_ms,
+            "media_duration_ms": media_duration_ms,
+            "item_type": item_type if isinstance(item_type, str) else None,
+            "item_type_stratum": event.get("item_type_stratum"),
+            "artist_provenance": artist_prov,
+            "genre_provenance": genre_prov,
+        }
+        inferred = {
+            "query": query,
+            "status": resolution["status"],
+            "artist": resolution["artist"],
+            "genre": resolution["genre"],
+            "recording_key": resolution["recording_key"],
+            "reason": resolution["reason"],
+            "evidence": resolution["evidence"],
+            **applied,
+        }
+        self.rows[str(row)] = {
+            "row": row,
+            "date": date_iso,
+            "observed": observed,
+            "inferred": inferred,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Coverage and report assembly
+
+
+def _date_in_window(
+    date_iso: str,
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    exact_date: str | None = None,
+) -> bool:
+    if exact_date is not None:
+        return date_iso == exact_date
+    if start_date is not None and date_iso < start_date:
+        return False
+    if end_date is not None and date_iso > end_date:
+        return False
+    return True
+
+
+def _summarize_inferred(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    def pair() -> dict[str, int]:
+        return {"events": 0, "ms": 0}
+
+    def add(target: dict[str, int], ms: int) -> None:
+        target["events"] += 1
+        target["ms"] += ms
+
+    by_status = {status: pair() for status in STATUSES}
+    by_reason: dict[str, dict[str, int]] = {}
+    filled_artist = pair()
+    filled_genre = pair()
+    filled_any = pair()
+    remaining_artist = pair()
+    remaining_genre = pair()
+    remaining_missing = pair()
+    recording_key_events = pair()
+    confirmed_keys: set[str] = set()
+    by_item_type: dict[str, dict[str, Any]] = {}
+
+    for entry in entries:
+        observed = entry["observed"]
+        inferred = entry["inferred"]
+        ms = int(observed["duration_ms"])
+        status = inferred["status"]
+        add(by_status[status], ms)
+        add(by_reason.setdefault(inferred["reason"], pair()), ms)
+
+        item_key = observed.get("item_type") or "missing"
+        item_bucket = by_item_type.setdefault(
+            item_key,
+            {
+                "queries": pair(),
+                "byStatus": {name: pair() for name in STATUSES},
+                "filledArtist": pair(),
+                "filledGenre": pair(),
+                "filledAny": pair(),
+                "remainingMissingMetadata": pair(),
+            },
+        )
+        add(item_bucket["queries"], ms)
+        add(item_bucket["byStatus"][status], ms)
+
+        if inferred.get("filledArtist") is not None:
+            add(filled_artist, ms)
+            add(item_bucket["filledArtist"], ms)
+        if inferred.get("filledGenre") is not None:
+            add(filled_genre, ms)
+            add(item_bucket["filledGenre"], ms)
+        if (
+            inferred.get("filledArtist") is not None
+            or inferred.get("filledGenre") is not None
+        ):
+            add(filled_any, ms)
+            add(item_bucket["filledAny"], ms)
+
+        if inferred.get("effectiveArtist") is None:
+            add(remaining_artist, ms)
+        if inferred.get("effectiveGenre") is None:
+            add(remaining_genre, ms)
+        if (
+            inferred.get("effectiveArtist") is None
+            or inferred.get("effectiveGenre") is None
+        ):
+            add(remaining_missing, ms)
+            add(item_bucket["remainingMissingMetadata"], ms)
+
+        key = inferred.get("recording_key")
+        if isinstance(key, str) and key:
+            add(recording_key_events, ms)
+            if status == "confirmed":
+                confirmed_keys.add(key)
+
+    return {
+        "queryCount": len(entries),
+        "byStatus": by_status,
+        "byReason": dict(sorted(by_reason.items())),
+        "filledArtist": filled_artist,
+        "filledGenre": filled_genre,
+        "filledAny": filled_any,
+        "remainingUnknownArtist": remaining_artist,
+        "remainingUnknownGenre": remaining_genre,
+        "remainingMissingMetadata": remaining_missing,
+        "recordingKeyPresent": recording_key_events,
+        "confirmedRecordingKeys": len(confirmed_keys),
+        "byItemType": dict(sorted(by_item_type.items())),
+    }
+
+
+def _summarize_window(
+    reconciler: Reconciler,
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    exact_date: str | None = None,
+) -> dict[str, Any]:
+    observed_counter: Counter[str] = Counter()
+    for date_iso, stats in reconciler.date_stats.items():
+        if _date_in_window(
+            date_iso,
+            start_date=start_date,
+            end_date=end_date,
+            exact_date=exact_date,
+        ):
+            observed_counter.update(stats)
+
+    entries = [
+        entry
+        for date_iso, entry in (
+            (entry["date"], entry) for entry in reconciler.rows.values()
+        )
+        if _date_in_window(
+            date_iso,
+            start_date=start_date,
+            end_date=end_date,
+            exact_date=exact_date,
+        )
+    ]
+    entries.sort(key=lambda item: item["row"])
+
+    inferred = _summarize_inferred(entries)
+
+    observed = {
+        "total": _pair(observed_counter, "total"),
+        "unknownArtist": _pair(observed_counter, "unknownArtist"),
+        "unknownGenre": _pair(observed_counter, "unknownGenre"),
+        "missingMetadata": _pair(observed_counter, "missingMetadata"),
+        "provenance": {
+            "artist": {
+                name: _pair(observed_counter, f"prov_artist:{name}")
+                for name in OBSERVED_PROVENANCE
+            },
+            "genre": {
+                name: _pair(observed_counter, f"prov_genre:{name}")
+                for name in OBSERVED_PROVENANCE
+            },
+        },
+    }
+
+    item_totals: dict[str, dict[str, Any]] = {}
+    for (date_iso, item_type), stats in reconciler.date_item_stats.items():
+        if not _date_in_window(
+            date_iso,
+            start_date=start_date,
+            end_date=end_date,
+            exact_date=exact_date,
+        ):
+            continue
+        bucket = item_totals.setdefault(
+            item_type,
+            {
+                "total": pair_zero(),
+                "missingMetadata": pair_zero(),
+            },
+        )
+        for key in ("total", "missingMetadata"):
+            part = _pair(stats, key)
+            bucket[key]["events"] += part["events"]
+            bucket[key]["ms"] += part["ms"]
+    for item_type, inferred_bucket in inferred["byItemType"].items():
+        target = item_totals.setdefault(
+            item_type, {"total": pair_zero(), "missingMetadata": pair_zero()}
+        )
+        target["inferred"] = inferred_bucket
+    by_item_type = {
+        item_type: {
+            "total": bucket["total"],
+            "missingMetadata": bucket["missingMetadata"],
+            "inferred": bucket.get(
+                "inferred",
+                {
+                    "queries": pair_zero(),
+                    "byStatus": {name: pair_zero() for name in STATUSES},
+                    "filledArtist": pair_zero(),
+                    "filledGenre": pair_zero(),
+                    "filledAny": pair_zero(),
+                    "remainingMissingMetadata": pair_zero(),
+                },
+            ),
+        }
+        for item_type, bucket in sorted(item_totals.items())
+    }
+
+    return {
+        "observed": observed,
+        "inferred": inferred,
+        "byItemType": by_item_type,
+    }
+
+
+def _original_window(report: dict[str, Any], window_name: str) -> dict[str, Any]:
+    attribution = report.get("attributionStats", {})
+    window = attribution.get(window_name, {})
+    total = window.get("total", {})
+    unknown = window.get("unknown", {})
+    artist = unknown.get("artist", {})
+    genre = unknown.get("genre", {})
+    return {
+        "total": {"events": int(total.get("events", 0)), "ms": int(total.get("ms", 0))},
+        "unknownArtist": {
+            "events": int(artist.get("events", 0)),
+            "ms": int(artist.get("ms", 0)),
+        },
+        "unknownGenre": {
+            "events": int(genre.get("events", 0)),
+            "ms": int(genre.get("ms", 0)),
+        },
+    }
+
+
+def _candidate_source_summary(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    sources: Counter[str] = Counter()
+    isrc_count = 0
+    catalog_count = 0
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        source = candidate.get("source")
+        if isinstance(source, str) and source:
+            sources[source] += 1
+        else:
+            sources["unspecified"] += 1
+        isrc = candidate.get("isrc")
+        if isinstance(isrc, str) and isrc:
+            isrc_count += 1
+        catalog_id = candidate.get("catalog_id")
+        if isinstance(catalog_id, str) and catalog_id:
+            catalog_count += 1
+    return {
+        "candidateCount": len(candidates),
+        "candidateSources": dict(sorted(sources.items())),
+        "candidatesWithIsrc": isrc_count,
+        "candidatesWithCatalogId": catalog_count,
+    }
+
+
+def build_document(
+    reconciler: Reconciler,
+    report: dict[str, Any],
+    candidates: list[dict[str, Any]],
+) -> dict[str, Any]:
+    end_date = report.get("endDate")
+    if not isinstance(end_date, str) or not end_date:
+        raise ReconciliationError("Dashboard report has no endDate")
+    start_30 = (
+        dt.date.fromisoformat(end_date) - dt.timedelta(days=29)
+    ).isoformat()
+
+    all_time = _summarize_window(reconciler)
+    last_30 = _summarize_window(
+        reconciler, start_date=start_30, end_date=end_date
+    )
+    oct28 = _summarize_window(reconciler, exact_date=reconciler.oct28_date)
+
+    original_all = _original_window(report, "allTime")
+    original_30 = _original_window(report, "last30Days")
+
+    conservation = {
+        "allTimeTotalMatchesDashboardIncluded": (
+            all_time["observed"]["total"]["events"]
+            == int(report.get("includedRows", -1))
+            and all_time["observed"]["total"]["ms"]
+            == int(report.get("includedMs", -1))
+        ),
+        "allTimeMatchesOriginalAttribution": (
+            all_time["observed"]["total"] == original_all["total"]
+            and all_time["observed"]["unknownArtist"]
+            == original_all["unknownArtist"]
+            and all_time["observed"]["unknownGenre"]
+            == original_all["unknownGenre"]
+        ),
+        "last30DaysMatchesOriginalAttribution": (
+            last_30["observed"]["total"] == original_30["total"]
+            and last_30["observed"]["unknownArtist"]
+            == original_30["unknownArtist"]
+            and last_30["observed"]["unknownGenre"]
+            == original_30["unknownGenre"]
+        ),
+        "allTimeUnknownArtistMatches": (
+            all_time["observed"]["unknownArtist"]
+            == original_all["unknownArtist"]
+        ),
+        "allTimeUnknownGenreMatches": (
+            all_time["observed"]["unknownGenre"] == original_all["unknownGenre"]
+        ),
+        "last30DaysUnknownArtistMatches": (
+            last_30["observed"]["unknownArtist"]
+            == original_30["unknownArtist"]
+        ),
+        "last30DaysUnknownGenreMatches": (
+            last_30["observed"]["unknownGenre"] == original_30["unknownGenre"]
+        ),
+    }
+    conservation["preserved"] = all(conservation.values())
+
+    candidate_summary = _candidate_source_summary(candidates)
+    provenance = {
+        **candidate_summary,
+        "observedArtistProvenance": all_time["observed"]["provenance"]["artist"],
+        "observedGenreProvenance": all_time["observed"]["provenance"]["genre"],
+        "queryItemTypes": all_time["inferred"]["byItemType"],
+        "resolverStatuses": all_time["inferred"]["byStatus"],
+        "resolverReasons": all_time["inferred"]["byReason"],
+    }
+
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "mode": "offline-reconciliation",
+        "endDate": end_date,
+        "oct28Date": reconciler.oct28_date,
+        "observed": {
+            "includedRows": int(report.get("includedRows", 0)),
+            "includedMs": int(report.get("includedMs", 0)),
+            "groupedRows": int(report.get("groupedRows", 0)),
+            "distinctDates": int(report.get("distinctDates", 0)),
+            "endDate": end_date,
+            "last30DaysWindow": {"startDate": start_30, "endDate": end_date},
+            "originalTotals": {
+                "allTime": original_all,
+                "last30Days": original_30,
+            },
+            "conservation": conservation,
+        },
+        "inferred": {
+            "totalQueries": len(reconciler.rows),
+            "allTime": all_time["inferred"],
+            "last30Days": last_30["inferred"],
+            "oct28": oct28["inferred"],
+        },
+        "coverage": {
+            "allTime": {
+                "window": {"kind": "allTime", "endDate": end_date},
+                "observed": all_time["observed"],
+                "inferred": all_time["inferred"],
+                "byItemType": all_time["byItemType"],
+            },
+            "last30Days": {
+                "window": {
+                    "kind": "last30Days",
+                    "startDate": start_30,
+                    "endDate": end_date,
+                },
+                "observed": last_30["observed"],
+                "inferred": last_30["inferred"],
+                "byItemType": last_30["byItemType"],
+            },
+            "oct28": {
+                "window": {
+                    "kind": "date",
+                    "date": reconciler.oct28_date,
+                },
+                "observed": oct28["observed"],
+                "inferred": oct28["inferred"],
+                "byItemType": oct28["byItemType"],
+            },
+        },
+        "provenance": provenance,
+        "overlay": {
+            "schemaVersion": SCHEMA_VERSION,
+            "rowIndex": (
+                "0-based Play Activity CSV data-row ordinal (header excluded); "
+                "aligns with events.Event.row"
+            ),
+            "observedInferredBoundary": (
+                "observed contains dashboard event facts and final attribution "
+                "only; inferred contains the resolver query/result, evidence, and "
+                "missing-field-only fills. Observed fields and original totals "
+                "are never mutated; known observed fields are never overwritten."
+            ),
+            "rows": dict(sorted(reconciler.rows.items(), key=lambda item: int(item[0]))),
+        },
+    }
+
+
+def write_json_atomic(path: str | os.PathLike[str], payload: Any) -> Path:
+    """Write private JSON atomically under the destination directory."""
+    return dashboard.write_json_atomic(path, payload)
+
+
+def run_reconciliation(
+    input_path: str | os.PathLike[str] = DEFAULT_INPUT,
+    output_path: str | os.PathLike[str] = DEFAULT_OUTPUT,
+    *,
+    music_library_path: str | os.PathLike[str] | None = None,
+    itunes_cache: str | os.PathLike[str] | None = None,
+    oct28_date: str = OCT28_DATE,
+) -> dict[str, Any]:
+    candidates = load_candidates(Path(input_path))
+    resolver = make_resolver(candidates)
+    reconciler = Reconciler(resolver, oct28_date=oct28_date)
+    _payload, dashboard_report = dashboard.analyze_export(
+        input_path,
+        music_library_path=music_library_path,
+        itunes_cache=itunes_cache,
+        event_callback=reconciler.on_event,
+    )
+    document = build_document(reconciler, dashboard_report, candidates)
+    destination = write_json_atomic(output_path, document)
+    return {"document": document, "outputPath": destination}
+
+
+# ---------------------------------------------------------------------------
+# CLI
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Offline recording reconciliation over dashboard final attribution "
+            "(private output; aggregate stdout only)."
+        )
+    )
+    parser.add_argument("--input", default=DEFAULT_INPUT)
+    parser.add_argument("--output", default=DEFAULT_OUTPUT)
+    parser.add_argument("--music-library", default=None, metavar="PATH")
+    parser.add_argument("--itunes-cache", default=None, metavar="PATH")
+    return parser
+
+
+def format_summary(result: dict[str, Any]) -> str:
+    document = result["document"]
+    observed = document["observed"]
+    all_inferred = document["inferred"]["allTime"]
+    oct28 = document["coverage"]["oct28"]
+
+    def statuses(block: dict[str, Any]) -> str:
+        return " ".join(
+            f"{status}={block['byStatus'][status]['events']}"
+            for status in STATUSES
+        )
+
+    return (
+        "reconciliation: "
+        f"events={observed['includedRows']} "
+        f"ms={observed['includedMs']} "
+        f"queries={all_inferred['queryCount']} "
+        f"{statuses(all_inferred)} "
+        f"filled_artist_events={all_inferred['filledArtist']['events']} "
+        f"filled_genre_events={all_inferred['filledGenre']['events']} "
+        f"filled_any_ms={all_inferred['filledAny']['ms']} "
+        f"oct28_events={oct28['observed']['total']['events']} "
+        f"oct28_ms={oct28['observed']['total']['ms']} "
+        f"oct28_queries={oct28['inferred']['queryCount']} "
+        f"preserved={observed['conservation']['preserved']} "
+        f"output={result['outputPath']}"
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        result = run_reconciliation(
+            args.input,
+            args.output,
+            music_library_path=args.music_library,
+            itunes_cache=args.itunes_cache,
+        )
+    except (ReconciliationError, dashboard.DashboardError) as exc:
+        print(f"reconciliation failed: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"reconciliation failed: {type(exc).__name__}", file=sys.stderr)
+        return 2
+    print(format_summary(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
