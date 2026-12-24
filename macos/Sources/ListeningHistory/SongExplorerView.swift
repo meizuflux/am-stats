@@ -706,19 +706,48 @@ final class SongExplorerBodyView: NSView {
     let detailView: SongDetailView
     private(set) var isCompact = false
     private var heightConstraint: NSLayoutConstraint?
+    private var horizontalConstraints: [NSLayoutConstraint] = []
+    private var compactConstraints: [NSLayoutConstraint] = []
 
     init(listContainer: NSView, detailView: SongDetailView) {
         self.listContainer = listContainer
         self.detailView = detailView
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        listContainer.translatesAutoresizingMaskIntoConstraints = false
+        detailView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(listContainer)
         addSubview(detailView)
+
+        horizontalConstraints = [
+            listContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            listContainer.topAnchor.constraint(equalTo: topAnchor),
+            listContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
+            listContainer.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.41, constant: -Self.gap * 0.41),
+
+            detailView.leadingAnchor.constraint(equalTo: listContainer.trailingAnchor, constant: Self.gap),
+            detailView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            detailView.topAnchor.constraint(equalTo: topAnchor),
+            detailView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ]
+        compactConstraints = [
+            listContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            listContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            listContainer.topAnchor.constraint(equalTo: topAnchor),
+            listContainer.heightAnchor.constraint(equalToConstant: Self.compactListHeight),
+
+            detailView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            detailView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            detailView.topAnchor.constraint(equalTo: listContainer.bottomAnchor, constant: Self.gap),
+            detailView.heightAnchor.constraint(equalToConstant: Self.compactDetailHeight)
+        ]
+
         // Use .defaultHigh so fixed-height test hosts never trigger constraint conflicts.
         let height = heightAnchor.constraint(equalToConstant: Self.horizontalHeight)
         height.priority = .defaultHigh
         heightConstraint = height
         height.isActive = true
+        NSLayoutConstraint.activate(horizontalConstraints)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -735,22 +764,19 @@ final class SongExplorerBodyView: NSView {
     override func layout() {
         super.layout()
         let compact = bounds.width < Self.compactThreshold
-        isCompact = compact
+        if compact != isCompact {
+            isCompact = compact
+            if compact {
+                NSLayoutConstraint.deactivate(horizontalConstraints)
+                NSLayoutConstraint.activate(compactConstraints)
+            } else {
+                NSLayoutConstraint.deactivate(compactConstraints)
+                NSLayoutConstraint.activate(horizontalConstraints)
+            }
+        }
         let targetHeight = compact ? Self.compactHeight : Self.horizontalHeight
         if heightConstraint?.constant != targetHeight {
             heightConstraint?.constant = targetHeight
-        }
-        guard bounds.width > 0 else { return }
-        if compact {
-            let listWidth = bounds.width
-            listContainer.frame = NSRect(x: 0, y: 0, width: listWidth, height: Self.compactListHeight)
-            detailView.frame = NSRect(x: 0, y: Self.compactListHeight + Self.gap,
-                                      width: listWidth, height: Self.compactDetailHeight)
-        } else {
-            let listWidth = floor((bounds.width - Self.gap) * 0.41)
-            listContainer.frame = NSRect(x: 0, y: 0, width: listWidth, height: Self.horizontalHeight)
-            detailView.frame = NSRect(x: listWidth + Self.gap, y: 0,
-                                      width: bounds.width - listWidth - Self.gap, height: Self.horizontalHeight)
         }
     }
 }
@@ -876,29 +902,31 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         loadTask = nil
         isLoading = false
         loadingSpinner.stopAnimation(nil)
+        loadingStateView.removeFromSuperview()
     }
 
     /// Starts (or restarts) loading `songs.json` off the main thread with caching.
     func startAsyncLoad() {
         cancelLoading()
         guard let sourcePath, let siblingURL = SongsArchive.siblingURL(beside: sourcePath) else {
-            loadingStateView.removeFromSuperview()
+            clearLoadedData()
             showEmptyState(missing: true)
             onArchiveUpdated?(nil)
             return
         }
         guard FileManager.default.fileExists(atPath: siblingURL.path) else {
-            loadingStateView.removeFromSuperview()
+            clearLoadedData()
             showEmptyState(missing: true)
             onArchiveUpdated?(nil)
             return
         }
         let generation = loadGeneration
         isLoading = true
-        if !hasBuiltContent {
-            emptyStateView.removeFromSuperview()
-            buildLoadingState()
+        emptyStateView.removeFromSuperview()
+        if hasBuiltContent {
+            contentStack.isHidden = true
         }
+        buildLoadingState()
         loadingSpinner.startAnimation(nil)
         loadTask = Task { [weak self] in
             let result = await SongsArchive.loadPrepared(beside: sourcePath)

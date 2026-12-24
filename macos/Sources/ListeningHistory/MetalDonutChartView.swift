@@ -103,6 +103,12 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         centerSubLabel.alignment = .center
 
         [centerTitleLabel, centerValueLabel, centerSubLabel].forEach { addSubview($0) }
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Genre breakdown")
+        setAccessibilityHelp("Genre listening time donut chart. Hover a slice for its duration and share.")
+        updateAccessibilityValue()
     }
 
     override func layout() {
@@ -200,6 +206,9 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         }
         centerGenreIndex = nil
         let hoverCleared = self.hoveredGenreKey != previousHover
+        if hoverCleared {
+            onHoverGenreChanged?(nil)
+        }
 
         var cursor: Float = 0
         let twoPi: Float = .pi * 2
@@ -214,7 +223,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         segmentRanges = targetRanges
 
         let unchanged = presented == targetRanges
-        let canAnimate = shouldAnimateTransitions && hadAppliedUpdate && !unchanged
+        let canAnimate = inputsChanged && shouldAnimateTransitions && hadAppliedUpdate && !unchanged
         hasAppliedUpdate = true
 
         if canAnimate {
@@ -224,6 +233,8 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
                 startTime: now
             )
             startTransitionLinkIfNeeded()
+        } else if activeTransition != nil && !inputsChanged && shouldAnimateTransitions {
+            // An identical update must not restart or cancel an in-flight transition.
         } else {
             settleTransition()
         }
@@ -301,13 +312,16 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     }
 
     func setHoveredGenre(_ key: String?, notify: Bool = false) {
-        guard key != hoveredGenreKey else { return }
-        hoveredGenreKey = key
+        let resolved = key.flatMap { candidate in
+            genres.contains(where: { $0.key == candidate }) ? candidate : nil
+        }
+        guard resolved != hoveredGenreKey else { return }
+        hoveredGenreKey = resolved
         centerGenreIndex = nil
         updateCenterReadout()
         requestRedraw()
         if notify {
-            onHoverGenreChanged?(key)
+            onHoverGenreChanged?(resolved)
         }
     }
 
@@ -344,6 +358,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
             if centerSubLabel.stringValue != sub {
                 centerSubLabel.stringValue = sub
             }
+            updateAccessibilityValue()
         } else {
             centerGenreIndex = nil
             if centerTitleLabel.stringValue != "TOTAL" {
@@ -360,7 +375,19 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
             if centerSubLabel.stringValue != sub {
                 centerSubLabel.stringValue = sub
             }
+            updateAccessibilityValue()
         }
+    }
+
+    private func updateAccessibilityValue() {
+        let value: String
+        if let key = hoveredGenreKey, let index = genres.firstIndex(where: { $0.key == key }) {
+            let genre = genres[index]
+            value = "\(genre.name), \(FormatSupport.formatDuration(milliseconds: genre.milliseconds)), \(FormatSupport.formatPercent(genre.share))"
+        } else {
+            value = "\(FormatSupport.formatDuration(milliseconds: totalMilliseconds)), \(genres.count) slice\(genres.count == 1 ? "" : "s")"
+        }
+        setAccessibilityValue(value)
     }
 
     var suspendHover = false

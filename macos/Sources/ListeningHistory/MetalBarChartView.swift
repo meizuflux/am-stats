@@ -236,6 +236,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             || previousBound != bound
         let hadAppliedUpdate = hasAppliedUpdate
         let hadActiveTransition = activeTransition != nil
+        let previousHoveredIndex = hoveredIndex
         let hoverWasActive = hoveredIndex != nil || !tooltipView.isHidden
 
         let keys = series.map(\.key)
@@ -278,6 +279,9 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         self.yAxisUpperBound = bound
         self.hoveredIndex = nil
         tooltipView.isHidden = true
+        if previousHoveredIndex != nil {
+            onHoverChanged?(nil)
+        }
         // Preserve day selection by key when still in a daily series; clear on
         // monthly/yearly granularity so no false day mapping ever exists.
         if granularity == .day, let existingKey = selectedKey,
@@ -301,7 +305,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         let targetAverageMilliseconds = max(0, dailyAverage) * 60_000
         let unchanged = fromMilliseconds == targetMilliseconds
             && presentedAverageMilliseconds == targetAverageMilliseconds
-        let canAnimate = shouldAnimateTransitions && hadAppliedUpdate && !unchanged
+        let canAnimate = inputsChanged && shouldAnimateTransitions && hadAppliedUpdate && !unchanged
         hasAppliedUpdate = true
 
         if canAnimate {
@@ -314,6 +318,8 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
                 startTime: now
             )
             startTransitionLinkIfNeeded()
+        } else if activeTransition != nil && !inputsChanged && shouldAnimateTransitions {
+            // An identical update must not restart or cancel an in-flight transition.
         } else {
             settleTransition()
         }

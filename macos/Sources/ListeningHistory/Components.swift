@@ -147,6 +147,10 @@ final class AccentButton: NSButton {
         didSet { updateAppearance() }
     }
 
+    override var title: String {
+        didSet { updateAppearance() }
+    }
+
     override var isEnabled: Bool {
         didSet { updateAppearance() }
     }
@@ -190,6 +194,7 @@ final class AccentButton: NSButton {
                 .foregroundColor: color
             ]
         )
+        invalidateIntrinsicContentSize()
     }
 
     override func resetCursorRects() {

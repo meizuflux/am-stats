@@ -54,7 +54,9 @@ final class DayDetailView: NSView {
 
     private var wideConstraints: [NSLayoutConstraint] = []
     private var narrowConstraints: [NSLayoutConstraint] = []
-    private var isCompactLayout = false
+    private var noSongsConstraints: [NSLayoutConstraint] = []
+    private enum LayoutMode { case wide, compact, sideOnly }
+    private var layoutMode: LayoutMode = .wide
     private let dividerRule = HairlineView(axis: .vertical, color: Theme.hairline)
 
     // Async drill-down loading state. Generation increments on every request so
@@ -83,6 +85,7 @@ final class DayDetailView: NSView {
         layer?.shadowOpacity = 0.03
         layer?.shadowRadius = 10
         layer?.shadowOffset = CGSize(width: 0, height: -2)
+        setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Day detail")
 
@@ -360,6 +363,18 @@ final class DayDetailView: NSView {
             sideColumn.bottomAnchor.constraint(lessThanOrEqualTo: splitContainer.bottomAnchor)
         ]
 
+        noSongsConstraints = [
+            songsSection.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
+            songsSection.trailingAnchor.constraint(equalTo: splitContainer.trailingAnchor),
+            songsSection.topAnchor.constraint(equalTo: splitContainer.topAnchor),
+            songsSection.bottomAnchor.constraint(lessThanOrEqualTo: splitContainer.bottomAnchor),
+
+            sideColumn.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
+            sideColumn.trailingAnchor.constraint(equalTo: splitContainer.trailingAnchor),
+            sideColumn.topAnchor.constraint(equalTo: splitContainer.topAnchor),
+            sideColumn.bottomAnchor.constraint(lessThanOrEqualTo: splitContainer.bottomAnchor)
+        ]
+
         NSLayoutConstraint.activate(wideConstraints)
 
         let topRule = HairlineView(axis: .horizontal, color: Theme.borderSubtle)
@@ -405,25 +420,41 @@ final class DayDetailView: NSView {
 
     override func layout() {
         super.layout()
-        let compact = bounds.width > 0 && bounds.width < 690
-        if compact != isCompactLayout {
-            isCompactLayout = compact
-            if compact {
-                NSLayoutConstraint.deactivate(wideConstraints)
-                dividerRule.isHidden = true
-                NSLayoutConstraint.activate(narrowConstraints)
-            } else {
-                NSLayoutConstraint.deactivate(narrowConstraints)
-                dividerRule.isHidden = songsSection.isHidden
-                NSLayoutConstraint.activate(wideConstraints)
-            }
-        }
+        updateLayoutMode()
         layer?.shadowPath = CGPath(
             roundedRect: bounds,
             cornerWidth: 14,
             cornerHeight: 14,
             transform: nil
         )
+    }
+
+    private func updateLayoutMode() {
+        let showSongs = !songsSection.isHidden
+        let compact = bounds.width > 0 && bounds.width < 690
+        let mode: LayoutMode = !showSongs ? .sideOnly : (compact ? .compact : .wide)
+        guard mode != layoutMode else {
+            dividerRule.isHidden = !showSongs || mode != .wide
+            return
+        }
+        switch layoutMode {
+        case .wide:
+            NSLayoutConstraint.deactivate(wideConstraints)
+        case .compact:
+            NSLayoutConstraint.deactivate(narrowConstraints)
+        case .sideOnly:
+            NSLayoutConstraint.deactivate(noSongsConstraints)
+        }
+        layoutMode = mode
+        switch mode {
+        case .wide:
+            NSLayoutConstraint.activate(wideConstraints)
+        case .compact:
+            NSLayoutConstraint.activate(narrowConstraints)
+        case .sideOnly:
+            NSLayoutConstraint.activate(noSongsConstraints)
+        }
+        dividerRule.isHidden = !showSongs || mode != .wide
     }
 
     func configure(
@@ -526,7 +557,8 @@ final class DayDetailView: NSView {
         // Populate songs list (only when days.json is loaded).
         let showSongs = (summary.source == .daysFile)
         songsSection.isHidden = !showSongs
-        dividerRule.isHidden = !showSongs || isCompactLayout
+        dividerRule.isHidden = !showSongs || layoutMode != .wide
+        updateLayoutMode()
 
         for sub in songsListStack.arrangedSubviews {
             songsListStack.removeArrangedSubview(sub)
