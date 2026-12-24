@@ -73,6 +73,7 @@ _PRIVATE_OUTPUT_NAMES = {
     "insights.json",
     "replay.json",
     "songs.json",
+    "song_behavior.json",
     "statistics.json",
     "eras.json",
     "events.json.gz",
@@ -257,6 +258,7 @@ def check_writer_permissions(root: Path) -> tuple[dict[str, int], int]:
     import private_io  # noqa: PLC0415
     import replay  # noqa: PLC0415
     import statistics_export  # noqa: PLC0415
+    import song_behavior  # noqa: PLC0415
 
     writers: list[tuple[str, Any]] = [
         ("private_io_json", lambda p: private_io.write_json_atomic(p, {"ok": True})),
@@ -268,6 +270,7 @@ def check_writer_permissions(root: Path) -> tuple[dict[str, int], int]:
         ("noncatalog_json", lambda p: noncatalog_audit._write_json_atomic(p, {"ok": True})),
         ("replay_json", lambda p: replay.write_json_atomic(p, {"ok": True})),
         ("statistics_json", lambda p: statistics_export.write_json_atomic(p, {"ok": True})),
+        ("song_behavior_json", lambda p: song_behavior.write_json_atomic(p, {"ok": True})),
     ]
     failures: dict[str, int] = {}
 

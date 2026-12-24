@@ -102,6 +102,19 @@ DAILY_FALLBACK_OUTCOMES = (
     "unavailable",
     "missing_key",
 )
+_EXPLICIT_APPLE_RADIO_STATIONS = frozenset(
+    {
+        "Apple Music 1",
+        "Apple Music Hits",
+        "Apple Music Country",
+        "Apple Music Club",
+        "Apple Music Chill",
+        "Apple Music Classical",
+        "Apple Music Radio",
+        "Apple Music TV",
+        "Beats 1",
+    }
+)
 METADATA_SOURCES = ("music_library", "catalog_metadata")
 METADATA_OUTCOMES = (
     "matched",
@@ -1191,11 +1204,144 @@ def analyze_export(
     return payload, report
 
 
+DAILY_TRACKS_DAY_STATS_FIELDS = (
+    "Media type",
+    "Date Played",
+    "Track Identifier",
+    "Track Description",
+    "Play Count",
+    "Skip Count",
+)
+
+
+def load_daily_tracks_day_counts(
+    csv_path: str | os.PathLike[str] | None,
+) -> tuple[dict[tuple[str, str, str], dict[str, int]], dict[str, Any]]:
+    """Build conservative (ISO day, normalized title, normalized artist) play/skip counts.
+
+    Only AUDIO, non-radio Daily Tracks rows with a valid date and non-negative
+    Play Count/Skip Count and a single unambiguous ' - ' description are used.
+    A key that maps to more than one Track Identifier is treated as ambiguous
+    and excluded rather than summed across identities. Missing or unreadable
+    files degrade to an unavailable empty index plus aggregate coverage.
+    """
+    stats: dict[str, Any] = {
+        "available": False,
+        "rowsScanned": 0,
+        "includedRows": 0,
+        "matchedKeys": 0,
+        "ambiguousKeys": 0,
+        "invalidRows": 0,
+    }
+    counts: dict[tuple[str, str, str], dict[str, int]] = {}
+    if not csv_path:
+        stats["unavailableReason"] = "missing_file"
+        return counts, stats
+    path = Path(csv_path)
+    if not path.is_file():
+        stats["unavailableReason"] = "missing_file"
+        return counts, stats
+    try:
+        handle = path.open("r", encoding="utf-8-sig", newline="")
+    except OSError:
+        stats["unavailableReason"] = "unreadable"
+        return counts, stats
+
+    by_key: dict[tuple[str, str, str], dict[str, dict[str, int]]] = defaultdict(dict)
+    through: str | None = None
+    try:
+        with handle:
+            reader = csv.DictReader(handle)
+            fieldnames = reader.fieldnames or []
+            if not fieldnames:
+                stats["unavailableReason"] = "empty_file"
+                return counts, stats
+            if "Track Description" not in fieldnames or "Date Played" not in fieldnames:
+                stats["unavailableReason"] = "missing_columns"
+                return counts, stats
+            stats["available"] = True
+            for raw in reader:
+                stats["rowsScanned"] += 1
+                if library.clean_display(raw.get("Media type")).upper() != "AUDIO":
+                    continue
+                description = library.clean_display(raw.get("Track Description"))
+                if description in _EXPLICIT_APPLE_RADIO_STATIONS:
+                    continue
+                day = parse_daily_date(raw.get("Date Played"))
+                plays = parse_nonnegative_daily_counter(raw.get("Play Count"))
+                skips = parse_nonnegative_daily_counter(raw.get("Skip Count"))
+                if day is None or plays is None or skips is None:
+                    stats["invalidRows"] += 1
+                    continue
+                parsed = split_artist_title(description)
+                track_id = library.clean_display(raw.get("Track Identifier"))
+                if parsed is None or not track_id:
+                    stats["invalidRows"] += 1
+                    continue
+                artist, title = parsed
+                title_key = library.normalize_text(title)
+                artist_key = library.normalize_text(artist)
+                if not title_key or not artist_key:
+                    stats["invalidRows"] += 1
+                    continue
+                key = (day, title_key, artist_key)
+                per_id = by_key[key]
+                bucket = per_id.get(track_id)
+                if bucket is None:
+                    bucket = {"plays": 0, "skips": 0}
+                    per_id[track_id] = bucket
+                bucket["plays"] += plays
+                bucket["skips"] += skips
+                stats["includedRows"] += 1
+                if through is None or day > through:
+                    through = day
+    except (UnicodeError, csv.Error):
+        stats["unavailableReason"] = "unreadable"
+        return {}, {**stats, "available": False}
+    except OSError:
+        stats["unavailableReason"] = "unreadable"
+        return {}, {**stats, "available": False}
+
+    for key, per_id in by_key.items():
+        if len(per_id) != 1:
+            stats["ambiguousKeys"] += 1
+            continue
+        bucket = next(iter(per_id.values()))
+        counts[key] = bucket
+    stats["matchedKeys"] = len(counts)
+    if through is not None:
+        stats["through"] = through
+    return counts, stats
+
+
+def parse_nonnegative_daily_counter(raw: Any) -> int | None:
+    text = "" if raw is None else str(raw).strip()
+    if not text:
+        return None
+    if text.isascii() and text.isdigit():
+        try:
+            return int(text)
+        except (OverflowError, ValueError):
+            return None
+    return None
+
+
 def build_days_payload(
     days_grouped: dict[str, dict[tuple[Any, ...], int]],
+    day_play_counts: dict[tuple[str, str, str], dict[str, int]] | None = None,
+    play_coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the private per-day title-level detail payload."""
+    """Build the private per-day title-level detail payload.
+
+    When Daily Tracks play/skip counts are supplied, rows whose exact
+    (date, normalized title, normalized artist) match an unambiguous Daily
+    Tracks identity gain additive optional ``plays``, ``skips`` and
+    ``playSource`` fields. Rows without an exact match simply omit them; time
+    totals and ordering keys are unchanged.
+    """
     days: dict[str, list[dict[str, Any]]] = {}
+    matched_day_rows = 0
+    unmatched_day_rows = 0
     for date_iso in sorted(days_grouped):
         rows = []
         for key, ms in sorted(
@@ -1205,18 +1351,36 @@ def build_days_payload(
             ),
         ):
             title, album, artist, genre, reason = key
-            rows.append(
-                {
-                    "title": title,
-                    "album": album,
-                    "artist": artist,
-                    "genre": genre,
-                    "reason": reason,
-                    "milliseconds": ms,
-                }
-            )
+            row = {
+                "title": title,
+                "album": album,
+                "artist": artist,
+                "genre": genre,
+                "reason": reason,
+                "milliseconds": ms,
+            }
+            if day_play_counts is not None:
+                title_key = library.normalize_text(title)
+                artist_key = library.normalize_text(artist)
+                match = None
+                if title_key and artist_key:
+                    match = day_play_counts.get((date_iso, title_key, artist_key))
+                if match is not None:
+                    row["plays"] = match["plays"]
+                    row["skips"] = match["skips"]
+                    row["playSource"] = "daily_tracks_exact"
+                    matched_day_rows += 1
+                else:
+                    unmatched_day_rows += 1
+            rows.append(row)
         days[date_iso] = rows
-    return {"schemaVersion": SCHEMA_VERSION, "days": days}
+    payload: dict[str, Any] = {"schemaVersion": SCHEMA_VERSION, "days": days}
+    if play_coverage is not None:
+        coverage = dict(play_coverage)
+        coverage["matchedDayRows"] = matched_day_rows
+        coverage["unmatchedDayRows"] = unmatched_day_rows
+        payload["playCoverage"] = coverage
+    return payload
 
 
 def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> Path:
@@ -1511,8 +1675,19 @@ def main(argv: list[str] | None = None) -> int:
             (report_output, build_report_sidecar(report)),
         ]
         if args.days_output is not None:
+            activity_dir = locate_activity_dir(args.input)
+            day_counts, play_coverage = load_daily_tracks_day_counts(
+                activity_dir / library.DAILY_TRACKS_CSV
+            )
             outputs.append(
-                (args.days_output, build_days_payload(days_grouped or {}))
+                (
+                    args.days_output,
+                    build_days_payload(
+                        days_grouped or {},
+                        day_play_counts=day_counts,
+                        play_coverage=play_coverage,
+                    ),
+                )
             )
         destination, report_destination, *extra_destinations = write_json_outputs_atomic(
             outputs

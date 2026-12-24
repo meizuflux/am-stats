@@ -55,7 +55,7 @@ extension ReplayArchive {
         guard let data = try? Data(contentsOf: file),
               let archive = try? JSONDecoder().decode(InsightArchive.self, from: data) else { return false }
         return archive.schemaVersion == 1 && archive.through == through
-            && HandoffContract.throughMatchesDashboard(archive.through, besideDashboardPath: path)
+            && HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path)
     }
 
     static func load(beside path: String?) -> Self? {

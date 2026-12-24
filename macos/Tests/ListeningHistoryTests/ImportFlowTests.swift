@@ -373,8 +373,8 @@ final class ImportServiceTests: XCTestCase {
         let service = try makeService(repo: repo)
         let commands = service.commands(input: input, dataDir: dataDir)
 
-        XCTAssertEqual(commands.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "eras", "discovery"])
-        XCTAssertEqual(commands.map(\.isOptional), [false, false, false, false, false, false, true])
+        XCTAssertEqual(commands.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "discovery"])
+        XCTAssertEqual(commands.map(\.isOptional), [false, false, false, false, false, false, false, true])
 
         let python = repo.appendingPathComponent("analysis/.venv/bin/python").path
         let analysis = repo.appendingPathComponent("analysis").path
@@ -401,14 +401,17 @@ final class ImportServiceTests: XCTestCase {
             "\(analysis)/song_explorer.py", "--input", inputPath, "--output", "\(dataPath)/songs.json"
         ])
         XCTAssertEqual(commands[5].arguments, [
-            "\(analysis)/eras.py", "--input", inputPath, "--output-prefix", "\(dataPath)/eras"
+            "\(analysis)/song_behavior.py", "--input", inputPath, "--output", "\(dataPath)/song_behavior.json"
         ])
         XCTAssertEqual(commands[6].arguments, [
+            "\(analysis)/eras.py", "--input", inputPath, "--output-prefix", "\(dataPath)/eras"
+        ])
+        XCTAssertEqual(commands[7].arguments, [
             "\(analysis)/discovery.py", "--input", inputPath, "--output", "\(dataPath)/discovery.json"
         ])
 
         let withoutDiscovery = service.commands(input: input, dataDir: dataDir, skipDiscovery: true)
-        XCTAssertEqual(withoutDiscovery.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "eras"])
+        XCTAssertEqual(withoutDiscovery.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras"])
     }
 
     func testUVCommandAddsMLOnlyForDiscoveryAndEnvironmentIsOffline() throws {
@@ -474,10 +477,10 @@ final class ImportServiceTests: XCTestCase {
             onOutput: onOutput
         )
         XCTAssertEqual(dashboard.path, dataDir.appendingPathComponent("dashboard.json").standardizedFileURL.path)
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "eras", "discovery"])
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "discovery"])
         XCTAssertEqual(progress.current, [
-            "1/7:dashboard", "2/7:replay", "3/7:insights", "4/7:statistics",
-            "5/7:songs", "6/7:eras", "7/7:discovery"
+            "1/8:dashboard", "2/8:replay", "3/8:insights", "4/8:statistics",
+            "5/8:songs", "6/8:song_behavior", "7/8:eras", "8/8:discovery"
         ])
         XCTAssertTrue(outputs.current.contains("aggregate output for dashboard"))
         XCTAssertTrue(outputs.current.contains(where: { $0.contains("Optional step Discovery (optional) skipped (exit 1)") }))
@@ -656,7 +659,7 @@ final class SnapshotPreparerTests: XCTestCase {
         XCTAssertEqual(result.path, dataDir.appendingPathComponent("dashboard.json").standardizedFileURL.path)
         XCTAssertEqual(counter.current, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: result.path))
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "eras"])
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras"])
         XCTAssertEqual(runner.invocations.first?.command.arguments.contains("--days-output"), true)
     }
 

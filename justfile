@@ -55,9 +55,15 @@ insights:
 statistics:
     uv run --project analysis python analysis/statistics_export.py --weekdays
 
-# Generate the private searchable song explorer archive (analysis/local/songs.json).
+# Generate the private searchable song explorer archive (analysis/local/songs.json)
+# and its playback behavior sibling (analysis/local/song_behavior.json).
 songs:
     uv run --project analysis python analysis/song_explorer.py
+    uv run --project analysis python analysis/song_behavior.py
+
+# Generate only the private per-song behavior sibling (analysis/local/song_behavior.json).
+song-behavior:
+    uv run --project analysis python analysis/song_behavior.py
 
 # Generate the private similar-song discovery snapshot (analysis/local/discovery.json).
 discovery:
@@ -115,6 +121,10 @@ test: test-python test-swift
 # Run all Python tests (synthetic fixtures only).
 test-python:
     uv run --project analysis --extra ml python -m unittest discover -s analysis
+
+# Run the synthetic song behavior unit tests.
+test-song-behavior:
+    uv run --project analysis python analysis/test_song_behavior.py
 
 # Run the dashboard handoff unit tests.
 test-dashboard:

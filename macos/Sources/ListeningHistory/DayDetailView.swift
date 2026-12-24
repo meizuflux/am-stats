@@ -583,12 +583,16 @@ final class DayDetailView: NSView {
             sub.removeFromSuperview()
         }
         if showSongs {
-            let maxMs = max(summary.songs.first?.milliseconds ?? 0, 1)
+            let showPlays = summary.playCountsAvailable
+            let maxPlays = max(summary.songs.compactMap(\.plays).max() ?? 0, 1)
+            let maxMs = max(summary.songs.map(\.milliseconds).max() ?? 0, 1)
             let visible = showAllSongs ? summary.songs : Array(summary.songs.prefix(Self.initialSongLimit))
             displayedSongRows = visible
-            songsHeaderCount.stringValue = summary.songs.count > visible.count
+            let baseCount = summary.songs.count > visible.count
                 ? "\(visible.count) of \(summary.songs.count)"
                 : "\(summary.songs.count)"
+            let sortNote = showPlays ? "sorted by plays" : "time · play counts not covered"
+            songsHeaderCount.stringValue = "\(baseCount) · \(sortNote)"
             if summary.songs.count > Self.initialSongLimit {
                 showAllSongsButton.isHidden = false
                 showAllSongsButton.title = showAllSongs ? "Show top \(Self.initialSongLimit)" : "Show all \(summary.songs.count)"
@@ -596,10 +600,17 @@ final class DayDetailView: NSView {
                 showAllSongsButton.isHidden = true
             }
             for (idx, item) in visible.enumerated() {
+                let ratio: Double
+                if showPlays {
+                    ratio = item.plays.map { Double($0) / Double(maxPlays) } ?? 0
+                } else {
+                    ratio = Double(item.milliseconds) / Double(maxMs)
+                }
                 let row = DaySongRowView(
                     rank: idx + 1,
                     item: item,
-                    ratio: Double(item.milliseconds) / Double(maxMs)
+                    ratio: ratio,
+                    showsPlayCounts: showPlays
                 )
                 songsListStack.addArrangedSubview(row)
                 row.widthAnchor.constraint(equalTo: songsListStack.widthAnchor).isActive = true
@@ -874,7 +885,7 @@ private final class DaySongRowView: NSView {
     private let fill = NSView()
     private let isUnassigned: Bool
 
-    init(rank: Int, item: DayDetailSummary.SongItem, ratio: Double) {
+    init(rank: Int, item: DayDetailSummary.SongItem, ratio: Double, showsPlayCounts: Bool = false) {
         self.isUnassigned = item.isUnassignedArtist
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -915,13 +926,43 @@ private final class DaySongRowView: NSView {
         metaLabel.toolTip = metaLabel.stringValue
         metaLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let durationLabel = NSTextField(labelWithString: FormatSupport.formatDuration(milliseconds: item.milliseconds))
-        durationLabel.font = FontSupport.monospacedDigit(size: 12, weight: .semibold)
-        durationLabel.textColor = item.isUnassignedArtist ? Theme.textSecondary : Theme.textPrimary
-        durationLabel.alignment = .right
-        durationLabel.setContentHuggingPriority(.required, for: .horizontal)
-        durationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        durationLabel.translatesAutoresizingMaskIntoConstraints = false
+        let durationText = FormatSupport.formatDuration(milliseconds: item.milliseconds)
+        let valueLabel = NSTextField(labelWithString: "")
+        valueLabel.font = FontSupport.monospacedDigit(size: 12, weight: .semibold)
+        valueLabel.textColor = item.isUnassignedArtist ? Theme.textSecondary : Theme.textPrimary
+        valueLabel.alignment = .right
+        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailValueLabel = NSTextField(labelWithString: "")
+        detailValueLabel.font = FontSupport.monospacedDigit(size: 10, weight: .regular)
+        detailValueLabel.textColor = Theme.textTertiary
+        detailValueLabel.alignment = .right
+        detailValueLabel.setContentHuggingPriority(.required, for: .horizontal)
+        detailValueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        detailValueLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        var secondarySpeech = ""
+        if showsPlayCounts {
+            if let plays = item.plays {
+                valueLabel.stringValue = "\(plays) \(plays == 1 ? "play" : "plays")"
+            } else {
+                valueLabel.stringValue = "— plays"
+                valueLabel.textColor = Theme.textTertiary
+            }
+            var secondary = durationText
+            if let skips = item.skips, skips > 0 {
+                secondary += " · \(skips) \(skips == 1 ? "skip" : "skips")"
+            }
+            detailValueLabel.stringValue = secondary
+            secondarySpeech = ", \(valueLabel.stringValue), \(secondary)"
+        } else {
+            valueLabel.stringValue = durationText
+            detailValueLabel.stringValue = "plays not covered"
+            detailValueLabel.isHidden = true
+            secondarySpeech = ", \(durationText)"
+        }
 
         track.wantsLayer = true
         track.layer?.cornerRadius = 1.5
@@ -935,9 +976,9 @@ private final class DaySongRowView: NSView {
 
         let divider = HairlineView(axis: .horizontal, color: Theme.borderSubtle)
 
-        [rankLabel, titleLabel, metaLabel, durationLabel, track, divider].forEach { addSubview($0) }
+        [rankLabel, titleLabel, metaLabel, valueLabel, detailValueLabel, track, divider].forEach { addSubview($0) }
 
-        let clamped = max(0.03, min(1.0, ratio))
+        let clamped = ratio > 0 ? max(0.03, min(1.0, ratio)) : 0
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 46),
 
@@ -946,15 +987,19 @@ private final class DaySongRowView: NSView {
             rankLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),
 
             titleLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 8),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: durationLabel.leadingAnchor, constant: -10),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -10),
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
 
             metaLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: durationLabel.leadingAnchor, constant: -10),
+            metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -10),
             metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
 
-            durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            durationLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            valueLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+
+            detailValueLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            detailValueLabel.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 1),
+            detailValueLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8),
 
             track.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             track.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
@@ -964,7 +1009,9 @@ private final class DaySongRowView: NSView {
             fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
             fill.topAnchor.constraint(equalTo: track.topAnchor),
             fill.bottomAnchor.constraint(equalTo: track.bottomAnchor),
-            fill.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: clamped),
+            clamped > 0
+                ? fill.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: clamped)
+                : fill.widthAnchor.constraint(equalToConstant: 0),
 
             divider.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             divider.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -974,7 +1021,7 @@ private final class DaySongRowView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         let titleSpeech = item.title ?? "Missing title"
-        setAccessibilityLabel("\(titleSpeech), \(metaLabel.stringValue), \(durationLabel.stringValue)")
+        setAccessibilityLabel("\(titleSpeech), \(metaLabel.stringValue)\(secondarySpeech)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
