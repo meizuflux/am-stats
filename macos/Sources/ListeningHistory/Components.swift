@@ -144,6 +144,7 @@ final class FilterChipButton: NSButton {
             ]
         )
         attributedTitle = attr
+        toolTip = "Clear artist filter: \(artistTitle) (Esc)"
         setAccessibilityLabel("Clear artist filter: \(artistTitle)")
         invalidateIntrinsicContentSize()
     }
@@ -422,9 +423,9 @@ final class LegendSwatchView: NSView {
 // MARK: - Borderless Editorial Hero Metric & Quiet Supporting Metrics
 
 final class HeroTotalView: NSView {
-    private let eyebrowLabel = NSTextField(labelWithString: "")
-    private let valueLabel = NSTextField(labelWithString: "—")
-    private let footnoteLabel = NSTextField(labelWithString: "")
+    let eyebrowLabel = NSTextField(labelWithString: "")
+    let valueLabel = NSTextField(labelWithString: "—")
+    let footnoteLabel = NSTextField(labelWithString: "")
     private var currentEyebrow: String?
     private var currentFootnote: String?
 
@@ -441,11 +442,18 @@ final class HeroTotalView: NSView {
 
         valueLabel.font = FontSupport.editorialHero(size: 52)
         valueLabel.textColor = Theme.textPrimary
-        valueLabel.lineBreakMode = .byClipping
+        valueLabel.lineBreakMode = .byTruncatingTail
+        valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        valueLabel.toolTip = valueLabel.stringValue
+
+        eyebrowLabel.lineBreakMode = .byTruncatingTail
+        eyebrowLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        eyebrowLabel.toolTip = eyebrowLabel.stringValue
 
         footnoteLabel.font = FontSupport.system(size: 12.5, weight: .regular)
         footnoteLabel.textColor = Theme.textSecondary
         footnoteLabel.lineBreakMode = .byTruncatingTail
+        footnoteLabel.maximumNumberOfLines = 1
         footnoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let stack = NSStackView(views: [eyebrowLabel, valueLabel, footnoteLabel])
@@ -480,6 +488,7 @@ final class HeroTotalView: NSView {
                     .kern: 0.9
                 ]
             )
+            eyebrowLabel.toolTip = eyebrowText
         }
         if valueLabel.stringValue != value {
             if window?.isVisible == true, !Motion.systemReduceMotion {
@@ -488,19 +497,125 @@ final class HeroTotalView: NSView {
                 Motion.settle(valueLabel)
             }
         }
-        if valueLabel.stringValue != value { valueLabel.stringValue = value }
+        if valueLabel.stringValue != value {
+            valueLabel.stringValue = value
+            valueLabel.toolTip = value
+        }
         if currentFootnote != footnote {
             currentFootnote = footnote
             footnoteLabel.stringValue = footnote
+            footnoteLabel.toolTip = footnote
+        }
+    }
+}
+
+/// Responsive hero band: side-by-side at wide desktop widths, stacked metric
+/// row below the hero total at narrower windows so supporting metadata stays
+/// readable instead of truncating into unlabeled fragments.
+final class HeroBandView: NSView {
+    let heroTotal: HeroTotalView
+    let supportRow = NSView()
+    let metricArtists: QuietMetricView
+    let metricAverage: QuietMetricView
+    let metricPeak: QuietMetricView
+    private let div1 = HairlineView(axis: .vertical, color: Theme.hairline)
+    private let div2 = HairlineView(axis: .vertical, color: Theme.hairline)
+    private var wideConstraints: [NSLayoutConstraint] = []
+    private var compactConstraints: [NSLayoutConstraint] = []
+    private(set) var isCompactLayout = false
+    static let compactThreshold: CGFloat = 820
+
+    init(
+        heroTotal: HeroTotalView,
+        metricArtists: QuietMetricView,
+        metricAverage: QuietMetricView,
+        metricPeak: QuietMetricView
+    ) {
+        self.heroTotal = heroTotal
+        self.metricArtists = metricArtists
+        self.metricAverage = metricAverage
+        self.metricPeak = metricPeak
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        heroTotal.translatesAutoresizingMaskIntoConstraints = false
+        supportRow.translatesAutoresizingMaskIntoConstraints = false
+        supportRow.setContentHuggingPriority(.required, for: .vertical)
+        heroTotal.setContentHuggingPriority(.required, for: .vertical)
+        addSubview(heroTotal)
+        addSubview(supportRow)
+        for sub in [metricArtists, div1, metricAverage, div2, metricPeak] as [NSView] {
+            sub.translatesAutoresizingMaskIntoConstraints = false
+            supportRow.addSubview(sub)
+        }
+        NSLayoutConstraint.activate([
+            metricArtists.leadingAnchor.constraint(equalTo: supportRow.leadingAnchor),
+            metricArtists.topAnchor.constraint(equalTo: supportRow.topAnchor),
+            metricArtists.bottomAnchor.constraint(equalTo: supportRow.bottomAnchor),
+
+            div1.leadingAnchor.constraint(equalTo: metricArtists.trailingAnchor, constant: 22),
+            div1.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
+            div1.heightAnchor.constraint(equalToConstant: 32),
+
+            metricAverage.leadingAnchor.constraint(equalTo: div1.trailingAnchor, constant: 22),
+            metricAverage.topAnchor.constraint(equalTo: supportRow.topAnchor),
+            metricAverage.bottomAnchor.constraint(equalTo: supportRow.bottomAnchor),
+
+            div2.leadingAnchor.constraint(equalTo: metricAverage.trailingAnchor, constant: 22),
+            div2.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
+            div2.heightAnchor.constraint(equalToConstant: 32),
+
+            metricPeak.leadingAnchor.constraint(equalTo: div2.trailingAnchor, constant: 22),
+            metricPeak.trailingAnchor.constraint(equalTo: supportRow.trailingAnchor),
+            metricPeak.topAnchor.constraint(equalTo: supportRow.topAnchor),
+            metricPeak.bottomAnchor.constraint(equalTo: supportRow.bottomAnchor)
+        ])
+
+        wideConstraints = [
+            heroTotal.leadingAnchor.constraint(equalTo: leadingAnchor),
+            heroTotal.topAnchor.constraint(equalTo: topAnchor),
+            heroTotal.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+
+            supportRow.trailingAnchor.constraint(equalTo: trailingAnchor),
+            supportRow.bottomAnchor.constraint(equalTo: heroTotal.bottomAnchor, constant: -3),
+            supportRow.leadingAnchor.constraint(greaterThanOrEqualTo: heroTotal.trailingAnchor, constant: 24),
+            supportRow.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
+            supportRow.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
+        ]
+        compactConstraints = [
+            heroTotal.leadingAnchor.constraint(equalTo: leadingAnchor),
+            heroTotal.trailingAnchor.constraint(equalTo: trailingAnchor),
+            heroTotal.topAnchor.constraint(equalTo: topAnchor),
+
+            supportRow.leadingAnchor.constraint(equalTo: leadingAnchor),
+            supportRow.trailingAnchor.constraint(equalTo: trailingAnchor),
+            supportRow.topAnchor.constraint(equalTo: heroTotal.bottomAnchor, constant: 14),
+            supportRow.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ]
+        NSLayoutConstraint.activate(wideConstraints)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 0 else { return }
+        let compact = bounds.width < Self.compactThreshold
+        if compact != isCompactLayout {
+            isCompactLayout = compact
+            NSLayoutConstraint.deactivate(compact ? wideConstraints : compactConstraints)
+            NSLayoutConstraint.activate(compact ? compactConstraints : wideConstraints)
+            superview?.needsLayout = true
         }
     }
 }
 
 final class QuietMetricView: NSView {
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let valueLabel = NSTextField(labelWithString: "—")
-    private let suffixLabel = NSTextField(labelWithString: "")
-    private let footnoteLabel = NSTextField(labelWithString: "")
+    let titleLabel = NSTextField(labelWithString: "")
+    let valueLabel = NSTextField(labelWithString: "—")
+    let suffixLabel = NSTextField(labelWithString: "")
+    let footnoteLabel = NSTextField(labelWithString: "")
 
     init(title: String) {
         super.init(frame: .zero)
@@ -512,20 +627,27 @@ final class QuietMetricView: NSView {
                 .kern: 0.75
             ]
         )
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.toolTip = title
 
         valueLabel.font = FontSupport.monospacedDigit(size: 20, weight: .semibold)
         valueLabel.textColor = Theme.textPrimary
+        valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        valueLabel.toolTip = valueLabel.stringValue
 
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         suffixLabel.font = FontSupport.system(size: 12, weight: .regular)
         suffixLabel.textColor = Theme.textTertiary
+        suffixLabel.lineBreakMode = .byTruncatingTail
         suffixLabel.isHidden = true
         suffixLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        suffixLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
 
         footnoteLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         footnoteLabel.textColor = Theme.textSecondary
         footnoteLabel.lineBreakMode = .byTruncatingTail
+        footnoteLabel.maximumNumberOfLines = 1
         footnoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let valueRow = NSStackView(views: [valueLabel, suffixLabel])
@@ -553,14 +675,23 @@ final class QuietMetricView: NSView {
     }
 
     func update(value: String, suffix: String? = nil, footnote: String) {
-        if valueLabel.stringValue != value { valueLabel.stringValue = value }
+        if valueLabel.stringValue != value {
+            valueLabel.stringValue = value
+            valueLabel.toolTip = value
+        }
         if let suffix, !suffix.isEmpty {
-            if suffixLabel.stringValue != suffix { suffixLabel.stringValue = suffix }
+            if suffixLabel.stringValue != suffix {
+                suffixLabel.stringValue = suffix
+                suffixLabel.toolTip = suffix
+            }
             if suffixLabel.isHidden { suffixLabel.isHidden = false }
         } else if !suffixLabel.isHidden {
             suffixLabel.isHidden = true
         }
-        if footnoteLabel.stringValue != footnote { footnoteLabel.stringValue = footnote }
+        if footnoteLabel.stringValue != footnote {
+            footnoteLabel.stringValue = footnote
+            footnoteLabel.toolTip = footnote
+        }
     }
 }
 

@@ -45,6 +45,19 @@ struct ListeningInsight: Codable, Sendable {
 }
 
 extension ReplayArchive {
+    /// True when `insights.json` exists beside the dashboard, decodes as
+    /// schema version 1, and matches the Replay archive's through date.
+    /// Distinguishes a valid empty insights file ("no ranked insights yet")
+    /// from corrupt/unreadable JSON.
+    static func insightsFileIsReadable(beside path: String?, matchingThrough through: String) -> Bool {
+        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return false }
+        let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("insights.json")
+        guard let data = try? Data(contentsOf: file),
+              let archive = try? JSONDecoder().decode(InsightArchive.self, from: data) else { return false }
+        return archive.schemaVersion == 1 && archive.through == through
+            && HandoffContract.throughMatchesDashboard(archive.through, besideDashboardPath: path)
+    }
+
     static func load(beside path: String?) -> Self? {
         guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
         let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("replay.json")

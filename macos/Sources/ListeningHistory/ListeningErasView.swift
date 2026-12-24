@@ -2867,6 +2867,7 @@ final class ListeningErasView: NSView {
     private var detailCard: NSView?
     private let emptyIconWell = NSView()
     private var reduceMotionOverride: Bool?
+    let siblingUnreadable: Bool
     private let detailSettler = MotionSettler()
 
     static let transitionSeconds: TimeInterval = Motion.quick
@@ -2879,8 +2880,9 @@ final class ListeningErasView: NSView {
         reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
-    init(report: ListeningErasReport) {
+    init(report: ListeningErasReport, siblingUnreadable: Bool = false) {
         self.report = report
+        self.siblingUnreadable = siblingUnreadable
         self.timeline = EraTimelineView(report: report)
         super.init(frame: .zero)
         wantsLayer = true
@@ -3005,7 +3007,12 @@ final class ListeningErasView: NSView {
         emptyDetailLabel.font = InsightType.system(13, .regular)
         emptyDetailLabel.textColor = EraTone.secondaryInk
         emptyDetailLabel.maximumNumberOfLines = 0
-        emptyDetailLabel.stringValue = "Generate a matching eras.json beside dashboard.json with the local eras analysis, then reopen the app. This view never invents periods or fills gaps with synthetic data."
+        if siblingUnreadable {
+            emptyTitleLabel.stringValue = "Listening eras unavailable"
+            emptyDetailLabel.stringValue = "eras.json beside dashboard.json could not be read as schema version 1. Rebuild it with a matching recorded-time validation total, then reopen the app. This view never invents periods or fills gaps with synthetic data."
+        } else {
+            emptyDetailLabel.stringValue = "Generate a matching eras.json beside dashboard.json with the local eras analysis, then reopen the app. This view never invents periods or fills gaps with synthetic data."
+        }
         emptyDetailLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let stack = NSStackView(views: [iconWell, emptyTitleLabel, emptyDetailLabel])

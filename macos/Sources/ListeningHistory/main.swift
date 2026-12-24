@@ -314,6 +314,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         )
         view.onCancel = { [weak self] in self?.cancelCurrentImport() }
         view.onRetry = { [weak self] in self?.retryCurrentImport() }
+        view.onChooseAnotherFolder = { [weak self] in self?.chooseExportFolder() }
+        view.onBackToWelcome = { [weak self] in self?.showWelcome(error: nil) }
         view.onOpenFolder = { [weak self] in self?.revealDataFolder(nil) }
         view.onOpenDashboard = { [weak self] in self?.openDashboardIfPossible() }
         importView = view

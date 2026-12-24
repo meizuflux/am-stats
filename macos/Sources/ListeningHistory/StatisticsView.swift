@@ -1360,12 +1360,13 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         if ordered.isEmpty {
             let title: String
             let message: String
-            if archive == nil {
+            let unreadable = archive != nil || HandoffContract.siblingExists(StatisticsArchive.fileName, beside: sourcePath)
+            if unreadable {
+                title = "Statistics unavailable"
+                message = "statistics.json could not be read as schema version 1. Rebuild it beside dashboard.json with dated periods, non-negative counts and valid rank entries."
+            } else {
                 title = "Statistics not found"
                 message = "Statistics summarize Daily Tracks audio, excluding explicit Apple radio stations. Place the private statistics.json (schema version 1) beside dashboard.json, then reopen this section."
-            } else {
-                title = "Statistics unavailable"
-                message = "statistics.json could not be read as schema version 1. Rebuild it with dated periods, non-negative counts and valid rank entries."
             }
             missingStateView = StatisticsMissingStateView(title: title, message: message)
             super.init(frame: .zero)
