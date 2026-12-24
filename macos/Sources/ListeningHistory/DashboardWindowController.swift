@@ -99,6 +99,17 @@ final class DashboardWindowController: NSWindowController {
         target: nil,
         action: nil
     )
+    private let rangeControlGroup = LiquidGlassSurfaceView(configuration: .init(
+        style: .regular,
+        cornerRadius: 10,
+        tintColor: Theme.controlGlassTint,
+        interactive: true,
+        fallbackMaterial: .headerView,
+        fallbackColor: Theme.controlSurface,
+        fallbackBorderColor: Theme.border,
+        fallbackBorderWidth: 0.75,
+        groupingSpacing: 8
+    ))
 
     // Editorial hero & quiet inline supporting metrics
     private let heroTotal = HeroTotalView()
@@ -175,8 +186,8 @@ final class DashboardWindowController: NSWindowController {
         window.title = "Listening History"
         window.appearance = NSAppearance(named: .aqua)
         window.backgroundColor = Theme.canvas
-        window.minSize = NSSize(width: 900, height: 660)
         window.isReleasedWhenClosed = false
+        NativeChrome.configureWindow(window)
         window.center()
 
         super.init(window: window)
@@ -665,18 +676,39 @@ final class DashboardWindowController: NSWindowController {
         }
         rangeControl.selectedSegment = 1
         rangeControl.setAccessibilityLabel("Time range")
+        rangeControl.toolTip = "Time range (⌘1–⌘4)"
+        rangeControl.translatesAutoresizingMaskIntoConstraints = false
 
         resetButton.target = self
         resetButton.action = #selector(resetAction(_:))
         resetButton.toolTip = "Reset to 30 days and all artists (⌘0)"
+        resetButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let rangeStack = NSStackView(views: [rangeControl, resetButton])
+        rangeStack.orientation = .horizontal
+        rangeStack.alignment = .centerY
+        rangeStack.spacing = 4
+        rangeStack.translatesAutoresizingMaskIntoConstraints = false
+
+        rangeControlGroup.translatesAutoresizingMaskIntoConstraints = false
+        rangeControlGroup.addSubview(rangeStack)
+        NSLayoutConstraint.activate([
+            rangeStack.leadingAnchor.constraint(equalTo: rangeControlGroup.leadingAnchor, constant: 4),
+            rangeStack.trailingAnchor.constraint(equalTo: rangeControlGroup.trailingAnchor, constant: -4),
+            rangeStack.centerYAnchor.constraint(equalTo: rangeControlGroup.centerYAnchor),
+            rangeStack.topAnchor.constraint(greaterThanOrEqualTo: rangeControlGroup.topAnchor, constant: 2),
+            rangeStack.bottomAnchor.constraint(lessThanOrEqualTo: rangeControlGroup.bottomAnchor, constant: -2),
+            rangeControlGroup.heightAnchor.constraint(equalToConstant: 32)
+        ])
 
         let artistField = navigation.artist
         artistField.controlSize = .small
         artistField.font = FontSupport.system(size: 11.5, weight: .regular)
         artistField.translatesAutoresizingMaskIntoConstraints = false
         artistField.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        artistField.toolTip = "Find artist in this period (⌘F)"
 
-        let rightStack = NSStackView(views: [artistField, rangeControl, resetButton])
+        let rightStack = NSStackView(views: [artistField, rangeControlGroup])
         rightStack.orientation = .horizontal
         rightStack.alignment = .centerY
         rightStack.spacing = 10
@@ -1263,6 +1295,7 @@ final class DashboardWindowController: NSWindowController {
         resetButton.isEnabled = !isDefault
         resetButton.activeStyle = !isDefault
         resetButton.isHidden = isDefault
+        rangeControlGroup.isHidden = rangeControl.isHidden && resetButton.isHidden
         resetMenuItem?.isEnabled = !isDefault
 
         // Editorial Hero Total

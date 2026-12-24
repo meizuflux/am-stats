@@ -12,8 +12,20 @@ enum Theme {
     static let surfaceHover = NSColor(hex: 0xF4F2FB)
     static let border = NSColor(hex: 0xE4E2DA)
     static let borderSubtle = NSColor(hex: 0xECEAE3)
+    static let borderStrong = NSColor(hex: 0xD3D0C5)
     static let hairline = NSColor(hex: 0xE6E4DC)
     static let axisBaseline = NSColor(hex: 0xD8D5CC)
+
+    // Shell materials and control surfaces
+    static let sidebarGlassTint = NSColor(hex: 0xF3F2ED, alpha: 0.62)
+    static let sidebarGlassSelected = NSColor(hex: 0xE8E4FA, alpha: 0.94)
+    static let sidebarGlassHover = NSColor(hex: 0xEAE8E1, alpha: 0.82)
+    static let controlSurface = NSColor(hex: 0xFFFFFF)
+    static let controlSurfaceHover = NSColor(hex: 0xF4F2FB)
+    static let controlSurfacePressed = NSColor(hex: 0xE9E4F9)
+    static let controlGlassTint = NSColor(hex: 0xFFFFFF, alpha: 0.34)
+    static let inactiveSurface = NSColor(hex: 0xEFEDE6)
+    static let focusRing = NSColor(hex: 0x5B3FD9, alpha: 0.72)
 
     // Ink colors
     static let textPrimary = NSColor(hex: 0x16161B)
@@ -133,11 +145,12 @@ final class CardView: NSView {
 
     private func configureLayer() {
         guard let layer else { return }
+        let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         layer.backgroundColor = Theme.surface.cgColor
         layer.cornerRadius = Theme.cardCornerRadius
         layer.cornerCurve = .continuous
-        layer.borderColor = Theme.borderSubtle.cgColor
-        layer.borderWidth = 0.5
+        layer.borderColor = (increasedContrast ? Theme.borderStrong : Theme.borderSubtle).cgColor
+        layer.borderWidth = increasedContrast ? 1.0 : 0.75
         layer.shadowColor = Theme.textPrimary.cgColor
         layer.shadowOpacity = Theme.cardShadowOpacity
         layer.shadowRadius = Theme.cardShadowRadius

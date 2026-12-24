@@ -157,6 +157,7 @@ final class SidebarItemButton: NSButton {
     private let iconView = NSImageView()
     private let captionLabel = NSTextField(labelWithString: "")
     private var isHovered = false
+    private var isPressed = false
     private var trackingArea: NSTrackingArea?
 
     var isSelectedItem = false {
@@ -168,6 +169,8 @@ final class SidebarItemButton: NSButton {
     }
 
     private var iconLeadingConstraint: NSLayoutConstraint?
+    private var captionLeadingConstraint: NSLayoutConstraint?
+    private var captionTrailingConstraint: NSLayoutConstraint?
 
     override var isEnabled: Bool {
         didSet { updateAppearance() }
@@ -179,7 +182,7 @@ final class SidebarItemButton: NSButton {
         wantsLayer = true
         isBordered = false
         title = ""
-        focusRingType = .default
+        focusRingType = .exterior
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
@@ -204,6 +207,10 @@ final class SidebarItemButton: NSButton {
 
         let iconLeading = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10)
         iconLeadingConstraint = iconLeading
+        let captionLeading = captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9)
+        let captionTrailing = captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8)
+        captionLeadingConstraint = captionLeading
+        captionTrailingConstraint = captionTrailing
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 32),
@@ -213,8 +220,8 @@ final class SidebarItemButton: NSButton {
             iconView.widthAnchor.constraint(equalToConstant: 18),
             iconView.heightAnchor.constraint(equalToConstant: 18),
 
-            captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
-            captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            captionLeading,
+            captionTrailing,
             captionLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
@@ -225,13 +232,17 @@ final class SidebarItemButton: NSButton {
 
     private func updateLayoutMode() {
         captionLabel.isHidden = isCollapsed
-        iconLeadingConstraint?.constant = isCollapsed ? 10 : 10
-        toolTip = isCollapsed ? section.title : (toolTip ?? section.toolTipText)
+        captionLeadingConstraint?.isActive = !isCollapsed
+        captionTrailingConstraint?.isActive = !isCollapsed
+        iconLeadingConstraint?.constant = 10
+        toolTip = isCollapsed ? section.title : section.toolTipText
     }
 
     private func updateAppearance() {
         if !isEnabled {
             layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.borderColor = nil
+            layer?.borderWidth = 0
             iconView.contentTintColor = Theme.textTertiary.withAlphaComponent(0.45)
             captionLabel.textColor = Theme.textTertiary.withAlphaComponent(0.55)
             captionLabel.font = FontSupport.system(size: 13, weight: .regular)
@@ -240,17 +251,27 @@ final class SidebarItemButton: NSButton {
         }
         setAccessibilitySelected(isSelectedItem)
         if isSelectedItem {
-            layer?.backgroundColor = Theme.sidebarActive.cgColor
+            layer?.backgroundColor = (isPressed
+                ? Theme.raspberryBorder.withAlphaComponent(0.75)
+                : Theme.sidebarGlassSelected).cgColor
+            layer?.borderColor = Theme.raspberryBorder.withAlphaComponent(0.9).cgColor
+            layer?.borderWidth = 0.75
             iconView.contentTintColor = Theme.raspberryDeep
             captionLabel.textColor = Theme.raspberryDeep
             captionLabel.font = FontSupport.system(size: 13, weight: .semibold)
-        } else if isHovered {
-            layer?.backgroundColor = Theme.sidebarHover.cgColor
+        } else if isHovered || isPressed {
+            layer?.backgroundColor = (isPressed
+                ? Theme.sidebarHover.withAlphaComponent(0.95)
+                : Theme.sidebarGlassHover).cgColor
+            layer?.borderColor = nil
+            layer?.borderWidth = 0
             iconView.contentTintColor = Theme.textPrimary
             captionLabel.textColor = Theme.textPrimary
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.borderColor = nil
+            layer?.borderWidth = 0
             iconView.contentTintColor = Theme.textSecondary
             captionLabel.textColor = Theme.textSecondary
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
@@ -259,9 +280,9 @@ final class SidebarItemButton: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard trackingArea == nil else { return }
+        if let trackingArea { removeTrackingArea(trackingArea) }
         let area = NSTrackingArea(
-            rect: bounds,
+            rect: .zero,
             options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
             owner: self,
             userInfo: nil
@@ -278,7 +299,24 @@ final class SidebarItemButton: NSButton {
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
+        isPressed = false
         updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        updateAppearance()
+        super.mouseDown(with: event)
+        isPressed = false
+        updateAppearance()
+    }
+
+    override var focusRingMaskBounds: NSRect {
+        bounds.insetBy(dx: 1, dy: 1)
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 7, yRadius: 7).fill()
     }
 
     override func resetCursorRects() {
@@ -300,6 +338,8 @@ final class HistoryNavigation: NSView {
     private var widthConstraint: NSLayoutConstraint?
     private var collapseTrailingConstraint: NSLayoutConstraint?
     private var collapseCenterXConstraint: NSLayoutConstraint?
+    private var brandTitleLeadingConstraint: NSLayoutConstraint?
+    private var brandTitleTrailingConstraint: NSLayoutConstraint?
 
     let collapseButton = NSButton()
     private let brandBadge = BrandBadgeView()
@@ -307,6 +347,16 @@ final class HistoryNavigation: NSView {
     private let libraryHeader = NSTextField(labelWithString: "")
     private let exploreHeader = NSTextField(labelWithString: "")
     private let rightRule = HairlineView(axis: .vertical, color: Theme.hairline)
+    private let backdrop = LiquidGlassSurfaceView(configuration: .init(
+        style: .regular,
+        cornerRadius: 0,
+        tintColor: Theme.sidebarGlassTint,
+        interactive: false,
+        fallbackMaterial: .sidebar,
+        fallbackColor: Theme.sidebar,
+        fallbackBorderColor: nil,
+        groupingSpacing: nil
+    ))
 
     /// Artist filter lives in the detail utility strip on dashboard sections.
     let artist = NSComboBox()
@@ -329,9 +379,18 @@ final class HistoryNavigation: NSView {
         self.store = store
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Theme.sidebar.cgColor
+        layer?.backgroundColor = NSColor.clear.cgColor
         setAccessibilityRole(.group)
         setAccessibilityLabel("Sidebar navigation")
+
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(backdrop)
+        NSLayoutConstraint.activate([
+            backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+            backdrop.topAnchor.constraint(equalTo: topAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
 
         let wConstraint = widthAnchor.constraint(equalToConstant: Self.expandedWidth)
         wConstraint.isActive = true
@@ -346,8 +405,9 @@ final class HistoryNavigation: NSView {
 
         collapseButton.isBordered = false
         collapseButton.bezelStyle = .inline
+        collapseButton.focusRingType = .exterior
         collapseButton.wantsLayer = true
-        collapseButton.layer?.cornerRadius = 6
+        collapseButton.layer?.cornerRadius = 7
         collapseButton.layer?.cornerCurve = .continuous
         collapseButton.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Toggle sidebar")
         collapseButton.symbolConfiguration = .init(pointSize: 13, weight: .medium)
@@ -442,16 +502,22 @@ final class HistoryNavigation: NSView {
         cCenter.isActive = false
         collapseTrailingConstraint = cTrailing
         collapseCenterXConstraint = cCenter
+        let brandTitleLeading = brandTitle.leadingAnchor.constraint(equalTo: brandBadge.trailingAnchor, constant: 9)
+        let brandTitleTrailing = brandTitle.trailingAnchor.constraint(
+            lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6
+        )
+        brandTitleLeadingConstraint = brandTitleLeading
+        brandTitleTrailingConstraint = brandTitleTrailing
 
         NSLayoutConstraint.activate([
             brandBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
-            brandBadge.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            brandBadge.topAnchor.constraint(equalTo: topAnchor, constant: NativeChrome.sidebarTopInset),
             brandBadge.widthAnchor.constraint(equalToConstant: 24),
             brandBadge.heightAnchor.constraint(equalToConstant: 24),
 
-            brandTitle.leadingAnchor.constraint(equalTo: brandBadge.trailingAnchor, constant: 9),
+            brandTitleLeading,
             brandTitle.centerYAnchor.constraint(equalTo: brandBadge.centerYAnchor),
-            brandTitle.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6),
+            brandTitleTrailing,
 
             cTrailing,
             collapseButton.centerYAnchor.constraint(equalTo: brandBadge.centerYAnchor),
@@ -459,7 +525,7 @@ final class HistoryNavigation: NSView {
             collapseButton.heightAnchor.constraint(equalToConstant: 26),
 
             libraryHeader.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            libraryHeader.topAnchor.constraint(equalTo: brandBadge.bottomAnchor, constant: 24),
+            libraryHeader.topAnchor.constraint(equalTo: brandBadge.bottomAnchor, constant: 22),
 
             libraryStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
             libraryStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
@@ -511,6 +577,8 @@ final class HistoryNavigation: NSView {
         brandTitle.isHidden = collapsed
         collapseTrailingConstraint?.isActive = !collapsed
         collapseCenterXConstraint?.isActive = collapsed
+        brandTitleLeadingConstraint?.isActive = !collapsed
+        brandTitleTrailingConstraint?.isActive = !collapsed
         libraryHeader.alphaValue = collapsed ? 0 : 1
         exploreHeader.alphaValue = collapsed ? 0 : 1
         for button in sectionButtons {
