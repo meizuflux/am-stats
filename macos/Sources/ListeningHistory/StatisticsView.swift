@@ -512,7 +512,7 @@ final class StatisticsSummaryCard: InsightSurfaceView {
     }
 
     private static func integer(_ value: Int) -> String {
-        NumberFormatter.localizedString(from: NSNumber(value: value), number: .decimal)
+        FormatSupport.groupedInteger(value)
     }
 }
 
@@ -679,7 +679,7 @@ final class StatisticsModeControl: NSView {
     func setSongCount(_ count: Int?) {
         songCount = count
         if let count {
-            let formatted = NumberFormatter.localizedString(from: NSNumber(value: count), number: .decimal)
+            let formatted = FormatSupport.groupedInteger(count)
             countBadge.text = formatted
             countBadge.isHidden = false
             songExplorerButton.setAccessibilityLabel("Song explorer, \(count) \(count == 1 ? "song" : "songs")")
@@ -755,6 +755,10 @@ final class StatisticsRankRowView: NSView {
     private var configuredIsLast = false
     private var configuredRatio: Double = -1
     private var barFillFraction: CGFloat = 0.001
+    private var formattedMetrics = ""
+    private var formattedTime = ""
+    private var formattedTooltip = ""
+    private var formattedAccessibility = ""
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -853,20 +857,32 @@ final class StatisticsRankRowView: NSView {
            configuredIsLast == isLast, configuredRatio == ratio {
             return
         }
+        let rankChanged = !sameRank(self.rank, rank)
+        let positionChanged = self.position != position
         self.rank = rank
         self.position = position
         configuredSort = sort
         configuredIsLast = isLast
         configuredRatio = ratio
         let clamped = CGFloat(max(0, min(1, ratio)))
-        rankLabel.stringValue = "\(position)"
+        let positionText = "\(position)"
+        if rankLabel.stringValue != positionText { rankLabel.stringValue = positionText }
         rankLabel.textColor = position <= 3 ? InsightPalette.violetDeep : StatisticsTone.mutedInk
-        nameLabel.stringValue = rank.name
-        let duration = FormatSupport.formatDuration(milliseconds: rank.milliseconds)
-        let playsWord = rank.plays == 1 ? "play" : "plays"
-        let skipsWord = rank.skips == 1 ? "skip" : "skips"
-        metricsLabel.stringValue = "\(Self.integer(rank.plays)) \(playsWord) · \(Self.integer(rank.skips)) \(skipsWord)"
-        timeLabel.stringValue = duration
+        let duration: String
+        if rankChanged {
+            if nameLabel.stringValue != rank.name { nameLabel.stringValue = rank.name }
+            duration = FormatSupport.formatDuration(milliseconds: rank.milliseconds)
+            let playsWord = rank.plays == 1 ? "play" : "plays"
+            let skipsWord = rank.skips == 1 ? "skip" : "skips"
+            formattedMetrics = "\(Self.integer(rank.plays)) \(playsWord) · \(Self.integer(rank.skips)) \(skipsWord)"
+            metricsLabel.stringValue = formattedMetrics
+            formattedTime = duration
+            timeLabel.stringValue = duration
+            formattedTooltip = "\(rank.name)\n\(Self.integer(rank.plays)) \(playsWord) · \(Self.integer(rank.skips)) \(skipsWord) · \(duration)"
+            formattedAccessibility = "Rank \(position), \(rank.name), \(rank.plays) \(playsWord), \(rank.skips) \(skipsWord), \(duration)"
+        } else {
+            duration = formattedTime
+        }
         separator.isHidden = isLast
 
         let fillColor: NSColor
@@ -884,10 +900,15 @@ final class StatisticsRankRowView: NSView {
         }
         needsLayout = true
 
-        let tip = "\(rank.name)\n\(Self.integer(rank.plays)) \(playsWord) · \(Self.integer(rank.skips)) \(skipsWord) · \(duration)"
-        nameLabel.toolTip = tip
-        toolTip = tip
-        setAccessibilityLabel("Rank \(position), \(rank.name), \(rank.plays) \(playsWord), \(rank.skips) \(skipsWord), \(duration)")
+        if rankChanged || positionChanged {
+            nameLabel.toolTip = formattedTooltip
+            toolTip = formattedTooltip
+            let positionLabel = "Rank \(position), \(rank.name), \(rank.plays) \(rank.plays == 1 ? "play" : "plays"), \(rank.skips) \(rank.skips == 1 ? "skip" : "skips"), \(duration)"
+            if formattedAccessibility != positionLabel {
+                formattedAccessibility = positionLabel
+                setAccessibilityLabel(positionLabel)
+            }
+        }
     }
 
     override func layout() {
@@ -922,7 +943,11 @@ final class StatisticsRankRowView: NSView {
     }
 
     private static func integer(_ value: Int) -> String {
-        NumberFormatter.localizedString(from: NSNumber(value: value), number: .decimal)
+        FormatSupport.groupedInteger(value)
+    }
+
+    private func sameRank(_ lhs: StatisticsRank?, _ rhs: StatisticsRank) -> Bool {
+        lhs?.name == rhs.name && lhs?.plays == rhs.plays && lhs?.skips == rhs.skips && lhs?.milliseconds == rhs.milliseconds
     }
 }
 
@@ -942,9 +967,9 @@ final class StatisticsRankCardView: InsightSurfaceView {
     private var onToggleExpanded: (() -> Void)?
     private(set) var isExpanded = false
     private(set) var rows: [StatisticsRankRowView] = []
-    private var rowPool: [StatisticsRankRowView] = []
+    private var allRows: [StatisticsRankRowView] = []
     private(set) var rowViewCreationCount = 0
-    var pooledRowCount: Int { rowPool.count }
+    var pooledRowCount: Int { max(0, allRows.count - rows.count) }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1119,27 +1144,24 @@ final class StatisticsRankCardView: InsightSurfaceView {
             countLabel.stringValue = "\(ranks.count) \(ranks.count == 1 ? "entry" : "entries")"
         }
 
-        // Reuse row views across period, sort, search, and expand/collapse updates.
-        if rows.count > visibleRanks.count {
-            for row in rows[visibleRanks.count...] {
-                rowsStack.removeArrangedSubview(row)
-                row.removeFromSuperview()
-                row.isHidden = true
-                rowPool.append(row)
-            }
-            rows.removeSubrange(visibleRanks.count...)
+        // Keep created row views installed and toggle visibility so NSStackView
+        // detaches hidden rows from layout without remove/re-add constraint churn.
+        while allRows.count < visibleRanks.count {
+            let row = StatisticsRankRowView()
+            rowViewCreationCount += 1
+            allRows.append(row)
         }
-        while rows.count < visibleRanks.count {
-            let row: StatisticsRankRowView
-            if let pooled = rowPool.popLast() {
-                row = pooled
-            } else {
-                row = StatisticsRankRowView()
-                rowViewCreationCount += 1
+        for (index, row) in allRows.enumerated() {
+            let visible = index < visibleRanks.count
+            if visible {
+                if row.superview == nil { rowsStack.addArrangedSubview(row) }
+                if row.isHidden { row.isHidden = false }
+            } else if !row.isHidden {
+                row.isHidden = true
             }
-            row.isHidden = false
-            rowsStack.addArrangedSubview(row)
-            rows.append(row)
+        }
+        if rows.count != visibleRanks.count {
+            rows = Array(allRows.prefix(visibleRanks.count))
         }
         let maxMetric: Double = {
             switch sort {
@@ -1189,6 +1211,15 @@ final class StatisticsRankCardView: InsightSurfaceView {
         }
     }
 
+    /// Detaches currently hidden row views from the hierarchy when the card is
+    /// hidden or swapped out, so off-mode layout never pays for them; they stay
+    /// retained and are reattached lazily if search widens the visible result.
+    func parkHiddenRows() {
+        for row in allRows where row.isHidden {
+            if row.superview != nil { row.removeFromSuperview() }
+        }
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
         if !footerContainer.isHidden {
@@ -1219,6 +1250,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         let songs: [StatisticsRank]
     }
     private var rankingsCache: [String: [StatisticsSort: PeriodRankings]] = [:]
+    private var foldedRankNames: [String: String] = [:]
     private var periodMenuBase: [InsightPeriodMenuButton.InsightPeriodMenuItem] = []
     var cachedRankingPeriodCount: Int { rankingsCache.count }
     let missingStateView: StatisticsMissingStateView?
@@ -1317,6 +1349,8 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     /// Cancels any pending background song history decoding when leaving Statistics.
     func cancelPendingLoads() {
         songExplorer.cancelLoading()
+        artistsCard.parkHiddenRows()
+        songsCard.parkHiddenRows()
     }
 
     /// Applies pre-decoded song explorer data produced off the main actor.
@@ -1652,11 +1686,15 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     /// explorer without cancelling any in-flight background song load.
     func setMode(_ newMode: StatisticsMode, scrollToTop: Bool = true) {
         let changed = mode != newMode
+        if mode == .rankings && newMode != .rankings {
+            artistsCard.parkHiddenRows()
+            songsCard.parkHiddenRows()
+        }
         mode = newMode
         modeControl.setSelectedMode(newMode)
         if changed || modeContentContainer.subviews.isEmpty {
             installModeContent(newMode, scrollToTop: scrollToTop)
-        } else if scrollToTop {
+        } else if scrollToTop, scrollView.documentVisibleRect.minY > 0 {
             document.scroll(.zero)
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
@@ -1680,7 +1718,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         modeContentConstraints = constraints
         updateModeHint()
 
-        if scrollToTop {
+        if scrollToTop, scrollView.documentVisibleRect.minY > 0 {
             document.scroll(.zero)
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
@@ -1899,8 +1937,16 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
 
     private func filtered(_ ranks: [StatisticsRank]) -> [StatisticsRank] {
         guard !searchQuery.isEmpty else { return ranks }
+        let needle = searchQuery.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
         return ranks.filter { rank in
-            rank.name.range(of: searchQuery, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+            let folded: String
+            if let cached = foldedRankNames[rank.name] {
+                folded = cached
+            } else {
+                folded = rank.name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                foldedRankNames[rank.name] = folded
+            }
+            return folded.contains(needle)
         }
     }
 

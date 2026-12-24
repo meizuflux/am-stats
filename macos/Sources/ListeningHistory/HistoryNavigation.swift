@@ -59,7 +59,7 @@ final class PeriodTile: NSButton {
     private var totals: [Int: Int64] = [:]
     private var recorded: Int64 = 0
     private let detail: String
-    var selected = false { didSet { needsDisplay = true } }
+    var selected = false { didSet { if oldValue != selected { needsDisplay = true } } }
 
     init(period: ListeningPeriod, store: DashboardStore) {
         let first = CivilDate.fromDayNumber(period.days.lowerBound)
@@ -69,9 +69,9 @@ final class PeriodTile: NSButton {
         }
         caption = period.kind == .era ? "\(month(first)) – \(month(last))" : period.note
         heading = period.title
-        for entry in store.entries {
+        let periodEntries = store.entries(inDays: period.days)
+        for entry in periodEntries {
             let day = store.endDayNumber - entry.daysAgo
-            guard period.days.contains(day) else { continue }
             recorded += entry.milliseconds
             bars[(day - period.days.lowerBound) * 18 / period.days.count] += entry.milliseconds
             if !store.artistIsUnknown[entry.artistIndex] {
@@ -323,7 +323,12 @@ final class HistoryNavigation: NSView {
     private lazy var eras = ListeningPeriod.eras(in: store)
     private var periods: [ListeningPeriod] = []
     private var tiles: [PeriodTile] = []
+    private var cachedYearTiles: [PeriodTile] = []
+    private var cachedEraTiles: [PeriodTile] = []
+    private var cachedYearPeriods: [ListeningPeriod] = []
+    private var cachedEraPeriods: [ListeningPeriod] = []
     private var artists: [ArtistStat] = []
+    private var artistComboIndices: Set<Int> = []
 
     init(store: DashboardStore) {
         self.store = store
@@ -527,7 +532,7 @@ final class HistoryNavigation: NSView {
             }
         } else {
             widthConstraint?.constant = targetWidth
-            superview?.layoutSubtreeIfNeeded()
+            needsLayout = true
         }
         onSidebarCollapsedChanged?(collapsed)
     }
@@ -565,18 +570,38 @@ final class HistoryNavigation: NSView {
     }
 
     private func setPeriods(_ newPeriods: [ListeningPeriod]) {
-        periods = newPeriods
+        guard newPeriods != periods else { return }
         for tile in tiles {
             previews.removeArrangedSubview(tile)
             tile.removeFromSuperview()
         }
-        tiles = periods.enumerated().map { i, period in
-            let tile = PeriodTile(period: period, store: store)
-            tile.target = self
-            tile.action = #selector(selectTile(_:))
-            tile.tag = i
+        periods = newPeriods
+        guard !newPeriods.isEmpty else {
+            tiles = []
+            return
+        }
+        if !cachedYearPeriods.isEmpty, newPeriods == cachedYearPeriods {
+            tiles = cachedYearTiles
+        } else if !cachedEraPeriods.isEmpty, newPeriods == cachedEraPeriods {
+            tiles = cachedEraTiles
+        } else {
+            tiles = periods.enumerated().map { i, period in
+                let tile = PeriodTile(period: period, store: store)
+                tile.target = self
+                tile.action = #selector(selectTile(_:))
+                tile.tag = i
+                return tile
+            }
+            if newPeriods == years {
+                cachedYearPeriods = newPeriods
+                cachedYearTiles = tiles
+            } else if newPeriods == eras {
+                cachedEraPeriods = newPeriods
+                cachedEraTiles = tiles
+            }
+        }
+        for tile in tiles {
             previews.addArrangedSubview(tile)
-            return tile
         }
     }
 
@@ -603,8 +628,9 @@ final class HistoryNavigation: NSView {
             previews.isHidden = true
         }
         for (tile, period) in zip(tiles, periods) {
-            tile.selected = period == store.period
-            tile.setAccessibilitySelected(tile.selected)
+            let isSelected = period == store.period
+            if tile.selected != isSelected { tile.selected = isSelected }
+            tile.setAccessibilitySelected(isSelected)
         }
         insight.isHidden = true
         if let current = store.period, current.kind == .era, let i = periods.firstIndex(of: current), i > 0,
@@ -615,11 +641,15 @@ final class HistoryNavigation: NSView {
             insight.toolTip = gain
             insight.isHidden = false
         }
-        if artists.map(\.index) != snapshot.rankedArtists.map(\.index) {
-            artists = snapshot.rankedArtists
+        let ranked = snapshot.rankedArtists
+        let rankedIndices = Set(ranked.map(\.index))
+        if rankedIndices != artistComboIndices {
+            artistComboIndices = rankedIndices
+            artists = ranked
             artist.removeAllItems()
             artist.addItems(withObjectValues: artists.map(\.name))
         }
-        artist.stringValue = snapshot.selectedArtistIsUnknown ? "" : snapshot.selectedArtist ?? ""
+        let artistText = snapshot.selectedArtistIsUnknown ? "" : snapshot.selectedArtist ?? ""
+        if artist.stringValue != artistText { artist.stringValue = artistText }
     }
 }

@@ -201,16 +201,10 @@ enum DayDetailBuilder {
         }
 
         // Compute dashboard aggregate totals for this exact day (for validation & fallback).
-        var dashboardDayTotalMs: Int64 = 0
-        var dashboardArtistTotals: [Int: Int64] = [:]
-        var dashboardUnassignedMs: Int64 = 0
-        for entry in store.entries where entry.daysAgo == daysAgo {
-            dashboardDayTotalMs += entry.milliseconds
-            dashboardArtistTotals[entry.artistIndex, default: 0] += entry.milliseconds
-            if store.artistIsUnknown[entry.artistIndex] {
-                dashboardUnassignedMs += entry.milliseconds
-            }
-        }
+        let dayAggregates = store.dayAggregates(daysAgo: daysAgo)
+        let dashboardDayTotalMs = dayAggregates.total
+        let dashboardArtistTotals = dayAggregates.artistTotals
+        let dashboardUnassignedMs = dayAggregates.unknown
 
         // Use days.json if available; otherwise fall back cleanly to dashboard aggregates.
         if let archive {

@@ -1018,6 +1018,9 @@ final class InsightsView: NSView {
     private let timelineStack = NSStackView()
     private var timelineChips: [InsightTimelineChip] = []
 
+    private var rankedByPeriod: [String: [ListeningInsight]] = [:]
+    private var cachedCardsByPeriod: [String: [InsightCardView]] = [:]
+    private var cachedCardPeriodOrder: [String] = []
     private let filterRow = NSStackView()
     private var filterPills: [InsightFilterPill] = []
     private let clearFilterButton = InsightReplayButton(title: "Clear filter", style: .quiet)
@@ -1087,6 +1090,9 @@ final class InsightsView: NSView {
         setAccessibilityLabel("Insights")
         periods = orderedPeriods
         selectedPeriodKey = orderedPeriods.last?.key
+        for period in orderedPeriods {
+            rankedByPeriod[period.key] = InsightPresentation.rankedInsights(allInsights, periodKey: period.key)
+        }
         buildContent()
         if let key = selectedPeriodKey {
             applyPeriod(key: key, scrollToTop: false, animated: false)
@@ -1255,7 +1261,7 @@ final class InsightsView: NSView {
         timelineScroll.documentView = timelineDoc
 
         timelineChips = periods.map { period in
-            let count = InsightPresentation.rankedInsights(allInsights, periodKey: period.key).count
+            let count = rankedByPeriod[period.key]?.count ?? 0
             let chip = InsightTimelineChip(period: period, signalCount: count)
             chip.target = self
             chip.action = #selector(selectTimelineChip(_:))
@@ -1506,7 +1512,7 @@ final class InsightsView: NSView {
         let title = InsightPresentation.periodTitle(for: key)
         periodButton.setTitle(title)
         periodButton.menuItems = periods.reversed().map { item in
-            let count = InsightPresentation.rankedInsights(allInsights, periodKey: item.key).count
+            let count = rankedByPeriod[item.key]?.count ?? 0
             let suffix = count == 0 ? "no insights" : "\(count) \(count == 1 ? "insight" : "insights")"
             let kindTag = InsightPresentation.isYearKey(item.key) ? " · Year" : ""
             let partialTag = item.partial ? " · Partial" : ""
@@ -1538,7 +1544,7 @@ final class InsightsView: NSView {
         coverageCard.update(period: period, sourceSummary: sourceSummary, sourceToolTip: tooltip)
 
         // Reset filter only if switching periods leaves the active filter with zero results across this period.
-        let ranked = InsightPresentation.rankedInsights(allInsights, periodKey: key)
+        let ranked = rankedByPeriod[key] ?? []
         if let activeFilter = selectedKindFilter,
            InsightPresentation.filterInsights(ranked, kind: activeFilter).isEmpty {
             selectedKindFilter = nil
@@ -1561,7 +1567,7 @@ final class InsightsView: NSView {
     private func renderCurrentPeriodInsights(animated: Bool) {
         guard let key = selectedPeriodKey else { return }
         let title = InsightPresentation.periodTitle(for: key)
-        let ranked = InsightPresentation.rankedInsights(allInsights, periodKey: key)
+        let ranked = rankedByPeriod[key] ?? []
         let kinds = InsightPresentation.availableKinds(in: ranked)
         rebuildFilterBar(kinds: kinds, totalCount: ranked.count)
 
@@ -1571,14 +1577,30 @@ final class InsightsView: NSView {
             view.removeFromSuperview()
         }
         let periodIsPartial = periods.first(where: { $0.key == key })?.partial ?? false
-        cards = displayedInsights.enumerated().map { index, insight in
-            let card = InsightCardView(insight: insight, rank: index + 1, periodIsPartial: periodIsPartial)
-            card.onOpenReplay = { [weak self] item in
-                self?.onOpenReplay?(item.period)
+        if selectedKindFilter == nil, let cached = cachedCardsByPeriod[key], cached.count == displayedInsights.count {
+            cards = cached
+        } else {
+            let built = displayedInsights.enumerated().map { index, insight -> InsightCardView in
+                let card = InsightCardView(insight: insight, rank: index + 1, periodIsPartial: periodIsPartial)
+                card.onOpenReplay = { [weak self] item in
+                    self?.onOpenReplay?(item.period)
+                }
+                return card
             }
+            if selectedKindFilter == nil {
+                cachedCardsByPeriod[key] = built
+                cachedCardPeriodOrder.removeAll { $0 == key }
+                cachedCardPeriodOrder.append(key)
+                while cachedCardPeriodOrder.count > 4 {
+                    let evicted = cachedCardPeriodOrder.removeFirst()
+                    cachedCardsByPeriod.removeValue(forKey: evicted)
+                }
+            }
+            cards = built
+        }
+        for card in cards {
             cardsStack.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: cardsStack.widthAnchor).isActive = true
-            return card
         }
 
         let count = displayedInsights.count
@@ -1659,6 +1681,14 @@ final class InsightsView: NSView {
         } else {
             clearFilterButton.isHidden = true
         }
+    }
+
+    /// Restores the newest-period default state used when the section is entered.
+    func resetForReentry() {
+        guard let latest = periods.last?.key else { return }
+        if selectedPeriodKey == latest && selectedKindFilter == nil { return }
+        selectedKindFilter = nil
+        applyPeriod(key: latest, scrollToTop: false, animated: false)
     }
 
     // MARK: Actions

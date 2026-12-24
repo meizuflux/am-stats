@@ -66,12 +66,7 @@ enum InsightPresentation {
     }
 
     static func formattedInteger(_ value: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.groupingSize = 3
-        formatter.locale = Locale(identifier: "en_US")
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        FormatSupport.groupedInteger(value)
     }
 
     static func isYearKey(_ key: String) -> Bool {

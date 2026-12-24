@@ -233,15 +233,31 @@ final class DiscoveryMissingStateView: NSView {
 // MARK: - Seed search result
 
 @MainActor
+private enum DiscoverySymbols {
+    private static var cache: [String: NSImage] = [:]
+
+    static func image(_ name: String) -> NSImage? {
+        if let cached = cache[name] { return cached }
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+        cache[name] = image
+        return image
+    }
+}
+
+@MainActor
 final class DiscoverySeedResultButton: NSButton {
-    let track: DiscoveryTrack
+    private(set) var track: DiscoveryTrack
     private var isCurrentSeed = false
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
+    private var heightConstraint: NSLayoutConstraint?
+    private var hasConfigured = false
+    private var configuredSelected = false
+    private var configuredDisambiguator: String?
+    private var configuredIndented = false
 
     init(track: DiscoveryTrack, isSelected: Bool = false, disambiguator: String? = nil, indented: Bool = false) {
         self.track = track
-        self.isCurrentSeed = isSelected
         super.init(frame: .zero)
         cell = DiscoveryPillButtonCell()
         wantsLayer = true
@@ -253,7 +269,32 @@ final class DiscoverySeedResultButton: NSButton {
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 0
         alignment = .left
+        imagePosition = .imageTrailing
+        imageScaling = .scaleProportionallyDown
+        setAccessibilityHelp("Uses this song as the seed for ranked similar songs.")
+        translatesAutoresizingMaskIntoConstraints = false
+        let height = heightAnchor.constraint(equalToConstant: 36)
+        height.isActive = true
+        heightConstraint = height
+        configure(track: track, isSelected: isSelected, disambiguator: disambiguator, indented: indented)
+    }
 
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(track: DiscoveryTrack, isSelected: Bool = false, disambiguator: String? = nil, indented: Bool = false) {
+        if hasConfigured, self.track == track, configuredSelected == isSelected,
+           configuredDisambiguator == disambiguator, configuredIndented == indented {
+            self.track = track
+            self.isCurrentSeed = isSelected
+            applyBackground()
+            return
+        }
+        hasConfigured = true
+        self.track = track
+        self.isCurrentSeed = isSelected
+        configuredSelected = isSelected
+        configuredDisambiguator = disambiguator
+        configuredIndented = indented
         let artist = DiscoveryPresentation.artistText(track.artist)
         let secondaryParts: String
         if let disambiguator, !disambiguator.isEmpty {
@@ -279,25 +320,19 @@ final class DiscoverySeedResultButton: NSButton {
         ]))
         attributedTitle = attributed
 
-        image = NSImage(
-            systemSymbolName: isSelected ? "checkmark.circle.fill" : "arrow.right",
-            accessibilityDescription: nil
-        )
-        imagePosition = .imageTrailing
-        imageScaling = .scaleProportionallyDown
+        image = DiscoverySymbols.image(isSelected ? "checkmark.circle.fill" : "arrow.right")
         symbolConfiguration = .init(pointSize: isSelected ? 12 : 10, weight: .semibold)
         contentTintColor = isSelected ? InsightPalette.violetDeep : DiscoveryTone.mutedInk
 
         let albumHint = track.album.map { " (\($0))" } ?? ""
         toolTip = isSelected ? "Currently selected seed: \(display)\(albumHint)" : "Use \(display)\(albumHint) as the seed song"
         setAccessibilityLabel("Seed \(track.title), \(artist)\(track.album.map { ", album \($0)" } ?? "")")
-        setAccessibilityHelp("Uses this song as the seed for ranked similar songs.")
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: indented ? 32 : 36).isActive = true
+        let height = indented ? 32 : 36
+        if heightConstraint?.constant != CGFloat(height) {
+            heightConstraint?.constant = CGFloat(height)
+        }
         applyBackground()
     }
-
-    required init?(coder: NSCoder) { fatalError() }
 
     private func applyBackground() {
         if isCurrentSeed {
@@ -497,8 +532,8 @@ private final class DiscoveryStarterPillButton: NSButton {
 
 @MainActor
 final class DiscoveryNeighborRowView: NSView {
-    let neighbor: DiscoveryResolvedNeighbor
-    let rank: Int
+    private(set) var neighbor: DiscoveryResolvedNeighbor
+    private(set) var rank: Int
     let rankLabel = NSTextField(labelWithString: "")
     let titleLabel = NSTextField(labelWithString: "")
     let artistLabel = NSTextField(labelWithString: "")
@@ -511,12 +546,11 @@ final class DiscoveryNeighborRowView: NSView {
     private let pivotButton = NSButton()
     private let separator = NSView()
     private var trackingArea: NSTrackingArea?
-    private let scoreRatio: CGFloat
+    private var fillWidthConstraint: NSLayoutConstraint?
 
     init(neighbor: DiscoveryResolvedNeighbor, rank: Int, isLast: Bool = false) {
         self.neighbor = neighbor
         self.rank = rank
-        self.scoreRatio = CGFloat(max(0, min(1, neighbor.score)))
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -524,27 +558,19 @@ final class DiscoveryNeighborRowView: NSView {
         layer?.cornerCurve = .continuous
 
         rankLabel.font = InsightType.digits(11.5, .semibold)
-        rankLabel.textColor = rank <= 3 ? InsightPalette.violetDeep : DiscoveryTone.mutedInk
         rankLabel.alignment = .right
-        rankLabel.stringValue = "\(rank)"
         rankLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
 
         titleLabel.font = InsightType.system(13.5, .semibold)
         titleLabel.textColor = InsightPalette.graphite
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.stringValue = neighbor.track.title
-        titleLabel.toolTip = neighbor.track.title
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let artistText = DiscoveryPresentation.artistAlbumText(artist: neighbor.track.artist, album: neighbor.track.album)
         artistLabel.font = InsightType.system(12, .regular)
-        artistLabel.textColor = neighbor.track.artist == nil ? DiscoveryTone.mutedInk : DiscoveryTone.secondaryInk
         artistLabel.lineBreakMode = .byTruncatingTail
-        artistLabel.stringValue = artistText
-        artistLabel.toolTip = artistText
         artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         artistLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         artistLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -557,7 +583,6 @@ final class DiscoveryNeighborRowView: NSView {
         scoreLabel.font = InsightType.digits(14.5, .semibold)
         scoreLabel.textColor = InsightPalette.violetDeep
         scoreLabel.alignment = .right
-        scoreLabel.stringValue = DiscoveryPresentation.scoreText(neighbor.score)
         scoreLabel.translatesAutoresizingMaskIntoConstraints = false
 
         meterTrack.wantsLayer = true
@@ -567,7 +592,6 @@ final class DiscoveryNeighborRowView: NSView {
 
         meterFill.wantsLayer = true
         meterFill.layer?.cornerRadius = 2
-        meterFill.layer?.backgroundColor = (rank == 1 ? InsightPalette.violet : InsightPalette.violet.withAlphaComponent(0.68)).cgColor
         meterFill.translatesAutoresizingMaskIntoConstraints = false
         meterTrack.addSubview(meterFill)
 
@@ -585,29 +609,22 @@ final class DiscoveryNeighborRowView: NSView {
         pivotButton.bezelStyle = .inline
         pivotButton.focusRingType = .default
         pivotButton.setButtonType(.momentaryChange)
-        pivotButton.image = NSImage(systemSymbolName: "arrow.right.circle", accessibilityDescription: nil)
+        pivotButton.image = DiscoverySymbols.image("arrow.right.circle")
         pivotButton.imagePosition = .imageOnly
         pivotButton.imageScaling = .scaleProportionallyDown
         pivotButton.symbolConfiguration = .init(pointSize: 14, weight: .regular)
         pivotButton.contentTintColor = DiscoveryTone.mutedInk
-        pivotButton.toolTip = "Explore similar songs for \(neighbor.track.title)"
-        pivotButton.setAccessibilityLabel("Use \(neighbor.track.title) as seed")
         pivotButton.target = self
         pivotButton.action = #selector(pivotPressed)
         pivotButton.translatesAutoresizingMaskIntoConstraints = false
 
         separator.wantsLayer = true
         separator.layer?.backgroundColor = DiscoveryTone.hairline.withAlphaComponent(0.55).cgColor
-        separator.isHidden = isLast
         separator.translatesAutoresizingMaskIntoConstraints = false
 
         for view in [rankLabel, titleLabel, artistLabel, scoreColumn, pivotButton, separator] as [NSView] {
             addSubview(view)
         }
-
-        let multiplier = max(0.001, scoreRatio > 0 ? max(0.03, scoreRatio) : 0.001)
-        let fillWidth = meterFill.widthAnchor.constraint(equalTo: meterTrack.widthAnchor, multiplier: multiplier)
-        meterFill.isHidden = scoreRatio <= 0
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
@@ -643,7 +660,6 @@ final class DiscoveryNeighborRowView: NSView {
             meterFill.leadingAnchor.constraint(equalTo: meterTrack.leadingAnchor),
             meterFill.topAnchor.constraint(equalTo: meterTrack.topAnchor),
             meterFill.bottomAnchor.constraint(equalTo: meterTrack.bottomAnchor),
-            fillWidth,
 
             similarityLabel.topAnchor.constraint(equalTo: meterTrack.bottomAnchor, constant: 3),
             similarityLabel.trailingAnchor.constraint(equalTo: scoreColumn.trailingAnchor),
@@ -661,11 +677,38 @@ final class DiscoveryNeighborRowView: NSView {
             separator.heightAnchor.constraint(equalToConstant: 0.5)
         ])
 
-        let scoreText = DiscoveryPresentation.scoreText(neighbor.score)
-        setAccessibilityLabel("Neighbor \(rank), \(neighbor.track.title), \(artistText), cosine similarity \(scoreText). Reflects shared listening patterns in this history, not audio or musical resemblance.")
+        configure(neighbor: neighbor, rank: rank, isLast: isLast)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func configure(neighbor: DiscoveryResolvedNeighbor, rank: Int, isLast: Bool) {
+        self.neighbor = neighbor
+        self.rank = rank
+        let scoreRatio = CGFloat(max(0, min(1, neighbor.score)))
+        rankLabel.textColor = rank <= 3 ? InsightPalette.violetDeep : DiscoveryTone.mutedInk
+        rankLabel.stringValue = "\(rank)"
+        titleLabel.stringValue = neighbor.track.title
+        titleLabel.toolTip = neighbor.track.title
+        let artistText = DiscoveryPresentation.artistAlbumText(artist: neighbor.track.artist, album: neighbor.track.album)
+        artistLabel.textColor = neighbor.track.artist == nil ? DiscoveryTone.mutedInk : DiscoveryTone.secondaryInk
+        artistLabel.stringValue = artistText
+        artistLabel.toolTip = artistText
+        scoreLabel.stringValue = DiscoveryPresentation.scoreText(neighbor.score)
+        meterFill.layer?.backgroundColor = (rank == 1 ? InsightPalette.violet : InsightPalette.violet.withAlphaComponent(0.68)).cgColor
+        meterFill.isHidden = scoreRatio <= 0
+        let multiplier = max(0.001, scoreRatio > 0 ? max(0.03, scoreRatio) : 0.001)
+        let updated = meterFill.widthAnchor.constraint(equalTo: meterTrack.widthAnchor, multiplier: multiplier)
+        updated.isActive = true
+        fillWidthConstraint?.isActive = false
+        fillWidthConstraint = updated
+        separator.isHidden = isLast
+        pivotButton.toolTip = "Explore similar songs for \(neighbor.track.title)"
+        pivotButton.setAccessibilityLabel("Use \(neighbor.track.title) as seed")
+
+        let scoreText = DiscoveryPresentation.scoreText(neighbor.score)
+        setAccessibilityLabel("Neighbor \(rank), \(neighbor.track.title), \(artistText), cosine similarity \(scoreText). Reflects shared listening patterns in this history, not audio or musical resemblance.")
+    }
 
     @objc private func pivotPressed() {
         onPivotToSeed?(neighbor.track.id)
@@ -706,6 +749,7 @@ final class DiscoveryNeighborRowView: NSView {
 final class DiscoveryView: NSView, NSSearchFieldDelegate {
     let sourcePath: String?
     private(set) var archive: DiscoveryArchive?
+    private let searchIndex: DiscoverySearchIndex?
     let missingStateView: DiscoveryMissingStateView?
 
     private(set) var searchQuery: String = ""
@@ -717,8 +761,11 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     private(set) var selectedSeed: DiscoveryTrack?
     private(set) var neighbors: [DiscoveryResolvedNeighbor] = []
     private(set) var seedButtons: [DiscoverySeedResultButton] = []
+    private var seedButtonPool: [DiscoverySeedResultButton] = []
     private(set) var seedGroupButtons: [DiscoverySeedGroupButton] = []
+    private var seedGroupButtonPool: [DiscoverySeedGroupButton] = []
     private(set) var neighborRows: [DiscoveryNeighborRowView] = []
+    private var neighborRowPool: [DiscoveryNeighborRowView] = []
     private var seedHistory: [String] = []
 
     let scrollView = NSScrollView()
@@ -728,6 +775,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     let seedResultsLabel = NSTextField(labelWithString: "")
     let seedResultsStack = NSStackView()
     private let quickSeedContainer = NSStackView()
+    private var quickSeedsBuilt = false
     let seedCard = InsightSurfaceView()
     let seedBadge = InsightBadgeLabel(
         text: "SEED",
@@ -749,10 +797,11 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
     private let contentStack = NSStackView()
 
-    init(snapshotPath: String?) {
+    init(snapshotPath: String?, preloadedArchive: DiscoveryArchive? = nil, hasPreloadedArchive: Bool = false) {
         self.sourcePath = snapshotPath
-        let loaded = DiscoveryArchive.load(beside: snapshotPath)
+        let loaded = hasPreloadedArchive ? preloadedArchive : DiscoveryArchive.load(beside: snapshotPath)
         self.archive = loaded
+        self.searchIndex = loaded.map { DiscoverySearchIndex(archive: $0) }
 
         if loaded == nil {
             missingStateView = DiscoveryMissingStateView(
@@ -1187,6 +1236,28 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
     // MARK: Search and selection
 
+    /// Restores the initial section state when the cached view is shown again.
+    func resetForReentry() {
+        if searchQuery.isEmpty, selectedSeed == nil, seedHistory.isEmpty,
+           expandedGroupKeys.isEmpty, searchField.stringValue.isEmpty {
+            document.scroll(.zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            return
+        }
+        searchQuery = ""
+        if searchField.stringValue != "" { searchField.stringValue = "" }
+        selectedSeedID = nil
+        selectedSeed = nil
+        seedHistory = []
+        expandedGroupKeys = []
+        refreshQuickSeeds()
+        refreshSeedResults()
+        refreshSeedCard()
+        refreshNeighbors()
+        document.scroll(.zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
     func setSearchQuery(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if searchField.stringValue != query {
@@ -1254,29 +1325,26 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     }
 
     private func refreshQuickSeeds() {
-        for view in quickSeedContainer.arrangedSubviews {
-            quickSeedContainer.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        guard selectedSeed == nil, searchQuery.isEmpty, let tracks = archive?.tracks else {
+        guard selectedSeed == nil, searchQuery.isEmpty, let index = searchIndex else {
             quickSeedContainer.isHidden = true
             return
         }
-        let grouped = DiscoveryPresentation.groupTracks(tracks.filter { !$0.neighbors.isEmpty })
-        let starters = Array(grouped.map(\.representative).prefix(3))
-        guard !starters.isEmpty else {
+        guard !index.quickStarters.isEmpty else {
             quickSeedContainer.isHidden = true
             return
         }
-        let caption = NSTextField(labelWithString: "Try a seed:")
-        caption.font = InsightType.system(11, .medium)
-        caption.textColor = DiscoveryTone.mutedInk
-        quickSeedContainer.addArrangedSubview(caption)
-        for track in starters {
-            let pill = DiscoveryStarterPillButton(track: track)
-            pill.target = self
-            pill.action = #selector(chooseStarterSeed(_:))
-            quickSeedContainer.addArrangedSubview(pill)
+        if !quickSeedsBuilt {
+            quickSeedsBuilt = true
+            let caption = NSTextField(labelWithString: "Try a seed:")
+            caption.font = InsightType.system(11, .medium)
+            caption.textColor = DiscoveryTone.mutedInk
+            quickSeedContainer.addArrangedSubview(caption)
+            for track in index.quickStarters {
+                let pill = DiscoveryStarterPillButton(track: track)
+                pill.target = self
+                pill.action = #selector(chooseStarterSeed(_:))
+                quickSeedContainer.addArrangedSubview(pill)
+            }
         }
         quickSeedContainer.isHidden = false
     }
@@ -1299,11 +1367,13 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             seedResultsStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
+        seedButtonPool.append(contentsOf: seedButtons.reversed())
         seedButtons = []
+        seedGroupButtonPool.append(contentsOf: seedGroupButtons)
         seedGroupButtons = []
         clearSearchButton.isHidden = searchQuery.isEmpty
 
-        guard let tracks = archive?.tracks else {
+        guard let index = searchIndex else {
             seedMatchCount = 0
             seedResults = []
             seedGroups = []
@@ -1317,20 +1387,20 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             seedResultsStack.isHidden = true
             return
         }
-        let allMatches = DiscoveryPresentation.searchResults(tracks, query: searchQuery)
-        let allGroups = DiscoveryPresentation.groupTracks(allMatches)
-        seedMatchCount = allMatches.count
-        seedGroups = Array(allGroups.prefix(DiscoveryPresentation.maxSeedResults))
-        seedResults = Array(allMatches.prefix(DiscoveryPresentation.maxSeedResults))
-        if allGroups.isEmpty {
+        let searched = index.searchLimited(query: searchQuery, limit: DiscoveryPresentation.maxSeedResults)
+        let allGroupCount = searched.groupCount
+        seedMatchCount = searched.matchCount
+        seedGroups = searched.groups
+        seedResults = searched.matches
+        if allGroupCount == 0 {
             seedResultsLabel.stringValue = "No songs in discovery.json match “\(searchQuery)”."
             seedResultsStack.isHidden = true
             return
         }
-        if allGroups.count > seedGroups.count {
-            seedResultsLabel.stringValue = "Showing \(seedGroups.count) of \(allGroups.count) matches (\(seedMatchCount) tracks) for “\(searchQuery)”. Refine your search or choose a seed."
-        } else if allGroups.count != seedMatchCount {
-            seedResultsLabel.stringValue = "\(allGroups.count) \(allGroups.count == 1 ? "result" : "results") (\(seedMatchCount) recordings) for “\(searchQuery)”. Expand grouped rows to pick a version."
+        if allGroupCount > seedGroups.count {
+            seedResultsLabel.stringValue = "Showing \(seedGroups.count) of \(allGroupCount) matches (\(seedMatchCount) tracks) for “\(searchQuery)”. Refine your search or choose a seed."
+        } else if allGroupCount != seedMatchCount {
+            seedResultsLabel.stringValue = "\(allGroupCount) \(allGroupCount == 1 ? "result" : "results") (\(seedMatchCount) recordings) for “\(searchQuery)”. Expand grouped rows to pick a version."
         } else {
             seedResultsLabel.stringValue = "\(seedMatchCount) \(seedMatchCount == 1 ? "match" : "matches") for “\(searchQuery)”. Choose a seed song."
         }
@@ -1338,9 +1408,15 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         for group in seedGroups {
             if !group.isGrouped {
                 let track = group.representative
-                let button = DiscoverySeedResultButton(track: track, isSelected: track.id == selectedSeedID)
-                button.target = self
-                button.action = #selector(chooseSeed(_:))
+                let button: DiscoverySeedResultButton
+                if let pooled = seedButtonPool.popLast() {
+                    pooled.configure(track: track, isSelected: track.id == selectedSeedID)
+                    button = pooled
+                } else {
+                    button = DiscoverySeedResultButton(track: track, isSelected: track.id == selectedSeedID)
+                    button.target = self
+                    button.action = #selector(chooseSeed(_:))
+                }
                 seedResultsStack.addArrangedSubview(button)
                 button.widthAnchor.constraint(equalTo: seedResultsStack.widthAnchor).isActive = true
                 seedButtons.append(button)
@@ -1360,14 +1436,25 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
                 if isExpanded {
                     for (idx, track) in group.tracks.enumerated() {
                         let versionLabel = DiscoveryPresentation.versionLabel(for: track, index: idx)
-                        let button = DiscoverySeedResultButton(
-                            track: track,
-                            isSelected: track.id == selectedSeedID,
-                            disambiguator: versionLabel,
-                            indented: true
-                        )
-                        button.target = self
-                        button.action = #selector(chooseSeed(_:))
+                        let button: DiscoverySeedResultButton
+                        if let pooled = seedButtonPool.popLast() {
+                            pooled.configure(
+                                track: track,
+                                isSelected: track.id == selectedSeedID,
+                                disambiguator: versionLabel,
+                                indented: true
+                            )
+                            button = pooled
+                        } else {
+                            button = DiscoverySeedResultButton(
+                                track: track,
+                                isSelected: track.id == selectedSeedID,
+                                disambiguator: versionLabel,
+                                indented: true
+                            )
+                            button.target = self
+                            button.action = #selector(chooseSeed(_:))
+                        }
                         seedResultsStack.addArrangedSubview(button)
                         button.widthAnchor.constraint(equalTo: seedResultsStack.widthAnchor).isActive = true
                         seedButtons.append(button)
@@ -1385,7 +1472,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             seedTitleLabel.stringValue = seed.title
             seedTitleLabel.toolTip = seed.title
             seedArtistLabel.stringValue = DiscoveryPresentation.artistAlbumText(artist: seed.artist, album: seed.album)
-            let count = DiscoveryPresentation.rankedNeighbors(for: seed, in: archive ?? DiscoveryArchive(schemaVersion: 1, tracks: [])).count
+            let count = searchIndex?.rankedNeighbors(for: seed).count ?? 0
             let summary = count == 1 ? "1 ranked neighbor" : "\(count) ranked neighbors"
             seedSummaryLabel.stringValue = summary
             if let prevID = seedHistory.last,
@@ -1411,13 +1498,13 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     }
 
     private func refreshNeighbors() {
-        for view in neighborsStack.arrangedSubviews {
-            neighborsStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        neighborRows = []
-
-        guard let archive, let seed = selectedSeed else {
+        guard let index = searchIndex, let seed = selectedSeed else {
+            for view in neighborsStack.arrangedSubviews {
+                neighborsStack.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            neighborRowPool = neighborRows + neighborRowPool
+            neighborRows = []
             neighbors = []
             neighborsCountLabel.stringValue = "No seed"
             neighborsEmptyLabel.stringValue = "Choose a seed song to see ranked similar songs from discovery.json."
@@ -1426,9 +1513,15 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             return
         }
 
-        neighbors = DiscoveryPresentation.rankedNeighbors(for: seed, in: archive)
+        neighbors = index.rankedNeighbors(for: seed)
         neighborsCountLabel.stringValue = neighbors.count == 1 ? "1 neighbor" : "\(neighbors.count) neighbors"
         if neighbors.isEmpty {
+            for view in neighborsStack.arrangedSubviews {
+                neighborsStack.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            neighborRowPool.append(contentsOf: neighborRows)
+            neighborRows = []
             neighborsStack.isHidden = true
             neighborsEmptyLabel.isHidden = false
             neighborsEmptyLabel.stringValue = "No similar songs are listed for “\(seed.title)” in discovery.json."
@@ -1436,18 +1529,44 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         }
         neighborsStack.isHidden = false
         neighborsEmptyLabel.isHidden = true
-        neighborRows = neighbors.enumerated().map { index, neighbor in
-            let row = DiscoveryNeighborRowView(
-                neighbor: neighbor,
-                rank: index + 1,
-                isLast: index == neighbors.count - 1
-            )
-            row.onPivotToSeed = { [weak self] id in
-                self?.selectSeed(id: id)
+
+        var rows: [DiscoveryNeighborRowView] = []
+        rows.reserveCapacity(neighbors.count)
+        for (position, neighbor) in neighbors.enumerated() {
+            let row: DiscoveryNeighborRowView
+            if position < neighborRows.count {
+                row = neighborRows[position]
+                row.configure(neighbor: neighbor, rank: position + 1, isLast: position == neighbors.count - 1)
+            } else if let pooled = neighborRowPool.popLast() {
+                row = pooled
+                row.configure(neighbor: neighbor, rank: position + 1, isLast: position == neighbors.count - 1)
+                row.onPivotToSeed = { [weak self] id in
+                    self?.selectSeed(id: id)
+                }
+                neighborsStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: neighborsStack.widthAnchor).isActive = true
+            } else {
+                row = DiscoveryNeighborRowView(
+                    neighbor: neighbor,
+                    rank: position + 1,
+                    isLast: position == neighbors.count - 1
+                )
+                row.onPivotToSeed = { [weak self] id in
+                    self?.selectSeed(id: id)
+                }
+                neighborsStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: neighborsStack.widthAnchor).isActive = true
             }
-            neighborsStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: neighborsStack.widthAnchor).isActive = true
-            return row
+            rows.append(row)
         }
+        if neighborRows.count > neighbors.count {
+            for row in neighborRows[neighbors.count...] {
+                neighborsStack.removeArrangedSubview(row)
+                row.removeFromSuperview()
+                neighborRowPool.append(row)
+            }
+            neighborRows.removeSubrange(neighbors.count...)
+        }
+        neighborRows = rows
     }
 }

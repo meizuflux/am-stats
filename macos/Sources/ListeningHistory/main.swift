@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowController: DashboardWindowController?
+    private var loadingWindow: NSWindow?
     private let snapshotPath: String?
 
     init(snapshotPath: String?) {
@@ -14,13 +15,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .aqua)
 
-        let store = DashboardStore.load(path: snapshotPath ?? "")
-        let controller = DashboardWindowController(store: store)
-        self.windowController = controller
-
-        buildMainMenu(controller: controller)
-        controller.showWindow(nil)
+        // Paint a lightweight window immediately so launch never waits on the
+        // dashboard snapshot read/decode/index on the main thread.
+        let splash = makeLoadingWindow()
+        self.loadingWindow = splash
+        splash.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+
+        let path = snapshotPath ?? ""
+        Task { [weak self] in
+            let store = await Task.detached(priority: .userInitiated) {
+                DashboardStore.load(path: path)
+            }.value
+            guard let self else { return }
+            let controller = DashboardWindowController(store: store)
+            self.windowController = controller
+            self.buildMainMenu(controller: controller)
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            self.loadingWindow?.close()
+            self.loadingWindow = nil
+        }
+    }
+
+    private func makeLoadingWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1140, height: 854),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Listening History"
+        window.appearance = NSAppearance(named: .aqua)
+        window.backgroundColor = Theme.canvas
+        window.minSize = NSSize(width: 900, height: 660)
+        window.isReleasedWhenClosed = false
+        window.center()
+
+        let label = NSTextField(labelWithString: "Loading listening history…")
+        label.font = FontSupport.system(size: 13, weight: .medium)
+        label.textColor = Theme.textSecondary
+        label.alignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        if let content = window.contentView {
+            content.wantsLayer = true
+            content.layer?.backgroundColor = Theme.canvas.cgColor
+            content.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+                label.centerYAnchor.constraint(equalTo: content.centerYAnchor)
+            ])
+        }
+        return window
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -228,12 +228,12 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         let previousSeries = self.series
         let previousBound = self.yAxisUpperBound
         let bound = max(yAxisUpperBound, 10)
-        let inputsChanged = previousSeries != series
-            || self.range != range
-            || self.granularity != granularity
+        let seriesChanged = previousSeries != series || self.range != range || self.granularity != granularity
+        let boundChanged = previousBound != bound
+        let axisChanged = seriesChanged || boundChanged
+        let inputsChanged = axisChanged
             || self.selectedArtist != selectedArtist
             || self.dailyAverage != dailyAverage
-            || previousBound != bound
         let hadAppliedUpdate = hasAppliedUpdate
         let hadActiveTransition = activeTransition != nil
         let hoverWasActive = hoveredIndex != nil || !tooltipView.isHidden
@@ -293,7 +293,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
                 : "Aggregated \(granularity.noun) listening chart. Switch to a daily range to inspect individual days."
         )
         window?.invalidateCursorRects(for: self)
-        if inputsChanged || !hadAppliedUpdate {
+        if axisChanged || !hadAppliedUpdate {
             rebuildAxisLabels()
             layoutAxisLabels()
         }

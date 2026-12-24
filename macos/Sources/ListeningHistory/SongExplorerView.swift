@@ -196,7 +196,7 @@ final class SongListCellView: NSTableCellView {
     }
 
     private static func integer(_ value: Int) -> String {
-        NumberFormatter.localizedString(from: NSNumber(value: value), number: .decimal)
+        FormatSupport.groupedInteger(value)
     }
 }
 
@@ -669,9 +669,15 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         }
     }
 
+    private var lastTableFitWidth: CGFloat = -1
+
     override func layout() {
         super.layout()
-        monthsTable.sizeLastColumnToFit()
+        let width = monthsScroll.bounds.width
+        if abs(width - lastTableFitWidth) > 0.5 {
+            lastTableFitWidth = width
+            monthsTable.sizeLastColumnToFit()
+        }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -1467,13 +1473,12 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             displayedSongs = index.results(query: query, sort: sort)
         }
         let total = index.songs.count
-        clearSearchButton.isHidden = query.isEmpty
+        if clearSearchButton.isHidden != query.isEmpty { clearSearchButton.isHidden = query.isEmpty }
 
-        if query.isEmpty {
-            countLabel.stringValue = "\(total) \(total == 1 ? "song" : "songs") · all songs, beyond top 100"
-        } else {
-            countLabel.stringValue = "\(displayedSongs.count) of \(total) \(total == 1 ? "song" : "songs")"
-        }
+        let countText = query.isEmpty
+            ? "\(total) \(total == 1 ? "song" : "songs") · all songs, beyond top 100"
+            : "\(displayedSongs.count) of \(total) \(total == 1 ? "song" : "songs")"
+        if countLabel.stringValue != countText { countLabel.stringValue = countText }
 
         listTable.reloadData()
         if displayedSongs.isEmpty {
@@ -1588,9 +1593,14 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
     // MARK: Adaptivity
 
+    private var lastTableFitWidth: CGFloat = -1
+
     override func layout() {
         super.layout()
-        if hasBuiltContent {
+        guard hasBuiltContent else { return }
+        let width = listScroll.bounds.width
+        if abs(width - lastTableFitWidth) > 0.5 {
+            lastTableFitWidth = width
             listTable.sizeLastColumnToFit()
         }
     }

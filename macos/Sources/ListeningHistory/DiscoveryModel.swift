@@ -143,6 +143,155 @@ struct DiscoverySearchGroup: Equatable, Sendable {
     var isGrouped: Bool { tracks.count > 1 }
 }
 
+/// Pre-folded search and grouping index for a validated discovery archive.
+/// Avoids re-folding every title/artist/album on each search keystroke.
+struct DiscoverySearchIndex: Sendable {
+    private struct Entry: Sendable {
+        let track: DiscoveryTrack
+        let foldedTitle: String
+        let foldedArtist: String
+        let foldedAlbum: String
+        let groupID: Int
+    }
+
+    let archive: DiscoveryArchive
+    let tracksByID: [String: DiscoveryTrack]
+    private let entries: [Entry]
+    private let groupKeys: [Int: String]
+    let quickStarters: [DiscoveryTrack]
+
+    init(archive: DiscoveryArchive) {
+        self.archive = archive
+        var byID: [String: DiscoveryTrack] = [:]
+        byID.reserveCapacity(archive.tracks.count)
+        for track in archive.tracks { byID[track.id] = track }
+        self.tracksByID = byID
+        var built: [Entry] = []
+        built.reserveCapacity(archive.tracks.count)
+        var keyToID: [String: Int] = [:]
+        var keysByID: [Int: String] = [:]
+        for track in archive.tracks {
+            let foldedTitle = DiscoveryPresentation.normalizedKeyComponent(track.title)
+            let foldedArtist = track.artist.map(DiscoveryPresentation.normalizedKeyComponent) ?? ""
+            let foldedAlbum = track.album.map(DiscoveryPresentation.normalizedKeyComponent) ?? ""
+            let key: String
+            if let artist = track.artist, !artist.isEmpty {
+                key = "artist:\(DiscoveryPresentation.normalizedKeyComponent(artist))|title:\(foldedTitle)"
+            } else {
+                key = "id:\(track.id)"
+            }
+            let groupID: Int
+            if let existing = keyToID[key] {
+                groupID = existing
+            } else {
+                groupID = keysByID.count
+                keyToID[key] = groupID
+                keysByID[groupID] = key
+            }
+            built.append(Entry(
+                track: track,
+                foldedTitle: foldedTitle,
+                foldedArtist: foldedArtist,
+                foldedAlbum: foldedAlbum,
+                groupID: groupID
+            ))
+        }
+        self.entries = built
+        self.groupKeys = keysByID
+
+        // Quick starters: first three groups among tracks that have neighbors.
+        var seen = Set<Int>()
+        var starters: [DiscoveryTrack] = []
+        for entry in built where !entry.track.neighbors.isEmpty {
+            if seen.insert(entry.groupID).inserted {
+                starters.append(entry.track)
+                if starters.count == 3 { break }
+            }
+        }
+        self.quickStarters = starters
+    }
+
+    private static func sortGroup(_ group: inout [DiscoveryTrack]) {
+        guard group.count > 1 else { return }
+        group.sort { lhs, rhs in
+            let lAlbum = lhs.album ?? ""
+            let rAlbum = rhs.album ?? ""
+            if lAlbum.isEmpty != rAlbum.isEmpty { return !lAlbum.isEmpty }
+            let albumOrder = lAlbum.localizedCaseInsensitiveCompare(rAlbum)
+            if albumOrder != .orderedSame { return albumOrder == .orderedAscending }
+            if lhs.neighbors.count != rhs.neighbors.count { return lhs.neighbors.count > rhs.neighbors.count }
+            return lhs.id < rhs.id
+        }
+    }
+
+    /// Searches while collecting only the bounded prefix of matches/groups the
+    /// seed picker displays, still reporting the exact total counts.
+    func searchLimited(query: String, limit: Int) -> (matchCount: Int, groupCount: Int, matches: [DiscoveryTrack], groups: [DiscoverySearchGroup]) {
+        let normalizedQuery = DiscoveryPresentation.normalizedKeyComponent(query)
+        guard !normalizedQuery.isEmpty else { return (0, 0, [], []) }
+        var matchCount = 0
+        var matches: [DiscoveryTrack] = []
+        matches.reserveCapacity(limit)
+        var seenGroups = Set<Int>()
+        var groupOrder: [Int] = []
+        groupOrder.reserveCapacity(limit)
+        var groupMembers: [Int: [DiscoveryTrack]] = [:]
+        for entry in entries {
+            guard entry.foldedTitle.contains(normalizedQuery)
+                || entry.foldedArtist.contains(normalizedQuery)
+                || entry.foldedAlbum.contains(normalizedQuery) else { continue }
+            matchCount += 1
+            if matches.count < limit { matches.append(entry.track) }
+            if seenGroups.insert(entry.groupID).inserted, groupOrder.count < limit {
+                groupOrder.append(entry.groupID)
+                groupMembers[entry.groupID] = [entry.track]
+            } else if groupMembers[entry.groupID] != nil {
+                groupMembers[entry.groupID]?.append(entry.track)
+            }
+        }
+        let groups: [DiscoverySearchGroup] = groupOrder.compactMap { id in
+            guard var members = groupMembers[id] else { return nil }
+            Self.sortGroup(&members)
+            return DiscoverySearchGroup(key: groupKeys[id] ?? "\(id)", tracks: members)
+        }
+        return (matchCount, seenGroups.count, matches, groups)
+    }
+
+    func search(query: String) -> (matches: [DiscoveryTrack], groups: [DiscoverySearchGroup]) {
+        let normalizedQuery = DiscoveryPresentation.normalizedKeyComponent(query)
+        guard !normalizedQuery.isEmpty else { return ([], []) }
+        var matches: [DiscoveryTrack] = []
+        var groupOrder: [Int] = []
+        var groupMembers: [Int: [DiscoveryTrack]] = [:]
+        var seenGroups = Set<Int>()
+        for entry in entries {
+            guard entry.foldedTitle.contains(normalizedQuery)
+                || entry.foldedArtist.contains(normalizedQuery)
+                || entry.foldedAlbum.contains(normalizedQuery) else { continue }
+            matches.append(entry.track)
+            if seenGroups.insert(entry.groupID).inserted {
+                groupOrder.append(entry.groupID)
+                groupMembers[entry.groupID] = [entry.track]
+            } else {
+                groupMembers[entry.groupID]?.append(entry.track)
+            }
+        }
+        let groups: [DiscoverySearchGroup] = groupOrder.compactMap { id in
+            guard var members = groupMembers[id] else { return nil }
+            Self.sortGroup(&members)
+            return DiscoverySearchGroup(key: groupKeys[id] ?? "\(id)", tracks: members)
+        }
+        return (matches, groups)
+    }
+
+    func rankedNeighbors(for track: DiscoveryTrack) -> [DiscoveryResolvedNeighbor] {
+        track.neighbors.compactMap { neighbor in
+            guard neighbor.id != track.id, let resolved = tracksByID[neighbor.id] else { return nil }
+            return DiscoveryResolvedNeighbor(track: resolved, score: neighbor.score)
+        }
+    }
+}
+
 enum DiscoveryPresentation {
     static let missingCommand = "just discovery"
     static let maxSeedResults = 12

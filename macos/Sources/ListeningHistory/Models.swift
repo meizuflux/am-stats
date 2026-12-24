@@ -307,8 +307,12 @@ enum FormatSupport {
         return formatDuration(minutes: mins)
     }
 
+    static func groupedInteger(_ value: Int) -> String {
+        integerFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
     static func formatMinutes(_ minutes: Int) -> String {
-        let num = integerFormatter.string(from: NSNumber(value: minutes)) ?? "\(minutes)"
+        let num = groupedInteger(minutes)
         return "\(num) minutes"
     }
 
@@ -317,7 +321,7 @@ enum FormatSupport {
     }
 
     static func formatMinutesShort(_ minutes: Int) -> String {
-        let num = integerFormatter.string(from: NSNumber(value: minutes)) ?? "\(minutes)"
+        let num = groupedInteger(minutes)
         return "\(num) min"
     }
 

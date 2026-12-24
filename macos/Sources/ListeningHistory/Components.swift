@@ -96,6 +96,8 @@ final class PillBadgeView: NSView {
 // MARK: - Active Filter Chip (Clickable NSButton)
 
 final class FilterChipButton: NSButton {
+    private var currentArtist: String?
+
     init() {
         super.init(frame: .zero)
         wantsLayer = true
@@ -113,6 +115,8 @@ final class FilterChipButton: NSButton {
     }
 
     func setArtist(_ artist: String) {
+        if currentArtist == artist { return }
+        currentArtist = artist
         let attr = NSMutableAttributedString(
             string: "\(artist)  ×",
             attributes: [
@@ -144,11 +148,11 @@ final class FilterChipButton: NSButton {
 
 final class AccentButton: NSButton {
     var activeStyle = false {
-        didSet { updateAppearance() }
+        didSet { if oldValue != activeStyle { updateAppearance() } }
     }
 
     override var isEnabled: Bool {
-        didSet { updateAppearance() }
+        didSet { if oldValue != isEnabled { updateAppearance() } }
     }
 
     init(title: String) {
@@ -250,6 +254,8 @@ final class HeroTotalView: NSView {
     private let eyebrowLabel = NSTextField(labelWithString: "")
     private let valueLabel = NSTextField(labelWithString: "—")
     private let footnoteLabel = NSTextField(labelWithString: "")
+    private var currentEyebrow: String?
+    private var currentFootnote: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -290,21 +296,15 @@ final class HeroTotalView: NSView {
     }
 
     func update(eyebrow: String? = nil, value: String, footnote: String) {
-        if let eyebrow {
+        let eyebrowText = eyebrow ?? "RECORDED TIME"
+        let eyebrowKey = eyebrow == nil ? "\(eyebrowText)|default" : "\(eyebrowText)|accent"
+        if currentEyebrow != eyebrowKey {
+            currentEyebrow = eyebrowKey
             eyebrowLabel.attributedStringValue = NSAttributedString(
-                string: eyebrow,
+                string: eyebrowText,
                 attributes: [
                     .font: FontSupport.system(size: 10.5, weight: .semibold),
-                    .foregroundColor: Theme.raspberryDeep,
-                    .kern: 0.9
-                ]
-            )
-        } else {
-            eyebrowLabel.attributedStringValue = NSAttributedString(
-                string: "RECORDED TIME",
-                attributes: [
-                    .font: FontSupport.system(size: 10.5, weight: .semibold),
-                    .foregroundColor: Theme.textTertiary,
+                    .foregroundColor: eyebrow == nil ? Theme.textTertiary : Theme.raspberryDeep,
                     .kern: 0.9
                 ]
             )
@@ -319,8 +319,11 @@ final class HeroTotalView: NSView {
             reveal.timingFunction = CAMediaTimingFunction(name: .easeOut)
             valueLabel.layer?.add(reveal, forKey: "heroChange")
         }
-        valueLabel.stringValue = value
-        footnoteLabel.stringValue = footnote
+        if valueLabel.stringValue != value { valueLabel.stringValue = value }
+        if currentFootnote != footnote {
+            currentFootnote = footnote
+            footnoteLabel.stringValue = footnote
+        }
     }
 }
 
@@ -377,14 +380,14 @@ final class QuietMetricView: NSView {
     }
 
     func update(value: String, suffix: String? = nil, footnote: String) {
-        valueLabel.stringValue = value
+        if valueLabel.stringValue != value { valueLabel.stringValue = value }
         if let suffix, !suffix.isEmpty {
-            suffixLabel.stringValue = suffix
-            suffixLabel.isHidden = false
-        } else {
+            if suffixLabel.stringValue != suffix { suffixLabel.stringValue = suffix }
+            if suffixLabel.isHidden { suffixLabel.isHidden = false }
+        } else if !suffixLabel.isHidden {
             suffixLabel.isHidden = true
         }
-        footnoteLabel.stringValue = footnote
+        if footnoteLabel.stringValue != footnote { footnoteLabel.stringValue = footnote }
     }
 }
 

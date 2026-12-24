@@ -420,6 +420,7 @@ private final class EraFlowView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func setItems(_ views: [NSView]) {
+        if views.count == items.count, zip(views, items).allSatisfy({ $0 === $1 }) { return }
         for existing in items { existing.removeFromSuperview() }
         items = views
         placements = []
@@ -1548,6 +1549,7 @@ final class EraAttributionCardView: NSView {
     private let metricsDivider = makeHairline()
     private let metricsFlow = EraFlowView()
     private(set) var metricPills: [EraPillView] = []
+    private var metricPillsCache: [Int: [EraPillView]] = [:]
     let emptyLabel = NSTextField(wrappingLabelWithString: "")
 
     init() {
@@ -1654,15 +1656,22 @@ final class EraAttributionCardView: NSView {
         twoColumn.isHidden = !hasLeft && !hasRight
         twoColumn.needsLayout = true
 
-        var pills: [EraPillView] = []
-        if let effective = era.effectiveArtists {
-            pills.append(makeMetricPill(label: "Effective known artists", value: ListeningErasPresentation.decimal(effective, places: 1)))
-        }
-        if let hhi = era.artistHHI {
-            pills.append(makeMetricPill(label: "Artist HHI (known)", value: ListeningErasPresentation.decimal(hhi, places: 3)))
-        }
-        if let top1 = era.topOneArtistShare, era.topArtist == nil || abs(top1 - (era.topArtist?.fraction ?? -1)) > 0.0005 {
-            pills.append(makeMetricPill(label: "Top-1 known share", value: ListeningErasPresentation.percent(top1)))
+        let pills: [EraPillView]
+        if let cached = metricPillsCache[era.index] {
+            pills = cached
+        } else {
+            var built: [EraPillView] = []
+            if let effective = era.effectiveArtists {
+                built.append(makeMetricPill(label: "Effective known artists", value: ListeningErasPresentation.decimal(effective, places: 1)))
+            }
+            if let hhi = era.artistHHI {
+                built.append(makeMetricPill(label: "Artist HHI (known)", value: ListeningErasPresentation.decimal(hhi, places: 3)))
+            }
+            if let top1 = era.topOneArtistShare, era.topArtist == nil || abs(top1 - (era.topArtist?.fraction ?? -1)) > 0.0005 {
+                built.append(makeMetricPill(label: "Top-1 known share", value: ListeningErasPresentation.percent(top1)))
+            }
+            pills = built
+            metricPillsCache[era.index] = built
         }
         metricPills = pills
         metricsFlow.setItems(pills)
@@ -1835,6 +1844,7 @@ final class EraDriversCardView: NSView {
     private let footerDivider = makeHairline()
     let footerLabel = NSTextField(wrappingLabelWithString: "")
     private(set) var driverRows: [EraDriverRowView] = []
+    private var driverRowsCache: [Int: [EraDriverRowView]] = [:]
     private let category: String
 
     init(title: String, category: String) {
@@ -1937,13 +1947,20 @@ final class EraDriversCardView: NSView {
             return
         }
 
-        let maxMag = max(family.maxAbsDeltaPP, 0.01)
-        var built: [EraDriverRowView] = []
-        for row in family.rising {
-            built.append(EraDriverRowView(driver: row, isRising: true, maxMagnitude: maxMag))
-        }
-        for row in family.falling {
-            built.append(EraDriverRowView(driver: row, isRising: false, maxMagnitude: maxMag))
+        let built: [EraDriverRowView]
+        if let cached = driverRowsCache[era.index] {
+            built = cached
+        } else {
+            let maxMag = max(family.maxAbsDeltaPP, 0.01)
+            var rows: [EraDriverRowView] = []
+            for row in family.rising {
+                rows.append(EraDriverRowView(driver: row, isRising: true, maxMagnitude: maxMag))
+            }
+            for row in family.falling {
+                rows.append(EraDriverRowView(driver: row, isRising: false, maxMagnitude: maxMag))
+            }
+            built = rows
+            driverRowsCache[era.index] = rows
         }
         driverRows = built
 
@@ -2073,6 +2090,7 @@ private final class EraResponsiveGridView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func setItems(_ views: [NSView]) {
+        if views.count == items.count, zip(views, items).allSatisfy({ $0 === $1 }) { return }
         for existing in items { existing.removeFromSuperview() }
         items = views
         for view in views {
@@ -2203,6 +2221,12 @@ final class EraBoundaryUncertaintyCardView: NSView {
     private(set) var metricTiles: [EraMetricTileView] = []
     private(set) var basisChips: [EraPillView] = []
     private(set) var intervalRows: [EraIntervalRowView] = []
+    private struct CachedEraContent {
+        let tiles: [EraMetricTileView]
+        let chips: [EraPillView]
+        let rows: [EraIntervalRowView]
+    }
+    private var contentCache: [Int: CachedEraContent] = [:]
 
     init() {
         super.init(frame: .zero)
@@ -2310,40 +2334,73 @@ final class EraBoundaryUncertaintyCardView: NSView {
 
     func update(era: ListeningErasReport.Era) {
         // Boundary evidence section
-        var tiles: [EraMetricTileView] = []
-        if era.isDetailed && !era.isFirstInBlock, let boundary = era.boundary {
-            if let artist = boundary.hellingerArtist {
-                tiles.append(EraMetricTileView(
-                    caption: "Hellinger artist",
-                    valueText: ListeningErasPresentation.decimal(artist, places: 4),
-                    fraction: artist,
-                    barColor: InsightPalette.violet
-                ))
+        let tiles: [EraMetricTileView]
+        let chips: [EraPillView]
+        let rows: [EraIntervalRowView]
+        if let cached = contentCache[era.index] {
+            tiles = cached.tiles
+            chips = cached.chips
+            rows = cached.rows
+        } else {
+            var builtTiles: [EraMetricTileView] = []
+            if era.isDetailed && !era.isFirstInBlock, let boundary = era.boundary {
+                if let artist = boundary.hellingerArtist {
+                    builtTiles.append(EraMetricTileView(
+                        caption: "Hellinger artist",
+                        valueText: ListeningErasPresentation.decimal(artist, places: 4),
+                        fraction: artist,
+                        barColor: InsightPalette.violet
+                    ))
+                }
+                if let genre = boundary.hellingerGenre {
+                    builtTiles.append(EraMetricTileView(
+                        caption: "Hellinger genre",
+                        valueText: ListeningErasPresentation.decimal(genre, places: 4),
+                        fraction: genre,
+                        barColor: EraTone.genreBar
+                    ))
+                }
+                if let exact = boundary.recoveryExact {
+                    builtTiles.append(EraMetricTileView(
+                        caption: "Exact recovery",
+                        valueText: ListeningErasPresentation.percent(exact),
+                        fraction: exact,
+                        barColor: EraTone.tealBar
+                    ))
+                }
+                if let near = boundary.recoveryNear {
+                    builtTiles.append(EraMetricTileView(
+                        caption: "Within 1 week",
+                        valueText: ListeningErasPresentation.percent(near),
+                        fraction: near,
+                        barColor: EraTone.risingBar
+                    ))
+                }
             }
-            if let genre = boundary.hellingerGenre {
-                tiles.append(EraMetricTileView(
-                    caption: "Hellinger genre",
-                    valueText: ListeningErasPresentation.decimal(genre, places: 4),
-                    fraction: genre,
-                    barColor: EraTone.genreBar
-                ))
+            tiles = builtTiles
+            chips = era.confidenceReasons.map { reason -> EraPillView in
+                let lower = reason.lowercased()
+                let (text, bg, border, dot): (NSColor, NSColor, NSColor, NSColor?)
+                if lower.hasSuffix("=yes") || lower.hasSuffix("=true") || lower.hasSuffix("=pass") {
+                    (text, bg, border, dot) = (EraTone.risingText, EraTone.risingFill, EraTone.risingBorder, EraTone.risingBar)
+                } else if lower.hasSuffix("=no") || lower.hasSuffix("=false") || lower.hasSuffix("=fail") {
+                    (text, bg, border, dot) = (EraTone.lowText, EraTone.lowFill, EraTone.lowBorder, EraTone.lowStripe)
+                } else {
+                    (text, bg, border, dot) = (EraTone.secondaryInk, EraTone.tileFill, EraTone.hairlineSoft, nil)
+                }
+                return EraPillView(
+                    text: reason,
+                    textColor: text,
+                    backgroundColor: bg,
+                    borderColor: border,
+                    dotColor: dot,
+                    font: InsightType.digits(11, .medium),
+                    horizontalInset: 9,
+                    verticalInset: 3.5
+                )
             }
-            if let exact = boundary.recoveryExact {
-                tiles.append(EraMetricTileView(
-                    caption: "Exact recovery",
-                    valueText: ListeningErasPresentation.percent(exact),
-                    fraction: exact,
-                    barColor: EraTone.tealBar
-                ))
-            }
-            if let near = boundary.recoveryNear {
-                tiles.append(EraMetricTileView(
-                    caption: "Within 1 week",
-                    valueText: ListeningErasPresentation.percent(near),
-                    fraction: near,
-                    barColor: EraTone.risingBar
-                ))
-            }
+            rows = ListeningErasReport.orderedIntervals(for: era).map { EraIntervalRowView(interval: $0) }
+            contentCache[era.index] = CachedEraContent(tiles: tiles, chips: chips, rows: rows)
         }
         metricTiles = tiles
         tilesGrid.setItems(tiles)
@@ -2354,31 +2411,9 @@ final class EraBoundaryUncertaintyCardView: NSView {
         } else {
             tilesGrid.isHidden = false
             calloutBox.isHidden = true
-            calloutLabel.stringValue = ""
+            if !calloutLabel.stringValue.isEmpty { calloutLabel.stringValue = "" }
         }
 
-        // Confidence basis chips
-        let chips = era.confidenceReasons.map { reason -> EraPillView in
-            let lower = reason.lowercased()
-            let (text, bg, border, dot): (NSColor, NSColor, NSColor, NSColor?)
-            if lower.hasSuffix("=yes") || lower.hasSuffix("=true") || lower.hasSuffix("=pass") {
-                (text, bg, border, dot) = (EraTone.risingText, EraTone.risingFill, EraTone.risingBorder, EraTone.risingBar)
-            } else if lower.hasSuffix("=no") || lower.hasSuffix("=false") || lower.hasSuffix("=fail") {
-                (text, bg, border, dot) = (EraTone.lowText, EraTone.lowFill, EraTone.lowBorder, EraTone.lowStripe)
-            } else {
-                (text, bg, border, dot) = (EraTone.secondaryInk, EraTone.tileFill, EraTone.hairlineSoft, nil)
-            }
-            return EraPillView(
-                text: reason,
-                textColor: text,
-                backgroundColor: bg,
-                borderColor: border,
-                dotColor: dot,
-                font: InsightType.digits(11, .medium),
-                horizontalInset: 9,
-                verticalInset: 3.5
-            )
-        }
         basisChips = chips
         basisFlow.setItems(chips)
         let hasBasis = !chips.isEmpty
@@ -2386,8 +2421,6 @@ final class EraBoundaryUncertaintyCardView: NSView {
         basisFlow.isHidden = !hasBasis
 
         // Bootstrap intervals
-        let intervals = ListeningErasReport.orderedIntervals(for: era)
-        let rows = intervals.map { EraIntervalRowView(interval: $0) }
         intervalRows = rows
         intervalsGrid.setItems(rows)
         let hasIntervals = !rows.isEmpty
@@ -2484,6 +2517,7 @@ final class EraTracksCardView: NSView {
     private let rowsStack = NSStackView()
     let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private(set) var trackRows: [EraTrackRowView] = []
+    private var trackRowsCache: [Int: [EraTrackRowView]] = [:]
 
     init() {
         super.init(frame: .zero)
@@ -2543,13 +2577,21 @@ final class EraTracksCardView: NSView {
 
         emptyLabel.isHidden = true
         rowsStack.isHidden = false
-        var built: [EraTrackRowView] = []
-        for (index, track) in era.tracks.enumerated() {
-            let row = EraTrackRowView(index: index, track: track)
-            built.append(row)
+        let built: [EraTrackRowView]
+        if let cached = trackRowsCache[era.index] {
+            built = cached
+        } else {
+            var rows: [EraTrackRowView] = []
+            for (index, track) in era.tracks.enumerated() {
+                rows.append(EraTrackRowView(index: index, track: track))
+            }
+            built = rows
+            trackRowsCache[era.index] = rows
+        }
+        for (index, row) in built.enumerated() {
             rowsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
-            if index < era.tracks.count - 1 {
+            if index < built.count - 1 {
                 let sep = makeHairline(color: EraTone.hairlineSoft)
                 rowsStack.addArrangedSubview(sep)
                 sep.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
@@ -2916,9 +2958,6 @@ final class ListeningErasView: NSView {
         timeline.selectedIndex = index
         let era = report.eras[index]
         detailView.update(era: era)
-        if window != nil && bounds.width > 0 {
-            document.layoutSubtreeIfNeeded()
-        }
         let shouldAnimate = animated && !reduceMotion && changeDuration(for: changed) > 0
         lastTransitionAnimated = shouldAnimate
         guard let detailContainer else { return }
