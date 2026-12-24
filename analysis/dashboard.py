@@ -1211,25 +1211,57 @@ def build_days_payload(
 
 def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> Path:
     """Write UTF-8 JSON to path via a same-directory temporary file + replace."""
-    destination = Path(path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temp_name = tempfile.mkstemp(
-        prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
-    )
+    return write_json_outputs_atomic([(path, payload)])[0]
+
+
+def write_json_outputs_atomic(
+    outputs: list[tuple[str | os.PathLike[str], dict[str, Any]]],
+) -> list[Path]:
+    """Atomically write a set of JSON outputs, all-or-nothing.
+
+    Every payload is first serialized to a unique same-directory temp file,
+    flushed, and fsynced. Only after all temps are ready are destinations
+    replaced. On any failure temps are removed and destinations replaced by
+    this call are unlinked so no partial private output set remains.
+    """
+    planned: list[tuple[Path, str]] = []
+    destinations: list[Path] = []
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, destination)
-    except BaseException:
+        for path, payload in outputs:
+            destination = Path(path)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists() and destination.is_dir():
+                raise IsADirectoryError(f"Output path is a directory: {destination.name}")
+            descriptor, temp_name = tempfile.mkstemp(
+                prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
+            )
+            planned.append((destination, temp_name))
+            destinations.append(destination)
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+        replaced: list[Path] = []
         try:
-            os.unlink(temp_name)
-        except FileNotFoundError:
-            pass
+            for destination, temp_name in planned:
+                os.replace(temp_name, destination)
+                replaced.append(destination)
+        except BaseException:
+            for destination in replaced:
+                try:
+                    destination.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
+    except BaseException:
+        for _, temp_name in planned:
+            try:
+                os.unlink(temp_name)
+            except FileNotFoundError:
+                pass
         raise
-    return destination
+    return destinations
 
 
 def format_summary(
@@ -1444,17 +1476,21 @@ def main(argv: list[str] | None = None) -> int:
             itunes_cache=args.itunes_cache,
             days_grouped=days_grouped,
         )
-        destination = write_json_atomic(args.output, payload)
-        report_destination = write_json_atomic(
-            args.report if args.report is not None else report_path_for(args.output),
-            build_report_sidecar(report),
+        report_output = (
+            args.report if args.report is not None else report_path_for(args.output)
         )
-        days_destination = None
+        outputs: list[tuple[str | os.PathLike[str], dict[str, Any]]] = [
+            (args.output, payload),
+            (report_output, build_report_sidecar(report)),
+        ]
         if args.days_output is not None:
-            days_destination = write_json_atomic(
-                args.days_output,
-                build_days_payload(days_grouped or {}),
+            outputs.append(
+                (args.days_output, build_days_payload(days_grouped or {}))
             )
+        destination, report_destination, *extra_destinations = write_json_outputs_atomic(
+            outputs
+        )
+        days_destination = extra_destinations[0] if extra_destinations else None
     except DashboardError as exc:
         print(f"Dashboard build failed: {exc}", file=sys.stderr)
         return 1

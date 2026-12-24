@@ -901,37 +901,50 @@ def run_reconciliation(
         event_callback=reconciler.on_event,
     )
     document = build_document(reconciler, dashboard_report, candidates)
-    destination = write_json_atomic(output_path, document)
-    result: dict[str, Any] = {"document": document, "outputPath": destination}
     if dashboard_report_path is not None and dashboard_output_path is None:
         raise ReconciliationError(
             "--dashboard-report requires --dashboard-output"
         )
+    outputs: list[tuple[str | os.PathLike[str], dict[str, Any]]] = [
+        (output_path, document)
+    ]
+    dashboard_payload: dict[str, Any] | None = None
+    summary: dict[str, Any] | None = None
+    dashboard_index = -1
+    report_index = -1
     if dashboard_output_path is not None:
         try:
-            payload = reconcile_dashboard.build_dashboard_payload(
+            dashboard_payload = reconcile_dashboard.build_dashboard_payload(
                 reconciler, dashboard_report
             )
-            reconcile_dashboard.validate_dashboard_payload(payload)
+            reconcile_dashboard.validate_dashboard_payload(dashboard_payload)
         except ValueError as exc:
             raise ReconciliationError("Invalid reconciled dashboard payload") from exc
         summary = reconcile_dashboard.build_provenance_summary(
-            payload, reconciler, dashboard_report, document
+            dashboard_payload, reconciler, dashboard_report, document
         )
         if not summary["conservation"]["preserved"]:
             raise ReconciliationError("Reconciled dashboard conservation failed")
-        dashboard_destination = write_json_atomic(dashboard_output_path, payload)
-        report_destination = write_json_atomic(
-            dashboard_report_path
-            if dashboard_report_path is not None
-            else dashboard.report_path_for(dashboard_destination),
-            summary,
+        dashboard_index = len(outputs)
+        outputs.append((dashboard_output_path, dashboard_payload))
+        report_index = len(outputs)
+        outputs.append(
+            (
+                dashboard_report_path
+                if dashboard_report_path is not None
+                else dashboard.report_path_for(dashboard_output_path),
+                summary,
+            )
         )
+    destinations = dashboard.write_json_outputs_atomic(outputs)
+    destination = destinations[0]
+    result: dict[str, Any] = {"document": document, "outputPath": destination}
+    if dashboard_payload is not None and summary is not None:
         result.update(
             {
-                "dashboard": payload,
-                "dashboardOutputPath": dashboard_destination,
-                "dashboardReportPath": report_destination,
+                "dashboard": dashboard_payload,
+                "dashboardOutputPath": destinations[dashboard_index],
+                "dashboardReportPath": destinations[report_index],
                 "dashboardSummary": summary,
             }
         )

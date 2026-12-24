@@ -1508,9 +1508,11 @@ def load_archive(path: Path) -> dict[str, Any]:
         with path.open("r", encoding="utf-8") as handle:
             archive = json.load(handle)
     except FileNotFoundError as exc:
-        raise ArchiveError(f"Replay archive not found: {path}") from exc
-    except json.JSONDecodeError as exc:
+        raise ArchiveError("Replay archive not found") from exc
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ArchiveError("Replay archive is not valid JSON") from exc
+    except OSError as exc:
+        raise ArchiveError("Could not read Replay archive") from exc
     validate_archive(archive)
     return archive
 
@@ -1528,6 +1530,9 @@ def main(argv: list[str] | None = None) -> int:
         write_atomic_json(args.output, result)
     except ArchiveError as error:
         print(f"error: {error}", file=sys.stderr)
+        return 2
+    except UnicodeError:
+        print("error: Replay archive is not valid JSON", file=sys.stderr)
         return 2
     except OSError as error:
         print(f"error: could not read or write Replay insights ({error.strerror or 'I/O error'})", file=sys.stderr)

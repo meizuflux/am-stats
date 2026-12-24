@@ -21,6 +21,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -250,9 +251,22 @@ def summarize_values(values: Iterable[int]) -> dict[str, Any]:
             "quantile_method": "statistics.median for median; nearest-rank for p90/p99/p999",
         }
     total = sum(vals)
-    median = statistics.median(vals)
-    if isinstance(median, float):
-        median = round(median, 3)
+    try:
+        median = statistics.median(vals)
+        if isinstance(median, float):
+            median = round(median, 3)
+    except OverflowError:
+        # Extremely large integers cannot be converted to float for the even
+        # count midpoint; keep an integer median instead of crashing.
+        middle = count // 2
+        if count % 2:
+            median = vals[middle]
+        else:
+            median = (vals[middle - 1] + vals[middle]) // 2
+    try:
+        mean_ms: int | float = round(total / count, 3)
+    except OverflowError:
+        mean_ms = total // count
     return {
         "count": count,
         "sum_ms": total,
@@ -262,7 +276,7 @@ def summarize_values(values: Iterable[int]) -> dict[str, Any]:
         "p99_ms": _nearest_rank(vals, 990),
         "p999_ms": _nearest_rank(vals, 999),
         "max_ms": vals[-1],
-        "mean_ms": round(total / count, 3),
+        "mean_ms": mean_ms,
         "quantile_method": "statistics.median for median; nearest-rank for p90/p99/p999",
     }
 
@@ -2066,6 +2080,43 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _write_outputs_atomic(outputs: list[tuple[Path, str]]) -> None:
+    """Stage all outputs as unique same-directory temps, then replace."""
+    planned: list[tuple[Path, str]] = []
+    try:
+        for path, content in outputs:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists() and path.is_dir():
+                raise IsADirectoryError(f"Output path is a directory: {path.name}")
+            descriptor, temp_name = tempfile.mkstemp(
+                prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+            )
+            planned.append((path, temp_name))
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+        replaced: list[Path] = []
+        try:
+            for path, temp_name in planned:
+                os.replace(temp_name, path)
+                replaced.append(path)
+        except BaseException:
+            for path in replaced:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
+    except BaseException:
+        for _, temp_name in planned:
+            try:
+                os.unlink(temp_name)
+            except FileNotFoundError:
+                pass
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -2110,11 +2161,9 @@ def main(argv: list[str] | None = None) -> int:
         json_path = Path(str(prefix) + ".json")
         md_path = Path(str(prefix) + ".md")
 
-        json_path.write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        md_path.write_text(build_markdown_report(result), encoding="utf-8")
+        json_text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+        md_text = build_markdown_report(result)
+        _write_outputs_atomic([(json_path, json_text), (md_path, md_text)])
 
         rec = result["recorded_audio_play_end"]
         # Safe aggregate summary only: no names, identifiers, or raw rows.
@@ -2131,6 +2180,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except HistoryError as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except UnicodeError:
+        print("Error: Input file is not valid UTF-8", file=sys.stderr)
+        return 2
+    except csv.Error:
+        print("Error: CSV parse error", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        detail = exc.strerror or "I/O error"
+        print(f"Error: {detail}", file=sys.stderr)
+        return 2
+    except (OverflowError, ValueError, TypeError, KeyError):
+        print("Error: Input file is malformed", file=sys.stderr)
         return 2
 
 

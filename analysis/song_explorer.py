@@ -86,48 +86,59 @@ def _read_rows(
         handle = csv_path.open("r", encoding="utf-8-sig", newline="")
     except OSError as exc:
         raise SongExplorerError("Could not read Daily Tracks CSV") from exc
-    with handle:
-        reader = csv.DictReader(handle)
-        fieldnames = reader.fieldnames or []
-        missing = [name for name in statistics_export.REQUIRED_COLUMNS if name not in fieldnames]
-        if missing:
-            raise SongExplorerError(
-                "Daily Tracks CSV is missing required column(s): " + ", ".join(missing)
-            )
-        for raw in reader:
-            stats["rowsScanned"] += 1
-            if library.clean_display(raw.get("Media type")).upper() != "AUDIO":
-                stats["nonAudioRowsExcluded"] += 1
-                continue
-            stats["audioRows"] += 1
-            description = library.clean_display(raw.get("Track Description"))
-            if description in statistics_export.EXPLICIT_APPLE_RADIO_STATIONS:
-                stats["radioRowsExcluded"] += 1
-                continue
-            day = statistics_export.parse_day(raw.get("Date Played"))
-            plays = statistics_export.parse_nonnegative_int(raw.get("Play Count"))
-            skips = statistics_export.parse_nonnegative_int(raw.get("Skip Count"))
-            milliseconds = statistics_export.parse_nonnegative_int(
-                raw.get("Play Duration Milliseconds")
-            )
-            if day is None:
-                stats["invalidDateRowsExcluded"] += 1
-                continue
-            if plays is None or skips is None or milliseconds is None:
-                stats["invalidCounterRowsExcluded"] += 1
-                continue
-            day_iso = day.isoformat()
-            rows.append(
-                IncludedRow(
-                    day_iso=day_iso,
-                    month=day_iso[:7],
-                    track_id=library.clean_display(raw.get("Track Identifier")),
-                    description=description,
-                    plays=plays,
-                    skips=skips,
-                    milliseconds=milliseconds,
+    try:
+        with handle:
+            reader = csv.DictReader(handle)
+            fieldnames = reader.fieldnames or []
+            missing = [name for name in statistics_export.REQUIRED_COLUMNS if name not in fieldnames]
+            if missing:
+                raise SongExplorerError(
+                    "Daily Tracks CSV is missing required column(s): " + ", ".join(missing)
                 )
-            )
+            for raw in reader:
+                stats["rowsScanned"] += 1
+                if library.clean_display(raw.get("Media type")).upper() != "AUDIO":
+                    stats["nonAudioRowsExcluded"] += 1
+                    continue
+                stats["audioRows"] += 1
+                description = library.clean_display(raw.get("Track Description"))
+                if description in statistics_export.EXPLICIT_APPLE_RADIO_STATIONS:
+                    stats["radioRowsExcluded"] += 1
+                    continue
+                day = statistics_export.parse_day(raw.get("Date Played"))
+                plays = statistics_export.parse_nonnegative_int(raw.get("Play Count"))
+                skips = statistics_export.parse_nonnegative_int(raw.get("Skip Count"))
+                milliseconds = statistics_export.parse_nonnegative_int(
+                    raw.get("Play Duration Milliseconds")
+                )
+                if day is None:
+                    stats["invalidDateRowsExcluded"] += 1
+                    continue
+                if plays is None or skips is None or milliseconds is None:
+                    stats["invalidCounterRowsExcluded"] += 1
+                    continue
+                day_iso = day.isoformat()
+                rows.append(
+                    IncludedRow(
+                        day_iso=day_iso,
+                        month=day_iso[:7],
+                        track_id=library.clean_display(raw.get("Track Identifier")),
+                        description=description,
+                        plays=plays,
+                        skips=skips,
+                        milliseconds=milliseconds,
+                    )
+                )
+    except SongExplorerError:
+        raise
+    except UnicodeError as exc:
+        raise SongExplorerError("Daily Tracks CSV is not valid UTF-8") from exc
+    except csv.Error as exc:
+        raise SongExplorerError("Daily Tracks CSV could not be parsed") from exc
+    except OSError as exc:
+        raise SongExplorerError("Could not read Daily Tracks CSV") from exc
+    except (OverflowError, ValueError, TypeError, KeyError) as exc:
+        raise SongExplorerError("Daily Tracks CSV contains a malformed value") from exc
     if not rows:
         raise SongExplorerError("No included AUDIO Daily Tracks rows were found")
     stats["includedRows"] = len(rows)
@@ -248,6 +259,19 @@ def main(argv: list[str] | None = None) -> int:
         _, stats = export_songs(args.input, args.output)
     except SongExplorerError as exc:
         print(f"song_explorer error: {exc}", file=sys.stderr)
+        return 1
+    except UnicodeError:
+        print("song_explorer error: Daily Tracks CSV is not valid UTF-8", file=sys.stderr)
+        return 1
+    except csv.Error:
+        print("song_explorer error: Daily Tracks CSV could not be parsed", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        detail = exc.strerror or "I/O error"
+        print(f"song_explorer error: {detail}", file=sys.stderr)
+        return 1
+    except (OverflowError, ValueError, TypeError, KeyError):
+        print("song_explorer error: Input contains a malformed value", file=sys.stderr)
         return 1
     print(format_summary(stats))
     return 0
