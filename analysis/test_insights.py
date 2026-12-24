@@ -745,6 +745,177 @@ class MissingDataAndStreakTests(unittest.TestCase):
         insights.validate_archive(archive([p]))
 
 
+class NewDescriptiveKindTests(unittest.TestCase):
+    def test_weekday_rhythm_weekend_share_and_peak_day(self):
+        rows = []
+        for offset in range(7):
+            day = date(2025, 1, 6) + timedelta(days=offset)
+            ms = 4 * HOUR_MS if day.weekday() >= 5 else HOUR_MS
+            rows.append({"date": day.isoformat(), "milliseconds": ms, "plays": 1})
+        p = period("2025-01", rows, partial=True, first_day="2025-01-01", last_day="2025-01-12")
+        data = insights.generate_insights(archive([p], through="2025-01-12"))
+        row = by_kind_period(data, "weekday_rhythm", "2025-01")[0]
+        self.assertEqual(row["id"], "weekday_rhythm:2025-01")
+        self.assertIsNone(row["comparison"])
+        self.assertIn(f"weekendMs={8 * HOUR_MS}; weekdayMs={5 * HOUR_MS}", row["evidence"])
+        self.assertIn(f"weekendSharePct={8 / 13 * 100:.2f}", row["evidence"])
+        self.assertIn("weekendActiveDays=2; weekdayActiveDays=5", row["evidence"])
+        self.assertIn("peakWeekday=Saturday", row["evidence"])
+        self.assertIn("62%", row["title"])
+        self.assertIn("partial", row["detail"].lower())
+        self.assertIn("Coverage:", row["detail"])
+        self.assertTrue(0.0 <= row["score"] <= 100.0)
+        self.assertIn("across", row["detail"].lower())
+        self.assertNotIn("probability", row["detail"].lower())
+
+    def test_weekday_rhythm_skips_sparse_or_one_sided_days(self):
+        sparse = period(
+            "2025-02",
+            [
+                {"date": "2025-02-01", "milliseconds": HOUR_MS, "plays": 1},
+                {"date": "2025-02-02", "milliseconds": HOUR_MS, "plays": 1},
+            ],
+        )
+        data = insights.generate_insights(archive([sparse]))
+        self.assertFalse(by_kind(data, "weekday_rhythm"))
+
+        # Five weekdays only: no weekend active day, so no weekday/weekend split.
+        rows = [
+            {"date": date(2025, 3, day).isoformat(), "milliseconds": HOUR_MS, "plays": 1}
+            for day in range(3, 8)
+        ]
+        weekdays = period("2025-03", rows)
+        data = insights.generate_insights(archive([weekdays]))
+        self.assertFalse(by_kind(data, "weekday_rhythm"))
+
+    def test_daily_consistency_steady_varied_and_sparse(self):
+        steady_rows = [
+            {"date": date(2025, 4, day).isoformat(), "milliseconds": 2 * HOUR_MS, "plays": 1}
+            for day in range(7, 12)
+        ]
+        steady = period("2025-04", steady_rows)
+        row = by_kind_period(insights.generate_insights(archive([steady])), "daily_consistency", "2025-04")[0]
+        self.assertEqual(row["id"], "daily_consistency:2025-04")
+        self.assertIn("observedActiveDays=5", row["evidence"])
+        self.assertIn("coefficientOfVariationPct=0.00", row["evidence"])
+        self.assertIn("classification=steady", row["evidence"])
+        self.assertIn("steady", row["title"])
+
+        varied_rows = []
+        for index, day in enumerate(range(12, 17)):
+            ms = 9 * HOUR_MS if index == 4 else HOUR_MS
+            varied_rows.append(
+                {"date": date(2025, 5, day).isoformat(), "milliseconds": ms, "plays": 1}
+            )
+        varied = period("2025-05", varied_rows)
+        row = by_kind_period(insights.generate_insights(archive([varied])), "daily_consistency", "2025-05")[0]
+        self.assertIn("classification=varied", row["evidence"])
+        self.assertIn("varied", row["title"])
+        self.assertIn(f"minActiveDayMs={HOUR_MS}", row["evidence"])
+        self.assertIn(f"maxActiveDayMs={9 * HOUR_MS}", row["evidence"])
+
+        # Fewer than five observed active days is below comparison support.
+        sparse = period(
+            "2025-06",
+            [
+                {"date": "2025-06-01", "milliseconds": HOUR_MS, "plays": 1},
+                {"date": "2025-06-02", "milliseconds": HOUR_MS, "plays": 1},
+            ],
+        )
+        data = insights.generate_insights(archive([sparse]))
+        self.assertFalse(by_kind(data, "daily_consistency"))
+
+    def test_year_over_year_comparable_and_partial_cutoff(self):
+        prior_rows = [
+            {"date": date(2024, 2, day).isoformat(), "milliseconds": HOUR_MS, "plays": 1}
+            for day in range(1, 29)
+        ]
+        prior = period("2024-02", prior_rows)
+        current_rows = [
+            {"date": date(2025, 2, day).isoformat(), "milliseconds": 2 * HOUR_MS, "plays": 2}
+            for day in range(1, 29)
+        ]
+        current = period("2025-02", current_rows)
+        data = insights.generate_insights(archive([prior, current]))
+        row = by_kind_period(data, "year_over_year", "2025-02")[0]
+        self.assertEqual(row["id"], "year_over_year:2025-02")
+        self.assertEqual(row["comparison"], "2024-02")
+        self.assertIn(f"currentMs={56 * HOUR_MS}", row["evidence"])
+        self.assertIn(f"priorMs={28 * HOUR_MS}", row["evidence"])
+        self.assertIn("changePct=+100.00", row["evidence"])
+        self.assertIn("windowDays=28; priorWindowDays=28", row["evidence"])
+        self.assertIn("priorCutoff=2024-02-28", row["evidence"])
+        self.assertIn("rose 100%", row["title"])
+        self.assertIn("versus February 2024", row["title"])
+
+        # Partial current month uses the same day cutoff in the prior year.
+        partial_rows = [
+            {"date": date(2025, 3, day).isoformat(), "milliseconds": 2 * HOUR_MS, "plays": 2}
+            for day in range(1, 11)
+        ]
+        partial = period(
+            "2025-03",
+            partial_rows,
+            partial=True,
+            first_day="2025-03-01",
+            last_day="2025-03-10",
+        )
+        prior_mar = period(
+            "2024-03",
+            [
+                {"date": date(2024, 3, day).isoformat(), "milliseconds": HOUR_MS, "plays": 1}
+                for day in range(1, 32)
+            ],
+        )
+        data = insights.generate_insights(
+            archive([prior_mar, partial], through="2025-03-10")
+        )
+        row = by_kind_period(data, "year_over_year", "2025-03")[0]
+        self.assertIn("so far", row["title"])
+        self.assertIn("priorCutoff=2024-03-10", row["evidence"])
+        self.assertIn("partial", row["detail"].lower())
+
+    def test_year_over_year_skips_missing_partial_or_weak_prior(self):
+        current = full_month("2025-02", 20 * HOUR_MS, days=28)
+        data = insights.generate_insights(archive([current]))
+        self.assertFalse(by_kind(data, "year_over_year"))
+
+        prior_partial = full_month("2024-02", 10 * HOUR_MS, days=28)
+        prior_partial["partial"] = True
+        data = insights.generate_insights(
+            archive([prior_partial, current], through="2025-02-28")
+        )
+        self.assertFalse(by_kind(data, "year_over_year"))
+
+        weak_rows = [
+            {"date": "2024-02-01", "milliseconds": HOUR_MS, "plays": 1},
+            {"date": "2024-02-02", "milliseconds": HOUR_MS, "plays": 1},
+        ]
+        weak_prior = period("2024-02", weak_rows)
+        data = insights.generate_insights(archive([weak_prior, current]))
+        self.assertFalse(by_kind(data, "year_over_year"))
+
+        # Annual keys are covered by volume_comparison, not year_over_year.
+        y2024 = full_month("2024-02", 10 * HOUR_MS)
+        y2025 = full_month("2025-02", 20 * HOUR_MS)
+        annual = period(
+            "2025",
+            [
+                {"date": date(2025, 2, day).isoformat(), "milliseconds": HOUR_MS, "plays": 1}
+                for day in range(1, 11)
+            ],
+        )
+        annual_prior = period(
+            "2024",
+            [
+                {"date": date(2024, 2, day).isoformat(), "milliseconds": HOUR_MS, "plays": 1}
+                for day in range(1, 11)
+            ],
+        )
+        data = insights.generate_insights(archive([y2024, y2025, annual, annual_prior]))
+        self.assertFalse(by_kind_period(data, "year_over_year", "2025"))
+
+
 class DedupAndScoringTests(unittest.TestCase):
     def candidate(self, kind, period_key, support, effect, *, title=None, detail=None, comparison=None):
         return insights._make_candidate(
