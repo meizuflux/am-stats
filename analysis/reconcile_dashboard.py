@@ -175,6 +175,9 @@ def build_provenance_summary(
         "byStatusForQueriedRows": by_status,
         "overlay": {
             "totalQueries": document["inferred"]["totalQueries"],
+            "inferredArtist": all_time_inferred["inferredArtist"],
+            "ambiguousReasons": all_time_inferred["ambiguousReasons"],
+            "unresolvedReasons": all_time_inferred["unresolvedReasons"],
             "filledArtist": all_time_inferred["filledArtist"],
             "filledGenre": all_time_inferred["filledGenre"],
             "filledAny": all_time_inferred["filledAny"],
