@@ -69,9 +69,9 @@ final class ReplayArtworkView: NSView {
                            artistCount: Int, songCount: Int, albumCount: Int) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let w = bounds.width, h = bounds.height
-        let center = CGPoint(x: w / 2, y: h / 2)
-        let shortest = min(w, h)
-        let base = max(60, min(shortest * 0.36, (shortest * 0.5 - 16) / 1.48))
+        let center = CGPoint(x: w / 2, y: h / 2 + 12)
+        let shortest = min(w, h - 28)
+        let base = max(56, min(shortest * 0.35, (shortest * 0.5 - 20) / 1.48))
         let innerR = base * 0.46
         let spokeMax = base * 0.72
         let ease = eased
@@ -269,35 +269,41 @@ final class ReplayArtworkView: NSView {
         ctx.strokePath()
         ctx.restoreGState()
 
+        // Honest 0-baseline linear scale indicator.
+        ReplayDraw.drawLine("Linear scale · from 0", font: ReplayType.font(10, .medium),
+                            color: ReplayPalette.muted.withAlphaComponent(0.9),
+                            in: CGRect(x: left, y: h - 26, width: w - left - right, height: 14), alignment: .left)
+
         let slot = chart.width / CGFloat(count)
         let barWidth = max(6, min(34, slot * 0.46))
-        let maxBarHeight = chart.height * 0.86
+        let maxBarHeight = chart.height * 0.84
         var tops: [CGPoint] = []
         var peakIndex = buckets.firstIndex(where: { $0.isPeak })
 
         for (index, bucket) in buckets.enumerated() {
             let x = chart.minX + slot * (CGFloat(index) + 0.5) - barWidth / 2
             let raw = CGFloat(max(0, bucket.milliseconds)) / maxValue
-            let scaled = sqrt(max(0, raw))
-            let barHeight = max(bucket.milliseconds > 0 ? 5 : 2, scaled * maxBarHeight * ease)
+            let barHeight = max(bucket.milliseconds > 0 ? 4 : 2, raw * maxBarHeight * ease)
             let rect = CGRect(x: x, y: chart.minY, width: barWidth, height: barHeight)
             let path = ReplayDraw.rounded(rect, radius: min(barWidth / 2, 8))
             let isPeak = bucket.isPeak
 
-            // Soft bloom under the bar.
-            ctx.saveGState()
-            let bloomRect = CGRect(x: x - 8, y: chart.minY - 2, width: barWidth + 16, height: max(6, barHeight * 0.55))
-            if let bloom = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
-                (isPeak ? ReplayPalette.apricot : ReplayPalette.violetBright).withAlphaComponent(0.20).cgColor,
-                NSColor.clear.cgColor
-            ] as CFArray, locations: [0.15, 1]) {
-                ctx.addEllipse(in: bloomRect)
-                ctx.clip()
-                ctx.drawRadialGradient(bloom, startCenter: CGPoint(x: bloomRect.midX, y: chart.minY), startRadius: 0,
-                                       endCenter: CGPoint(x: bloomRect.midX, y: chart.minY),
-                                       endRadius: max(bloomRect.width, bloomRect.height) * 0.7, options: [])
+            if isPeak, bucket.milliseconds > 0 {
+                // Subtle focused halo behind the peak bar only.
+                ctx.saveGState()
+                let bloomRect = rect.insetBy(dx: -10, dy: -4)
+                if let bloom = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+                    ReplayPalette.apricot.withAlphaComponent(0.18).cgColor,
+                    NSColor.clear.cgColor
+                ] as CFArray, locations: [0.0, 1.0]) {
+                    ctx.addEllipse(in: bloomRect)
+                    ctx.clip()
+                    ctx.drawRadialGradient(bloom, startCenter: CGPoint(x: rect.midX, y: rect.midY), startRadius: 0,
+                                           endCenter: CGPoint(x: rect.midX, y: rect.midY),
+                                           endRadius: max(bloomRect.width, bloomRect.height) * 0.65, options: [])
+                }
+                ctx.restoreGState()
             }
-            ctx.restoreGState()
 
             if bucket.milliseconds > 0 {
                 if isPeak {
@@ -515,71 +521,73 @@ final class ReplayRankPanel: ReplayPanelView {
             return
         }
 
-        let listTop: CGFloat = 52
-        let listBottom: CGFloat = 14
+        let listTop: CGFloat = 50
+        let listBottom: CGFloat = 18
         let available = max(40, h - listTop - listBottom)
-        let rowH = min(56, available / CGFloat(items.count))
+        let rowH = min(68, available / CGFloat(items.count))
+        let totalBlockH = rowH * CGFloat(items.count)
+        let blockTop = listTop + (items.count <= 5 ? max(0, (available - totalBlockH) * 0.35) : 0)
         let maxMs = max(1, items[0].milliseconds)
-        let trailingW: CGFloat = min(112, max(82, w * 0.21))
+        let trailingW: CGFloat = min(112, max(82, w * 0.22))
         let nameX = pad + 28
         let nameW = max(60, w - nameX - trailingW - pad - 10)
         let ease = 1 - pow(1 - CGFloat(revealProgress), 3)
 
         for (index, item) in items.enumerated() {
-            let rowY = listTop + CGFloat(index) * rowH
+            let rowY = blockTop + CGFloat(index) * rowH
             let isTop = index == 0
+            let contentTop = rowY + max(4, (rowH - 44) * 0.32)
 
             // Rank.
             let rankFont = ReplayType.font(11.5, .semibold)
             ReplayDraw.drawLine(String(format: "%02d", item.rank), font: rankFont,
                                 color: isTop ? ReplayPalette.apricot : ReplayPalette.muted,
-                                in: CGRect(x: pad, y: rowY + 2, width: 24, height: 16), alignment: .left)
+                                in: CGRect(x: pad, y: contentTop + 1, width: 24, height: 16), alignment: .left)
 
-            // Name, up to two lines with tail truncation.
-            let baseSize: CGFloat = rowH >= 46 ? 13.5 : (rowH >= 40 ? 12.5 : 12)
+            // Name, up to two lines with tail truncation, kept cleanly above the progress bar.
+            let baseSize: CGFloat = rowH >= 52 ? 13.5 : (rowH >= 42 ? 12.5 : 12)
             let nameFont = ReplayType.font(baseSize, isTop ? .bold : .medium)
             let lineH = ceil(nameFont.ascender - nameFont.descender + nameFont.leading)
             let nameAttrs = ReplayDraw.attributed(item.name, font: nameFont,
                                                   color: isTop ? ReplayPalette.ice : ReplayPalette.ice.withAlphaComponent(0.94),
                                                   lineBreak: .byWordWrapping)
-            let barY = rowY + rowH - 7
-            let availableNameH = max(lineH, barY - (rowY + 2) - 1)
-            let nameRect = CGRect(x: nameX, y: rowY + 2, width: nameW, height: min(availableNameH, lineH * 2 + 2))
+            let dividerY = rowY + rowH - 1
+            let barY = dividerY - 12
+            let availableNameH = max(lineH, barY - contentTop - 6)
+            let nameRect = CGRect(x: nameX, y: contentTop, width: nameW, height: min(availableNameH, lineH * 2 + 2))
             ReplayDraw.draw(nameAttrs, in: nameRect, truncates: true)
 
-            // Bar track and fill.
-            let trackRect = CGRect(x: nameX, y: barY, width: nameW, height: 3)
+            // Bar track and fill, separated cleanly from the divider hairline below.
+            let trackRect = CGRect(x: nameX, y: barY, width: nameW, height: 3.5)
             ReplayPalette.ice.withAlphaComponent(0.08).setFill()
-            ReplayDraw.rounded(trackRect, radius: 1.5).fill()
+            ReplayDraw.rounded(trackRect, radius: 1.75).fill()
             let fraction = max(0, min(1, CGFloat(item.milliseconds) / CGFloat(maxMs))) * ease
             let fillW = max(item.milliseconds > 0 ? 4 : 0, nameW * fraction)
             if fillW > 0.5 {
-                let fillRect = CGRect(x: nameX, y: barY, width: min(nameW, fillW), height: 3)
+                let fillRect = CGRect(x: nameX, y: barY, width: min(nameW, fillW), height: 3.5)
                 let color = isTop ? ReplayPalette.apricot : ReplayPalette.violetBright.withAlphaComponent(max(0.55, 0.95 - CGFloat(index) * 0.06))
                 color.setFill()
-                ReplayDraw.rounded(fillRect, radius: 1.5).fill()
+                ReplayDraw.rounded(fillRect, radius: 1.75).fill()
             }
 
-            // Trailing duration and optional plays.
+            // Trailing duration aligned with the name baseline and optional plays below.
             let trailingX = w - pad - trailingW
             let durationFont = ReplayType.digits(12.5, .semibold)
             let durationAttrs = ReplayDraw.attributed(item.durationText, font: durationFont,
                                                       color: isTop ? ReplayPalette.apricot : ReplayPalette.ice,
                                                       alignment: .right)
             let durH = ceil(durationFont.ascender - durationFont.descender + durationFont.leading)
-            let hasSecondary = ranking.showsPlays && item.plays != nil
-            let durY = hasSecondary ? rowY + 3 : rowY + (rowH - durH) / 2
-            ReplayDraw.draw(durationAttrs, in: CGRect(x: trailingX, y: durY, width: trailingW, height: durH + 2))
-            if hasSecondary, let playsText = item.playsText {
+            ReplayDraw.draw(durationAttrs, in: CGRect(x: trailingX, y: contentTop, width: trailingW, height: durH + 2))
+            if ranking.showsPlays, let playsText = item.playsText {
                 let secondary = ReplayDraw.attributed(playsText, font: ReplayType.font(10.5, .medium),
                                                       color: ReplayPalette.muted, alignment: .right)
-                ReplayDraw.draw(secondary, in: CGRect(x: trailingX, y: rowY + 20, width: trailingW, height: 15))
+                ReplayDraw.draw(secondary, in: CGRect(x: trailingX, y: contentTop + durH + 1, width: trailingW, height: 15))
             }
 
-            // Hairline separator.
+            // Hairline separator with crisp margin.
             if index < items.count - 1 {
-                NSColor.white.withAlphaComponent(0.055).setFill()
-                CGRect(x: pad, y: rowY + rowH - 2.5, width: w - pad * 2, height: 1).fill()
+                NSColor.white.withAlphaComponent(0.06).setFill()
+                CGRect(x: pad, y: dividerY, width: w - pad * 2, height: 1).fill()
             }
         }
     }
@@ -595,8 +603,11 @@ final class ReplayGenrePanel: ReplayPanelView {
         self.genres = genres
         super.init(frame: .zero)
         let summary = genres.genres.map { "\($0.name), \(ReplayStoryFormat.percent($0.shareOfTagged))" }.joined(separator: "; ")
-        setAccessibilityLabel("Genre coverage \(ReplayStoryFormat.percent(genres.coverage)). \(summary)")
-        toolTip = genres.genres.map { "\($0.name) — \(ReplayRecordDuration.text($0.milliseconds)) · \(ReplayStoryFormat.percent($0.shareOfTagged)) of tagged time" }.joined(separator: "\n")
+        let gapNote = (genres.coverage > 0 && genres.coverage < 0.995)
+            ? " (\(ReplayStoryFormat.percent(1 - genres.coverage)) untagged)"
+            : ""
+        setAccessibilityLabel("Genre coverage \(ReplayStoryFormat.percent(genres.coverage))\(gapNote). \(summary)")
+        toolTip = genres.genres.map { "\($0.name) — \(ReplayRecordDuration.text($0.milliseconds)) · \(ReplayStoryFormat.percent($0.shareOfTagged)) of tagged time" }.joined(separator: "\n") + (gapNote.isEmpty ? "" : "\nCoverage gap:\(gapNote)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -673,13 +684,19 @@ final class ReplayGenrePanel: ReplayPanelView {
             cursor += sweep
         }
 
-        // Center copy.
+        // Center copy including honest untagged coverage gap when present.
         let valueText = genres.coverage > 0 ? ReplayStoryFormat.percent(genres.coverage) : "—"
         let valueFont = ReplayType.digits(27, .bold)
+        let hasGap = genres.coverage > 0 && genres.coverage < 0.995
+        let untaggedText = "\(ReplayStoryFormat.percent(1 - genres.coverage)) untagged"
         ReplayDraw.drawLine(valueText, font: valueFont, color: ReplayPalette.ice,
-                            in: CGRect(x: center.x - ringR, y: center.y - 18, width: ringR * 2, height: 28), alignment: .center, lineBreak: .byClipping)
+                            in: CGRect(x: center.x - ringR, y: center.y - (hasGap ? 24 : 18), width: ringR * 2, height: 28), alignment: .center, lineBreak: .byClipping)
         ReplayDraw.drawLine("tagged", font: ReplayType.font(10.5, .semibold), color: ReplayPalette.lavender,
-                            in: CGRect(x: center.x - ringR, y: center.y + 10, width: ringR * 2, height: 15), alignment: .center, tracking: 0.6)
+                            in: CGRect(x: center.x - ringR, y: center.y + (hasGap ? 4 : 10), width: ringR * 2, height: 15), alignment: .center, tracking: 0.6)
+        if hasGap {
+            ReplayDraw.drawLine(untaggedText, font: ReplayType.font(10, .medium), color: ReplayPalette.muted,
+                                in: CGRect(x: center.x - ringR, y: center.y + 19, width: ringR * 2, height: 14), alignment: .center)
+        }
 
         // Legend.
         let colGap: CGFloat = 18
@@ -860,11 +877,11 @@ final class ReplayCalendarPanel: ReplayPanelView {
                 color.setFill()
                 path.fill()
 
-                // Streak ring.
+                // Streak ring (refined opacity so full-period streaks stay calm and legible).
                 if let streakStart, let streakEnd, dayNumber >= streakStart, dayNumber <= streakEnd {
-                    let ring = ReplayDraw.rounded(rect.insetBy(dx: 0.8, dy: 0.8), radius: max(1, radius - 0.8))
-                    ReplayPalette.apricot.withAlphaComponent(0.95 * ease).setStroke()
-                    ring.lineWidth = max(1.3, min(2.2, cell * 0.09))
+                    let ring = ReplayDraw.rounded(rect.insetBy(dx: 0.7, dy: 0.7), radius: max(1, radius - 0.7))
+                    ReplayPalette.apricot.withAlphaComponent(0.72 * ease).setStroke()
+                    ring.lineWidth = max(1.0, min(1.7, cell * 0.075))
                     ring.stroke()
                 }
 
@@ -881,11 +898,21 @@ final class ReplayCalendarPanel: ReplayPanelView {
             }
         }
 
-        // Legend.
+        // Legend (including no-data gap swatch when unrecorded days exist).
         let legendY = h - pad - 14
         let lessFont = ReplayType.font(9.5, .medium)
-        let lessW = ceil(ReplayDraw.textSize("Less", font: lessFont, maxWidth: 60).width)
         var lx = pad + 2
+        let hasGapDays = (last.dayNumber - first.dayNumber + 1) > dayValues.values.filter({ $0 > 0 }).count
+        if hasGapDays {
+            NSColor.white.withAlphaComponent(0.08).setFill()
+            ReplayDraw.rounded(CGRect(x: lx, y: legendY + 3.5, width: 7, height: 7), radius: 2).fill()
+            lx += 11
+            let noDataW = ceil(ReplayDraw.textSize("No data", font: lessFont, maxWidth: 60).width)
+            ReplayDraw.drawLine("No data", font: lessFont, color: ReplayPalette.muted,
+                                in: CGRect(x: lx, y: legendY, width: noDataW + 4, height: 14))
+            lx += noDataW + 12
+        }
+        let lessW = ceil(ReplayDraw.textSize("Less", font: lessFont, maxWidth: 60).width)
         ReplayDraw.drawLine("Less", font: lessFont, color: ReplayPalette.muted,
                             in: CGRect(x: lx, y: legendY, width: lessW + 4, height: 14))
         lx += lessW + 8
@@ -938,19 +965,27 @@ final class ReplayInsightCardView: FlippedView {
         path.lineWidth = 1
         path.stroke()
 
-        accent.setFill()
-        ReplayDraw.rounded(CGRect(x: 15, y: 17, width: 4, height: 16), radius: 2).fill()
-
         let titleFont = ReplayType.font(13, .semibold)
         let lineH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading)
-        let titleAttrs = ReplayDraw.attributed(insight.title, font: titleFont, color: ReplayPalette.ice, lineBreak: .byTruncatingTail)
-        ReplayDraw.draw(titleAttrs, in: CGRect(x: 27, y: 12, width: bounds.width - 42, height: lineH + 2))
-
         let detailFont = ReplayType.font(11.5, .regular)
+        let textW = max(40, bounds.width - 42)
+        let detailH = ReplayTextView.measuredHeight(insight.detail, font: detailFont, width: textW, maxLines: 2, lineSpacing: 1.5)
+        let captionH: CGFloat = 12
+        let blockH = captionH + 3 + lineH + 4 + detailH
+        let topY = max(11, (bounds.height - blockH) * 0.5)
+
+        accent.setFill()
+        ReplayDraw.rounded(CGRect(x: 15, y: topY + 2, width: 3.5, height: max(20, blockH - 4)), radius: 1.75).fill()
+
+        ReplayDraw.drawLine("DERIVED SIGNAL", font: ReplayType.font(8.5, .semibold), color: ReplayPalette.muted,
+                            in: CGRect(x: 27, y: topY, width: textW, height: captionH), alignment: .left, tracking: 1.2)
+        let titleAttrs = ReplayDraw.attributed(insight.title, font: titleFont, color: ReplayPalette.ice, lineBreak: .byTruncatingTail)
+        ReplayDraw.draw(titleAttrs, in: CGRect(x: 27, y: topY + captionH + 3, width: textW, height: lineH + 2))
+
         let detailAttr = ReplayDraw.attributed(insight.detail, font: detailFont, color: ReplayPalette.lavender,
                                                lineSpacing: 1.5, lineBreak: .byWordWrapping)
-        ReplayDraw.draw(detailAttr, in: CGRect(x: 27, y: 12 + lineH + 5, width: bounds.width - 42,
-                                               height: max(16, bounds.height - lineH - 30)), truncates: true)
+        ReplayDraw.draw(detailAttr, in: CGRect(x: 27, y: topY + captionH + 3 + lineH + 4, width: textW,
+                                               height: detailH + 2), truncates: true)
     }
 }
 
@@ -994,8 +1029,8 @@ final class ReplayInsightsPanel: ReplayPanelView {
             artwork.frame = bounds
             return
         }
-        let cardRegion = min(h * 0.46, CGFloat(count) * 92 + CGFloat(count - 1) * gap)
-        let cardH = max(58, (cardRegion - CGFloat(count - 1) * gap) / CGFloat(count))
+        let cardRegion = min(h * 0.42, CGFloat(count) * 84 + CGFloat(count - 1) * gap)
+        let cardH = max(62, (cardRegion - CGFloat(count - 1) * gap) / CGFloat(count))
         let artH = max(120, h - pad - cardRegion - gap - pad)
         artwork.frame = CGRect(x: 4, y: 0, width: w - 8, height: artH)
         var y = artH + gap
@@ -1068,23 +1103,26 @@ final class ReplayRecapPanel: ReplayPanelView {
             ReplayDraw.drawLine(tile.detail, font: detailFont, color: accent.withAlphaComponent(0.92),
                                 in: CGRect(x: x + 16, y: detailY, width: tileW - 32, height: 15))
 
-            // Value: shrink just enough to keep long names complete inside the tile.
+            // Value: vertically balanced between the label and bottom detail (no giant empty middle void).
             let isNumeric = tile.label == "Listening time" || tile.label == "Longest streak"
-            let valueTop = y + 31
+            let valueTop = y + 34
             let textW = tileW - 32
-            let availableH = max(16, detailY - 5 - valueTop)
-            let valueFont = fittedValueFont(tile.value, numeric: isNumeric, width: textW, height: availableH)
+            let availableH = max(18, detailY - 8 - valueTop)
+            let maxFont: CGFloat = tileH >= 150 ? 22 : (tileH >= 125 ? 19 : 16.5)
+            let valueFont = fittedValueFont(tile.value, numeric: isNumeric, width: textW, height: availableH, maximum: maxFont)
             let valueLine = ceil(valueFont.ascender - valueFont.descender + valueFont.leading)
             let valueAttrs = ReplayDraw.attributed(tile.value, font: valueFont, color: ReplayPalette.ice.withAlphaComponent(0.35 + 0.65 * ease),
                                                    lineSpacing: 0, lineBreak: .byWordWrapping)
-            let shownH = min(availableH, valueLine * 3 + 3)
-            ReplayDraw.draw(valueAttrs, in: CGRect(x: x + 16, y: valueTop, width: textW, height: shownH), truncates: true)
+            let measured = valueAttrs.boundingRect(with: CGSize(width: textW, height: availableH), options: [.usesLineFragmentOrigin, .usesFontLeading])
+            let shownH = min(availableH, max(valueLine, ceil(measured.height) + 2))
+            let centeredY = valueTop + max(0, (availableH - shownH) * 0.44)
+            ReplayDraw.draw(valueAttrs, in: CGRect(x: x + 16, y: centeredY, width: textW, height: shownH), truncates: true)
         }
     }
 
-    private func fittedValueFont(_ text: String, numeric: Bool, width: CGFloat, height: CGFloat) -> NSFont {
+    private func fittedValueFont(_ text: String, numeric: Bool, width: CGFloat, height: CGFloat, maximum: CGFloat = 16.5) -> NSFont {
         let maxLines = 3
-        var size: CGFloat = 16.5
+        var size: CGFloat = maximum
         while size > 11.5 {
             let font = numeric ? ReplayType.digits(size, .bold) : ReplayType.font(size, .bold)
             let attr = NSAttributedString(string: text, attributes: [.font: font])

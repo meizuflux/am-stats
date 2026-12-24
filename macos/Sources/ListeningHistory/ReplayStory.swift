@@ -21,7 +21,12 @@ enum ReplayStoryFormat {
     }
 
     static func duration(milliseconds: Int64) -> String {
-        FormatSupport.formatDuration(milliseconds: max(0, milliseconds))
+        let raw = FormatSupport.formatDuration(milliseconds: max(0, milliseconds))
+        guard let hIndex = raw.firstIndex(of: "h"),
+              let hours = Int(raw[..<hIndex]), hours >= 1000 else {
+            return raw
+        }
+        return "\(integer(hours))\(raw[hIndex...])"
     }
 
     static func duration(minutes: Int) -> String {
@@ -534,7 +539,7 @@ enum ReplayStoryBuilder {
             let last = CivilDate.parseISO(period.lastDay)
             let startDay = first?.dayNumber
             let endDay = last?.dayNumber
-            if let first, let last, let startDay, let endDay, endDay >= startDay {
+            if let startDay, let endDay, endDay >= startDay {
                 let span = endDay - startDay + 1
                 let count = max(1, (span + 6) / 7)
                 var totals = [Int64](repeating: 0, count: count)
@@ -788,7 +793,10 @@ enum ReplayStoryBuilder {
         }
         if streakDays > 1, let start = period.streakStart, let end = period.streakEnd,
            CivilDate.parseISO(start) != nil, CivilDate.parseISO(end) != nil {
-            sentences.append("Your longest streak ran for \(streakDays) days, \(ReplayStoryFormat.shortRange(firstISO: start, lastISO: end)).")
+            let range = ReplayStoryFormat.shortRange(firstISO: start, lastISO: end)
+                .replacingOccurrences(of: " ", with: "\u{00A0}")
+                .replacingOccurrences(of: "\u{00A0}–\u{00A0}", with: " – ")
+            sentences.append("Your longest streak ran for \(streakDays) days, \(range).")
         }
         let summary = sentences.joined(separator: " ")
 

@@ -555,7 +555,15 @@ final class ReplayViewInteractionTests: XCTestCase {
     }
 
     func testLayoutAtMinimumAndReviewSizes() throws {
-        let sizes = [NSSize(width: 900, height: 590), NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)]
+        // Expanded sidebar width at 900x660 (708) and 1140x854 (948), plus collapsed (844).
+        let sizes = [
+            NSSize(width: 708, height: 660),
+            NSSize(width: 844, height: 660),
+            NSSize(width: 900, height: 590),
+            NSSize(width: 900, height: 660),
+            NSSize(width: 948, height: 854),
+            NSSize(width: 1140, height: 854)
+        ]
         for size in sizes {
             let (view, window) = makeReplay(size: size)
             view.reduceMotionOverride = true
@@ -601,7 +609,7 @@ final class ReplayViewInteractionTests: XCTestCase {
     }
 
     func testHeaderChipsFitAtAllSizes() {
-        for size in [NSSize(width: 900, height: 590), NSSize(width: 1140, height: 854)] {
+        for size in [NSSize(width: 708, height: 660), NSSize(width: 900, height: 590), NSSize(width: 1140, height: 854)] {
             let (view, window) = makeReplay(size: size)
             let chips = view.header.subviews.compactMap { $0 as? ReplayChipButton }
             XCTAssertEqual(chips.filter { $0.periodKey.hasPrefix("2024-") }.count, 12)
@@ -655,27 +663,69 @@ final class ReplayViewInteractionTests: XCTestCase {
         window.orderOut(nil)
     }
 
-    // Writes synthetic preview PNGs under ignored analysis/local when REPLAY_WRITE_PREVIEWS=1.
+    func testReplayStaysContainedAndForwardsEscape() throws {
+        let (view, window) = makeReplay(size: NSSize(width: 708, height: 660))
+        defer { window.orderOut(nil) }
+        XCTAssertTrue(view.clipsToBounds)
+        XCTAssertEqual(view.layer?.masksToBounds, true)
+        XCTAssertEqual(view.frame.size, NSSize(width: 708, height: 660))
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).size, NSSize(width: 708, height: 660))
+        XCTAssertTrue(window.styleMask.contains(.fullScreen) == false)
+
+        // Period shortcuts: Up/Down step periods, Home/End jump chapters, R restarts.
+        view.jumpToChapter(4)
+        XCTAssertEqual(view.chapterIndex, 4)
+        view.keyDown(with: keyEvent(115, characters: "")) // Home
+        XCTAssertEqual(view.chapterIndex, 0)
+        view.keyDown(with: keyEvent(119, characters: "")) // End
+        XCTAssertEqual(view.chapterIndex, view.chapterCount - 1)
+        view.keyDown(with: keyEvent(15, characters: "r")) // R
+        XCTAssertEqual(view.chapterIndex, 0)
+        let beforePeriod = view.selectedPeriodKey
+        view.keyDown(with: keyEvent(126, characters: "")) // Up -> older period
+        XCTAssertNotEqual(view.selectedPeriodKey, beforePeriod)
+        view.keyDown(with: keyEvent(125, characters: "")) // Down -> newer period
+        XCTAssertEqual(view.selectedPeriodKey, beforePeriod)
+
+        // Escape must bubble up to the window responder chain rather than being swallowed.
+        final class SpyWindow: NSWindow {
+            var gotEscape = false
+            override func keyDown(with event: NSEvent) {
+                if event.keyCode == 53 { gotEscape = true }
+            }
+        }
+        let spy = SpyWindow(contentRect: NSRect(origin: .zero, size: NSSize(width: 708, height: 660)),
+                            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        spy.contentView = view
+        spy.makeFirstResponder(view)
+        view.keyDown(with: keyEvent(53, characters: "\u{1b}"))
+        XCTAssertTrue(spy.gotEscape)
+        spy.orderOut(nil)
+    }
+
+    // Writes synthetic preview PNGs when REPLAY_WRITE_PREVIEWS=1.
     func testRenderSyntheticPreviewsWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["REPLAY_WRITE_PREVIEWS"] == "1" else {
             throw XCTSkip("Set REPLAY_WRITE_PREVIEWS=1 to render layout previews.")
         }
+        let envDir = ProcessInfo.processInfo.environment["REPLAY_PREVIEW_DIR"]
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let directory = root.appendingPathComponent("analysis/local/replay-previews")
+        let directory = envDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? root.appendingPathComponent("analysis/local/replay-previews")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let configs: [(String, String, [Int])] = [
+            ("708x660", "2024", [0, 1, 2, 3, 5, 6, 7, 8]),
             ("900x660", "2024", Array(0..<9)),
             ("1140x854", "2024", [0, 1, 2, 3, 4, 5, 6, 7, 8]),
-            ("900x590", "2024", [2, 3, 7]),
-            ("900x660-month", "2024-03", [0, 1, 5, 6, 7, 8])
+            ("900x660-month", "2024-11", [0, 1, 5, 6, 8])
         ]
         for (label, periodKey, chapters) in configs {
             let size: NSSize
             if label.hasPrefix("1140") { size = NSSize(width: 1140, height: 854) }
-            else if label.hasPrefix("900x590") { size = NSSize(width: 900, height: 590) }
+            else if label.hasPrefix("708") { size = NSSize(width: 708, height: 660) }
             else { size = NSSize(width: 900, height: 660) }
             let (view, window) = makeReplay(initialPeriod: periodKey, size: size)
             view.reduceMotionOverride = true

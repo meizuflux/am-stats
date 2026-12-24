@@ -37,7 +37,11 @@ final class ReplayView: NSView {
         self.header = ReplayHeaderView(index: index, initialTitle: ReplayStoryFormat.periodLabel(for: initialKey))
         super.init(frame: .zero)
         wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Listening Replay story deck")
 
@@ -97,17 +101,42 @@ final class ReplayView: NSView {
         let blocked: NSEvent.ModifierFlags = [.command, .option, .control]
         if event.modifierFlags.intersection(blocked).isEmpty {
             switch event.keyCode {
-            case 123:
+            case 123: // Left arrow
                 previousChapter()
                 return
-            case 124:
+            case 124: // Right arrow
                 nextChapter()
                 return
+            case 126: // Up arrow -> older period
+                stepPeriod(-1)
+                return
+            case 125: // Down arrow -> newer period
+                stepPeriod(1)
+                return
+            case 115: // Home -> first chapter
+                jumpToChapter(0)
+                return
+            case 119: // End -> last chapter
+                if chapterCount > 0 { jumpToChapter(chapterCount - 1) }
+                return
             default:
-                break
+                if event.charactersIgnoringModifiers?.lowercased() == "r" {
+                    restart()
+                    return
+                }
             }
         }
         super.keyDown(with: event)
+    }
+
+    @discardableResult
+    func stepPeriod(_ delta: Int) -> Bool {
+        let keys = periodIndex.periodKeys
+        guard let index = keys.firstIndex(of: selectedPeriodKey) else { return false }
+        let target = index + delta
+        guard keys.indices.contains(target) else { return false }
+        selectPeriod(keys[target], animated: true)
+        return true
     }
 
     private func refocus() {
@@ -127,15 +156,16 @@ final class ReplayView: NSView {
 
     private var computedLayout: Layout {
         let w = bounds.width, h = bounds.height
-        let margin: CGFloat = w >= 1040 ? 44 : 30
-        let top: CGFloat = h >= 700 ? 24 : 18
-        let headerH: CGFloat = 82
-        let footerH: CGFloat = 68
-        let bottom: CGFloat = h >= 700 ? 22 : 16
+        let margin: CGFloat = w >= 1040 ? 44 : (w >= 760 ? 30 : 24)
+        let top: CGFloat = h >= 700 ? 24 : 16
         let contentW = max(100, w - margin * 2)
+        let monthCount = periodIndex.option(forYear: selectedYear)?.months.count ?? 0
+        let headerH = ReplayHeaderView.requiredHeight(width: contentW, monthCount: monthCount)
+        let footerH: CGFloat = 68
+        let bottom: CGFloat = h >= 700 ? 22 : 14
         let headerRect = CGRect(x: margin, y: top, width: contentW, height: headerH)
         let footerRect = CGRect(x: margin, y: h - bottom - footerH, width: contentW, height: footerH)
-        let stageY = headerRect.maxY + 4
+        let stageY = headerRect.maxY + 6
         let stageH = max(120, h - stageY - footerH - bottom - 4)
         let stageRect = CGRect(x: margin, y: stageY, width: contentW, height: stageH)
         return Layout(margin: margin, header: headerRect, footer: footerRect, stage: stageRect)
@@ -174,6 +204,8 @@ final class ReplayView: NSView {
         let built = ReplayStoryBuilder.build(period: period, insights: insights)
         story = built
         header.update(story: built, selectedYear: selectedYear)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
         chapterIndex = 0
         installCurrentChapter(animated: wasAnimated)
     }
@@ -297,6 +329,7 @@ final class ReplayView: NSView {
         guard let story else { return }
         let chapter = story.chapters[chapterIndex]
         footer.update(current: chapterIndex, total: story.chapters.count, chapterName: chapter.kicker,
+                      chapterNames: story.chapters.map(\.kicker),
                       canPrevious: chapterIndex > 0, canNext: chapterIndex < story.chapters.count - 1)
     }
 

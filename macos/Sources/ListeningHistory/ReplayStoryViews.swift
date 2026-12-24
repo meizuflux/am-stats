@@ -97,9 +97,9 @@ final class ReplayEvidenceView: FlippedView {
         let labelH = ceil(Self.labelFont.ascender - Self.labelFont.descender + Self.labelFont.leading)
         let textX: CGFloat = 26
         let textW = bounds.width - textX - 14
-        ReplayDraw.drawLine("EVIDENCE", font: Self.labelFont, color: ReplayPalette.apricot,
+        ReplayDraw.drawLine("RECORDED EVIDENCE", font: Self.labelFont, color: ReplayPalette.apricot,
                             in: CGRect(x: textX, y: 11, width: textW, height: labelH + 1),
-                            alignment: .left, lineBreak: .byClipping, tracking: 1.5)
+                            alignment: .left, lineBreak: .byTruncatingTail, tracking: 1.2)
         let attr = ReplayDraw.attributed(evidence, font: Self.textFont, color: ReplayPalette.lavender,
                                          lineSpacing: 2.5, lineBreak: .byWordWrapping)
         ReplayDraw.draw(attr, in: CGRect(x: textX, y: 11 + labelH + 5, width: textW, height: bounds.height - labelH - 26), truncates: true)
@@ -114,6 +114,39 @@ final class ReplayEvidenceView: FlippedView {
 
     private static func lineHeight(_ font: NSFont) -> CGFloat {
         ceil(font.ascender - font.descender + font.leading)
+    }
+}
+
+// MARK: - Comparison pill (Insights chapter)
+
+private final class ReplayComparisonPill: FlippedView {
+    let text: String
+
+    init(text: String) {
+        self.text = text
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("Comparison: \(text)")
+        toolTip = text
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = ReplayDraw.rounded(bounds.insetBy(dx: 0.5, dy: 0.5), radius: bounds.height * 0.5)
+        ReplayPalette.violetBright.withAlphaComponent(0.18).setFill()
+        path.fill()
+        ReplayPalette.violetBright.withAlphaComponent(0.32).setStroke()
+        path.lineWidth = 0.75
+        path.stroke()
+        ReplayDraw.drawLine(text, font: ReplayType.font(11.5, .semibold), color: ReplayPalette.apricot,
+                            in: bounds.insetBy(dx: 12, dy: 0), alignment: .center, lineBreak: .byTruncatingTail)
+    }
+
+    func measuredSize(maxWidth: CGFloat) -> NSSize {
+        let w = ceil(ReplayDraw.textSize(text, font: ReplayType.font(11.5, .semibold), maxWidth: maxWidth - 24).width) + 26
+        return NSSize(width: min(maxWidth, w), height: 24)
     }
 }
 
@@ -135,6 +168,19 @@ final class ReplayHeaderView: FlippedView {
                                                   color: ReplayPalette.muted, maxLines: 1, alignment: .right)
     private var yearButtons: [ReplayChipButton] = []
     private var monthButtons: [ReplayChipButton] = []
+    private var isPartialPeriod = false
+
+    static func stacksMonthRow(width: CGFloat, monthCount: Int) -> Bool {
+        guard monthCount > 0 else { return false }
+        let leftW = min(320, max(200, width * 0.32))
+        let avail = width - (leftW + 22 + 52)
+        let needed = CGFloat(monthCount) * 32 + CGFloat(max(0, monthCount - 1)) * 4
+        return avail < needed
+    }
+
+    static func requiredHeight(width: CGFloat, monthCount: Int) -> CGFloat {
+        stacksMonthRow(width: width, monthCount: monthCount) ? 108 : 82
+    }
 
     init(index: ReplayPeriodIndex, initialTitle: String) {
         self.index = index
@@ -155,11 +201,12 @@ final class ReplayHeaderView: FlippedView {
     var displayedMeta: String { metaLabel.text }
 
     func update(story: ReplayStory, selectedYear: Int) {
+        isPartialPeriod = story.period.partial
         titleLabel.text = ReplayStoryFormat.periodLabel(for: story.period.key)
         titleLabel.setAccessibilityLabel(titleLabel.text)
         metaLabel.text = "\(story.spanText)  ·  \(story.statusText)"
-        metaLabel.setAccessibilityLabel(metaLabel.text)
-        metaLabel.toolTip = metaLabel.text
+        metaLabel.setAccessibilityLabel("\(metaLabel.text). Private local archive.")
+        metaLabel.toolTip = "\(metaLabel.text)\nLocal Replay archive · stays on this Mac"
 
         for button in yearButtons { button.removeFromSuperview() }
         for button in monthButtons { button.removeFromSuperview() }
@@ -210,42 +257,44 @@ final class ReplayHeaderView: FlippedView {
         super.layout()
         let w = bounds.width
         guard w > 10 else { return }
-        let leftW = min(320, max(214, w * 0.32))
+        let stacked = Self.stacksMonthRow(width: w, monthCount: monthButtons.count)
+        let leftW = min(320, max(200, w * (stacked ? 0.44 : 0.32)))
         brandLabel.frame = CGRect(x: 23, y: 2, width: leftW - 23, height: 15)
         titleLabel.frame = CGRect(x: 0, y: 19, width: leftW, height: 34)
-        metaLabel.frame = CGRect(x: 0, y: 57, width: leftW + 12, height: 16)
+        let metaX: CGFloat = isPartialPeriod ? 12 : 0
+        let metaW = stacked ? max(80, w - metaX - 12) : max(80, leftW + 12 - metaX)
+        metaLabel.frame = CGRect(x: metaX, y: 55, width: metaW, height: 16)
 
-        let chipsLeft = leftW + 22
-        let prefixW: CGFloat = 52
-        let spacing: CGFloat = 5
+        let prefixW: CGFloat = stacked ? 46 : 52
+        let spacing: CGFloat = stacked ? 4 : 5
         let chipH: CGFloat = 25
         let row1Y: CGFloat = 5
-        let row2Y: CGFloat = 37
-        let areaX = chipsLeft + prefixW
-        let avail = max(40, w - areaX)
+        let row2Y: CGFloat = stacked ? 79 : 37
+        let chipsLeft = leftW + (stacked ? 12 : 22)
 
-        func layoutRow(_ buttons: [ReplayChipButton], y: CGFloat) -> CGFloat {
+        func layoutRow(_ buttons: [ReplayChipButton], y: CGFloat, minX: CGFloat, fullWidth: Bool) -> CGFloat {
             guard !buttons.isEmpty else { return 0 }
+            let avail = max(40, w - minX)
             let count = CGFloat(buttons.count)
             let raw = floor((avail - spacing * (count - 1)) / count)
-            let chipW = max(24, min(60, raw))
+            let chipW = max(24, min(fullWidth ? 56 : 60, raw))
             let totalW = chipW * count + spacing * (count - 1)
-            let startX = w - totalW
+            let startX = fullWidth ? minX + max(0, (avail - totalW) * 0.5) : w - totalW
             for (i, button) in buttons.enumerated() {
                 button.frame = CGRect(x: startX + CGFloat(i) * (chipW + spacing), y: y, width: chipW, height: chipH)
-                let font = ReplayType.font(chipW < 38 ? 10.5 : 11.5, .semibold)
-                button.chipFont = font
+                button.chipFont = ReplayType.font(chipW < 36 ? 10 : 11.5, .semibold)
             }
             return startX
         }
 
-        let yearStart = layoutRow(yearButtons, y: row1Y)
-        let monthStart = layoutRow(monthButtons, y: row2Y)
-        yearPrefix.frame = CGRect(x: max(chipsLeft - prefixW + 4, yearStart - prefixW), y: row1Y + 6, width: prefixW - 4, height: 13)
+        let yearStart = layoutRow(yearButtons, y: row1Y, minX: chipsLeft + prefixW, fullWidth: false)
+        yearPrefix.frame = CGRect(x: max(0, yearStart - prefixW), y: row1Y + 6, width: prefixW - 4, height: 13)
         if !monthButtons.isEmpty {
-            monthPrefix.frame = CGRect(x: max(chipsLeft - prefixW + 4, monthStart - prefixW), y: row2Y + 6, width: prefixW - 4, height: 13)
+            let monthMinX = stacked ? prefixW : chipsLeft + prefixW
+            let monthStart = layoutRow(monthButtons, y: row2Y, minX: monthMinX, fullWidth: stacked)
+            monthPrefix.frame = CGRect(x: max(0, monthStart - prefixW), y: row2Y + 6, width: prefixW - 4, height: 13)
         } else {
-            monthEmptyLabel.frame = CGRect(x: w - 140, y: row2Y + 5, width: 140, height: 15)
+            monthEmptyLabel.frame = CGRect(x: w - 140, y: 42, width: 140, height: 15)
         }
     }
 
@@ -262,6 +311,11 @@ final class ReplayHeaderView: FlippedView {
             NSColor.white.withAlphaComponent(0.95).setFill()
             bar.fill()
         }
+        if isPartialPeriod {
+            let dotRect = CGRect(x: 0, y: metaLabel.frame.midY - 3, width: 6, height: 6)
+            ReplayPalette.apricot.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+        }
     }
 }
 
@@ -270,7 +324,7 @@ final class ReplayHeaderView: FlippedView {
 final class ReplayFooterView: FlippedView {
     let progress = ReplayProgressView()
     private let captionLabel = ReplayTextView("", font: ReplayType.font(12, .medium), color: ReplayPalette.lavender, maxLines: 1)
-    private let hintLabel = ReplayTextView("←  →  to move", font: ReplayType.font(11, .medium), color: ReplayPalette.muted, maxLines: 1)
+    private let hintLabel = ReplayTextView("← → chapters · ↑ ↓ period", font: ReplayType.font(11, .medium), color: ReplayPalette.muted, maxLines: 1)
     let backButton = ReplayActionButton(glyph: .chevronLeft, look: .circle, label: "Previous chapter")
     let nextButton = ReplayActionButton(glyph: .chevronRight, look: .filled, label: "Next chapter")
     let restartButton = ReplayActionButton(glyph: .restart, look: .plain, label: "Restart story")
@@ -292,7 +346,7 @@ final class ReplayFooterView: FlippedView {
         nextButton.action = #selector(nextTapped)
         restartButton.target = self
         restartButton.action = #selector(restartTapped)
-        hintLabel.setAccessibilityLabel("Use left and right arrow keys to move between chapters")
+        hintLabel.setAccessibilityLabel("Use left and right arrow keys to move between chapters, up and down arrows to change period")
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -301,10 +355,10 @@ final class ReplayFooterView: FlippedView {
     @objc private func nextTapped() { onNext?() }
     @objc private func restartTapped() { onRestart?() }
 
-    func update(current: Int, total: Int, chapterName: String, canPrevious: Bool, canNext: Bool) {
+    func update(current: Int, total: Int, chapterName: String, chapterNames: [String] = [], canPrevious: Bool, canNext: Bool) {
         progress.count = total
         progress.current = current
-        progress.chapterNames = []
+        progress.chapterNames = chapterNames
         progress.setAccessibilityLabel("Story progress, chapter \(current + 1) of \(total), \(chapterName)")
         captionLabel.text = "Chapter \(String(format: "%02d", current + 1)) of \(String(format: "%02d", total))  ·  \(chapterName)"
         captionLabel.setAccessibilityLabel(captionLabel.text)
@@ -320,12 +374,13 @@ final class ReplayFooterView: FlippedView {
         super.layout()
         let w = bounds.width, h = bounds.height
         guard w > 10 else { return }
-        let buttonH: CGFloat = 42
+        let narrow = w < 700
+        let buttonH: CGFloat = narrow ? 38 : 42
         let buttonY = max(6, (h - buttonH) / 2 + 3)
-        let restartW: CGFloat = 126
-        let nextW: CGFloat = 136
-        let backW: CGFloat = 42
-        let gap: CGFloat = 10
+        let restartW: CGFloat = narrow ? 114 : 126
+        let nextW: CGFloat = narrow ? 124 : 136
+        let backW: CGFloat = narrow ? 38 : 42
+        let gap: CGFloat = narrow ? 8 : 10
         let rightPad: CGFloat = 0
         let restartX = w - rightPad - restartW
         let nextX = restartX - gap - nextW
@@ -334,12 +389,12 @@ final class ReplayFooterView: FlippedView {
         nextButton.frame = CGRect(x: nextX, y: buttonY, width: nextW, height: buttonH)
         backButton.frame = CGRect(x: backX, y: buttonY, width: backW, height: buttonH)
 
-        let progressW = max(140, min(520, backX - 28))
+        let progressW = max(140, min(520, backX - 24))
         progress.frame = CGRect(x: 0, y: 8, width: progressW, height: 12)
         let top = max(6, buttonY - 4)
         captionLabel.frame = CGRect(x: 0, y: top + 16, width: progressW, height: 18)
         let captionWidth = min(progressW - 4, ceil(ReplayDraw.textSize(captionLabel.text, font: captionLabel.font, maxWidth: progressW).width) + 4)
-        let hintW = ceil(ReplayDraw.textSize(hintLabel.text, font: hintLabel.font, maxWidth: 160).width) + 4
+        let hintW = ceil(ReplayDraw.textSize(hintLabel.text, font: hintLabel.font, maxWidth: 200).width) + 4
         let hintX = min(progressW - hintW, captionWidth + 16)
         hintLabel.frame = CGRect(x: max(0, hintX), y: top + 17, width: hintW, height: 16)
         hintLabel.isHidden = hintX < captionWidth + 10
@@ -363,6 +418,7 @@ final class ReplayChapterView: FlippedView {
     private var metricView: ReplayMetricView?
     private var factViews: [ReplayFactView] = []
     private var detailView: ReplayTextView?
+    private var comparisonPill: ReplayComparisonPill?
     private var evidenceView: ReplayEvidenceView?
     private var artworkView: ReplayArtworkView?
     private var rankPanel: ReplayRankPanel?
@@ -484,6 +540,10 @@ final class ReplayChapterView: FlippedView {
             let detail = ReplayTextView(chapter.lede, font: ReplayType.font(14, .regular), color: ReplayPalette.lavender,
                                         maxLines: 6, lineSpacing: 4)
             addSubview(detail); detailView = detail
+            if let comparison = body.top.comparison, !comparison.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let pill = ReplayComparisonPill(text: comparison)
+                addSubview(pill); comparisonPill = pill
+            }
             let evidence = ReplayEvidenceView(evidence: body.top.evidence)
             addSubview(evidence); evidenceView = evidence
             let panel = ReplayInsightsPanel(body: body)
@@ -503,8 +563,8 @@ final class ReplayChapterView: FlippedView {
         super.layout()
         let w = bounds.width, h = bounds.height
         guard w > 20, h > 20 else { return }
-        let gap: CGFloat = w >= 950 ? 36 : 28
-        let leftW = min(w >= 1000 ? 440 : 380, max(270, floor(w * 0.40)))
+        let gap: CGFloat = w >= 950 ? 36 : (w >= 760 ? 28 : 22)
+        let leftW = min(w >= 1000 ? 440 : 380, max(230, floor(w * 0.40)))
         let rightX = leftW + gap
         let rightW = max(120, w - rightX)
         rightView?.frame = CGRect(x: rightX, y: 0, width: rightW, height: h)
@@ -516,10 +576,9 @@ final class ReplayChapterView: FlippedView {
         let displayBase: CGFloat
         if h >= 600 { displayBase = 46 } else if h >= 500 { displayBase = 42 } else if h >= 430 { displayBase = 38 } else { displayBase = 34 }
         let isInsight = chapter.kind == .insights
-        let isRecap = chapter.kind == .recap
         let titleLines = isInsight ? 3 : 2
         let titleMax = isInsight ? min(displayBase, 36) : displayBase
-        let titleMin: CGFloat = isInsight ? 24 : 28
+        let titleMin: CGFloat = isInsight ? 22 : (w < 720 ? 24 : 28)
         let titleTracking: CGFloat = -0.4
         let titleFont = ReplayType.fitted(chapter.title, maxWidth: leftW, maxLines: titleLines,
                                           maximum: titleMax, minimum: titleMin, weight: .heavy, tracking: titleTracking)
@@ -531,7 +590,7 @@ final class ReplayChapterView: FlippedView {
                                                    maxLines: titleLines, fixedLineHeight: titleLineH,
                                                    tracking: titleTracking)
 
-        var y: CGFloat = 2
+        var y: CGFloat = h >= 560 ? 24 : 2
         let eyebrowFont = ReplayType.font(10.5, .semibold)
         let eyebrowH = ReplayTextView.measuredHeight(eyebrowView.text, font: eyebrowFont, width: leftW, maxLines: 1, tracking: 1.7)
         eyebrowView.frame = CGRect(x: 0, y: y, width: leftW, height: eyebrowH + 2)
@@ -669,7 +728,12 @@ final class ReplayChapterView: FlippedView {
                 let lines = compact ? 4 : 5
                 let height = ReplayTextView.measuredHeight(detail.text, font: detail.font, width: leftW, maxLines: lines, lineSpacing: detail.lineSpacing)
                 detail.frame = CGRect(x: 0, y: y, width: leftW, height: height + 2)
-                y += height + 2 + (compact ? 12 : 16)
+                y += height + 2 + (compact ? 10 : 12)
+            }
+            if let pill = comparisonPill {
+                let size = pill.measuredSize(maxWidth: leftW)
+                pill.frame = CGRect(x: 0, y: y, width: size.width, height: size.height)
+                y += size.height + (compact ? 10 : 12)
             }
             if let evidence = evidenceView {
                 let height = ReplayEvidenceView.measuredHeight(evidence: evidence.evidence, width: leftW)

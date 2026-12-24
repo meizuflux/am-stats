@@ -8,7 +8,7 @@ enum ReplayPalette {
     static let inkSoft = NSColor(hex: 0x14102B)
     static let ice = NSColor(hex: 0xF4F1FF)
     static let lavender = NSColor(hex: 0xB8B0D9)
-    static let muted = NSColor(hex: 0x8A83AB)
+    static let muted = NSColor(hex: 0x9B94BC) // improved contrast on deep ink backdrop
     static let violet = NSColor(hex: 0x6945E5)
     static let violetBright = NSColor(hex: 0x8F73FF)
     static let apricot = NSColor(hex: 0xFFB27A)
@@ -266,8 +266,8 @@ enum ReplayGlass {
                     options: [])
         NSGraphicsContext.restoreGraphicsState()
 
-        NSColor.white.withAlphaComponent(0.11).setStroke()
-        path.lineWidth = 1
+        NSColor.white.withAlphaComponent(0.085).setStroke()
+        path.lineWidth = 0.75
         path.stroke()
     }
 }
@@ -341,6 +341,9 @@ final class ReplayBackdropView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let rect = bounds
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        defer { ctx.restoreGState() }
         let colorSpace = CGColorSpaceCreateDeviceRGB()
 
         NSColor(hex: 0x0A0817).setFill()
@@ -411,7 +414,7 @@ final class ReplayChipButton: NSButton {
         isBordered = false
         bezelStyle = .regularSquare
         setButtonType(.momentaryChange)
-        focusRingType = .none
+        focusRingType = .default
         self.title = ""
         setAccessibilityLabel("\(style == .year ? "Year" : "Month") \(title)")
         toolTip = title
@@ -420,6 +423,12 @@ final class ReplayChipButton: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     override var acceptsFirstResponder: Bool { false }
+
+    override func drawFocusRingMask() {
+        ReplayDraw.rounded(bounds.insetBy(dx: 0.5, dy: 0.5), radius: bounds.height / 2).fill()
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
 
     override func draw(_ dirtyRect: NSRect) {
         let pressed = cell?.isHighlighted ?? false
@@ -617,6 +626,9 @@ final class ReplayProgressView: FlippedView {
     var chapterNames: [String] = [] { didSet { updateAccessibility() } }
     var onSelect: ((Int) -> Void)?
 
+    private var hoveredIndex: Int?
+    private var trackingArea: NSTrackingArea?
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setAccessibilityElement(true)
@@ -625,10 +637,46 @@ final class ReplayProgressView: FlippedView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let hit = segmentRects().firstIndex { $0.insetBy(dx: -3, dy: -6).contains(point) }
+        if hit != hoveredIndex {
+            hoveredIndex = hit
+            if let hit, chapterNames.indices.contains(hit) {
+                toolTip = "Chapter \(hit + 1) · \(chapterNames[hit])"
+            } else if let hit {
+                toolTip = "Chapter \(hit + 1) of \(count)"
+            } else {
+                toolTip = "Click any segment to jump to a chapter"
+            }
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredIndex != nil {
+            hoveredIndex = nil
+            needsDisplay = true
+        }
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
     private func updateAccessibility() {
         let safe = count > 0 ? min(max(current, 0), count - 1) : 0
+        let name = chapterNames.indices.contains(safe) ? ", \(chapterNames[safe])" : ""
         setAccessibilityLabel("Story progress")
-        setAccessibilityValue(count > 0 ? "Chapter \(safe + 1) of \(count)" : "No chapters")
+        setAccessibilityValue(count > 0 ? "Chapter \(safe + 1) of \(count)\(name)" : "No chapters")
     }
 
     private func segmentRects() -> [NSRect] {
@@ -645,20 +693,21 @@ final class ReplayProgressView: FlippedView {
 
     override func draw(_ dirtyRect: NSRect) {
         for (index, rect) in segmentRects().enumerated() {
-            let path = ReplayDraw.rounded(rect, radius: rect.height / 2)
+            let drawRect = index == hoveredIndex ? rect.insetBy(dx: 0, dy: -1) : rect
+            let path = ReplayDraw.rounded(drawRect, radius: drawRect.height / 2)
             let color: NSColor
             if index < current {
-                color = ReplayPalette.violetBright.withAlphaComponent(0.95)
+                color = ReplayPalette.violetBright.withAlphaComponent(index == hoveredIndex ? 1.0 : 0.92)
             } else if index == current {
                 color = ReplayPalette.apricot
             } else {
-                color = NSColor.white.withAlphaComponent(0.13)
+                color = NSColor.white.withAlphaComponent(index == hoveredIndex ? 0.30 : 0.14)
             }
             color.setFill()
             path.fill()
             if index == current {
-                let glow = ReplayDraw.rounded(rect.insetBy(dx: -1, dy: -1), radius: rect.height / 2 + 1)
-                ReplayPalette.apricot.withAlphaComponent(0.22).setFill()
+                let glow = ReplayDraw.rounded(drawRect.insetBy(dx: -1, dy: -1), radius: drawRect.height / 2 + 1)
+                ReplayPalette.apricot.withAlphaComponent(0.24).setFill()
                 glow.fill()
             }
         }
