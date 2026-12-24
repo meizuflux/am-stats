@@ -403,12 +403,13 @@ final class StatisticsViewTests: XCTestCase {
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
-        XCTAssertEqual(nav.sectionButtons.count, 7)
+        XCTAssertEqual(nav.sectionButtons.count, 8)
         XCTAssertEqual(nav.button(for: .overview)?.section.rawValue, 0)
         XCTAssertEqual(nav.button(for: .insights)?.section.rawValue, 3)
         XCTAssertEqual(nav.button(for: .replay)?.section.rawValue, 4)
         XCTAssertEqual(nav.button(for: .statistics)?.section.rawValue, 5)
         XCTAssertEqual(nav.button(for: .discovery)?.section.rawValue, 6)
+        XCTAssertEqual(nav.button(for: .library)?.section.rawValue, 7)
 
         nav.select(.statistics)
         content.layoutSubtreeIfNeeded()
