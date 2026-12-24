@@ -1291,6 +1291,98 @@ final class EraViewTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === eras.timeline)
     }
 
+    @MainActor
+    func testErasSelectionAndSidebarTogglePreserveWindowFrameAndFitOfferedWidth() throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let store = DashboardStore.load(path: dashboard)
+        let total = store.computeTotalMilliseconds(for: .allTime)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(Self.realisticJSON().utf8)) as? [String: Any])
+        payload["validation"] = ["actual_recorded_ms": total]
+        try JSONSerialization.data(withJSONObject: payload).write(to: dir.appendingPathComponent("eras.json"))
+
+        let controller = DashboardWindowController(store: DashboardStore.load(path: dashboard))
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        let nav = controller.navigation
+
+        for width in [CGFloat(1140), 900] {
+            nav.select(.overview)
+            window.setContentSize(NSSize(width: width, height: 700))
+            content.layoutSubtreeIfNeeded()
+            let baseline = window.frame
+            XCTAssertEqual(baseline.width, width, accuracy: 0.5)
+
+            nav.select(.eras)
+            content.layoutSubtreeIfNeeded()
+            content.displayIfNeeded()
+            let eras = try XCTUnwrap(controller.erasView)
+            XCTAssertEqual(controller.currentSection, .eras)
+            XCTAssertGreaterThanOrEqual(eras.report.eras.count, 2)
+
+            // Selecting Eras must adopt the existing window width, never shrink or grow it.
+            XCTAssertEqual(window.frame.width, baseline.width, accuracy: 0.5, "Eras changed window width at \(width)")
+            XCTAssertEqual(window.frame.origin.x, baseline.origin.x, accuracy: 0.5)
+            XCTAssertEqual(window.frame.origin.y, baseline.origin.y, accuracy: 0.5)
+            XCTAssertLessThanOrEqual(content.fittingSize.width, width + 0.5, "Content minimum width grew at \(width)")
+            XCTAssertLessThanOrEqual(eras.fittingSize.width, width + 0.5, "Eras minimum width grew at \(width)")
+
+            let clipWidth = eras.scrollView.contentView.bounds.width
+            XCTAssertEqual(eras.document.frame.width, clipWidth, accuracy: 1, "Document width must match offered clip width at \(width)")
+            XCTAssertLessThanOrEqual(eras.document.frame.width, width + 0.5)
+            if let stack = eras.document.subviews.compactMap({ $0 as? NSStackView }).first {
+                XCTAssertLessThanOrEqual(stack.frame.maxX, eras.document.bounds.width + 0.5, "Eras stack overflowed horizontally at \(width)")
+            }
+            XCTAssertLessThanOrEqual(eras.detailView.contentMaxX, eras.detailView.sheet.bounds.width + 0.5, "Detail content overflowed horizontally at \(width)")
+
+            // Moving between eras (including the detailed middle eras) keeps the frame and fit.
+            let selections = [0, min(2, eras.report.eras.count - 1), eras.report.eras.count - 1]
+            for index in selections {
+                eras.selectEra(at: index, animated: false, notify: true)
+                content.layoutSubtreeIfNeeded()
+                XCTAssertEqual(window.frame.width, baseline.width, accuracy: 0.5, "Era \(index) changed window width at \(width)")
+                XCTAssertEqual(window.frame.origin.x, baseline.origin.x, accuracy: 0.5)
+                XCTAssertEqual(window.frame.origin.y, baseline.origin.y, accuracy: 0.5)
+                XCTAssertLessThanOrEqual(content.fittingSize.width, width + 0.5)
+                XCTAssertLessThanOrEqual(eras.fittingSize.width, width + 0.5)
+                XCTAssertEqual(eras.document.frame.width, eras.scrollView.contentView.bounds.width, accuracy: 1)
+                XCTAssertLessThanOrEqual(eras.detailView.contentMaxX, eras.detailView.sheet.bounds.width + 0.5)
+            }
+
+            // Visiting other sections and returning must leave the frame untouched.
+            for section in [HistorySection.overview, .years, .insights, .replay, .statistics, .discovery, .eras] {
+                nav.select(section)
+                content.layoutSubtreeIfNeeded()
+                XCTAssertEqual(window.frame.width, baseline.width, accuracy: 0.5, "Section \(section) changed window width at \(width)")
+                XCTAssertEqual(window.frame.origin.x, baseline.origin.x, accuracy: 0.5)
+                XCTAssertEqual(window.frame.origin.y, baseline.origin.y, accuracy: 0.5)
+                XCTAssertLessThanOrEqual(content.fittingSize.width, width + 0.5, "Content minimum width grew on \(section) at \(width)")
+            }
+
+            // Collapsing and restoring the sidebar also preserves the window frame.
+            nav.setSidebarCollapsed(true, animated: false)
+            nav.select(.eras)
+            content.layoutSubtreeIfNeeded()
+            let collapsedEras = try XCTUnwrap(controller.erasView)
+            XCTAssertEqual(window.frame.width, baseline.width, accuracy: 0.5, "Collapsed sidebar changed window width at \(width)")
+            XCTAssertEqual(window.frame.origin.x, baseline.origin.x, accuracy: 0.5)
+            XCTAssertEqual(window.frame.origin.y, baseline.origin.y, accuracy: 0.5)
+            XCTAssertLessThanOrEqual(content.fittingSize.width, width + 0.5)
+            XCTAssertLessThanOrEqual(collapsedEras.fittingSize.width, width + 0.5)
+            XCTAssertEqual(collapsedEras.document.frame.width, collapsedEras.scrollView.contentView.bounds.width, accuracy: 1)
+            XCTAssertLessThanOrEqual(collapsedEras.detailView.contentMaxX, collapsedEras.detailView.sheet.bounds.width + 0.5)
+
+            nav.setSidebarCollapsed(false, animated: false)
+            content.layoutSubtreeIfNeeded()
+            XCTAssertEqual(window.frame.width, baseline.width, accuracy: 0.5, "Restoring sidebar changed window width at \(width)")
+            XCTAssertEqual(window.frame.origin.x, baseline.origin.x, accuracy: 0.5)
+            XCTAssertEqual(window.frame.origin.y, baseline.origin.y, accuracy: 0.5)
+        }
+    }
+
     // MARK: - Preview rendering (ignored output directory)
 
     @MainActor
