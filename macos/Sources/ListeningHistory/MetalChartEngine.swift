@@ -23,6 +23,15 @@ struct BarInstance {
 struct DonutSegment {
     var color: SIMD4<Float>
     var angles: SIMD4<Float> // x = startRad, y = endRad, z = cornerRadius, w = unused
+    var basis: SIMD4<Float>  // x = cos(mid), y = sin(mid), z = sin(halfSpan), w = cos(halfSpan)
+
+    init(color: SIMD4<Float>, angles: SIMD4<Float>) {
+        self.color = color
+        self.angles = angles
+        let midAngle = 0.5 * (angles.x + angles.y)
+        let halfSpan = 0.5 * (angles.y - angles.x)
+        self.basis = SIMD4<Float>(cos(midAngle), sin(midAngle), sin(halfSpan), cos(halfSpan))
+    }
 }
 
 struct DonutUniforms {
