@@ -1,0 +1,200 @@
+import AppKit
+import XCTest
+@testable import ListeningHistory
+
+final class InsightViewTests: XCTestCase {
+    func testPresentationHelpersAndRanking() throws {
+        XCTAssertEqual(InsightPresentation.periodTitle(for: "2024"), "2024")
+        XCTAssertEqual(InsightPresentation.periodTitle(for: "2024-03"), "Mar 2024")
+        XCTAssertEqual(InsightPresentation.kindLabel("artist_momentum"), "Artist Momentum")
+        XCTAssertEqual(InsightPresentation.replayCommand, "just replay")
+
+        let archive = InsightTestSupport.archive()
+        let march = try XCTUnwrap(archive.periods.first { $0.key == "2024-03" })
+        let coverage = InsightCoverage(period: march)
+        XCTAssertEqual(coverage.periodTitle, "Mar 2024")
+        XCTAssertEqual(coverage.rangeText, "Mar 1 – Mar 15, 2024")
+        XCTAssertEqual(coverage.recordedText, "1h 36m")
+        XCTAssertEqual(coverage.activeDaysText, "6 / 15")
+        XCTAssertEqual(coverage.activeDaysCaption, "Active days · partial")
+        XCTAssertEqual(coverage.playsText, "57")
+        XCTAssertEqual(coverage.artistsText, "6")
+        XCTAssertEqual(coverage.songsText, "14")
+        XCTAssertTrue(coverage.isPartial)
+        XCTAssertFalse(InsightCoverage(period: try XCTUnwrap(archive.periods.first { $0.key == "2024-02" })).isPartial)
+
+        let all = InsightTestSupport.insights()
+        XCTAssertEqual(InsightPresentation.rankedInsights(all, periodKey: "2024-03").map(\.id), ["a", "c"])
+        XCTAssertEqual(InsightPresentation.rankedInsights(all, periodKey: "2024-02").map(\.id), ["b"])
+        XCTAssertTrue(InsightPresentation.rankedInsights(all, periodKey: "1999").isEmpty)
+
+        let source = InsightPresentation.sourceSummary(
+            sourcePath: "/tmp/dashboard.json", through: "2024-03-15", insightCount: 3
+        )
+        XCTAssertTrue(source.contains("replay.json"))
+        XCTAssertTrue(source.contains("insights.json"))
+        XCTAssertTrue(source.contains("dashboard.json"))
+        XCTAssertTrue(source.contains("Mar 15, 2024"))
+        XCTAssertTrue(source.contains("3 insights"))
+    }
+
+    func testArchiveLoadFiltersAndSortsSyntheticInsights() throws {
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let archive = try XCTUnwrap(ReplayArchive.load(beside: dashboard))
+        XCTAssertEqual(archive.periods.map(\.key), ["2023", "2023-12", "2024-01", "2024-02", "2024-03"])
+        let insights = archive.insights(beside: dashboard)
+        XCTAssertFalse(insights.contains { $0.id == "bad" })
+        XCTAssertEqual(insights.map(\.id), ["a", "c", "b", "d", "e"])
+        XCTAssertEqual(insights.map(\.score), insights.map(\.score).sorted(by: >))
+
+        let mismatch = try InsightTestSupport.makeDirectory(insightsThrough: "2024-03-14")
+        defer { try? FileManager.default.removeItem(at: mismatch) }
+        let mismatchArchive = try XCTUnwrap(ReplayArchive.load(beside: mismatch.appendingPathComponent("dashboard.json").path))
+        XCTAssertTrue(mismatchArchive.insights(beside: mismatch.appendingPathComponent("dashboard.json").path).isEmpty)
+        XCTAssertNil(ReplayArchive.load(beside: nil))
+    }
+
+    @MainActor
+    func testInsightsViewRanksCardsAndBrowsesPeriods() throws {
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let archive = try XCTUnwrap(ReplayArchive.load(beside: dashboard))
+        let insights = archive.insights(beside: dashboard)
+        let view = InsightsView(archive: archive, insights: insights, sourcePath: dashboard)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertNil(view.missingStateView)
+        XCTAssertEqual(view.periodKeys, ["2023", "2023-12", "2024-01", "2024-02", "2024-03"])
+        XCTAssertEqual(view.selectedPeriodKey, "2024-03")
+        XCTAssertEqual(view.cards.map(\.insight.id), ["a", "c"])
+        XCTAssertEqual(view.cards.map(\.rank), [1, 2])
+        XCTAssertEqual(view.cards[0].titleLabel.stringValue, "Artist 01 keeps rising")
+        XCTAssertTrue(view.cards[0].evidenceLabel.stringValue.contains("18% to 29%"))
+        XCTAssertNil(view.cards[0].comparisonView)
+        XCTAssertEqual(view.cards[1].comparisonLabel?.stringValue, "+8.2 points vs February")
+        XCTAssertEqual(view.coverageCard.periodLabel.stringValue, "Mar 2024")
+        XCTAssertEqual(view.coverageCard.coverage?.activeDaysText, "6 / 15")
+        XCTAssertTrue(view.coverageCard.sourceLabel.stringValue.contains("replay.json + insights.json"))
+        XCTAssertTrue(view.coverageCard.sourceLabel.stringValue.contains("through Mar 15, 2024"))
+        XCTAssertTrue(view.cards.allSatisfy { $0.openButton.frame.width > 0 && $0.openButton.frame.height > 0 })
+
+        var opened: [String] = []
+        view.onOpenReplay = { opened.append($0) }
+        view.openReplayButton.performClick(nil)
+        XCTAssertEqual(opened.last, "2024-03")
+
+        XCTAssertTrue(view.stepPeriod(-1))
+        XCTAssertEqual(view.selectedPeriodKey, "2024-02")
+        XCTAssertEqual(view.cards.map(\.insight.id), ["b"])
+        XCTAssertEqual(view.coverageCard.periodLabel.stringValue, "Feb 2024")
+        XCTAssertTrue(view.previousButton.isEnabled)
+        XCTAssertTrue(view.nextButton.isEnabled)
+        XCTAssertFalse(view.cardsStack.isHidden)
+        XCTAssertTrue(view.emptyPeriodCard.isHidden)
+        view.cards[0].openButton.performClick(nil)
+        XCTAssertEqual(opened.last, "2024-02")
+
+        view.selectPeriod(key: "2023-12")
+        XCTAssertEqual(view.selectedPeriodKey, "2023-12")
+        XCTAssertTrue(view.cards.isEmpty)
+        XCTAssertTrue(view.cardsStack.isHidden)
+        XCTAssertFalse(view.emptyPeriodCard.isHidden)
+        XCTAssertTrue(view.emptyPeriodTitle.stringValue.contains("Dec 2023"))
+        XCTAssertEqual(view.coverageCard.periodLabel.stringValue, "Dec 2023")
+        view.openReplayButton.performClick(nil)
+        XCTAssertEqual(opened.last, "2023-12")
+
+        view.selectPeriod(key: "2023")
+        XCTAssertFalse(view.previousButton.isEnabled)
+        XCTAssertTrue(view.nextButton.isEnabled)
+        XCTAssertFalse(view.stepPeriod(-1))
+        XCTAssertEqual(view.selectedPeriodKey, "2023")
+        XCTAssertTrue(view.stepPeriod(1))
+        XCTAssertEqual(view.selectedPeriodKey, "2023-12")
+
+        view.selectPeriod(key: "2024-03")
+        XCTAssertFalse(view.nextButton.isEnabled)
+        XCTAssertFalse(view.stepPeriod(1))
+
+        view.selectPeriod(key: "not-a-period")
+        XCTAssertEqual(view.selectedPeriodKey, "2024-03")
+    }
+
+    @MainActor
+    func testInsightsMissingStateShowsJustReplay() throws {
+        let missingArchive = InsightsView(archive: nil, insights: [], sourcePath: "/tmp/dashboard.json")
+        let (w1, _) = InsightTestSupport.host(missingArchive, size: NSSize(width: 900, height: 660))
+        defer { w1.close() }
+        let state = try XCTUnwrap(missingArchive.missingStateView)
+        XCTAssertEqual(state.commandLabel.stringValue, "just replay")
+        XCTAssertEqual(InsightMissingStateView.replayCommand, "just replay")
+        XCTAssertTrue(state.commandLabel.isSelectable)
+        XCTAssertTrue(state.titleText.contains("Replay"))
+        XCTAssertTrue(state.messageText.contains("dashboard.json"))
+        XCTAssertTrue(missingArchive.scrollView.superview == nil)
+        state.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(state.bounds.width, 800)
+        XCTAssertGreaterThan(state.bounds.height, 500)
+
+        let emptyArchive = InsightTestSupport.archive()
+        let noInsights = InsightsView(archive: emptyArchive, insights: [], sourcePath: "/tmp/dashboard.json")
+        let (w2, _) = InsightTestSupport.host(noInsights, size: NSSize(width: 900, height: 660))
+        defer { w2.close() }
+        let emptyState = try XCTUnwrap(noInsights.missingStateView)
+        XCTAssertEqual(emptyState.commandLabel.stringValue, "just replay")
+        XCTAssertTrue(emptyState.titleText.contains("No ranked insights"))
+    }
+
+    @MainActor
+    func testInsightsViewLayoutAtMinimumAndDefaultSizes() throws {
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let archive = try XCTUnwrap(ReplayArchive.load(beside: dashboard))
+        let insights = archive.insights(beside: dashboard)
+
+        for size in [NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
+            let view = InsightsView(archive: archive, insights: insights, sourcePath: dashboard)
+            let (window, _) = InsightTestSupport.host(view, size: size)
+            defer { window.close() }
+            view.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThanOrEqual(view.bounds.width, 900)
+            XCTAssertGreaterThanOrEqual(view.bounds.height, 660)
+            let clip = view.scrollView.contentView
+            let doc = try XCTUnwrap(view.scrollView.documentView)
+            XCTAssertEqual(doc.frame.width, clip.bounds.width, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(doc.frame.height, clip.bounds.height)
+            if size.height < 700 {
+                XCTAssertGreaterThan(doc.frame.height, clip.bounds.height + 80)
+            }
+            let stack = try XCTUnwrap(view.cardsStack.superview)
+            XCTAssertLessThanOrEqual(stack.frame.width, 961)
+            XCTAssertGreaterThanOrEqual(stack.frame.width, 800)
+            XCTAssertGreaterThanOrEqual(stack.frame.width, min(view.bounds.width - 56, 960) - 1)
+            XCTAssertGreaterThan(view.openReplayButton.frame.width, 70)
+            XCTAssertGreaterThan(view.coverageCard.frame.height, 90)
+            XCTAssertEqual(view.cards.count, 2)
+            for card in view.cards {
+                XCTAssertGreaterThan(card.frame.height, 120)
+                XCTAssertLessThanOrEqual(card.frame.width, doc.frame.width)
+                XCTAssertGreaterThan(card.openButton.frame.minX, 0)
+                XCTAssertLessThan(card.openButton.frame.maxX, card.bounds.width)
+                XCTAssertGreaterThan(card.evidenceLabel.frame.height, 8)
+            }
+            XCTAssertGreaterThan(view.cards.first!.frame.maxY, view.cards.last!.frame.maxY)
+            XCTAssertGreaterThanOrEqual(view.cards.last!.frame.minY, 0)
+            XCTAssertLessThanOrEqual(view.cards.last!.convert(view.cards.last!.bounds, to: doc).maxY, doc.frame.height)
+            XCTAssertFalse(view.hasAmbiguousLayout)
+            for subview in [view.openReplayButton, view.previousButton, view.nextButton, view.periodButton, view.coverageCard] {
+                XCTAssertFalse(subview.hasAmbiguousLayout)
+                XCTAssertGreaterThan(subview.frame.width, 0)
+                XCTAssertGreaterThan(subview.frame.height, 0)
+            }
+        }
+    }
+}

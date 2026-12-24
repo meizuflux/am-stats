@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 // MARK: - Direct window key equivalents
 
@@ -38,6 +39,7 @@ final class DashboardWindow: NSWindow {
     // charts, labels and controls, including the momentum phase of a swipe.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .scrollWheel, let scroll = dashboardScrollView,
+           !scroll.isHidden, scroll.alphaValue > 0.01,
            scroll.bounds.contains(scroll.convert(event.locationInWindow, from: nil)) {
             scroll.scrollWheel(with: event)
             return
@@ -51,7 +53,8 @@ final class DashboardWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers == "f",
-           let nav = contentView?.subviews.compactMap({ $0 as? HistoryNavigation }).first {
+           let nav = contentView?.subviews.compactMap({ $0 as? HistoryNavigation }).first,
+           nav.currentSection.isDashboard, !nav.artist.isHidden {
             nav.artist.selectText(nil)
             return true
         }
@@ -120,6 +123,14 @@ final class DashboardWindowController: NSWindowController {
     // Menu hook to keep Reset menu item enabled state synced
     weak var resetMenuItem: NSMenuItem?
 
+    private(set) var currentSection: HistorySection = .overview
+    private(set) var insightsView: InsightsView?
+    private(set) var replayView: NSView?
+    private(set) var activeReplayInitialPeriod: String?
+    private var insightsHost: NSView?
+    private var replayHost: NSView?
+    private var pendingReplayPeriod: String?
+
     private lazy var navigation = HistoryNavigation(store: store)
     private let heading = NSTextField(labelWithString: "Overview")
     private let scrollView = NSScrollView()
@@ -144,7 +155,7 @@ final class DashboardWindowController: NSWindowController {
         super.init(window: window)
 
         window.onEscapePressed = { [weak self] in
-            self?.clearArtistFilter() ?? false
+            self?.handleEscape() ?? false
         }
         window.onShortcut = { [weak self] command in
             guard let self else { return false }
@@ -187,6 +198,7 @@ final class DashboardWindowController: NSWindowController {
     }
 
     func setRange(_ range: TimeRange) {
+        if !currentSection.isDashboard { navigation.select(.overview) }
         guard store.setRange(range) else { return }
         render(store.snapshot)
     }
@@ -209,8 +221,27 @@ final class DashboardWindowController: NSWindowController {
     }
 
     func resetView() {
+        if !currentSection.isDashboard {
+            navigation.select(.overview)
+            return
+        }
         guard store.reset() else { return }
         render(store.snapshot)
+    }
+
+    @discardableResult
+    private func handleEscape() -> Bool {
+        if !currentSection.isDashboard {
+            navigation.select(.overview)
+            return true
+        }
+        return clearArtistFilter()
+    }
+
+    /// Opens Replay at a matching archive period, replacing the Replay view.
+    func openReplay(period: String? = nil) {
+        pendingReplayPeriod = period
+        navigation.select(.replay)
     }
 
     /// Forces synchronous GPU draw frames for verification screenshots.
@@ -313,6 +344,9 @@ final class DashboardWindowController: NSWindowController {
             if self.store.selectedArtistIndex != index { self.toggleArtist(index: index) }
             self.scrollDocument.scroll(.zero)
         }
+        navigation.onSection = { [weak self] section in
+            self?.show(section: section)
+        }
         scrollView.hasHorizontalScroller = false
         scrollView.horizontalScrollElasticity = .none
         scrollView.verticalScrollElasticity = .none
@@ -332,6 +366,27 @@ final class DashboardWindowController: NSWindowController {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(scrollView)
 
+        let insightsHost = NSView()
+        let replayHost = NSView()
+        insightsHost.translatesAutoresizingMaskIntoConstraints = false
+        replayHost.translatesAutoresizingMaskIntoConstraints = false
+        replayHost.wantsLayer = true
+        replayHost.layer?.backgroundColor = InsightPalette.ink.cgColor
+        insightsHost.isHidden = true
+        replayHost.isHidden = true
+        content.addSubview(insightsHost)
+        content.addSubview(replayHost)
+        self.insightsHost = insightsHost
+        self.replayHost = replayHost
+        for host in [insightsHost, replayHost] {
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                host.topAnchor.constraint(equalTo: navigation.bottomAnchor),
+                host.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            ])
+        }
+
         scrollDocument.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = scrollDocument
 
@@ -350,7 +405,7 @@ final class DashboardWindowController: NSWindowController {
         ])
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
-        mainStack.spacing = 12
+        mainStack.spacing = 16
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         scrollDocument.addSubview(mainStack)
 
@@ -370,11 +425,11 @@ final class DashboardWindowController: NSWindowController {
             scrollDocument.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             scrollDocument.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
 
-            mainStack.topAnchor.constraint(equalTo: scrollDocument.topAnchor, constant: 16),
-            mainStack.bottomAnchor.constraint(equalTo: scrollDocument.bottomAnchor, constant: -16),
+            mainStack.topAnchor.constraint(equalTo: scrollDocument.topAnchor, constant: 24),
+            mainStack.bottomAnchor.constraint(equalTo: scrollDocument.bottomAnchor, constant: -26),
             mainStack.centerXAnchor.constraint(equalTo: scrollDocument.centerXAnchor),
-            mainStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollDocument.leadingAnchor, constant: 24),
-            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollDocument.trailingAnchor, constant: -24),
+            mainStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollDocument.leadingAnchor, constant: 28),
+            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollDocument.trailingAnchor, constant: -28),
             mainStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1320),
 
             headerSection.leadingAnchor.constraint(equalTo: mainStack.leadingAnchor),
@@ -388,7 +443,7 @@ final class DashboardWindowController: NSWindowController {
         ])
 
         // Keep horizontal margins tight up to max readable width.
-        let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -48)
+        let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -56)
         fillWidth.priority = .defaultHigh
         fillWidth.isActive = true
 
@@ -402,21 +457,22 @@ final class DashboardWindowController: NSWindowController {
     }
 
     private func makeHeaderSection() -> NSView {
-        heading.font = .systemFont(ofSize: 25, weight: .bold)
-        heading.textColor = Theme.textPrimary
+        heading.font = InsightType.system(28, .bold)
+        heading.textColor = InsightPalette.graphite
         heading.lineBreakMode = .byTruncatingTail
+        heading.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         filterChip.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
         filterChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         filterChip.cell?.lineBreakMode = .byTruncatingTail
 
-        spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
-        spanLabel.textColor = Theme.textSecondary
+        spanLabel.font = InsightType.system(13, .medium)
+        spanLabel.textColor = InsightPalette.secondary
 
-        subtitleSep.font = FontSupport.system(size: 12.5, weight: .medium)
-        subtitleSep.textColor = Theme.textTertiary
+        subtitleSep.font = InsightType.system(13, .medium)
+        subtitleSep.textColor = InsightPalette.tertiary
 
-        subtitleTail.font = FontSupport.system(size: 12.5, weight: .regular)
-        subtitleTail.textColor = Theme.textTertiary
+        subtitleTail.font = InsightType.system(13, .regular)
+        subtitleTail.textColor = InsightPalette.tertiary
 
         filterChip.target = self
         filterChip.action = #selector(clearArtistAction(_:))
@@ -430,7 +486,7 @@ final class DashboardWindowController: NSWindowController {
         let leftTextStack = NSStackView(views: [heading, subtitleRow])
         leftTextStack.orientation = .vertical
         leftTextStack.alignment = .leading
-        leftTextStack.spacing = 3
+        leftTextStack.spacing = 5
 
         let leftGroup = leftTextStack
 
@@ -441,7 +497,7 @@ final class DashboardWindowController: NSWindowController {
         rangeControl.segmentStyle = .rounded
         rangeControl.controlSize = .regular
         rangeControl.font = FontSupport.system(size: 12, weight: .medium)
-        rangeControl.selectedSegmentBezelColor = Theme.raspberry
+        rangeControl.selectedSegmentBezelColor = InsightPalette.violet
         for i in 0..<TimeRange.allCases.count {
             rangeControl.setWidth(68, forSegment: i)
         }
@@ -735,13 +791,110 @@ final class DashboardWindowController: NSWindowController {
         return card
     }
 
+    // MARK: - Sections
+
+    private func show(section: HistorySection) {
+        currentSection = section
+        if !section.isDashboard, let window {
+            window.makeFirstResponder(nil)
+        }
+        switch section {
+        case .overview, .years, .eras:
+            insightsHost?.isHidden = true
+            replayHost?.isHidden = true
+            if scrollView.isHidden {
+                scrollView.isHidden = false
+                reveal(scrollView)
+            } else {
+                scrollView.alphaValue = 1
+            }
+        case .insights:
+            scrollView.isHidden = true
+            replayHost?.isHidden = true
+            loadInsightsView()
+            insightsHost?.isHidden = false
+            reveal(insightsHost)
+        case .replay:
+            scrollView.isHidden = true
+            insightsHost?.isHidden = true
+            loadReplayView()
+            replayHost?.isHidden = false
+            reveal(replayHost)
+        }
+    }
+
+    private func reveal(_ view: NSView?) {
+        guard let view else { return }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            view.alphaValue = 1
+            return
+        }
+        view.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.18
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            view.animator().alphaValue = 1
+        }
+    }
+
+    private func pin(_ child: NSView, to host: NSView) {
+        child.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(child)
+        NSLayoutConstraint.activate([
+            child.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            child.topAnchor.constraint(equalTo: host.topAnchor),
+            child.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+        ])
+    }
+
+    private func loadInsightsView() {
+        guard let host = insightsHost else { return }
+        for view in host.subviews { view.removeFromSuperview() }
+        let archive = ReplayArchive.load(beside: store.sourcePath)
+        let insights = archive?.insights(beside: store.sourcePath) ?? []
+        let view = InsightsView(archive: archive, insights: insights, sourcePath: store.sourcePath)
+        view.onOpenReplay = { [weak self] key in
+            self?.openReplay(period: key)
+        }
+        pin(view, to: host)
+        insightsView = view
+    }
+
+    private func loadReplayView() {
+        guard let host = replayHost else { return }
+        for view in host.subviews { view.removeFromSuperview() }
+        replayView = nil
+        activeReplayInitialPeriod = nil
+        let requested = pendingReplayPeriod
+        pendingReplayPeriod = nil
+        guard let archive = ReplayArchive.load(beside: store.sourcePath) else {
+            let missing = InsightMissingStateView(
+                title: "Replay archive not found",
+                message: "Build the historical Replay archive beside dashboard.json. Run this from the repository root:",
+                symbolName: "play.circle",
+                style: .ink
+            )
+            pin(missing, to: host)
+            return
+        }
+        let insights = archive.insights(beside: store.sourcePath)
+        let initial = requested.flatMap { key in
+            archive.periods.contains(where: { $0.key == key }) ? key : nil
+        }
+        let view = ReplayView(archive: archive, insights: insights, initialPeriod: initial)
+        pin(view, to: host)
+        replayView = view
+        activeReplayInitialPeriod = initial
+    }
+
     // MARK: - State Rendering
 
     private func render(_ s: DashboardSnapshot) {
         // Header
         navigation.update(s)
         rangeControl.isHidden = store.period != nil
-        heading.stringValue = store.period.map { $0.kind == .year ? "Your \($0.title)" : "\($0.title)   ·   \($0.span)" } ?? "Overview"
+        heading.stringValue = store.period.map { $0.kind == .year ? "Your \($0.title)" : "\($0.title)   ·   \($0.span)" } ?? "Listening overview"
         subtitleTail.stringValue = store.period?.note ?? "Recorded time"
         if let period = store.period {
             spanLabel.stringValue = period.kind == .year ? period.span : "Exploratory"

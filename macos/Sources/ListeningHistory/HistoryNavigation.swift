@@ -1,5 +1,17 @@
 import AppKit
 
+/// Sections kept in a persistent top-level navigation. Indices 0..2 are
+/// preserved for Overview, calendar Years and Listening eras.
+enum HistorySection: Int, CaseIterable, Sendable {
+    case overview = 0
+    case years = 1
+    case eras = 2
+    case insights = 3
+    case replay = 4
+
+    var isDashboard: Bool { self == .overview || self == .years || self == .eras }
+}
+
 /// Compact previews show total activity in equal slices of each period.
 final class PeriodTile: NSButton {
     private var bars = [Int64](repeating: 0, count: 18)
@@ -57,9 +69,9 @@ final class PeriodTile: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        (selected ? Theme.raspberry : isHighlighted ? Theme.raspberryTint : Theme.surface).setFill()
+        (selected ? InsightPalette.violet : isHighlighted ? InsightPalette.violetSoft : InsightPalette.surface).setFill()
         shape.fill()
-        (selected ? Theme.raspberryDeep : Theme.border).setStroke()
+        (selected ? InsightPalette.violetDeep : InsightPalette.border).setStroke()
         shape.stroke()
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
@@ -69,29 +81,32 @@ final class PeriodTile: NSButton {
                     .font: NSFont.systemFont(ofSize: size, weight: size > 12 ? .semibold : .regular),
                     .foregroundColor: selected ? NSColor.white : color, .paragraphStyle: style])
         }
-        text(heading, 9, 14, Theme.textPrimary)
-        text(caption, 27, 11, Theme.textSecondary)
-        text(detail, 46, 12, Theme.textPrimary)
+        text(heading, 9, 14, InsightPalette.graphite)
+        text(caption, 27, 11, InsightPalette.secondary)
+        text(detail, 46, 12, InsightPalette.graphite)
         let peak = Double(max(bars.max() ?? 0, 1))
         let step = (bounds.width - 24) / CGFloat(bars.count)
         for (index, ms) in bars.enumerated() {
             let height = max(2, 24 * sqrt(Double(ms) / peak))
             let bar = NSRect(x: 12 + CGFloat(index)*step, y: isFlipped ? bounds.height-12-height : 12,
                              width: max(1, step-1.5), height: height)
-            (selected ? NSColor.white : Theme.raspberry).withAlphaComponent(ms == 0 ? 0.2 : 0.85).setFill()
+            (selected ? NSColor.white : InsightPalette.violet).withAlphaComponent(ms == 0 ? 0.2 : 0.85).setFill()
             NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
         }
     }
 }
 
 final class HistoryNavigation: NSView {
-    let tabs = NSSegmentedControl(labels: ["Overview", "Years", "Listening eras"], trackingMode: .selectOne,
+    static let sectionTitles = ["Overview", "Years", "Listening eras", "Insights", "Replay"]
+
+    let tabs = NSSegmentedControl(labels: sectionTitles, trackingMode: .selectOne,
                                   target: nil, action: nil)
     let artist = NSComboBox()
     let previews = NSStackView()
     let insight = NSTextField(labelWithString: "")
     var onPeriod: ((ListeningPeriod?) -> Void)?
     var onArtist: ((Int) -> Void)?
+    var onSection: ((HistorySection) -> Void)?
     private let store: DashboardStore
     private lazy var years = ListeningPeriod.years(in: store)
     private lazy var eras = ListeningPeriod.eras(in: store)
@@ -99,69 +114,111 @@ final class HistoryNavigation: NSView {
     private var tiles: [PeriodTile] = []
     private var artists: [ArtistStat] = []
 
+    var currentSection: HistorySection {
+        HistorySection(rawValue: tabs.selectedSegment) ?? .overview
+    }
+
     init(store: DashboardStore) {
         self.store = store
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Theme.surface.cgColor
+        layer?.backgroundColor = InsightPalette.surface.cgColor
         tabs.selectedSegment = 0
         tabs.segmentStyle = .rounded
-        tabs.selectedSegmentBezelColor = Theme.raspberry
+        tabs.selectedSegmentBezelColor = InsightPalette.violet
+        tabs.font = InsightType.system(12.5, .medium)
+        tabs.controlSize = .regular
         tabs.target = self
         tabs.action = #selector(switchSection)
         tabs.setAccessibilityLabel("History view")
-        tabs.setEnabled(!eras.isEmpty, forSegment: 2)
-        tabs.setEnabled(!years.isEmpty, forSegment: 1)
-        if eras.isEmpty { tabs.setToolTip("Generate a matching eras.json beside dashboard.json to explore eras.", forSegment: 2) }
-        let icon = NSImageView(image: NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)!)
-        icon.contentTintColor = Theme.raspberry
-        icon.symbolConfiguration = .init(pointSize: 21, weight: .semibold)
-        let brand = NSTextField(labelWithString: "Listening History")
-        brand.font = .systemFont(ofSize: 15, weight: .bold)
-        brand.textColor = Theme.textPrimary
+        let widths: [CGFloat] = [82, 62, 112, 78, 70]
+        for (index, width) in widths.enumerated() { tabs.setWidth(width, forSegment: index) }
+        tabs.setEnabled(!years.isEmpty, forSegment: HistorySection.years.rawValue)
+        tabs.setEnabled(!eras.isEmpty, forSegment: HistorySection.eras.rawValue)
+        if years.isEmpty { tabs.setToolTip("No dated records available yet.", forSegment: HistorySection.years.rawValue) }
+        if eras.isEmpty { tabs.setToolTip("Generate a matching eras.json beside dashboard.json to explore eras.", forSegment: HistorySection.eras.rawValue) }
+        tabs.setToolTip("Ranked signals and evidence from your Replay archive.", forSegment: HistorySection.insights.rawValue)
+        tabs.setToolTip("Step through listening history as a visual story.", forSegment: HistorySection.replay.rawValue)
+
         artist.placeholderString = "Find artist in this period"
         artist.setAccessibilityLabel("Find artist in this period")
         artist.completes = true
         artist.numberOfVisibleItems = 12
+        artist.font = InsightType.system(12.5, .regular)
+        artist.controlSize = .regular
         artist.target = self
         artist.action = #selector(filter)
         insight.isHidden = true
-        insight.textColor = Theme.raspberryDeep
-        insight.font = .systemFont(ofSize: 13, weight: .medium)
+        insight.textColor = InsightPalette.violetDeep
+        insight.font = InsightType.system(13, .medium)
         insight.lineBreakMode = .byTruncatingTail
         insight.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         previews.distribution = .fillEqually
         previews.orientation = .horizontal
         previews.spacing = 8
         previews.isHidden = true
-        let line = NSBox()
-        line.boxType = .separator
-        for view in [icon, brand, tabs, artist, line] as [NSView] {
+        let line = NSView()
+        line.wantsLayer = true
+        line.layer?.backgroundColor = InsightPalette.borderSubtle.cgColor
+
+        for view in [tabs, artist, line] as [NSView] {
             addSubview(view)
             view.translatesAutoresizingMaskIntoConstraints = false
         }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 56),
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            brand.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 9),
-            brand.centerYAnchor.constraint(equalTo: centerYAnchor),
-            tabs.centerXAnchor.constraint(equalTo: centerXAnchor),
+            heightAnchor.constraint(equalToConstant: 58),
+            tabs.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
             tabs.centerYAnchor.constraint(equalTo: centerYAnchor),
-            artist.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
+            artist.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
             artist.centerYAnchor.constraint(equalTo: centerYAnchor),
-            artist.widthAnchor.constraint(equalToConstant: 212),
+            artist.widthAnchor.constraint(equalToConstant: 216),
+            artist.leadingAnchor.constraint(greaterThanOrEqualTo: tabs.trailingAnchor, constant: 16),
             line.leadingAnchor.constraint(equalTo: leadingAnchor),
             line.trailingAnchor.constraint(equalTo: trailingAnchor),
-            line.bottomAnchor.constraint(equalTo: bottomAnchor)
+            line.bottomAnchor.constraint(equalTo: bottomAnchor),
+            line.heightAnchor.constraint(equalToConstant: 1)
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Selects a section programmatically and runs the same transition path as a click.
+    func select(_ section: HistorySection) {
+        tabs.selectedSegment = section.rawValue
+        switchSection()
+    }
+
     @objc func switchSection() {
-        periods = tabs.selectedSegment == 2 ? eras : tabs.selectedSegment == 1 ? years : []
-        for tile in tiles { tile.removeFromSuperview() }
+        let section = currentSection
+        artist.isHidden = !section.isDashboard
+        artist.isEnabled = section.isDashboard
+        insight.isHidden = true
+        onSection?(section)
+        switch section {
+        case .overview:
+            setPeriods([])
+            previews.isHidden = true
+            onPeriod?(nil)
+        case .years:
+            setPeriods(years)
+            previews.isHidden = periods.isEmpty
+            onPeriod?(periods.last)
+        case .eras:
+            setPeriods(eras)
+            previews.isHidden = periods.isEmpty
+            onPeriod?(periods.last)
+        case .insights, .replay:
+            setPeriods([])
+            previews.isHidden = true
+        }
+    }
+
+    private func setPeriods(_ newPeriods: [ListeningPeriod]) {
+        periods = newPeriods
+        for tile in tiles {
+            previews.removeArrangedSubview(tile)
+            tile.removeFromSuperview()
+        }
         tiles = periods.enumerated().map { i, period in
             let tile = PeriodTile(period: period, store: store)
             tile.target = self
@@ -170,8 +227,6 @@ final class HistoryNavigation: NSView {
             previews.addArrangedSubview(tile)
             return tile
         }
-        previews.isHidden = periods.isEmpty
-        onPeriod?(periods.last)
     }
 
     @objc private func selectTile(_ button: NSButton) {
@@ -191,8 +246,8 @@ final class HistoryNavigation: NSView {
     }
 
     func update(_ snapshot: DashboardSnapshot) {
-        if store.period == nil {
-            tabs.selectedSegment = 0
+        if currentSection.isDashboard && store.period == nil {
+            tabs.selectedSegment = HistorySection.overview.rawValue
             previews.isHidden = true
         }
         for (tile, period) in zip(tiles, periods) {
