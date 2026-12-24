@@ -24,6 +24,7 @@ Private raw rows, track keys, and labels are never printed by this module.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any, Iterable
@@ -32,6 +33,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import event_cache  # noqa: E402
 import events as events_module  # noqa: E402
 import sessions  # noqa: E402
 from ml_contract import Listen  # noqa: E402
@@ -108,14 +110,26 @@ def _play_to_listen(play: Any) -> Listen | None:
 
 def load_with_source(
     root: Path,
+    *,
+    use_cache: bool = True,
+    refresh_cache: bool = False,
+    cache_path: str | os.PathLike[str] | None = None,
 ) -> tuple[list[Listen], list[int], dict[str, Any]]:
     """Load eligible listens, source activity timestamps, and diagnostics.
 
     Source activity timestamps are the start and end milliseconds of every
     validated event segment and are used only for export-coverage accounting.
+    Only the exact unfiltered ``events.Event`` records may be cached; session
+    reconstruction, eligibility filtering, and any ML fitting happen fresh on
+    every call.
     """
     root_path = Path(root)
-    source = events_module.load_events(root_path)
+    source = event_cache.load_events(
+        root_path,
+        cache_path=cache_path,
+        use_cache=use_cache,
+        refresh=refresh_cache,
+    )
     plays = sessions.reconstruct(source)
     conservation = _validate_conservation(source, plays)
 
@@ -186,9 +200,20 @@ def load_with_source(
     return eligible, source_times, diagnostics
 
 
-def load(root: Path) -> list[Listen]:
+def load(
+    root: Path,
+    *,
+    use_cache: bool = True,
+    refresh_cache: bool = False,
+    cache_path: str | os.PathLike[str] | None = None,
+) -> list[Listen]:
     """Return eligible reconstructed listens sorted chronologically."""
-    listens, _source_times, _diagnostics = load_with_source(Path(root))
+    listens, _source_times, _diagnostics = load_with_source(
+        Path(root),
+        use_cache=use_cache,
+        refresh_cache=refresh_cache,
+        cache_path=cache_path,
+    )
     return listens
 
 

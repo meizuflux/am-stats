@@ -517,6 +517,10 @@ final class StatisticsRankRowView: NSView {
     private var trackingArea: NSTrackingArea?
     private(set) var rank: StatisticsRank?
     private(set) var position: Int = 0
+    private var configuredSort: StatisticsSort = .plays
+    private var configuredIsLast = false
+    private var configuredRatio: Double = -1
+    private var barFillFraction: CGFloat = 0.001
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -569,7 +573,7 @@ final class StatisticsRankRowView: NSView {
             addSubview(view)
         }
 
-        let fillWidth = barFill.widthAnchor.constraint(equalTo: barTrack.widthAnchor, multiplier: 0.001)
+        let fillWidth = barFill.widthAnchor.constraint(equalToConstant: 0)
         barFillWidthConstraint = fillWidth
 
         NSLayoutConstraint.activate([
@@ -611,8 +615,15 @@ final class StatisticsRankRowView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(rank: StatisticsRank, position: Int, ratio: Double = 0, sort: StatisticsSort = .plays, isLast: Bool = false) {
+        if self.rank == rank, self.position == position, configuredSort == sort,
+           configuredIsLast == isLast, configuredRatio == ratio {
+            return
+        }
         self.rank = rank
         self.position = position
+        configuredSort = sort
+        configuredIsLast = isLast
+        configuredRatio = ratio
         let clamped = CGFloat(max(0, min(1, ratio)))
         rankLabel.stringValue = "\(position)"
         rankLabel.textColor = position <= 3 ? InsightPalette.violetDeep : StatisticsTone.mutedInk
@@ -632,15 +643,25 @@ final class StatisticsRankRowView: NSView {
         }
         barFill.layer?.backgroundColor = fillColor.cgColor
         barTrack.isHidden = (sort == .name || clamped <= 0)
-        barFillWidthConstraint?.isActive = false
-        let updated = barFill.widthAnchor.constraint(equalTo: barTrack.widthAnchor, multiplier: max(0.001, clamped > 0 ? max(0.025, clamped) : 0.001))
-        updated.isActive = true
-        barFillWidthConstraint = updated
+        barFillFraction = clamped > 0 ? max(0.025, clamped) : 0.001
+        let width = max(0, barTrack.bounds.width) * barFillFraction
+        if barFillWidthConstraint?.constant != width {
+            barFillWidthConstraint?.constant = width
+        }
+        needsLayout = true
 
         let tip = "\(rank.name)\n\(Self.integer(rank.plays)) \(playsWord) · \(Self.integer(rank.skips)) \(skipsWord) · \(duration)"
         nameLabel.toolTip = tip
         toolTip = tip
         setAccessibilityLabel("Rank \(position), \(rank.name), \(rank.plays) \(playsWord), \(rank.skips) \(skipsWord), \(duration)")
+    }
+
+    override func layout() {
+        super.layout()
+        let width = max(0, barTrack.bounds.width) * barFillFraction
+        if let barFillWidthConstraint, barFillWidthConstraint.constant != width {
+            barFillWidthConstraint.constant = width
+        }
     }
 
     override func updateTrackingAreas() {
@@ -680,6 +701,9 @@ final class StatisticsRankCardView: InsightSurfaceView {
     private let emptyClearButton = InsightActionButton(title: "Clear search", style: .quiet)
     private var onClearSearch: (() -> Void)?
     private(set) var rows: [StatisticsRankRowView] = []
+    private var rowPool: [StatisticsRankRowView] = []
+    private(set) var rowViewCreationCount = 0
+    var pooledRowCount: Int { rowPool.count }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -794,9 +818,28 @@ final class StatisticsRankCardView: InsightSurfaceView {
         } else {
             countLabel.stringValue = "\(ranks.count) \(ranks.count == 1 ? "entry" : "entries")"
         }
-        for view in rowsStack.arrangedSubviews {
-            rowsStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
+        // Reuse row views across period, sort and search updates instead of
+        // allocating a fresh stack of rows each time.
+        if rows.count > ranks.count {
+            for row in rows[ranks.count...] {
+                rowsStack.removeArrangedSubview(row)
+                row.removeFromSuperview()
+                row.isHidden = true
+                rowPool.append(row)
+            }
+            rows.removeSubrange(ranks.count...)
+        }
+        while rows.count < ranks.count {
+            let row: StatisticsRankRowView
+            if let pooled = rowPool.popLast() {
+                row = pooled
+            } else {
+                row = StatisticsRankRowView()
+                rowViewCreationCount += 1
+            }
+            row.isHidden = false
+            rowsStack.addArrangedSubview(row)
+            rows.append(row)
         }
         let maxMetric: Double = {
             switch sort {
@@ -806,8 +849,7 @@ final class StatisticsRankCardView: InsightSurfaceView {
             case .name: return 0
             }
         }()
-        rows = ranks.enumerated().map { index, rank in
-            let row = StatisticsRankRowView()
+        for (index, rank) in ranks.enumerated() {
             let value: Double = {
                 switch sort {
                 case .plays: return Double(rank.plays)
@@ -817,11 +859,17 @@ final class StatisticsRankCardView: InsightSurfaceView {
                 }
             }()
             let ratio = maxMetric > 0 ? value / maxMetric : 0
-            row.configure(rank: rank, position: index + 1, ratio: ratio, sort: sort, isLast: index == ranks.count - 1)
-            rowsStack.addArrangedSubview(row)
-            return row
+            rows[index].configure(
+                rank: rank,
+                position: index + 1,
+                ratio: ratio,
+                sort: sort,
+                isLast: index == ranks.count - 1
+            )
         }
-        emptyLabel.stringValue = emptyMessage
+        if emptyLabel.stringValue != emptyMessage {
+            emptyLabel.stringValue = emptyMessage
+        }
         let showEmpty = ranks.isEmpty
         rowsStack.isHidden = showEmpty
         emptyContainer.isHidden = !showEmpty
@@ -843,6 +891,13 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     private(set) var displayedSongs: [StatisticsRank] = []
     private var sortedArtists: [StatisticsRank] = []
     private var sortedSongs: [StatisticsRank] = []
+    private struct PeriodRankings {
+        let artists: [StatisticsRank]
+        let songs: [StatisticsRank]
+    }
+    private var rankingsCache: [String: [StatisticsSort: PeriodRankings]] = [:]
+    private var periodMenuBase: [InsightPeriodMenuButton.InsightPeriodMenuItem] = []
+    var cachedRankingPeriodCount: Int { rankingsCache.count }
     let missingStateView: StatisticsMissingStateView?
 
     let scrollView = NSScrollView()
@@ -1246,14 +1301,23 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         let title = StatisticsPresentation.periodTitle(for: key)
         periodButton.setTitle(title)
 
-        var menuPeriods = periods.filter { $0.key == "all" }
-        menuPeriods.append(contentsOf: periods.filter { $0.key != "all" }.reversed())
-        periodButton.menuItems = menuPeriods.map { item in
-            let itemTitle = StatisticsPresentation.periodTitle(for: item.key)
-            let duration = FormatSupport.formatDuration(milliseconds: item.milliseconds)
-            return InsightPeriodMenuButton.InsightPeriodMenuItem(
+        if periodMenuBase.isEmpty {
+            var menuPeriods = periods.filter { $0.key == "all" }
+            menuPeriods.append(contentsOf: periods.filter { $0.key != "all" }.reversed())
+            periodMenuBase = menuPeriods.map { item in
+                let itemTitle = StatisticsPresentation.periodTitle(for: item.key)
+                let duration = FormatSupport.formatDuration(milliseconds: item.milliseconds)
+                return InsightPeriodMenuButton.InsightPeriodMenuItem(
+                    key: item.key,
+                    title: "\(itemTitle) · \(item.plays) plays · \(duration)",
+                    selected: false
+                )
+            }
+        }
+        periodButton.menuItems = periodMenuBase.map { item in
+            InsightPeriodMenuButton.InsightPeriodMenuItem(
                 key: item.key,
-                title: "\(itemTitle) · \(item.plays) plays · \(duration)",
+                title: item.title,
                 selected: item.key == key
             )
         }
@@ -1292,14 +1356,36 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         }
     }
 
+    private func rankings(for period: StatisticsPeriod) -> [StatisticsSort: PeriodRankings] {
+        if let cached = rankingsCache[period.key] { return cached }
+        var prepared: [StatisticsSort: PeriodRankings] = [:]
+        for option in StatisticsSort.allCases {
+            prepared[option] = PeriodRankings(
+                artists: StatisticsPresentation.sort(period.artists, by: option),
+                songs: StatisticsPresentation.sort(period.songs, by: option)
+            )
+        }
+        rankingsCache[period.key] = prepared
+        return prepared
+    }
+
     private func refreshRankings(for period: StatisticsPeriod? = nil) {
         guard let current = period ?? periods.first(where: { $0.key == selectedPeriodKey }) else { return }
-        sortedArtists = StatisticsPresentation.sort(current.artists, by: sort)
-        sortedSongs = StatisticsPresentation.sort(current.songs, by: sort)
+        let currentRankings = rankings(for: current)
+        if let selected = currentRankings[sort] {
+            sortedArtists = selected.artists
+            sortedSongs = selected.songs
+        } else {
+            sortedArtists = []
+            sortedSongs = []
+        }
         displayedArtists = filtered(sortedArtists)
         displayedSongs = filtered(sortedSongs)
         let periodTitle = StatisticsPresentation.periodTitle(for: current.key)
-        clearSearchButton.isHidden = searchQuery.isEmpty
+        let hideClear = searchQuery.isEmpty
+        if clearSearchButton.isHidden != hideClear {
+            clearSearchButton.isHidden = hideClear
+        }
 
         let clearHandler: (() -> Void)? = { [weak self] in self?.clearSearch() }
 

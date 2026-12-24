@@ -57,6 +57,12 @@ final class DayDetailView: NSView {
     private var isCompactLayout = false
     private let dividerRule = HairlineView(axis: .vertical, color: Theme.hairline)
 
+    // Async drill-down loading state. Generation increments on every request so
+    // a late completion for an earlier day or artist filter is discarded.
+    private var loadGeneration = 0
+    private var activeLoadTask: Task<Void, Never>?
+    internal var loadCache: DayDetailLoadCache = .shared
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
@@ -606,6 +612,144 @@ final class DayDetailView: NSView {
         setAccessibilityLabel(
             "Day detail for \(summary.displayDate), \(FormatSupport.formatDuration(milliseconds: summary.totalMilliseconds)), \(summary.attributedArtistCount) artists"
         )
+    }
+
+    // MARK: - Async drill-down loading
+    //
+    // Controller wiring (owned by DashboardWindowController, intentionally not
+    // edited here):
+    // 1. Add `private var selectedDayISO: String?` and
+    //    `private var dayDetailView: DayDetailView?` to the controller.
+    // 2. Insert the DayDetailView into the Overview `mainStack` directly after
+    //    `chartSection` (before `sectionDivider`), initially hidden, and pin
+    //    its width to `mainStack.widthAnchor`. Keep the synchronous
+    //    `configure(summary:canStepPrevious:canStepNext:resetExpansion:)` path
+    //    for callers that already hold a summary.
+    // 3. Wire callbacks:
+    //    - `onClose`: clear `selectedDayISO`, hide the view, and call
+    //      `barChartView.setSelectedIndex(nil, notify: false)`.
+    //    - `onStepDay`: compute the new index in
+    //      `store.snapshot.chartBuckets` (the exact series passed to
+    //      `barChartView.update`), set `selectedDayISO = bucket.isoStart`, and
+    //      call `barChartView.setSelectedKey(bucket.key, notify: false)`.
+    //    - `onToggleArtist`: if `dayDetailView.summary?.filteredArtistName != nil`
+    //      and the clicked index matches the active artist (or both are
+    //      unassigned), call `store.clearArtistFilter()`; otherwise call
+    //      `store.toggleArtist(index:)`. Then `render(store.snapshot)`.
+    // 4. Set `barChartView.onSelectBucket = { [weak self] index in ... }`.
+    //    When day granularity is active, a non-nil index maps to
+    //    `store.snapshot.chartBuckets[index].isoStart`; nil clears the day and
+    //    hides the detail view. Also clear the day on Escape before clearing
+    //    the artist filter, and hide it when switching away from Overview.
+    // 5. Every time the selected day, store snapshot, or artist filter changes
+    //    (including `render(_:)` after `toggleArtist`/`setRange`/`resetView`),
+    //    call:
+    //
+    //        let detail = ensureDayDetailView()
+    //        let buckets = store.snapshot.chartBuckets
+    //        let dayIndex = buckets.firstIndex { $0.isoStart == selectedDayISO }
+    //        detail.load(
+    //            isoDay: selectedDayISO,
+    //            store: store,
+    //            dashboardPath: store.sourcePath,
+    //            selectedArtistIndex: store.selectedArtistIndex,
+    //            canStepPrevious: (dayIndex ?? 0) > 0,
+    //            canStepNext: (dayIndex ?? buckets.count - 1) < buckets.count - 1
+    //        )
+    //
+    //    This method updates the visible loading state immediately, parses
+    //    `days.json` off the main actor through `DayDetailLoadCache.shared`,
+    //    and ignores completions superseded by newer day/filter requests. Do
+    //    not call `DayDetailArchive.load(beside:)` synchronously from the
+    //    controller on drill-down.
+
+    /// Starts an asynchronous day drill-down. Shows an immediate loading
+    /// summary from dashboard aggregates, then applies the `days.json` summary
+    /// only if this request is still the latest one. Duplicate requests share
+    /// the cache's in-flight decode; a replaced file yields a fresh snapshot.
+    @discardableResult
+    func load(
+        isoDay: String,
+        store: DashboardStore,
+        dashboardPath: String? = nil,
+        selectedArtistIndex: Int? = nil,
+        canStepPrevious: Bool,
+        canStepNext: Bool,
+        resetExpansion: Bool = false
+    ) -> Task<Void, Never>? {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        activeLoadTask?.cancel()
+        activeLoadTask = nil
+
+        guard let siblingURL = DayDetailArchive.siblingURL(beside: dashboardPath) else {
+            guard let fallback = DayDetailBuilder.build(
+                isoDay: isoDay,
+                store: store,
+                archive: nil,
+                isArchiveLoading: false,
+                selectedArtistIndex: selectedArtistIndex
+            ) else {
+                summary = nil
+                return nil
+            }
+            configure(
+                summary: fallback,
+                canStepPrevious: canStepPrevious,
+                canStepNext: canStepNext,
+                resetExpansion: resetExpansion
+            )
+            return nil
+        }
+
+        if let loading = DayDetailBuilder.build(
+            isoDay: isoDay,
+            store: store,
+            archive: nil,
+            isArchiveLoading: true,
+            selectedArtistIndex: selectedArtistIndex
+        ) {
+            configure(
+                summary: loading,
+                canStepPrevious: canStepPrevious,
+                canStepNext: canStepNext,
+                resetExpansion: resetExpansion
+            )
+        }
+
+        let cache = loadCache
+        let task = Task { [weak self] in
+            var result = await cache.load(fileURL: siblingURL)
+            if case .stale = result, !Task.isCancelled {
+                result = await cache.load(fileURL: siblingURL)
+            }
+            guard !Task.isCancelled, let self, self.loadGeneration == generation else { return }
+
+            let archive: DayDetailArchive?
+            switch result {
+            case .loaded(let loaded, _):
+                archive = loaded
+            case .missing, .invalid, .stale:
+                archive = nil
+            case .cancelled:
+                return
+            }
+            guard let summary = DayDetailBuilder.build(
+                isoDay: isoDay,
+                store: store,
+                archive: archive,
+                isArchiveLoading: false,
+                selectedArtistIndex: selectedArtistIndex
+            ) else { return }
+            guard !Task.isCancelled, self.loadGeneration == generation else { return }
+            self.configure(
+                summary: summary,
+                canStepPrevious: canStepPrevious,
+                canStepNext: canStepNext
+            )
+        }
+        activeLoadTask = task
+        return task
     }
 
     @objc private func closeAction() {

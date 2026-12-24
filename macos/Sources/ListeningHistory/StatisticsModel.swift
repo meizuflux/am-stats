@@ -9,6 +9,37 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
     let schemaVersion: Int
     let through: String
     let periods: [StatisticsPeriod]
+    private let isNormalized: Bool
+
+    init(schemaVersion: Int, through: String, periods: [StatisticsPeriod], isNormalized: Bool = false) {
+        self.schemaVersion = schemaVersion
+        self.through = through
+        self.periods = periods
+        self.isNormalized = isNormalized
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, through, periods
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        through = try container.decode(String.self, forKey: .through)
+        periods = try container.decode([StatisticsPeriod].self, forKey: .periods)
+        isNormalized = false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(through, forKey: .through)
+        try container.encode(periods, forKey: .periods)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.schemaVersion == rhs.schemaVersion && lhs.through == rhs.through && lhs.periods == rhs.periods
+    }
 
     static let fileName = "statistics.json"
     static let maximumRankCount = 100
@@ -38,6 +69,7 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
     /// Validates the v1 contract and keeps the top 100 ranks per list,
     /// ordered by plays, then milliseconds, then name.
     static func normalized(_ archive: Self) -> Self? {
+        if archive.isNormalized { return archive }
         guard archive.schemaVersion == 1,
               let throughDay = CivilDate.parseISO(archive.through),
               !archive.periods.isEmpty else { return nil }
@@ -73,7 +105,7 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
             if lhs.lastDay != rhs.lastDay { return lhs.lastDay < rhs.lastDay }
             return lhs.key < rhs.key
         }
-        return Self(schemaVersion: 1, through: archive.through, periods: ordered)
+        return Self(schemaVersion: 1, through: archive.through, periods: ordered, isNormalized: true)
     }
 
     private static func validKey(_ key: String, firstDay: CivilDate) -> Bool {
@@ -203,8 +235,9 @@ enum StatisticsPresentation {
     }
 }
 
-/// Caches normalized `statistics.json` keyed by path, modification date, and
-/// byte size so revisiting Statistics avoids redundant decoding on main.
+/// Caches normalized `statistics.json` keyed by path, modification date, byte
+/// size, and inode so revisiting Statistics avoids redundant decoding while
+/// atomic replacement, missing, or corrupt files clear the single entry.
 actor StatisticsLoadCache {
     static let shared = StatisticsLoadCache()
 
@@ -212,38 +245,77 @@ actor StatisticsLoadCache {
         let path: String
         let modifiedAt: Date?
         let fileSize: UInt64?
+        let fileNumber: UInt64?
     }
 
     private var cachedKey: CacheKey?
     private var cachedArchive: StatisticsArchive?
+    var cachedEntryCount: Int { cachedArchive == nil ? 0 : 1 }
 
     func clear() {
         cachedKey = nil
         cachedArchive = nil
     }
 
-    func load(fileURL: URL) async -> StatisticsArchive? {
-        if Task.isCancelled { return nil }
+    private func cacheKey(for fileURL: URL) -> CacheKey? {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: fileURL.path) else { return nil }
-        let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
-        let key = CacheKey(
+        guard fm.fileExists(atPath: fileURL.path),
+              let attrs = try? fm.attributesOfItem(atPath: fileURL.path) else { return nil }
+        return CacheKey(
             path: fileURL.path,
-            modifiedAt: attrs?[.modificationDate] as? Date,
-            fileSize: attrs?[.size] as? UInt64
+            modifiedAt: attrs[.modificationDate] as? Date,
+            fileSize: attrs[.size] as? UInt64,
+            fileNumber: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
         )
+    }
+
+    func load(fileURL: URL) async -> StatisticsArchive? {
+        await load(fileURL: fileURL, attempt: 0)
+    }
+
+    private func load(fileURL: URL, attempt: Int) async -> StatisticsArchive? {
+        if Task.isCancelled { return nil }
+        guard let key = cacheKey(for: fileURL) else {
+            cachedKey = nil
+            cachedArchive = nil
+            return nil
+        }
         if key == cachedKey, let cachedArchive {
             return cachedArchive
         }
-        let decoded = await Task.detached(priority: .userInitiated) { () -> StatisticsArchive? in
+        if cachedKey != key {
+            cachedKey = nil
+            cachedArchive = nil
+        }
+        let task = Task.detached(priority: .userInitiated) { () -> StatisticsArchive? in
             if Task.isCancelled { return nil }
             guard let data = try? Data(contentsOf: fileURL) else { return nil }
             if Task.isCancelled { return nil }
             return StatisticsArchive.decode(data)
-        }.value
-        if let decoded, !Task.isCancelled {
+        }
+        let decoded = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if Task.isCancelled { return nil }
+        guard let currentKey = cacheKey(for: fileURL) else {
+            cachedKey = nil
+            cachedArchive = nil
+            return nil
+        }
+        if currentKey != key {
+            if attempt < 2 {
+                return await load(fileURL: fileURL, attempt: attempt + 1)
+            }
+            return decoded
+        }
+        if let decoded {
             cachedKey = key
             cachedArchive = decoded
+        } else {
+            cachedKey = nil
+            cachedArchive = nil
         }
         return decoded
     }
