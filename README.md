@@ -30,6 +30,8 @@ just reconcile             # offline reconciliation + preview under analysis/loc
                            # (auto-uses existing local Music/iTunes supplemental caches)
 just history               # regenerate analysis/local/history.{json,md}
 just library               # regenerate analysis/local/library.{json,md}
+just library-insights      # aggregate additions/playlists/activity/listening insights
+just test-library-insights # synthetic library insights tests
 just dev                   # watch Swift, Metal, resources and Package.swift in debug mode
 just dev "/abs/path.json"  # use an existing snapshot instead
 just run                   # build/launch macos/run.command; generates dashboard if missing
@@ -40,6 +42,7 @@ just test-python           # discover all Python test modules
 just test-dashboard        # synthetic dashboard handoff tests
 just test-history          # synthetic history tests
 just test-library          # synthetic library tests
+just test-library-insights # synthetic library insights tests
 just test-swift            # Swift package tests
 ```
 
