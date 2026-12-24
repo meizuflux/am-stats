@@ -73,6 +73,10 @@ _NONCATALOG_TYPES = {
     "non-catalog",
     "noncatalogue",
     "non-catalogue",
+    "aggregate_non_catalog_play_time",
+    "stream",
+    "timed_metadata_ping",
+    "unknown_non_catalog",
 }
 
 
@@ -128,7 +132,7 @@ def _album_base(value: Any) -> str:
 def _norm_duration(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
-    if value < 0:
+    if value <= 0:
         return None
     return value
 
@@ -367,11 +371,26 @@ class Resolver:
                     evidence=evidence,
                 )
 
-        # Without a single valid ISRC corroboration we can never confirm.
-        if not valid_isrcs:
+        # Guard explicit genre conflicts while always preserving known query genre.
+        if query_genre:
+            n_query_genre = normalize_text(query_genre)
+            if any(c.genre and normalize_text(c.genre) != n_query_genre for c in chosen):
+                evidence.append("conflict:genre")
+                evidence.append("genre:preserved_query")
+                return self._result(
+                    "unresolved",
+                    artist=artist_out,
+                    genre=query_genre,
+                    recording_key=None,
+                    reason="genre_conflict",
+                    evidence=evidence,
+                )
+
+        # Without a single valid ISRC corroborated by the query itself we can never confirm.
+        if not valid_isrcs or not isrc_supplied:
             # Multiple alternate releases without any ISRC are not safe to merge.
             album_bases = {c.album_base for c in chosen if c.album_base}
-            if not release_exact and len(album_bases) > 1:
+            if not valid_isrcs and not release_exact and len(album_bases) > 1:
                 evidence.append("conflict:alternate_releases")
                 return self._result(
                     "ambiguous",
@@ -381,7 +400,10 @@ class Resolver:
                     reason="ambiguous_releases",
                     evidence=evidence,
                 )
-            evidence.append("isrc:missing")
+            if not valid_isrcs:
+                evidence.append("isrc:missing")
+            else:
+                evidence.append("isrc:uncorroborated_by_query")
             reason = "alternate_release" if not release_exact else "metadata_only"
             genre_out = self._resolved_genre(query_genre, chosen, evidence)
             return self._result(
@@ -394,11 +416,7 @@ class Resolver:
             )
 
         isrc = next(iter(valid_isrcs))
-        # A query-supplied ISRC must be that same ISRC (handled in resolve too).
-        if isrc_supplied:
-            evidence.append("isrc:exact_match")
-        else:
-            evidence.append("isrc:corroborated_by_metadata")
+        evidence.append("isrc:exact_match")
 
         if not release_exact:
             # Alternate editions/releases are probable only, never confirmed.

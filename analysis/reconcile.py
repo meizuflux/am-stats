@@ -91,6 +91,35 @@ def load_candidates(root: str | os.PathLike[str]) -> list[dict[str, Any]]:
     return candidates
 
 
+def load_supplemental(
+    music_library_path: str | os.PathLike[str] | None = None,
+    itunes_cache: str | os.PathLike[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Load optional supplemental candidates via recording_sources.load_supplemental."""
+    if music_library_path is None and itunes_cache is None:
+        return []
+    try:
+        import recording_sources
+    except ImportError:
+        raise ReconciliationError(
+            "recording_sources module is not available"
+        ) from None
+    try:
+        candidates = recording_sources.load_supplemental(
+            music_path=music_library_path,
+            itunes_cache=itunes_cache,
+        )
+    except Exception:
+        raise ReconciliationError(
+            "recording_sources.load_supplemental failed"
+        ) from None
+    if not isinstance(candidates, list):
+        raise ReconciliationError(
+            "recording_sources supplemental candidates must be a list"
+        )
+    return candidates
+
+
 def make_resolver(candidates: list[dict[str, Any]]) -> Any:
     """Construct recording_identity.Resolver(candidates)."""
     try:
@@ -131,8 +160,8 @@ def build_query(event: dict[str, Any]) -> dict[str, Any]:
 
     The query carries the full media duration (not the possibly partial play
     duration), the exact observed title/album without remix stripping, and the
-    row's item type. Missing media duration is represented as 0 so upstream
-    matching cannot treat an absent length as a valid duration match.
+    row's item type. Missing media duration is kept as None so upstream
+    matching treats an absent length as unknown rather than a 0 ms conflict.
     """
     media_ms = _positive_int(event.get("media_duration_ms"))
     query = {
@@ -140,7 +169,7 @@ def build_query(event: dict[str, Any]) -> dict[str, Any]:
         "artist": _clean_optional(event.get("artist")),
         "album": _clean_optional(event.get("album")),
         "genre": _clean_optional(event.get("genre")),
-        "duration_ms": media_ms if media_ms is not None else 0,
+        "duration_ms": media_ms,
         "isrc": None,
         "catalog_id": None,
         "source": None,
@@ -794,6 +823,11 @@ def run_reconciliation(
     oct28_date: str = OCT28_DATE,
 ) -> dict[str, Any]:
     candidates = load_candidates(Path(input_path))
+    if music_library_path is not None or itunes_cache is not None:
+        candidates = candidates + load_supplemental(
+            music_library_path=music_library_path,
+            itunes_cache=itunes_cache,
+        )
     resolver = make_resolver(candidates)
     reconciler = Reconciler(resolver, oct28_date=oct28_date)
     _payload, dashboard_report = dashboard.analyze_export(

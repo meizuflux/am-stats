@@ -282,6 +282,7 @@ def _play_activity(path: Path) -> list[dict[str, Any]]:
                     "Play Activity CSV missing required columns: " + ", ".join(missing)
                 )
             width = len(header)
+            i_event = index.get("Event Type")
             i_item = index["Item Type"]
             i_media = index["Media Type"]
             i_title = index["Song Name"]
@@ -292,6 +293,8 @@ def _play_activity(path: Path) -> list[dict[str, Any]]:
                     raise RecordingSourcesError(
                         f"Malformed Play Activity CSV row {reader.line_num}"
                     )
+                if i_event is not None and row[i_event].strip() != "PLAY_END":
+                    continue
                 if row[i_item].strip() != "ITUNES_STORE_CONTENT":
                     continue
                 if row[i_media].strip() != "AUDIO":

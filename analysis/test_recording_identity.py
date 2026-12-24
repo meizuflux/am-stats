@@ -88,34 +88,43 @@ class ConfirmTests(unittest.TestCase):
         self.assertIn("isrc:exact_match", result["evidence"])
         self.assertIn("duration:within_1000ms", result["evidence"])
 
-    def test_metadata_only_with_single_valid_isrc_confirmed(self):
+    def test_metadata_only_with_single_valid_isrc_is_probable_not_confirmed(self):
         result = Resolver([candidate()]).resolve(query())
-        self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(result["recording_key"], ISRC_A)
-        self.assertIn("isrc:corroborated_by_metadata", result["evidence"])
+        self.assertEqual(result["status"], "probable")
+        self.assertIsNone(result["recording_key"])
+        self.assertEqual(result["reason"], "metadata_only")
+        self.assertIn("isrc:uncorroborated_by_query", result["evidence"])
 
     def test_duration_tolerance_boundary_and_case_whitespace(self):
         resolver = Resolver([candidate()])
-        ok = resolver.resolve(query(duration_ms=211000, title="  song   one "))
+        ok = resolver.resolve(query(duration_ms=211000, title="  song   one ", isrc=ISRC_A))
         self.assertEqual(ok["status"], "confirmed")
-        over = resolver.resolve(query(duration_ms=211001))
+        self.assertEqual(ok["recording_key"], ISRC_A)
+        over = resolver.resolve(query(duration_ms=211001, isrc=ISRC_A))
         self.assertEqual(over["status"], "unresolved")
         self.assertEqual(over["reason"], "duration_conflict")
 
-    def test_query_genre_and_artist_preserved_not_overridden(self):
+    def test_query_genre_and_artist_preserved_and_conflict_blocks_confirm(self):
         resolver = Resolver([candidate(genre="Catalog Pop")])
-        result = resolver.resolve(query(genre="My Genre"))
-        self.assertEqual(result["status"], "confirmed")
-        self.assertEqual(result["genre"], "My Genre")
-        self.assertEqual(result["artist"], "Artist A")
-        self.assertIn("genre:preserved_query", result["evidence"])
+        conflict = resolver.resolve(query(genre="My Genre", isrc=ISRC_A))
+        self.assertEqual(conflict["status"], "unresolved")
+        self.assertEqual(conflict["reason"], "genre_conflict")
+        self.assertEqual(conflict["genre"], "My Genre")
+        self.assertEqual(conflict["artist"], "Artist A")
+        self.assertIsNone(conflict["recording_key"])
+        self.assertIn("conflict:genre", conflict["evidence"])
+        self.assertIn("genre:preserved_query", conflict["evidence"])
+        agree = resolver.resolve(query(genre="catalog pop", isrc=ISRC_A))
+        self.assertEqual(agree["status"], "confirmed")
+        self.assertEqual(agree["genre"], "catalog pop")
+        self.assertEqual(agree["recording_key"], ISRC_A)
 
     def test_multiple_catalog_ids_same_corroborated_isrc_confirmed(self):
         candidates = [
             candidate(catalog_id="1001"),
             candidate(catalog_id="1002", source="other"),
         ]
-        result = Resolver(candidates).resolve(query())
+        result = Resolver(candidates).resolve(query(isrc=ISRC_A))
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(result["recording_key"], ISRC_A)
 
@@ -124,9 +133,30 @@ class ConfirmTests(unittest.TestCase):
             candidate(album="Album One (Deluxe Edition)", isrc=ISRC_B, catalog_id="2002"),
             candidate(album="Album One", isrc=ISRC_A, catalog_id="1001"),
         ]
-        result = Resolver(candidates).resolve(query())
+        result = Resolver(candidates).resolve(query(isrc=ISRC_A))
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(result["recording_key"], ISRC_A)
+
+    def test_structural_item_types_rejected(self):
+        resolver = Resolver([candidate()])
+        for item_type in (
+            "AGGREGATE_NON_CATALOG_PLAY_TIME",
+            "STREAM",
+            "TIMED_METADATA_PING",
+            "UNKNOWN_NON_CATALOG",
+        ):
+            with self.subTest(item_type=item_type):
+                result = resolver.resolve(query(isrc=ISRC_A, item_type=item_type))
+                self.assertEqual(result["status"], "unresolved")
+                self.assertEqual(result["reason"], "noncatalog")
+                self.assertIsNone(result["recording_key"])
+
+    def test_zero_duration_treated_as_unknown(self):
+        resolver = Resolver([candidate(duration_ms=210000)])
+        res = resolver.resolve(query(isrc=ISRC_A, duration_ms=0))
+        self.assertEqual(res["status"], "confirmed")
+        self.assertEqual(res["recording_key"], ISRC_A)
+        self.assertIn("duration:unavailable", res["evidence"])
 
 
 class NegativeAndConflictTests(unittest.TestCase):
@@ -385,20 +415,20 @@ class NonCatalogAndFixtureTests(unittest.TestCase):
                 candidate(genre="Rock", catalog_id="1"),
                 candidate(genre="Jazz", catalog_id="2"),
             ]
-        ).resolve(query())
+        ).resolve(query(isrc=ISRC_A))
         self.assertEqual(conflict["status"], "confirmed")
         self.assertIsNone(conflict["genre"])
         self.assertIn("genre:conflict", conflict["evidence"])
 
     def test_malformed_candidates_ignored(self):
         resolver = Resolver([None, "bad", {}, candidate()])
-        result = resolver.resolve(query())
+        result = resolver.resolve(query(isrc=ISRC_A))
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(result["recording_key"], ISRC_A)
 
     def test_boolean_and_negative_durations_ignored(self):
         resolver = Resolver([candidate(duration_ms=True)])
-        result = resolver.resolve(query(duration_ms=-5))
+        result = resolver.resolve(query(duration_ms=-5, isrc=ISRC_A))
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(result["recording_key"], ISRC_A)
 

@@ -505,6 +505,27 @@ class RecordingSourcesTests(unittest.TestCase):
                 with self.assertRaises(recording_sources.RecordingSourcesError):
                     recording_sources.load_supplemental(itunes_cache=bad_cache)
 
+    def test_play_activity_filters_to_play_end_when_column_present(self) -> None:
+        write_play_csv(
+            self.activity / recording_sources.PLAY_ACTIVITY_CSV,
+            [
+                "Event Type",
+                "Item Type",
+                "Media Type",
+                "Song Name",
+                "Album Name",
+                "Media Duration In Milliseconds",
+            ],
+            [
+                ["PLAY_END", "ITUNES_STORE_CONTENT", "AUDIO", "Kept Song", "Alb", "200000"],
+                ["PLAY_START", "ITUNES_STORE_CONTENT", "AUDIO", "Start Song", "Alb", "200000"],
+                ["LYRICS_VIEW", "ITUNES_STORE_CONTENT", "AUDIO", "Lyrics Song", "Alb", "200000"],
+            ],
+        )
+        candidates = recording_sources.load_candidates(self.root)
+        titles = [row["title"] for row in candidates]
+        self.assertEqual(titles, ["Kept Song"])
+
 
 if __name__ == "__main__":
     unittest.main()

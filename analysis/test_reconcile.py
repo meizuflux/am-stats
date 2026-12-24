@@ -335,7 +335,7 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(remix["album"], "Remix Album")
         self.assertEqual(remix["duration_ms"], 190000)
         no_duration = by_title["Unresolved No Duration"]
-        self.assertEqual(no_duration["duration_ms"], 0)
+        self.assertIsNone(no_duration["duration_ms"])
         self.assertIsNone(no_duration["item_type"])
         known_artist_missing_genre = by_title["Known Artist Missing Genre"]
         self.assertEqual(
@@ -645,6 +645,39 @@ class ReconcileTest(unittest.TestCase):
         self.assertIsNone(query["isrc"])
         self.assertIsNone(query["catalog_id"])
         self.assertIsNone(query["source"])
+
+    def test_run_reconciliation_wires_load_supplemental(self) -> None:
+        supplemental_calls: list[tuple[object, object]] = []
+        supplemental_row = {
+            "title": "Supplement Song",
+            "artist": "Supplement Artist",
+            "album": "Supplement Album",
+            "genre": "Electronic",
+            "duration_ms": 210000,
+            "isrc": "USZZZ2600099",
+            "catalog_id": "9001",
+            "source": "music_library",
+        }
+
+        def fake_load_supplemental(*, music_path=None, itunes_cache=None):
+            supplemental_calls.append((music_path, itunes_cache))
+            return [dict(supplemental_row)]
+
+        music_path = self.root / "music.json"
+        music_path.write_text(
+            json.dumps({"schemaVersion": 1, "tracks": []}), encoding="utf-8"
+        )
+        self.fake.sources_module.load_supplemental = fake_load_supplemental
+        with self.fake.patch():
+            result = reconcile.run_reconciliation(
+                self.fixture,
+                self.output,
+                music_library_path=music_path,
+            )
+        self.assertEqual(supplemental_calls, [(music_path, None)])
+        seen = self.fake.candidates_seen[0]
+        self.assertEqual(len(seen), len(FAKE_CANDIDATES) + 1)
+        self.assertEqual(result["document"]["provenance"]["candidateCount"], 5)
 
 
 if __name__ == "__main__":

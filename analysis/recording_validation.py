@@ -807,7 +807,7 @@ def build_synthetic_fixture() -> dict[str, Any]:
         "isrc": None,
         "catalog_id": None,
         "source": None,
-        "item_type": "stream",
+        "item_type": "ITUNES_STORE_CONTENT",
     }
 
     def case(
@@ -887,9 +887,9 @@ def build_synthetic_fixture() -> dict[str, Any]:
             "isrc": "NOT-AN-ISRC",
         },
         {
-            "status_in": ["probable", "ambiguous"],
+            "status": "unresolved",
             "artist": "Sable Choir",
-            "genre": "Indie Folk",
+            "genre": None,
             "recording_key": None,
         },
         mask_fields=["catalog_id", "source"],
@@ -900,7 +900,7 @@ def build_synthetic_fixture() -> dict[str, Any]:
         {
             "title": "Glass Garden",
             "artist": "Mira Sol",
-            "genre": "Known Genre",
+            "genre": "Dream Pop",
             "album": "Greenhouse",
             "duration_ms": 203000,
             "isrc": "USEEE2600007",
@@ -908,7 +908,7 @@ def build_synthetic_fixture() -> dict[str, Any]:
         {
             "status": "confirmed",
             "artist": "Mira Sol",
-            "genre": "Known Genre",
+            "genre": "Dream Pop",
             "recording_key_isrc": "USEEE2600007",
         },
         mask_fields=["catalog_id", "source"],

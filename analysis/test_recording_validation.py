@@ -56,7 +56,18 @@ class MockResolver:
     def resolve(self, query: dict[str, object]) -> dict[str, object]:
         known_artist = query.get("artist") if isinstance(query.get("artist"), str) and str(query.get("artist")).strip() else None
         known_genre = query.get("genre") if isinstance(query.get("genre"), str) and str(query.get("genre")).strip() else None
-        query_isrc = rv.normalize_isrc(query.get("isrc"))
+        query_isrc_raw = query.get("isrc")
+        if isinstance(query_isrc_raw, str) and query_isrc_raw.strip():
+            query_isrc = rv.normalize_isrc(query_isrc_raw)
+            if query_isrc is None:
+                return self._response(
+                    "unresolved",
+                    artist=known_artist,
+                    genre=known_genre,
+                    reason="invalid_isrc",
+                )
+        else:
+            query_isrc = None
 
         if query_isrc is not None:
             isrc_matches = [
@@ -74,6 +85,19 @@ class MockResolver:
                         artist=known_artist,
                         genre=known_genre,
                         reason="isrc_title_conflict",
+                    )
+                candidate_genre = candidate.get("genre")
+                if (
+                    known_genre is not None
+                    and isinstance(candidate_genre, str)
+                    and candidate_genre.strip()
+                    and _norm_text(candidate_genre) != _norm_text(known_genre)
+                ):
+                    return self._response(
+                        "unresolved",
+                        artist=known_artist,
+                        genre=known_genre,
+                        reason="genre_conflict",
                     )
                 return self._response(
                     "confirmed",
@@ -179,7 +203,7 @@ def _minimal_query(**overrides: object) -> dict[str, object]:
         "isrc": "USAAA2600001",
         "catalog_id": "cat-one",
         "source": "library",
-        "item_type": "stream",
+        "item_type": "ITUNES_STORE_CONTENT",
     }
     query.update(overrides)
     return query

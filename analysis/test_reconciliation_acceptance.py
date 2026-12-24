@@ -313,7 +313,13 @@ def _write_synthetic_music_snapshot(path: Path, tracks: list[dict[str, Any]]) ->
 
 def _write_synthetic_itunes_cache(path: Path, entries: dict[str, dict[str, Any]]) -> Path:
     path.write_text(
-        json.dumps({"schemaVersion": 1, "entries": entries}),
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "provider": "itunes-lookup",
+                "entries": entries,
+            }
+        ),
         encoding="utf-8",
     )
     return path
@@ -418,9 +424,6 @@ class _CompliantMockResolver:
         chosen = matches[0]
         out_artist = artist if artist is not None else chosen.get("artist")
         out_genre = genre if genre is not None else chosen.get("genre")
-        if len(isrcs) == 1 and q_artist and q_dur and q_dur > 0 and isinstance(chosen.get("duration_ms"), int):
-            isrc_val = next(iter(isrcs))
-            return self._out("confirmed", out_artist, out_genre, f"isrc:{isrc_val}", "isrc_corroborated", ["exact_metadata"])
         return self._out("probable", out_artist, out_genre, None, "metadata_probable", ["exact_title_album"])
 
     @staticmethod
@@ -800,9 +803,10 @@ class RecordingSourcesAcceptanceTest(unittest.TestCase):
             cache = _write_synthetic_itunes_cache(
                 Path(tmp) / "itunes.json",
                 {
-                    "us:999000111222": {
-                        "country": "us",
-                        "identifier": "999000111222",
+                    "itunes-lookup:us:999000111222": {
+                        "provider": "itunes-lookup",
+                        "scope": "us",
+                        "catalogId": "999000111222",
                         "status": "ok",
                         "attributes": {
                             "trackId": "999000111222",
@@ -815,9 +819,10 @@ class RecordingSourcesAcceptanceTest(unittest.TestCase):
                             "primaryGenreName": "Synthpop",
                         },
                     },
-                    "gb:999000111444": {
-                        "country": "gb",
-                        "identifier": "999000111444",
+                    "itunes-lookup:gb:999000111444": {
+                        "provider": "itunes-lookup",
+                        "scope": "gb",
+                        "catalogId": "999000111444",
                         "status": "ok",
                         "attributes": {
                             "trackId": "999000111444",
@@ -836,7 +841,10 @@ class RecordingSourcesAcceptanceTest(unittest.TestCase):
             self.assertIsInstance(rows, list)
             for row in rows:
                 self.assertEqual(validate_candidate_schema(row), [])
+            sources = {row["source"] for row in rows}
+            self.assertEqual(sources, {"music_library", "itunes_lookup_us"})
             titles = {row["title"] for row in rows}
+            self.assertIn("Synth Track One", titles)
             self.assertNotIn("Wrong Storefront Track", titles)
 
 
@@ -907,39 +915,25 @@ class RecordingValidationAcceptanceTest(unittest.TestCase):
 
     def test_cli_outputs_aggregate_only_on_synthetic_export(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = _write_synthetic_export(
-                Path(tmp),
-                tracks=[
-                    {
-                        "Title": "Synth Track One",
-                        "Artist": "Synth Artist Alpha",
-                        "Album": "Synth Album One",
-                        "Genre": "Synthpop",
-                        "Track Duration": 200_000,
-                        "Apple Music Track Identifier": 999000111222,
-                    }
-                ],
-                play_rows=[
-                    {
-                        "Event Type": "PLAY_END",
-                        "Media Type": "AUDIO",
-                        "Event Start Timestamp": "2024-10-28T12:00:00Z",
-                        "UTC Offset In Seconds": "0",
-                        "Play Duration Milliseconds": "120000",
-                        "Media Duration In Milliseconds": "200000",
-                        "Song Name": "Synth Track One",
-                        "Album Name": "Synth Album One",
-                        "Item Type": "ITUNES_STORE_CONTENT",
-                    }
-                ],
-                daily_rows=[],
-            )
+            fixture = recording_validation.build_synthetic_fixture()
+            fixture_path = Path(tmp) / "validation_fixture.json"
+            fixture_path.write_text(json.dumps(fixture), encoding="utf-8")
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = recording_validation.main(["--input", str(root)])
-            self.assertIn(rc, (0, None))
+                rc = recording_validation.main(["--input", str(fixture_path), "--strict"])
+            self.assertEqual(rc, 0)
             stdout = buf.getvalue()
-            for secret in SENTINEL_SECRETS:
+            payload = json.loads(stdout)
+            self.assertEqual(payload["overall"]["contract_violation_cases"], 0)
+            self.assertEqual(payload["overall"]["false_merges"], 0)
+            self.assertEqual(payload["overall"]["correct"], payload["total_cases"])
+            fixture_secrets = {
+                value
+                for row in fixture["candidates"]
+                for field in ("title", "artist", "album", "isrc", "catalog_id")
+                if isinstance((value := row.get(field)), str) and value
+            }
+            for secret in (*SENTINEL_SECRETS, *sorted(fixture_secrets)):
                 self.assertNotIn(secret, stdout, f"validation stdout leaked {secret!r}")
 
 
