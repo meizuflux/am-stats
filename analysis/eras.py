@@ -4,8 +4,14 @@
 Pre-specified protocol (rules fixed before inspecting real-data outcomes)
 ------------------------------------------------------------------------
 * Input is the validated common segment table (``events.load_events``) and
-  conservative reconstructed plays (``sessions.reconstruct``).  The frozen
-  event totals are checked against 172,949 segments / 13,280,322,659 ms.
+  conservative reconstructed plays (``sessions.reconstruct``).  Normal runs
+  check input-to-output conservation for whatever segment table is supplied
+  (input -> reconstructed plays -> eligible plays -> weekly aggregates ->
+  modeled blocks); they do not assume the historical export size.  The frozen
+  historical totals (172,949 segments / 13,280,322,659 ms) are checked only
+  when ``--strict-baseline`` is explicitly requested.  Conservation of the
+  caller-supplied table cannot establish that the upstream export itself is
+  complete or untruncated.
 * Plays containing a segment > 24 h are excluded from all analyses and
   reported as a structural anomaly.  Local week/date assignment uses the
   recorded UTC offset of the play's first segment (no timezone database).
@@ -206,6 +212,8 @@ class BlockSelection:
     observed_weeks: int
     supported_weeks: int
     unsupported_weeks: int
+    unsupported_plays: int = 0
+    unsupported_duration_ms: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -214,14 +222,28 @@ class BlockSelection:
 
 def validate_events(
     segment_list: Sequence[Any],
-    expected_segments: int = EXPECTED_SEGMENTS,
-    expected_recorded_ms: int = EXPECTED_RECORDED_MS,
+    expected_segments: int | None = None,
+    expected_recorded_ms: int | None = None,
 ) -> dict[str, Any]:
-    """Reconcile loaded segment count and recorded duration with frozen totals."""
+    """Compare loaded segment totals with explicitly supplied expected totals.
+
+    Expected values are optional.  Passing only the actual totals is not a
+    baseline check and makes no claim about source completeness.
+    """
     actual_segments = len(segment_list)
     actual_ms = sum(int(seg.duration_ms) for seg in segment_list)
-    seg_delta = actual_segments - expected_segments
-    ms_delta = actual_ms - expected_recorded_ms
+    seg_delta = (
+        actual_segments - expected_segments
+        if expected_segments is not None
+        else None
+    )
+    ms_delta = (
+        actual_ms - expected_recorded_ms
+        if expected_recorded_ms is not None
+        else None
+    )
+    seg_ok = seg_delta is None or seg_delta == 0
+    ms_ok = ms_delta is None or ms_delta == 0
     return {
         "expected_segments": expected_segments,
         "actual_segments": actual_segments,
@@ -229,8 +251,164 @@ def validate_events(
         "expected_recorded_ms": expected_recorded_ms,
         "actual_recorded_ms": actual_ms,
         "recorded_ms_delta": ms_delta,
-        "matches": seg_delta == 0 and ms_delta == 0,
+        "matches": seg_ok and ms_ok,
+        "baseline_checked": (
+            expected_segments is not None or expected_recorded_ms is not None
+        ),
     }
+
+
+def validate_baseline(
+    segment_list: Sequence[Any],
+    expected_segments: int = EXPECTED_SEGMENTS,
+    expected_recorded_ms: int = EXPECTED_RECORDED_MS,
+) -> dict[str, Any]:
+    """Explicit opt-in regression check against frozen historical totals."""
+    result = validate_events(
+        segment_list,
+        expected_segments=expected_segments,
+        expected_recorded_ms=expected_recorded_ms,
+    )
+    result["mode"] = "baseline"
+    return result
+
+
+def _check(
+    name: str, expected: int, actual: int, unit: str
+) -> dict[str, Any]:
+    return {
+        "check": name,
+        "expected": int(expected),
+        "actual": int(actual),
+        "delta": int(actual) - int(expected),
+        "unit": unit,
+        "ok": int(actual) == int(expected),
+    }
+
+
+def _conservation_checks(
+    extraction: Mapping[str, Any],
+    records: Sequence[PlayRecord],
+    weekly: Sequence[WeekAggregate],
+) -> list[dict[str, Any]]:
+    """Derive conservation checks across each eras.py transformation."""
+    input_segments = int(extraction["input_segments"])
+    input_ms = int(extraction["input_recorded_ms"])
+    reconstructed_segments = int(extraction["reconstructed_segments"])
+    reconstructed_plays = int(extraction["reconstructed_plays"])
+    reconstructed_ms = int(extraction["reconstructed_recorded_ms"])
+    eligible_plays = int(extraction["eligible_plays"])
+    eligible_ms = int(extraction["eligible_recorded_ms"])
+    over_plays = int(extraction["over_24h_plays"])
+    over_ms = int(extraction["over_24h_ms"])
+    weekly_plays = sum(int(w.plays) for w in weekly)
+    weekly_ms = sum(int(w.duration_ms) for w in weekly)
+    weekly_artist_ms = sum(
+        sum(int(v) for v in w.artist_weights.values()) for w in weekly
+    )
+    weekly_genre_ms = sum(
+        sum(int(v) for v in w.genre_weights.values()) for w in weekly
+    )
+    return [
+        _check(
+            "input_to_reconstructed_segments",
+            input_segments,
+            reconstructed_segments,
+            "segments",
+        ),
+        _check(
+            "input_to_reconstructed_duration",
+            input_ms,
+            reconstructed_ms,
+            "ms",
+        ),
+        _check(
+            "reconstructed_to_eligible_and_excluded_plays",
+            reconstructed_plays,
+            eligible_plays + over_plays,
+            "plays",
+        ),
+        _check(
+            "reconstructed_to_eligible_and_excluded_duration",
+            reconstructed_ms,
+            eligible_ms + over_ms,
+            "ms",
+        ),
+        _check(
+            "eligible_records_duration",
+            eligible_ms,
+            sum(int(r.duration_ms) for r in records),
+            "ms",
+        ),
+        _check("eligible_plays_to_weekly", eligible_plays, weekly_plays, "plays"),
+        _check("eligible_duration_to_weekly", eligible_ms, weekly_ms, "ms"),
+        _check("weekly_duration_to_artist_weights", weekly_ms, weekly_artist_ms, "ms"),
+        _check("weekly_duration_to_genre_weights", weekly_ms, weekly_genre_ms, "ms"),
+    ]
+
+
+def _format_check_failures(checks: Iterable[Mapping[str, Any]]) -> str:
+    parts: list[str] = []
+    for check in checks:
+        if check["ok"]:
+            continue
+        parts.append(
+            f"{check['check']}: actual {check['actual']} vs expected "
+            f"{check['expected']} {check['unit']} (delta {check['delta']:+d})"
+        )
+    return "; ".join(parts)
+
+
+def _conservation_ok(checks: Sequence[Mapping[str, Any]]) -> bool:
+    return all(check["ok"] for check in checks)
+
+
+def _primary_conservation_checks(
+    weekly: Sequence[WeekAggregate], primary: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """Check weekly totals partition into modeled eras, suppressed and sparse weeks."""
+    weekly_plays = sum(int(w.plays) for w in weekly)
+    weekly_ms = sum(int(w.duration_ms) for w in weekly)
+    cov = primary["coverage"]
+    blocks_plays = sum(int(b["plays"]) for b in primary["blocks"])
+    blocks_ms = sum(int(b["duration_ms"]) for b in primary["blocks"])
+    suppressed_plays = sum(int(b["plays"]) for b in cov["suppressed_blocks"])
+    suppressed_ms = sum(int(b["duration_ms"]) for b in cov["suppressed_blocks"])
+    checks = [
+        _check(
+            "weekly_to_primary_partition_plays",
+            weekly_plays,
+            blocks_plays
+            + suppressed_plays
+            + int(cov.get("unsupported_plays", 0)),
+            "plays",
+        ),
+        _check(
+            "weekly_to_primary_partition_duration",
+            weekly_ms,
+            blocks_ms
+            + suppressed_ms
+            + int(cov.get("unsupported_duration_ms", 0)),
+            "ms",
+        ),
+    ]
+    era_plays = sum(
+        int(era["plays"])
+        for block in primary["blocks"]
+        for era in block.get("eras", [])
+    )
+    era_ms = sum(
+        int(era["duration_ms"])
+        for block in primary["blocks"]
+        for era in block.get("eras", [])
+    )
+    checks.append(
+        _check("primary_blocks_to_eras_plays", blocks_plays, era_plays, "plays")
+    )
+    checks.append(
+        _check("primary_blocks_to_eras_duration", blocks_ms, era_ms, "ms")
+    )
+    return checks
 
 
 def _local_date(start_ms: int, offset_s: int) -> date:
@@ -255,6 +433,7 @@ def extract_records(
         "input_segments": len(segment_list),
         "input_recorded_ms": sum(int(s.duration_ms) for s in segment_list),
         "reconstructed_plays": len(plays),
+        "reconstructed_segments": sum(len(p.segments) for p in plays),
         "reconstructed_recorded_ms": sum(
             int(s.duration_ms) for p in plays for s in p.segments
         ),
@@ -442,9 +621,12 @@ def select_blocks(
     min_plays = config.min_week_plays if min_week_plays is None else min_week_plays
     weeks = sorted(weekly, key=lambda w: w.week_start)
     supported: list[WeekAggregate] = []
+    unsupported: list[WeekAggregate] = []
     for w in weeks:
         if w.plays >= min_plays and w.duration_ms >= min_dur:
             supported.append(w)
+        else:
+            unsupported.append(w)
     raw_blocks: list[list[WeekAggregate]] = []
     for w in supported:
         if raw_blocks:
@@ -474,7 +656,9 @@ def select_blocks(
         suppressed=suppressed,
         observed_weeks=len(weeks),
         supported_weeks=len(supported),
-        unsupported_weeks=len(weeks) - len(supported),
+        unsupported_weeks=len(unsupported),
+        unsupported_plays=sum(int(w.plays) for w in unsupported),
+        unsupported_duration_ms=sum(int(w.duration_ms) for w in unsupported),
     )
 
 
@@ -1796,6 +1980,8 @@ def analyze_aggregates(
             "unsupported_weeks": selection.unsupported_weeks,
             "analyzed_blocks": len(selection.blocks),
             "suppressed_blocks": selection.suppressed,
+            "unsupported_plays": selection.unsupported_plays,
+            "unsupported_duration_ms": selection.unsupported_duration_ms,
         },
         "penalty_map": penalty_map_out,
         "blocks": blocks_out,
@@ -1880,9 +2066,23 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     lines.append("")
     lines.append("| Metric | Value |")
     lines.append("|---|---:|")
-    lines.append(f"| Segments (expected / actual / delta) | {val['expected_segments']:,} / {val['actual_segments']:,} / {val['segments_delta']:+,} |")
-    lines.append(f"| Recorded ms (expected / actual / delta) | {val['expected_recorded_ms']:,} / {val['actual_recorded_ms']:,} / {val['recorded_ms_delta']:+,} |")
-    lines.append(f"| Totals match frozen baseline | {'yes' if val['matches'] else 'NO'} |")
+    mode = val.get("mode", "baseline")
+    if mode == "baseline":
+        lines.append(f"| Segments (expected / actual / delta) | {val['expected_segments']:,} / {val['actual_segments']:,} / {val['segments_delta']:+,} |")
+        lines.append(f"| Recorded ms (expected / actual / delta) | {val['expected_recorded_ms']:,} / {val['actual_recorded_ms']:,} / {val['recorded_ms_delta']:+,} |")
+        lines.append(f"| Totals match historical frozen baseline | {'yes' if val['matches'] else 'NO'} |")
+    else:
+        lines.append(f"| Input segments | {val['actual_segments']:,} |")
+        lines.append(f"| Input recorded ms | {val['actual_recorded_ms']:,} |")
+        lines.append(f"| Input-to-output conservation | {'passed' if val['matches'] else 'FAILED'} |")
+    cons = val.get("conservation")
+    if isinstance(cons, dict) and isinstance(cons.get("checks"), list):
+        failed = [c for c in cons["checks"] if not c.get("ok")]
+        lines.append(
+            f"| Conservation checks ({len(cons['checks'])} total) | "
+            f"{'all passed' if not failed else str(len(failed)) + ' failed'} |"
+        )
+    lines.append("| Source completeness | caller-supplied segment table only; upstream export truncation is not detected |")
     ex = report["extraction"]
     lines.append(f"| Reconstructed plays | {ex['reconstructed_plays']:,} |")
     lines.append(f"| Eligible plays (excluding >24 h) | {ex['eligible_plays']:,} |")
@@ -2095,19 +2295,30 @@ def run_analysis(
     config: EraConfig | None = None,
     *,
     include_sensitivity: bool = True,
+    require_baseline: bool = False,
 ) -> dict[str, Any]:
     """Full analysis from loaded events to JSON-serializable report."""
     cfg = config or EraConfig()
-    validation = validate_events(segment_list)
-    if not validation["matches"] and len(segment_list) > 1000:
-        # Real-data contract: fail loudly instead of silently analyzing a changed table.
-        raise ErasError(
-            "event totals do not match frozen baseline: "
-            f"segments {validation['actual_segments']} vs {validation['expected_segments']}, "
-            f"ms {validation['actual_recorded_ms']} vs {validation['expected_recorded_ms']}"
-        )
     records, extraction = extract_records(segment_list)
     weekly = build_weekly(records)
+    conservation_checks = _conservation_checks(extraction, records, weekly)
+    baseline = validate_baseline(segment_list) if require_baseline else None
+    failures: list[str] = []
+    if not _conservation_ok(conservation_checks):
+        failures.append(
+            "event conservation check failed: "
+            + _format_check_failures(conservation_checks)
+        )
+    if baseline is not None and not baseline["matches"]:
+        failures.append(
+            "event totals do not match historical frozen baseline: "
+            f"segments actual {baseline['actual_segments']} expected "
+            f"{baseline['expected_segments']} (delta {baseline['segments_delta']:+d}), "
+            f"ms actual {baseline['actual_recorded_ms']} expected "
+            f"{baseline['expected_recorded_ms']} (delta {baseline['recorded_ms_delta']:+d})"
+        )
+    if failures:
+        raise ErasError("; ".join(failures))
     labels = _track_label_map(weekly)
     primary = analyze_aggregates(
         weekly,
@@ -2122,6 +2333,12 @@ def run_analysis(
     )
     primary_boundaries = {b["start_monday"] for b in primary["boundaries"]}
     primary_penalties = primary["penalty_map"]
+    conservation_checks.extend(_primary_conservation_checks(weekly, primary))
+    if not _conservation_ok(conservation_checks):
+        raise ErasError(
+            "event conservation check failed: "
+            + _format_check_failures(conservation_checks)
+        )
 
     sensitivities: list[dict[str, Any]] = []
     if include_sensitivity:
@@ -2219,8 +2436,21 @@ def run_analysis(
         "Bootstrap sign p-values are approximate descriptive uncertainty measures; BH q-values control each driver family separately, while sensitivity runs are not a formal multiple-testing family.",
         "Boundary stability block-resamples weeks within each detected era (era order preserved) and compares week-index boundaries; exact and +/-1-week recovery are reported. It measures within-era sampling stability, not alternative era definitions. Confidence labels are a pre-specified heuristic, not calibrated error rates.",
         "The validated Event interface exposes opaque track keys rather than display names; representative tracks are safely linked only when a track maps to one artist and are shown as local pseudonyms.",
+        "Input-to-output conservation validates the segment table supplied to this analysis; it cannot detect rows omitted or truncated upstream in the export or event loader. Historical frozen totals are enforced only with explicit --strict-baseline and are not a completeness claim for other exports.",
         "Sparse blocks (<6 supported weeks) and unsupported weeks at edges are suppressed rather than forced into eras; small early strata may have no detectable eras.",
     ]
+    conservation = {
+        "ok": _conservation_ok(conservation_checks),
+        "checks": conservation_checks,
+    }
+    if baseline is not None:
+        validation = dict(baseline)
+        validation["matches"] = bool(baseline["matches"] and conservation["ok"])
+    else:
+        validation = validate_events(segment_list)
+        validation["mode"] = "conservation"
+        validation["matches"] = conservation["ok"]
+    validation["conservation"] = conservation
     report = {
         "schema_version": SCHEMA_VERSION,
         "module": "eras",
@@ -2252,6 +2482,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output-prefix", default=DEFAULT_OUTPUT_PREFIX)
     parser.add_argument("--seed", type=int, default=EraConfig.seed)
     parser.add_argument("--skip-sensitivity", action="store_true")
+    parser.add_argument(
+        "--strict-baseline",
+        action="store_true",
+        help="Require the historical frozen export totals (172,949 segments / 13,280,322,659 ms).",
+    )
     args = parser.parse_args(argv)
     prefix = Path(args.output_prefix)
     json_path = prefix.with_suffix(".json")
@@ -2286,6 +2521,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "output_prefix": str(args.output_prefix),
                     "seed": args.seed,
                     "skip_sensitivity": bool(args.skip_sensitivity),
+                    "strict_baseline": bool(args.strict_baseline),
                 },
                 modules=modules,
             )
@@ -2302,7 +2538,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         segment_list = event_cache.load_events(Path(args.input))
         cfg = EraConfig(seed=args.seed)
         report = run_analysis(
-            segment_list, cfg, include_sensitivity=not args.skip_sensitivity
+            segment_list,
+            cfg,
+            include_sensitivity=not args.skip_sensitivity,
+            require_baseline=args.strict_baseline,
         )
         json_text = json.dumps(report, indent=2, sort_keys=False) + "\n"
         md_text = render_markdown(report)
@@ -2314,8 +2553,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         boundaries = ", ".join(b["start_monday"] for b in prim["boundaries"]) or "none"
         stdout_text = "\n".join(
             [
-                f"validation: segments {val['actual_segments']}/{val['expected_segments']} "
-                f"ms {val['actual_recorded_ms']}/{val['expected_recorded_ms']} matches={val['matches']}",
+                f"validation: segments {val['actual_segments']} "
+                f"ms {val['actual_recorded_ms']} mode={val.get('mode', 'baseline')} "
+                f"conservation={val.get('conservation', {}).get('ok')} matches={val['matches']}",
                 f"eligible plays={report['extraction']['eligible_plays']} "
                 f"excluded_over_24h={report['extraction']['over_24h_plays']}",
                 f"primary duration artist eras={prim['era_count']} blocks={len(prim['blocks'])} "

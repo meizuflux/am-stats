@@ -3,6 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import os
+import tempfile
 from collections import defaultdict
 from datetime import date, timedelta
 import math
@@ -11,6 +16,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import eras  # noqa: E402
@@ -116,6 +122,39 @@ def planted_weekly(n_weeks=48, boundary=24, start=MONDAY):
             )
         )
     return weeks
+
+
+def synthetic_export(weeks: int = 48, per_week: int = 16, duration_ms: int = 120_000):
+    """Flat standalone segments over weekly buckets with a planted artist shift."""
+    base = 1_736_121_600_000  # 2025-01-06T00:00:00Z (Monday)
+    segments = []
+    row = 0
+    for week in range(weeks):
+        week_start = base + week * 7 * 86_400_000
+        for idx in range(per_week):
+            if week < weeks // 2:
+                artist = "ArtistA" if idx < max(1, (per_week * 3) // 4) else "ArtistB"
+            else:
+                artist = "ArtistC" if idx < max(1, (per_week * 3) // 4) else "ArtistB"
+            segments.append(
+                types.SimpleNamespace(
+                    row=row,
+                    start_ms=week_start + idx * (duration_ms + 1000),
+                    duration_ms=duration_ms,
+                    offset_s=0,
+                    device="dev1",
+                    track=f"track-{artist}",
+                    context="ALBUM",
+                    end_reason="NATURAL_END_OF_TRACK",
+                    genre="Rock" if artist != "ArtistC" else "Jazz",
+                    artist=artist,
+                    shuffle=False,
+                    autoplay=False,
+                    crossfade=False,
+                )
+            )
+            row += 1
+    return segments
 
 
 def compact_report_from_run(run, cfg):
@@ -259,6 +298,374 @@ class ValidationAndExtractionTests(unittest.TestCase):
         self.assertIsNone(week.track_artist.get("conflict"))
         self.assertNotIn(None, week.track_weights)
 
+
+    def test_conservation_validation_accepts_changed_exports_below_and_above_1000_segments(self) -> None:
+        cfg = small_config(
+            null_replicates=8,
+            stability_replicates=6,
+            driver_replicates=20,
+            era_metric_replicates=8,
+        )
+        for weeks, per_week in ((24, 16), (48, 25)):
+            events = synthetic_export(weeks=weeks, per_week=per_week)
+            self.assertGreater(len(events), 0)
+            if per_week == 16:
+                self.assertLess(len(events), 1000)
+            else:
+                self.assertGreater(len(events), 1000)
+            report = eras.run_analysis(events, cfg, include_sensitivity=False)
+            val = report["validation"]
+            self.assertEqual(val["mode"], "conservation")
+            self.assertEqual(val["actual_segments"], len(events))
+            self.assertEqual(
+                val["actual_recorded_ms"],
+                sum(s.duration_ms for s in events),
+            )
+            self.assertIsNone(val["expected_segments"])
+            self.assertIsNone(val["expected_recorded_ms"])
+            self.assertTrue(val["matches"])
+            self.assertTrue(val["conservation"]["ok"])
+            self.assertTrue(
+                all(check["ok"] for check in val["conservation"]["checks"])
+            )
+            self.assertGreaterEqual(report["primary"]["era_count"], 1)
+            self.assertNotEqual(val["actual_segments"], eras.EXPECTED_SEGMENTS)
+
+    def test_historical_baseline_is_explicit_opt_in_and_reports_mismatch(self) -> None:
+        events = synthetic_export(weeks=2, per_week=16)
+        with self.assertRaises(eras.ErasError) as ctx:
+            eras.run_analysis(
+                events,
+                small_config(),
+                include_sensitivity=False,
+                require_baseline=True,
+            )
+        message = str(ctx.exception)
+        self.assertIn("historical frozen baseline", message)
+        self.assertIn(f"actual {len(events)} expected {eras.EXPECTED_SEGMENTS}", message)
+        self.assertIn(f"delta {len(events) - eras.EXPECTED_SEGMENTS:+d}", message)
+        ms = sum(s.duration_ms for s in events)
+        self.assertIn(
+            f"actual {ms} expected {eras.EXPECTED_RECORDED_MS}", message
+        )
+        exact = eras.validate_baseline(
+            events,
+            expected_segments=len(events),
+            expected_recorded_ms=ms,
+        )
+        self.assertEqual(exact["mode"], "baseline")
+        self.assertTrue(exact["baseline_checked"])
+        self.assertTrue(exact["matches"])
+        self.assertEqual(exact["segments_delta"], 0)
+        self.assertEqual(exact["recorded_ms_delta"], 0)
+        frozen = eras.validate_baseline(events)
+        self.assertFalse(frozen["matches"])
+        self.assertEqual(frozen["expected_segments"], eras.EXPECTED_SEGMENTS)
+        self.assertEqual(frozen["expected_recorded_ms"], eras.EXPECTED_RECORDED_MS)
+
+    def test_conservation_failure_detects_dropped_segment_and_duration_corruption(self) -> None:
+        events = synthetic_export(weeks=12, per_week=16)
+        original = eras.sessions.reconstruct
+
+        def dropped(segment_list, *args, **kwargs):
+            plays = original(segment_list, *args, **kwargs)
+            return plays[:-1]
+
+        with mock.patch.object(
+            eras.sessions, "reconstruct", side_effect=dropped
+        ):
+            with self.assertRaises(eras.ErasError) as ctx:
+                eras.run_analysis(
+                    events,
+                    small_config(),
+                    include_sensitivity=False,
+                )
+        message = str(ctx.exception)
+        self.assertIn("event conservation check failed", message)
+        self.assertIn("input_to_reconstructed_segments", message)
+        self.assertIn(
+            f"actual {len(events) - 1} vs expected {len(events)} segments",
+            message,
+        )
+        self.assertIn("delta -1", message)
+        self.assertIn("input_to_reconstructed_duration", message)
+
+        def inflated(segment_list, *args, **kwargs):
+            plays = original(segment_list, *args, **kwargs)
+            first = plays[0]
+            first_segment = first.segments[0]
+            bad = types.SimpleNamespace(
+                **{**vars(first_segment), "duration_ms": first_segment.duration_ms + 5}
+            )
+            plays[0] = eras.sessions.Play(
+                segments=(bad,) + tuple(first.segments[1:]),
+                session_id=first.session_id,
+            )
+            return plays
+
+        with mock.patch.object(
+            eras.sessions, "reconstruct", side_effect=inflated
+        ):
+            with self.assertRaises(eras.ErasError) as ctx2:
+                eras.run_analysis(
+                    events,
+                    small_config(),
+                    include_sensitivity=False,
+                )
+        message2 = str(ctx2.exception)
+        self.assertIn("input_to_reconstructed_duration", message2)
+        self.assertIn("delta +5", message2)
+
+    def test_markdown_reports_conservation_mode_and_source_limit(self) -> None:
+        cfg = small_config()
+        weeks = planted_weekly(24, boundary=12)
+        run = eras.analyze_aggregates(weeks, cfg, detailed=False, calibrate=True)
+        report = compact_report_from_run(run, cfg)
+        report["validation"] = {
+            "mode": "conservation",
+            "actual_segments": 240,
+            "actual_recorded_ms": 240000,
+            "matches": True,
+            "conservation": {
+                "ok": True,
+                "checks": [
+                    {"check": "input_to_reconstructed_segments", "ok": True}
+                ],
+            },
+        }
+        md = eras.render_markdown(report)
+        self.assertIn("Input-to-output conservation | passed", md)
+        self.assertIn("upstream export truncation is not detected", md)
+
+
+    def test_supported_unsupported_and_suppressed_partition_accounting(self) -> None:
+        cfg = small_config(
+            null_replicates=6,
+            stability_replicates=4,
+            driver_replicates=12,
+            era_metric_replicates=6,
+        )
+        weeks = planted_weekly(18, boundary=9)
+        # Supported block shorter than min_era_weeks (suppressed, not modeled).
+        for i in range(30, 32):
+            weeks.append(
+                make_week(MONDAY + timedelta(days=7 * i), {"ArtistA": 0.6, "ArtistB": 0.4})
+            )
+        # Sparse week below support thresholds (unsupported, not in any block).
+        unsupported = make_week(
+            MONDAY + timedelta(days=7 * 40),
+            {"ArtistA": 1.0},
+            plays=2,
+            duration_ms=60_000,
+        )
+        weeks.append(unsupported)
+        selection = eras.select_blocks(weeks, cfg)
+        self.assertEqual([len(b) for b in selection.blocks], [18])
+        self.assertEqual(len(selection.suppressed), 1)
+        self.assertEqual(selection.supported_weeks, 20)
+        self.assertEqual(selection.unsupported_weeks, 1)
+        self.assertEqual(selection.unsupported_plays, 2)
+        self.assertEqual(selection.unsupported_duration_ms, 60_000)
+        suppressed = selection.suppressed[0]
+        self.assertEqual(suppressed["supported_weeks"], 2)
+        self.assertEqual(suppressed["plays"], 200)
+        self.assertEqual(suppressed["duration_ms"], 7_200_000)
+        self.assertEqual(
+            sum(w.plays for w in weeks),
+            sum(w.plays for b in selection.blocks for w in b)
+            + suppressed["plays"]
+            + selection.unsupported_plays,
+        )
+        self.assertEqual(
+            sum(w.duration_ms for w in weeks),
+            sum(w.duration_ms for b in selection.blocks for w in b)
+            + suppressed["duration_ms"]
+            + selection.unsupported_duration_ms,
+        )
+
+        run = eras.analyze_aggregates(
+            weeks, cfg, detailed=False, calibrate=False
+        )
+        cov = run["coverage"]
+        self.assertEqual(cov["analyzed_blocks"], 1)
+        self.assertEqual(len(cov["suppressed_blocks"]), 1)
+        self.assertEqual(cov["unsupported_plays"], 2)
+        self.assertEqual(cov["unsupported_duration_ms"], 60_000)
+        checks = eras._primary_conservation_checks(weeks, run)
+        by_name = {c["check"]: c for c in checks}
+        self.assertTrue(all(c["ok"] for c in checks), checks)
+        partition_plays = by_name["weekly_to_primary_partition_plays"]
+        partition_ms = by_name["weekly_to_primary_partition_duration"]
+        self.assertEqual(partition_plays["expected"], sum(w.plays for w in weeks))
+        self.assertEqual(partition_ms["expected"], sum(w.duration_ms for w in weeks))
+        self.assertEqual(partition_plays["actual"], partition_plays["expected"])
+        self.assertEqual(partition_ms["actual"], partition_ms["expected"])
+
+    def test_corrupted_weekly_weights_partition_and_era_break_conservation(self) -> None:
+        cfg = small_config(
+            null_replicates=4,
+            stability_replicates=4,
+            driver_replicates=8,
+            era_metric_replicates=4,
+        )
+        events = synthetic_export(weeks=12, per_week=16)
+        original_weekly = eras.build_weekly
+        original_analyze = eras.analyze_aggregates
+
+        def corrupt_artist(records):
+            weeks = original_weekly(records)
+            key = next(iter(weeks[0].artist_weights))
+            weeks[0].artist_weights[key] += 7
+            return weeks
+
+        def corrupt_genre(records):
+            weeks = original_weekly(records)
+            key = next(iter(weeks[0].genre_weights))
+            weeks[0].genre_weights[key] += 3
+            return weeks
+
+        def corrupt_unsupported_partition(weekly, config, *args, **kwargs):
+            run = original_analyze(weekly, config, *args, **kwargs)
+            run["coverage"]["unsupported_plays"] += 1
+            return run
+
+        def corrupt_era(weekly, config, *args, **kwargs):
+            run = original_analyze(weekly, config, *args, **kwargs)
+            run["blocks"][0]["eras"][0]["plays"] += 2
+            return run
+
+        cases = [
+            ("build_weekly", corrupt_artist, "weekly_duration_to_artist_weights", "delta +7"),
+            ("build_weekly", corrupt_genre, "weekly_duration_to_genre_weights", "delta +3"),
+            ("analyze_aggregates", corrupt_unsupported_partition, "weekly_to_primary_partition_plays", "delta +1"),
+            ("analyze_aggregates", corrupt_era, "primary_blocks_to_eras_plays", "delta +2"),
+        ]
+        for target, fake, check_name, delta_text in cases:
+            with self.subTest(check=check_name), mock.patch.object(
+                eras, target, side_effect=fake
+            ):
+                with self.assertRaises(eras.ErasError) as ctx:
+                    eras.run_analysis(
+                        events, cfg, include_sensitivity=False
+                    )
+                message = str(ctx.exception)
+                self.assertIn("event conservation check failed", message)
+                self.assertIn(check_name, message)
+                self.assertIn(delta_text, message)
+
+    def test_zero_event_export_is_conservation_valid_with_no_eras(self) -> None:
+        # Current contract: an empty caller-supplied segment table is accepted
+        # as a conservation-valid zero-event analysis with no modeled eras.
+        # The upstream event loader still rejects exports with no play rows;
+        # eras.py does not invent data or loosen that import policy.
+        report = eras.run_analysis(
+            [], small_config(), include_sensitivity=False
+        )
+        self.assertEqual(report["validation"]["mode"], "conservation")
+        self.assertEqual(report["validation"]["actual_segments"], 0)
+        self.assertEqual(report["validation"]["actual_recorded_ms"], 0)
+        self.assertTrue(report["validation"]["matches"])
+        self.assertTrue(report["validation"]["conservation"]["ok"])
+        self.assertTrue(
+            all(c["ok"] for c in report["validation"]["conservation"]["checks"])
+        )
+        self.assertEqual(report["extraction"]["eligible_plays"], 0)
+        self.assertEqual(report["primary"]["era_count"], 0)
+        self.assertEqual(report["primary"]["coverage"]["observed_weeks"], 0)
+        self.assertEqual(report["primary"]["blocks"], [])
+
+    def test_cli_cache_separates_normal_and_strict_baseline_modes(self) -> None:
+        events = synthetic_export(weeks=12, per_week=16)
+        total_ms = sum(s.duration_ms for s in events)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            activity = root / "activity"
+            activity.mkdir()
+            out_dir = root / "out"
+            out_dir.mkdir()
+            prefix = out_dir / "eras"
+            json_path = prefix.with_suffix(".json")
+            cache_root = root / "cache"
+            argv = [
+                "--input", str(root / "input"),
+                "--output-prefix", str(prefix),
+                "--skip-sensitivity",
+            ]
+            env = {"AM_STATS_EXPORT_CACHE": str(cache_root)}
+            with mock.patch.dict(os.environ, env, clear=False):
+                os.environ.pop("AM_STATS_EXPORT_CACHE_REFRESH", None)
+                with mock.patch.object(
+                    eras.events.dashboard, "locate_activity_dir", return_value=activity
+                ), mock.patch.object(
+                    eras.event_cache, "load_events", return_value=events
+                ):
+                    # Normal mode warm run and cache write.
+                    stdout = io.StringIO()
+                    with contextlib.redirect_stdout(stdout):
+                        rc = eras.main(argv)
+                    self.assertEqual(rc, 0)
+                    self.assertIn("mode=conservation", stdout.getvalue())
+                    normal = json.loads(json_path.read_text(encoding="utf-8"))
+                    self.assertEqual(normal["validation"]["mode"], "conservation")
+                    self.assertTrue(normal["validation"]["matches"])
+
+                    # Strict baseline is not served from the normal cache.
+                    stderr = io.StringIO()
+                    with contextlib.redirect_stderr(stderr):
+                        rc_strict_fail = eras.main(argv + ["--strict-baseline"])
+                    self.assertEqual(rc_strict_fail, 2)
+                    self.assertIn("historical frozen baseline", stderr.getvalue())
+                    still_normal = json.loads(json_path.read_text(encoding="utf-8"))
+                    self.assertEqual(still_normal["validation"]["mode"], "conservation")
+
+                    # Successful strict baseline with synthetic patched expected totals.
+                    real_baseline = eras.validate_baseline
+
+                    def matching_baseline(segment_list):
+                        return real_baseline(
+                            segment_list,
+                            expected_segments=len(events),
+                            expected_recorded_ms=total_ms,
+                        )
+
+                    with mock.patch.object(
+                        eras, "validate_baseline", side_effect=matching_baseline
+                    ):
+                        stdout = io.StringIO()
+                        with contextlib.redirect_stdout(stdout):
+                            rc_strict = eras.main(argv + ["--strict-baseline"])
+                        self.assertEqual(rc_strict, 0)
+                        self.assertIn("mode=baseline", stdout.getvalue())
+                        strict = json.loads(json_path.read_text(encoding="utf-8"))
+                        self.assertEqual(strict["validation"]["mode"], "baseline")
+                        self.assertEqual(
+                            strict["validation"]["expected_segments"], len(events)
+                        )
+                        self.assertEqual(
+                            strict["validation"]["expected_recorded_ms"], total_ms
+                        )
+                        self.assertTrue(strict["validation"]["matches"])
+
+                        # Strict cache is populated and separate from normal cache.
+                        with mock.patch.object(
+                            eras, "run_analysis", side_effect=AssertionError("cache miss")
+                        ):
+                            rc_strict_cached = eras.main(
+                                argv + ["--strict-baseline"]
+                            )
+                        self.assertEqual(rc_strict_cached, 0)
+                        cached_strict = json.loads(json_path.read_text(encoding="utf-8"))
+                        self.assertEqual(cached_strict["validation"]["mode"], "baseline")
+
+                    # Normal cache still serves normal mode, not strict output.
+                    with mock.patch.object(
+                        eras, "run_analysis", side_effect=AssertionError("cache miss")
+                    ):
+                        rc_normal_cached = eras.main(argv)
+                    self.assertEqual(rc_normal_cached, 0)
+                    cached_normal = json.loads(json_path.read_text(encoding="utf-8"))
+                    self.assertEqual(cached_normal["validation"]["mode"], "conservation")
+                    self.assertIsNone(cached_normal["validation"]["expected_segments"])
 
 class HellingerAndDpTests(unittest.TestCase):
     def test_hellinger_vector_shares_and_known_only(self) -> None:

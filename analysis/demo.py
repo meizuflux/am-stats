@@ -1674,30 +1674,17 @@ def _run_step(name: str, args: list[str]) -> dict[str, Any]:
 
 
 def _eras_command(py: str, export_dir: Path, data_dir: Path) -> list[str]:
-    # eras.py protects the real export with frozen aggregate totals and refuses
-    # to analyze other tables above 1,000 segments. Demo runs the same eras
-    # analysis entry point, but tells its conservation check to expect this
-    # synthetic export's own totals so the guard still validates conservation.
-    bootstrap = (
-        "import sys\n"
-        f"sys.path.insert(0, {str(SCRIPT_DIR)!r})\n"
-        "import eras\n"
-        "_orig = eras.validate_events\n"
-        "def _patched(segs, expected_segments=None, expected_recorded_ms=None):\n"
-        "    if expected_segments is None:\n"
-        "        expected_segments = eras.EXPECTED_SEGMENTS\n"
-        "    if expected_recorded_ms is None:\n"
-        "        expected_recorded_ms = eras.EXPECTED_RECORDED_MS\n"
-        "    if expected_segments == eras.EXPECTED_SEGMENTS:\n"
-        "        expected_segments = len(segs)\n"
-        "    if expected_recorded_ms == eras.EXPECTED_RECORDED_MS:\n"
-        "        expected_recorded_ms = sum(int(s.duration_ms) for s in segs)\n"
-        "    return _orig(segs, expected_segments, expected_recorded_ms)\n"
-        "eras.validate_events = _patched\n"
-        f"raise SystemExit(eras.main(['--input', {str(export_dir)!r}, "
-        f"'--output-prefix', {str(data_dir / 'eras')!r}, '--skip-sensitivity']))\n"
-    )
-    return [py, "-c", bootstrap]
+    # eras.py validates input-to-output conservation for any export by default.
+    # Demo runs the same production entry point without patching validation.
+    return [
+        py,
+        str(SCRIPT_DIR / "eras.py"),
+        "--input",
+        str(export_dir),
+        "--output-prefix",
+        str(data_dir / "eras"),
+        "--skip-sensitivity",
+    ]
 
 
 def run_pipeline(

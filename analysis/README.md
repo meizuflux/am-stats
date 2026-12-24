@@ -50,10 +50,11 @@ gives identical bytes.
 
 Everything is synthetic and stays under `analysis/local/demo/`; the script refuses to write into
 `temp/` or real `analysis/local/` outputs. `--skip-discovery` is available for environments
-without `numpy`/`scipy`; `--scale small` creates a quick fixture for tests. `eras.py` protects
-the real export with frozen aggregate totals, so the demo invokes the same `eras.main` entry
-point while telling its conservation check to expect the synthetic export's totals. Output is
-aggregate counts and timings only, followed by launch instructions:
+without `numpy`/`scipy`; `--scale small` creates a quick fixture for tests. `eras.py` validates
+input-to-output conservation for any export by default, so the demo invokes the same
+unmodified `eras.main` entry point. Historical frozen totals are checked only with the
+explicit opt-in `--strict-baseline` flag. Output is aggregate counts and timings only, followed
+by launch instructions:
 
 ```sh
 macos/run.command "$PWD/analysis/local/demo/data/dashboard.json"
