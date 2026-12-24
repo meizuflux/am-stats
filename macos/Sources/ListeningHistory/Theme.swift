@@ -28,10 +28,6 @@ extension NSView {
         layer?.borderColor = resolvedCGColor(color)
     }
 
-    /// The app is dark-only; views under the forced dark appearance report true.
-    var isDarkAppearance: Bool {
-        effectiveAppearance.isDarkAppearance
-    }
 }
 
 /// Dark-only application appearance applied to NSApp, windows, sheets, and alerts.
@@ -186,11 +182,6 @@ enum Theme {
     static let cardShadowRadius: CGFloat = 12
     static let cardShadowOffset = CGSize(width: 0, height: -2)
     static let cardShadowColor = NSColor(hex: 0x000000)
-
-    @MainActor
-    static func elevatedShadowOpacity(for view: NSView) -> Float {
-        0.42
-    }
 }
 
 extension NSColor {
@@ -256,10 +247,6 @@ final class CardView: NSView {
         layer.shadowRadius = Theme.cardShadowRadius
         layer.shadowOffset = Theme.cardShadowOffset
         layer.masksToBounds = false
-    }
-
-    func refreshAppearance() {
-        applyAppearance()
     }
 
     override func layout() {

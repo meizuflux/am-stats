@@ -96,19 +96,29 @@ struct MetalDonutTransition: Equatable {
         interpolated.reserveCapacity(toSegments.count)
         for index in toSegments.indices {
             let target = toSegments[index]
-            let source = fromSegments[index]
-            if source == target {
+            if fromSegments[index] == target {
                 interpolated.append(target)
             } else {
+                let span = interpolatedSpan(at: index, progress: progress)
                 interpolated.append(MetalDonutSegmentRange(
                     key: target.key,
                     name: target.name,
-                    start: source.start + (target.start - source.start) * progress,
-                    end: source.end + (target.end - source.end) * progress
+                    start: span.start,
+                    end: span.end
                 ))
             }
         }
         return MetalDonutTransitionSample(segments: interpolated, isFinished: false)
+    }
+
+    private func interpolatedSpan(at index: Int, progress: Float) -> (start: Float, end: Float) {
+        let target = toSegments[index]
+        let source = fromSegments[index]
+        if source == target { return (target.start, target.end) }
+        return (
+            source.start + (target.start - source.start) * progress,
+            source.end + (target.end - source.end) * progress
+        )
     }
 
     /// Allocation-free angular hit test matching `sample(at:)` and draw-order precedence.
@@ -122,19 +132,9 @@ struct MetalDonutTransition: Equatable {
         }
         let progress = Float(Motion.easeOutCubic(Motion.progress(elapsed: elapsed, duration: duration)))
         for index in toSegments.indices {
-            let target = toSegments[index]
-            let source = fromSegments[index]
-            let start: Float
-            let end: Float
-            if source == target {
-                start = target.start
-                end = target.end
-            } else {
-                start = source.start + (target.start - source.start) * progress
-                end = source.end + (target.end - source.end) * progress
-            }
-            if end - start > 0.0001, angle >= start, angle <= end {
-                return target.key
+            let span = interpolatedSpan(at: index, progress: progress)
+            if span.end - span.start > 0.0001, angle >= span.start, angle <= span.end {
+                return toSegments[index].key
             }
         }
         return nil
@@ -148,5 +148,4 @@ struct MetalDonutTransition: Equatable {
         }
         return nil
     }
-
 }

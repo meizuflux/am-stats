@@ -62,7 +62,7 @@ enum ReplayType {
     /// Shrinks display type until the wrapped string fits the line budget, so long
     /// artist, track, album and insight titles stay legible and never clip.
     static func fitted(_ text: String, maxWidth: CGFloat, maxLines: Int, maximum: CGFloat, minimum: CGFloat,
-                       weight: NSFont.Weight, lineHeightRatio: CGFloat = 1.08, tracking: CGFloat = 0) -> NSFont {
+                       weight: NSFont.Weight, tracking: CGFloat = 0) -> NSFont {
         guard maxWidth > 1, maxLines > 0 else { return font(maximum, weight) }
         let trimmed = text.isEmpty ? " " : text
         let step: CGFloat = 1.5
@@ -252,6 +252,8 @@ final class ReplayTextView: FlippedView {
 /// The right-hand column of every chapter is one flat paper plate: a warm
 /// tint bounded by a top and bottom rule, with no radius, shadow or card kit.
 class ReplayPanelView: FlippedView {
+    private(set) var revealProgress: Double = 1
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setAccessibilityElement(true)
@@ -269,6 +271,13 @@ class ReplayPanelView: FlippedView {
 
     func drawPlate() {
         ReplayPlate.draw(in: bounds)
+    }
+
+    func setRevealProgress(_ value: Double) {
+        let clamped = min(1, max(0, value))
+        guard abs(clamped - revealProgress) > 0.0005 || (clamped == 1 && revealProgress != 1) else { return }
+        revealProgress = clamped
+        needsDisplay = true
     }
 }
 

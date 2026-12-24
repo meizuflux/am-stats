@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - Local accessible tokens (>= 4.5:1 contrast on #FFFFFF, #FCFCFA, #F3F2EE)
+// MARK: - Local accessible tokens (>= 4.5:1 contrast on dark surfaces)
 
 private enum EraTone {
     static let secondaryInk = NSColor(hex: 0xC0BEC9)
@@ -411,10 +411,6 @@ final class EraPillView: NSView {
         }
     }
 
-    func refreshAppearance() {
-        applyPalette()
-    }
-
     override func layout() {
         super.layout()
         layer?.cornerRadius = bounds.height / 2
@@ -620,6 +616,10 @@ final class EraDivergingBarView: NSView {
 
 // MARK: - Interactive timeline
 
+private struct UncheckedSendableValue<T>: @unchecked Sendable {
+    let value: T
+}
+
 final class EraTimelineAccessibilityElement: NSAccessibilityElement {
     weak var owner: EraTimelineView?
     let eraIndex: Int
@@ -634,18 +634,26 @@ final class EraTimelineAccessibilityElement: NSAccessibilityElement {
     }
 
     override func accessibilityFrame() -> NSRect {
-        guard let owner, let window = owner.window else { return .zero }
-        let rects = owner.eraRects(in: owner.bounds)
-        guard rects.indices.contains(eraIndex) else { return .zero }
-        let rectInWindow = owner.convert(rects[eraIndex], to: nil)
-        return window.convertToScreen(rectInWindow)
+        let owner = self.owner
+        let eraIndex = self.eraIndex
+        return MainActor.assumeIsolated {
+            guard let owner, let window = owner.window else { return .zero }
+            let rects = owner.eraRects(in: owner.bounds)
+            guard rects.indices.contains(eraIndex) else { return .zero }
+            let rectInWindow = owner.convert(rects[eraIndex], to: nil)
+            return window.convertToScreen(rectInWindow)
+        }
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let owner, owner.eras.indices.contains(eraIndex) else { return false }
-        owner.window?.makeFirstResponder(owner)
-        owner.onSelect?(eraIndex)
-        return true
+        let owner = self.owner
+        let eraIndex = self.eraIndex
+        return MainActor.assumeIsolated {
+            guard let owner, owner.eras.indices.contains(eraIndex) else { return false }
+            owner.window?.makeFirstResponder(owner)
+            owner.onSelect?(eraIndex)
+            return true
+        }
     }
 
     func update(era: ListeningErasReport.Era, isSelected: Bool) {
@@ -706,6 +714,12 @@ final class EraTimelineView: NSView {
     }
 
     override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        MainActor.assumeIsolated {
+            UncheckedSendableValue(value: mainActorAccessibilityHitTest(point))
+        }.value
+    }
+
+    private func mainActorAccessibilityHitTest(_ point: NSPoint) -> Any? {
         guard let window else { return super.accessibilityHitTest(point) }
         let windowPoint = window.convertPoint(fromScreen: point)
         let localPoint = convert(windowPoint, from: nil)
@@ -1206,11 +1220,9 @@ final class EraStatCellView: NSView {
     let valueLabel = NSTextField(labelWithString: "—")
     let footnoteLabel = NSTextField(labelWithString: "")
     private let caption: String
-    private let lastCaptionAccent: Bool
 
     init(caption: String, accent: Bool = false) {
         self.caption = caption
-        self.lastCaptionAccent = accent
         self.captionLabel = makeEyebrowLabel(caption, color: accent ? InsightPalette.violetDeep : EraTone.mutedInk)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -1275,13 +1287,6 @@ final class EraStatCellView: NSView {
             setAccessibilityLabel("\(caption), \(value)")
         }
     }
-    func refreshAppearance() {
-        dotView.layer?.backgroundColor = resolvedCGColor(InsightPalette.violet)
-        captionLabel.textColor = lastCaptionAccent ? InsightPalette.violetDeep : EraTone.mutedInk
-        valueLabel.textColor = lastCaptionAccent ? InsightPalette.violetDeep : InsightPalette.graphite
-        footnoteLabel.textColor = EraTone.mutedInk
-    }
-
 }
 
 final class EraHeroCardView: NSView {
@@ -1436,12 +1441,12 @@ private final class EraUniformRowView: NSView {
             item.translatesAutoresizingMaskIntoConstraints = true
             addSubview(item)
         }
-        refreshAppearance()
+        applyAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func refreshAppearance() {
+    private func applyAppearance() {
         for divider in dividers {
             divider.layer?.backgroundColor = resolvedCGColor(dividerColor)
         }
@@ -2041,36 +2046,28 @@ final class EraDriversCardView: NSView {
         }
         driverRows = []
 
-        if !era.isDetailed {
+        func showEmpty(_ message: String) {
             countBadge.isHidden = true
             rowsStack.isHidden = true
             emptyLabel.isHidden = false
-            emptyLabel.stringValue = "Drivers require the full eras.json report."
+            emptyLabel.stringValue = message
             footerDivider.isHidden = true
             footerLabel.isHidden = true
             footerLabel.stringValue = ""
+        }
+
+        if !era.isDetailed {
+            showEmpty("Drivers require the full eras.json report.")
             return
         }
 
         if era.isFirstInBlock && era.artists == nil && era.genres == nil {
-            countBadge.isHidden = true
-            rowsStack.isHidden = true
-            emptyLabel.isHidden = false
-            emptyLabel.stringValue = "First era in its coverage block; no prior era to compare."
-            footerDivider.isHidden = true
-            footerLabel.isHidden = true
-            footerLabel.stringValue = ""
+            showEmpty("First era in its coverage block; no prior era to compare.")
             return
         }
 
         guard let family else {
-            countBadge.isHidden = true
-            rowsStack.isHidden = true
-            emptyLabel.isHidden = false
-            emptyLabel.stringValue = "\(category) drivers not reported in this file."
-            footerDivider.isHidden = true
-            footerLabel.isHidden = true
-            footerLabel.stringValue = ""
+            showEmpty("\(category) drivers not reported in this file.")
             return
         }
 
@@ -2163,7 +2160,7 @@ final class EraMetricTileView: NSView {
         layer?.cornerRadius = 11
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
-        refreshAppearance()
+        applyAppearance()
 
         let captionLabel = makeEyebrowLabel(caption)
         valueLabel.stringValue = valueText
@@ -2194,7 +2191,7 @@ final class EraMetricTileView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    func refreshAppearance() {
+    private func applyAppearance() {
         setLayerBackground(EraTone.tileFill)
         setLayerBorder(EraTone.hairlineSoft)
         valueLabel.textColor = InsightPalette.graphite
@@ -2304,7 +2301,7 @@ final class EraIntervalRowView: NSView {
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
-        refreshAppearance()
+        applyAppearance()
 
         nameLabel.stringValue = interval.label
         nameLabel.font = InsightType.system(11.5, .medium)
@@ -2335,7 +2332,7 @@ final class EraIntervalRowView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    func refreshAppearance() {
+    private func applyAppearance() {
         setLayerBackground(EraTone.tileFill)
         setLayerBorder(EraTone.hairlineSoft)
         nameLabel.textColor = EraTone.secondaryInk
@@ -2569,11 +2566,6 @@ final class EraBoundaryUncertaintyCardView: NSView {
 
         uncertaintyEmptyLabel.isHidden = hasBasis || hasIntervals
     }
-    func refreshAppearance() {
-        calloutBox.setLayerBackground(EraTone.tileFill)
-        calloutBox.setLayerBorder(EraTone.hairlineSoft)
-    }
-
 }
 
 // MARK: - Representative Tracks Card
@@ -2839,11 +2831,6 @@ final class EraDetailView: NSView {
         boundaryCard.update(era: era)
         tracksCard.update(era: era)
     }
-    func refreshAppearance() {
-        noteBox.setLayerBackground(EraTone.tileFill)
-        noteBox.setLayerBorder(EraTone.hairlineSoft)
-    }
-
 }
 
 // MARK: - Listening eras surface

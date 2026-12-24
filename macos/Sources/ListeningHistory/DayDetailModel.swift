@@ -176,11 +176,20 @@ struct DayDetailSummary: Sendable, Equatable {
 
 enum DayDetailBuilder {
     private static func normalized(_ raw: String?) -> String? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
-            return nil
+        DayDetailReasonPresentation.normalizedCode(raw)
+    }
+
+    private static func emptyMessage(
+        day: CivilDate,
+        selectedName: String?,
+        selectedIsUnassigned: Bool
+    ) -> String {
+        if let selectedName {
+            return selectedIsUnassigned
+                ? "No unassigned listening recorded on \(day.monthDayYear)."
+                : "No recorded listening for \(selectedName) on \(day.monthDayYear)."
         }
-        return trimmed
+        return "No recorded listening on \(day.monthDayYear)."
     }
 
     static func build(
@@ -342,18 +351,9 @@ enum DayDetailBuilder {
                 return lhs.label < rhs.label
             }
 
-            let emptyMessage: String?
-            if filteredRows.isEmpty {
-                if let selectedName {
-                    emptyMessage = selectedIsUnassigned
-                        ? "No unassigned listening recorded on \(civil.monthDayYear)."
-                        : "No recorded listening for \(selectedName) on \(civil.monthDayYear)."
-                } else {
-                    emptyMessage = "No recorded listening on \(civil.monthDayYear)."
-                }
-            } else {
-                emptyMessage = nil
-            }
+            let emptyMessage = filteredRows.isEmpty
+                ? Self.emptyMessage(day: civil, selectedName: selectedName, selectedIsUnassigned: selectedIsUnassigned)
+                : nil
 
             return DayDetailSummary(
                 isoDay: isoDay,
@@ -424,18 +424,9 @@ enum DayDetailBuilder {
             ))
         }
 
-        let emptyMessage: String?
-        if filteredTotalMs == 0 {
-            if let selectedName {
-                emptyMessage = selectedIsUnassigned
-                    ? "No unassigned listening recorded on \(civil.monthDayYear)."
-                    : "No recorded listening for \(selectedName) on \(civil.monthDayYear)."
-            } else {
-                emptyMessage = "No recorded listening on \(civil.monthDayYear)."
-            }
-        } else {
-            emptyMessage = nil
-        }
+        let emptyMessage = filteredTotalMs == 0
+            ? Self.emptyMessage(day: civil, selectedName: selectedName, selectedIsUnassigned: selectedIsUnassigned)
+            : nil
 
         return DayDetailSummary(
             isoDay: isoDay,

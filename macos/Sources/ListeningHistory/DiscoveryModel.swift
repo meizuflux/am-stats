@@ -215,38 +215,38 @@ struct DiscoverySearchIndex: Sendable {
         self.quickStarters = starters
     }
 
-    private static func sortGroup(_ group: inout [DiscoveryTrack]) {
-        guard group.count > 1 else { return }
-        group.sort { lhs, rhs in
-            let lAlbum = lhs.album ?? ""
-            let rAlbum = rhs.album ?? ""
-            if lAlbum.isEmpty != rAlbum.isEmpty { return !lAlbum.isEmpty }
-            let albumOrder = lAlbum.localizedCaseInsensitiveCompare(rAlbum)
-            if albumOrder != .orderedSame { return albumOrder == .orderedAscending }
-            if lhs.neighbors.count != rhs.neighbors.count { return lhs.neighbors.count > rhs.neighbors.count }
-            return lhs.id < rhs.id
-        }
-    }
-
     /// Searches while collecting only the bounded prefix of matches/groups the
     /// seed picker displays, still reporting the exact total counts.
     func searchLimited(query: String, limit: Int) -> (matchCount: Int, groupCount: Int, matches: [DiscoveryTrack], groups: [DiscoverySearchGroup]) {
+        scan(query: query, limit: limit)
+    }
+
+    func search(query: String) -> (matches: [DiscoveryTrack], groups: [DiscoverySearchGroup]) {
+        let result = scan(query: query, limit: nil)
+        return (result.matches, result.groups)
+    }
+
+    private func scan(
+        query: String,
+        limit: Int?
+    ) -> (matchCount: Int, groupCount: Int, matches: [DiscoveryTrack], groups: [DiscoverySearchGroup]) {
         let normalizedQuery = DiscoveryPresentation.normalizedKeyComponent(query)
         guard !normalizedQuery.isEmpty else { return (0, 0, [], []) }
+        let capacity = limit ?? 0
         var matchCount = 0
         var matches: [DiscoveryTrack] = []
-        matches.reserveCapacity(limit)
+        matches.reserveCapacity(capacity)
         var seenGroups = Set<Int>()
         var groupOrder: [Int] = []
-        groupOrder.reserveCapacity(limit)
+        groupOrder.reserveCapacity(capacity)
         var groupMembers: [Int: [DiscoveryTrack]] = [:]
         for entry in entries {
             guard entry.foldedTitle.contains(normalizedQuery)
                 || entry.foldedArtist.contains(normalizedQuery)
                 || entry.foldedAlbum.contains(normalizedQuery) else { continue }
             matchCount += 1
-            if matches.count < limit { matches.append(entry.track) }
-            if seenGroups.insert(entry.groupID).inserted, groupOrder.count < limit {
+            if limit.map({ matches.count < $0 }) ?? true { matches.append(entry.track) }
+            if seenGroups.insert(entry.groupID).inserted, limit.map({ groupOrder.count < $0 }) ?? true {
                 groupOrder.append(entry.groupID)
                 groupMembers[entry.groupID] = [entry.track]
             } else if groupMembers[entry.groupID] != nil {
@@ -255,37 +255,10 @@ struct DiscoverySearchIndex: Sendable {
         }
         let groups: [DiscoverySearchGroup] = groupOrder.compactMap { id in
             guard var members = groupMembers[id] else { return nil }
-            Self.sortGroup(&members)
+            DiscoveryPresentation.sortGroup(&members)
             return DiscoverySearchGroup(key: groupKeys[id] ?? "\(id)", tracks: members)
         }
         return (matchCount, seenGroups.count, matches, groups)
-    }
-
-    func search(query: String) -> (matches: [DiscoveryTrack], groups: [DiscoverySearchGroup]) {
-        let normalizedQuery = DiscoveryPresentation.normalizedKeyComponent(query)
-        guard !normalizedQuery.isEmpty else { return ([], []) }
-        var matches: [DiscoveryTrack] = []
-        var groupOrder: [Int] = []
-        var groupMembers: [Int: [DiscoveryTrack]] = [:]
-        var seenGroups = Set<Int>()
-        for entry in entries {
-            guard entry.foldedTitle.contains(normalizedQuery)
-                || entry.foldedArtist.contains(normalizedQuery)
-                || entry.foldedAlbum.contains(normalizedQuery) else { continue }
-            matches.append(entry.track)
-            if seenGroups.insert(entry.groupID).inserted {
-                groupOrder.append(entry.groupID)
-                groupMembers[entry.groupID] = [entry.track]
-            } else {
-                groupMembers[entry.groupID]?.append(entry.track)
-            }
-        }
-        let groups: [DiscoverySearchGroup] = groupOrder.compactMap { id in
-            guard var members = groupMembers[id] else { return nil }
-            Self.sortGroup(&members)
-            return DiscoverySearchGroup(key: groupKeys[id] ?? "\(id)", tracks: members)
-        }
-        return (matches, groups)
     }
 
     func rankedNeighbors(for track: DiscoveryTrack) -> [DiscoveryResolvedNeighbor] {
@@ -384,18 +357,21 @@ enum DiscoveryPresentation {
         }
         return order.compactMap { key in
             guard var group = buckets[key] else { return nil }
-            if group.count > 1 {
-                group.sort { lhs, rhs in
-                    let lAlbum = lhs.album ?? ""
-                    let rAlbum = rhs.album ?? ""
-                    if lAlbum.isEmpty != rAlbum.isEmpty { return !lAlbum.isEmpty }
-                    let albumOrder = lAlbum.localizedCaseInsensitiveCompare(rAlbum)
-                    if albumOrder != .orderedSame { return albumOrder == .orderedAscending }
-                    if lhs.neighbors.count != rhs.neighbors.count { return lhs.neighbors.count > rhs.neighbors.count }
-                    return lhs.id < rhs.id
-                }
-            }
+            sortGroup(&group)
             return DiscoverySearchGroup(key: key, tracks: group)
+        }
+    }
+
+    static func sortGroup(_ group: inout [DiscoveryTrack]) {
+        guard group.count > 1 else { return }
+        group.sort { lhs, rhs in
+            let lAlbum = lhs.album ?? ""
+            let rAlbum = rhs.album ?? ""
+            if lAlbum.isEmpty != rAlbum.isEmpty { return !lAlbum.isEmpty }
+            let albumOrder = lAlbum.localizedCaseInsensitiveCompare(rAlbum)
+            if albumOrder != .orderedSame { return albumOrder == .orderedAscending }
+            if lhs.neighbors.count != rhs.neighbors.count { return lhs.neighbors.count > rhs.neighbors.count }
+            return lhs.id < rhs.id
         }
     }
 

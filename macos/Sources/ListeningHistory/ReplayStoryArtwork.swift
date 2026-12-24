@@ -11,12 +11,10 @@ enum ReplayArtworkMode {
 /// Everything is drawn directly on paper: no glass, no glow, no abstract ornament.
 final class ReplayArtworkView: FlippedView {
     let mode: ReplayArtworkMode
-    var showsGlass = true
     private(set) var progress: Double = 1
 
-    init(mode: ReplayArtworkMode, showsGlass: Bool = true) {
+    init(mode: ReplayArtworkMode) {
         self.mode = mode
-        self.showsGlass = showsGlass
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
@@ -230,7 +228,6 @@ private extension ReplayStoryFormat {
 final class ReplayRankPanel: ReplayPanelView {
     let ranking: ReplayRanking
     let kind: ReplayChapterKind
-    private(set) var revealProgress: Double = 1
 
     init(ranking: ReplayRanking, kind: ReplayChapterKind) {
         self.ranking = ranking
@@ -248,13 +245,6 @@ final class ReplayRankPanel: ReplayPanelView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func setRevealProgress(_ value: Double) {
-        let clamped = min(1, max(0, value))
-        guard abs(clamped - revealProgress) > 0.0005 || (clamped == 1 && revealProgress != 1) else { return }
-        revealProgress = clamped
-        needsDisplay = true
-    }
 
     override func drawPanelContent() {
         let w = bounds.width, h = bounds.height
@@ -353,7 +343,6 @@ final class ReplayRankPanel: ReplayPanelView {
 
 final class ReplayGenrePanel: ReplayPanelView {
     let genres: ReplayGenres
-    private(set) var revealProgress: Double = 1
 
     init(genres: ReplayGenres) {
         self.genres = genres
@@ -363,17 +352,10 @@ final class ReplayGenrePanel: ReplayPanelView {
             ? " (\(ReplayStoryFormat.percent(1 - genres.coverage)) untagged)"
             : ""
         setAccessibilityLabel("Genre coverage \(ReplayStoryFormat.percent(genres.coverage))\(gapNote). \(summary)")
-        toolTip = genres.genres.map { "\($0.name) — \(ReplayRecordDuration.text($0.milliseconds)) · \(ReplayStoryFormat.percent($0.shareOfTagged)) of tagged time" }.joined(separator: "\n") + (gapNote.isEmpty ? "" : "\nCoverage gap:\(gapNote)")
+        toolTip = genres.genres.map { "\($0.name) — \(ReplayStoryFormat.duration(milliseconds: $0.milliseconds)) · \(ReplayStoryFormat.percent($0.shareOfTagged)) of tagged time" }.joined(separator: "\n") + (gapNote.isEmpty ? "" : "\nCoverage gap:\(gapNote)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func setRevealProgress(_ value: Double) {
-        let clamped = min(1, max(0, value))
-        guard abs(clamped - revealProgress) > 0.0005 || (clamped == 1 && revealProgress != 1) else { return }
-        revealProgress = clamped
-        needsDisplay = true
-    }
 
     override func drawPanelContent() {
         let w = bounds.width, h = bounds.height
@@ -436,19 +418,12 @@ final class ReplayGenrePanel: ReplayPanelView {
     }
 }
 
-enum ReplayRecordDuration {
-    static func text(_ milliseconds: Int64) -> String {
-        ReplayStoryFormat.duration(milliseconds: milliseconds)
-    }
-}
-
 // MARK: - Calendar heat panel
 
 final class ReplayCalendarPanel: ReplayPanelView {
     let calendar: ReplayCalendarData?
     let streakDays: Int
     let emptyMessage: String
-    private(set) var revealProgress: Double = 1
 
     init(calendar: ReplayCalendarData?, streakDays: Int, emptyMessage: String) {
         self.calendar = calendar
@@ -464,17 +439,6 @@ final class ReplayCalendarPanel: ReplayPanelView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func setRevealProgress(_ value: Double) {
-        let clamped = min(1, max(0, value))
-        guard abs(clamped - revealProgress) > 0.0005 || (clamped == 1 && revealProgress != 1) else { return }
-        revealProgress = clamped
-        needsDisplay = true
-    }
-
-    private static func mondayFirst(_ date: CivilDate) -> Int {
-        (date.weekdayIndex + 3) % 7
-    }
 
     override func drawPanelContent() {
         let w = bounds.width, h = bounds.height
@@ -550,7 +514,7 @@ final class ReplayCalendarPanel: ReplayPanelView {
             let label = ReplayStoryFormat.monthShortName(month.month) + (multiYear ? " \(month.year)" : "")
             ReplayDraw.drawLine(label, font: labelFont, color: ReplayPalette.ink,
                                 in: CGRect(x: area.minX, y: area.minY, width: area.width, height: labelH),
-                                alignment: n == 1 ? .left : .left, lineBreak: .byClipping)
+                                alignment: .left, lineBreak: .byClipping)
 
             for weekday in 0..<7 {
                 let cx = startX + (cell + spacing) * CGFloat(weekday) + cell / 2
@@ -564,7 +528,7 @@ final class ReplayCalendarPanel: ReplayPanelView {
                 ? CivilDate(year: month.year + 1, month: 1, day: 1)
                 : CivilDate(year: month.year, month: month.month + 1, day: 1)
             let dayCount = nextMonth.dayNumber - monthFirst.dayNumber
-            let offset = Self.mondayFirst(monthFirst)
+            let offset = ReplayStoryBuilder.mondayFirstWeekday(monthFirst)
             let radius = min(cell * 0.24, 5)
             let numberFont = ReplayType.digits(max(9, min(12.5, cell * 0.38)), .medium)
 
@@ -666,7 +630,6 @@ final class ReplayCalendarPanel: ReplayPanelView {
 
 final class ReplayInsightsPanel: ReplayPanelView {
     let body: ReplayInsightsBody
-    private(set) var revealProgress: Double = 1
 
     init(body: ReplayInsightsBody) {
         self.body = body
@@ -676,13 +639,6 @@ final class ReplayInsightsPanel: ReplayPanelView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func setRevealProgress(_ value: Double) {
-        let clamped = min(1, max(0, value))
-        let changed = abs(clamped - revealProgress) > 0.0005 || (clamped == 1 && revealProgress != 1)
-        revealProgress = clamped
-        if changed { needsDisplay = true }
-    }
 
     override func drawPanelContent() {
         let w = bounds.width, h = bounds.height
@@ -737,7 +693,6 @@ final class ReplayInsightsPanel: ReplayPanelView {
 
 final class ReplayRecapPanel: ReplayPanelView {
     let tiles: [ReplayRecapTile]
-    private(set) var revealProgress: Double = 1
 
     init(tiles: [ReplayRecapTile]) {
         self.tiles = tiles
@@ -747,13 +702,6 @@ final class ReplayRecapPanel: ReplayPanelView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func setRevealProgress(_ value: Double) {
-        let clamped = min(1, max(0, value))
-        guard abs(clamped - revealProgress) > 0.0005 || (clamped == 1 && revealProgress != 1) else { return }
-        revealProgress = clamped
-        needsDisplay = true
-    }
 
     override func drawPanelContent() {
         guard !tiles.isEmpty else { return }

@@ -144,9 +144,9 @@ struct ReplayPeriodIndex: Equatable {
         }
         let yearNumbers = Set(yearKeys.keys).union(monthKeys.keys).sorted()
         years = yearNumbers.map { year in
-            let months = (monthKeys[year] ?? [:]).keys.sorted().map { month in
+            let months = (monthKeys[year] ?? [:]).sorted { $0.key < $1.key }.map { month, key in
                 ReplayMonthOption(
-                    key: monthKeys[year]![month]!,
+                    key: key,
                     month: month,
                     shortName: ReplayStoryFormat.monthShortName(month),
                     fullName: ReplayStoryFormat.fullMonthName(month)
@@ -447,11 +447,7 @@ enum ReplayStoryBuilder {
         return best
     }
 
-    private static func total(_ days: [ReplayDay]) -> Int64 {
-        days.reduce(Int64(0)) { $0 + max(0, $1.milliseconds) }
-    }
-
-    private static func mondayFirstWeekday(_ date: CivilDate) -> Int {
+    static func mondayFirstWeekday(_ date: CivilDate) -> Int {
         (date.weekdayIndex + 3) % 7
     }
 
@@ -645,9 +641,6 @@ enum ReplayStoryBuilder {
             }
         } else {
             spotlightName = "Nothing listed"
-        }
-        if kind == .albums, !items.isEmpty, facts.count < 3 {
-            facts.append(ReplayFact(label: "Album measure", value: "Minutes only"))
         }
         let ranking = ReplayRanking(
             spotlightLabel: spotlightLabel,

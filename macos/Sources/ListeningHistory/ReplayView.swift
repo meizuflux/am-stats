@@ -152,7 +152,6 @@ final class ReplayView: NSView {
     // MARK: Geometry
 
     private struct Layout {
-        let margin: CGFloat
         let header: CGRect
         let footer: CGRect
         let stage: CGRect
@@ -172,7 +171,7 @@ final class ReplayView: NSView {
         let stageY = headerRect.maxY + 6
         let stageH = max(120, h - stageY - footerH - bottom - 2)
         let stageRect = CGRect(x: margin, y: stageY, width: contentW, height: stageH)
-        return Layout(margin: margin, header: headerRect, footer: footerRect, stage: stageRect)
+        return Layout(header: headerRect, footer: footerRect, stage: stageRect)
     }
 
     private var stageRect: CGRect { computedLayout.stage }
@@ -277,17 +276,13 @@ final class ReplayView: NSView {
             let fallback = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 340_000_000)
                 guard !Task.isCancelled, let self, self.transitionToken == token else { return }
-                self.finishTransitionIfCurrent(token: token, previous: previous)
+                self.finishTransitionIfCurrent(token: token)
             }
             transitionTask = fallback
         } else {
             previous?.removeFromSuperview()
-            newView.alphaValue = 1
-            newView.layer?.removeAllAnimations()
-            newView.layer?.transform = CATransform3DIdentity
-            newView.layer?.opacity = 1
-            newView.frame = stageRect
             // Non-animated installation (initial entry, period reset, Reduce Motion) renders immediately at full reveal.
+            resetPresentation(of: newView)
             newView.finishReveal()
         }
     }
@@ -330,20 +325,15 @@ final class ReplayView: NSView {
         layer.add(group, forKey: incoming ? "replay.page.in" : "replay.page.out")
     }
 
-    private func finishTransitionIfCurrent(token: Int, previous: ReplayChapterView?) {
-        guard token == transitionToken, let current = chapterView else { return }
-        transitionTask?.cancel()
-        transitionTask = nil
-        current.layer?.removeAllAnimations()
-        current.layer?.transform = CATransform3DIdentity
-        current.layer?.opacity = 1
-        current.alphaValue = 1
-        current.frame = stageRect
-        footer.settleProgress()
-        if let previous, previous !== current {
-            previous.layer?.removeAllAnimations()
-            previous.removeFromSuperview()
-        }
+    private func resetPresentation(of chapter: ReplayChapterView) {
+        chapter.layer?.removeAllAnimations()
+        chapter.layer?.transform = CATransform3DIdentity
+        chapter.layer?.opacity = 1
+        chapter.alphaValue = 1
+        chapter.frame = stageRect
+    }
+
+    private func removeOtherChapters(keeping current: ReplayChapterView) {
         for subview in subviews {
             if let chapter = subview as? ReplayChapterView, chapter !== current {
                 chapter.cancelReveal()
@@ -352,23 +342,23 @@ final class ReplayView: NSView {
         }
     }
 
+    private func finishTransitionIfCurrent(token: Int) {
+        guard token == transitionToken, let current = chapterView else { return }
+        transitionTask?.cancel()
+        transitionTask = nil
+        resetPresentation(of: current)
+        footer.settleProgress()
+        removeOtherChapters(keeping: current)
+    }
+
     private func settlePendingTransition() {
         transitionToken += 1
         transitionTask?.cancel()
         transitionTask = nil
         footer.settleProgress()
         guard let current = chapterView else { return }
-        current.layer?.removeAllAnimations()
-        current.layer?.transform = CATransform3DIdentity
-        current.layer?.opacity = 1
-        current.alphaValue = 1
-        current.frame = stageRect
-        for subview in subviews {
-            if let chapter = subview as? ReplayChapterView, chapter !== current {
-                chapter.cancelReveal()
-                chapter.removeFromSuperview()
-            }
-        }
+        resetPresentation(of: current)
+        removeOtherChapters(keeping: current)
     }
 
     private func updateFooter(animated: Bool = false) {
@@ -407,9 +397,6 @@ final class ReplayView: NSView {
                 chapter.alphaValue = 1
             }
         }
-        chapterView?.cancelReveal()
-        chapterView?.layer?.removeAllAnimations()
-        chapterView?.alphaValue = 1
         if chapterView != nil { chapterView?.frame = stageRect }
     }
 
