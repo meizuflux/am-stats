@@ -68,9 +68,369 @@ LOCAL_TIME_EXCLUSION_REASONS = (
     "out_of_range_offset",
 )
 
+STRATA = ("aggregate_non_catalog_play_time", "stream", "other")
+ARTIST_PROVENANCE = (
+    "library_exact",
+    "library_artist_consistent",
+    "daily_tracks_utc_date_title",
+    "unresolved",
+)
+GENRE_PROVENANCE = (
+    "library_exact",
+    "library_artist_consistent",
+    "unresolved",
+)
+RESIDUAL_REASONS = (
+    "missing_title_or_album",
+    "not_in_library",
+    "ambiguous_artist_conflict",
+    "ambiguous_missing_artist",
+    "ambiguous_conflicting_metadata",
+    "library_exact_missing_artist",
+)
+DAILY_FALLBACK_OUTCOMES = (
+    "matched",
+    "collision",
+    "no_match",
+    "unavailable",
+    "missing_key",
+)
+
 
 class DashboardError(Exception):
     """Expected, user-facing dashboard error without raw personal data."""
+
+
+def report_path_for(output_path: str | os.PathLike[str]) -> Path:
+    """Return the sibling aggregate report sidecar path for a dashboard output."""
+    path = Path(output_path)
+    return path.with_name(path.stem + "-report.json")
+
+
+def locate_activity_dir(input_path: str | os.PathLike[str]) -> Path:
+    """Locate an activity folder, tolerating a missing optional Daily Tracks CSV."""
+    try:
+        return library.locate_activity_dir(input_path)
+    except FileNotFoundError:
+        root = Path(input_path)
+        if root.is_file():
+            root = root.parent
+        if not root.exists():
+            raise DashboardError("Input path does not exist") from None
+
+        def has_core(path: Path) -> bool:
+            return (path / library.TRACKS_ZIP).is_file() and (
+                path / library.PLAY_ACTIVITY_CSV
+            ).is_file()
+
+        if has_core(root):
+            return root
+        matches: list[Path] = []
+        for current, dirs, _files in os.walk(root):
+            dirs.sort()
+            candidate = Path(current)
+            if has_core(candidate):
+                matches.append(candidate)
+                dirs[:] = []
+        if not matches:
+            raise DashboardError(
+                "Could not locate an Apple Music Activity folder containing the "
+                "library tracks zip and play activity CSV"
+            ) from None
+        matches.sort(key=lambda path: str(path))
+        named = [path for path in matches if path.name == "Apple Music Activity"]
+        if len(named) == 1:
+            return named[0]
+        return matches[0]
+
+
+def split_artist_title(description: str | None) -> tuple[str, str] | None:
+    """Conservatively split 'Artist - Title' only when the delimiter occurs once."""
+    text = library.clean_display(description)
+    if not text or text.count(" - ") != 1:
+        return None
+    artist_raw, title_raw = text.split(" - ", 1)
+    artist = library.clean_display(artist_raw)
+    title = library.clean_display(title_raw)
+    if not artist or not title:
+        return None
+    return artist, title
+
+
+def parse_daily_date(raw: str | None) -> str | None:
+    """Parse Daily Tracks Date Played (YYYYMMDD or ISO YYYY-MM-DD) to ISO."""
+    text = library.clean_display(raw)
+    if not text:
+        return None
+    try:
+        if len(text) == 8 and text.isdigit():
+            parsed = dt.date(int(text[:4]), int(text[4:6]), int(text[6:8]))
+        elif (
+            len(text) == 10
+            and text[4] == "-"
+            and text[7] == "-"
+            and text[:4].isdigit()
+            and text[5:7].isdigit()
+            and text[8:].isdigit()
+        ):
+            parsed = dt.date(int(text[:4]), int(text[5:7]), int(text[8:]))
+        else:
+            return None
+    except ValueError:
+        return None
+    return parsed.isoformat()
+
+
+def load_daily_tracks_index(
+    csv_path: str | os.PathLike[str] | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build a conservative (UTC date, normalized title) -> artist index.
+
+    Track Description is parsed only when ' - ' occurs exactly once and both
+    sides are non-empty. Keys whose rows disagree on normalized artist are
+    retained as collisions and never resolved. A missing or unreadable file
+    yields an unavailable empty index rather than an error.
+    """
+    stats: dict[str, Any] = {
+        "available": False,
+        "rowsScanned": 0,
+        "parsedRows": 0,
+        "skippedRows": 0,
+        "uniqueKeys": 0,
+        "collisionKeys": 0,
+        "unsplitDescriptions": 0,
+        "invalidDates": 0,
+        "missingArtistOrTitle": 0,
+    }
+
+    def empty_index() -> tuple[dict[str, Any], dict[str, Any]]:
+        return (
+            {"available": False, "artists": {}, "collisions": set(), "stats": stats},
+            stats,
+        )
+
+    if csv_path is None:
+        stats["unavailableReason"] = "missing_file"
+        return empty_index()
+    path = Path(csv_path)
+    if not path.is_file():
+        stats["unavailableReason"] = "missing_file"
+        return empty_index()
+
+    artists_by_key: dict[tuple[str, str], dict[str, Counter[str]]] = defaultdict(
+        lambda: defaultdict(Counter)
+    )
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fields = reader.fieldnames or []
+            if "Track Description" not in fields or "Date Played" not in fields:
+                stats["unavailableReason"] = "missing_columns"
+                return empty_index()
+            stats["available"] = True
+            for row in reader:
+                stats["rowsScanned"] += 1
+                description = row.get("Track Description")
+                if not library.clean_display(description):
+                    stats["skippedRows"] += 1
+                    stats["missingArtistOrTitle"] += 1
+                    continue
+                parts = split_artist_title(description)
+                if parts is None:
+                    stats["skippedRows"] += 1
+                    stats["unsplitDescriptions"] += 1
+                    continue
+                artist_display, title_display = parts
+                date_iso = parse_daily_date(row.get("Date Played"))
+                if date_iso is None:
+                    stats["skippedRows"] += 1
+                    stats["invalidDates"] += 1
+                    continue
+                artist_key = library.normalize_text(artist_display)
+                title_key = library.normalize_text(title_display)
+                if not artist_key or not title_key:
+                    stats["skippedRows"] += 1
+                    stats["missingArtistOrTitle"] += 1
+                    continue
+                stats["parsedRows"] += 1
+                artists_by_key[(date_iso, title_key)][artist_key][artist_display] += 1
+    except OSError:
+        stats["available"] = False
+        stats["unavailableReason"] = "unreadable"
+        return empty_index()
+
+    artists: dict[tuple[str, str], str] = {}
+    collisions: set[tuple[str, str]] = set()
+    for key, artist_map in artists_by_key.items():
+        if len(artist_map) == 1:
+            displays = next(iter(artist_map.values()))
+            artists[key] = sorted(
+                displays.items(), key=lambda item: (-item[1], item[0])
+            )[0][0]
+        else:
+            collisions.add(key)
+    stats["uniqueKeys"] = len(artists)
+    stats["collisionKeys"] = len(collisions)
+    index = {
+        "available": True,
+        "artists": artists,
+        "collisions": collisions,
+        "stats": stats,
+    }
+    return index, stats
+
+
+def lookup_daily_artist(
+    daily_index: dict[str, Any] | None, utc_date: str | None, song_name: str | None
+) -> tuple[str | None, str]:
+    """Look up an unambiguous UTC-date + normalized-title Daily Tracks artist."""
+    if daily_index is None or not daily_index.get("available"):
+        return None, "unavailable"
+    title_key = library.normalize_text(song_name)
+    if not utc_date or not title_key:
+        return None, "missing_key"
+    key = (utc_date, title_key)
+    artists = daily_index.get("artists", {})
+    if key in artists:
+        return artists[key], "matched"
+    if key in daily_index.get("collisions", set()):
+        return None, "collision"
+    return None, "no_match"
+
+
+def parse_utc_timestamp_date(timestamp_raw: str | None) -> str | None:
+    """Return the ISO UTC date of an Event Start Timestamp, or None if invalid."""
+    text = "" if timestamp_raw is None else str(timestamp_raw).strip()
+    if not text:
+        return None
+    normalized = (
+        text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    )
+    try:
+        parsed = dt.datetime.fromisoformat(normalized)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(dt.timezone.utc).date().isoformat()
+
+
+def classify_item_stratum(item_type: str | None) -> str:
+    """Separate non-catalog aggregates and STREAM from ordinary catalog rows."""
+    value = library.clean_display(item_type)
+    if value == "AGGREGATE_NON_CATALOG_PLAY_TIME":
+        return "aggregate_non_catalog_play_time"
+    if value == "STREAM":
+        return "stream"
+    return "other"
+
+
+def _event_ms(counter: Counter[str], prefix: str) -> dict[str, int]:
+    return {
+        "events": int(counter.get(prefix + "_events", 0)),
+        "ms": int(counter.get(prefix + "_ms", 0)),
+    }
+
+
+def summarize_date_stats(
+    date_stats: dict[str, Counter[str]],
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict[str, Any]:
+    """Aggregate date-keyed provenance counters into an aggregate-only block."""
+    totals: Counter[str] = Counter()
+    for date_iso, counts in date_stats.items():
+        if start_date is not None and date_iso < start_date:
+            continue
+        if end_date is not None and date_iso > end_date:
+            continue
+        totals.update(counts)
+
+    result: dict[str, Any] = {
+        "total": _event_ms(totals, "total"),
+        "baseline": {
+            "artistResolved": _event_ms(totals, "baseline_resolved"),
+            "unknownArtist": _event_ms(totals, "baseline_unknown"),
+        },
+        "provenance": {
+            "artist": {
+                name: _event_ms(totals, f"prov_artist:{name}")
+                for name in ARTIST_PROVENANCE
+            },
+            "genre": {
+                name: _event_ms(totals, f"prov_genre:{name}")
+                for name in GENRE_PROVENANCE
+            },
+        },
+        "residual": {
+            **_event_ms(totals, "residual"),
+            "byReason": {
+                reason: _event_ms(totals, f"residual:{reason}")
+                for reason in RESIDUAL_REASONS
+            },
+        },
+        "dailyTracksFallback": {
+            outcome: _event_ms(totals, f"fallback:{outcome}")
+            for outcome in DAILY_FALLBACK_OUTCOMES
+        },
+        "unknown": {
+            "artist": _event_ms(totals, "unknown_artist"),
+            "genre": _event_ms(totals, "unknown_genre"),
+        },
+        "strata": {},
+    }
+    for stratum in STRATA:
+        result["strata"][stratum] = {
+            "total": _event_ms(totals, f"stratum:{stratum}:total"),
+            "provenance": {
+                "artist": {
+                    name: _event_ms(
+                        totals, f"stratum:{stratum}:prov_artist:{name}"
+                    )
+                    for name in ARTIST_PROVENANCE
+                }
+            },
+            "residual": {
+                **_event_ms(totals, f"stratum:{stratum}:residual"),
+                "byReason": {
+                    reason: _event_ms(
+                        totals, f"stratum:{stratum}:residual:{reason}"
+                    )
+                    for reason in RESIDUAL_REASONS
+                },
+            },
+            "unknownArtist": _event_ms(
+                totals, f"stratum:{stratum}:unknown_artist"
+            ),
+            "unknownGenre": _event_ms(totals, f"stratum:{stratum}:unknown_genre"),
+        }
+    baseline_unknown = result["baseline"]["unknownArtist"]
+    residual = result["residual"]
+    result["recoveredFromBaseline"] = {
+        "events": baseline_unknown["events"] - residual["events"],
+        "ms": baseline_unknown["ms"] - residual["ms"],
+    }
+    return result
+
+
+def build_report_sidecar(report: dict[str, Any]) -> dict[str, Any]:
+    """Build the aggregate-only provenance/reason sidecar for a dashboard run."""
+    end_date = report.get("endDate")
+    start_date = (
+        (dt.date.fromisoformat(end_date) - dt.timedelta(days=29)).isoformat()
+        if end_date
+        else None
+    )
+    attribution = report.get("attributionStats", {})
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "mode": report.get("mode", "enrich"),
+        "endDate": end_date,
+        "last30DaysWindow": {"startDate": start_date, "endDate": end_date},
+        "allTime": attribution.get("allTime", {}),
+        "last30Days": attribution.get("last30Days", {}),
+        "dailyTracksIndex": report.get("dailyTracks", {}),
+    }
 
 
 def parse_local_event_start(
@@ -121,7 +481,12 @@ def _display_or_none(index: dict[str, Any], display_map: str, key: str) -> str |
 
 
 def stream_play_activity(
-    csv_path: Path, index: dict[str, Any]
+    csv_path: Path,
+    index: dict[str, Any],
+    daily_index: dict[str, Any] | None = None,
+    enrich: bool = True,
+    *,
+    baseline: bool = False,
 ) -> tuple[dict[tuple[str, str | None, str | None], int], dict[str, Any]]:
     """Stream the Play Activity CSV into grouped millisecond totals plus audits.
 
@@ -131,9 +496,23 @@ def stream_play_activity(
     Rows missing a usable local date are excluded and counted separately.
     Unmatched and ambiguous rows with a valid date remain in the rows with
     artist=None and genre=None.
+
+    In enrich mode (default), ambiguous exact title+album keys whose candidates
+    share one non-empty artist recover that artist while leaving conflicting
+    genre null. Remaining artist-null rows may use an unambiguous Daily Tracks
+    (UTC date, normalized title) artist fallback parsed with a single ' - '
+    delimiter. In baseline mode only exact unique library matches are attributed.
     """
+    if baseline:
+        enrich = False
+
     grouped: dict[tuple[str, str | None, str | None], int] = defaultdict(int)
     dates: set[str] = set()
+    date_stats: dict[str, Counter[str]] = defaultdict(Counter)
+
+    def add_stat(counter: Counter[str], prefix: str, milliseconds: int) -> None:
+        counter[prefix + "_events"] += 1
+        counter[prefix + "_ms"] += milliseconds
 
     rows_scanned = 0
     audio_play_end_rows = 0
@@ -230,6 +609,11 @@ def stream_play_activity(
 
             song = library.clean_display(cell(row, "Song Name"))
             album = library.clean_display(cell(row, "Album Name"))
+            timestamp_raw = cell(row, "Event Start Timestamp")
+            offset_raw = cell(row, "UTC Offset In Seconds")
+            local_dt, time_status = parse_local_event_start(timestamp_raw, offset_raw)
+            utc_date = parse_utc_timestamp_date(timestamp_raw)
+
             status, reason, artist_key, genre_key = library.classify_match(
                 song, album, index
             )
@@ -239,12 +623,68 @@ def stream_play_activity(
                 unmatched_reason_events[reason] += 1
                 unmatched_reason_ms[reason] += duration_ms
 
+            baseline_artist = (
+                _display_or_none(index, "artist_display", artist_key)
+                if status == "unique"
+                else None
+            )
+            baseline_genre = (
+                _display_or_none(index, "genre_display", genre_key)
+                if status == "unique"
+                else None
+            )
+
+            artist = baseline_artist
+            genre = baseline_genre
+            artist_prov = "library_exact" if artist is not None else None
+            genre_prov = "library_exact" if genre is not None else None
+            primary_reason = ""
             if status == "unique":
-                artist = _display_or_none(index, "artist_display", artist_key)
-                genre = _display_or_none(index, "genre_display", genre_key)
+                if artist is None:
+                    primary_reason = "library_exact_missing_artist"
+            elif status == "ambiguous":
+                if enrich:
+                    candidates = index["by_key"].get(
+                        (library.normalize_text(song), library.normalize_text(album)),
+                        [],
+                    )
+                    artist_keys = {pair[0] for pair in candidates}
+                    genre_keys = {pair[1] for pair in candidates}
+                    if len(artist_keys) == 1:
+                        only_artist = next(iter(artist_keys))
+                        if only_artist:
+                            artist = _display_or_none(
+                                index, "artist_display", only_artist
+                            )
+                            if artist is not None:
+                                artist_prov = "library_artist_consistent"
+                                if len(genre_keys) == 1:
+                                    only_genre = next(iter(genre_keys))
+                                    if only_genre:
+                                        genre = _display_or_none(
+                                            index, "genre_display", only_genre
+                                        )
+                                        if genre is not None:
+                                            genre_prov = "library_artist_consistent"
+                        else:
+                            primary_reason = "ambiguous_missing_artist"
+                    else:
+                        primary_reason = "ambiguous_artist_conflict"
+                    if artist is None and not primary_reason:
+                        primary_reason = "ambiguous_missing_artist"
+                else:
+                    primary_reason = "ambiguous_conflicting_metadata"
             else:
-                artist = None
-                genre = None
+                primary_reason = reason
+
+            daily_outcome: str | None = None
+            if enrich and artist is None:
+                recovered_artist, daily_outcome = lookup_daily_artist(
+                    daily_index, utc_date, song
+                )
+                if recovered_artist is not None:
+                    artist = recovered_artist
+                    artist_prov = "daily_tracks_utc_date_title"
 
             if artist is None:
                 unknown_artist_events += 1
@@ -253,10 +693,6 @@ def stream_play_activity(
                 unknown_genre_events += 1
                 unknown_genre_ms += duration_ms
 
-            local_dt, time_status = parse_local_event_start(
-                cell(row, "Event Start Timestamp"),
-                cell(row, "UTC Offset In Seconds"),
-            )
             if local_dt is None:
                 local_time_exclusions[time_status] += 1
                 local_time_excluded_ms += duration_ms
@@ -268,13 +704,55 @@ def stream_play_activity(
             dates.add(date_iso)
             grouped[(date_iso, artist, genre)] += duration_ms
 
+            stats = date_stats[date_iso]
+            stratum = classify_item_stratum(cell(row, "Item Type"))
+            add_stat(stats, "total", duration_ms)
+            add_stat(stats, f"stratum:{stratum}:total", duration_ms)
+            if baseline_artist is not None:
+                add_stat(stats, "baseline_resolved", duration_ms)
+            else:
+                add_stat(stats, "baseline_unknown", duration_ms)
+            final_artist_prov = artist_prov if artist is not None else "unresolved"
+            add_stat(stats, f"prov_artist:{final_artist_prov}", duration_ms)
+            add_stat(
+                stats,
+                f"stratum:{stratum}:prov_artist:{final_artist_prov}",
+                duration_ms,
+            )
+            if genre is not None:
+                final_genre_prov = genre_prov or "library_exact"
+            else:
+                final_genre_prov = "unresolved"
+            add_stat(stats, f"prov_genre:{final_genre_prov}", duration_ms)
+            if artist is None:
+                add_stat(stats, "unknown_artist", duration_ms)
+                add_stat(stats, f"stratum:{stratum}:unknown_artist", duration_ms)
+                add_stat(stats, "residual", duration_ms)
+                add_stat(stats, f"residual:{primary_reason}", duration_ms)
+                add_stat(stats, f"stratum:{stratum}:residual", duration_ms)
+                add_stat(
+                    stats, f"stratum:{stratum}:residual:{primary_reason}", duration_ms
+                )
+            if genre is None:
+                add_stat(stats, "unknown_genre", duration_ms)
+                add_stat(stats, f"stratum:{stratum}:unknown_genre", duration_ms)
+            if daily_outcome is not None:
+                add_stat(stats, f"fallback:{daily_outcome}", duration_ms)
+
     excluded_duration_rows = sum(
         duration_categories.get(category, 0)
         for category in DURATION_EXCLUSION_CATEGORIES
     )
     excluded_local_time_rows = sum(local_time_exclusions.values())
+    end_date = max(dates) if dates else None
+    start_date_30d = (
+        (dt.date.fromisoformat(end_date) - dt.timedelta(days=29)).isoformat()
+        if end_date is not None
+        else None
+    )
 
     report: dict[str, Any] = {
+        "mode": "enrich" if enrich else "baseline",
         "sourceFile": csv_path.name,
         "rowsScanned": rows_scanned,
         "audioPlayEndRows": audio_play_end_rows,
@@ -286,7 +764,7 @@ def stream_play_activity(
         "includedMs": included_ms,
         "groupedRows": len(grouped),
         "distinctDates": len(dates),
-        "endDate": max(dates) if dates else None,
+        "endDate": end_date,
         "excludedDurationRows": excluded_duration_rows,
         "excludedDurationByCategory": {
             category: duration_categories.get(category, 0)
@@ -328,13 +806,39 @@ def stream_play_activity(
             "unknownGenreEvents": unknown_genre_events,
             "unknownGenreMs": unknown_genre_ms,
         },
+        "attributionStats": {
+            "allTime": summarize_date_stats(date_stats),
+            "last30Days": summarize_date_stats(
+                date_stats, start_date=start_date_30d, end_date=end_date
+            ),
+        },
+        "dailyTracks": dict(
+            (daily_index or {}).get(
+                "stats",
+                {
+                    "available": False,
+                    "rowsScanned": 0,
+                    "parsedRows": 0,
+                    "skippedRows": 0,
+                    "uniqueKeys": 0,
+                    "collisionKeys": 0,
+                    "unsplitDescriptions": 0,
+                    "invalidDates": 0,
+                    "missingArtistOrTitle": 0,
+                },
+            )
+        ),
     }
     return grouped, report
 
 
-def analyze_export(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any], dict[str, Any]]:
+def analyze_export(
+    input_path: str | os.PathLike[str], enrich: bool = True, *, baseline: bool = False
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a local export and return (handoff_payload, aggregate_report)."""
-    activity_dir = library.locate_activity_dir(input_path)
+    if baseline:
+        enrich = False
+    activity_dir = locate_activity_dir(input_path)
     tracks_path = activity_dir / library.TRACKS_ZIP
     if not tracks_path.is_file():
         raise DashboardError("Library Tracks zip is missing from the export")
@@ -343,10 +847,15 @@ def analyze_export(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any], 
         raise DashboardError("Library Tracks archive did not contain a JSON list")
     index = library.build_track_index(tracks)
 
+    daily_index, _daily_stats = load_daily_tracks_index(
+        activity_dir / library.DAILY_TRACKS_CSV
+    )
     csv_path = activity_dir / library.PLAY_ACTIVITY_CSV
     if not csv_path.is_file():
         raise DashboardError("Play Activity CSV is missing from the export")
-    grouped, report = stream_play_activity(csv_path, index)
+    grouped, report = stream_play_activity(
+        csv_path, index, daily_index=daily_index, enrich=enrich
+    )
 
     if not grouped or report["endDate"] is None:
         raise DashboardError("No included AUDIO PLAY_END rows with a valid local date")
@@ -395,7 +904,11 @@ def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> 
     return destination
 
 
-def format_summary(report: dict[str, Any], output_path: str | os.PathLike[str] | None = None) -> str:
+def format_summary(
+    report: dict[str, Any],
+    output_path: str | os.PathLike[str] | None = None,
+    report_path: str | os.PathLike[str] | None = None,
+) -> str:
     """Render aggregate-only diagnostics; never include metadata or row values."""
     excluded_durations = report["excludedDurationByCategory"]
     excluded_times = report["excludedLocalTimeByReason"]
@@ -403,6 +916,8 @@ def format_summary(report: dict[str, Any], output_path: str | os.PathLike[str] |
     outcomes = report["matchOutcomes"]
     reasons = report["unmatchedReasons"]
     unknown = report["unknownAttribution"]
+    attribution_stats = report.get("attributionStats", {})
+    mode = report.get("mode", "enrich")
 
     def outcome_text(name: str) -> str:
         item = outcomes[name]
@@ -412,7 +927,23 @@ def format_summary(report: dict[str, Any], output_path: str | os.PathLike[str] |
         item = reasons[name]
         return f"{name}={item['events']} ({item['ms']} ms)"
 
+    def provenance_text(window: dict[str, Any]) -> str:
+        artist_prov = window.get("provenance", {}).get("artist", {})
+        residual = window.get("residual", {})
+
+        def part(name: str) -> str:
+            item = artist_prov.get(name, {"events": 0, "ms": 0})
+            return f"{name}={item['events']} ({item['ms']} ms)"
+
+        return (
+            f"{part('library_exact')}; "
+            f"{part('library_artist_consistent')}; "
+            f"{part('daily_tracks_utc_date_title')}; "
+            f"residual={residual.get('events', 0)} ({residual.get('ms', 0)} ms)"
+        )
+
     lines = [
+        f"Mode: {mode}",
         f"Source file: {report['sourceFile']}",
         f"Rows scanned: {report['rowsScanned']}",
         (
@@ -477,9 +1008,19 @@ def format_summary(report: dict[str, Any], output_path: str | os.PathLike[str] |
             f"unknown_genre={unknown['unknownGenreEvents']} "
             f"({unknown['unknownGenreMs']} ms)"
         ),
+        (
+            "Attribution provenance (included rows, all time): "
+            + provenance_text(attribution_stats.get("allTime", {}))
+        ),
+        (
+            "Attribution provenance (included rows, last 30 days): "
+            + provenance_text(attribution_stats.get("last30Days", {}))
+        ),
     ]
     if output_path is not None:
         lines.append(f"Wrote {output_path}")
+    if report_path is not None:
+        lines.append(f"Wrote {report_path}")
     return "\n".join(lines)
 
 
@@ -506,21 +1047,41 @@ def build_parser() -> argparse.ArgumentParser:
             "(default: analysis/local/dashboard.json)."
         ),
     )
+    parser.add_argument(
+        "--report",
+        default=None,
+        help=(
+            "Private aggregate provenance/reason sidecar JSON path, written "
+            "atomically (default: <output>-report.json next to --output)."
+        ),
+    )
+    parser.add_argument(
+        "--baseline",
+        action="store_true",
+        help=(
+            "Disable artist recovery and use the exact library baseline only "
+            "(default: enrich with conservative recovery)."
+        ),
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        payload, report = analyze_export(args.input)
+        payload, report = analyze_export(args.input, enrich=not args.baseline)
         destination = write_json_atomic(args.output, payload)
+        report_destination = write_json_atomic(
+            args.report if args.report is not None else report_path_for(args.output),
+            build_report_sidecar(report),
+        )
     except DashboardError as exc:
         print(f"Dashboard build failed: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # Avoid echoing raw values or paths from unexpected errors.
         print(f"Dashboard build failed: {type(exc).__name__}", file=sys.stderr)
         return 1
-    print(format_summary(report, destination))
+    print(format_summary(report, destination, report_destination))
     return 0
 
 

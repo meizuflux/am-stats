@@ -26,6 +26,7 @@ HEADER = [
     "Media Duration In Milliseconds",
     "Song Name",
     "Album Name",
+    "Item Type",
 ]
 
 
@@ -39,6 +40,7 @@ def make_row(
     media_duration: str = "",
     song: str = "Alpha Song",
     album: str = "Album One",
+    item_type: str = "",
 ) -> dict[str, str]:
     return {
         "Event Type": event,
@@ -49,6 +51,7 @@ def make_row(
         "Media Duration In Milliseconds": media_duration,
         "Song Name": song,
         "Album Name": album,
+        "Item Type": item_type,
     }
 
 
@@ -493,6 +496,399 @@ class HandoffTests(DashboardFixtureTest):
         self.assertEqual(stdout.getvalue(), "")
         self.assertIn("Dashboard build failed", stderr.getvalue())
         self.assertNotIn(str(missing), stderr.getvalue())
+
+
+class ArtistRecoveryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmp.name)
+        root = self.tmp_path / "recovery export"
+        activity_dir = root / "Apple Music Activity"
+        activity_dir.mkdir(parents=True)
+
+        tracks = [
+            {
+                "Title": "Exact Song",
+                "Album": "Exact Album",
+                "Artist": "Exact Artist",
+                "Genre": "Rock",
+            },
+            {
+                "Title": "Same Artist",
+                "Album": "Shared Album",
+                "Artist": "Consistent Artist",
+                "Genre": "Rock",
+            },
+            {
+                "Title": "Same Artist",
+                "Album": "Shared Album",
+                "Artist": "Consistent Artist",
+                "Genre": "Pop",
+            },
+            {
+                "Title": "Conflict Song",
+                "Album": "Conflict Album",
+                "Artist": "Artist One",
+                "Genre": "Rock",
+            },
+            {
+                "Title": "Conflict Song",
+                "Album": "Conflict Album",
+                "Artist": "Artist Two",
+                "Genre": "Rock",
+            },
+            {
+                "Title": "Blank Library Artist",
+                "Album": "Blank Album",
+                "Artist": "",
+                "Genre": "Jazz",
+            },
+        ]
+        write_json_zip(activity_dir / library.TRACKS_ZIP, tracks)
+        write_json_zip(activity_dir / library.PLAYLISTS_ZIP, [])
+
+        daily_rows = [
+            ("Daily Other - Exact Song", "20240102"),
+            ("Daily Wrong - Same Artist", "20240102"),
+            ("Daily Artist - Daily Hit", "20240102"),
+            ("Collab - Remix Song - Live", "20240102"),
+            ("Wrong Day Artist - No Date Match", "20240101"),
+            ("Collision One - Collision Song", "20240102"),
+            ("Collision Two - Collision Song", "20240102"),
+            ("Old Artist - Old Song", "20230101"),
+            ("Recovered Artist - Blank Library Artist", "20240102"),
+        ]
+        with open(
+            activity_dir / library.DAILY_TRACKS_CSV,
+            "w",
+            encoding="utf-8",
+            newline="",
+        ) as handle:
+            writer = csv.writer(handle)
+            writer.writerow(
+                ["Track Description", "Date Played", "Play Duration Milliseconds"]
+            )
+            writer.writerows(daily_rows)
+
+        rows = [
+            make_row(
+                start="2024-01-02T12:00:00Z",
+                duration="10000",
+                song="Exact Song",
+                album="Exact Album",
+            ),
+            make_row(
+                start="2024-01-02T13:00:00Z",
+                duration="20000",
+                song="Same Artist",
+                album="Shared Album",
+            ),
+            make_row(
+                start="2024-01-02T14:00:00Z",
+                duration="30000",
+                song="Conflict Song",
+                album="Conflict Album",
+            ),
+            make_row(
+                start="2024-01-02T01:00:00Z",
+                offset="-14400",
+                duration="7000",
+                song="Daily Hit",
+                album="Unknown Album",
+            ),
+            make_row(
+                start="2024-01-02T02:00:00Z",
+                duration="5000",
+                song="Remix Song",
+                album="",
+            ),
+            make_row(
+                start="2024-01-02T03:00:00Z",
+                duration="6000",
+                song="No Date Match",
+                album="",
+            ),
+            make_row(
+                start="2024-01-02T04:00:00Z",
+                duration="4000",
+                song="Collision Song",
+                album="",
+            ),
+            make_row(
+                start="2023-01-01T12:00:00Z",
+                duration="3000",
+                song="Old Song",
+                album="",
+            ),
+            make_row(
+                start="2024-01-02T05:00:00Z",
+                duration="8000",
+                song="Blank Library Artist",
+                album="Blank Album",
+            ),
+            make_row(
+                start="2024-01-02T06:00:00Z",
+                duration="4000",
+                song="",
+                album="",
+                item_type="AGGREGATE_NON_CATALOG_PLAY_TIME",
+            ),
+            make_row(
+                start="2024-01-02T07:00:00Z",
+                duration="5000",
+                song="Stream Song",
+                album="",
+                item_type="STREAM",
+            ),
+        ]
+        write_rows(activity_dir / library.PLAY_ACTIVITY_CSV, rows)
+        self.export_root = root
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_enrich_preserves_exact_totals_and_recovers_conservatively(self) -> None:
+        payload, report = dashboard.analyze_export(self.export_root)
+        self.assertEqual(set(payload), {"schemaVersion", "endDate", "rows"})
+        self.assertEqual(payload["schemaVersion"], 1)
+        self.assertEqual(payload["endDate"], "2024-01-02")
+        self.assertEqual(sum(row["milliseconds"] for row in payload["rows"]), 102000)
+        self.assertEqual(report["mode"], "enrich")
+        by_key = {
+            (row["date"], row["artist"], row["genre"]): row["milliseconds"]
+            for row in payload["rows"]
+        }
+        self.assertEqual(by_key[("2024-01-02", "Exact Artist", "Rock")], 10000)
+        self.assertEqual(by_key[("2024-01-02", "Consistent Artist", None)], 20000)
+        self.assertEqual(by_key[("2024-01-02", "Recovered Artist", "Jazz")], 8000)
+        self.assertEqual(by_key[("2024-01-01", "Daily Artist", None)], 7000)
+        self.assertEqual(by_key[("2023-01-01", "Old Artist", None)], 3000)
+        self.assertEqual(
+            by_key[("2024-01-02", None, None)],
+            30000 + 5000 + 6000 + 4000 + 4000 + 5000,
+        )
+
+        all_time = report["attributionStats"]["allTime"]
+        self.assertEqual(all_time["total"], {"events": 11, "ms": 102000})
+        self.assertEqual(
+            all_time["provenance"]["artist"]["library_exact"],
+            {"events": 1, "ms": 10000},
+        )
+        self.assertEqual(
+            all_time["provenance"]["artist"]["library_artist_consistent"],
+            {"events": 1, "ms": 20000},
+        )
+        self.assertEqual(
+            all_time["provenance"]["artist"]["daily_tracks_utc_date_title"],
+            {"events": 3, "ms": 18000},
+        )
+        self.assertEqual(all_time["residual"], {
+            "events": 6,
+            "ms": 54000,
+            "byReason": {
+                "missing_title_or_album": {"events": 5, "ms": 24000},
+                "not_in_library": {"events": 0, "ms": 0},
+                "ambiguous_artist_conflict": {"events": 1, "ms": 30000},
+                "ambiguous_missing_artist": {"events": 0, "ms": 0},
+                "ambiguous_conflicting_metadata": {"events": 0, "ms": 0},
+                "library_exact_missing_artist": {"events": 0, "ms": 0},
+            },
+        })
+        self.assertEqual(all_time["baseline"]["unknownArtist"], {
+            "events": 10,
+            "ms": 92000,
+        })
+        self.assertEqual(all_time["recoveredFromBaseline"], {
+            "events": 4,
+            "ms": 38000,
+        })
+        self.assertEqual(
+            all_time["dailyTracksFallback"]["matched"], {"events": 3, "ms": 18000}
+        )
+        self.assertEqual(
+            all_time["dailyTracksFallback"]["collision"], {"events": 1, "ms": 4000}
+        )
+        last_30 = report["attributionStats"]["last30Days"]
+        self.assertEqual(last_30["total"], {"events": 10, "ms": 99000})
+        self.assertEqual(
+            last_30["provenance"]["artist"]["daily_tracks_utc_date_title"],
+            {"events": 2, "ms": 15000},
+        )
+        self.assertEqual(
+            all_time["strata"]["aggregate_non_catalog_play_time"]["total"],
+            {"events": 1, "ms": 4000},
+        )
+        self.assertEqual(
+            all_time["strata"]["stream"]["total"], {"events": 1, "ms": 5000}
+        )
+        self.assertEqual(
+            all_time["strata"]["other"]["total"], {"events": 9, "ms": 93000}
+        )
+
+        sidecar = dashboard.build_report_sidecar(report)
+        self.assertEqual(sidecar["schemaVersion"], 1)
+        self.assertEqual(sidecar["mode"], "enrich")
+        self.assertEqual(sidecar["endDate"], "2024-01-02")
+        self.assertEqual(
+            sidecar["last30DaysWindow"],
+            {"startDate": "2023-12-04", "endDate": "2024-01-02"},
+        )
+        self.assertEqual(sidecar["allTime"], all_time)
+        self.assertEqual(sidecar["last30Days"], last_30)
+        self.assertTrue(sidecar["dailyTracksIndex"]["available"])
+        self.assertEqual(sidecar["dailyTracksIndex"]["unsplitDescriptions"], 1)
+        self.assertEqual(sidecar["dailyTracksIndex"]["collisionKeys"], 1)
+
+    def test_baseline_mode_keeps_exact_library_only_and_same_totals(self) -> None:
+        baseline_payload, baseline_report = dashboard.analyze_export(
+            self.export_root, baseline=True
+        )
+        self.assertEqual(baseline_report["mode"], "baseline")
+        self.assertEqual(
+            sum(row["milliseconds"] for row in baseline_payload["rows"]), 102000
+        )
+        self.assertEqual(
+            sorted({row["date"] for row in baseline_payload["rows"]}),
+            ["2023-01-01", "2024-01-01", "2024-01-02"],
+        )
+        by_key = {
+            (row["date"], row["artist"], row["genre"]): row["milliseconds"]
+            for row in baseline_payload["rows"]
+        }
+        self.assertEqual(by_key[("2024-01-02", "Exact Artist", "Rock")], 10000)
+        self.assertEqual(by_key[("2024-01-02", None, "Jazz")], 8000)
+        self.assertNotIn(("2024-01-02", "Consistent Artist", None), by_key)
+        self.assertNotIn(("2024-01-01", "Daily Artist", None), by_key)
+        all_time = baseline_report["attributionStats"]["allTime"]
+        self.assertEqual(
+            all_time["provenance"]["artist"]["library_exact"],
+            {"events": 1, "ms": 10000},
+        )
+        self.assertEqual(
+            all_time["provenance"]["artist"]["library_artist_consistent"],
+            {"events": 0, "ms": 0},
+        )
+        self.assertEqual(
+            all_time["provenance"]["artist"]["daily_tracks_utc_date_title"],
+            {"events": 0, "ms": 0},
+        )
+        self.assertEqual(all_time["residual"]["events"], 10)
+        self.assertEqual(all_time["residual"]["ms"], 92000)
+        self.assertEqual(
+            all_time["recoveredFromBaseline"], {"events": 0, "ms": 0}
+        )
+        self.assertEqual(
+            all_time["dailyTracksFallback"]["matched"], {"events": 0, "ms": 0}
+        )
+
+    def test_missing_daily_tracks_is_graceful(self) -> None:
+        daily_path = (
+            self.export_root
+            / "Apple Music Activity"
+            / library.DAILY_TRACKS_CSV
+        )
+        daily_path.unlink()
+        payload, report = dashboard.analyze_export(self.export_root)
+        by_key = {
+            (row["date"], row["artist"], row["genre"]): row["milliseconds"]
+            for row in payload["rows"]
+        }
+        self.assertEqual(by_key[("2024-01-02", "Exact Artist", "Rock")], 10000)
+        self.assertEqual(by_key[("2024-01-02", "Consistent Artist", None)], 20000)
+        self.assertNotIn(("2024-01-01", "Daily Artist", None), by_key)
+        self.assertEqual(by_key[("2024-01-01", None, None)], 7000)
+        self.assertEqual(sum(row["milliseconds"] for row in payload["rows"]), 102000)
+        self.assertFalse(report["dailyTracks"]["available"])
+        self.assertEqual(report["dailyTracks"]["unavailableReason"], "missing_file")
+        all_time = report["attributionStats"]["allTime"]
+        self.assertEqual(
+            all_time["dailyTracksFallback"]["unavailable"],
+            {"events": 9, "ms": 72000},
+        )
+        self.assertEqual(all_time["residual"]["ms"], 72000)
+
+    def test_safe_single_delimiter_and_date_parsing(self) -> None:
+        self.assertEqual(
+            dashboard.split_artist_title("  Artist   Name  -  Song   Title "),
+            ("Artist Name", "Song Title"),
+        )
+        for description in (
+            "Artist - Song - Remix",
+            "Artist-Song",
+            " - Song",
+            "Artist - ",
+            "",
+        ):
+            self.assertIsNone(dashboard.split_artist_title(description))
+        self.assertEqual(dashboard.parse_daily_date("20240102"), "2024-01-02")
+        self.assertEqual(dashboard.parse_daily_date("2024-01-02"), "2024-01-02")
+        for raw in ("", "20241340", "2024-1-2", "not-a-date"):
+            self.assertIsNone(dashboard.parse_daily_date(raw))
+        self.assertEqual(
+            dashboard.parse_utc_timestamp_date("2024-01-02T01:00:00Z"),
+            "2024-01-02",
+        )
+        self.assertEqual(
+            dashboard.parse_utc_timestamp_date("2024-01-01T23:30:00-05:00"),
+            "2024-01-02",
+        )
+        self.assertIsNone(dashboard.parse_utc_timestamp_date("2024-01-02T01:00:00"))
+
+    def test_cli_enrich_and_baseline_write_atomic_sidecars_safely(self) -> None:
+        for extra, expected_mode, expected_artist in (
+            ([], "enrich", "Consistent Artist"),
+            (["--baseline"], "baseline", None),
+        ):
+            with self.subTest(extra=extra):
+                out_dir = self.tmp_path / ("out-" + expected_mode)
+                output = out_dir / "dashboard.json"
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(
+                    stderr
+                ):
+                    code = dashboard.main(
+                        [
+                            "--input",
+                            str(self.export_root),
+                            "--output",
+                            str(output),
+                            *extra,
+                        ]
+                    )
+                self.assertEqual(code, 0)
+                self.assertEqual(stderr.getvalue(), "")
+                payload = json.loads(output.read_text(encoding="utf-8"))
+                self.assertEqual(payload["schemaVersion"], 1)
+                self.assertEqual(
+                    sum(row["milliseconds"] for row in payload["rows"]), 102000
+                )
+                self.assertTrue(
+                    any(
+                        row["artist"] == expected_artist
+                        for row in payload["rows"]
+                    )
+                )
+                sidecar_path = out_dir / "dashboard-report.json"
+                self.assertTrue(sidecar_path.is_file())
+                sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+                self.assertEqual(sidecar["mode"], expected_mode)
+                self.assertEqual(sidecar["allTime"]["total"]["ms"], 102000)
+                self.assertIn("allTime", sidecar)
+                self.assertIn("last30Days", sidecar)
+                summary = stdout.getvalue()
+                self.assertIn(f"Mode: {expected_mode}", summary)
+                self.assertIn("Wrote", summary)
+                for sensitive in (
+                    "Exact Song",
+                    "Exact Artist",
+                    "Consistent Artist",
+                    "Daily Artist",
+                    "Conflict Artist",
+                    "Artist One",
+                ):
+                    self.assertNotIn(sensitive, summary)
+                    self.assertNotIn(sensitive, stderr.getvalue())
 
 
 class AtomicWriteAndDefaultsTests(unittest.TestCase):
