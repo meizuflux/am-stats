@@ -34,7 +34,9 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import event_cache  # noqa: E402
 import events as events_module  # noqa: E402
+import library  # noqa: E402
 import sessions  # noqa: E402
 
 DEFAULT_INPUT = "temp"
@@ -357,6 +359,45 @@ def _distribution(values: Sequence[float]) -> dict[str, float]:
     }
 
 
+def _sample_counts(rng: random.Random, population: Sequence[str], k: int) -> dict[str, int]:
+    """Exact Counter(rng.sample(list(population), k)) without copies/draw overhead."""
+    n = len(population)
+    if k == n:
+        return Counter(population)
+    getrandbits = rng.getrandbits
+    counts: dict[str, int] = {}
+    if k > 5:
+        setsize = 21 + 4 ** math.ceil(math.log(k * 3, 4))
+    else:
+        setsize = 21
+    bits_n = n.bit_length()
+    if n <= setsize:
+        pool = list(population)
+        for i in range(k):
+            remaining = n - i
+            bits = remaining.bit_length()
+            j = getrandbits(bits)
+            while j >= remaining:
+                j = getrandbits(bits)
+            label = pool[j]
+            counts[label] = counts.get(label, 0) + 1
+            pool[j] = pool[remaining - 1]
+    else:
+        selected: set[int] = set()
+        for _ in range(k):
+            j = getrandbits(bits_n)
+            while j >= n:
+                j = getrandbits(bits_n)
+            while j in selected:
+                j = getrandbits(bits_n)
+                while j >= n:
+                    j = getrandbits(bits_n)
+            selected.add(j)
+            label = population[j]
+            counts[label] = counts.get(label, 0) + 1
+    return counts
+
+
 def _turnover_stats(
     previous_labels: Sequence[str],
     current_labels: Sequence[str],
@@ -376,20 +417,10 @@ def _turnover_stats(
     cur_share_sum: dict[str, float] = defaultdict(float)
 
     for _ in range(replicates):
-        prev_sample = (
-            previous_labels
-            if len(previous_labels) == n
-            else rng.sample(list(previous_labels), n)
-        )
-        cur_sample = (
-            current_labels
-            if len(current_labels) == n
-            else rng.sample(list(current_labels), n)
-        )
-        prev_counts = Counter(prev_sample)
-        cur_counts = Counter(cur_sample)
-        prev_total = len(prev_sample)
-        cur_total = len(cur_sample)
+        prev_counts = _sample_counts(rng, previous_labels, n)
+        cur_counts = _sample_counts(rng, current_labels, n)
+        prev_total = n
+        cur_total = n
         prev_shares = {
             label: count / prev_total for label, count in prev_counts.items()
         }
@@ -1269,7 +1300,53 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     args = parser.parse_args(argv)
     try:
-        event_list = events_module.load_events(Path(args.input))
+        import export_cache
+
+        md_path = Path(args.out_dir) / f"{REPORT_STEM}.md"
+        json_path = Path(args.out_dir) / f"{REPORT_STEM}.json"
+        key = None
+        try:
+            activity_dir = events_module.dashboard.locate_activity_dir(Path(args.input))
+            key = export_cache.compute_key(
+                "weekly_profile",
+                1,
+                inputs=[
+                    ("play_activity", activity_dir / library.PLAY_ACTIVITY_CSV),
+                    ("tracks", activity_dir / library.TRACKS_ZIP),
+                    ("daily_tracks", activity_dir / library.DAILY_TRACKS_CSV),
+                ],
+                options={
+                    "input": str(args.input),
+                    "out_dir": str(args.out_dir),
+                    "gap_minutes": args.gap_minutes,
+                    "stitch_seconds": args.stitch_seconds,
+                    "min_support": args.min_support,
+                    "replicates": args.replicates,
+                    "seed": args.seed,
+                },
+                modules=[
+                    sys.modules[__name__],
+                    events_module,
+                    event_cache,
+                    sessions,
+                    library,
+                    events_module.dashboard,
+                    events_module.history,
+                    events_module.segments,
+                    events_module.dashboard.music_metadata,
+                ],
+            )
+            cached = export_cache.load_cached(
+                "weekly_profile", 1, key, ["json", "md", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(json_path, cached["json"])
+                export_cache.write_atomic_bytes(md_path, cached["md"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except export_cache.CacheError:
+            key = None
+        event_list = event_cache.load_events(Path(args.input))
         report = build_profile(
             event_list,
             gap_minutes=args.gap_minutes,
@@ -1279,6 +1356,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             seed=args.seed,
         )
         md_path, json_path = write_reports(report, args.out_dir)
+        stdout_text = format_summary(report) + "\n" + f"reports: {md_path} {json_path}" + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "weekly_profile",
+                1,
+                key,
+                {
+                    "json": Path(json_path).read_bytes(),
+                    "md": Path(md_path).read_bytes(),
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
     except (
         WeeklyProfileError,
         events_module.EventsError,
@@ -1287,8 +1377,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     ) as exc:
         print(f"weekly_profile: error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
-    print(format_summary(report))
-    print(f"reports: {md_path} {json_path}")
     return 0
 
 

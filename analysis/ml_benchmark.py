@@ -12,6 +12,7 @@ import bisect
 import json
 import math
 import os
+import sys
 import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -544,31 +545,85 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     split_name = "test" if args.test else "validation"
+    output = args.output or default_output_path(split_name)
+    import export_cache
+    import ml_data
+
+    key = None
+    try:
+        activity_dir = ml_data.events_module.dashboard.locate_activity_dir(args.input)
+        from types import SimpleNamespace
+
+        modules = [sys.modules[__name__], ml_data]
+        for name in (
+            "ml_baselines",
+            "ml_vectors",
+            "ml_contract",
+            "sessions",
+            "event_cache",
+            "events",
+            "dashboard",
+            "history",
+            "library",
+            "segments",
+            "music_metadata",
+        ):
+            module = sys.modules.get(name)
+            if module is not None:
+                modules.append(module)
+            else:
+                path = Path(__file__).resolve().parent / f"{name}.py"
+                if path.is_file():
+                    modules.append(
+                        SimpleNamespace(__name__=name, __file__=str(path))
+                    )
+        key = export_cache.compute_key(
+            "ml_benchmark",
+            1,
+            inputs=[
+                ("play_activity", activity_dir / ml_data.events_module.library.PLAY_ACTIVITY_CSV),
+                ("tracks", activity_dir / ml_data.events_module.library.TRACKS_ZIP),
+                ("daily_tracks", activity_dir / ml_data.events_module.library.DAILY_TRACKS_CSV),
+            ],
+            options={
+                "input": str(args.input),
+                "test": bool(args.test),
+                "output": str(output),
+            },
+            modules=modules,
+        )
+        cached = export_cache.load_cached(
+            "ml_benchmark", 1, key, ["report", "stdout"]
+        )
+        if cached is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            export_cache.write_atomic_bytes(output, cached["report"])
+            sys.stdout.write(cached["stdout"].decode("utf-8"))
+            return 0
+    except Exception:
+        key = None
     listens = _load_listens(args.input)
     report = run_benchmark(listens, split=split_name)
-    output = args.output or default_output_path(split_name)
     write_report(report, output)
 
     counts = report["counts"]
-    print(
+    lines = [
         f"split={split_name} cutoff={report['cutoff']} "
         f"queries={counts['eligible_queries']} "
         f"warm={counts['warm_targets']} cold={counts['cold_targets']} "
-        f"autoplay_off={counts['autoplay_off_queries']}"
-    )
-    print(
+        f"autoplay_off={counts['autoplay_off_queries']}",
         f"train_events={counts['train_events']} "
         f"catalog={counts['train_catalog']} "
         f"purged_crossing_sessions={counts['purged_crossing_sessions']} "
-        f"purged_overlaps={counts['purged_training_overlap_events'] + counts['purged_validation_overlap_events']}"
-    )
+        f"purged_overlaps={counts['purged_training_overlap_events'] + counts['purged_validation_overlap_events']}",
+    ]
     for name in sorted(report["models"]):
         metrics = report["models"][name]
         repeat = metrics["repeat_targets"]
         different = metrics["different_targets"]
         warm = metrics["warm"]
         cold = metrics["cold"]
-        print(
+        lines.append(
             f"{name}: recall@10={metrics['recall_at_10']:.6f} "
             f"ndcg@10={metrics['ndcg_at_10']:.6f} "
             f"warm_recall@10={warm['recall_at_10']:.6f} "
@@ -585,7 +640,19 @@ def main(argv: list[str] | None = None) -> int:
             f"different_recall@10={different['recall_at_10']:.6f} "
             f"different_ndcg@10={different['ndcg_at_10']:.6f}"
         )
-    print(f"wrote {output}")
+    lines.append(f"wrote {output}")
+    stdout_text = "\n".join(lines) + "\n"
+    sys.stdout.write(stdout_text)
+    if key is not None:
+        export_cache.store_cached(
+            "ml_benchmark",
+            1,
+            key,
+            {
+                "report": Path(output).read_bytes(),
+                "stdout": stdout_text.encode("utf-8"),
+            },
+        )
     return 0
 
 

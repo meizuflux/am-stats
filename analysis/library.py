@@ -80,6 +80,9 @@ PLAYLIST_REFERENCE_STATES = (
 REPEAT_BUCKETS = ("1", "2-4", "5-9", "10-24", "25+")
 
 
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
 def normalize_text(value):
     """Normalize metadata for conservative exact matching.
 
@@ -88,15 +91,28 @@ def normalize_text(value):
     """
     if value is None:
         return ""
-    text = unicodedata.normalize("NFC", str(value)).casefold()
-    return re.sub(r"\s+", " ", text).strip()
+    text = str(value)
+    if not text:
+        return ""
+    if text.isascii():
+        text = text.lower()
+    else:
+        text = unicodedata.normalize("NFC", text).casefold()
+    if _WHITESPACE_RE.search(text):
+        return _WHITESPACE_RE.sub(" ", text).strip()
+    return text
 
 
 def clean_display(value):
     """Return a display-safe, single-line string without changing wording."""
     if value is None:
         return ""
-    return re.sub(r"\s+", " ", str(value)).strip()
+    text = str(value)
+    if not text:
+        return ""
+    if _WHITESPACE_RE.search(text):
+        return _WHITESPACE_RE.sub(" ", text).strip()
+    return text
 
 
 def canonical_id(value):
@@ -212,6 +228,13 @@ def parse_duration_ms(raw):
     text = str(raw).strip()
     if not text:
         return None, "blank"
+    if text.isascii() and text.isdigit():
+        value = int(text)
+        if value == 0:
+            return None, "zero"
+        return value, "positive_integer"
+    if text.isascii() and len(text) > 1 and text[0] == "-" and text[1:].isdigit():
+        return None, "negative"
     try:
         number = Decimal(text)
     except (InvalidOperation, ValueError):
@@ -233,6 +256,10 @@ def parse_utc_offset_seconds(raw):
     text = str(raw).strip()
     if not text:
         return None
+    if text.isascii():
+        digits = text[1:] if text[0] in "+-" else text
+        if digits.isdigit():
+            return int(text)
     try:
         number = Decimal(text)
     except (InvalidOperation, ValueError):
@@ -922,6 +949,12 @@ def profile_daily_tracks(rows, tracks):
     bad_dates = 0
     for row in rows:
         raw = clean_display(row.get("Date Played"))
+        if len(raw) == 8 and raw.isascii() and raw.isdigit():
+            try:
+                dates.append(dt.date(int(raw[:4]), int(raw[4:6]), int(raw[6:8])))
+                continue
+            except ValueError:
+                pass
         try:
             dates.append(dt.datetime.strptime(raw, "%Y%m%d").date())
         except ValueError:
@@ -1056,7 +1089,22 @@ def repeat_bucket_label(count):
     return "25+"
 
 
-def summarize_daily_id_group(ids, by_id):
+def _daily_id_stats(daily_id, by_id):
+    group_rows = by_id.get(daily_id, [])
+    row_count = len(group_rows)
+    group_dates = set()
+    group_ms = 0
+    group_positive = 0
+    for row in group_rows:
+        value, _category = parse_duration_ms(row.get("Play Duration Milliseconds"))
+        if value is not None:
+            group_positive += 1
+            group_ms += value
+        group_dates.add(clean_display(row.get("Date Played")))
+    return row_count, group_positive, group_ms, len(group_dates)
+
+
+def summarize_daily_id_group(ids, by_id, stats_by_id=None):
     """Aggregate daily-history rows for a set of distinct daily track IDs."""
     ids = list(ids)
     distinct_ids = len(ids)
@@ -1071,26 +1119,21 @@ def summarize_daily_id_group(ids, by_id):
     repeat_date_ids = 0
 
     for daily_id in ids:
-        group_rows = by_id.get(daily_id, [])
-        row_count = len(group_rows)
+        stats = stats_by_id.get(daily_id) if stats_by_id is not None else None
+        if stats is None:
+            row_count, group_positive, group_ms, date_count = _daily_id_stats(
+                daily_id, by_id
+            )
+        else:
+            row_count, group_positive, group_ms, date_count = stats
         row_counts.append(row_count)
         rows += row_count
-        group_dates = set()
-        group_ms = 0
-        group_positive = 0
-        for row in group_rows:
-            value, _category = parse_duration_ms(row.get("Play Duration Milliseconds"))
-            if value is not None:
-                group_positive += 1
-                group_ms += value
-            group_dates.add(clean_display(row.get("Date Played")))
         positive_rows += group_positive
         duration_ms += group_ms
         if row_count >= 2:
             repeat_row_ids += 1
             rows_from_repeat += row_count
             ms_from_repeat += group_ms
-        date_count = len(group_dates)
         date_counts.append(date_count)
         if date_count >= 2:
             repeat_date_ids += 1
@@ -1183,10 +1226,13 @@ def playlist_reference_group_state(reference_flags):
     return "mixed_reference"
 
 
-def categorized_daily_summaries(ids_by_category, category_order, by_id, bases):
+def categorized_daily_summaries(ids_by_category, category_order, by_id, bases, stats_by_id=None):
     return {
         category: add_history_shares(
-            summarize_daily_id_group(ids_by_category.get(category, []), by_id), bases
+            summarize_daily_id_group(
+                ids_by_category.get(category, []), by_id, stats_by_id
+            ),
+            bases,
         )
         for category in category_order
     }
@@ -1264,6 +1310,9 @@ def audit_daily_catalog_ids(daily_rows, tracks, playlists):
         }
 
     all_ids = list(by_id.keys())
+    stats_by_id = {
+        daily_id: _daily_id_stats(daily_id, by_id) for daily_id in all_ids
+    }
     namespace_ids = {group: [] for group in CATALOG_NAMESPACE_GROUPS}
     cardinality_ids = {group: [] for group in CARDINALITY_GROUPS}
     matched_ids = []
@@ -1286,13 +1335,15 @@ def audit_daily_catalog_ids(daily_rows, tracks, playlists):
         if info["cardinality"] == "duplicate_catalog_id":
             duplicate_ids.append(daily_id)
 
-    all_summary_base = summarize_daily_id_group(all_ids, by_id)
-    matched_summary_base = summarize_daily_id_group(matched_ids, by_id)
-    unmatched_summary_base = summarize_daily_id_group(namespace_ids["unmatched"], by_id)
+    all_summary_base = summarize_daily_id_group(all_ids, by_id, stats_by_id)
+    matched_summary_base = summarize_daily_id_group(matched_ids, by_id, stats_by_id)
+    unmatched_summary_base = summarize_daily_id_group(namespace_ids["unmatched"], by_id, stats_by_id)
     single_summary_base = summarize_daily_id_group(
-        cardinality_ids["single_library_track"], by_id
+        cardinality_ids["single_library_track"], by_id, stats_by_id
     )
-    duplicate_summary_base = summarize_daily_id_group(duplicate_ids, by_id)
+    duplicate_summary_base = summarize_daily_id_group(
+        duplicate_ids, by_id, stats_by_id
+    )
 
     denom_all = denominator_values(all_summary_base)
     denom_matched = denominator_values(matched_summary_base)
@@ -1308,28 +1359,30 @@ def audit_daily_catalog_ids(daily_rows, tracks, playlists):
 
     namespace_groups = {}
     for group in CATALOG_NAMESPACE_GROUPS:
-        summary = summarize_daily_id_group(namespace_ids[group], by_id)
+        summary = summarize_daily_id_group(namespace_ids[group], by_id, stats_by_id)
         bases = bases_all if group == "unmatched" else bases_matched_and_all
         namespace_groups[group] = add_history_shares(summary, bases)
 
     cardinality_groups = {}
     for group in CARDINALITY_GROUPS:
-        summary = summarize_daily_id_group(cardinality_ids[group], by_id)
+        summary = summarize_daily_id_group(cardinality_ids[group], by_id, stats_by_id)
         bases = bases_all if group == "unmatched" else bases_matched_and_all
         cardinality_groups[group] = add_history_shares(summary, bases)
 
     field_state_groups = categorized_daily_summaries(
-        field_state_ids, PLAYLIST_ONLY_FIELD_STATES, by_id, bases_matched_and_all
+        field_state_ids, PLAYLIST_ONLY_FIELD_STATES, by_id, bases_matched_and_all,
+        stats_by_id,
     )
     reference_state_groups = categorized_daily_summaries(
-        reference_state_ids, PLAYLIST_REFERENCE_STATES, by_id, bases_matched_and_all
+        reference_state_ids, PLAYLIST_REFERENCE_STATES, by_id, bases_matched_and_all,
+        stats_by_id,
     )
     cross_tab = {}
     for field_state in PLAYLIST_ONLY_FIELD_STATES:
         cross_tab[field_state] = {}
         for reference_state in PLAYLIST_REFERENCE_STATES:
             summary = summarize_daily_id_group(
-                cross_ids[field_state][reference_state], by_id
+                cross_ids[field_state][reference_state], by_id, stats_by_id
             )
             cross_tab[field_state][reference_state] = add_history_shares(
                 summary, bases_matched_and_all
@@ -1347,6 +1400,7 @@ def audit_daily_catalog_ids(daily_rows, tracks, playlists):
         PLAYLIST_ONLY_FIELD_STATES,
         by_id,
         bases_matched_and_all,
+        stats_by_id,
     )
     duplicate_reference_states = categorized_daily_summaries(
         {
@@ -1360,6 +1414,7 @@ def audit_daily_catalog_ids(daily_rows, tracks, playlists):
         PLAYLIST_REFERENCE_STATES,
         by_id,
         bases_matched_and_all,
+        stats_by_id,
     )
     multiplicity_distribution = Counter(
         id_info[daily_id]["matched_track_count"] for daily_id in duplicate_ids
@@ -2234,13 +2289,63 @@ def main(argv=None):
     if args.top < 1:
         parser.error("--top must be at least 1")
     try:
+        import export_cache
+
+        output_dir = Path(args.output_dir)
+        report_path = output_dir / "library.md"
+        json_path = output_dir / "library.json"
+        key = None
+        try:
+            activity_dir = locate_activity_dir(args.input)
+            key = export_cache.compute_key(
+                "library",
+                1,
+                inputs=[
+                    ("tracks", activity_dir / TRACKS_ZIP),
+                    ("playlists", activity_dir / PLAYLISTS_ZIP),
+                    ("play_activity", activity_dir / PLAY_ACTIVITY_CSV),
+                    ("daily_tracks", activity_dir / DAILY_TRACKS_CSV),
+                ],
+                options={
+                    "input": str(args.input),
+                    "output_dir": str(args.output_dir),
+                    "top": args.top,
+                },
+                modules=[sys.modules[__name__]],
+            )
+            cached = export_cache.load_cached(
+                "library", 1, key, ["json", "md", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(json_path, cached["json"])
+                export_cache.write_atomic_bytes(report_path, cached["md"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except export_cache.CacheError:
+            key = None
         result, report_path, json_path = run_analysis(args.input, args.output_dir, top_n=args.top)
+        stdout_text = "\n".join(
+            [
+                safe_summary_line(result),
+                f"Wrote private report: {report_path}",
+                f"Wrote private JSON: {json_path}",
+            ]
+        ) + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "library",
+                1,
+                key,
+                {
+                    "json": Path(json_path).read_bytes(),
+                    "md": Path(report_path).read_bytes(),
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
     except Exception as exc:
         print(f"Analysis failed: {type(exc).__name__}", file=sys.stderr)
         return 1
-    print(safe_summary_line(result))
-    print(f"Wrote private report: {report_path}")
-    print(f"Wrote private JSON: {json_path}")
     return 0
 
 

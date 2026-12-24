@@ -165,29 +165,22 @@ def _event_to_row(event: Any) -> list[Any]:
 def _row_to_event(row: Any) -> Any:
     if not isinstance(row, list) or len(row) != len(_EVENT_FIELDS):
         raise CacheError("Invalid cached event row shape")
-    for value, name in zip(row, _EVENT_FIELDS):
-        if name in _INT_FIELDS:
-            if type(value) is not int:
-                raise CacheError("Invalid cached integer field")
-        elif name in _BOOL_FIELDS:
-            if type(value) is not bool:
-                raise CacheError("Invalid cached boolean field")
-        elif name in _OPTIONAL_BOOL_FIELDS:
-            if value is not None and type(value) is not bool:
-                raise CacheError("Invalid cached optional boolean field")
-        elif name in _STRING_FIELDS:
-            if type(value) is not str:
-                raise CacheError("Invalid cached string field")
-        elif name in _OPTIONAL_STRING_FIELDS:
-            if value is not None and type(value) is not str:
-                raise CacheError("Invalid cached optional string field")
-        else:  # pragma: no cover - defensive schema guard
-            raise CacheError("Unknown cached event field")
-    event = events_module.Event(**dict(zip(_EVENT_FIELDS, row)))
-    for original, name in zip(row, _EVENT_FIELDS):
-        if getattr(event, name) != original or type(getattr(event, name)) is not type(original):
-            raise CacheError("Cached event round-trip mismatch")
-    return event
+    for index in (0, 1, 2, 3):
+        if type(row[index]) is not int:
+            raise CacheError("Invalid cached integer field")
+    for index in (4, 5, 6, 7, 8, 9, 13):
+        value = row[index]
+        if value is not None and type(value) is not str:
+            raise CacheError("Invalid cached optional string field")
+    if type(row[7]) is not str:
+        raise CacheError("Invalid cached string field")
+    if type(row[12]) is not bool:
+        raise CacheError("Invalid cached boolean field")
+    for index in (10, 11):
+        value = row[index]
+        if value is not None and type(value) is not bool:
+            raise CacheError("Invalid cached optional boolean field")
+    return events_module.Event(*row)
 
 
 def _read_cache(

@@ -18,7 +18,6 @@ import csv
 import hashlib
 import json
 import os
-import re
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -145,6 +144,19 @@ def classify_duration_ms(raw: str | None) -> tuple[str, int | None]:
     text = (raw or "").strip()
     if not text:
         return "missing", None
+    if text.isascii():
+        if text.isdigit():
+            value = int(text)
+            if value == 0:
+                return "zero", value
+            return "positive_integer", value
+        if len(text) > 1 and text[0] in "+-" and text[1:].isdigit():
+            value = int(text)
+            if value < 0:
+                return "negative", value
+            if value == 0:
+                return "zero", value
+            return "positive_integer", value
     try:
         dec = Decimal(text)
     except (InvalidOperation, ValueError):
@@ -190,7 +202,8 @@ def classify_offset(raw: str | None) -> tuple[str, int | None]:
     text = (raw or "").strip()
     if not text:
         return "missing", None
-    if not re.fullmatch(r"[+-]?\d+", text):
+    digits = text[1:] if text[0] in "+-" else text
+    if not (digits.isascii() and digits.isdigit()):
         return "invalid", None
     seconds = int(text)
     if abs(seconds) > MAX_ABS_OFFSET_SECONDS:
@@ -532,7 +545,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
 
                 row_missing = 0
                 for idx, value in enumerate(row):
-                    if not value.strip():
+                    if not value or (value[0].isspace() and not value.strip()):
                         missing_counts[idx] += 1
                         row_missing += 1
                 missing_cell_total += row_missing
@@ -2101,33 +2114,72 @@ def main(argv: list[str] | None = None) -> int:
         if args.top < 0:
             raise HistoryError("--top must be >= 0")
         csv_path = find_activity_csv(args.input)
+        prefix = Path(args.output_prefix)
+        json_path = Path(str(prefix) + ".json")
+        md_path = Path(str(prefix) + ".md")
+        import export_cache
+
+        key = None
+        try:
+            key = export_cache.compute_key(
+                "history",
+                1,
+                inputs=[("play_activity", csv_path)],
+                options={
+                    "input": str(args.input),
+                    "output_prefix": str(args.output_prefix),
+                    "top": args.top,
+                },
+                modules=[sys.modules[__name__]],
+            )
+            cached = export_cache.load_cached(
+                "history", 1, key, ["json", "md", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(json_path, cached["json"])
+                export_cache.write_atomic_bytes(md_path, cached["md"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except export_cache.CacheError:
+            key = None
         result = analyze_csv(csv_path, top_n=args.top)
 
-        prefix = Path(args.output_prefix)
         output_dir = prefix.parent
         if str(output_dir):
             output_dir.mkdir(parents=True, exist_ok=True)
-        json_path = Path(str(prefix) + ".json")
-        md_path = Path(str(prefix) + ".md")
-
-        json_path.write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        md_path.write_text(build_markdown_report(result), encoding="utf-8")
+        json_bytes = (
+            json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
+        md_bytes = build_markdown_report(result).encode("utf-8")
+        export_cache.write_atomic_bytes(json_path, json_bytes)
+        export_cache.write_atomic_bytes(md_path, md_bytes)
 
         rec = result["recorded_audio_play_end"]
         # Safe aggregate summary only: no names, identifiers, or raw rows.
-        print(f"Input file: {result['source']['file_name']}")
-        print(f"Rows scanned: {result['source']['rows_scanned']}")
-        print(f"Qualifying AUDIO PLAY_END rows: {rec['qualifying_rows']}")
-        print(
-            "Recorded AUDIO PLAY_END time: "
-            f"{rec['recorded_sum_ms']} ms ({rec['recorded_hours']} hours)"
-        )
-        print(f"Distinct local active days: {rec['distinct_active_days']}")
-        print(f"Wrote {json_path}")
-        print(f"Wrote {md_path}")
+        stdout_text = "\n".join(
+            [
+                f"Input file: {result['source']['file_name']}",
+                f"Rows scanned: {result['source']['rows_scanned']}",
+                f"Qualifying AUDIO PLAY_END rows: {rec['qualifying_rows']}",
+                "Recorded AUDIO PLAY_END time: "
+                f"{rec['recorded_sum_ms']} ms ({rec['recorded_hours']} hours)",
+                f"Distinct local active days: {rec['distinct_active_days']}",
+                f"Wrote {json_path}",
+                f"Wrote {md_path}",
+            ]
+        ) + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "history",
+                1,
+                key,
+                {
+                    "json": json_bytes,
+                    "md": md_bytes,
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
         return 0
     except HistoryError as exc:
         print(f"Error: {exc}", file=sys.stderr)

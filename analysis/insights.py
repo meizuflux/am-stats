@@ -1523,23 +1523,55 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args(argv)
     try:
+        import export_cache
+
+        key = None
+        try:
+            if args.input.is_file():
+                key = export_cache.compute_key(
+                    "insights",
+                    1,
+                    inputs=[("replay", args.input)],
+                    options={"input": str(args.input), "output": str(args.output)},
+                    modules=[sys.modules[__name__]],
+                )
+                cached = export_cache.load_cached(
+                    "insights", 1, key, ["json", "stdout"]
+                )
+                if cached is not None:
+                    export_cache.write_atomic_bytes(args.output, cached["json"])
+                    sys.stdout.write(cached["stdout"].decode("utf-8"))
+                    return 0
+        except export_cache.CacheError:
+            key = None
         archive = load_archive(args.input)
         result = generate_insights(archive)
         write_atomic_json(args.output, result)
+        kinds: dict[str, int] = {}
+        for row in result["insights"]:
+            kinds[row["kind"]] = kinds.get(row["kind"], 0) + 1
+        kind_summary = ", ".join(f"{name}={kinds[name]}" for name in sorted(kinds))
+        stdout_text = (
+            f"Wrote {len(result['insights'])} insights for {len(archive['periods'])} periods "
+            f"through {archive['through']} ({kind_summary or 'none'}).\n"
+        )
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "insights",
+                1,
+                key,
+                {
+                    "json": Path(args.output).read_bytes(),
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
     except ArchiveError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     except OSError as error:
         print(f"error: could not read or write Replay insights ({error.strerror or 'I/O error'})", file=sys.stderr)
         return 2
-    kinds: dict[str, int] = {}
-    for row in result["insights"]:
-        kinds[row["kind"]] = kinds.get(row["kind"], 0) + 1
-    kind_summary = ", ".join(f"{name}={kinds[name]}" for name in sorted(kinds))
-    print(
-        f"Wrote {len(result['insights'])} insights for {len(archive['periods'])} periods "
-        f"through {archive['through']} ({kind_summary or 'none'})."
-    )
     return 0
 
 

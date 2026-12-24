@@ -554,6 +554,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
+        import export_cache
+
+        output = Path(args.output)
+        key = None
+        try:
+            activity_dir = ml_data.events_module.dashboard.locate_activity_dir(Path(args.input))
+            modules = [sys.modules[__name__], ml_data]
+            for name in ("event_cache", "events", "sessions", "dashboard", "library"):
+                module = sys.modules.get(name)
+                if module is not None:
+                    modules.append(module)
+            key = export_cache.compute_key(
+                "ml_lifecycle",
+                1,
+                inputs=[
+                    ("play_activity", activity_dir / ml_data.events_module.library.PLAY_ACTIVITY_CSV),
+                    ("tracks", activity_dir / ml_data.events_module.library.TRACKS_ZIP),
+                    ("daily_tracks", activity_dir / ml_data.events_module.library.DAILY_TRACKS_CSV),
+                ],
+                options={
+                    "input": str(args.input),
+                    "output": str(args.output),
+                    "gap_days": args.gap_days,
+                    "dormancy_days": args.dormancy_days,
+                },
+                modules=modules,
+            )
+            cached = export_cache.load_cached(
+                "ml_lifecycle", 1, key, ["report", "stdout"]
+            )
+            if cached is not None:
+                output.parent.mkdir(parents=True, exist_ok=True)
+                export_cache.write_atomic_bytes(output, cached["report"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except Exception:
+            key = None
         listens, source_times, diagnostics = ml_data.load_with_source(
             Path(args.input)
         )
@@ -565,13 +602,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             dormancy_days=args.dormancy_days,
         )
         write_atomic(Path(args.output), render_markdown(report))
+        stdout_text = format_summary(report) + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "ml_lifecycle",
+                1,
+                key,
+                {
+                    "report": Path(output).read_bytes(),
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
     except (LifecycleError, ml_data.DatasetError, OSError, ValueError) as exc:
         print(f"ml_lifecycle: error: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:  # events.EventsError without importing raw details
         print(f"ml_lifecycle: error: {type(exc).__name__}", file=sys.stderr)
         return 2
-    print(format_summary(report))
     return 0
 
 

@@ -393,6 +393,44 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        import export_cache
+
+        destination = Path(args.output)
+        key = None
+        try:
+            activity_dir = library.locate_activity_dir(args.input)
+            modules = [sys.modules[__name__], library, events, ml_data]
+            for name in ("ml_vectors", "ml_contract", "event_cache", "sessions"):
+                module = sys.modules.get(name)
+                if module is not None:
+                    modules.append(module)
+            key = export_cache.compute_key(
+                "discovery",
+                1,
+                inputs=[
+                    ("play_activity", activity_dir / library.PLAY_ACTIVITY_CSV),
+                    ("tracks", activity_dir / library.TRACKS_ZIP),
+                    ("daily_tracks", activity_dir / library.DAILY_TRACKS_CSV),
+                ],
+                options={
+                    "input": str(args.input),
+                    "output": str(args.output),
+                    "neighbors": args.neighbors,
+                    "dimensions": args.dimensions,
+                    "max_tracks": args.max_tracks,
+                    "seed": args.seed,
+                },
+                modules=modules,
+            )
+            cached = export_cache.load_cached(
+                "discovery", 1, key, ["json", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(destination, cached["json"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except Exception:
+            key = None
         _destination, summary = export_discovery(
             args.input,
             args.output,
@@ -401,13 +439,24 @@ def main(argv: list[str] | None = None) -> int:
             max_tracks=args.max_tracks,
             seed=args.seed,
         )
+        stdout_text = format_summary(summary) + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "discovery",
+                1,
+                key,
+                {
+                    "json": Path(destination).read_bytes(),
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
     except (DiscoveryError, ml_data.DatasetError, events.EventsError) as exc:
         print(f"discovery error: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # privacy-safe unexpected error without data/rows
         print(f"discovery failed: {type(exc).__name__}", file=sys.stderr)
         return 1
-    print(format_summary(summary))
     return 0
 
 

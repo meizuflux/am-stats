@@ -459,27 +459,22 @@ def build_report_sidecar(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def parse_local_event_start(
+def _parse_event_start(
     timestamp_raw: str | None, offset_raw: str | None
-) -> tuple[dt.datetime | None, str]:
-    """Convert Event Start Timestamp (UTC) with recorded offset to local time.
-
-    Returns (naive_local_datetime_or_None, status). Status is "ok" or one of
-    LOCAL_TIME_EXCLUSION_REASONS. Timestamps must include a UTC designator or
-    explicit offset; offsets must be integral seconds within +/-14 hours.
-    """
+) -> tuple[dt.datetime | None, dt.datetime | None, str]:
+    """Parse timestamp+offset once, returning (local_dt, utc_dt, status)."""
     timestamp_text = "" if timestamp_raw is None else str(timestamp_raw).strip()
     if not timestamp_text:
-        return None, "missing_timestamp"
+        return None, None, "missing_timestamp"
 
     offset_text = "" if offset_raw is None else str(offset_raw).strip()
     if not offset_text:
-        return None, "missing_offset"
+        return None, None, "missing_offset"
     offset = library.parse_utc_offset_seconds(offset_text)
     if offset is None:
-        return None, "invalid_offset"
+        return None, None, "invalid_offset"
     if abs(offset) > MAX_ABS_OFFSET_SECONDS:
-        return None, "out_of_range_offset"
+        return None, None, "out_of_range_offset"
 
     normalized_timestamp = (
         timestamp_text[:-1] + "+00:00"
@@ -489,14 +484,26 @@ def parse_local_event_start(
     try:
         parsed = dt.datetime.fromisoformat(normalized_timestamp)
     except (TypeError, ValueError):
-        return None, "invalid_timestamp"
+        return None, None, "invalid_timestamp"
     if parsed.tzinfo is None:
-        return None, "invalid_timestamp"
+        return None, None, "invalid_timestamp"
 
-    local_dt = library.local_from_event(normalized_timestamp, offset_text)
-    if local_dt is None:
-        return None, "invalid_timestamp"
-    return local_dt, "ok"
+    utc_dt = parsed.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    local_dt = utc_dt + dt.timedelta(seconds=offset)
+    return local_dt, utc_dt, "ok"
+
+
+def parse_local_event_start(
+    timestamp_raw: str | None, offset_raw: str | None
+) -> tuple[dt.datetime | None, str]:
+    """Convert Event Start Timestamp (UTC) with recorded offset to local time.
+
+    Returns (naive_local_datetime_or_None, status). Status is "ok" or one of
+    LOCAL_TIME_EXCLUSION_REASONS. Timestamps must include a UTC designator or
+    explicit offset; offsets must be integral seconds within +/-14 hours.
+    """
+    local_dt, _utc_dt, status = _parse_event_start(timestamp_raw, offset_raw)
+    return local_dt, status
 
 
 def _display_or_none(index: dict[str, Any], display_map: str, key: str) -> str | None:
@@ -723,8 +730,10 @@ def stream_play_activity(
             album = library.clean_display(cell(row, "Album Name"))
             timestamp_raw = cell(row, "Event Start Timestamp")
             offset_raw = cell(row, "UTC Offset In Seconds")
-            local_dt, time_status = parse_local_event_start(timestamp_raw, offset_raw)
-            utc_date = parse_utc_timestamp_date(timestamp_raw)
+            local_dt, utc_dt, time_status = _parse_event_start(
+                timestamp_raw, offset_raw
+            )
+            utc_date = utc_dt.date().isoformat() if utc_dt is not None else None
 
             status, reason, artist_key, genre_key = library.classify_match(
                 song, album, index
@@ -1432,6 +1441,57 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        import export_cache
+
+        destination = Path(args.output)
+        report_destination = Path(
+            args.report if args.report is not None else report_path_for(args.output)
+        )
+        days_destination = (
+            Path(args.days_output) if args.days_output is not None else None
+        )
+        key = None
+        try:
+            activity_dir = locate_activity_dir(args.input)
+            inputs: list[tuple[str, Any]] = [
+                ("play_activity", activity_dir / library.PLAY_ACTIVITY_CSV),
+                ("tracks", activity_dir / library.TRACKS_ZIP),
+                ("daily_tracks", activity_dir / library.DAILY_TRACKS_CSV),
+            ]
+            if args.music_library is not None:
+                inputs.append(("music_library", args.music_library))
+            if args.catalog_metadata is not None:
+                inputs.append(("catalog_metadata", args.catalog_metadata))
+            if args.itunes_cache is not None:
+                inputs.append(("itunes_cache", args.itunes_cache))
+            modules = [sys.modules[__name__], library, music_metadata]
+            for optional_name in ("catalog_metadata", "itunes_metadata"):
+                optional_module = sys.modules.get(optional_name)
+                if optional_module is not None:
+                    modules.append(optional_module)
+            key = export_cache.compute_key(
+                "dashboard",
+                1,
+                inputs=inputs,
+                options=vars(args),
+                modules=modules,
+            )
+            cached = export_cache.load_cached(
+                "dashboard", 1, key, ["dashboard", "report", "days", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(destination, cached["dashboard"])
+                export_cache.write_atomic_bytes(
+                    report_destination, cached["report"]
+                )
+                if days_destination is not None:
+                    export_cache.write_atomic_bytes(
+                        days_destination, cached["days"]
+                    )
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except export_cache.CacheError:
+            key = None
         days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None
         if args.days_output is not None:
             days_grouped = {}
@@ -1446,7 +1506,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         destination = write_json_atomic(args.output, payload)
         report_destination = write_json_atomic(
-            args.report if args.report is not None else report_path_for(args.output),
+            report_destination,
             build_report_sidecar(report),
         )
         days_destination = None
@@ -1455,17 +1515,30 @@ def main(argv: list[str] | None = None) -> int:
                 args.days_output,
                 build_days_payload(days_grouped or {}),
             )
+        summary = format_summary(report, destination, report_destination)
+        if days_destination is not None:
+            summary += f"\nWrote {days_destination}"
+        stdout_text = summary + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            outputs = {
+                "dashboard": Path(destination).read_bytes(),
+                "report": Path(report_destination).read_bytes(),
+                "days": (
+                    Path(days_destination).read_bytes()
+                    if days_destination is not None
+                    else b""
+                ),
+                "stdout": stdout_text.encode("utf-8"),
+            }
+            export_cache.store_cached("dashboard", 1, key, outputs)
+        return 0
     except DashboardError as exc:
         print(f"Dashboard build failed: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # Avoid echoing raw values or paths from unexpected errors.
         print(f"Dashboard build failed: {type(exc).__name__}", file=sys.stderr)
         return 1
-    summary = format_summary(report, destination, report_destination)
-    if days_destination is not None:
-        summary += f"\nWrote {days_destination}"
-    print(summary)
-    return 0
 
 
 if __name__ == "__main__":

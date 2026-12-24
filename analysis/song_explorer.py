@@ -245,11 +245,48 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help="Private JSON output path")
     args = parser.parse_args(argv)
     try:
+        import export_cache
+
+        key = None
+        destination = Path(args.output)
+        try:
+            csv_path = statistics_export.find_daily_tracks_csv(args.input)
+            key = export_cache.compute_key(
+                "song_explorer",
+                1,
+                inputs=[("daily_tracks", csv_path)],
+                options={"input": str(args.input), "output": str(args.output)},
+                modules=[
+                    sys.modules[__name__],
+                    statistics_export,
+                    library,
+                ],
+            )
+            cached = export_cache.load_cached(
+                "song_explorer", 1, key, ["json", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(destination, cached["json"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except export_cache.CacheError:
+            key = None
         _, stats = export_songs(args.input, args.output)
+        stdout_text = format_summary(stats) + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "song_explorer",
+                1,
+                key,
+                {
+                    "json": Path(destination).read_bytes(),
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
     except SongExplorerError as exc:
         print(f"song_explorer error: {exc}", file=sys.stderr)
         return 1
-    print(format_summary(stats))
     return 0
 
 
