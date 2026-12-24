@@ -82,13 +82,13 @@ final class DarkOnlyPreviewTests: XCTestCase {
             try render(welcomeError, size: size, to: outURL.appendingPathComponent("welcome-error-\(tag).png"))
 
             let importView = ImportView(frame: NSRect(origin: .zero, size: size))
-            importView.configure(steps: steps, inputPath: "/Users/demo/Music/Export", dataDir: "/Users/demo/am-stats/analysis/local")
+            importView.configure(steps: steps, inputPath: "/tmp/demo/Music/Export", dataDir: "/tmp/demo/am-stats/analysis/local")
             importView.setStep(ImportProgress(index: 2, total: steps.count, stepID: "replay", stepTitle: "Replay archive", isOptional: false))
             importView.apply(.running(stepIndex: 2, total: steps.count, stepTitle: "Replay archive"))
             try render(importView, size: size, to: outURL.appendingPathComponent("import-running-\(tag).png"))
 
             let importFailed = ImportView(frame: NSRect(origin: .zero, size: size))
-            importFailed.configure(steps: steps, inputPath: "/Users/demo/Music/Export", dataDir: "/Users/demo/am-stats/analysis/local")
+            importFailed.configure(steps: steps, inputPath: "/tmp/demo/Music/Export", dataDir: "/tmp/demo/am-stats/analysis/local")
             importFailed.setStep(ImportProgress(index: 1, total: steps.count, stepID: "replay", stepTitle: "Replay archive", isOptional: true))
             importFailed.apply(.failed(message: "The Replay archive step failed.", details: "Replay archive could not be generated (exit 1)."))
             try render(importFailed, size: size, to: outURL.appendingPathComponent("import-failed-\(tag).png"))

@@ -83,6 +83,10 @@ _PRIVATE_OUTPUT_NAMES = {
 }
 _ALLOWED_JSON_PATH = "macos/Tests/ListeningHistoryTests/Fixtures/synthetic_snapshot.json"
 _LARGE_FILE_BYTES = 512 * 1024
+_ALLOWED_LARGE_PATHS = frozenset({
+    "macos/Resources/AppIcon.icns",
+    "macos/Resources/AppIcon-512.png",
+})
 
 _HOME_PATTERN = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/")
 _SECRET_PATTERNS = (
@@ -158,7 +162,7 @@ def check_tracked_paths(root: Path, files: list[str]) -> dict[str, int]:
             size = (root / rel).stat().st_size
         except OSError:
             continue
-        if size > _LARGE_FILE_BYTES:
+        if size > _LARGE_FILE_BYTES and rel not in _ALLOWED_LARGE_PATHS:
             add("large_file")
     return findings
 
