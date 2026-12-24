@@ -1136,6 +1136,7 @@ def run_enrichment(
     duration_tolerance_ms: int = DEFAULT_DURATION_TOLERANCE_MS,
     window_days: int = DEFAULT_WINDOW_DAYS,
     apple_client: AppleMusicCatalogClient | None = None,
+    on_eligible_ids: Callable[[list[str]], None] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build a separate enriched overlay payload plus aggregate-only report.
 
@@ -1300,6 +1301,9 @@ def run_enrichment(
 
     end_date = dt.date.fromisoformat(end_date_iso)
     window_start_iso = (end_date - dt.timedelta(days=max(1, window_days) - 1)).isoformat()
+
+    if on_eligible_ids is not None:
+        on_eligible_ids(sorted(eligible_ids_all))
 
     # Optional live Apple Music fetch (strictly gated by enable_network=True).
     fetch_counts: dict[str, int] = {}
