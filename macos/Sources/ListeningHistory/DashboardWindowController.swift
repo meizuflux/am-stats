@@ -104,11 +104,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private let subtitleTail = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
     private let resetButton = AccentButton(title: "Reset")
-    private let rangeControl = NSSegmentedControl(
+    private let rangeControl = UtilityRangeControl(
         labels: ["7D", "30D", "90D", "All"],
-        trackingMode: .selectOne,
-        target: nil,
-        action: nil
+        accessibilityLabels: ["Last 7 days", "Last 30 days", "Last 90 days", "All time"]
     )
     private let rangeControlGroup = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
@@ -436,7 +434,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         if replayHost?.layer != nil {
             replayHost?.setLayerBackground(InsightPalette.ink)
         }
-        rangeControl.selectedSegmentBezelColor = Theme.raspberry
+        rangeControl.refreshAppearance()
         navigation.refreshAppearance()
         barChartView.refreshAppearance()
         donutChartView.refreshAppearance()
@@ -979,17 +977,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
         rangeControl.target = self
         rangeControl.action = #selector(rangeSegmentChanged(_:))
-        rangeControl.segmentStyle = .rounded
-        rangeControl.controlSize = .small
-        rangeControl.font = FontSupport.system(size: 11.5, weight: .medium)
-        rangeControl.selectedSegmentBezelColor = Theme.raspberry
-        for i in 0..<TimeRange.allCases.count {
-            rangeControl.setWidth(40, forSegment: i)
-        }
         rangeControl.selectedSegment = 1
         rangeControl.setAccessibilityLabel("Time range")
         rangeControl.toolTip = "Time range (⌘1–⌘4)"
         rangeControl.translatesAutoresizingMaskIntoConstraints = false
+        rangeControl.heightAnchor.constraint(equalToConstant: UtilityRangeControl.controlHeight).isActive = true
 
         resetButton.target = self
         resetButton.action = #selector(resetAction(_:))
@@ -1019,7 +1011,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         artistField.delegate = self
         artistField.translatesAutoresizingMaskIntoConstraints = false
         artistField.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        artistField.heightAnchor.constraint(equalToConstant: 30).isActive = true
         artistField.toolTip = "Find artist in this period (⌘F)"
+        artistField.setAccessibilityHelp("Type to find an artist. Return selects a match, Escape clears the filter. (⌘F)")
+        navigation.onClearArtist = { [weak self] in
+            _ = self?.clearArtistFilter()
+        }
 
         let rightStack = NSStackView(views: [artistField, rangeControlGroup])
         rightStack.orientation = .horizontal
