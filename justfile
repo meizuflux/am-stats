@@ -32,6 +32,10 @@ replay:
 insights:
     uv run --project analysis python analysis/insights.py
 
+# Refresh historical play and skip rankings for the Statistics tab.
+statistics:
+    uv run --project analysis python analysis/statistics_export.py
+
 # Generate the optional Listening eras timeline from the export.
 eras:
     uv run --project analysis python analysis/eras.py
@@ -41,7 +45,7 @@ test: test-python test-swift
 
 # Run all Python tests (synthetic fixtures only).
 test-python:
-    uv run --project analysis python -m unittest discover -s analysis
+    uv run --project analysis --extra ml python -m unittest discover -s analysis
 
 # Run the dashboard handoff unit tests.
 test-dashboard:

@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import math
+import subprocess
 import sys
 import tempfile
 import types
@@ -369,9 +370,14 @@ class MetricTests(unittest.TestCase):
 
 class LazyAndCliTests(unittest.TestCase):
     def test_import_does_not_load_data_or_model_modules(self) -> None:
-        self.assertNotIn("ml_data", sys.modules)
-        self.assertNotIn("ml_baselines", sys.modules)
-        self.assertNotIn("ml_vectors", sys.modules)
+        # Discovery imports other tests and their dependencies before running us.
+        result = subprocess.run(
+            [sys.executable, "-c",
+             "import sys, ml_benchmark; "
+             "print(sorted(set(sys.modules) & {'ml_data','ml_baselines','ml_vectors'}))"],
+            cwd=_THIS_DIR, check=True, capture_output=True, text=True,
+        )
+        self.assertEqual(result.stdout.strip(), "[]")
 
     def test_default_output_under_local(self) -> None:
         path = ml_benchmark.default_output_path("validation")

@@ -1,8 +1,9 @@
 # am-stats
 
 Local, single-user listening history research repository. It contains a Swift/AppKit + Metal
-macOS app under `macos/` and local Python analysis scripts under `analysis/`. Everything is
-local-only: no network requests, no background tracker, and no personal data is committed.
+macOS app under `macos/` and Python analysis scripts under `analysis/`. Listening history
+stays local by default. External metadata requests require explicit opt-in. No background
+tracker runs. Keep private exports and reports out of Git.
 
 ## Prerequisites
 
@@ -18,6 +19,7 @@ Run recipes from the repository root. `just` with no arguments lists all recipes
 just                       # list recipes
 just analyze               # regenerate history, library, and dashboard reports
 just replay                # generate historical Replay and insights from the export
+just statistics            # generate historical play and skip rankings
 just insights              # rerank insights from the local Replay archive
 just dashboard             # regenerate analysis/local/dashboard.json only
 just history               # regenerate analysis/local/history.{json,md}
