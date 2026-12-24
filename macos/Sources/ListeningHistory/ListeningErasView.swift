@@ -501,7 +501,12 @@ private final class EraFlowView: NSView {
 
 /// Sleek horizontal pill progress bar for exposure, unknown shares, and boundary metrics.
 final class EraProgressBarView: NSView {
-    var fraction: Double = 0 { didSet { needsDisplay = true } }
+    var fraction: Double = 0 {
+        didSet {
+            needsDisplay = true
+            updateAccessibilityValue()
+        }
+    }
     var fillColor: NSColor = InsightPalette.violet { didSet { needsDisplay = true } }
     var trackColor: NSColor = EraTone.meterTrack { didSet { needsDisplay = true } }
     private let barHeight: CGFloat
@@ -514,7 +519,14 @@ final class EraProgressBarView: NSView {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: height).isActive = true
+        setAccessibilityElement(true)
         setAccessibilityRole(.progressIndicator)
+        setAccessibilityLabel("Progress")
+        updateAccessibilityValue()
+    }
+
+    private func updateAccessibilityValue() {
+        setAccessibilityValue(ListeningErasPresentation.percent(min(max(fraction, 0), 1)))
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -542,14 +554,26 @@ final class EraProgressBarView: NSView {
 
 /// Centered-zero diverging horizontal bar scaled to the driver group's largest magnitude.
 final class EraDivergingBarView: NSView {
-    var delta: Double = 0 { didSet { needsDisplay = true } }
+    var delta: Double = 0 {
+        didSet {
+            needsDisplay = true
+            updateAccessibilityValue()
+        }
+    }
     var maxMagnitude: Double = 1 { didSet { needsDisplay = true } }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(true)
         setAccessibilityRole(.image)
+        setAccessibilityLabel("Listening share change")
+        updateAccessibilityValue()
+    }
+
+    private func updateAccessibilityValue() {
+        setAccessibilityValue(ListeningErasPresentation.signedPoints(delta))
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2131,6 +2155,7 @@ final class EraMetricTileView: NSView, AppearanceRefreshable {
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
         bar.fraction = fraction
+        bar.setAccessibilityLabel("\(caption), \(valueText)")
 
         let stack = NSStackView(views: [captionLabel, valueLabel, bar])
         stack.orientation = .vertical

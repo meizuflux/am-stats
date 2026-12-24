@@ -262,8 +262,8 @@ final class SidebarItemButton: NSButton, AppearanceRefreshable {
             applyBackground(NSColor.clear)
             layer?.borderColor = nil
             layer?.borderWidth = 0
-            iconView.contentTintColor = Theme.textTertiary.withAlphaComponent(0.45)
-            captionLabel.textColor = Theme.textTertiary.withAlphaComponent(0.55)
+            iconView.contentTintColor = Theme.textTertiary
+            captionLabel.textColor = Theme.textTertiary
             captionLabel.font = FontSupport.system(size: 13, weight: .regular)
             setAccessibilitySelected(false)
             return
@@ -553,12 +553,10 @@ final class HistoryNavigation: NSView, AppearanceRefreshable {
         cCenter.isActive = false
         collapseTrailingConstraint = cTrailing
         collapseCenterXConstraint = cCenter
-        let brandTitleLeading = brandTitle.leadingAnchor.constraint(equalTo: brandBadge.trailingAnchor, constant: 9)
-        let brandTitleTrailing = brandTitle.trailingAnchor.constraint(
-            lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6
-        )
-        brandTitleLeadingConstraint = brandTitleLeading
-        brandTitleTrailingConstraint = brandTitleTrailing
+        let titleLeading = brandTitle.leadingAnchor.constraint(equalTo: brandBadge.trailingAnchor, constant: 9)
+        let titleTrailing = brandTitle.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6)
+        brandTitleLeadingConstraint = titleLeading
+        brandTitleTrailingConstraint = titleTrailing
 
         NSLayoutConstraint.activate([
             brandBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
@@ -566,9 +564,9 @@ final class HistoryNavigation: NSView, AppearanceRefreshable {
             brandBadge.widthAnchor.constraint(equalToConstant: 24),
             brandBadge.heightAnchor.constraint(equalToConstant: 24),
 
-            brandTitleLeading,
             brandTitle.centerYAnchor.constraint(equalTo: brandBadge.centerYAnchor),
-            brandTitleTrailing,
+            titleLeading,
+            titleTrailing,
 
             cTrailing,
             collapseButton.centerYAnchor.constraint(equalTo: brandBadge.centerYAnchor),
@@ -644,38 +642,76 @@ final class HistoryNavigation: NSView, AppearanceRefreshable {
         let shouldAnimate = animated
             && window?.isVisible == true
             && !Motion.reducedMotion(reduceMotionOverride)
-        let applyFinalState = {
-            self.brandBadge.isHidden = collapsed
-            self.brandTitle.isHidden = collapsed
-            self.collapseTrailingConstraint?.isActive = !collapsed
-            self.collapseCenterXConstraint?.isActive = collapsed
-            self.brandTitleLeadingConstraint?.isActive = !collapsed
-            self.brandTitleTrailingConstraint?.isActive = !collapsed
-            self.libraryHeader.alphaValue = collapsed ? 0 : 1
-            self.exploreHeader.alphaValue = collapsed ? 0 : 1
+        func applyCollapsedState() {
+            self.brandBadge.isHidden = true
+            self.brandTitle.isHidden = true
+            self.libraryHeader.isHidden = false
+            self.exploreHeader.isHidden = false
+            self.libraryHeader.alphaValue = 0
+            self.exploreHeader.alphaValue = 0
+            self.brandTitleLeadingConstraint?.isActive = false
+            self.brandTitleTrailingConstraint?.isActive = false
+            self.collapseTrailingConstraint?.isActive = false
+            self.collapseCenterXConstraint?.isActive = true
             for button in self.sectionButtons {
-                button.isCollapsed = collapsed
+                button.isCollapsed = true
             }
         }
-        if shouldAnimate {
-            sidebarSettler.animate(
-                duration: Motion.standard,
-                curve: .standard,
-                changes: {
-                    applyFinalState()
-                    self.widthConstraint?.animator().constant = targetWidth
-                },
-                settle: {
-                    applyFinalState()
-                    self.widthConstraint?.constant = targetWidth
-                    self.superview?.layoutSubtreeIfNeeded()
-                }
-            )
+        func applyExpandedState() {
+            self.brandBadge.isHidden = false
+            self.brandTitle.isHidden = false
+            self.libraryHeader.isHidden = false
+            self.exploreHeader.isHidden = false
+            self.libraryHeader.alphaValue = 1
+            self.exploreHeader.alphaValue = 1
+            self.collapseCenterXConstraint?.isActive = false
+            self.collapseTrailingConstraint?.isActive = true
+            self.brandTitleLeadingConstraint?.isActive = true
+            self.brandTitleTrailingConstraint?.isActive = true
+            for button in self.sectionButtons {
+                button.isCollapsed = false
+            }
+        }
+        if collapsed {
+            applyCollapsedState()
+            if shouldAnimate {
+                sidebarSettler.animate(
+                    duration: Motion.standard,
+                    curve: .standard,
+                    changes: { self.widthConstraint?.animator().constant = targetWidth },
+                    settle: {
+                        self.widthConstraint?.constant = targetWidth
+                        self.superview?.layoutSubtreeIfNeeded()
+                    }
+                )
+            } else {
+                sidebarSettler.settle()
+                widthConstraint?.constant = targetWidth
+                superview?.layoutSubtreeIfNeeded()
+            }
         } else {
-            sidebarSettler.settle()
-            applyFinalState()
-            widthConstraint?.constant = targetWidth
-            superview?.layoutSubtreeIfNeeded()
+            if shouldAnimate {
+                brandBadge.isHidden = false
+                libraryHeader.isHidden = false
+                exploreHeader.isHidden = false
+                libraryHeader.alphaValue = 1
+                exploreHeader.alphaValue = 1
+                sidebarSettler.animate(
+                    duration: Motion.standard,
+                    curve: .standard,
+                    changes: { self.widthConstraint?.animator().constant = targetWidth },
+                    settle: {
+                        applyExpandedState()
+                        self.widthConstraint?.constant = targetWidth
+                        self.superview?.layoutSubtreeIfNeeded()
+                    }
+                )
+            } else {
+                sidebarSettler.settle()
+                applyExpandedState()
+                widthConstraint?.constant = targetWidth
+                superview?.layoutSubtreeIfNeeded()
+            }
         }
         onSidebarCollapsedChanged?(collapsed)
     }

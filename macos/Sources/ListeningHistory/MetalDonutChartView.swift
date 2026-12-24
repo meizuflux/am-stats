@@ -399,12 +399,18 @@ final class MetalDonutChartView: NSView, MTKViewDelegate, AppearanceRefreshable 
     }
 
     private func updateAccessibilityValue() {
+        let total = FormatSupport.formatDuration(milliseconds: totalMilliseconds)
         let value: String
         if let key = hoveredGenreKey, let index = genres.firstIndex(where: { $0.key == key }) {
             let genre = genres[index]
-            value = "\(genre.name), \(FormatSupport.formatDuration(milliseconds: genre.milliseconds)), \(FormatSupport.formatPercent(genre.share))"
+            value = "\(genre.name), \(FormatSupport.formatDuration(milliseconds: genre.milliseconds)), \(FormatSupport.formatPercent(genre.share)) of total \(total)"
         } else {
-            value = "\(FormatSupport.formatDuration(milliseconds: totalMilliseconds)), \(genres.count) slice\(genres.count == 1 ? "" : "s")"
+            let top = genres.sorted { $0.milliseconds > $1.milliseconds }.prefix(3)
+            let summary = top.map {
+                "\($0.name) \(FormatSupport.formatPercent($0.share))"
+            }.joined(separator: ", ")
+            let base = "Total \(total) across \(genres.count) slice\(genres.count == 1 ? "" : "s")"
+            value = summary.isEmpty ? base : "\(base). Top: \(summary)."
         }
         setAccessibilityValue(value)
     }

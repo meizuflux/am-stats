@@ -164,9 +164,11 @@ final class ArtistRowControl: NSControl, AppearanceRefreshable {
         rankLabel.stringValue = "\(artist.rank)"
 
         nameLabel.stringValue = artist.name
+        nameLabel.toolTip = artist.name
         nameLabel.font = FontSupport.system(size: 13.5, weight: isSelected ? .semibold : .medium)
 
         genreLabel.stringValue = "\(artist.genre) · \(artist.activeDays)d"
+        genreLabel.toolTip = genreLabel.stringValue
 
         checkLabel.isHidden = !isSelected
 
@@ -603,6 +605,7 @@ final class GenreRowView: NSView, AppearanceRefreshable {
     func configure(genre: GenreStat) {
         self.genre = genre
         nameLabel.stringValue = genre.name
+        nameLabel.toolTip = genre.name
         durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: genre.milliseconds)
         shareLabel.stringValue = FormatSupport.formatPercent(genre.share)
         toolTip = genre.isOther

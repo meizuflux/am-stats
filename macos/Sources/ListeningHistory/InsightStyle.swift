@@ -304,7 +304,7 @@ final class InsightIconButton: NSButton, AppearanceRefreshable {
     private func applyAppearance() {
         setLayerBackground(isEnabled ? InsightPalette.surface : InsightPalette.surfaceMuted)
         setLayerBorder(InsightPalette.border)
-        contentTintColor = isEnabled ? InsightPalette.graphite : InsightPalette.tertiary.withAlphaComponent(0.65)
+        contentTintColor = isEnabled ? InsightPalette.graphite : InsightPalette.tertiary
     }
 
     override func resetCursorRects() {
@@ -403,6 +403,12 @@ final class InsightPeriodMenuButton: NSButton, AppearanceRefreshable {
     }
 }
 
+/// Symbol image view whose frame matches its layout alignment rect so SF Symbol
+/// alignment insets cannot push the rendered frame outside its constrained bounds.
+private final class MissingStateSymbolView: NSImageView {
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+}
+
 /// Shared missing-data state. It always offers the single `just replay`
 /// command so the archive and insights can be built together.
 final class InsightMissingStateView: NSView, AppearanceRefreshable {
@@ -438,11 +444,26 @@ final class InsightMissingStateView: NSView, AppearanceRefreshable {
             card.shadowOpacity = 0
         }
         addSubview(card)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("\(title). \(message)")
 
-        let icon = NSImageView(image: NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)!)
+        let icon = MissingStateSymbolView(image: NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)!)
         icon.contentTintColor = style == .ink ? InsightPalette.violetBright : InsightPalette.violet
         icon.symbolConfiguration = .init(pointSize: 22, weight: .semibold)
+        icon.imageScaling = .scaleProportionallyDown
         icon.translatesAutoresizingMaskIntoConstraints = false
+        let iconContainer = NSView()
+        iconContainer.translatesAutoresizingMaskIntoConstraints = false
+        iconContainer.addSubview(icon)
+        NSLayoutConstraint.activate([
+            iconContainer.widthAnchor.constraint(equalToConstant: 29),
+            iconContainer.heightAnchor.constraint(equalToConstant: 29),
+            icon.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor),
+            icon.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor),
+            icon.topAnchor.constraint(equalTo: iconContainer.topAnchor),
+            icon.bottomAnchor.constraint(equalTo: iconContainer.bottomAnchor)
+        ])
 
         let titleLabel = NSTextField(labelWithString: title)
         titleLabel.font = InsightType.system(20, .bold)
@@ -478,7 +499,7 @@ final class InsightMissingStateView: NSView, AppearanceRefreshable {
         commandBox.addSubview(prompt)
         commandBox.addSubview(commandLabel)
 
-        let stack = NSStackView(views: [icon, titleLabel, detailLabel, commandBox])
+        let stack = NSStackView(views: [iconContainer, titleLabel, detailLabel, commandBox])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10

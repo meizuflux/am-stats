@@ -107,7 +107,9 @@ final class DiscoveryMissingStateView: NSView, AppearanceRefreshable {
         super.init(frame: .zero)
         wantsLayer = true
         setLayerBackground(InsightPalette.ivory)
-        setAccessibilityLabel("Discovery unavailable")
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("\(title). \(message)")
 
         card.translatesAutoresizingMaskIntoConstraints = false
         card.cornerRadius = 20
@@ -316,11 +318,17 @@ final class DiscoverySeedResultButton: NSButton, AppearanceRefreshable {
         setAccessibilityLabel("Seed \(track.title), \(artist)\(track.album.map { ", album \($0)" } ?? "")")
         setAccessibilityHelp("Uses this song as the seed for ranked similar songs.")
         translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentHuggingPriority(.defaultLow, for: .horizontal)
         heightAnchor.constraint(equalToConstant: indented ? 32 : 36).isActive = true
         applyBackground()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 1, height: contentIndent == 14 ? 32 : 36)
+    }
 
     override func layout() {
         super.layout()
@@ -532,11 +540,17 @@ final class DiscoverySeedGroupButton: NSButton, AppearanceRefreshable {
         setAccessibilityLabel("\(rep.title), \(artist), \(group.tracks.count) versions, \(isExpanded ? "expanded" : "collapsed")")
         setAccessibilityHelp("Activates to show or hide individual recordings matching this artist and title.")
         translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentHuggingPriority(.defaultLow, for: .horizontal)
         heightAnchor.constraint(equalToConstant: 36).isActive = true
         applyBackground(containsSelectedSeed: containsSelectedSeed)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 1, height: 36)
+    }
 
     private func applyBackground(containsSelectedSeed: Bool? = nil) {
         let selected = containsSelectedSeed ?? self.containsSelectedSeed
@@ -618,6 +632,10 @@ private final class DiscoveryStarterPillButton: NSButton, AppearanceRefreshable 
         toolTip = "Explore neighbors of \(DiscoveryPresentation.trackLabel(title: track.title, artist: track.artist))"
         setAccessibilityLabel("Try seed \(track.title), \(DiscoveryPresentation.artistText(track.artist))")
         translatesAutoresizingMaskIntoConstraints = false
+        cell?.lineBreakMode = .byTruncatingTail
+        cell?.wraps = false
+        cell?.truncatesLastVisibleLine = true
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -628,7 +646,7 @@ private final class DiscoveryStarterPillButton: NSButton, AppearanceRefreshable 
 
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
-        return NSSize(width: base.width + 20, height: 26)
+        return NSSize(width: min(base.width + 20, 220), height: 26)
     }
 
     override func resetCursorRects() {
@@ -803,6 +821,8 @@ final class DiscoveryNeighborRowView: NSView, AppearanceRefreshable {
         ])
 
         let scoreText = DiscoveryPresentation.scoreText(neighbor.score)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
         setAccessibilityLabel("Neighbor \(rank), \(neighbor.track.title), \(artistText), cosine similarity \(scoreText). Reflects shared listening patterns in this history, not audio or musical resemblance.")
     }
 
@@ -1544,6 +1564,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate, AppearanceRefreshable 
             seedTitleLabel.stringValue = seed.title
             seedTitleLabel.toolTip = seed.title
             seedArtistLabel.stringValue = DiscoveryPresentation.artistAlbumText(artist: seed.artist, album: seed.album)
+            seedArtistLabel.toolTip = seedArtistLabel.stringValue
             let count = DiscoveryPresentation.rankedNeighbors(for: seed, in: archive ?? DiscoveryArchive(schemaVersion: 1, tracks: [])).count
             let summary = count == 1 ? "1 ranked neighbor" : "\(count) ranked neighbors"
             seedSummaryLabel.stringValue = summary
@@ -1564,6 +1585,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate, AppearanceRefreshable 
             seedTitleLabel.stringValue = "No seed selected"
             seedTitleLabel.toolTip = nil
             seedArtistLabel.stringValue = "Search above and choose a song to explore its neighbors."
+            seedArtistLabel.toolTip = seedArtistLabel.stringValue
             seedSummaryLabel.stringValue = "Nothing selected"
             seedCard.setAccessibilityLabel("No seed song selected. Search above and choose a song to explore its neighbors.")
         }
