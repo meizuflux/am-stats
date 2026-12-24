@@ -209,6 +209,120 @@ final class StatisticsViewTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchFiltersRankedListsAndReportsAccurateEmptyStates() throws {
+        let view = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        view.setSearchQuery("artist 02")
+        XCTAssertEqual(view.searchQuery, "artist 02")
+        XCTAssertEqual(view.searchField.stringValue, "artist 02")
+        XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 02"])
+        XCTAssertEqual(view.songsCard.rows.count, 0)
+        XCTAssertEqual(view.songsCard.emptyLabel.stringValue, "No ranked songs match \"artist 02\" for All time. Search covers the top 100 ranked songs.")
+        XCTAssertEqual(view.songsCard.countLabel.stringValue, "0 of 2 entries")
+        XCTAssertEqual(view.artistsCard.countLabel.stringValue, "1 of 3 entries")
+
+        // Actions (typing or clicking the native clear button) follow the field.
+        view.searchField.stringValue = "song 02"
+        view.searchField.sendAction(view.searchField.action, to: view.searchField.target)
+        XCTAssertEqual(view.displayedArtists.map(\.name), [])
+        XCTAssertEqual(view.displayedSongs.map(\.name), ["Song 02"])
+        XCTAssertEqual(view.artistsCard.emptyLabel.stringValue, "No ranked artists match \"song 02\" for All time. Search covers the top 100 ranked artists.")
+
+        view.searchField.stringValue = "  "
+        view.searchField.sendAction(view.searchField.action, to: view.searchField.target)
+        XCTAssertEqual(view.searchQuery, "")
+        XCTAssertEqual(view.displayedArtists.count, 3)
+        XCTAssertEqual(view.displayedSongs.count, 2)
+        XCTAssertEqual(view.rankingCountLabel.stringValue, "Top 3 artists · Top 2 songs · sorted in displayed results")
+
+        // Absence of source ranks is not described as a search miss.
+        let emptyPeriod = StatisticsPeriod(
+            key: "all", firstDay: "2024-01-01", lastDay: "2024-03-15",
+            plays: 0, skips: 0, milliseconds: 0, activeDays: 0, artists: [], songs: []
+        )
+        let emptyView = StatisticsView(
+            archive: StatisticsArchive(schemaVersion: 1, through: "2024-03-15", periods: [emptyPeriod]),
+            sourcePath: nil
+        )
+        emptyView.setSearchQuery("missing")
+        XCTAssertEqual(emptyView.artistsCard.emptyLabel.stringValue, "No ranked artists for All time.")
+        XCTAssertEqual(emptyView.songsCard.emptyLabel.stringValue, "No ranked songs for All time.")
+        XCTAssertEqual(emptyView.artistsCard.countLabel.stringValue, "0 entries")
+
+        // Case and diacritic insensitive matching.
+        let accented = StatisticsTestSupport.rank("Café Sol", plays: 4, ms: 1000)
+        let period = StatisticsPeriod(
+            key: "all", firstDay: "2024-01-01", lastDay: "2024-03-15",
+            plays: 4, skips: 0, milliseconds: 1000, activeDays: 1, artists: [accented], songs: [accented]
+        )
+        let accentedView = StatisticsView(
+            archive: StatisticsArchive(schemaVersion: 1, through: "2024-03-15", periods: [period]),
+            sourcePath: nil
+        )
+        accentedView.setSearchQuery("CAFE")
+        XCTAssertEqual(accentedView.displayedArtists.map(\.name), ["Café Sol"])
+        XCTAssertEqual(accentedView.displayedSongs.map(\.name), ["Café Sol"])
+    }
+
+    @MainActor
+    func testSearchPreservesSortPeriodAndClearsCleanly() throws {
+        let view = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        view.setSort(.skips)
+        view.setSearchQuery("Artist")
+        XCTAssertEqual(view.sort, .skips)
+        XCTAssertEqual(view.sortControl.selectedSegment, StatisticsSort.skips.rawValue)
+        XCTAssertEqual(view.selectedPeriodKey, "all")
+        XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 03", "Artist 01", "Artist 02"])
+        XCTAssertEqual(view.rankingCountLabel.stringValue, "3 of 3 artists · 0 of 2 songs · search within top 100")
+        XCTAssertEqual(view.songsCard.emptyLabel.stringValue, "No ranked songs match \"Artist\" for All time. Search covers the top 100 ranked songs.")
+
+        // Changing periods keeps both the chosen sort and active query.
+        view.selectPeriod(key: "2024")
+        XCTAssertEqual(view.sort, .skips)
+        XCTAssertEqual(view.selectedPeriodKey, "2024")
+        XCTAssertEqual(view.searchQuery, "Artist")
+        XCTAssertEqual(view.searchField.stringValue, "Artist")
+        XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 03", "Artist 01", "Artist 02"])
+
+        view.clearSearch()
+        XCTAssertEqual(view.searchQuery, "")
+        XCTAssertEqual(view.searchField.stringValue, "")
+        XCTAssertEqual(view.sort, .skips)
+        XCTAssertEqual(view.selectedPeriodKey, "2024")
+        XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 03", "Artist 01", "Artist 02"])
+        XCTAssertEqual(view.displayedSongs.map(\.name), ["Song 01", "Song 02"])
+        XCTAssertTrue(view.artistsCard.emptyLabel.isHidden)
+        XCTAssertEqual(view.rankingCountLabel.stringValue, "Top 3 artists · Top 2 songs · sorted in displayed results")
+    }
+
+    @MainActor
+    func testSearchLayoutAtMinimumAndDefaultSizesDoesNotCollide() throws {
+        for size in [NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
+            let view = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
+            let (window, _) = InsightTestSupport.host(view, size: size)
+            defer { window.close() }
+            view.setSearchQuery("Artist 01")
+            view.layoutSubtreeIfNeeded()
+            let searchRect = view.convert(view.searchField.bounds, from: view.searchField)
+            let sortRect = view.convert(view.sortControl.bounds, from: view.sortControl)
+            XCTAssertGreaterThanOrEqual(view.searchField.frame.width, 220)
+            XCTAssertEqual(view.searchField.frame.height, 28, accuracy: 1)
+            XCTAssertFalse(searchRect.intersects(sortRect))
+            XCTAssertLessThanOrEqual(searchRect.maxX, view.cardsRow.frame.maxX + 0.5)
+            XCTAssertFalse(view.hasAmbiguousLayout)
+            XCTAssertFalse(view.artistsCard.hasAmbiguousLayout)
+            XCTAssertFalse(view.songsCard.hasAmbiguousLayout)
+        }
+    }
+
+    @MainActor
     func testViewLayoutAtMinimumAndDefaultSizesAndReduceMotionNavigation() throws {
         for size in [NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
             let view = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: "/tmp/dashboard.json")

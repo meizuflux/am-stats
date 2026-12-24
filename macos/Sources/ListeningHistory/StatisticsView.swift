@@ -433,9 +433,14 @@ final class StatisticsRankCardView: InsightSurfaceView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(title: String, ranks: [StatisticsRank], emptyMessage: String) {
+    func update(title: String, ranks: [StatisticsRank], emptyMessage: String, totalCount: Int? = nil, query: String = "") {
         titleLabel.stringValue = title
-        countLabel.stringValue = "\(ranks.count) \(ranks.count == 1 ? "entry" : "entries")"
+        let total = totalCount ?? ranks.count
+        if !query.isEmpty && total > 0 {
+            countLabel.stringValue = "\(ranks.count) of \(total) \(total == 1 ? "entry" : "entries")"
+        } else {
+            countLabel.stringValue = "\(ranks.count) \(ranks.count == 1 ? "entry" : "entries")"
+        }
         for view in rowsStack.arrangedSubviews {
             rowsStack.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -458,14 +463,17 @@ final class StatisticsRankCardView: InsightSurfaceView {
 
 // MARK: - Statistics view
 
-final class StatisticsView: NSView {
+final class StatisticsView: NSView, NSSearchFieldDelegate {
     private(set) var archive: StatisticsArchive?
     let sourcePath: String?
     private(set) var periods: [StatisticsPeriod] = []
     private(set) var selectedPeriodKey: String?
     private(set) var sort: StatisticsSort = .plays
+    private(set) var searchQuery: String = ""
     private(set) var displayedArtists: [StatisticsRank] = []
     private(set) var displayedSongs: [StatisticsRank] = []
+    private var sortedArtists: [StatisticsRank] = []
+    private var sortedSongs: [StatisticsRank] = []
     let missingStateView: StatisticsMissingStateView?
 
     let scrollView = NSScrollView()
@@ -479,6 +487,7 @@ final class StatisticsView: NSView {
         target: nil,
         action: nil
     )
+    let searchField = NSSearchField()
     let summaryCard = StatisticsSummaryCard()
     let artistsCard = StatisticsRankCardView()
     let songsCard = StatisticsRankCardView()
@@ -660,17 +669,73 @@ final class StatisticsView: NSView {
         sortControl.setContentHuggingPriority(.required, for: .horizontal)
         sortControl.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        let rankingsHeaderRow = NSView()
+        rankingsHeaderRow.translatesAutoresizingMaskIntoConstraints = false
+        rankingsHeaderRow.addSubview(rankingsLeft)
+        rankingsHeaderRow.addSubview(sortControl)
+        NSLayoutConstraint.activate([
+            rankingsLeft.leadingAnchor.constraint(equalTo: rankingsHeaderRow.leadingAnchor),
+            rankingsLeft.topAnchor.constraint(equalTo: rankingsHeaderRow.topAnchor),
+            rankingsLeft.bottomAnchor.constraint(equalTo: rankingsHeaderRow.bottomAnchor),
+            rankingsLeft.trailingAnchor.constraint(lessThanOrEqualTo: sortControl.leadingAnchor, constant: -12),
+            sortControl.trailingAnchor.constraint(equalTo: rankingsHeaderRow.trailingAnchor),
+            sortControl.centerYAnchor.constraint(equalTo: rankingsHeaderRow.centerYAnchor)
+        ])
+
+        // Native search stays scoped to the displayed top 100 per ranked list.
+        searchField.placeholderString = "Search ranked artists & songs"
+        searchField.controlSize = .regular
+        searchField.font = InsightType.system(12.5, .regular)
+        searchField.sendsSearchStringImmediately = true
+        searchField.sendsWholeSearchString = false
+        searchField.target = self
+        searchField.action = #selector(searchChanged(_:))
+        searchField.delegate = self
+        searchField.toolTip = "Search within the top 100 ranked artists and songs for the selected period"
+        searchField.setAccessibilityLabel("Search ranked artists and songs within top 100")
+        searchField.setAccessibilityHelp("Filters the ranked lists in the selected period. Search covers the top 100 entries for each list. Press Escape or use the clear button to restore all results.")
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+
+        let scopeLabel = NSTextField(labelWithString: "Top 100 per list")
+        scopeLabel.font = InsightType.system(11, .medium)
+        scopeLabel.textColor = InsightPalette.tertiary
+        scopeLabel.alignment = .right
+        scopeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        scopeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        scopeLabel.setAccessibilityLabel("Search scope: top 100 artists and top 100 songs")
+        scopeLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let searchRow = NSView()
+        searchRow.translatesAutoresizingMaskIntoConstraints = false
+        searchRow.addSubview(searchField)
+        searchRow.addSubview(scopeLabel)
+
         let rankingsRow = NSView()
         rankingsRow.translatesAutoresizingMaskIntoConstraints = false
-        rankingsRow.addSubview(rankingsLeft)
-        rankingsRow.addSubview(sortControl)
+        rankingsRow.addSubview(rankingsHeaderRow)
+        rankingsRow.addSubview(searchRow)
+        let preferredSearchWidth = searchField.widthAnchor.constraint(equalToConstant: 320)
+        preferredSearchWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            rankingsLeft.leadingAnchor.constraint(equalTo: rankingsRow.leadingAnchor),
-            rankingsLeft.topAnchor.constraint(equalTo: rankingsRow.topAnchor),
-            rankingsLeft.bottomAnchor.constraint(equalTo: rankingsRow.bottomAnchor),
-            rankingsLeft.trailingAnchor.constraint(lessThanOrEqualTo: sortControl.leadingAnchor, constant: -12),
-            sortControl.trailingAnchor.constraint(equalTo: rankingsRow.trailingAnchor),
-            sortControl.centerYAnchor.constraint(equalTo: rankingsRow.centerYAnchor)
+            rankingsHeaderRow.leadingAnchor.constraint(equalTo: rankingsRow.leadingAnchor),
+            rankingsHeaderRow.trailingAnchor.constraint(equalTo: rankingsRow.trailingAnchor),
+            rankingsHeaderRow.topAnchor.constraint(equalTo: rankingsRow.topAnchor),
+            searchRow.leadingAnchor.constraint(equalTo: rankingsRow.leadingAnchor),
+            searchRow.trailingAnchor.constraint(equalTo: rankingsRow.trailingAnchor),
+            searchRow.topAnchor.constraint(equalTo: rankingsHeaderRow.bottomAnchor, constant: 10),
+            searchRow.bottomAnchor.constraint(equalTo: rankingsRow.bottomAnchor),
+
+            searchField.leadingAnchor.constraint(equalTo: searchRow.leadingAnchor),
+            searchField.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
+            searchField.heightAnchor.constraint(equalToConstant: 28),
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
+            preferredSearchWidth,
+            searchField.trailingAnchor.constraint(lessThanOrEqualTo: scopeLabel.leadingAnchor, constant: -12),
+            scopeLabel.trailingAnchor.constraint(equalTo: searchRow.trailingAnchor),
+            scopeLabel.centerYAnchor.constraint(equalTo: searchRow.centerYAnchor),
+            scopeLabel.topAnchor.constraint(greaterThanOrEqualTo: searchRow.topAnchor),
+            scopeLabel.bottomAnchor.constraint(lessThanOrEqualTo: searchRow.bottomAnchor),
+            searchRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 28)
         ])
 
         artistsCard.translatesAutoresizingMaskIntoConstraints = false
@@ -786,7 +851,6 @@ final class StatisticsView: NSView {
         }
         summaryCard.update(period: period, sourceSummary: sourceSummary, sourceToolTip: tooltip)
         refreshRankings(for: period)
-        rankingCountLabel.stringValue = "Top \(period.artists.count) artists · Top \(period.songs.count) songs · sorted in displayed results"
 
         if scrollToTop {
             document.scroll(.zero)
@@ -810,18 +874,79 @@ final class StatisticsView: NSView {
 
     private func refreshRankings(for period: StatisticsPeriod? = nil) {
         guard let current = period ?? periods.first(where: { $0.key == selectedPeriodKey }) else { return }
-        displayedArtists = StatisticsPresentation.sort(current.artists, by: sort)
-        displayedSongs = StatisticsPresentation.sort(current.songs, by: sort)
+        sortedArtists = StatisticsPresentation.sort(current.artists, by: sort)
+        sortedSongs = StatisticsPresentation.sort(current.songs, by: sort)
+        displayedArtists = filtered(sortedArtists)
+        displayedSongs = filtered(sortedSongs)
+        let periodTitle = StatisticsPresentation.periodTitle(for: current.key)
+
+        let artistsMessage: String
+        if !displayedArtists.isEmpty {
+            artistsMessage = ""
+        } else if sortedArtists.isEmpty {
+            artistsMessage = "No ranked artists for \(periodTitle)."
+        } else {
+            artistsMessage = "No ranked artists match \"\(searchQuery)\" for \(periodTitle). Search covers the top 100 ranked artists."
+        }
         artistsCard.update(
             title: "Ranked artists",
             ranks: displayedArtists,
-            emptyMessage: "No ranked artists for \(StatisticsPresentation.periodTitle(for: current.key))."
+            emptyMessage: artistsMessage,
+            totalCount: sortedArtists.count,
+            query: searchQuery
         )
+
+        let songsMessage: String
+        if !displayedSongs.isEmpty {
+            songsMessage = ""
+        } else if sortedSongs.isEmpty {
+            songsMessage = "No ranked songs for \(periodTitle)."
+        } else {
+            songsMessage = "No ranked songs match \"\(searchQuery)\" for \(periodTitle). Search covers the top 100 ranked songs."
+        }
         songsCard.update(
             title: "Ranked songs",
             ranks: displayedSongs,
-            emptyMessage: "No ranked songs for \(StatisticsPresentation.periodTitle(for: current.key))."
+            emptyMessage: songsMessage,
+            totalCount: sortedSongs.count,
+            query: searchQuery
         )
+
+        if searchQuery.isEmpty {
+            rankingCountLabel.stringValue = "Top \(current.artists.count) artists · Top \(current.songs.count) songs · sorted in displayed results"
+        } else {
+            rankingCountLabel.stringValue = "\(displayedArtists.count) of \(sortedArtists.count) artists · \(displayedSongs.count) of \(sortedSongs.count) songs · search within top 100"
+        }
+    }
+
+    private func filtered(_ ranks: [StatisticsRank]) -> [StatisticsRank] {
+        guard !searchQuery.isEmpty else { return ranks }
+        return ranks.filter { rank in
+            rank.name.range(of: searchQuery, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+        }
+    }
+
+    /// Updates the native search field and filters both ranked lists in place,
+    /// preserving the current period and sort selection.
+    func setSearchQuery(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if searchField.stringValue != query {
+            searchField.stringValue = query
+        }
+        guard searchQuery != trimmed else { return }
+        searchQuery = trimmed
+        refreshRankings()
+    }
+
+    /// Clears the search and restores the full sorted top results for the
+    /// currently selected period.
+    @objc func clearSearch() {
+        setSearchQuery("")
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSSearchField, field === searchField else { return }
+        setSearchQuery(field.stringValue)
     }
 
     // MARK: Actions
@@ -837,5 +962,9 @@ final class StatisticsView: NSView {
     @objc private func sortChanged(_ sender: NSSegmentedControl) {
         guard let option = StatisticsSort(rawValue: sender.selectedSegment) else { return }
         setSort(option)
+    }
+
+    @objc func searchChanged(_ sender: NSSearchField) {
+        setSearchQuery(sender.stringValue)
     }
 }
