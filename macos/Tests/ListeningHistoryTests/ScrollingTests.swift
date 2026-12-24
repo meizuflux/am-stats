@@ -32,5 +32,29 @@ final class ScrollingTests: XCTestCase {
             XCTAssertEqual(scroll.documentVisibleRect.minY, CGFloat(y), accuracy: 1)
             XCTAssertEqual(scroll.documentVisibleRect.minX, 0, accuracy: 1)
         }
+        XCTAssertEqual(scroll.verticalScrollElasticity, .none)
+        XCTAssertTrue((window as? DashboardWindow)?.dashboardScrollView === scroll)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        XCTAssertTrue(chart.suspendHover)
+        XCTAssertTrue(controller.donutChartView.suspendHover)
+        let start = chart.convert(.zero as NSPoint, to: content).y
+        for (i, delta) in [-12, -12, -12, 12, 12, 12].enumerated() {
+            let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                wheelCount: 1, wheel1: Int32(delta), wheel2: 0, wheel3: 0))
+            let point = [NSPoint(x: 140, y: 350), NSPoint(x: 650, y: 95), NSPoint(x: 220, y: 100)][i % 3]
+            cg.location = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
+            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+            let target = clip.bounds.minY - CGFloat(delta)
+            window.sendEvent(event)
+            let deadline = Date(timeIntervalSinceNow: 0.3)
+            while abs(clip.bounds.minY - target) > 0.5 && Date() < deadline {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
+            }
+            XCTAssertEqual(clip.bounds.minY, target, accuracy: 0.5)
+            XCTAssertEqual(chart.convert(.zero as NSPoint, to: content).y, start + target, accuracy: 0.5)
+        }
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        XCTAssertFalse(chart.suspendHover)
+        XCTAssertFalse(controller.donutChartView.suspendHover)
     }
 }

@@ -32,6 +32,19 @@ enum DashboardShortcuts {
 }
 
 final class DashboardWindow: NSWindow {
+    weak var dashboardScrollView: NSScrollView?
+
+    // The dashboard has one scrolling surface. Keep the same target across
+    // charts, labels and controls, including the momentum phase of a swipe.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .scrollWheel, let scroll = dashboardScrollView,
+           scroll.bounds.contains(scroll.convert(event.locationInWindow, from: nil)) {
+            scroll.scrollWheel(with: event)
+            return
+        }
+        super.sendEvent(event)
+    }
+
     var onEscapePressed: (() -> Bool)?
     var onShortcut: ((DashboardShortcutCommand) -> Bool)?
 
@@ -253,9 +266,21 @@ final class DashboardWindowController: NSWindowController {
         ])
     }
 
-    @objc private func clearChartHover() {
+    @objc private func beginScrolling() {
+        barChartView.suspendHover = true
+        donutChartView.suspendHover = true
+        for row in genreRowViews {
+            row.suspendHover = true
+            row.setHighlighted(false)
+        }
         barChartView.setHoveredIndex(nil)
         donutChartView.setHoveredGenre(nil, notify: true)
+    }
+
+    @objc private func endScrolling() {
+        barChartView.suspendHover = false
+        donutChartView.suspendHover = false
+        for row in genreRowViews { row.suspendHover = false }
     }
 
     private func buildDashboardUI() {
@@ -265,11 +290,16 @@ final class DashboardWindowController: NSWindowController {
 
         scrollView.hasHorizontalScroller = false
         scrollView.horizontalScrollElasticity = .none
-        scrollView.verticalScrollElasticity = .automatic
+        scrollView.verticalScrollElasticity = .none
+        (window as? DashboardWindow)?.dashboardScrollView = scrollView
         scrollView.hasVerticalScroller = true
         NotificationCenter.default.addObserver(
-            self, selector: #selector(clearChartHover),
+            self, selector: #selector(beginScrolling),
             name: NSScrollView.willStartLiveScrollNotification, object: scrollView
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(endScrolling),
+            name: NSScrollView.didEndLiveScrollNotification, object: scrollView
         )
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false

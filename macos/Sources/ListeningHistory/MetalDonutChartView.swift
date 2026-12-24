@@ -157,7 +157,10 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         }
     }
 
+    var suspendHover = false
+
     override func mouseMoved(with event: NSEvent) {
+        guard !suspendHover else { return }
         let pt = convert(event.locationInWindow, from: nil)
         let dx = Float(pt.x - bounds.midX)
         let dy = Float(pt.y - bounds.midY)

@@ -152,7 +152,10 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
     // MARK: - Pointer Hit Testing
 
+    var suspendHover = false
+
     override func mouseMoved(with event: NSEvent) {
+        guard !suspendHover else { return }
         let pt = convert(event.locationInWindow, from: nil)
         let hit = hitTestBarIndex(at: pt)
         setHoveredIndex(hit)

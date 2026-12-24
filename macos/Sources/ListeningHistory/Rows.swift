@@ -624,7 +624,10 @@ final class GenreRowView: NSView {
         trackingArea = area
     }
 
+    var suspendHover = false
+
     override func mouseEntered(with event: NSEvent) {
+        guard !suspendHover else { return }
         isHovered = true
         if let genreKey { onHoverChanged?(genreKey) }
     }
@@ -638,7 +641,6 @@ final class GenreRowView: NSView {
         guard let genre else { return }
         let color = Theme.genreColor(forKey: genre.key, name: genre.name)
         layer?.backgroundColor = isHovered ? Theme.surfaceHover.cgColor : NSColor.clear.cgColor
-        nameLabel.font = FontSupport.system(size: 12.5, weight: isHovered ? .semibold : .medium)
         fill.layer?.backgroundColor = color.withAlphaComponent(isHovered ? 1.0 : 0.86).cgColor
     }
 }
