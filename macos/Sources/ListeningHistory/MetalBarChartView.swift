@@ -395,9 +395,12 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         if previousHoveredIndex != nil {
             onHoverChanged?(nil)
         }
-        // Preserve day selection by key when still in a daily series; clear on
-        // monthly/yearly granularity so no false day mapping ever exists.
-        if granularity == .day, let existingKey = selectedKey,
+        // Preserve day selection by key only when the same date key set remains
+        // (for example a value-only filter refresh). Any range, granularity or
+        // bucket-set change clears first: the controller explicitly re-applies
+        // a valid selection after update via setSelectedKey/setSelectedIndex,
+        // so a range switch can never revive or auto-scroll to a stale day.
+        if !seriesIdentityChanged, granularity == .day, let existingKey = selectedKey,
            let matched = series.firstIndex(where: { $0.key == existingKey }) {
             selectedIndex = matched
         } else {
@@ -990,15 +993,16 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             )
         }
         if granularity == .day {
-            switch range {
-            case .days7:
+            // Avoid exhaustive range switches: custom N-day ranges fall back
+            // to evenly spaced labels when they fit the viewport.
+            if range == .days7 {
                 return Array(0..<series.count)
-            case .days30:
+            }
+            if range == .days30 {
                 return uniqueIndices([0, 5, 11, 17, 23, series.count - 1])
-            case .days90:
+            }
+            if range == .days90 {
                 return uniqueIndices([0, 18, 36, 54, 72, series.count - 1])
-            case .allTime, .custom:
-                return evenlySpacedIndices(target: 6)
             }
         }
         return evenlySpacedIndices(target: 6)
@@ -1373,10 +1377,15 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             case .month: ratio = 0.54
             case .year: ratio = 0.40
             case .day:
-                switch range {
-                case .days7: ratio = 0.40
-                case .days30: ratio = 0.62
-                case .days90, .allTime, .custom: ratio = 0.72
+                if range == .days7 {
+                    ratio = 0.40
+                } else if range == .days30 {
+                    ratio = 0.62
+                } else if range == .days90 || range == .allTime {
+                    ratio = 0.72
+                } else {
+                    // Custom N-day ranges keep comfortable bars.
+                    ratio = 0.62
                 }
             }
             let maxBarW: CGFloat = granularity == .day ? .greatestFiniteMagnitude : (granularity == .month ? 40 : 48)
