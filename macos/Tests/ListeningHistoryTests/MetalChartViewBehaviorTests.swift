@@ -277,38 +277,4 @@ final class MetalChartViewBehaviorTests: XCTestCase {
         XCTAssertTrue(end.isFinished)
     }
 
-    func testBufferRingReusesRetainedSlotsOnlyAfterRelease() throws {
-        guard let device = MTLCreateSystemDefaultDevice() else {
-            throw XCTSkip("Metal device unavailable")
-        }
-        let ring = ChartBufferRing(maxRetained: 3)
-        var slots: [Int] = []
-        var buffers: [MTLBuffer] = []
-        for _ in 0..<3 {
-            let acquired = ring.acquire(count: 4, stride: 16, minCapacity: 16, device: device)
-            let slot = try XCTUnwrap(acquired.buffer == nil ? nil : acquired.slot)
-            slots.append(slot)
-            buffers.append(try XCTUnwrap(acquired.buffer))
-        }
-        XCTAssertEqual(Set(slots).count, 3)
-
-        let overflow = ring.acquire(count: 4, stride: 16, minCapacity: 16, device: device)
-        XCTAssertEqual(overflow.slot, -2)
-        XCTAssertNotNil(overflow.buffer)
-
-        ring.release(slot: slots[0])
-        let reused = ring.acquire(count: 4, stride: 16, minCapacity: 16, device: device)
-        XCTAssertEqual(reused.slot, slots[0])
-        XCTAssertTrue(reused.buffer === buffers[0])
-
-        ring.release(slot: slots[1])
-        ring.release(slot: slots[2])
-        ring.release(slot: reused.slot)
-        ring.release(slot: -2)
-
-        let larger = ring.acquire(count: 64, stride: 16, minCapacity: 16, device: device)
-        XCTAssertGreaterThanOrEqual(larger.slot, 0)
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(larger.buffer).length, 64 * 16)
-        ring.release(slot: larger.slot)
-    }
 }

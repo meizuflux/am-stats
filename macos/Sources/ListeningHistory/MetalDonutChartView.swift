@@ -14,7 +14,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     private(set) var hoveredGenreKey: String?
 
     private var segmentRanges: [MetalDonutSegmentRange] = []
-    private let segmentRing = ChartBufferRing()
+    private let segmentRing: MetalChartBufferRing?
     private var reusableSegments: [DonutSegment] = []
     private var colorCache: [String: SIMD4<Float>] = [:]
     private var readoutColorCache: [String: NSColor] = [:]
@@ -45,15 +45,21 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
-        self.engine = MetalChartEngine.shared
-        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        let engine = MetalChartEngine.shared
+        let device = engine?.device
+        self.engine = engine
+        self.mtkView = MTKView(frame: .zero, device: device)
+        self.segmentRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(frame: frameRect)
         setup()
     }
 
     required init?(coder: NSCoder) {
-        self.engine = MetalChartEngine.shared
-        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        let engine = MetalChartEngine.shared
+        let device = engine?.device
+        self.engine = engine
+        self.mtkView = MTKView(frame: .zero, device: device)
+        self.segmentRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(coder: coder)
         setup()
     }
@@ -412,44 +418,44 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
             reusableSegments[0].angles.z = 0.0
         }
 
-        var segmentSlot = -1
+        var segmentSlot: Int?
+        var segmentBuffer: MTLBuffer?
         if !reusableSegments.isEmpty {
-            let acquired = segmentRing.acquire(
-                count: reusableSegments.count,
-                stride: MemoryLayout<DonutSegment>.stride,
-                minCapacity: 16,
-                device: engine.device
-            )
-            if let sBuf = acquired.buffer {
-                segmentSlot = acquired.slot
-                reusableSegments.withUnsafeBytes { ptr in
-                    if let base = ptr.baseAddress {
-                        memcpy(sBuf.contents(), base, ptr.count)
-                    }
-                }
-                var uniforms = DonutUniforms(
-                    viewportSize: SIMD2<Float>(vpW, vpH),
-                    center: SIMD2<Float>(vpW * 0.5, vpH * 0.5),
-                    innerRadius: innerR,
-                    outerRadius: outerR,
-                    segmentCount: UInt32(reusableSegments.count),
-                    gapPixels: reusableSegments.count > 1 ? 3.0 : 0.0
-                )
-
-                encoder.setRenderPipelineState(engine.donutPipeline)
-                encoder.setVertexBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
-                encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
-                encoder.setFragmentBuffer(sBuf, offset: 0, index: 1)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            guard let ring = segmentRing,
+                  let slot = ring.acquire(minimumLength: reusableSegments.count * MemoryLayout<DonutSegment>.stride),
+                  let buffer = ring.buffer(at: slot) else {
+                encoder.endEncoding()
+                return
             }
+            segmentSlot = slot
+            segmentBuffer = buffer
+        }
+
+        if let sBuf = segmentBuffer {
+            reusableSegments.withUnsafeBytes { ptr in
+                if let base = ptr.baseAddress {
+                    memcpy(sBuf.contents(), base, ptr.count)
+                }
+            }
+            var uniforms = DonutUniforms(
+                viewportSize: SIMD2<Float>(vpW, vpH),
+                center: SIMD2<Float>(vpW * 0.5, vpH * 0.5),
+                innerRadius: innerR,
+                outerRadius: outerR,
+                segmentCount: UInt32(reusableSegments.count),
+                gapPixels: reusableSegments.count > 1 ? 3.0 : 0.0
+            )
+
+            encoder.setRenderPipelineState(engine.donutPipeline)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
+            encoder.setFragmentBuffer(sBuf, offset: 0, index: 1)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
         encoder.endEncoding()
-        if segmentSlot != -1 {
-            let segmentRing = self.segmentRing
-            commandBuffer.addCompletedHandler { _ in
-                segmentRing.release(slot: segmentSlot)
-            }
+        if let segmentSlot {
+            guard let ring = segmentRing, ring.bindCompletion(to: commandBuffer, slot: segmentSlot) else { return }
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()

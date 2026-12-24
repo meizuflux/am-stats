@@ -9,8 +9,8 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     let mtkView: MTKView
     private let engine: MetalChartEngine?
 
-    private let rectRing = ChartBufferRing()
-    private let barRing = ChartBufferRing()
+    private let rectRing: MetalChartBufferRing?
+    private let barRing: MetalChartBufferRing?
     private var reusableRects: [RectInstance] = []
     private var reusableBars: [BarInstance] = []
 
@@ -77,15 +77,23 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
-        self.engine = MetalChartEngine.shared
-        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        let engine = MetalChartEngine.shared
+        let device = engine?.device
+        self.engine = engine
+        self.mtkView = MTKView(frame: .zero, device: device)
+        self.rectRing = device.flatMap { MetalChartBufferRing(device: $0) }
+        self.barRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(frame: frameRect)
         setup()
     }
 
     required init?(coder: NSCoder) {
-        self.engine = MetalChartEngine.shared
-        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        let engine = MetalChartEngine.shared
+        let device = engine?.device
+        self.engine = engine
+        self.mtkView = MTKView(frame: .zero, device: device)
+        self.rectRing = device.flatMap { MetalChartBufferRing(device: $0) }
+        self.barRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(coder: coder)
         setup()
     }
@@ -692,51 +700,55 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             }
         }
 
-        var rectSlot = -1
-        var barSlot = -1
+        var rectSlot: Int?
+        var barSlot: Int?
+        var rectBuffer: MTLBuffer?
+        var barBuffer: MTLBuffer?
+        if !reusableRects.isEmpty {
+            guard let ring = rectRing,
+                  let slot = ring.acquire(minimumLength: reusableRects.count * MemoryLayout<RectInstance>.stride),
+                  let buffer = ring.buffer(at: slot) else {
+                encoder.endEncoding()
+                return
+            }
+            rectSlot = slot
+            rectBuffer = buffer
+        }
+        if !reusableBars.isEmpty {
+            guard let ring = barRing,
+                  let slot = ring.acquire(minimumLength: reusableBars.count * MemoryLayout<BarInstance>.stride),
+                  let buffer = ring.buffer(at: slot) else {
+                encoder.endEncoding()
+                return
+            }
+            barSlot = slot
+            barBuffer = buffer
+        }
 
         // 1. Draw gridlines, baseline, hover column band.
-        if !reusableRects.isEmpty {
-            let acquired = rectRing.acquire(
-                count: reusableRects.count,
-                stride: MemoryLayout<RectInstance>.stride,
-                minCapacity: 32,
-                device: engine.device
-            )
-            if let rBuf = acquired.buffer {
-                rectSlot = acquired.slot
-                reusableRects.withUnsafeBytes { ptr in
-                    if let base = ptr.baseAddress {
-                        memcpy(rBuf.contents(), base, ptr.count)
-                    }
+        if let rBuf = rectBuffer {
+            reusableRects.withUnsafeBytes { ptr in
+                if let base = ptr.baseAddress {
+                    memcpy(rBuf.contents(), base, ptr.count)
                 }
-                encoder.setRenderPipelineState(engine.rectPipeline)
-                encoder.setVertexBytes(&uniforms, length: MemoryLayout<ChartUniforms>.stride, index: 0)
-                encoder.setVertexBuffer(rBuf, offset: 0, index: 1)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: reusableRects.count)
             }
+            encoder.setRenderPipelineState(engine.rectPipeline)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<ChartUniforms>.stride, index: 0)
+            encoder.setVertexBuffer(rBuf, offset: 0, index: 1)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: reusableRects.count)
         }
 
         // 2. Draw instanced GPU rounded bars.
-        if !reusableBars.isEmpty {
-            let acquired = barRing.acquire(
-                count: reusableBars.count,
-                stride: MemoryLayout<BarInstance>.stride,
-                minCapacity: 96,
-                device: engine.device
-            )
-            if let bBuf = acquired.buffer {
-                barSlot = acquired.slot
-                reusableBars.withUnsafeBytes { ptr in
-                    if let base = ptr.baseAddress {
-                        memcpy(bBuf.contents(), base, ptr.count)
-                    }
+        if let bBuf = barBuffer {
+            reusableBars.withUnsafeBytes { ptr in
+                if let base = ptr.baseAddress {
+                    memcpy(bBuf.contents(), base, ptr.count)
                 }
-                encoder.setRenderPipelineState(engine.barPipeline)
-                encoder.setVertexBytes(&uniforms, length: MemoryLayout<ChartUniforms>.stride, index: 0)
-                encoder.setVertexBuffer(bBuf, offset: 0, index: 1)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: reusableBars.count)
             }
+            encoder.setRenderPipelineState(engine.barPipeline)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<ChartUniforms>.stride, index: 0)
+            encoder.setVertexBuffer(bBuf, offset: 0, index: 1)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: reusableBars.count)
         }
 
         // 3. Draw dashed average reference line on top so it stays readable across bars.
@@ -756,99 +768,17 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         }
 
         encoder.endEncoding()
-        if rectSlot != -1 || barSlot != -1 {
-            let rectRing = self.rectRing
-            let barRing = self.barRing
-            commandBuffer.addCompletedHandler { _ in
-                rectRing.release(slot: rectSlot)
-                barRing.release(slot: barSlot)
-            }
+        if let rectSlot {
+            guard let ring = rectRing, ring.bindCompletion(to: commandBuffer, slot: rectSlot) else { return }
+        }
+        if let barSlot {
+            guard let ring = barRing, ring.bindCompletion(to: commandBuffer, slot: barSlot) else { return }
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()
 
         drawCount += 1
         lastBarInstanceCount = reusableBars.count
-    }
-}
-
-/// Small retained ring of shared CPU-writable instance buffers.
-/// A slot is only reused after its command buffer completes, keeping GPU reads safe.
-final class ChartBufferRing: @unchecked Sendable {
-    private struct Slot {
-        var buffer: MTLBuffer?
-        var capacity = 0
-        var inFlight = false
-    }
-
-    private let lock = NSLock()
-    private var slots: [Slot] = []
-    private var cursor = 0
-    private let maxRetained: Int
-
-    init(maxRetained: Int = 3) {
-        self.maxRetained = maxRetained
-    }
-
-    /// Returns a slot index (>= 0) to release on command completion, -2 for a transient
-    /// overflow buffer, or -1 with a nil buffer if allocation failed.
-    func acquire(
-        count: Int,
-        stride: Int,
-        minCapacity: Int,
-        device: MTLDevice
-    ) -> (slot: Int, buffer: MTLBuffer?) {
-        guard count > 0 else { return (-1, nil) }
-        lock.lock()
-        defer { lock.unlock() }
-        if slots.isEmpty {
-            slots.append(Slot())
-        }
-        var chosen = -1
-        for offset in 0..<slots.count {
-            let index = (cursor + offset) % slots.count
-            if !slots[index].inFlight {
-                chosen = index
-                break
-            }
-        }
-        if chosen == -1, slots.count < maxRetained {
-            slots.append(Slot())
-            chosen = slots.count - 1
-        }
-        if chosen >= 0 {
-            if slots[chosen].buffer == nil || slots[chosen].capacity < count {
-                let capacity = max(count, minCapacity)
-                guard let buffer = device.makeBuffer(
-                    length: capacity * stride,
-                    options: .storageModeShared
-                ) else {
-                    return (-1, nil)
-                }
-                slots[chosen].buffer = buffer
-                slots[chosen].capacity = capacity
-            }
-            slots[chosen].inFlight = true
-            cursor = (chosen + 1) % slots.count
-            return (chosen, slots[chosen].buffer)
-        }
-        let capacity = max(count, minCapacity)
-        guard let buffer = device.makeBuffer(
-            length: capacity * stride,
-            options: .storageModeShared
-        ) else {
-            return (-1, nil)
-        }
-        return (-2, buffer)
-    }
-
-    func release(slot: Int) {
-        guard slot >= 0 else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        if slot < slots.count {
-            slots[slot].inFlight = false
-        }
     }
 }
 
