@@ -145,6 +145,7 @@ final class DashboardWindowController: NSWindowController {
     private var dayArchiveLoadTask: Task<Void, Never>?
     private var dayDetailLoadGeneration = 0
     private var usesSynchronousDayArchive = false
+    private var usesSynchronousStatisticsCapture = false
     private var statisticsPreloadTask: Task<Void, Never>?
     private var preloadedStatisticsLoaded = false
     private var preloadedStatisticsArchive: StatisticsArchive?
@@ -180,7 +181,6 @@ final class DashboardWindowController: NSWindowController {
             defer: false
         )
         window.title = "Listening History"
-        window.appearance = NSAppearance(named: .aqua)
         window.backgroundColor = Theme.canvas
         window.minSize = NSSize(width: 900, height: 660)
         window.isReleasedWhenClosed = false
@@ -222,6 +222,49 @@ final class DashboardWindowController: NSWindowController {
             name: .appSettingsDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appearanceDidChange(_:)),
+            name: .appearanceDidChange,
+            object: nil
+        )
+        AppearanceSupport.installRelay(on: window)
+        refreshAppearance()
+    }
+
+    @objc private func appearanceDidChange(_ notification: Notification) {
+        refreshAppearance()
+    }
+
+    /// Re-resolves every controller-owned dynamic layer color and refreshes
+    /// custom charts/sections after a live light/dark appearance switch.
+    func refreshAppearance() {
+        guard let window else { return }
+        window.backgroundColor = Theme.canvas
+        if let content = window.contentView, content.layer != nil {
+            content.setLayerBackground(Theme.canvas)
+        }
+        if detailContainer.layer != nil {
+            detailContainer.setLayerBackground(Theme.canvas)
+        }
+        if utilityBar.layer != nil {
+            utilityBar.setLayerBackground(Theme.canvas)
+        }
+        if genreNoteBox.layer != nil {
+            genreNoteBox.setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
+        }
+        if replayHost?.layer != nil {
+            replayHost?.setLayerBackground(InsightPalette.ink)
+        }
+        rangeControl.selectedSegmentBezelColor = Theme.raspberry
+        navigation.refreshAppearance()
+        barChartView.refreshAppearance()
+        donutChartView.refreshAppearance()
+        (dayDetailView as? AppearanceRefreshable)?.refreshAppearance()
+        erasView?.refreshAppearance()
+        insightsView?.refreshAppearance()
+        (statisticsView as? AppearanceRefreshable)?.refreshAppearance()
+        (discoveryView as? AppearanceRefreshable)?.refreshAppearance()
     }
 
     deinit {
@@ -368,6 +411,24 @@ final class DashboardWindowController: NSWindowController {
         updateDayDetail(for: store.snapshot)
     }
 
+    /// Makes all section loaders synchronous so headless screenshot captures are deterministic.
+    func prepareForScreenshotCapture() {
+        statisticsPreloadTask?.cancel()
+        statisticsPreloadTask = nil
+        usesSynchronousDayArchive = true
+        usesSynchronousStatisticsCapture = true
+        preloadedStatisticsLoaded = false
+        preloadedStatisticsArchive = nil
+        preloadedSongsData = nil
+        // Rebuild lazily loaded views so they pick up synchronous archives.
+        if let stats = statisticsView {
+            stats.removeFromSuperview()
+            statisticsView = nil
+        }
+        dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
+        isDayArchiveLoading = false
+    }
+
     /// Loads sibling `days.json` synchronously on demand (used by headless verification captures).
     func loadDayDetailArchiveSynchronouslyIfPresent() {
         dayDetailLoadGeneration &+= 1
@@ -428,7 +489,7 @@ final class DashboardWindowController: NSWindowController {
     private func buildErrorUI(message: String) {
         guard let content = window?.contentView else { return }
         content.wantsLayer = true
-        content.layer?.backgroundColor = Theme.canvas.cgColor
+        content.setLayerBackground(Theme.canvas)
 
         let card = CardView()
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -500,7 +561,7 @@ final class DashboardWindowController: NSWindowController {
     private func buildDashboardUI() {
         guard let content = window?.contentView else { return }
         content.wantsLayer = true
-        content.layer?.backgroundColor = Theme.canvas.cgColor
+        content.setLayerBackground(Theme.canvas)
 
         navigation.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(navigation)
@@ -510,7 +571,7 @@ final class DashboardWindowController: NSWindowController {
         detailContainer.wantsLayer = true
         detailContainer.clipsToBounds = true
         detailContainer.layer?.masksToBounds = true
-        detailContainer.layer?.backgroundColor = Theme.canvas.cgColor
+        detailContainer.setLayerBackground(Theme.canvas)
         content.addSubview(detailContainer)
 
         NSLayoutConstraint.activate([
@@ -601,7 +662,7 @@ final class DashboardWindowController: NSWindowController {
                 host.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
             ])
         }
-        replayHost.layer?.backgroundColor = InsightPalette.ink.cgColor
+        replayHost.setLayerBackground(InsightPalette.ink)
         self.erasHost = erasHost
         self.insightsHost = insightsHost
         self.replayHost = replayHost
@@ -708,7 +769,7 @@ final class DashboardWindowController: NSWindowController {
 
     private func buildUtilityBar() {
         utilityBar.wantsLayer = true
-        utilityBar.layer?.backgroundColor = Theme.canvas.cgColor
+        utilityBar.setLayerBackground(Theme.canvas)
 
         spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         spanLabel.textColor = Theme.textSecondary
@@ -1037,7 +1098,7 @@ final class DashboardWindowController: NSWindowController {
         genreRowsStack.translatesAutoresizingMaskIntoConstraints = false
 
         genreNoteBox.wantsLayer = true
-        genreNoteBox.layer?.backgroundColor = Theme.surfaceSubtle.withAlphaComponent(0.75).cgColor
+        genreNoteBox.setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
         genreNoteBox.layer?.cornerRadius = 8
         genreNoteBox.layer?.cornerCurve = .continuous
         genreNoteBox.isHidden = true
@@ -1297,10 +1358,9 @@ final class DashboardWindowController: NSWindowController {
             return
         }
         for view in host.subviews { view.removeFromSuperview() }
-        let archive = preloadedStatisticsLoaded
-            ? preloadedStatisticsArchive
-            : StatisticsArchive.load(beside: store.sourcePath)
-        let shouldLoadSongsAsync = (preloadedSongsData == nil)
+        let archive = (preloadedStatisticsLoaded ? preloadedStatisticsArchive : nil)
+            ?? StatisticsArchive.load(beside: store.sourcePath)
+        let shouldLoadSongsAsync = !usesSynchronousStatisticsCapture && (preloadedSongsData == nil)
         let view = StatisticsView(
             archive: archive,
             sourcePath: store.sourcePath,

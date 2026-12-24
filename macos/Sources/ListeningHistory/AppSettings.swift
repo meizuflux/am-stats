@@ -50,12 +50,14 @@ final class AppSettings: ObservableObject {
         static let defaultRange = prefix + "defaultRange"
         static let reduceMotionPolicy = prefix + "reduceMotionPolicy"
         static let startWithSidebarCollapsed = prefix + "startWithSidebarCollapsed"
-        static let all: [String] = [defaultRange, reduceMotionPolicy, startWithSidebarCollapsed]
+        static let appearance = prefix + "appearance"
+        static let all: [String] = [defaultRange, reduceMotionPolicy, startWithSidebarCollapsed, appearance]
     }
 
     static let fallbackDefaultRange: TimeRange = .days30
     static let fallbackReduceMotionPolicy: ReduceMotionPolicy = .followSystem
     static let fallbackStartWithSidebarCollapsed = false
+    static let fallbackAppearance: AppearanceMode = .system
 
     let defaults: UserDefaults
 
@@ -102,6 +104,22 @@ final class AppSettings: ObservableObject {
         }
         set {
             defaults.set(newValue, forKey: Key.startWithSidebarCollapsed)
+            didChange()
+        }
+    }
+
+    /// Application appearance preference: System (default), Light, or Dark.
+    /// Invalid or missing stored values fall back to System.
+    var appearance: AppearanceMode {
+        get {
+            guard let raw = defaults.object(forKey: Key.appearance) as? String,
+                  let mode = AppearanceMode(rawValue: raw) else {
+                return Self.fallbackAppearance
+            }
+            return mode
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Key.appearance)
             didChange()
         }
     }

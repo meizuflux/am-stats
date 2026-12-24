@@ -52,7 +52,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
 }
 
 /// Compact editorial preview tiles for calendar Years and Listening eras.
-final class PeriodTile: NSButton {
+final class PeriodTile: NSButton, AppearanceRefreshable {
     private var bars = [Int64](repeating: 0, count: 18)
     private let heading: String
     private let caption: String
@@ -106,6 +106,10 @@ final class PeriodTile: NSButton {
     required init?(coder: NSCoder) { fatalError() }
     override var intrinsicContentSize: NSSize { NSSize(width: 80, height: 100) }
 
+    func refreshAppearance() {
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 11, yRadius: 11)
         (selected ? Theme.raspberry : isHighlighted ? Theme.surfaceHover : Theme.surfaceSubtle.withAlphaComponent(0.7)).setFill()
@@ -152,7 +156,7 @@ final class PeriodTile: NSButton {
 }
 
 /// Borderless native sidebar destination button supporting expanded and icon-only states.
-final class SidebarItemButton: NSButton {
+final class SidebarItemButton: NSButton, AppearanceRefreshable {
     let section: HistorySection
     private let iconView = NSImageView()
     private let captionLabel = NSTextField(labelWithString: "")
@@ -229,6 +233,10 @@ final class SidebarItemButton: NSButton {
         toolTip = isCollapsed ? section.title : (toolTip ?? section.toolTipText)
     }
 
+    func refreshAppearance() {
+        updateAppearance()
+    }
+
     private func updateAppearance() {
         if !isEnabled {
             layer?.backgroundColor = NSColor.clear.cgColor
@@ -240,12 +248,12 @@ final class SidebarItemButton: NSButton {
         }
         setAccessibilitySelected(isSelectedItem)
         if isSelectedItem {
-            layer?.backgroundColor = Theme.sidebarActive.cgColor
+            setLayerBackground(Theme.sidebarActive)
             iconView.contentTintColor = Theme.raspberryDeep
             captionLabel.textColor = Theme.raspberryDeep
             captionLabel.font = FontSupport.system(size: 13, weight: .semibold)
         } else if isHovered {
-            layer?.backgroundColor = Theme.sidebarHover.cgColor
+            setLayerBackground(Theme.sidebarHover)
             iconView.contentTintColor = Theme.textPrimary
             captionLabel.textColor = Theme.textPrimary
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
@@ -289,7 +297,7 @@ final class SidebarItemButton: NSButton {
 }
 
 /// Compact collapsible native sidebar replacing the crowded top segmented bar.
-final class HistoryNavigation: NSView {
+final class HistoryNavigation: NSView, AppearanceRefreshable {
     static let expandedWidth: CGFloat = 192
     static let collapsedWidth: CGFloat = 56
     static let sectionTitles = HistorySection.allCases.map(\.title)
@@ -329,7 +337,7 @@ final class HistoryNavigation: NSView {
         self.store = store
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Theme.sidebar.cgColor
+        setLayerBackground(Theme.sidebar)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Sidebar navigation")
 
@@ -479,6 +487,23 @@ final class HistoryNavigation: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        setLayerBackground(Theme.sidebar)
+        collapseButton.contentTintColor = Theme.textSecondary
+        brandTitle.textColor = Theme.textPrimary
+        libraryHeader.attributedStringValue = NSAttributedString(string: "LIBRARY", attributes: [
+            .font: FontSupport.system(size: 9.5, weight: .semibold),
+            .foregroundColor: Theme.textTertiary,
+            .kern: 0.85
+        ])
+        exploreHeader.attributedStringValue = NSAttributedString(string: "EXPLORE", attributes: [
+            .font: FontSupport.system(size: 9.5, weight: .semibold),
+            .foregroundColor: Theme.textTertiary,
+            .kern: 0.85
+        ])
+        for button in sectionButtons { button.refreshAppearance() }
+    }
 
     func button(for section: HistorySection) -> SidebarItemButton? {
         sectionButtons.first { $0.section == section }

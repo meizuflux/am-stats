@@ -76,50 +76,75 @@ enum SnapshotCapture {
 
         let sizes = [
             NSSize(width: 1140, height: 854),
-            NSSize(width: 900, height: 660)
+            NSSize(width: 900, height: 660),
+            NSSize(width: 708, height: 660)
         ]
         let namePrefix = prefix.isEmpty ? "" : "\(prefix)-"
+        let originalMinSize = window.minSize
+        let originalContentMinSize = window.contentMinSize
+        window.minSize = .zero
+        window.contentMinSize = .zero
+        defer {
+            window.minSize = originalMinSize
+            window.contentMinSize = originalContentMinSize
+        }
 
-        for size in sizes {
+        controller.prepareForScreenshotCapture()
+
+        func snap(_ name: String, at size: NSSize, section: HistorySection? = nil) throws {
+            if let section { controller.navigation.select(section) }
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
-            let file = dirURL.appendingPathComponent("\(namePrefix)overview-\(Int(size.width))x\(Int(size.height)).png")
+            let file = dirURL.appendingPathComponent("\(namePrefix)\(name)-\(Int(size.width))x\(Int(size.height)).png")
             try renderView(content, controller: controller, scale: 2.0, to: file)
         }
 
-        // Also capture collapsed-sidebar state at minimum window size.
-        controller.toggleSidebar(animated: false)
-        window.setContentSize(NSSize(width: 900, height: 660))
+        for size in sizes {
+            try snap("overview", at: size, section: .overview)
+        }
+
+        // Hover tooltip on the overview daily bar chart.
+        controller.navigation.select(.overview)
+        window.setContentSize(sizes[0])
         content.layoutSubtreeIfNeeded()
         content.displayIfNeeded()
-        let collapsedFile = dirURL.appendingPathComponent("\(namePrefix)overview-collapsed-900x660.png")
-        try renderView(content, controller: controller, scale: 2.0, to: collapsedFile)
+        if let lastNonZero = controller.store.snapshot.chartBuckets.lastIndex(where: { $0.milliseconds > 0 }) {
+            controller.barChartView.setHoveredIndex(lastNonZero)
+            content.layoutSubtreeIfNeeded()
+            content.displayIfNeeded()
+            let hoverFile = dirURL.appendingPathComponent("\(namePrefix)overview-hover-\(Int(sizes[0].width))x\(Int(sizes[0].height)).png")
+            try renderView(content, controller: controller, scale: 2.0, to: hoverFile)
+            controller.barChartView.setHoveredIndex(nil)
+        }
+
+        // Collapsed sidebar at the minimum window size.
+        controller.toggleSidebar(animated: false)
+        try snap("overview-collapsed", at: NSSize(width: 900, height: 660), section: .overview)
         controller.toggleSidebar(animated: false)
 
-        // Capture Listening eras view at both breakpoints.
-        controller.navigation.select(.eras)
+        for section in [HistorySection.years, .eras, .insights, .statistics, .discovery] {
+            let name = section.rawValue == 1 ? "years" : (section == .eras ? "eras" : (section == .insights ? "insights" : (section == .statistics ? "statistics" : "discovery")))
+            for size in sizes {
+                try snap(name, at: size, section: section)
+            }
+        }
+
+        // Statistics Song Explorer tab.
+        controller.navigation.select(.statistics)
+        controller.statisticsView?.setMode(.songExplorer)
         for size in sizes {
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
-            let erasFile = dirURL.appendingPathComponent("\(namePrefix)eras-\(Int(size.width))x\(Int(size.height)).png")
-            try renderView(content, controller: controller, scale: 2.0, to: erasFile)
+            let file = dirURL.appendingPathComponent("\(namePrefix)songs-\(Int(size.width))x\(Int(size.height)).png")
+            try renderView(content, controller: controller, scale: 2.0, to: file)
         }
+        controller.statisticsView?.setMode(.rankings)
 
-        // Capture Discovery state at 1140x854 (owned by separate worker; layout check only).
-        controller.navigation.select(.discovery)
-        window.setContentSize(NSSize(width: 1140, height: 854))
-        content.layoutSubtreeIfNeeded()
-        content.displayIfNeeded()
-        let discoveryFile = dirURL.appendingPathComponent("\(namePrefix)discovery-1140x854.png")
-        try renderView(content, controller: controller, scale: 2.0, to: discoveryFile)
-
-        // Capture Replay contained inside the sidebar pane at both breakpoints.
-        controller.navigation.select(.replay)
-        for size in sizes {
-            window.setContentSize(size)
-            content.layoutSubtreeIfNeeded()
+        // Replay contained inside the sidebar pane at both breakpoints.
+        for size in [sizes[0], sizes[1]] {
+            try snap("replay", at: size, section: .replay)
             (controller.replayView as? ReplayView)?.finishAnimations()
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
@@ -127,7 +152,7 @@ enum SnapshotCapture {
             try renderView(content, controller: controller, scale: 2.0, to: replayFile)
         }
 
-        // Capture Overview day drilldown with persistent bar selection.
+        // Overview day drilldown with persistent bar selection.
         controller.navigation.select(.overview)
         controller.loadDayDetailArchiveSynchronouslyIfPresent()
         if let targetDay = controller.store.snapshot.chartBuckets.last(where: { $0.hasUnknownArtist })?.key

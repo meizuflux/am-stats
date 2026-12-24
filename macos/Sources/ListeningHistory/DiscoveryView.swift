@@ -5,20 +5,23 @@ import QuartzCore
 // Surface, border, and iris accent colors pull from InsightPalette so views
 // stay seamlessly aligned with the borderless iris-accented shell.
 private enum DiscoveryTone {
-    static let mutedInk = NSColor(hex: 0x5D5C66)
-    static let secondaryInk = NSColor(hex: 0x4E4D57)
-    static let hairline = InsightPalette.border.withAlphaComponent(0.65)
-    static let meterTrack = NSColor(hex: 0xECEAE6)
+    static let mutedInk = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
+    static let secondaryInk = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
+    static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.65) }
+    static let meterTrack = NSColor.adaptive(light: 0xECEAE6, dark: 0x30303A)
     static let rowTint = InsightPalette.surfaceMuted
+    static let successText = NSColor.adaptive(light: 0x2B7A4B, dark: 0x7BD69F)
+    static let successFill = NSColor.adaptive(light: 0xEAF6EE, dark: 0x1C3226)
 }
 
 // MARK: - Copy command feedback button
 
 @MainActor
-private final class DiscoveryCopyButton: NSButton {
+private final class DiscoveryCopyButton: NSButton, AppearanceRefreshable {
     private let textToCopy: String
     private let idleTitle: String
     private var resetWorkItem: DispatchWorkItem?
+    private var copiedState = false
 
     init(title: String, textToCopy: String, accessibilityLabel: String) {
         self.idleTitle = title
@@ -31,7 +34,6 @@ private final class DiscoveryCopyButton: NSButton {
         setButtonType(.momentaryChange)
         layer?.cornerRadius = 7
         layer?.cornerCurve = .continuous
-        layer?.borderColor = DiscoveryTone.hairline.cgColor
         layer?.borderWidth = 0.5
         imagePosition = .imageLeading
         imageHugsTitle = true
@@ -51,15 +53,21 @@ private final class DiscoveryCopyButton: NSButton {
     }
 
     private func applyState(copied: Bool) {
-        let color = copied ? NSColor(hex: 0x2B7A4B) : InsightPalette.violetDeep
+        copiedState = copied
+        let color = copied ? DiscoveryTone.successText : InsightPalette.violetDeep
         image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
         contentTintColor = color
         attributedTitle = NSAttributedString(string: copied ? "Copied" : idleTitle, attributes: [
             .font: InsightType.system(11.5, .semibold),
             .foregroundColor: color
         ])
-        layer?.backgroundColor = (copied ? NSColor(hex: 0xEAF6EE) : InsightPalette.surface).cgColor
+        setLayerBackground(copied ? DiscoveryTone.successFill : InsightPalette.surface)
+        setLayerBorder(DiscoveryTone.hairline)
         invalidateIntrinsicContentSize()
+    }
+
+    func refreshAppearance() {
+        applyState(copied: copiedState)
     }
 
     @objc private func copyText() {
@@ -83,20 +91,22 @@ private final class DiscoveryCopyButton: NSButton {
 // MARK: - Missing discovery state
 
 @MainActor
-final class DiscoveryMissingStateView: NSView {
+final class DiscoveryMissingStateView: NSView, AppearanceRefreshable {
     static let discoveryCommand = DiscoveryPresentation.missingCommand
 
     let titleText: String
     let messageText: String
     let commandLabel = NSTextField(labelWithString: DiscoveryMissingStateView.discoveryCommand)
     private let card = InsightSurfaceView()
+    private let iconWell = NSView()
+    private let commandBox = NSView()
 
     init(title: String, message: String) {
         titleText = title
         messageText = message
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = InsightPalette.ivory.cgColor
+        setLayerBackground(InsightPalette.ivory)
         setAccessibilityLabel("Discovery unavailable")
 
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -107,11 +117,10 @@ final class DiscoveryMissingStateView: NSView {
         card.shadowOpacity = 0.04
         addSubview(card)
 
-        let iconWell = NSView()
         iconWell.wantsLayer = true
         iconWell.layer?.cornerRadius = 12
         iconWell.layer?.cornerCurve = .continuous
-        iconWell.layer?.backgroundColor = InsightPalette.violetSoft.cgColor
+        iconWell.setLayerBackground(InsightPalette.violetSoft)
         iconWell.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "sparkle.magnifyingglass", accessibilityDescription: nil)
@@ -148,11 +157,10 @@ final class DiscoveryMissingStateView: NSView {
         detailLabel.maximumNumberOfLines = 0
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let commandBox = NSView()
         commandBox.wantsLayer = true
         commandBox.layer?.cornerRadius = 12
         commandBox.layer?.cornerCurve = .continuous
-        commandBox.layer?.backgroundColor = InsightPalette.violetSoft.withAlphaComponent(0.75).cgColor
+        commandBox.setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.75))
         commandBox.translatesAutoresizingMaskIntoConstraints = false
 
         let prompt = NSTextField(labelWithString: "$")
@@ -228,12 +236,18 @@ final class DiscoveryMissingStateView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+    func refreshAppearance() {
+        setLayerBackground(InsightPalette.ivory)
+        iconWell.setLayerBackground(InsightPalette.violetSoft)
+        commandBox.setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.75))
+    }
+
 }
 
 // MARK: - Seed search result
 
 @MainActor
-final class DiscoverySeedResultButton: NSButton {
+final class DiscoverySeedResultButton: NSButton, AppearanceRefreshable {
     let track: DiscoveryTrack
     private let contentIndent: CGFloat
     private var isCurrentSeed = false
@@ -372,12 +386,18 @@ final class DiscoverySeedResultButton: NSButton {
 
     private func applyBackground() {
         if isCurrentSeed {
-            layer?.backgroundColor = InsightPalette.violetSoft.cgColor
+            setLayerBackground(InsightPalette.violetSoft)
         } else if isHovered {
-            layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+            setLayerBackground(InsightPalette.surfaceHover)
         } else {
-            layer?.backgroundColor = DiscoveryTone.rowTint.withAlphaComponent(0.75).cgColor
+            setLayerBackground(DiscoveryTone.rowTint.withAlphaComponent(0.75))
         }
+    }
+
+    func refreshAppearance() {
+        applyBackground()
+        contentTintColor = isCurrentSeed ? InsightPalette.violetDeep : DiscoveryTone.mutedInk
+        applyFittedTitleIfNeeded()
     }
 
     override func updateTrackingAreas() {
@@ -441,15 +461,17 @@ private final class DiscoveryPillButtonCell: NSButtonCell {
 // MARK: - Expandable version group header
 
 @MainActor
-final class DiscoverySeedGroupButton: NSButton {
+final class DiscoverySeedGroupButton: NSButton, AppearanceRefreshable {
     let group: DiscoverySearchGroup
     let isExpanded: Bool
+    private let containsSelectedSeed: Bool
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
 
     init(group: DiscoverySearchGroup, isExpanded: Bool, containsSelectedSeed: Bool) {
         self.group = group
         self.isExpanded = isExpanded
+        self.containsSelectedSeed = containsSelectedSeed
         super.init(frame: .zero)
         cell = DiscoveryPillButtonCell()
         wantsLayer = true
@@ -509,14 +531,20 @@ final class DiscoverySeedGroupButton: NSButton {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func applyBackground(containsSelectedSeed: Bool) {
-        if containsSelectedSeed {
-            layer?.backgroundColor = InsightPalette.violetSoft.withAlphaComponent(0.7).cgColor
+    private func applyBackground(containsSelectedSeed: Bool? = nil) {
+        let selected = containsSelectedSeed ?? self.containsSelectedSeed
+        if selected {
+            setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.7))
         } else if isHovered {
-            layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+            setLayerBackground(InsightPalette.surfaceHover)
         } else {
-            layer?.backgroundColor = DiscoveryTone.rowTint.withAlphaComponent(0.85).cgColor
+            setLayerBackground(DiscoveryTone.rowTint.withAlphaComponent(0.85))
         }
+    }
+
+    func refreshAppearance() {
+        applyBackground()
+        contentTintColor = InsightPalette.violetDeep
     }
 
     override func updateTrackingAreas() {
@@ -534,12 +562,12 @@ final class DiscoverySeedGroupButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+        applyBackground()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
-        layer?.backgroundColor = DiscoveryTone.rowTint.withAlphaComponent(0.85).cgColor
+        applyBackground()
     }
 
     override func resetCursorRects() {
@@ -550,7 +578,7 @@ final class DiscoverySeedGroupButton: NSButton {
 // MARK: - Quick-start suggestion pill
 
 @MainActor
-private final class DiscoveryStarterPillButton: NSButton {
+private final class DiscoveryStarterPillButton: NSButton, AppearanceRefreshable {
     let track: DiscoveryTrack
 
     init(track: DiscoveryTrack) {
@@ -563,7 +591,7 @@ private final class DiscoveryStarterPillButton: NSButton {
         focusRingType = .default
         layer?.cornerRadius = 13
         layer?.cornerCurve = .continuous
-        layer?.backgroundColor = InsightPalette.violetSoft.withAlphaComponent(0.72).cgColor
+        setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.72))
         attributedTitle = NSAttributedString(string: track.title, attributes: [
             .font: InsightType.system(11.5, .medium),
             .foregroundColor: InsightPalette.violetDeep
@@ -574,6 +602,10 @@ private final class DiscoveryStarterPillButton: NSButton {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.72))
+    }
 
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
@@ -588,7 +620,7 @@ private final class DiscoveryStarterPillButton: NSButton {
 // MARK: - Ranked neighbor row
 
 @MainActor
-final class DiscoveryNeighborRowView: NSView {
+final class DiscoveryNeighborRowView: NSView, AppearanceRefreshable {
     let neighbor: DiscoveryResolvedNeighbor
     let rank: Int
     let rankLabel = NSTextField(labelWithString: "")
@@ -654,12 +686,10 @@ final class DiscoveryNeighborRowView: NSView {
 
         meterTrack.wantsLayer = true
         meterTrack.layer?.cornerRadius = 2
-        meterTrack.layer?.backgroundColor = DiscoveryTone.meterTrack.cgColor
         meterTrack.translatesAutoresizingMaskIntoConstraints = false
 
         meterFill.wantsLayer = true
         meterFill.layer?.cornerRadius = 2
-        meterFill.layer?.backgroundColor = (rank == 1 ? InsightPalette.violet : InsightPalette.violet.withAlphaComponent(0.68)).cgColor
         meterFill.translatesAutoresizingMaskIntoConstraints = false
         meterTrack.addSubview(meterFill)
 
@@ -689,13 +719,13 @@ final class DiscoveryNeighborRowView: NSView {
         pivotButton.translatesAutoresizingMaskIntoConstraints = false
 
         separator.wantsLayer = true
-        separator.layer?.backgroundColor = DiscoveryTone.hairline.withAlphaComponent(0.55).cgColor
         separator.isHidden = isLast
         separator.translatesAutoresizingMaskIntoConstraints = false
 
         for view in [rankLabel, titleLabel, artistLabel, scoreColumn, pivotButton, separator] as [NSView] {
             addSubview(view)
         }
+        refreshAppearance()
 
         let multiplier = max(0.001, scoreRatio > 0 ? max(0.03, scoreRatio) : 0.001)
         let fillWidth = meterFill.widthAnchor.constraint(equalTo: meterTrack.widthAnchor, multiplier: multiplier)
@@ -763,6 +793,15 @@ final class DiscoveryNeighborRowView: NSView {
         onPivotToSeed?(neighbor.track.id)
     }
 
+    func refreshAppearance() {
+        meterTrack.setLayerBackground(DiscoveryTone.meterTrack)
+        meterFill.setLayerBackground(rank == 1 ? InsightPalette.violet : InsightPalette.violet.withAlphaComponent(0.68))
+        separator.layer?.backgroundColor = resolvedCGColor(DiscoveryTone.hairline.withAlphaComponent(0.55))
+        pivotButton.contentTintColor = DiscoveryTone.mutedInk
+        layer?.backgroundColor = NSColor.clear.cgColor
+        needsDisplay = true
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         guard trackingArea == nil else { return }
@@ -777,7 +816,7 @@ final class DiscoveryNeighborRowView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+        setLayerBackground(InsightPalette.surfaceHover)
         pivotButton.contentTintColor = InsightPalette.violetDeep
     }
 
@@ -795,7 +834,7 @@ final class DiscoveryNeighborRowView: NSView {
 // MARK: - Discovery view
 
 @MainActor
-final class DiscoveryView: NSView, NSSearchFieldDelegate {
+final class DiscoveryView: NSView, NSSearchFieldDelegate, AppearanceRefreshable {
     let sourcePath: String?
     private(set) var archive: DiscoveryArchive?
     let missingStateView: DiscoveryMissingStateView?
@@ -853,7 +892,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             )
             super.init(frame: .zero)
             wantsLayer = true
-            layer?.backgroundColor = InsightPalette.ivory.cgColor
+            setLayerBackground(InsightPalette.ivory)
             setAccessibilityLabel("Discovery unavailable")
             let state = missingStateView!
             state.translatesAutoresizingMaskIntoConstraints = false
@@ -870,7 +909,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         missingStateView = nil
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = InsightPalette.ivory.cgColor
+        setLayerBackground(InsightPalette.ivory)
         setAccessibilityLabel("Similar songs")
         buildContent()
         refreshQuickSeeds()
@@ -880,6 +919,11 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        if layer != nil { setLayerBackground(InsightPalette.ivory) }
+        needsDisplay = true
+    }
 
     // MARK: Construction
 

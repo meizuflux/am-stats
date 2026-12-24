@@ -8,17 +8,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store: DashboardStore?
     private let snapshotPath: String?
     private let showSettingsOnLaunch: Bool
+    private let appearanceOverride: AppearanceMode?
 
-    init(snapshotPath: String?, showSettingsOnLaunch: Bool = false) {
+    init(snapshotPath: String?, showSettingsOnLaunch: Bool = false, appearanceOverride: AppearanceMode? = nil) {
         self.snapshotPath = snapshotPath
         self.showSettingsOnLaunch = showSettingsOnLaunch
+        self.appearanceOverride = appearanceOverride
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .aqua)
-
         let settings = AppSettings.shared
+        AppearanceSupport.apply(appearanceOverride ?? settings.appearance, to: NSApp)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appSettingsDidChange(_:)),
+            name: .appSettingsDidChange,
+            object: nil
+        )
+
         let store = DashboardStore.load(path: snapshotPath ?? "")
         if store.loadError == nil {
             store.setRange(settings.defaultRange)
@@ -40,6 +48,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    @objc private func appSettingsDidChange(_ notification: Notification) {
+        guard appearanceOverride == nil,
+              let changed = notification.object as? AppSettings, changed === AppSettings.shared else { return }
+        AppearanceSupport.apply(changed.appearance, to: NSApp)
     }
 
     private func buildMainMenu(controller: DashboardWindowController) {
@@ -130,12 +144,14 @@ struct LaunchOptions {
     let verify: Bool
     let captureDir: String?
     let showSettings: Bool
+    let appearance: AppearanceMode?
 
     init(args: [String]) {
         var snapshotPath: String?
         var verify = false
         var captureDir: String?
         var showSettings = false
+        var appearance: AppearanceMode?
         var i = 1
         func followingValue(after flag: String) -> String? {
             guard i + 1 < args.count else { return nil }
@@ -152,6 +168,9 @@ struct LaunchOptions {
             } else if arg.hasPrefix("--capture-dir=") {
                 let value = String(arg.dropFirst("--capture-dir=".count))
                 if !value.isEmpty { captureDir = value }
+            } else if arg.hasPrefix("--appearance=") {
+                let value = String(arg.dropFirst("--appearance=".count)).lowercased()
+                if let mode = AppearanceMode(rawValue: value) { appearance = mode }
             } else {
                 switch arg {
                 case "--verify":
@@ -166,6 +185,11 @@ struct LaunchOptions {
                     }
                 case "--show-settings":
                     showSettings = true
+                case "--appearance":
+                    if let value = followingValue(after: "--appearance"),
+                       let mode = AppearanceMode(rawValue: value.lowercased()) {
+                        appearance = mode
+                    }
                 default:
                     if !arg.hasPrefix("--"), snapshotPath == nil {
                         snapshotPath = arg
@@ -178,6 +202,7 @@ struct LaunchOptions {
         self.verify = verify
         self.captureDir = captureDir
         self.showSettings = showSettings
+        self.appearance = appearance
     }
 }
 
@@ -244,7 +269,7 @@ if options.verify {
 if let captureDir = options.captureDir {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
-    NSApp.appearance = NSAppearance(named: .aqua)
+    AppearanceSupport.apply(options.appearance ?? .light, to: app)
     let store = DashboardStore.load(path: options.snapshotPath ?? "")
     if let err = store.loadError {
         fputs("ERROR: \(err)\n", stderr)
@@ -262,6 +287,10 @@ if let captureDir = options.captureDir {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-let delegate = AppDelegate(snapshotPath: options.snapshotPath, showSettingsOnLaunch: options.showSettings)
+let delegate = AppDelegate(
+    snapshotPath: options.snapshotPath,
+    showSettingsOnLaunch: options.showSettings,
+    appearanceOverride: options.appearance
+)
 app.delegate = delegate
 app.run()

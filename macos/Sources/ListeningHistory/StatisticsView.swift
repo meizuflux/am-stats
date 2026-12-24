@@ -3,23 +3,27 @@ import QuartzCore
 
 // Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF and #F7F7F3)
 private enum StatisticsTone {
-    static let mutedInk = NSColor(hex: 0x5D5C66)
-    static let secondaryInk = NSColor(hex: 0x4E4D57)
-    static let hairline = InsightPalette.border.withAlphaComponent(0.65)
+    static let mutedInk = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
+    static let secondaryInk = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
+    static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.65) }
     static let softSurface = InsightPalette.surfaceMuted
     static let rowHover = InsightPalette.surfaceHover
     static let barTrack = InsightPalette.surfaceMuted
     static let barTop = InsightPalette.violet
-    static let barOther = InsightPalette.violet.withAlphaComponent(0.55)
-    static let barSkips = NSColor(hex: 0xC8957E).withAlphaComponent(0.75)
+    static let barOther = NSColor.adaptive(light: 0x5B3FD9, dark: 0x9C8CFF, lightAlpha: 0.55, darkAlpha: 0.75)
+    static let barSkips = NSColor.adaptive(light: 0xC8957E, dark: 0xE09A82, alpha: 0.75)
+    static let barSkipsTop = NSColor.adaptive(light: 0xB86E52, dark: 0xD98A6A)
+    static let successText = NSColor.adaptive(light: 0x2B7A4B, dark: 0x7BD69F)
+    static let successFill = NSColor.adaptive(light: 0xEAF6EE, dark: 0x1C3226)
 }
 
 // MARK: - Small copyable feedback button
 
-private final class StatisticsCopyButton: NSButton {
+private final class StatisticsCopyButton: NSButton, AppearanceRefreshable {
     private let textToCopy: String
     private let idleTitle: String
     private var resetWorkItem: DispatchWorkItem?
+    private var copiedState = false
 
     init(title: String, textToCopy: String, accessibilityLabel: String) {
         self.idleTitle = title
@@ -32,8 +36,6 @@ private final class StatisticsCopyButton: NSButton {
         setButtonType(.momentaryChange)
         layer?.cornerRadius = 7
         layer?.cornerCurve = .continuous
-        layer?.backgroundColor = InsightPalette.surface.cgColor
-        layer?.borderColor = StatisticsTone.hairline.cgColor
         layer?.borderWidth = 0.5
         imagePosition = .imageLeading
         imageHugsTitle = true
@@ -53,7 +55,8 @@ private final class StatisticsCopyButton: NSButton {
     }
 
     private func applyState(copied: Bool) {
-        let color = copied ? NSColor(hex: 0x2B7A4B) : InsightPalette.violetDeep
+        copiedState = copied
+        let color = copied ? StatisticsTone.successText : InsightPalette.violetDeep
         let symbol = copied ? "checkmark" : "doc.on.doc"
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         contentTintColor = color
@@ -61,8 +64,13 @@ private final class StatisticsCopyButton: NSButton {
             .font: InsightType.system(11.5, .semibold),
             .foregroundColor: color
         ])
-        layer?.backgroundColor = (copied ? NSColor(hex: 0xEAF6EE) : InsightPalette.surface).cgColor
+        setLayerBackground(copied ? StatisticsTone.successFill : InsightPalette.surface)
+        setLayerBorder(StatisticsTone.hairline)
         invalidateIntrinsicContentSize()
+    }
+
+    func refreshAppearance() {
+        applyState(copied: copiedState)
     }
 
     @objc private func copyText() {
@@ -86,18 +94,20 @@ private final class StatisticsCopyButton: NSButton {
 // MARK: - Missing guidance
 
 /// Full-size missing state for the optional private statistics handoff.
-final class StatisticsMissingStateView: NSView {
+final class StatisticsMissingStateView: NSView, AppearanceRefreshable {
     let titleText: String
     let messageText: String
     let pathLabel = NSTextField(labelWithString: "analysis/local/statistics.json")
     private let card = InsightSurfaceView()
+    private let iconWell = NSView()
+    private let pathBox = NSView()
 
     init(title: String, message: String) {
         titleText = title
         messageText = message
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = InsightPalette.ivory.cgColor
+        setLayerBackground(InsightPalette.ivory)
         setAccessibilityLabel("Statistics unavailable")
 
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -109,11 +119,10 @@ final class StatisticsMissingStateView: NSView {
         addSubview(card)
 
         // Soft icon well
-        let iconWell = NSView()
         iconWell.wantsLayer = true
         iconWell.layer?.cornerRadius = 12
         iconWell.layer?.cornerCurve = .continuous
-        iconWell.layer?.backgroundColor = InsightPalette.violetSoft.cgColor
+        iconWell.setLayerBackground(InsightPalette.violetSoft)
         iconWell.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: nil)!)
@@ -149,11 +158,10 @@ final class StatisticsMissingStateView: NSView {
         detailLabel.maximumNumberOfLines = 0
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let pathBox = NSView()
         pathBox.wantsLayer = true
         pathBox.layer?.cornerRadius = 12
         pathBox.layer?.cornerCurve = .continuous
-        pathBox.layer?.backgroundColor = StatisticsTone.softSurface.cgColor
+        pathBox.setLayerBackground(StatisticsTone.softSurface)
         pathBox.translatesAutoresizingMaskIntoConstraints = false
 
         let caption = NSTextField(labelWithString: "EXPECTED PRIVATE HANDOFF")
@@ -235,11 +243,17 @@ final class StatisticsMissingStateView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        setLayerBackground(InsightPalette.ivory)
+        iconWell.setLayerBackground(InsightPalette.violetSoft)
+        pathBox.setLayerBackground(StatisticsTone.softSurface)
+    }
 }
 
 // MARK: - Summary card
 
-final class StatisticsMetricView: NSView {
+final class StatisticsMetricView: NSView, AppearanceRefreshable {
     private let dotView = NSView()
     private let captionLabel = NSTextField(labelWithString: "")
     let valueLabel = NSTextField(labelWithString: "")
@@ -253,8 +267,8 @@ final class StatisticsMetricView: NSView {
         super.init(frame: .zero)
 
         dotView.wantsLayer = true
-        dotView.layer?.backgroundColor = InsightPalette.violet.cgColor
         dotView.layer?.cornerRadius = 3
+        dotView.layer?.backgroundColor = resolvedCGColor(InsightPalette.violet)
         dotView.isHidden = !accent
         dotView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -344,6 +358,8 @@ final class StatisticsSummaryCard: InsightSurfaceView {
         horizontalInset: 7.5, verticalInset: 3
     )
     private(set) var period: StatisticsPeriod?
+    private let divider = NSView()
+    private var columnDividers: [NSView] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -390,9 +406,7 @@ final class StatisticsSummaryCard: InsightSurfaceView {
         metricsRow.spacing = 16
         metricsRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let divider = NSView()
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = StatisticsTone.hairline.withAlphaComponent(0.7).cgColor
         divider.translatesAutoresizingMaskIntoConstraints = false
 
         let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)!)
@@ -458,13 +472,22 @@ final class StatisticsSummaryCard: InsightSurfaceView {
     private func makeColumnDivider() -> NSView {
         let line = NSView()
         line.wantsLayer = true
-        line.layer?.backgroundColor = StatisticsTone.hairline.withAlphaComponent(0.75).cgColor
+        line.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.75))
         line.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             line.widthAnchor.constraint(equalToConstant: 0.5),
             line.heightAnchor.constraint(equalToConstant: 44)
         ])
+        columnDividers.append(line)
         return line
+    }
+
+    override func refreshAppearance() {
+        super.refreshAppearance()
+        divider.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.7))
+        for line in columnDividers {
+            line.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.75))
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -538,7 +561,7 @@ enum StatisticsMode: Int, CaseIterable, Sendable {
 }
 
 /// Crisp pill-style mode switch matching InsightPalette tokens.
-final class StatisticsModeControl: NSView {
+final class StatisticsModeControl: NSView, AppearanceRefreshable {
     var onSelect: ((StatisticsMode) -> Void)?
     private(set) var selectedMode: StatisticsMode = .rankings
     private(set) var songCount: Int?
@@ -564,8 +587,8 @@ final class StatisticsModeControl: NSView {
         wantsLayer = true
         layer?.cornerRadius = 11
         layer?.cornerCurve = .continuous
-        layer?.backgroundColor = InsightPalette.surfaceMuted.cgColor
-        layer?.borderColor = StatisticsTone.hairline.cgColor
+        setLayerBackground(InsightPalette.surfaceMuted)
+        setLayerBorder(StatisticsTone.hairline)
         layer?.borderWidth = 0.5
         setAccessibilityRole(.tabGroup)
         setAccessibilityLabel("Statistics view mode")
@@ -691,12 +714,20 @@ final class StatisticsModeControl: NSView {
         invalidateIntrinsicContentSize()
     }
 
+    func refreshAppearance() {
+        if layer != nil {
+            setLayerBackground(InsightPalette.surfaceMuted)
+            setLayerBorder(StatisticsTone.hairline)
+        }
+        applyAppearance()
+    }
+
     private func applyAppearance() {
         applyTabState(tab: rankingsTab, button: rankingsButton, iconView: rankingsIcon, label: rankingsLabel, selected: selectedMode == .rankings)
         applyTabState(tab: songExplorerTab, button: songExplorerButton, iconView: songIcon, label: songLabel, selected: selectedMode == .songExplorer)
         if !countBadge.isHidden {
             let selected = selectedMode == .songExplorer
-            countBadge.layer?.backgroundColor = (selected ? InsightPalette.violetSoft : InsightPalette.border.withAlphaComponent(0.6)).cgColor
+            countBadge.setLayerBackground(selected ? InsightPalette.violetSoft : InsightPalette.border.withAlphaComponent(0.6))
         }
     }
 
@@ -705,11 +736,16 @@ final class StatisticsModeControl: NSView {
         iconView.contentTintColor = ink
         label.textColor = ink
         label.font = InsightType.system(12.5, selected ? .semibold : .medium)
-        tab.layer?.backgroundColor = (selected ? InsightPalette.surface : NSColor.clear).cgColor
-        tab.layer?.borderColor = (selected ? InsightPalette.violetBorder.withAlphaComponent(0.85) : NSColor.clear).cgColor
+        if selected {
+            tab.setLayerBackground(InsightPalette.surface)
+            tab.setLayerBorder(InsightPalette.violetBorder.withAlphaComponent(0.85))
+        } else {
+            tab.layer?.backgroundColor = NSColor.clear.cgColor
+            tab.layer?.borderColor = NSColor.clear.cgColor
+        }
         tab.layer?.borderWidth = selected ? 0.5 : 0
         tab.layer?.shadowColor = NSColor.black.cgColor
-        tab.layer?.shadowOpacity = selected ? 0.08 : 0
+        tab.layer?.shadowOpacity = selected ? (isDarkAppearance ? 0.32 : 0.08) : 0
         tab.layer?.shadowRadius = 4
         tab.layer?.shadowOffset = CGSize(width: 0, height: -1)
         button.state = selected ? .on : .off
@@ -738,7 +774,7 @@ final class StatisticsModeControl: NSView {
 
 // MARK: - Ranked list cards
 
-final class StatisticsRankRowView: NSView {
+final class StatisticsRankRowView: NSView, AppearanceRefreshable {
     let rankLabel = NSTextField(labelWithString: "")
     let nameLabel = NSTextField(labelWithString: "")
     let metricsLabel = NSTextField(labelWithString: "")
@@ -789,19 +825,17 @@ final class StatisticsRankRowView: NSView {
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
 
         barTrack.wantsLayer = true
-        barTrack.layer?.backgroundColor = StatisticsTone.barTrack.cgColor
         barTrack.layer?.cornerRadius = 2
         barTrack.translatesAutoresizingMaskIntoConstraints = false
 
         barFill.wantsLayer = true
-        barFill.layer?.backgroundColor = StatisticsTone.barTop.cgColor
         barFill.layer?.cornerRadius = 2
         barFill.translatesAutoresizingMaskIntoConstraints = false
         barTrack.addSubview(barFill)
 
         separator.wantsLayer = true
-        separator.layer?.backgroundColor = StatisticsTone.hairline.withAlphaComponent(0.6).cgColor
         separator.translatesAutoresizingMaskIntoConstraints = false
+        refreshAppearance()
 
         for view in [rankLabel, nameLabel, metricsLabel, barTrack, timeLabel, separator] as [NSView] {
             addSubview(view)
@@ -869,13 +903,7 @@ final class StatisticsRankRowView: NSView {
         timeLabel.stringValue = duration
         separator.isHidden = isLast
 
-        let fillColor: NSColor
-        if sort == .skips {
-            fillColor = position == 1 ? NSColor(hex: 0xB86E52) : StatisticsTone.barSkips
-        } else {
-            fillColor = position == 1 ? StatisticsTone.barTop : StatisticsTone.barOther
-        }
-        barFill.layer?.backgroundColor = fillColor.cgColor
+        applyBarColors()
         barTrack.isHidden = (sort == .name || clamped <= 0)
         barFillFraction = clamped > 0 ? max(0.025, clamped) : 0.001
         let width = max(0, barTrack.bounds.width) * barFillFraction
@@ -888,6 +916,29 @@ final class StatisticsRankRowView: NSView {
         nameLabel.toolTip = tip
         toolTip = tip
         setAccessibilityLabel("Rank \(position), \(rank.name), \(rank.plays) \(playsWord), \(rank.skips) \(skipsWord), \(duration)")
+    }
+
+    private func applyBarColors() {
+        barTrack.setLayerBackground(StatisticsTone.barTrack)
+        separator.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.6))
+        let fillColor: NSColor
+        if configuredSort == .skips {
+            fillColor = position == 1 ? StatisticsTone.barSkipsTop : StatisticsTone.barSkips
+        } else {
+            fillColor = position == 1 ? StatisticsTone.barTop : StatisticsTone.barOther
+        }
+        barFill.layer?.backgroundColor = resolvedCGColor(fillColor)
+        rankLabel.textColor = position <= 3 ? InsightPalette.violetDeep : StatisticsTone.mutedInk
+        nameLabel.textColor = InsightPalette.graphite
+        metricsLabel.textColor = StatisticsTone.secondaryInk
+        timeLabel.textColor = InsightPalette.graphite
+    }
+
+    func refreshAppearance() {
+        applyBarColors()
+        if isHovered {
+            setLayerBackground(StatisticsTone.rowHover)
+        }
     }
 
     override func layout() {
@@ -913,7 +964,7 @@ final class StatisticsRankRowView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        layer?.backgroundColor = StatisticsTone.rowHover.cgColor
+        setLayerBackground(StatisticsTone.rowHover)
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -1012,7 +1063,6 @@ final class StatisticsRankCardView: InsightSurfaceView {
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
 
         footerDivider.wantsLayer = true
-        footerDivider.layer?.backgroundColor = StatisticsTone.hairline.withAlphaComponent(0.75).cgColor
         footerDivider.translatesAutoresizingMaskIntoConstraints = false
 
         toggleButton.wantsLayer = true
@@ -1022,7 +1072,6 @@ final class StatisticsRankCardView: InsightSurfaceView {
         toggleButton.setButtonType(.momentaryChange)
         toggleButton.layer?.cornerRadius = 8
         toggleButton.layer?.cornerCurve = .continuous
-        toggleButton.layer?.backgroundColor = InsightPalette.violetSoft.withAlphaComponent(0.55).cgColor
         toggleButton.imagePosition = .imageTrailing
         toggleButton.imageHugsTitle = true
         toggleButton.imageScaling = .scaleProportionallyDown
@@ -1074,6 +1123,13 @@ final class StatisticsRankCardView: InsightSurfaceView {
             countLabel.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor, constant: -4),
             countLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor)
         ])
+    }
+
+    override func refreshAppearance() {
+        super.refreshAppearance()
+        footerDivider.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.75))
+        toggleButton.setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.55))
+        toggleButton.contentTintColor = InsightPalette.violetDeep
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1200,7 +1256,7 @@ final class StatisticsRankCardView: InsightSurfaceView {
 
 // MARK: - Statistics view
 
-final class StatisticsView: NSView, NSSearchFieldDelegate {
+final class StatisticsView: NSView, NSSearchFieldDelegate, AppearanceRefreshable {
     private(set) var archive: StatisticsArchive?
     let sourcePath: String?
     private(set) var periods: [StatisticsPeriod] = []
@@ -1222,6 +1278,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     private var periodMenuBase: [InsightPeriodMenuButton.InsightPeriodMenuItem] = []
     var cachedRankingPeriodCount: Int { rankingsCache.count }
     let missingStateView: StatisticsMissingStateView?
+    private let periodControlGroup = NSView()
 
     let scrollView = NSScrollView()
     let document = FlippedView()
@@ -1281,7 +1338,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             missingStateView = StatisticsMissingStateView(title: title, message: message)
             super.init(frame: .zero)
             wantsLayer = true
-            layer?.backgroundColor = InsightPalette.ivory.cgColor
+            setLayerBackground(InsightPalette.ivory)
             setAccessibilityLabel("Statistics unavailable")
             let state = missingStateView!
             state.translatesAutoresizingMaskIntoConstraints = false
@@ -1298,7 +1355,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         missingStateView = nil
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = InsightPalette.ivory.cgColor
+        setLayerBackground(InsightPalette.ivory)
         setAccessibilityLabel("Statistics")
         periods = ordered
         selectedPeriodKey = (ordered.first { $0.key == "all" } ?? ordered.last)?.key
@@ -1309,6 +1366,15 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        if layer != nil { setLayerBackground(InsightPalette.ivory) }
+        if periodControlGroup.layer != nil {
+            periodControlGroup.setLayerBackground(InsightPalette.surface)
+            periodControlGroup.setLayerBorder(StatisticsTone.hairline)
+        }
+        needsDisplay = true
+    }
 
     var periodKeys: [String] { periods.map(\.key) }
 
@@ -1354,12 +1420,11 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         titleStack.translatesAutoresizingMaskIntoConstraints = false
 
         // Integrated border-light period navigator placed cleanly beside the title.
-        let periodControlGroup = NSView()
         periodControlGroup.wantsLayer = true
         periodControlGroup.layer?.cornerRadius = 12
         periodControlGroup.layer?.cornerCurve = .continuous
-        periodControlGroup.layer?.backgroundColor = InsightPalette.surface.cgColor
-        periodControlGroup.layer?.borderColor = StatisticsTone.hairline.cgColor
+        periodControlGroup.setLayerBackground(InsightPalette.surface)
+        periodControlGroup.setLayerBorder(StatisticsTone.hairline)
         periodControlGroup.layer?.borderWidth = 0.5
         periodControlGroup.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1477,7 +1542,6 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         sortControl.segmentStyle = .rounded
         sortControl.controlSize = .regular
         sortControl.font = InsightType.system(11.5, .medium)
-        sortControl.selectedSegmentBezelColor = InsightPalette.violet
         sortControl.selectedSegment = StatisticsSort.plays.rawValue
         sortControl.setAccessibilityLabel("Sort displayed rankings")
         for (index, option) in StatisticsSort.allCases.enumerated() {
@@ -1958,5 +2022,13 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
 
     @objc func searchChanged(_ sender: NSSearchField) {
         setSearchQuery(sender.stringValue)
+    }
+}
+
+extension StatisticsMetricView {
+    func refreshAppearance() {
+        dotView.layer?.backgroundColor = resolvedCGColor(InsightPalette.violet)
+        valueLabel.textColor = isAccent ? InsightPalette.violetDeep : InsightPalette.graphite
+        footnoteLabel.textColor = StatisticsTone.mutedInk
     }
 }

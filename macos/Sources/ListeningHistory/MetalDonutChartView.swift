@@ -5,7 +5,7 @@ import QuartzCore
 import simd
 
 /// On-demand Metal GPU analytical SDF donut chart with native crisp center readout.
-final class MetalDonutChartView: NSView, MTKViewDelegate {
+final class MetalDonutChartView: NSView, MTKViewDelegate, AppearanceRefreshable {
     let mtkView: MTKView
     private let engine: MetalChartEngine?
 
@@ -49,6 +49,30 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
 
     override var isFlipped: Bool { true }
 
+    func refreshAppearance() {
+        refreshChartAppearance()
+        requestRedraw()
+    }
+
+    private func refreshChartAppearance() {
+        if layer != nil { setLayerBackground(Theme.canvas) }
+        let appearance = effectiveAppearance
+        let canvas = Theme.simdColor(Theme.canvas, appearance: appearance)
+        mtkView.clearColor = MTLClearColor(
+            red: Double(canvas.x),
+            green: Double(canvas.y),
+            blue: Double(canvas.z),
+            alpha: 1.0
+        )
+        colorCache.removeAll(keepingCapacity: true)
+        readoutColorCache.removeAll(keepingCapacity: true)
+        centerTitleLabel.textColor = Theme.textTertiary
+        centerValueLabel.textColor = Theme.textPrimary
+        centerSubLabel.textColor = Theme.textSecondary
+        updateCenterReadout()
+        mtkView.setNeedsDisplay(mtkView.bounds)
+    }
+
     override init(frame frameRect: NSRect) {
         let engine = MetalChartEngine.shared
         let device = engine?.device
@@ -71,7 +95,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
 
     private func setup() {
         wantsLayer = true
-        layer?.backgroundColor = Theme.canvas.cgColor
+        setLayerBackground(Theme.canvas)
 
         mtkView.delegate = self
         mtkView.isPaused = true
@@ -80,12 +104,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         mtkView.framebufferOnly = true
         mtkView.sampleCount = 1
         mtkView.autoResizeDrawable = true
-        mtkView.clearColor = MTLClearColor(
-            red: Double(0xFC) / 255.0,
-            green: Double(0xFC) / 255.0,
-            blue: Double(0xFA) / 255.0,
-            alpha: 1.0
-        )
+        refreshChartAppearance()
         mtkView.layer?.isOpaque = true
         addSubview(mtkView)
 
@@ -517,7 +536,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
             if let cached = colorCache[item.key] {
                 color = cached
             } else {
-                color = Theme.genreSIMD(forKey: item.key, name: item.name, alpha: 1.0)
+                color = Theme.genreSIMD(forKey: item.key, name: item.name, appearance: effectiveAppearance, alpha: 1.0)
                 colorCache[item.key] = color
             }
             color.w = dimmed ? 0.28 : 1.0

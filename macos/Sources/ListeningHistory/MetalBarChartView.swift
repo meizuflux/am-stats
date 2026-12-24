@@ -5,7 +5,7 @@ import QuartzCore
 import simd
 
 /// On-demand Metal GPU daily bar chart with native AppKit axis labels and crisp hover tooltip.
-final class MetalBarChartView: NSView, MTKViewDelegate {
+final class MetalBarChartView: NSView, MTKViewDelegate, AppearanceRefreshable {
     let mtkView: MTKView
     private let engine: MetalChartEngine?
 
@@ -43,20 +43,47 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     private let tooltipView = BarTooltipView()
     private var trackingArea: NSTrackingArea?
 
-    private static let gridColor = Theme.simdColor(hex: 0xECEAE3, alpha: 1.0)
-    private static let baseColor = Theme.simdColor(hex: 0xD8D5CC, alpha: 1.0)
-    private static let hoverBandColor = Theme.simdColor(hex: 0xEFEBFF, alpha: 0.72)
-    private static let selectedBandColor = Theme.simdColor(hex: 0xE4DCFF, alpha: 0.88)
-    private static let selectedIndicatorColor = Theme.simdColor(hex: 0x5B3FD9, alpha: 1.0)
-    private static let averageColor = Theme.simdColor(hex: 0x4A2FC0, alpha: 0.36)
-    private static let barTop = Theme.simdColor(hex: 0x5B3FD9, alpha: 0.96)
-    private static let barBottom = Theme.simdColor(hex: 0x9B8CFA, alpha: 0.68)
-    private static let peakTop = Theme.simdColor(hex: 0x4528BF, alpha: 1.0)
-    private static let peakBottom = Theme.simdColor(hex: 0x7A62ED, alpha: 0.85)
-    private static let hoverTop = Theme.simdColor(hex: 0x4A2FC0, alpha: 1.0)
-    private static let hoverBottom = Theme.simdColor(hex: 0x6E56E6, alpha: 0.95)
-    private static let selectedTop = Theme.simdColor(hex: 0x3D1FB8, alpha: 1.0)
-    private static let selectedBottom = Theme.simdColor(hex: 0x5B3FD9, alpha: 1.0)
+    private struct Palette {
+        var gridColor = SIMD4<Float>()
+        var baseColor = SIMD4<Float>()
+        var hoverBandColor = SIMD4<Float>()
+        var selectedBandColor = SIMD4<Float>()
+        var selectedIndicatorColor = SIMD4<Float>()
+        var averageColor = SIMD4<Float>()
+        var barTop = SIMD4<Float>()
+        var barBottom = SIMD4<Float>()
+        var peakTop = SIMD4<Float>()
+        var peakBottom = SIMD4<Float>()
+        var hoverTop = SIMD4<Float>()
+        var hoverBottom = SIMD4<Float>()
+        var selectedTop = SIMD4<Float>()
+        var selectedBottom = SIMD4<Float>()
+
+        static func make(appearance: NSAppearance) -> Palette {
+            let isDark = AppearanceSupport.isDark(appearance)
+            func c(_ light: UInt32, _ dark: UInt32, alpha: Float = 1.0) -> SIMD4<Float> {
+                Theme.simdColor(hex: isDark ? dark : light, alpha: alpha)
+            }
+            var p = Palette()
+            p.gridColor = c(0xECEAE3, 0x30303A)
+            p.baseColor = c(0xD8D5CC, 0x4A4A56)
+            p.hoverBandColor = c(0xEFEBFF, 0x2E2A44, alpha: 0.72)
+            p.selectedBandColor = c(0xE4DCFF, 0x352D58, alpha: 0.88)
+            p.selectedIndicatorColor = c(0x5B3FD9, 0x9C8CFF)
+            p.averageColor = c(0x4A2FC0, 0xB9ABFF, alpha: 0.36)
+            p.barTop = c(0x5B3FD9, 0x8E7EF7, alpha: 0.96)
+            p.barBottom = c(0x9B8CFA, 0x5B43D9, alpha: 0.68)
+            p.peakTop = c(0x4528BF, 0xC7B8FF)
+            p.peakBottom = c(0x7A62ED, 0x7A62ED, alpha: 0.85)
+            p.hoverTop = c(0x4A2FC0, 0xA99AFF)
+            p.hoverBottom = c(0x6E56E6, 0x6E56E6, alpha: 0.95)
+            p.selectedTop = c(0x3D1FB8, 0xD2C6FF)
+            p.selectedBottom = c(0x5B3FD9, 0x8B7BF5)
+            return p
+        }
+    }
+
+    private var palette = Palette()
 
     private(set) var drawCount = 0
     private(set) var lastBarInstanceCount = 0
@@ -115,7 +142,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
     private func setup() {
         wantsLayer = true
-        layer?.backgroundColor = Theme.canvas.cgColor
+        setLayerBackground(Theme.canvas)
 
         mtkView.delegate = self
         mtkView.isPaused = true
@@ -124,12 +151,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         mtkView.framebufferOnly = true
         mtkView.sampleCount = 1
         mtkView.autoResizeDrawable = true
-        mtkView.clearColor = MTLClearColor(
-            red: Double(0xFC) / 255.0,
-            green: Double(0xFC) / 255.0,
-            blue: Double(0xFA) / 255.0,
-            alpha: 1.0
-        )
+        refreshChartAppearance()
         mtkView.layer?.isOpaque = true
         mtkView.wantsLayer = true
         mtkView.autoresizingMask = []
@@ -145,6 +167,28 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     }
 
     override var acceptsFirstResponder: Bool { true }
+
+    func refreshAppearance() {
+        refreshChartAppearance()
+        requestRedraw()
+    }
+
+    private func refreshChartAppearance() {
+        if layer != nil { setLayerBackground(Theme.canvas) }
+        let appearance = effectiveAppearance
+        palette = Palette.make(appearance: appearance)
+        let canvas = Theme.simdColor(Theme.canvas, appearance: appearance)
+        mtkView.clearColor = MTLClearColor(
+            red: Double(canvas.x),
+            green: Double(canvas.y),
+            blue: Double(canvas.z),
+            alpha: 1.0
+        )
+        for label in yTickLabels { label.textColor = Theme.textTertiary }
+        for label in xTickLabels { label.textColor = Theme.textTertiary }
+        tooltipView.refreshAppearance()
+        mtkView.setNeedsDisplay(mtkView.bounds)
+    }
 
     override func layout() {
         super.layout()
@@ -852,7 +896,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let isBase = tick <= 0.5
             reusableRects.append(RectInstance(
                 rect: SIMD4<Float>(Float(rect.minX), y - 0.5, Float(rect.width), isBase ? 1.0 : 0.7),
-                color: isBase ? Self.baseColor : Self.gridColor,
+                color: isBase ? palette.baseColor : palette.gridColor,
                 params: SIMD4<Float>(0, 0, 0, 0)
             ))
         }
@@ -865,12 +909,12 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let colX = rect.minX + CGFloat(sIdx) * slotW
             reusableRects.append(RectInstance(
                 rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
-                color: Self.selectedBandColor,
+                color: palette.selectedBandColor,
                 params: SIMD4<Float>(0, 0, 4, 0)
             ))
             reusableRects.append(RectInstance(
                 rect: SIMD4<Float>(Float(colX + 1), Float(rect.maxY - 1.5), Float(max(2, slotW - 2)), 2.5),
-                color: Self.selectedIndicatorColor,
+                color: palette.selectedIndicatorColor,
                 params: SIMD4<Float>(0, 0, 1.25, 0)
             ))
         }
@@ -881,7 +925,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let colX = rect.minX + CGFloat(hIdx) * slotW
             reusableRects.append(RectInstance(
                 rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
-                color: Self.hoverBandColor,
+                color: palette.hoverBandColor,
                 params: SIMD4<Float>(0, 0, 4, 0)
             ))
         }
@@ -943,17 +987,17 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
                 let topCol: SIMD4<Float>
                 let botCol: SIMD4<Float>
                 if isSelected {
-                    topCol = Self.selectedTop
-                    botCol = Self.selectedBottom
+                    topCol = palette.selectedTop
+                    botCol = palette.selectedBottom
                 } else if isHovered {
-                    topCol = Self.hoverTop
-                    botCol = Self.hoverBottom
+                    topCol = palette.hoverTop
+                    botCol = palette.hoverBottom
                 } else if isPeak {
-                    topCol = Self.peakTop
-                    botCol = Self.peakBottom
+                    topCol = palette.peakTop
+                    botCol = palette.peakBottom
                 } else {
-                    topCol = Self.barTop
-                    botCol = Self.barBottom
+                    topCol = palette.barTop
+                    botCol = palette.barBottom
                 }
 
                 reusableBars.append(BarInstance(
@@ -1025,7 +1069,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let avgY = Float(rect.maxY - avgFrac * rect.height)
             var avgLine = RectInstance(
                 rect: SIMD4<Float>(Float(rect.minX), avgY - 0.6, Float(rect.width), 1.2),
-                color: Self.averageColor,
+                color: palette.averageColor,
                 params: SIMD4<Float>(7.0, 4.0, 0.0, 1.0)
             )
             encoder.setRenderPipelineState(engine.rectPipeline)
@@ -1040,7 +1084,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
 // MARK: - Native Floating Tooltip Card
 
-private final class BarTooltipView: NSView {
+private final class BarTooltipView: NSView, AppearanceRefreshable {
     private let dateLabel = NSTextField(labelWithString: "")
     private let valueLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
@@ -1055,10 +1099,8 @@ private final class BarTooltipView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = Theme.surface.withAlphaComponent(0.98).cgColor
         layer?.cornerRadius = 11
         layer?.cornerCurve = .continuous
-        layer?.borderColor = Theme.border.cgColor
         layer?.borderWidth = 1.0
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOpacity = 0.12
@@ -1072,7 +1114,6 @@ private final class BarTooltipView: NSView {
         valueLabel.textColor = Theme.textPrimary
 
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = Theme.borderSubtle.cgColor
 
         topArtistLabel.font = FontSupport.system(size: 11, weight: .medium)
         topArtistLabel.textColor = Theme.textPrimary
@@ -1082,10 +1123,28 @@ private final class BarTooltipView: NSView {
         detailLabel.textColor = Theme.textTertiary
 
         [dateLabel, valueLabel, divider, topArtistLabel, detailLabel].forEach { addSubview($0) }
+        refreshAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func refreshAppearance() {
+        setLayerBackground(Theme.surface.withAlphaComponent(0.98))
+        setLayerBorder(Theme.border)
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = isDarkAppearance ? 0.45 : 0.12
+        divider.layer?.backgroundColor = resolvedCGColor(Theme.borderSubtle)
+        dateLabel.textColor = Theme.textSecondary
+        valueLabel.textColor = Theme.textPrimary
+        topArtistLabel.textColor = Theme.textPrimary
+        detailLabel.textColor = Theme.textTertiary
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
     }
 
     private func setText(_ label: NSTextField, _ text: String) {

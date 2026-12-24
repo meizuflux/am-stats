@@ -3,7 +3,7 @@ import AppKit
 /// Native inline day drilldown panel rendered inside the Overview detail pane
 /// directly below the daily bar chart. Supports full `days.json` detail and
 /// honest legacy fallback to `dashboard.json` aggregates.
-final class DayDetailView: NSView {
+final class DayDetailView: NSView, AppearanceRefreshable {
     static let initialSongLimit = 15
     static let initialArtistLimit = 8
 
@@ -76,15 +76,13 @@ final class DayDetailView: NSView {
 
     private func setup() {
         wantsLayer = true
-        layer?.backgroundColor = Theme.surface.cgColor
         layer?.cornerRadius = 14
         layer?.cornerCurve = .continuous
-        layer?.borderColor = Theme.border.cgColor
         layer?.borderWidth = 0.75
-        layer?.shadowColor = Theme.textPrimary.cgColor
-        layer?.shadowOpacity = 0.03
+        layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowRadius = 10
         layer?.shadowOffset = CGSize(width: 0, height: -2)
+        applySurfaceColors()
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Day detail")
@@ -103,7 +101,6 @@ final class DayDetailView: NSView {
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         filterPill.wantsLayer = true
-        filterPill.layer?.backgroundColor = Theme.raspberryTint.cgColor
         filterPill.layer?.cornerRadius = 10
         filterPill.layer?.cornerCurve = .continuous
         filterPill.isHidden = true
@@ -170,7 +167,6 @@ final class DayDetailView: NSView {
         metricsRow.translatesAutoresizingMaskIntoConstraints = false
 
         statusBanner.wantsLayer = true
-        statusBanner.layer?.backgroundColor = Theme.surfaceSubtle.cgColor
         statusBanner.layer?.cornerRadius = 8
         statusBanner.layer?.cornerCurve = .continuous
         statusBanner.isHidden = true
@@ -400,12 +396,34 @@ final class DayDetailView: NSView {
         ])
     }
 
+    private func applySurfaceColors() {
+        setLayerBackground(Theme.surface)
+        setLayerBorder(Theme.border)
+        layer?.shadowOpacity = isDarkAppearance ? 0.4 : 0.03
+        filterPill.setLayerBackground(Theme.raspberryTint)
+        statusBanner.setLayerBackground(Theme.surfaceSubtle)
+    }
+
+    func refreshAppearance() {
+        guard layer != nil else { return }
+        applySurfaceColors()
+        for button in [previousButton, nextButton, closeButton] {
+            button.layer?.backgroundColor = resolvedCGColor(Theme.surfaceSubtle)
+            button.contentTintColor = Theme.textSecondary
+        }
+        eyebrowLabel.textColor = Theme.raspberryDeep
+        filterPillLabel.textColor = Theme.raspberryDeep
+        dateLabel.textColor = Theme.textPrimary
+        subtitleLabel.textColor = Theme.textSecondary
+        statusBannerLabel.textColor = Theme.textSecondary
+    }
+
     private func configureIconButton(_ button: NSButton, symbol: String, label: String, tip: String) {
         button.isBordered = false
         button.wantsLayer = true
         button.layer?.cornerRadius = 7
         button.layer?.cornerCurve = .continuous
-        button.layer?.backgroundColor = Theme.surfaceSubtle.cgColor
+        button.setLayerBackground(Theme.surfaceSubtle)
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
         button.symbolConfiguration = .init(pointSize: 11.5, weight: .semibold)
         button.contentTintColor = Theme.textSecondary
@@ -851,8 +869,13 @@ private final class DayMetricChip: NSView {
     }
 }
 
-private final class DaySongRowView: NSView {
+private final class DaySongRowView: NSView, AppearanceRefreshable {
+    private let track = NSView()
+    private let fill = NSView()
+    private let isUnassigned: Bool
+
     init(rank: Int, item: DayDetailSummary.SongItem, ratio: Double) {
+        self.isUnassigned = item.isUnassignedArtist
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -898,22 +921,15 @@ private final class DaySongRowView: NSView {
         durationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         durationLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let track = NSView()
         track.wantsLayer = true
-        track.layer?.backgroundColor = Theme.surfaceSubtle.cgColor
         track.layer?.cornerRadius = 1.5
         track.translatesAutoresizingMaskIntoConstraints = false
 
-        let fill = NSView()
         fill.wantsLayer = true
-        fill.layer?.backgroundColor = (
-            item.isUnassignedArtist
-                ? NSColor(hex: Theme.unknownGenreHex).withAlphaComponent(0.7)
-                : Theme.raspberrySoft.withAlphaComponent(0.8)
-        ).cgColor
         fill.layer?.cornerRadius = 1.5
         fill.translatesAutoresizingMaskIntoConstraints = false
         track.addSubview(fill)
+        refreshAppearance()
 
         let divider = HairlineView(axis: .horizontal, color: Theme.borderSubtle)
 
@@ -960,12 +976,26 @@ private final class DaySongRowView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        track.setLayerBackground(Theme.surfaceSubtle)
+        fill.setLayerBackground(
+            isUnassigned
+                ? Theme.unknownGenreColor.withAlphaComponent(0.7)
+                : Theme.raspberrySoft.withAlphaComponent(0.8)
+        )
+    }
 }
 
-private final class DayArtistRowControl: NSControl {
+private final class DayArtistRowControl: NSControl, AppearanceRefreshable {
     private let artistIndex: Int?
     private let onToggle: ((Int) -> Void)?
     private let isSelected: Bool
+    private let isUnassigned: Bool
+    private let dotColor: NSColor
+    private let dot = NSView()
+    private let track = NSView()
+    private let fill = NSView()
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
 
@@ -977,6 +1007,8 @@ private final class DayArtistRowControl: NSControl {
     ) {
         self.artistIndex = item.artistIndex
         self.isSelected = isSelected
+        self.isUnassigned = item.isUnassigned
+        self.dotColor = item.isUnassigned ? Theme.unknownGenreColor : Theme.genreColor(for: item.genre)
         self.onToggle = onToggle
         super.init(frame: .zero)
         wantsLayer = true
@@ -986,12 +1018,8 @@ private final class DayArtistRowControl: NSControl {
         setAccessibilityRole(.button)
         setAccessibilityLabel("\(item.name), \(FormatSupport.formatDuration(milliseconds: item.milliseconds)), \(FormatSupport.formatPercent(item.shareOfTotal))")
 
-        let dot = NSView()
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3
-        dot.layer?.backgroundColor = (
-            item.isUnassigned ? NSColor(hex: Theme.unknownGenreHex) : Theme.genreColor(for: item.genre)
-        ).cgColor
         dot.translatesAutoresizingMaskIntoConstraints = false
 
         let nameLabel = NSTextField(labelWithString: item.name)
@@ -1009,22 +1037,15 @@ private final class DayArtistRowControl: NSControl {
         valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let track = NSView()
         track.wantsLayer = true
-        track.layer?.backgroundColor = Theme.surfaceSubtle.cgColor
         track.layer?.cornerRadius = 1.5
         track.translatesAutoresizingMaskIntoConstraints = false
 
-        let fill = NSView()
         fill.wantsLayer = true
         fill.layer?.cornerRadius = 1.5
-        fill.layer?.backgroundColor = (
-            isSelected
-                ? Theme.raspberry
-                : (item.isUnassigned ? NSColor(hex: Theme.unknownGenreHex).withAlphaComponent(0.7) : Theme.raspberrySoft.withAlphaComponent(0.78))
-        ).cgColor
         fill.translatesAutoresizingMaskIntoConstraints = false
         track.addSubview(fill)
+        refreshAppearance()
 
         [dot, nameLabel, valueLabel, track].forEach { addSubview($0) }
 
@@ -1101,22 +1122,34 @@ private final class DayArtistRowControl: NSControl {
         }
     }
 
+    func refreshAppearance() {
+        dot.layer?.backgroundColor = resolvedCGColor(dotColor)
+        track.setLayerBackground(Theme.surfaceSubtle)
+        fill.setLayerBackground(
+            isSelected
+                ? Theme.raspberry
+                : (isUnassigned ? Theme.unknownGenreColor.withAlphaComponent(0.7) : Theme.raspberrySoft.withAlphaComponent(0.78))
+        )
+        updateBackground()
+        needsDisplay = true
+    }
+
     private func updateBackground() {
         if isSelected {
-            layer?.backgroundColor = Theme.raspberryTint.cgColor
+            setLayerBackground(Theme.raspberryTint)
         } else if isHovered && artistIndex != nil {
-            layer?.backgroundColor = Theme.surfaceHover.cgColor
+            setLayerBackground(Theme.surfaceHover)
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
         }
     }
 }
 
-private final class DayReasonRowView: NSView {
+private final class DayReasonRowView: NSView, AppearanceRefreshable {
     init(item: DayDetailSummary.ReasonItem) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Theme.surfaceSubtle.withAlphaComponent(0.75).cgColor
+        setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
         layer?.cornerRadius = 7
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
@@ -1163,6 +1196,10 @@ private final class DayReasonRowView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
+    }
 }
 
 private extension NSLayoutConstraint {

@@ -19,6 +19,11 @@ final class BrandBadgeView: NSView {
         NSSize(width: 24, height: 24)
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let rect = bounds
@@ -27,7 +32,7 @@ final class BrandBadgeView: NSView {
         ctx.addPath(path)
         ctx.clip()
 
-        let colors = [Theme.raspberry.cgColor, Theme.raspberryDeep.cgColor] as CFArray
+        let colors = [resolvedCGColor(Theme.raspberry), resolvedCGColor(Theme.raspberryDeepFill)] as CFArray
         if let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: colors,
@@ -60,13 +65,13 @@ final class BrandBadgeView: NSView {
 
 // MARK: - Pill Label
 
-final class PillBadgeView: NSView {
+final class PillBadgeView: NSView, AppearanceRefreshable {
     private let label = NSTextField(labelWithString: "")
 
     init(text: String) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Theme.raspberryTint.cgColor
+        setLayerBackground(Theme.raspberryTint)
         layer?.cornerCurve = .continuous
 
         label.stringValue = text
@@ -87,6 +92,15 @@ final class PillBadgeView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func refreshAppearance() {
+        setLayerBackground(Theme.raspberryTint)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
+    }
+
     override func layout() {
         super.layout()
         layer?.cornerRadius = bounds.height * 0.5
@@ -95,14 +109,16 @@ final class PillBadgeView: NSView {
 
 // MARK: - Active Filter Chip (Clickable NSButton)
 
-final class FilterChipButton: NSButton {
+final class FilterChipButton: NSButton, AppearanceRefreshable {
+    private var artistTitle: String?
+
     init() {
         super.init(frame: .zero)
         wantsLayer = true
         isBordered = false
         bezelStyle = .inline
         focusRingType = .default
-        layer?.backgroundColor = Theme.raspberryTint.cgColor
+        setLayerBackground(Theme.raspberryTint)
         layer?.cornerCurve = .continuous
         contentTintColor = Theme.raspberryDeep
         toolTip = "Clear artist filter (Esc)"
@@ -113,16 +129,33 @@ final class FilterChipButton: NSButton {
     }
 
     func setArtist(_ artist: String) {
+        artistTitle = artist
+        applyTitle()
+    }
+
+    private func applyTitle() {
+        guard let artistTitle else { return }
         let attr = NSMutableAttributedString(
-            string: "\(artist)  ×",
+            string: "\(artistTitle)  ×",
             attributes: [
                 .font: FontSupport.system(size: 11.5, weight: .semibold),
                 .foregroundColor: Theme.raspberryDeep
             ]
         )
         attributedTitle = attr
-        setAccessibilityLabel("Clear artist filter: \(artist)")
+        setAccessibilityLabel("Clear artist filter: \(artistTitle)")
         invalidateIntrinsicContentSize()
+    }
+
+    func refreshAppearance() {
+        setLayerBackground(Theme.raspberryTint)
+        contentTintColor = Theme.raspberryDeep
+        applyTitle()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
     }
 
     override var intrinsicContentSize: NSSize {
@@ -142,7 +175,7 @@ final class FilterChipButton: NSButton {
 
 // MARK: - Quiet Action Button
 
-final class AccentButton: NSButton {
+final class AccentButton: NSButton, AppearanceRefreshable {
     var activeStyle = false {
         didSet { updateAppearance() }
     }
@@ -175,10 +208,19 @@ final class AccentButton: NSButton {
         return NSSize(width: max(48, base.width + 16), height: 26)
     }
 
+    func refreshAppearance() {
+        updateAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
     private func updateAppearance() {
         let color: NSColor
         if isEnabled && activeStyle {
-            layer?.backgroundColor = Theme.raspberryTint.cgColor
+            setLayerBackground(Theme.raspberryTint)
             color = Theme.raspberryDeep
         } else if isEnabled {
             layer?.backgroundColor = NSColor.clear.cgColor
@@ -228,6 +270,11 @@ final class LegendSwatchView: NSView {
         case .solidBar: return NSSize(width: 8, height: 8)
         case .dashedLine: return NSSize(width: 14, height: 4)
         }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -394,15 +441,17 @@ final class QuietMetricView: NSView {
 }
 
 /// Thin 1px horizontal or vertical hairline separator.
-final class HairlineView: NSView {
+final class HairlineView: NSView, AppearanceRefreshable {
     enum Axis { case horizontal, vertical }
     private let axis: Axis
+    private let color: NSColor
 
     init(axis: Axis, color: NSColor = Theme.hairline) {
         self.axis = axis
+        self.color = color
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = color.cgColor
+        setLayerBackground(color)
         translatesAutoresizingMaskIntoConstraints = false
         if axis == .horizontal {
             heightAnchor.constraint(equalToConstant: 1).isActive = true
@@ -412,4 +461,13 @@ final class HairlineView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        setLayerBackground(color)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
+    }
 }
