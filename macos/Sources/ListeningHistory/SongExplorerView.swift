@@ -3,24 +3,29 @@ import QuartzCore
 
 // Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF, #F5F4F0, #F7F7F3)
 private enum ExplorerTone {
-    static let mutedInk = NSColor(hex: 0x5D5C66)
-    static let secondaryInk = NSColor(hex: 0x4E4D57)
-    static let hairline = InsightPalette.border.withAlphaComponent(0.65)
+    static let mutedInk = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
+    static let secondaryInk = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
+    static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.65) }
     static let detailSurface = InsightPalette.surfaceMuted
-    static let listSurface = NSColor(hex: 0xFCFCFA)
+    static let listSurface = NSColor.adaptive(light: 0xFCFCFA, dark: 0x1A1A20)
     static let rowHover = InsightPalette.surfaceHover
-    static let inactiveSelection = NSColor(hex: 0xEAE8E2)
-    static let barTrack = NSColor(hex: 0xE7E5DF)
+    static let inactiveSelection = NSColor.adaptive(light: 0xEAE8E2, dark: 0x2B2B34)
+    static let barTrack = NSColor.adaptive(light: 0xE7E5DF, dark: 0x30303A)
     static let barPeak = InsightPalette.violet
-    static let barNormal = InsightPalette.violet.withAlphaComponent(0.5)
+    static let barNormal = NSColor.adaptive(light: 0x5B3FD9, dark: 0x9C8CFF, lightAlpha: 0.5, darkAlpha: 0.75)
     static let peakPill = InsightPalette.violetSoft
+    static let neutralPill = NSColor.adaptive(light: 0xEAE9E4, dark: 0x2C2C35)
+    static let successText = NSColor.adaptive(light: 0x2B7A4B, dark: 0x7BD69F)
+    static let successFill = NSColor.adaptive(light: 0xEAF6EE, dark: 0x1C3226)
 }
 
 // MARK: - Copy path button
 
-private final class ExplorerCopyButton: NSButton {
+private final class ExplorerCopyButton: NSButton, AppearanceRefreshable {
     private let textToCopy: String
     private var resetWorkItem: DispatchWorkItem?
+    private var copiedState = false
+    private var currentTitle = "Copy"
 
     init(title: String, textToCopy: String, accessibilityLabel: String) {
         self.textToCopy = textToCopy
@@ -32,7 +37,6 @@ private final class ExplorerCopyButton: NSButton {
         setButtonType(.momentaryChange)
         layer?.cornerRadius = 7
         layer?.cornerCurve = .continuous
-        layer?.borderColor = ExplorerTone.hairline.cgColor
         layer?.borderWidth = 0.5
         imagePosition = .imageLeading
         imageHugsTitle = true
@@ -52,15 +56,22 @@ private final class ExplorerCopyButton: NSButton {
     }
 
     private func applyState(copied: Bool, title: String = "Copy") {
-        let color = copied ? NSColor(hex: 0x2B7A4B) : InsightPalette.violetDeep
+        copiedState = copied
+        currentTitle = title
+        let color = copied ? ExplorerTone.successText : InsightPalette.violetDeep
         image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
         contentTintColor = color
         attributedTitle = NSAttributedString(string: copied ? "Copied" : title, attributes: [
             .font: InsightType.system(11.5, .semibold),
             .foregroundColor: color
         ])
-        layer?.backgroundColor = (copied ? NSColor(hex: 0xEAF6EE) : InsightPalette.surface).cgColor
+        setLayerBackground(copied ? ExplorerTone.successFill : InsightPalette.surface)
+        setLayerBorder(ExplorerTone.hairline)
         invalidateIntrinsicContentSize()
+    }
+
+    func refreshAppearance() {
+        applyState(copied: copiedState, title: currentTitle)
     }
 
     @objc private func copyText() {
@@ -83,7 +94,7 @@ private final class ExplorerCopyButton: NSButton {
 
 // MARK: - Table cells
 
-final class SongListCellView: NSTableCellView {
+final class SongListCellView: NSTableCellView, AppearanceRefreshable {
     static let identifier = NSUserInterfaceItemIdentifier("SongListCellView")
 
     let titleLabel = NSTextField(labelWithString: "")
@@ -166,6 +177,11 @@ final class SongListCellView: NSTableCellView {
         metricsLabel.textColor = ExplorerTone.mutedInk
     }
 
+    func refreshAppearance() {
+        separator.layer?.backgroundColor = resolvedCGColor(ExplorerTone.hairline.withAlphaComponent(0.5))
+        updateEmphasis()
+    }
+
     func configure(song: SongRecord, sort: SongSort = .plays, isLast: Bool = false) {
         songID = song.id
         currentSort = sort
@@ -218,7 +234,7 @@ final class SongTableRowView: NSTableRowView {
     }
 }
 
-final class SongMonthRowView: NSView {
+final class SongMonthRowView: NSView, AppearanceRefreshable {
     private let monthLabel = NSTextField(labelWithString: "")
     private let playsLabel = NSTextField(labelWithString: "")
     private let skipsLabel = NSTextField(labelWithString: "")
@@ -228,6 +244,8 @@ final class SongMonthRowView: NSView {
     private let peakDot = NSView()
     private let separator = NSView()
     private var barWidthConstraint: NSLayoutConstraint?
+    private var configuredIsPeak = false
+    private var configuredIsLast = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -242,7 +260,6 @@ final class SongMonthRowView: NSView {
 
         peakDot.wantsLayer = true
         peakDot.layer?.cornerRadius = 2.5
-        peakDot.layer?.backgroundColor = InsightPalette.violet.cgColor
 
         playsLabel.font = InsightType.digits(12, .semibold)
         playsLabel.textColor = InsightPalette.graphite
@@ -258,16 +275,14 @@ final class SongMonthRowView: NSView {
 
         barTrack.wantsLayer = true
         barTrack.layer?.cornerRadius = 2.5
-        barTrack.layer?.backgroundColor = ExplorerTone.barTrack.cgColor
 
         barFill.wantsLayer = true
         barFill.layer?.cornerRadius = 2.5
-        barFill.layer?.backgroundColor = ExplorerTone.barNormal.cgColor
         barFill.translatesAutoresizingMaskIntoConstraints = false
         barTrack.addSubview(barFill)
 
         separator.wantsLayer = true
-        separator.layer?.backgroundColor = ExplorerTone.hairline.withAlphaComponent(0.45).cgColor
+        refreshAppearance()
 
         for view in [peakDot, monthLabel, barTrack, playsLabel, skipsLabel, timeLabel, separator] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -335,8 +350,9 @@ final class SongMonthRowView: NSView {
 
         let ratio = maxPlays > 0 ? max(0.03, min(1.0, CGFloat(entry.plays) / CGFloat(maxPlays))) : 0
         barFill.isHidden = entry.plays <= 0
-        barFill.layer?.backgroundColor = (isPeak ? ExplorerTone.barPeak : ExplorerTone.barNormal).cgColor
-        layer?.backgroundColor = (isPeak ? ExplorerTone.peakPill.withAlphaComponent(0.55) : NSColor.clear).cgColor
+        configuredIsPeak = isPeak
+        configuredIsLast = isLast
+        applyColors()
         separator.isHidden = isLast || isPeak
 
         barWidthConstraint?.isActive = false
@@ -348,6 +364,26 @@ final class SongMonthRowView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("\(title)\(peakNote): \(entry.plays) plays, \(entry.skips) skips, \(duration)")
+    }
+
+    private func applyColors() {
+        peakDot.layer?.backgroundColor = resolvedCGColor(InsightPalette.violet)
+        barTrack.setLayerBackground(ExplorerTone.barTrack)
+        barFill.setLayerBackground(configuredIsPeak ? ExplorerTone.barPeak : ExplorerTone.barNormal)
+        separator.layer?.backgroundColor = resolvedCGColor(ExplorerTone.hairline.withAlphaComponent(0.45))
+        if configuredIsPeak {
+            setLayerBackground(ExplorerTone.peakPill.withAlphaComponent(0.55))
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+        }
+        monthLabel.textColor = configuredIsPeak ? InsightPalette.violetDeep : InsightPalette.graphite
+        playsLabel.textColor = configuredIsPeak ? InsightPalette.violetDeep : InsightPalette.graphite
+        skipsLabel.textColor = ExplorerTone.mutedInk
+        timeLabel.textColor = ExplorerTone.secondaryInk
+    }
+
+    func refreshAppearance() {
+        applyColors()
     }
 }
 
@@ -405,11 +441,12 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     private let firstHeardChip = InsightBadgeLabel(
         text: "",
         textColor: ExplorerTone.secondaryInk,
-        background: NSColor(hex: 0xEAE9E4),
+        background: ExplorerTone.neutralPill,
         font: InsightType.system(10.5, .medium),
         horizontalInset: 8, verticalInset: 3
     )
     private let tableHeaderRow = NSView()
+    private let tableHeaderLine = NSView()
     private let monthColumns = ["Month", "Plays", "Skips", "Time"]
     private var maxMonthPlays: Int = 0
     private var peakMonthKey: String?
@@ -548,9 +585,8 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         let plays = headerLabel("Plays", alignment: .right)
         let skips = headerLabel("Skips", alignment: .right)
         let time = headerLabel("Time", alignment: .right)
-        let line = NSView()
+        let line = tableHeaderLine
         line.wantsLayer = true
-        line.layer?.backgroundColor = ExplorerTone.hairline.withAlphaComponent(0.75).cgColor
         line.translatesAutoresizingMaskIntoConstraints = false
 
         for view in [month, plays, skips, time, line] as [NSView] {
@@ -578,6 +614,11 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             line.bottomAnchor.constraint(equalTo: tableHeaderRow.bottomAnchor),
             line.heightAnchor.constraint(equalToConstant: 0.5)
         ])
+    }
+
+    override func refreshAppearance() {
+        super.refreshAppearance()
+        tableHeaderLine.layer?.backgroundColor = resolvedCGColor(ExplorerTone.hairline.withAlphaComponent(0.75))
     }
 
     private func configureMonthsTable() {
@@ -821,6 +862,8 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     private let loadingSpinner = NSProgressIndicator()
     private let controlsRow = NSStackView()
     private let contentStack = NSStackView()
+    private let emptyIconWell = NSView()
+    private let emptyPathBox = NSView()
     private var isProgrammaticSelection = false
     private var hasBuiltContent = false
     private var hasBuiltEmptyState = false
@@ -1122,7 +1165,6 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         sortControl.segmentStyle = .rounded
         sortControl.controlSize = .regular
         sortControl.font = InsightType.system(11.5, .medium)
-        sortControl.selectedSegmentBezelColor = InsightPalette.violet
         sortControl.selectedSegment = sort.rawValue
         sortControl.setAccessibilityLabel("Sort all songs")
         for (index, option) in SongSort.allCases.enumerated() {
@@ -1140,13 +1182,21 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         controlsRow.addArrangedSubview(sortControl)
     }
 
+    override func refreshAppearance() {
+        super.refreshAppearance()
+        listContainer.setLayerBackground(ExplorerTone.listSurface)
+        listContainer.setLayerBorder(ExplorerTone.hairline.withAlphaComponent(0.6))
+        emptyIconWell.setLayerBackground(InsightPalette.violetSoft)
+        emptyPathBox.setLayerBackground(ExplorerTone.detailSurface)
+    }
+
     private func configureList() {
         // Calm tonal surface without a heavy double border inside the card.
         listContainer.wantsLayer = true
         listContainer.layer?.cornerRadius = 12
         listContainer.layer?.cornerCurve = .continuous
-        listContainer.layer?.backgroundColor = ExplorerTone.listSurface.cgColor
-        listContainer.layer?.borderColor = ExplorerTone.hairline.withAlphaComponent(0.6).cgColor
+        listContainer.setLayerBackground(ExplorerTone.listSurface)
+        listContainer.setLayerBorder(ExplorerTone.hairline.withAlphaComponent(0.6))
         listContainer.layer?.borderWidth = 0.5
 
         listTable.backgroundColor = .clear
@@ -1312,11 +1362,11 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         topRow.addSubview(privacyBadge)
         emptyStateView.addSubview(topRow)
 
-        let iconWell = NSView()
+        let iconWell = emptyIconWell
         iconWell.wantsLayer = true
         iconWell.layer?.cornerRadius = 11
         iconWell.layer?.cornerCurve = .continuous
-        iconWell.layer?.backgroundColor = InsightPalette.violetSoft.cgColor
+        iconWell.setLayerBackground(InsightPalette.violetSoft)
         iconWell.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)!)
@@ -1349,11 +1399,11 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         messageRow.spacing = 14
         messageRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let pathBox = NSView()
+        let pathBox = emptyPathBox
         pathBox.wantsLayer = true
         pathBox.layer?.cornerRadius = 10
         pathBox.layer?.cornerCurve = .continuous
-        pathBox.layer?.backgroundColor = ExplorerTone.detailSurface.cgColor
+        pathBox.setLayerBackground(ExplorerTone.detailSurface)
         pathBox.translatesAutoresizingMaskIntoConstraints = false
 
         let pathCaption = NSTextField(labelWithString: "EXPECTED PRIVATE HANDOFF")

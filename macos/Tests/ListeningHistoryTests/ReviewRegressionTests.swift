@@ -32,7 +32,12 @@ final class ReviewRegressionTests: XCTestCase {
 
     private func contrastRatio(_ a: NSColor, _ b: NSColor) -> CGFloat {
         func luminance(_ color: NSColor) -> CGFloat {
-            guard let rgb = color.usingColorSpace(.sRGB) else { return 0 }
+            // Resolve dynamic theme colors against the explicitly light appearance.
+            var rgb: NSColor?
+            NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+                rgb = color.usingColorSpace(.sRGB)
+            }
+            guard let rgb = rgb ?? color.usingColorSpace(.sRGB) else { return 0 }
             func linear(_ c: CGFloat) -> CGFloat {
                 c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
             }

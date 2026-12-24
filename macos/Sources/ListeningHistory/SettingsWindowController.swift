@@ -8,6 +8,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     case motion
     case data
     case diagnostics
+    case appearance
     case privacy
 
     var id: String { rawValue }
@@ -18,6 +19,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         case .motion: return "Motion"
         case .data: return "Data"
         case .diagnostics: return "Diagnostics"
+        case .appearance: return "Appearance"
         case .privacy: return "Privacy"
         }
     }
@@ -28,6 +30,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         case .motion: return "figure.walk.motion"
         case .data: return "folder"
         case .diagnostics: return "stethoscope"
+        case .appearance: return "circle.lefthalf.filled"
         case .privacy: return "lock.shield"
         }
     }
@@ -53,6 +56,8 @@ struct SettingsRootView: View {
             switch section {
             case .general:
                 GeneralSettingsSection(settings: settings)
+            case .appearance:
+                AppearanceSettingsSection(settings: settings)
             case .motion:
                 MotionSettingsSection(settings: settings)
             case .data:
@@ -118,7 +123,7 @@ private struct GeneralSettingsSection: View {
         } header: {
             Text("Reset")
         } footer: {
-            Text("Restores the default time range (30 Days), Follow System motion, and an expanded sidebar.")
+            Text("Restores the default time range (30 Days), System appearance, Follow System motion, and an expanded sidebar.")
                 .foregroundStyle(.secondary)
         }
         .alert("Reset all settings to defaults?", isPresented: $showResetConfirmation) {
@@ -137,6 +142,46 @@ private struct GeneralSettingsSection: View {
         case .days30: return "Last 30 Days"
         case .days90: return "Last 90 Days"
         case .allTime: return "All Time"
+        }
+    }
+}
+
+@MainActor
+private struct AppearanceSettingsSection: View {
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        Section {
+            Picker(
+                "Appearance",
+                selection: Binding(
+                    get: { settings.appearance },
+                    set: { settings.appearance = $0 }
+                )
+            ) {
+                ForEach(AppearanceMode.allCases, id: \.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.radioGroup)
+            .accessibilityLabel("Application appearance")
+            .accessibilityHint("Choose System, Light, or Dark. Changes apply immediately to all windows.")
+
+            HStack(spacing: 8) {
+                Image(systemName: settings.appearance.symbolName)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(settings.appearance.detail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        } header: {
+            Text("Theme")
+        } footer: {
+            Text("System follows the appearance setting in System Settings › Appearance. Light and Dark override it for every window, menu, and chart.")
+                .foregroundStyle(.secondary)
         }
     }
 }

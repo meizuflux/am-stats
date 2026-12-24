@@ -6,23 +6,25 @@ import QuartzCore
 private enum InsightsTone {
     static let canvas = InsightPalette.ivory
     static let surface = InsightPalette.surface
-    static let cardBorder = NSColor(hex: 0xE6E5DF)
-    static let hairline = NSColor(hex: 0xECEBE5)
-    static let evidenceFill = NSColor(hex: 0xF4F3EF)
-    static let comparisonFill = NSColor(hex: 0xF2EEFF)
+    static let cardBorder = NSColor.adaptive(light: 0xE6E5DF, dark: 0x35353E)
+    static let hairline = NSColor.adaptive(light: 0xECEBE5, dark: 0x2C2C35)
+    static let evidenceFill = NSColor.adaptive(light: 0xF4F3EF, dark: 0x24242B)
+    static let comparisonFill = NSColor.adaptive(light: 0xF2EEFF, dark: 0x2A2442)
 
     static let ink = InsightPalette.graphite
-    static let secondary = NSColor(hex: 0x565560)
-    static let tertiary = NSColor(hex: 0x676670) // >= 5.2:1 on ivory & white
+    static let secondary = NSColor.adaptive(light: 0x565560, dark: 0xB3B1BD)
+    static let tertiary = NSColor.adaptive(light: 0x676670, dark: 0x9C9AA8)
 
     static let accent = InsightPalette.violet
     static let accentDeep = InsightPalette.violetDeep
     static let accentSoft = InsightPalette.violetSoft
     static let accentBorder = InsightPalette.violetBorder
+    static let accentHover = NSColor.adaptive(light: 0x4A2FC0, dark: 0x5E45E0)
+    static let accentPressed = NSColor.adaptive(light: 0x4A29B5, dark: 0x533BC9)
 
-    static let partialBg = NSColor(hex: 0xFFF3E2)
-    static let partialText = NSColor(hex: 0x8A4E04)
-    static let partialBar = NSColor(hex: 0xC47C1A)
+    static let partialBg = NSColor.adaptive(light: 0xFFF3E2, dark: 0x3A2B18)
+    static let partialText = NSColor.adaptive(light: 0x8A4E04, dark: 0xF0B25E)
+    static let partialBar = NSColor.adaptive(light: 0xC47C1A, dark: 0xE0A24A)
     static let completeBar = InsightPalette.violet
 }
 
@@ -151,10 +153,10 @@ final class InsightReplayButton: NSButton {
                 bg = InsightsTone.accent.withAlphaComponent(0.38)
                 fg = NSColor.white.withAlphaComponent(0.85)
             } else if pressed {
-                bg = NSColor(hex: 0x4A29B5)
+                bg = InsightsTone.accentPressed
                 fg = .white
             } else if hovering {
-                bg = InsightsTone.accentDeep
+                bg = InsightsTone.accentHover
                 fg = .white
             } else {
                 bg = InsightsTone.accent
@@ -554,6 +556,7 @@ final class InsightCardView: InsightSurfaceView {
     private let rankBadge: InsightBadgeLabel
     private let kindBadge: InsightBadgeLabel
     private let accentBar = NSView()
+    private let evidenceBox = NSView()
     let titleLabel: NSTextField
     let detailLabel: NSTextField
     let comparisonView: NSView?
@@ -586,13 +589,11 @@ final class InsightCardView: InsightSurfaceView {
             box.wantsLayer = true
             box.layer?.cornerRadius = 9
             box.layer?.cornerCurve = .continuous
-            box.layer?.backgroundColor = InsightsTone.comparisonFill.cgColor
             box.translatesAutoresizingMaskIntoConstraints = false
 
             let bar = NSView()
             bar.wantsLayer = true
             bar.layer?.cornerRadius = 1.5
-            bar.layer?.backgroundColor = InsightsTone.accent.withAlphaComponent(0.72).cgColor
             bar.translatesAutoresizingMaskIntoConstraints = false
 
             let label = NSTextField(wrappingLabelWithString: comparison)
@@ -632,7 +633,6 @@ final class InsightCardView: InsightSurfaceView {
         if rank == 1 {
             accentBar.wantsLayer = true
             accentBar.layer?.cornerRadius = 1.5
-            accentBar.layer?.backgroundColor = InsightsTone.accent.cgColor
             accentBar.translatesAutoresizingMaskIntoConstraints = false
             addSubview(accentBar)
             NSLayoutConstraint.activate([
@@ -673,11 +673,9 @@ final class InsightCardView: InsightSurfaceView {
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         // Borderless soft evidence surface keeps card hierarchy calm and border-light.
-        let evidenceBox = NSView()
         evidenceBox.wantsLayer = true
         evidenceBox.layer?.cornerRadius = 11
         evidenceBox.layer?.cornerCurve = .continuous
-        evidenceBox.layer?.backgroundColor = InsightsTone.evidenceFill.cgColor
         evidenceBox.translatesAutoresizingMaskIntoConstraints = false
 
         let evidenceTitle = NSTextField(labelWithString: "RECORDED EVIDENCE")
@@ -764,9 +762,18 @@ final class InsightCardView: InsightSurfaceView {
             comparisonView.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         setAccessibilityLabel("Insight \(rank): \(insight.title)")
+        refreshAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func refreshAppearance() {
+        super.refreshAppearance()
+        accentBar.layer?.backgroundColor = resolvedCGColor(InsightsTone.accent)
+        comparisonView?.setLayerBackground(InsightsTone.comparisonFill)
+        comparisonView?.subviews.first?.setLayerBackground(InsightsTone.accent.withAlphaComponent(0.72))
+        evidenceBox.setLayerBackground(InsightsTone.evidenceFill)
+    }
 
     @objc private func openReplay() {
         onOpenReplay?(insight)
@@ -859,6 +866,7 @@ final class InsightCoverageCard: InsightSurfaceView {
     private let songsMetric = InsightMetricView(caption: "Songs", value: "0")
     private let gapNoteLabel = NSTextField(labelWithString: "")
     let sourceLabel = NSTextField(labelWithString: "")
+    private let divider = NSView()
     private(set) var coverage: InsightCoverage?
 
     override init(frame frameRect: NSRect) {
@@ -911,9 +919,7 @@ final class InsightCoverageCard: InsightSurfaceView {
         gapNoteLabel.lineBreakMode = .byTruncatingTail
         gapNoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let divider = NSView()
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = InsightsTone.hairline.cgColor
         divider.translatesAutoresizingMaskIntoConstraints = false
 
         let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "lock.doc", accessibilityDescription: nil) ?? NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)!)
@@ -983,6 +989,11 @@ final class InsightCoverageCard: InsightSurfaceView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func refreshAppearance() {
+        super.refreshAppearance()
+        divider.layer?.backgroundColor = resolvedCGColor(InsightsTone.hairline)
+    }
+
     func update(period: ReplayPeriod, sourceSummary: String, sourceToolTip: String?) {
         let coverage = InsightCoverage(period: period)
         self.coverage = coverage
@@ -1005,7 +1016,7 @@ final class InsightCoverageCard: InsightSurfaceView {
 
 // MARK: - Insights view
 
-final class InsightsView: NSView {
+final class InsightsView: NSView, AppearanceRefreshable {
     let archive: ReplayArchive?
     let allInsights: [ListeningInsight]
     let sourcePath: String?
@@ -1069,7 +1080,7 @@ final class InsightsView: NSView {
             missingStateView = InsightMissingStateView(title: title, message: message, symbolName: "sparkles")
             super.init(frame: .zero)
             wantsLayer = true
-            layer?.backgroundColor = InsightsTone.canvas.cgColor
+            setLayerBackground(InsightsTone.canvas)
             setAccessibilityLabel("Insights unavailable")
             let missing = missingStateView!
             missing.translatesAutoresizingMaskIntoConstraints = false
@@ -1101,7 +1112,7 @@ final class InsightsView: NSView {
         wantsLayer = true
         clipsToBounds = true
         layer?.masksToBounds = true
-        layer?.backgroundColor = InsightsTone.canvas.cgColor
+        setLayerBackground(InsightsTone.canvas)
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         setAccessibilityLabel("Insights")
@@ -1114,6 +1125,11 @@ final class InsightsView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        if layer != nil { setLayerBackground(InsightsTone.canvas) }
+        needsDisplay = true
+    }
 
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool { true }
@@ -1252,10 +1268,7 @@ final class InsightsView: NSView {
         controlsRow.addSubview(latestButton)
         controlsRow.addSubview(periodPositionLabel)
 
-        let stripDivider = NSView()
-        stripDivider.wantsLayer = true
-        stripDivider.layer?.backgroundColor = InsightsTone.hairline.cgColor
-        stripDivider.translatesAutoresizingMaskIntoConstraints = false
+        let stripDivider = HairlineView(axis: .horizontal, color: InsightsTone.hairline)
 
         timelineScroll.hasHorizontalScroller = false
         timelineScroll.hasVerticalScroller = false

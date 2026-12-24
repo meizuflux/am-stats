@@ -156,6 +156,7 @@ final class DashboardWindowController: NSWindowController {
     private var dayArchiveLoadTask: Task<Void, Never>?
     private var dayDetailLoadGeneration = 0
     private var usesSynchronousDayArchive = false
+    private var usesSynchronousStatisticsCapture = false
     private var statisticsPreloadTask: Task<Void, Never>?
     private var preloadedStatisticsLoaded = false
     private var preloadedStatisticsArchive: StatisticsArchive?
@@ -244,6 +245,49 @@ final class DashboardWindowController: NSWindowController {
             name: .appSettingsDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appearanceDidChange(_:)),
+            name: .appearanceDidChange,
+            object: nil
+        )
+        AppearanceSupport.installRelay(on: window)
+        refreshAppearance()
+    }
+
+    @objc private func appearanceDidChange(_ notification: Notification) {
+        refreshAppearance()
+    }
+
+    /// Re-resolves every controller-owned dynamic layer color and refreshes
+    /// custom charts/sections after a live light/dark appearance switch.
+    func refreshAppearance() {
+        guard let window else { return }
+        window.backgroundColor = Theme.canvas
+        if let content = window.contentView, content.layer != nil {
+            content.setLayerBackground(Theme.canvas)
+        }
+        if detailContainer.layer != nil {
+            detailContainer.setLayerBackground(Theme.canvas)
+        }
+        if utilityBar.layer != nil {
+            utilityBar.setLayerBackground(Theme.canvas)
+        }
+        if genreNoteBox.layer != nil {
+            genreNoteBox.setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
+        }
+        if replayHost?.layer != nil {
+            replayHost?.setLayerBackground(InsightPalette.ink)
+        }
+        rangeControl.selectedSegmentBezelColor = Theme.raspberry
+        navigation.refreshAppearance()
+        barChartView.refreshAppearance()
+        donutChartView.refreshAppearance()
+        (dayDetailView as? AppearanceRefreshable)?.refreshAppearance()
+        erasView?.refreshAppearance()
+        insightsView?.refreshAppearance()
+        (statisticsView as? AppearanceRefreshable)?.refreshAppearance()
+        (discoveryView as? AppearanceRefreshable)?.refreshAppearance()
     }
 
     deinit {
@@ -388,6 +432,24 @@ final class DashboardWindowController: NSWindowController {
         dayDetailArchive = archive
         isDayArchiveLoading = false
         updateDayDetail(for: store.snapshot)
+    }
+
+    /// Makes all section loaders synchronous so headless screenshot captures are deterministic.
+    func prepareForScreenshotCapture() {
+        statisticsPreloadTask?.cancel()
+        statisticsPreloadTask = nil
+        usesSynchronousDayArchive = true
+        usesSynchronousStatisticsCapture = true
+        preloadedStatisticsLoaded = false
+        preloadedStatisticsArchive = nil
+        preloadedSongsData = nil
+        // Rebuild lazily loaded views so they pick up synchronous archives.
+        if let stats = statisticsView {
+            stats.removeFromSuperview()
+            statisticsView = nil
+        }
+        dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
+        isDayArchiveLoading = false
     }
 
     /// Loads sibling `days.json` synchronously on demand (used by headless verification captures).
@@ -1344,10 +1406,9 @@ final class DashboardWindowController: NSWindowController {
             return
         }
         for view in host.subviews { view.removeFromSuperview() }
-        let archive = preloadedStatisticsLoaded
-            ? preloadedStatisticsArchive
-            : StatisticsArchive.load(beside: store.sourcePath)
-        let shouldLoadSongsAsync = (preloadedSongsData == nil)
+        let archive = (preloadedStatisticsLoaded ? preloadedStatisticsArchive : nil)
+            ?? StatisticsArchive.load(beside: store.sourcePath)
+        let shouldLoadSongsAsync = !usesSynchronousStatisticsCapture && (preloadedSongsData == nil)
         let view = StatisticsView(
             archive: archive,
             sourcePath: store.sourcePath,

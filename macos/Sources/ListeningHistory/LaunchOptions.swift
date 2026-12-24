@@ -15,6 +15,7 @@ struct LaunchOptions: Equatable, Sendable {
     let skipDiscovery: Bool
     let importOnly: Bool
     let showSettings: Bool
+    let appearance: AppearanceMode?
     let parseError: String?
 
     init(args: [String]) {
@@ -25,7 +26,7 @@ struct LaunchOptions: Equatable, Sendable {
     Usage: ListeningHistory [SNAPSHOT.json | --snapshot PATH]
                             [--input EXPORT_FOLDER] [--data-dir DIR]
                             [--generate | --no-generate] [--skip-discovery]
-                            [--import-only] [--show-settings] [--verify] [--capture-dir DIR]
+                            [--import-only] [--show-settings] [--appearance MODE] [--verify] [--capture-dir DIR]
 
       --snapshot PATH      Open a specific dashboard JSON snapshot.
       --input PATH         Apple Music export folder to build a dashboard from.
@@ -35,6 +36,7 @@ struct LaunchOptions: Equatable, Sendable {
       --skip-discovery     Skip the optional ML discovery step when importing.
       --import-only        Run the import pipeline headlessly and exit.
       --show-settings      Open the Settings window on launch.
+      --appearance MODE    Force appearance: system, light, or dark (default: settings).
       --verify             Print an aggregate-only verification JSON report and exit.
       --capture-dir DIR    Render headless verification screenshots into DIR and exit.
     """
@@ -50,6 +52,7 @@ struct LaunchOptions: Equatable, Sendable {
         var skipDiscovery = false
         var importOnly = false
         var showSettings = false
+        var appearance: AppearanceMode?
         var parseError: String?
         var hadPositional = false
 
@@ -73,6 +76,18 @@ struct LaunchOptions: Equatable, Sendable {
                 importOnly = true
             case "--show-settings":
                 showSettings = true
+            case "--appearance":
+                if i + 1 < args.count {
+                    let value = args[i + 1].lowercased()
+                    if let mode = AppearanceMode(rawValue: value) {
+                        appearance = mode
+                    } else {
+                        fail("--appearance must be system, light, or dark.")
+                    }
+                    i += 1
+                } else {
+                    fail("--appearance requires a mode.")
+                }
             case "--help", "-h":
                 fail("Help requested.")
             case "--snapshot":
@@ -116,6 +131,13 @@ struct LaunchOptions: Equatable, Sendable {
                 } else if arg.hasPrefix("--capture-dir=") {
                     let value = String(arg.dropFirst("--capture-dir=".count))
                     if value.isEmpty { fail("--capture-dir requires a directory path.") } else { captureDir = value }
+                } else if arg.hasPrefix("--appearance=") {
+                    let value = String(arg.dropFirst("--appearance=".count)).lowercased()
+                    if let mode = AppearanceMode(rawValue: value) {
+                        appearance = mode
+                    } else {
+                        fail("--appearance must be system, light, or dark.")
+                    }
                 } else if arg.hasPrefix("--") {
                     fail("Unknown option: \(arg)")
                 } else if arg.hasPrefix("-") {
@@ -149,6 +171,7 @@ struct LaunchOptions: Equatable, Sendable {
             skipDiscovery: skipDiscovery,
             importOnly: importOnly,
             showSettings: showSettings,
+            appearance: appearance,
             parseError: parseError
         )
     }
@@ -164,6 +187,7 @@ struct LaunchOptions: Equatable, Sendable {
         skipDiscovery: Bool,
         importOnly: Bool,
         showSettings: Bool,
+        appearance: AppearanceMode?,
         parseError: String?
     ) {
         self.snapshotPath = snapshotPath
@@ -176,6 +200,7 @@ struct LaunchOptions: Equatable, Sendable {
         self.skipDiscovery = skipDiscovery
         self.importOnly = importOnly
         self.showSettings = showSettings
+        self.appearance = appearance
         self.parseError = parseError
     }
 }

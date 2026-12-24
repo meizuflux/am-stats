@@ -164,23 +164,24 @@ extension Motion {
         let canAnimate = !reduced
             && duration > 0
             && (!requireVisibleWindow || (view.window?.isVisible == true && !view.isHiddenOrHasHiddenAncestor))
+        let resolved = view.effectiveAppearance.resolvedCGColor(color)
         if !canAnimate {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.removeAnimation(forKey: key)
-            layer.backgroundColor = color.cgColor
+            layer.backgroundColor = resolved
             CATransaction.commit()
             return
         }
         let from = layer.presentation()?.backgroundColor ?? layer.backgroundColor ?? NSColor.clear.cgColor
         let animation = CABasicAnimation(keyPath: "backgroundColor")
         animation.fromValue = from
-        animation.toValue = color.cgColor
+        animation.toValue = resolved
         animation.duration = duration
         animation.timingFunction = timingFunction(.enter)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.backgroundColor = color.cgColor
+        layer.backgroundColor = resolved
         layer.removeAnimation(forKey: key)
         layer.add(animation, forKey: key)
         CATransaction.commit()

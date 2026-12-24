@@ -2,7 +2,7 @@ import AppKit
 
 // MARK: - Ranked Artist Interactive Row (editorial, hairline-separated, reusable)
 
-final class ArtistRowControl: NSControl {
+final class ArtistRowControl: NSControl, AppearanceRefreshable {
     private var artist: ArtistStat?
     private var ratio: Double = 0
     private var isSelected = false
@@ -82,7 +82,6 @@ final class ArtistRowControl: NSControl {
         shareLabel.translatesAutoresizingMaskIntoConstraints = false
 
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = Theme.borderSubtle.cgColor
         divider.translatesAutoresizingMaskIntoConstraints = false
 
         [rankLabel, nameLabel, genreDot, genreLabel, checkLabel, barTrack, durationLabel, shareLabel, divider].forEach {
@@ -163,21 +162,32 @@ final class ArtistRowControl: NSControl {
         )
 
         rankLabel.stringValue = "\(artist.rank)"
-        rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
 
         nameLabel.stringValue = artist.name
         nameLabel.font = FontSupport.system(size: 13.5, weight: isSelected ? .semibold : .medium)
-        nameLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textSecondary : Theme.textPrimary
 
-        genreDot.layer?.backgroundColor = Theme.genreColor(for: artist.genre).cgColor
         genreLabel.stringValue = "\(artist.genre) · \(artist.activeDays)d"
 
         checkLabel.isHidden = !isSelected
 
-        barTrack.layer?.backgroundColor = (
-            isSelected ? Theme.raspberryBorder.withAlphaComponent(0.45) : Theme.surfaceSubtle
-        ).cgColor
+        durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: artist.milliseconds)
+        shareLabel.stringValue = FormatSupport.formatPercent(artist.share)
 
+        toolTip = isSelected ? "Click to clear \(artist.name) filter" : "Filter chart and stats to \(artist.name)"
+        applyColors()
+        updateBackground()
+        needsLayout = true
+    }
+
+    private func applyColors() {
+        guard let artist else { return }
+        divider.layer?.backgroundColor = resolvedCGColor(Theme.borderSubtle)
+        rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
+        nameLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textSecondary : Theme.textPrimary
+        genreDot.layer?.backgroundColor = resolvedCGColor(Theme.genreColor(for: artist.genre))
+        barTrack.layer?.backgroundColor = resolvedCGColor(
+            isSelected ? Theme.raspberryBorder.withAlphaComponent(0.45) : Theme.surfaceSubtle
+        )
         let fillColor: NSColor
         if isSelected {
             fillColor = Theme.raspberry
@@ -186,17 +196,14 @@ final class ArtistRowControl: NSControl {
         } else {
             fillColor = artist.rank == 1 ? Theme.raspberry : Theme.raspberrySoft.withAlphaComponent(0.75)
         }
-        barFill.layer?.backgroundColor = fillColor.cgColor
-
-        durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: artist.milliseconds)
+        barFill.layer?.backgroundColor = resolvedCGColor(fillColor)
         durationLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textSecondary : Theme.textPrimary
-
-        shareLabel.stringValue = FormatSupport.formatPercent(artist.share)
         shareLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
+    }
 
-        toolTip = isSelected ? "Click to clear \(artist.name) filter" : "Filter chart and stats to \(artist.name)"
+    func refreshAppearance() {
+        applyColors()
         updateBackground()
-        needsLayout = true
     }
 
     override func layout() {
@@ -247,10 +254,10 @@ final class ArtistRowControl: NSControl {
 
     private func updateBackground() {
         if isSelected {
-            layer?.backgroundColor = Theme.raspberryTint.cgColor
+            setLayerBackground(Theme.raspberryTint)
             divider.isHidden = true
         } else if isHovered {
-            layer?.backgroundColor = Theme.surfaceHover.cgColor
+            setLayerBackground(Theme.surfaceHover)
             divider.isHidden = true
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
@@ -261,7 +268,7 @@ final class ArtistRowControl: NSControl {
 
 // MARK: - Unassigned Artist Bucket Row (distinct from ranked people, still filterable)
 
-final class UnassignedArtistRowControl: NSControl {
+final class UnassignedArtistRowControl: NSControl, AppearanceRefreshable {
     private var stat: UnassignedArtistStat?
     private var ratio: Double = 0
     private var isSelected = false
@@ -323,7 +330,7 @@ final class UnassignedArtistRowControl: NSControl {
 
         barFill.wantsLayer = true
         barFill.layer?.cornerRadius = 2
-        barFill.layer?.backgroundColor = NSColor(hex: Theme.unknownGenreHex).cgColor
+        barFill.layer?.backgroundColor = Theme.unknownGenreColor.cgColor
         barFill.translatesAutoresizingMaskIntoConstraints = false
         barTrack.addSubview(barFill)
 
@@ -407,17 +414,28 @@ final class UnassignedArtistRowControl: NSControl {
         durationLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textTertiary : Theme.textSecondary
         nameLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textSecondary
         rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
-        barTrack.layer?.backgroundColor = (
-            isSelected ? Theme.raspberryBorder.withAlphaComponent(0.45) : Theme.surfaceSubtle
-        ).cgColor
-        barFill.layer?.backgroundColor = (
-            isSelected ? Theme.raspberry : NSColor(hex: Theme.unknownGenreHex).withAlphaComponent(hasAnySelection ? 0.35 : 0.72)
-        ).cgColor
         toolTip = isSelected
             ? "Click to clear the unassigned artist filter. \(UnassignedArtistStat.explanation)"
             : UnassignedArtistStat.explanation
+        applyColors()
         updateBackground()
         needsLayout = true
+    }
+
+    private func applyColors() {
+        durationLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textTertiary : Theme.textSecondary
+        nameLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textSecondary
+        rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
+        barTrack.layer?.backgroundColor = resolvedCGColor(
+            isSelected ? Theme.raspberryBorder.withAlphaComponent(0.45) : Theme.surfaceSubtle
+        )
+        let fillColor = isSelected ? Theme.raspberry : Theme.unknownGenreColor.withAlphaComponent(hasAnySelection ? 0.35 : 0.72)
+        barFill.layer?.backgroundColor = resolvedCGColor(fillColor)
+    }
+
+    func refreshAppearance() {
+        applyColors()
+        updateBackground()
     }
 
     override func layout() {
@@ -468,9 +486,9 @@ final class UnassignedArtistRowControl: NSControl {
 
     private func updateBackground() {
         if isSelected {
-            layer?.backgroundColor = Theme.raspberryTint.cgColor
+            setLayerBackground(Theme.raspberryTint)
         } else if isHovered {
-            layer?.backgroundColor = Theme.surfaceHover.cgColor
+            setLayerBackground(Theme.surfaceHover)
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
         }
@@ -479,7 +497,7 @@ final class UnassignedArtistRowControl: NSControl {
 
 // MARK: - Genre Legend Row (calm inline swatch + hairline bar, bidirectional hover)
 
-final class GenreRowView: NSView {
+final class GenreRowView: NSView, AppearanceRefreshable {
     private var genre: GenreStat?
     var genreKey: String? { genre?.key }
     var onHoverChanged: ((String?) -> Void)?
@@ -538,7 +556,6 @@ final class GenreRowView: NSView {
         shareLabel.translatesAutoresizingMaskIntoConstraints = false
 
         track.wantsLayer = true
-        track.layer?.backgroundColor = Theme.surfaceSubtle.cgColor
         track.layer?.cornerRadius = 1.5
         track.translatesAutoresizingMaskIntoConstraints = false
 
@@ -585,17 +602,28 @@ final class GenreRowView: NSView {
 
     func configure(genre: GenreStat) {
         self.genre = genre
-        let color = Theme.genreColor(forKey: genre.key, name: genre.name)
-        dot.layer?.backgroundColor = color.cgColor
         nameLabel.stringValue = genre.name
         durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: genre.milliseconds)
         shareLabel.stringValue = FormatSupport.formatPercent(genre.share)
-        fill.layer?.backgroundColor = color.withAlphaComponent(isHovered ? 1.0 : 0.80).cgColor
         toolTip = genre.isOther
             ? "Other groups \(genre.memberCount) smaller genre\(genre.memberCount == 1 ? "" : "s")"
             : "\(genre.name) · \(FormatSupport.formatMinutes(milliseconds: genre.milliseconds))"
+        applyColors()
         updateHoverAppearance()
         needsLayout = true
+    }
+
+    private func applyColors() {
+        guard let genre else { return }
+        let color = Theme.genreColor(forKey: genre.key, name: genre.name)
+        dot.layer?.backgroundColor = resolvedCGColor(color)
+        track.layer?.backgroundColor = resolvedCGColor(Theme.surfaceSubtle)
+        fill.layer?.backgroundColor = resolvedCGColor(color.withAlphaComponent(isHovered ? 1.0 : 0.80))
+    }
+
+    func refreshAppearance() {
+        applyColors()
+        updateHoverAppearance()
     }
 
     override func layout() {
@@ -635,7 +663,7 @@ final class GenreRowView: NSView {
     private func updateHoverAppearance() {
         guard let genre else { return }
         let color = Theme.genreColor(forKey: genre.key, name: genre.name)
-        layer?.backgroundColor = isHovered ? Theme.surfaceHover.cgColor : NSColor.clear.cgColor
-        fill.layer?.backgroundColor = color.withAlphaComponent(isHovered ? 1.0 : 0.80).cgColor
+        layer?.backgroundColor = isHovered ? resolvedCGColor(Theme.surfaceHover) : NSColor.clear.cgColor
+        fill.layer?.backgroundColor = resolvedCGColor(color.withAlphaComponent(isHovered ? 1.0 : 0.80))
     }
 }

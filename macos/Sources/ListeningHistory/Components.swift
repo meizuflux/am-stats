@@ -32,7 +32,7 @@ final class BrandBadgeView: NSView {
         ctx.addPath(path)
         ctx.clip()
 
-        let colors = [Theme.raspberry.cgColor, Theme.raspberryDeep.cgColor] as CFArray
+        let colors = [resolvedCGColor(Theme.raspberry), resolvedCGColor(Theme.raspberryDeepFill)] as CFArray
         if let gradient = CGGradient(
             colorsSpace: CGColorSpaceCreateDeviceRGB(),
             colors: colors,
@@ -65,7 +65,7 @@ final class BrandBadgeView: NSView {
 
 // MARK: - Pill Label
 
-final class PillBadgeView: NSView {
+final class PillBadgeView: NSView, AppearanceRefreshable {
     private let label = NSTextField(labelWithString: "")
 
     init(text: String) {
@@ -93,6 +93,10 @@ final class PillBadgeView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func refreshAppearance() {
+        applyAppearance()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyAppearance()
@@ -112,10 +116,11 @@ final class PillBadgeView: NSView {
 
 // MARK: - Active Filter Chip (Clickable NSButton)
 
-final class FilterChipButton: NSButton {
+final class FilterChipButton: NSButton, AppearanceRefreshable {
     private var isHovered = false
     private var isPressed = false
     private var trackingArea: NSTrackingArea?
+    private var artistTitle: String?
 
     init() {
         super.init(frame: .zero)
@@ -134,16 +139,33 @@ final class FilterChipButton: NSButton {
     }
 
     func setArtist(_ artist: String) {
+        artistTitle = artist
+        applyTitle()
+    }
+
+    private func applyTitle() {
+        guard let artistTitle else { return }
         let attr = NSMutableAttributedString(
-            string: "\(artist)  ×",
+            string: "\(artistTitle)  ×",
             attributes: [
                 .font: FontSupport.system(size: 11.5, weight: .semibold),
                 .foregroundColor: Theme.raspberryDeep
             ]
         )
         attributedTitle = attr
-        setAccessibilityLabel("Clear artist filter: \(artist)")
+        setAccessibilityLabel("Clear artist filter: \(artistTitle)")
         invalidateIntrinsicContentSize()
+    }
+
+    func refreshAppearance() {
+        updateAppearance()
+        contentTintColor = Theme.raspberryDeep
+        applyTitle()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
     }
 
     override var intrinsicContentSize: NSSize {
@@ -178,11 +200,6 @@ final class FilterChipButton: NSButton {
         layer?.backgroundColor = appearance.resolvedCGColor(background)
         layer?.borderColor = appearance.resolvedCGColor(border)
         layer?.borderWidth = 0.75
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
     }
 
     override func updateTrackingAreas() {
@@ -236,7 +253,7 @@ final class FilterChipButton: NSButton {
 
 // MARK: - Quiet Action Button
 
-final class AccentButton: NSButton {
+final class AccentButton: NSButton, AppearanceRefreshable {
     var activeStyle = false {
         didSet { updateAppearance() }
     }
@@ -271,6 +288,15 @@ final class AccentButton: NSButton {
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
         return NSSize(width: max(48, base.width + 16), height: 26)
+    }
+
+    func refreshAppearance() {
+        updateAppearance()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
     }
 
     private func updateAppearance() {
@@ -314,11 +340,6 @@ final class AccentButton: NSButton {
     override func highlight(_ flag: Bool) {
         super.highlight(flag)
         Motion.pressFeedback(self, pressed: flag)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
     }
 
     override func updateTrackingAreas() {
@@ -564,7 +585,7 @@ final class QuietMetricView: NSView {
 }
 
 /// Thin 1px horizontal or vertical hairline separator.
-final class HairlineView: NSView {
+final class HairlineView: NSView, AppearanceRefreshable {
     enum Axis { case horizontal, vertical }
     private let axis: Axis
     private let color: NSColor
@@ -584,6 +605,10 @@ final class HairlineView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        applyAppearance()
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

@@ -3,13 +3,14 @@ import AppKit
 // MARK: - Local accessible tokens (>= 4.5:1 contrast on #FFFFFF, #FCFCFA, #F3F2EE)
 
 private enum EraTone {
-    static let secondaryInk = NSColor(hex: 0x4E4D57)
-    static let mutedInk = NSColor(hex: 0x5D5C66)
-    static let hairline = InsightPalette.border.withAlphaComponent(0.75)
+    static let secondaryInk = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
+    static let mutedInk = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
+    static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.75) }
     static let hairlineSoft = InsightPalette.borderSubtle
-    static let meterTrack = NSColor(hex: 0xECEAE6)
-    static let tileFill = NSColor(hex: 0xF7F6F2)
-    static let rowHover = InsightPalette.surfaceHover
+    static let meterTrack = NSColor.adaptive(light: 0xECEAE6, dark: 0x30303A)
+    static let meterStrong = NSColor.adaptive(light: 0xC6C3CE, dark: 0x55555F)
+    static let tileFill = NSColor.adaptive(light: 0xF7F6F2, dark: 0x22222A)
+    static var rowHover: NSColor { InsightPalette.surfaceHover }
 
     // Semantic confidence tones (all text >= 4.5:1 on fill)
     static let highText = InsightPalette.violetDeep
@@ -17,36 +18,36 @@ private enum EraTone {
     static let highBorder = InsightPalette.violetBorder
     static let highStripe = InsightPalette.violet
 
-    static let mediumText = NSColor(hex: 0x4E4D57)
-    static let mediumFill = NSColor(hex: 0xF2F1EC)
-    static let mediumBorder = NSColor(hex: 0xDCD9D0)
-    static let mediumStripe = NSColor(hex: 0x7E7C88)
+    static let mediumText = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
+    static let mediumFill = NSColor.adaptive(light: 0xF2F1EC, dark: 0x28282F)
+    static let mediumBorder = NSColor.adaptive(light: 0xDCD9D0, dark: 0x3C3C46)
+    static let mediumStripe = NSColor.adaptive(light: 0x7E7C88, dark: 0xA6A4B2)
 
-    static let lowText = NSColor(hex: 0x8A4B12)
-    static let lowFill = NSColor(hex: 0xFFF2E6)
-    static let lowBorder = NSColor(hex: 0xF0D1B0)
-    static let lowStripe = NSColor(hex: 0xC67A30)
+    static let lowText = NSColor.adaptive(light: 0x8A4B12, dark: 0xF0B25E)
+    static let lowFill = NSColor.adaptive(light: 0xFFF2E6, dark: 0x3A2B18)
+    static let lowBorder = NSColor.adaptive(light: 0xF0D1B0, dark: 0x5A4326)
+    static let lowStripe = NSColor.adaptive(light: 0xC67A30, dark: 0xE0A24A)
 
-    static let unknownText = NSColor(hex: 0x5D5C66)
-    static let unknownFill = NSColor(hex: 0xF3F2EE)
-    static let unknownBorder = NSColor(hex: 0xE2E0D8)
-    static let unknownBar = NSColor(hex: 0x8E8C96)
+    static let unknownText = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
+    static let unknownFill = NSColor.adaptive(light: 0xF3F2EE, dark: 0x24242B)
+    static let unknownBorder = NSColor.adaptive(light: 0xE2E0D8, dark: 0x383842)
+    static let unknownBar = NSColor.adaptive(light: 0x8E8C96, dark: 0xA5A3AF)
 
     // Semantic driver tones (all text >= 4.5:1 on fill and white)
-    static let risingText = NSColor(hex: 0x1E6B45)
-    static let risingFill = NSColor(hex: 0xEAF5EE)
-    static let risingBorder = NSColor(hex: 0xC7E5D3)
-    static let risingBar = NSColor(hex: 0x2E8B57)
+    static let risingText = NSColor.adaptive(light: 0x1E6B45, dark: 0x7BD69F)
+    static let risingFill = NSColor.adaptive(light: 0xEAF5EE, dark: 0x1C3226)
+    static let risingBorder = NSColor.adaptive(light: 0xC7E5D3, dark: 0x2F5A40)
+    static let risingBar = NSColor.adaptive(light: 0x2E8B57, dark: 0x4EBE7C)
 
-    static let fallingText = NSColor(hex: 0x9E3B33)
-    static let fallingFill = NSColor(hex: 0xFCEEEB)
-    static let fallingBorder = NSColor(hex: 0xF0CCC6)
-    static let fallingBar = NSColor(hex: 0xC45A4F)
+    static let fallingText = NSColor.adaptive(light: 0x9E3B33, dark: 0xFF9A8F)
+    static let fallingFill = NSColor.adaptive(light: 0xFCEEEB, dark: 0x3A2220)
+    static let fallingBorder = NSColor.adaptive(light: 0xF0CCC6, dark: 0x5E3632)
+    static let fallingBar = NSColor.adaptive(light: 0xC45A4F, dark: 0xE5766B)
 
-    static let genreBar = NSColor(hex: 0x3E60B8)
-    static let tealBar = NSColor(hex: 0x2D7E79)
-    static let hatchStroke = NSColor(hex: 0xB4B2BE).withAlphaComponent(0.55)
-    static let gapFill = NSColor(hex: 0xF4F3EF)
+    static let genreBar = NSColor.adaptive(light: 0x3E60B8, dark: 0x6C8FE8)
+    static let tealBar = NSColor.adaptive(light: 0x2D7E79, dark: 0x4FB3AE)
+    static let hatchStroke = NSColor.adaptive(light: 0xB4B2BE, dark: 0x6A6877, alpha: 0.55)
+    static let gapFill = NSColor.adaptive(light: 0xF4F3EF, dark: 0x24242B)
 
     static func confidenceStyle(for confidence: String?) -> (text: NSColor, fill: NSColor, border: NSColor, stripe: NSColor) {
         switch confidence?.lowercased() {
@@ -297,9 +298,13 @@ private final class EraCardView: InsightSurfaceView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-final class EraPillView: NSView {
+final class EraPillView: NSView, AppearanceRefreshable {
     private let label = NSTextField(labelWithString: "")
     private let dotView = NSView()
+    private var lastTextColor: NSColor = EraTone.secondaryInk
+    private var lastBackgroundColor: NSColor = EraTone.unknownFill
+    private var lastBorderColor: NSColor? = EraTone.unknownBorder
+    private var lastDotColor: NSColor?
     private let horizontalInset: CGFloat
     private let verticalInset: CGFloat
     private var dotNoDotConstraints: (noDot: NSLayoutConstraint, withDot: NSLayoutConstraint)?
@@ -377,23 +382,37 @@ final class EraPillView: NSView {
         font: NSFont? = nil
     ) {
         label.stringValue = text
-        label.textColor = textColor
+        lastTextColor = textColor
+        lastBackgroundColor = backgroundColor
+        lastBorderColor = borderColor
+        lastDotColor = dotColor
         if let font { label.font = font }
-        layer?.backgroundColor = backgroundColor.cgColor
-        if let borderColor {
-            layer?.borderColor = borderColor.cgColor
+        applyPalette()
+        invalidateIntrinsicContentSize()
+    }
+
+    private func applyPalette() {
+        label.textColor = lastTextColor
+        setLayerBackground(lastBackgroundColor)
+        if let border = lastBorderColor {
+            setLayerBorder(border)
             layer?.borderWidth = 0.75
         } else {
             layer?.borderWidth = 0
         }
-        let hasDot = dotColor != nil
+        let hasDot = lastDotColor != nil
         dotView.isHidden = !hasDot
-        dotView.layer?.backgroundColor = dotColor?.cgColor
+        if let dot = lastDotColor {
+            dotView.layer?.backgroundColor = resolvedCGColor(dot)
+        }
         if let pair = dotNoDotConstraints {
             pair.noDot.isActive = !hasDot
             pair.withDot.isActive = hasDot
         }
-        invalidateIntrinsicContentSize()
+    }
+
+    func refreshAppearance() {
+        applyPalette()
     }
 
     override func layout() {
@@ -569,7 +588,7 @@ final class EraDivergingBarView: NSView {
         }
 
         // Crisp center zero line
-        NSColor(hex: 0xC6C3CE).setFill()
+        EraTone.meterStrong.setFill()
         NSRect(x: midX - 0.5, y: y - 2, width: 1, height: barHeight + 4).fill()
     }
 }
@@ -1156,24 +1175,26 @@ final class EraCoveragePillRow: NSView {
 
 // MARK: - Selected Era Hero Card
 
-final class EraStatCellView: NSView {
+final class EraStatCellView: NSView, AppearanceRefreshable {
     private let dotView = NSView()
     private let captionLabel: NSTextField
     let valueLabel = NSTextField(labelWithString: "—")
     let footnoteLabel = NSTextField(labelWithString: "")
     private let caption: String
+    private let lastCaptionAccent: Bool
 
     init(caption: String, accent: Bool = false) {
         self.caption = caption
+        self.lastCaptionAccent = accent
         self.captionLabel = makeEyebrowLabel(caption, color: accent ? InsightPalette.violetDeep : EraTone.mutedInk)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
         dotView.wantsLayer = true
-        dotView.layer?.backgroundColor = InsightPalette.violet.cgColor
         dotView.layer?.cornerRadius = 3
         dotView.isHidden = !accent
         dotView.translatesAutoresizingMaskIntoConstraints = false
+        dotView.layer?.backgroundColor = resolvedCGColor(InsightPalette.violet)
 
         let headerRow = NSStackView(views: accent ? [dotView, captionLabel] : [captionLabel])
         headerRow.orientation = .horizontal
@@ -1229,6 +1250,13 @@ final class EraStatCellView: NSView {
             setAccessibilityLabel("\(caption), \(value)")
         }
     }
+    func refreshAppearance() {
+        dotView.layer?.backgroundColor = resolvedCGColor(InsightPalette.violet)
+        captionLabel.textColor = lastCaptionAccent ? InsightPalette.violetDeep : EraTone.mutedInk
+        valueLabel.textColor = lastCaptionAccent ? InsightPalette.violetDeep : InsightPalette.graphite
+        footnoteLabel.textColor = EraTone.mutedInk
+    }
+
 }
 
 final class EraHeroCardView: NSView {
@@ -1360,19 +1388,20 @@ final class EraHeroCardView: NSView {
 }
 
 /// Evenly spaced 4-column stat strip with subtle vertical dividers, switching to 2x2 when narrow.
-private final class EraUniformRowView: NSView {
+private final class EraUniformRowView: NSView, AppearanceRefreshable {
     private let items: [NSView]
     private let dividers: [NSView]
+    private let dividerColor: NSColor
     private var cachedHeight: CGFloat = 52
 
     override var isFlipped: Bool { true }
 
     init(items: [NSView], dividerColor: NSColor) {
         self.items = items
+        self.dividerColor = dividerColor
         self.dividers = (0..<max(0, items.count - 1)).map { _ in
             let v = NSView()
             v.wantsLayer = true
-            v.layer?.backgroundColor = dividerColor.cgColor
             return v
         }
         super.init(frame: .zero)
@@ -1382,9 +1411,16 @@ private final class EraUniformRowView: NSView {
             item.translatesAutoresizingMaskIntoConstraints = true
             addSubview(item)
         }
+        refreshAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        for divider in dividers {
+            divider.layer?.backgroundColor = resolvedCGColor(dividerColor)
+        }
+    }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: cachedHeight)
@@ -2067,11 +2103,12 @@ final class EraDriversCardView: NSView {
             footerLabel.stringValue = footerParts.joined(separator: "  ·  ")
         }
     }
+
 }
 
 // MARK: - Boundary Evidence & Uncertainty Card
 
-final class EraMetricTileView: NSView {
+final class EraMetricTileView: NSView, AppearanceRefreshable {
     let caption: String
     let valueLabel = NSTextField(labelWithString: "")
     let bar: EraProgressBarView
@@ -2081,12 +2118,11 @@ final class EraMetricTileView: NSView {
         self.bar = EraProgressBarView(height: 5, fillColor: barColor, trackColor: EraTone.meterTrack)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = EraTone.tileFill.cgColor
-        layer?.borderColor = EraTone.hairlineSoft.cgColor
         layer?.borderWidth = 0.75
         layer?.cornerRadius = 11
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
+        refreshAppearance()
 
         let captionLabel = makeEyebrowLabel(caption)
         valueLabel.stringValue = valueText
@@ -2116,6 +2152,12 @@ final class EraMetricTileView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+    func refreshAppearance() {
+        setLayerBackground(EraTone.tileFill)
+        setLayerBorder(EraTone.hairlineSoft)
+        valueLabel.textColor = InsightPalette.graphite
+    }
+
 }
 
 private final class EraResponsiveGridView: NSView {
@@ -2206,7 +2248,7 @@ private final class EraResponsiveGridView: NSView {
     }
 }
 
-final class EraIntervalRowView: NSView {
+final class EraIntervalRowView: NSView, AppearanceRefreshable {
     let nameLabel = NSTextField(labelWithString: "")
     let rangeLabel = NSTextField(labelWithString: "")
     let metricKey: String
@@ -2215,12 +2257,11 @@ final class EraIntervalRowView: NSView {
         self.metricKey = interval.key
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = EraTone.tileFill.cgColor
-        layer?.borderColor = EraTone.hairlineSoft.cgColor
         layer?.borderWidth = 0.75
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
+        refreshAppearance()
 
         nameLabel.stringValue = interval.label
         nameLabel.font = InsightType.system(11.5, .medium)
@@ -2251,9 +2292,16 @@ final class EraIntervalRowView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+    func refreshAppearance() {
+        setLayerBackground(EraTone.tileFill)
+        setLayerBorder(EraTone.hairlineSoft)
+        nameLabel.textColor = EraTone.secondaryInk
+        rangeLabel.textColor = InsightPalette.graphite
+    }
+
 }
 
-final class EraBoundaryUncertaintyCardView: NSView {
+final class EraBoundaryUncertaintyCardView: NSView, AppearanceRefreshable {
     private let card = EraCardView()
     private let boundaryHeading = makeEyebrowLabel("Boundary evidence")
     private let tilesGrid = EraResponsiveGridView(maxColumns: 4, minColumnWidth: 128, hSpacing: 10, vSpacing: 10)
@@ -2277,12 +2325,12 @@ final class EraBoundaryUncertaintyCardView: NSView {
         addSubview(card)
 
         calloutBox.wantsLayer = true
-        calloutBox.layer?.backgroundColor = EraTone.tileFill.cgColor
-        calloutBox.layer?.borderColor = EraTone.hairlineSoft.cgColor
         calloutBox.layer?.borderWidth = 0.75
         calloutBox.layer?.cornerRadius = 10
         calloutBox.layer?.cornerCurve = .continuous
         calloutBox.translatesAutoresizingMaskIntoConstraints = false
+        calloutBox.setLayerBackground(EraTone.tileFill)
+        calloutBox.setLayerBorder(EraTone.hairlineSoft)
 
         let infoIcon = NSImageView()
         infoIcon.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
@@ -2463,6 +2511,11 @@ final class EraBoundaryUncertaintyCardView: NSView {
 
         uncertaintyEmptyLabel.isHidden = hasBasis || hasIntervals
     }
+    func refreshAppearance() {
+        calloutBox.setLayerBackground(EraTone.tileFill)
+        calloutBox.setLayerBorder(EraTone.hairlineSoft)
+    }
+
 }
 
 // MARK: - Representative Tracks Card
@@ -2624,11 +2677,12 @@ final class EraTracksCardView: NSView {
         }
         trackRows = built
     }
+
 }
 
 // MARK: - Era detail container
 
-final class EraDetailView: NSView {
+final class EraDetailView: NSView, AppearanceRefreshable {
     let heroCard = EraHeroCardView()
     let attributionCard = EraAttributionCardView()
     let artistDriversCard = EraDriversCardView(title: "Artist drivers vs prior era", category: "Artist")
@@ -2636,6 +2690,7 @@ final class EraDetailView: NSView {
     let boundaryCard = EraBoundaryUncertaintyCardView()
     let tracksCard = EraTracksCardView()
     let exploratoryLabel = NSTextField(wrappingLabelWithString: "")
+    private let noteBox = NSView()
 
     var titleLabel: NSTextField { heroCard.titleLabel }
     var confidenceLabel: EraPillView { heroCard.confidenceLabel }
@@ -2646,14 +2701,13 @@ final class EraDetailView: NSView {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
 
-        let noteBox = NSView()
         noteBox.wantsLayer = true
-        noteBox.layer?.backgroundColor = EraTone.tileFill.cgColor
-        noteBox.layer?.borderColor = EraTone.hairlineSoft.cgColor
         noteBox.layer?.borderWidth = 0.75
         noteBox.layer?.cornerRadius = 11
         noteBox.layer?.cornerCurve = .continuous
         noteBox.translatesAutoresizingMaskIntoConstraints = false
+        noteBox.setLayerBackground(EraTone.tileFill)
+        noteBox.setLayerBorder(EraTone.hairlineSoft)
 
         let noteIcon = NSImageView()
         noteIcon.image = NSImage(systemSymbolName: "sparkles.rectangle.stack", accessibilityDescription: nil)
@@ -2718,11 +2772,16 @@ final class EraDetailView: NSView {
         boundaryCard.update(era: era)
         tracksCard.update(era: era)
     }
+    func refreshAppearance() {
+        noteBox.setLayerBackground(EraTone.tileFill)
+        noteBox.setLayerBorder(EraTone.hairlineSoft)
+    }
+
 }
 
 // MARK: - Listening eras surface
 
-final class ListeningErasView: NSView {
+final class ListeningErasView: NSView, AppearanceRefreshable {
     let report: ListeningErasReport
     let scrollView = NSScrollView()
     let document = FlippedView()
@@ -2739,6 +2798,7 @@ final class ListeningErasView: NSView {
     private var detailContainer: NSView?
     private var timelineCard: EraCardView?
     private var detailCard: NSView?
+    private let emptyIconWell = NSView()
     private var reduceMotionOverride: Bool?
     private let detailSettler = MotionSettler()
 
@@ -2757,7 +2817,7 @@ final class ListeningErasView: NSView {
         self.timeline = EraTimelineView(report: report)
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = InsightPalette.ivory.cgColor
+        setLayerBackground(InsightPalette.ivory)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Listening eras")
         build()
@@ -2856,11 +2916,11 @@ final class ListeningErasView: NSView {
         emptyStateCard.shadowOpacity = 0.032
         emptyStateCard.translatesAutoresizingMaskIntoConstraints = false
 
-        let iconWell = NSView()
+        let iconWell = emptyIconWell
         iconWell.wantsLayer = true
         iconWell.layer?.cornerRadius = 12
         iconWell.layer?.cornerCurve = .continuous
-        iconWell.layer?.backgroundColor = InsightPalette.violetSoft.cgColor
+        iconWell.setLayerBackground(InsightPalette.violetSoft)
         iconWell.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = NSImageView()
@@ -3030,5 +3090,15 @@ final class ListeningErasView: NSView {
         guard next != selectedIndex else { return false }
         selectEra(at: next, animated: true, notify: true)
         return true
+    }
+}
+
+extension ListeningErasView {
+    func refreshAppearance() {
+        setLayerBackground(InsightPalette.ivory)
+        emptyIconWell.setLayerBackground(InsightPalette.violetSoft)
+        emptyTitleLabel.textColor = InsightPalette.graphite
+        emptyDetailLabel.textColor = EraTone.secondaryInk
+        needsDisplay = true
     }
 }

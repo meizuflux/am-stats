@@ -34,6 +34,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var executablePath: String? { Bundle.main.executableURL?.path }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let settings = AppSettings.shared
+        AppearanceSupport.apply(options.appearance ?? settings.appearance, to: NSApp)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appSettingsDidChange(_:)),
+            name: .appSettingsDidChange,
+            object: nil
+        )
         repoRoot = RepoRootResolver.resolve(
             environment: ProcessInfo.processInfo.environment,
             cwd: cwd,
@@ -49,6 +57,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    @objc private func appSettingsDidChange(_ notification: Notification) {
+        guard options.appearance == nil,
+              let changed = notification.object as? AppSettings, changed === AppSettings.shared else { return }
+        AppearanceSupport.apply(changed.appearance, to: NSApp)
     }
 
     // MARK: - Launch routing
@@ -731,6 +745,7 @@ if let captureDir = options.captureDir {
     }
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
+    AppearanceSupport.apply(options.appearance ?? .light, to: app)
     let store = DashboardStore.load(path: snapshotURL.path)
     if let err = store.loadError {
         fputs("ERROR: \(err)\n", stderr)
