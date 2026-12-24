@@ -65,6 +65,7 @@ actor DayDetailLoadCache {
     private var inFlight: [InFlightKey: Task<DayDetailLoadResult, Never>] = [:]
     private var useClock: UInt64 = 0
     private var decodesStarted = 0
+    private var generation: UInt64 = 0
 
     let maxSnapshots: Int
     private let decoder: @Sendable (Data) -> DayDetailArchive?
@@ -78,8 +79,13 @@ actor DayDetailLoadCache {
     }
 
     func clear() {
-        entries.removeAll(keepingCapacity: false)
+        generation &+= 1
+        let tasks = Array(inFlight.values)
         inFlight.removeAll(keepingCapacity: false)
+        entries.removeAll(keepingCapacity: false)
+        for task in tasks {
+            task.cancel()
+        }
     }
 
     /// Loads `days.json` beside `dashboard.json` (nil or non-dashboard paths
@@ -93,6 +99,7 @@ actor DayDetailLoadCache {
 
     func load(fileURL: URL) async -> DayDetailLoadResult {
         if Task.isCancelled { return .cancelled }
+        let requestGeneration = generation
 
         guard let identity = DayDetailSnapshotIdentity(fileURL: fileURL) else {
             entries.removeValue(forKey: fileURL.path)
@@ -111,7 +118,8 @@ actor DayDetailLoadCache {
 
         let key = InFlightKey(identity: identity)
         if let existing = inFlight[key] {
-            return await existing.value
+            let result = await existing.value
+            return finish(result, fileURL: fileURL, identity: identity, requestGeneration: requestGeneration)
         }
 
         decodesStarted += 1
@@ -123,12 +131,24 @@ actor DayDetailLoadCache {
             }
             if Task.isCancelled { return .cancelled }
             guard let archive = decoder(data) else { return .invalid }
+            if Task.isCancelled { return .cancelled }
             return .loaded(archive, identity)
         }
         inFlight[key] = task
         let result = await task.value
         inFlight.removeValue(forKey: key)
+        return finish(result, fileURL: fileURL, identity: identity, requestGeneration: requestGeneration)
+    }
 
+    private func finish(
+        _ result: DayDetailLoadResult,
+        fileURL: URL,
+        identity: DayDetailSnapshotIdentity,
+        requestGeneration: UInt64
+    ) -> DayDetailLoadResult {
+        if Task.isCancelled || generation != requestGeneration {
+            return .cancelled
+        }
         switch result {
         case .loaded(let archive, let loadedIdentity):
             // If the file was replaced mid-decode, never cache or surface the

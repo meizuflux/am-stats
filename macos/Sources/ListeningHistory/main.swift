@@ -108,24 +108,37 @@ struct LaunchOptions {
         var verify = false
         var captureDir: String?
         var i = 1
+        func followingValue(after flag: String) -> String? {
+            guard i + 1 < args.count else { return nil }
+            let candidate = args[i + 1]
+            guard candidate != "--", !candidate.hasPrefix("--") else { return nil }
+            i += 1
+            return candidate
+        }
         while i < args.count {
             let arg = args[i]
-            switch arg {
-            case "--verify":
-                verify = true
-            case "--snapshot":
-                if i + 1 < args.count {
-                    snapshotPath = args[i + 1]
-                    i += 1
-                }
-            case "--capture-dir":
-                if i + 1 < args.count {
-                    captureDir = args[i + 1]
-                    i += 1
-                }
-            default:
-                if !arg.hasPrefix("--"), snapshotPath == nil {
-                    snapshotPath = arg
+            if arg.hasPrefix("--snapshot=") {
+                let value = String(arg.dropFirst("--snapshot=".count))
+                if !value.isEmpty { snapshotPath = value }
+            } else if arg.hasPrefix("--capture-dir=") {
+                let value = String(arg.dropFirst("--capture-dir=".count))
+                if !value.isEmpty { captureDir = value }
+            } else {
+                switch arg {
+                case "--verify":
+                    verify = true
+                case "--snapshot":
+                    if let value = followingValue(after: "--snapshot") {
+                        snapshotPath = value
+                    }
+                case "--capture-dir":
+                    if let value = followingValue(after: "--capture-dir") {
+                        captureDir = value
+                    }
+                default:
+                    if !arg.hasPrefix("--"), snapshotPath == nil {
+                        snapshotPath = arg
+                    }
                 }
             }
             i += 1

@@ -18,7 +18,7 @@ enum Theme {
     // Ink colors
     static let textPrimary = NSColor(hex: 0x16161B)
     static let textSecondary = NSColor(hex: 0x5A5864)
-    static let textTertiary = NSColor(hex: 0x7A7885)
+    static let textTertiary = NSColor(hex: 0x6B6975)
 
     // Refined iris-violet accent system
     static let raspberry = NSColor(hex: 0x5B3FD9)

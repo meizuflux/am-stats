@@ -12,7 +12,7 @@ enum InsightPalette {
 
     static let graphite = NSColor(hex: 0x16161B)
     static let secondary = NSColor(hex: 0x5A5864)
-    static let tertiary = NSColor(hex: 0x7A7885)
+    static let tertiary = NSColor(hex: 0x6B6975)
 
     static let violet = NSColor(hex: 0x5B3FD9)
     static let violetDeep = NSColor(hex: 0x4A2FC0)
@@ -25,7 +25,7 @@ enum InsightPalette {
     static let inkBorder = NSColor(hex: 0x2A2739)
     static let inkText = NSColor(hex: 0xF5F2EC)
     static let inkSecondary = NSColor(hex: 0xB1ACC0)
-    static let inkTertiary = NSColor(hex: 0x7F7A91)
+    static let inkTertiary = NSColor(hex: 0x8A85A0)
     static let violetBright = NSColor(hex: 0x9A7BFF)
     static let apricot = NSColor(hex: 0xFFB37A)
     static let coral = NSColor(hex: 0xFF6F7D)
