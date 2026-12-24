@@ -4,23 +4,38 @@ import Foundation
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowController: DashboardWindowController?
+    private var settingsWindowController: SettingsWindowController?
+    private var store: DashboardStore?
     private let snapshotPath: String?
+    private let showSettingsOnLaunch: Bool
 
-    init(snapshotPath: String?) {
+    init(snapshotPath: String?, showSettingsOnLaunch: Bool = false) {
         self.snapshotPath = snapshotPath
+        self.showSettingsOnLaunch = showSettingsOnLaunch
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .aqua)
 
+        let settings = AppSettings.shared
         let store = DashboardStore.load(path: snapshotPath ?? "")
+        if store.loadError == nil {
+            store.setRange(settings.defaultRange)
+        }
+        self.store = store
         let controller = DashboardWindowController(store: store)
         self.windowController = controller
 
         buildMainMenu(controller: controller)
         controller.showWindow(nil)
+        if store.loadError == nil && settings.startWithSidebarCollapsed {
+            controller.navigation.setSidebarCollapsed(true, animated: false)
+        }
         NSApp.activate(ignoringOtherApps: true)
+        if showSettingsOnLaunch {
+            showSettings(nil)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -35,6 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About \(appName)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let settingsItem = appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: ",")
+        settingsItem.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide \(appName)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
@@ -88,6 +106,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = mainMenu
     }
 
+    @objc private func showSettings(_ sender: Any?) {
+        guard let store = store else { return }
+        if settingsWindowController == nil {
+            settingsWindowController = SettingsWindowController(store: store, settings: .shared)
+        }
+        settingsWindowController?.showWindow(nil)
+        settingsWindowController?.window?.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func select7Days() { windowController?.setRange(.days7) }
     @objc private func select30Days() { windowController?.setRange(.days30) }
     @objc private func select90Days() { windowController?.setRange(.days90) }
@@ -102,11 +129,13 @@ struct LaunchOptions {
     let snapshotPath: String?
     let verify: Bool
     let captureDir: String?
+    let showSettings: Bool
 
     init(args: [String]) {
         var snapshotPath: String?
         var verify = false
         var captureDir: String?
+        var showSettings = false
         var i = 1
         while i < args.count {
             let arg = args[i]
@@ -123,6 +152,8 @@ struct LaunchOptions {
                     captureDir = args[i + 1]
                     i += 1
                 }
+            case "--show-settings":
+                showSettings = true
             default:
                 if !arg.hasPrefix("--"), snapshotPath == nil {
                     snapshotPath = arg
@@ -133,6 +164,7 @@ struct LaunchOptions {
         self.snapshotPath = snapshotPath
         self.verify = verify
         self.captureDir = captureDir
+        self.showSettings = showSettings
     }
 }
 
@@ -217,6 +249,6 @@ if let captureDir = options.captureDir {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-let delegate = AppDelegate(snapshotPath: options.snapshotPath)
+let delegate = AppDelegate(snapshotPath: options.snapshotPath, showSettingsOnLaunch: options.showSettings)
 app.delegate = delegate
 app.run()

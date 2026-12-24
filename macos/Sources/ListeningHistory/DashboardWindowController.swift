@@ -206,11 +206,18 @@ final class DashboardWindowController: NSWindowController {
             render(store.snapshot)
             startBackgroundPreloads()
         }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appSettingsDidChange(_:)),
+            name: .appSettingsDidChange,
+            object: nil
+        )
     }
 
     deinit {
         dayArchiveLoadTask?.cancel()
         statisticsPreloadTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
     }
 
     required init?(coder: NSCoder) {
@@ -332,6 +339,22 @@ final class DashboardWindowController: NSWindowController {
 
     func toggleSidebar(animated: Bool = true) {
         navigation.toggleSidebar(animated: animated)
+    }
+
+    // MARK: - Settings integration
+
+    @objc private func appSettingsDidChange(_ notification: Notification) {
+        guard let changed = notification.object as? AppSettings, changed === AppSettings.shared else { return }
+        if let replay = replayView as? ReplayView {
+            replay.reduceMotionOverride = changed.replayReduceMotionOverride
+        }
+        let range = changed.defaultRange
+        guard store.selectedRange != range || store.period != nil else { return }
+        if currentSection == .overview || currentSection == .years {
+            setRange(range)
+        } else {
+            store.setRange(range)
+        }
     }
 
     @discardableResult
@@ -1099,7 +1122,7 @@ final class DashboardWindowController: NSWindowController {
 
     private func reveal(_ view: NSView?) {
         guard let view else { return }
-        guard window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard window?.isVisible == true, !AppSettings.shared.shouldReduceMotion() else {
             view.alphaValue = 1
             return
         }
@@ -1187,6 +1210,7 @@ final class DashboardWindowController: NSWindowController {
             archive.periods.contains(where: { $0.key == key }) ? key : nil
         }
         let view = ReplayView(archive: archive, insights: insights, initialPeriod: initial)
+        view.reduceMotionOverride = AppSettings.shared.replayReduceMotionOverride
         pin(view, to: host)
         replayView = view
         activeReplayInitialPeriod = initial
@@ -1465,7 +1489,7 @@ final class DashboardWindowController: NSWindowController {
             canStepNext: bucketIdx < s.chartBuckets.count - 1
         )
         dayDetailView.isHidden = false
-        if wasHidden && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if wasHidden && window?.isVisible == true && !AppSettings.shared.shouldReduceMotion() {
             dayDetailView.alphaValue = 0
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.16
