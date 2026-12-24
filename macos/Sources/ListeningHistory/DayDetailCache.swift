@@ -57,12 +57,8 @@ actor DayDetailLoadCache {
         var lastUsed: UInt64
     }
 
-    private struct InFlightKey: Hashable {
-        let identity: DayDetailSnapshotIdentity
-    }
-
     private var entries: [String: Entry] = [:]
-    private var inFlight: [InFlightKey: Task<DayDetailLoadResult, Never>] = [:]
+    private var inFlight: [DayDetailSnapshotIdentity: Task<DayDetailLoadResult, Never>] = [:]
     private var useClock: UInt64 = 0
     private var decodesStarted = 0
     private var generation: UInt64 = 0
@@ -116,7 +112,7 @@ actor DayDetailLoadCache {
         // Any previously cached archive for this path is from another snapshot.
         entries.removeValue(forKey: fileURL.path)
 
-        let key = InFlightKey(identity: identity)
+        let key = identity
         if let existing = inFlight[key] {
             let result = await existing.value
             return finish(result, fileURL: fileURL, identity: identity, requestGeneration: requestGeneration)

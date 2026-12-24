@@ -106,12 +106,9 @@ final class ReplayEvidenceView: FlippedView {
         let labelH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
         let textW = width - 14
         let textH = ReplayTextView.measuredHeight(evidence, font: textFont, width: textW, maxLines: 4, lineSpacing: 2.5)
-        return labelH + 4 + min(textH, 4 * lineHeight(textFont) + 12) + 6
+        return labelH + 4 + min(textH, 4 * ReplayDraw.lineHeight(textFont) + 12) + 6
     }
 
-    private static func lineHeight(_ font: NSFont) -> CGFloat {
-        ceil(font.ascender - font.descender + font.leading)
-    }
 }
 
 // MARK: - Comparison note (Insights chapter)
@@ -252,7 +249,7 @@ final class ReplayHeaderView: FlippedView {
         let stacked = Self.stacksMonthRow(width: w, monthCount: monthButtons.count)
         let titleW = stacked ? min(w, max(220, w * 0.44)) : min(320, max(220, w * 0.34))
         let fittedTitle = ReplayType.fitted(titleLabel.text, maxWidth: titleW, maxLines: 1,
-                                            maximum: 34, minimum: 20, weight: .semibold, lineHeightRatio: 1.15, tracking: -0.8)
+                                            maximum: 34, minimum: 20, weight: .semibold, tracking: -0.8)
         titleLabel.font = ReplayType.digits(fittedTitle.pointSize, .semibold)
         brandLabel.frame = CGRect(x: 0, y: 2, width: 180, height: 18)
         titleLabel.frame = CGRect(x: 0, y: 26, width: titleW, height: 42)
@@ -613,12 +610,38 @@ final class ReplayChapterView: FlippedView {
             y += height + 2 + gapAfter
         }
 
-        func placeMetric(_ view: ReplayMetricView, size: CGFloat, gapAfter: CGFloat) -> CGFloat {
+        func placeMetric(_ view: ReplayMetricView, size: CGFloat, gapAfter: CGFloat) {
             view.valueSize = size
             let height = ReplayMetricView.measuredHeight(metric: view.metric, width: leftW, valueSize: size)
             view.frame = CGRect(x: 0, y: y, width: leftW, height: height)
             y += height + gapAfter
-            return height
+        }
+
+        func placeSpotlight(_ nameText: String) {
+            if let label = spotlightLabelView {
+                y += compact ? 2 : 4
+                label.frame = CGRect(x: 0, y: y, width: leftW, height: 16)
+                y += 16 + (compact ? 2 : 4)
+            }
+            if let name = spotlightNameView {
+                let maxSize: CGFloat = h >= 560 ? 34 : (h >= 470 ? 30 : 26)
+                let font = ReplayType.fitted(nameText, maxWidth: leftW, maxLines: 2,
+                                             maximum: maxSize, minimum: 16, weight: .semibold, tracking: -0.4)
+                let lineH = ceil(font.pointSize * 1.1)
+                let height = ReplayTextView.measuredHeight(nameText, font: font, width: leftW,
+                                                           maxLines: 2, fixedLineHeight: lineH)
+                name.font = font
+                name.fixedLineHeight = lineH
+                name.frame = CGRect(x: 0, y: y, width: leftW, height: height + 2)
+                y += height + 2 + (compact ? 4 : 8)
+            }
+        }
+
+        func placeInlineFacts() {
+            for fact in factViews {
+                fact.frame = CGRect(x: 0, y: y, width: leftW, height: 30)
+                y += 30
+            }
         }
 
         switch chapter.body {
@@ -626,7 +649,7 @@ final class ReplayChapterView: FlippedView {
             if let lede = ledeView { placeLede(lede, maxLines: 2, gapAfter: blockGap) }
             if let metric = metricView {
                 let size: CGFloat = h >= 560 ? 56 : (h >= 470 ? 48 : 42)
-                _ = placeMetric(metric, size: size, gapAfter: compact ? 12 : 16)
+                placeMetric(metric, size: size, gapAfter: compact ? 12 : 16)
             }
             let cols = 2
             let gapX: CGFloat = 22
@@ -650,76 +673,32 @@ final class ReplayChapterView: FlippedView {
             if let lede = ledeView { placeLede(lede, maxLines: 2, gapAfter: blockGap) }
             if let metric = metricView {
                 let size: CGFloat = h >= 560 ? 52 : (h >= 470 ? 44 : 38)
-                _ = placeMetric(metric, size: size, gapAfter: compact ? 8 : 14)
+                placeMetric(metric, size: size, gapAfter: compact ? 8 : 14)
             }
-            for fact in factViews {
-                fact.frame = CGRect(x: 0, y: y, width: leftW, height: 30)
-                y += 30
-            }
+            placeInlineFacts()
         case .artists(let ranking), .tracks(let ranking), .albums(let ranking):
             if let lede = ledeView { placeLede(lede, maxLines: 2, gapAfter: compact ? 8 : 12) }
-            if let label = spotlightLabelView {
-                y += compact ? 2 : 4
-                label.frame = CGRect(x: 0, y: y, width: leftW, height: 16)
-                y += 16 + (compact ? 2 : 4)
-            }
-            if let name = spotlightNameView {
-                let maxSize: CGFloat = h >= 560 ? 34 : (h >= 470 ? 30 : 26)
-                let font = ReplayType.fitted(ranking.spotlightName, maxWidth: leftW, maxLines: 2,
-                                             maximum: maxSize, minimum: 16, weight: .semibold, lineHeightRatio: 1.08, tracking: -0.4)
-                let lineH = ceil(font.pointSize * 1.1)
-                let height = ReplayTextView.measuredHeight(ranking.spotlightName, font: font, width: leftW,
-                                                           maxLines: 2, fixedLineHeight: lineH)
-                name.font = font
-                name.fixedLineHeight = lineH
-                name.frame = CGRect(x: 0, y: y, width: leftW, height: height + 2)
-                y += height + 2 + (compact ? 4 : 8)
-            }
+            placeSpotlight(ranking.spotlightName)
             if let metric = metricView {
                 let size: CGFloat = h >= 560 ? 46 : (h >= 470 ? 42 : 36)
-                _ = placeMetric(metric, size: size, gapAfter: compact ? 8 : 12)
+                placeMetric(metric, size: size, gapAfter: compact ? 8 : 12)
             }
-            for fact in factViews {
-                fact.frame = CGRect(x: 0, y: y, width: leftW, height: 30)
-                y += 30
-            }
+            placeInlineFacts()
         case .genres(let genres):
             if let lede = ledeView { placeLede(lede, maxLines: 2, gapAfter: compact ? 8 : 12) }
-            if let label = spotlightLabelView {
-                y += compact ? 2 : 4
-                label.frame = CGRect(x: 0, y: y, width: leftW, height: 16)
-                y += 16 + (compact ? 2 : 4)
-            }
-            if let name = spotlightNameView {
-                let maxSize: CGFloat = h >= 560 ? 34 : (h >= 470 ? 30 : 26)
-                let font = ReplayType.fitted(genres.spotlightName, maxWidth: leftW, maxLines: 2,
-                                             maximum: maxSize, minimum: 16, weight: .semibold, lineHeightRatio: 1.08, tracking: -0.4)
-                let lineH = ceil(font.pointSize * 1.1)
-                let height = ReplayTextView.measuredHeight(genres.spotlightName, font: font, width: leftW,
-                                                           maxLines: 2, fixedLineHeight: lineH)
-                name.font = font
-                name.fixedLineHeight = lineH
-                name.frame = CGRect(x: 0, y: y, width: leftW, height: height + 2)
-                y += height + 2 + (compact ? 4 : 8)
-            }
+            placeSpotlight(genres.spotlightName)
             if let metric = metricView {
                 let size: CGFloat = h >= 560 ? 46 : (h >= 470 ? 42 : 36)
-                _ = placeMetric(metric, size: size, gapAfter: compact ? 8 : 12)
+                placeMetric(metric, size: size, gapAfter: compact ? 8 : 12)
             }
-            for fact in factViews {
-                fact.frame = CGRect(x: 0, y: y, width: leftW, height: 30)
-                y += 30
-            }
+            placeInlineFacts()
         case .calendar:
             if let lede = ledeView { placeLede(lede, maxLines: 2, gapAfter: blockGap) }
             if let metric = metricView {
                 let size: CGFloat = h >= 560 ? 54 : (h >= 470 ? 48 : 42)
-                _ = placeMetric(metric, size: size, gapAfter: compact ? 10 : 14)
+                placeMetric(metric, size: size, gapAfter: compact ? 10 : 14)
             }
-            for fact in factViews {
-                fact.frame = CGRect(x: 0, y: y, width: leftW, height: 30)
-                y += 30
-            }
+            placeInlineFacts()
         case .insights:
             if let detail = detailView {
                 let lines = compact ? 4 : 5

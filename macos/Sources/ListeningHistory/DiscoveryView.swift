@@ -1,7 +1,7 @@
 import AppKit
 import QuartzCore
 
-// Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF, #FCFCFA, #F3F2EE)
+// Local accessible ink tokens (>= 4.5:1 contrast on dark surfaces).
 // Surface, border, and iris accent colors pull from InsightPalette so views
 // stay seamlessly aligned with the borderless iris-accented shell.
 private enum DiscoveryTone {
@@ -21,7 +21,6 @@ private final class DiscoveryCopyButton: NSButton {
     private let textToCopy: String
     private let idleTitle: String
     private var resetWorkItem: DispatchWorkItem?
-    private var copiedState = false
 
     init(title: String, textToCopy: String, accessibilityLabel: String) {
         self.idleTitle = title
@@ -53,7 +52,6 @@ private final class DiscoveryCopyButton: NSButton {
     }
 
     private func applyState(copied: Bool) {
-        copiedState = copied
         let color = copied ? DiscoveryTone.successText : InsightPalette.violetDeep
         image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
         contentTintColor = color
@@ -66,8 +64,12 @@ private final class DiscoveryCopyButton: NSButton {
         invalidateIntrinsicContentSize()
     }
 
-    func refreshAppearance() {
-        applyState(copied: copiedState)
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            resetWorkItem?.cancel()
+            resetWorkItem = nil
+        }
     }
 
     @objc private func copyText() {
@@ -126,7 +128,8 @@ final class DiscoveryMissingStateView: NSView {
         iconWell.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "sparkle.magnifyingglass", accessibilityDescription: nil)
-            ?? NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)!)
+            ?? NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)
+            ?? NSImage())
         icon.contentTintColor = InsightPalette.violetDeep
         icon.symbolConfiguration = .init(pointSize: 20, weight: .semibold)
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -238,12 +241,6 @@ final class DiscoveryMissingStateView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    func refreshAppearance() {
-        setLayerBackground(InsightPalette.ivory)
-        iconWell.setLayerBackground(InsightPalette.violetSoft)
-        commandBox.setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.75))
-    }
-
 }
 
 // MARK: - Seed search result
@@ -443,16 +440,6 @@ final class DiscoverySeedResultButton: NSButton {
         Motion.pressFeedback(self, pressed: flag)
     }
 
-    func refreshAppearance() {
-        let savedSelected = configuredSelected
-        let savedDisambiguator = configuredDisambiguator
-        let savedIndented = configuredIndented
-        hasConfigured = false
-        configuredDisambiguator = nil
-        configure(track: track, isSelected: savedSelected, disambiguator: savedDisambiguator, indented: savedIndented)
-        applyFittedTitleIfNeeded()
-    }
-
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         guard trackingArea == nil else { return }
@@ -608,11 +595,6 @@ final class DiscoverySeedGroupButton: NSButton {
         Motion.pressFeedback(self, pressed: flag)
     }
 
-    func refreshAppearance() {
-        applyBackground()
-        contentTintColor = InsightPalette.violetDeep
-    }
-
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         guard trackingArea == nil else { return }
@@ -677,10 +659,6 @@ private final class DiscoveryStarterPillButton: NSButton {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func refreshAppearance() {
-        setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.72))
-    }
 
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
@@ -788,7 +766,7 @@ final class DiscoveryNeighborRowView: NSView {
         for view in [rankLabel, titleLabel, artistLabel, scoreColumn, pivotButton, separator] as [NSView] {
             addSubview(view)
         }
-        refreshAppearance()
+        applyAppearance()
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(greaterThanOrEqualToConstant: 60),
@@ -874,14 +852,13 @@ final class DiscoveryNeighborRowView: NSView {
         setAccessibilityRole(.group)
         let scoreText = DiscoveryPresentation.scoreText(neighbor.score)
         setAccessibilityLabel("Neighbor \(rank), \(neighbor.track.title), \(artistText), cosine similarity \(scoreText). Reflects shared listening patterns in this history, not audio or musical resemblance.")
-        pivotButton.setAccessibilityLabel("Use \(neighbor.track.title) as seed")
     }
 
     @objc private func pivotPressed() {
         onPivotToSeed?(neighbor.track.id)
     }
 
-    func refreshAppearance() {
+    private func applyAppearance() {
         meterTrack.setLayerBackground(DiscoveryTone.meterTrack)
         meterFill.setLayerBackground(rank == 1 ? InsightPalette.violet : InsightPalette.violet.withAlphaComponent(0.68))
         separator.layer?.backgroundColor = resolvedCGColor(DiscoveryTone.hairline.withAlphaComponent(0.55))
@@ -981,17 +958,17 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
         if loaded == nil {
             let unreadable = HandoffContract.siblingExists(DiscoveryArchive.fileName, beside: snapshotPath)
-            missingStateView = DiscoveryMissingStateView(
+            let state = DiscoveryMissingStateView(
                 title: unreadable ? "Discovery unavailable" : "Discovery not found",
                 message: unreadable
                     ? "discovery.json could not be read as schema version 1. Rebuild it beside dashboard.json with unique tracks and neighbors that reference only included track IDs, then reopen this section. Run from the repository root:"
                     : "Place the private discovery.json (schema version 1) beside dashboard.json, then reopen this section. It must contain unique tracks and neighbors that reference only included track IDs. Run from the repository root:"
             )
+            missingStateView = state
             super.init(frame: .zero)
             wantsLayer = true
             setLayerBackground(InsightPalette.ivory)
             setAccessibilityLabel("Discovery unavailable")
-            let state = missingStateView!
             state.translatesAutoresizingMaskIntoConstraints = false
             addSubview(state)
             NSLayoutConstraint.activate([
@@ -1081,7 +1058,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         titleRow.widthAnchor.constraint(equalTo: headerRow.widthAnchor).isActive = true
         subtitleLabel.widthAnchor.constraint(equalTo: headerRow.widthAnchor).isActive = true
 
-        // Seed search card (border-light sheet).
+        // Seed search card (hairline-bordered dark sheet).
         let searchCard = InsightSurfaceView()
         searchCard.cornerRadius = 16
         searchCard.fillColor = InsightPalette.surface
@@ -1331,7 +1308,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         ])
 
         // Quiet source & privacy footer.
-        let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)!)
+        let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil) ?? NSImage())
         sourceIcon.contentTintColor = DiscoveryTone.mutedInk
         sourceIcon.symbolConfiguration = .init(pointSize: 10.5, weight: .medium)
         sourceIcon.translatesAutoresizingMaskIntoConstraints = false
@@ -1346,7 +1323,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         sourceLabel.toolTip = "\(DiscoveryArchive.fileName) beside dashboard.json"
         sourceLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let lockIcon = NSImageView(image: NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)!)
+        let lockIcon = NSImageView(image: NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil) ?? NSImage())
         lockIcon.contentTintColor = DiscoveryTone.mutedInk
         lockIcon.symbolConfiguration = .init(pointSize: 9.5, weight: .medium)
         lockIcon.translatesAutoresizingMaskIntoConstraints = false
