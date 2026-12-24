@@ -22,6 +22,22 @@ run *args:
 dashboard:
     uv run --project analysis python analysis/dashboard.py --input temp --output analysis/local/dashboard.json --days-output analysis/local/days.json
 
+# Offline recording reconciliation plus opt-in reconciled dashboard preview
+# (private ignored outputs under analysis/local/; never replaces dashboard.json).
+[positional-arguments]
+reconcile library="":
+    #!/usr/bin/env fish
+    set -l extra
+    if test -n "$argv[1]"
+        set extra --music-library "$argv[1]"
+    end
+    uv run --project analysis python analysis/reconcile.py \
+        --input temp \
+        --output analysis/local/reconciliation.json \
+        $extra \
+        --dashboard-output analysis/local/reconciliation/dashboard.json \
+        --dashboard-report analysis/local/reconciliation/dashboard-report.json
+
 # Build historical Replay and rank insights from the private export.
 replay:
     uv run --project analysis python analysis/replay.py

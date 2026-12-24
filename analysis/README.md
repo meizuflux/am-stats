@@ -42,6 +42,34 @@ uv run --project analysis python analysis/test_dashboard.py
 - Unmatched and ambiguous listening is retained in the handoff with `artist: null` and `genre: null` (or a single null field when a unique match itself lacks artist or genre). Playlist membership, playlist-only flags, play counts, and listening history are not used to build the library index or decide attribution.
 - Values are grouped by `(date, artist, genre)`, summing milliseconds. Rows are sorted by date, then artist and genre, with null values last within a date. Schema version, dates, grouped totals, and total milliseconds are identical between baseline and enrich modes.
 
+## Offline reconciliation and reconciled dashboard preview
+
+`analysis/reconcile.py` runs an offline recording-identity reconciliation over the dashboard pipeline and writes a private row-keyed overlay plus coverage report to `analysis/local/reconciliation.json` (aggregate-only stdout). It never changes `dashboard.py` outputs or the default app snapshot.
+
+```sh
+# Run reconciliation and emit the opt-in reconciled dashboard preview
+just reconcile
+
+# Same with explicit paths/flags (optional offline supplements; no network)
+uv run --project analysis python analysis/reconcile.py \
+    --input temp \
+    --output analysis/local/reconciliation.json \
+    --dashboard-output analysis/local/reconciliation/dashboard.json \
+    --dashboard-report analysis/local/reconciliation/dashboard-report.json
+```
+
+`--dashboard-output PATH` enables the reconciled schemaVersion 1 dashboard handoff; when the flag is given without a path it defaults to `analysis/local/reconciliation/dashboard.json`. The aggregate provenance sidecar defaults to `<dashboard-output>-report.json` next to the output (`analysis/local/reconciliation/dashboard-report.json`) and can be overridden with `--dashboard-report PATH`. Optional `--music-library PATH` and `--itunes-cache PATH` reuse cached local supplements; no network access occurs.
+
+Reconciled dashboard rules:
+
+- Only resolver results with status `confirmed` or `probable` fill fields missing from the observed dashboard row. Known observed artist/genre values are never overwritten.
+- Ambiguous and unresolved rows stay unchanged with null attribution where observed is null.
+- Rows are grouped and sorted deterministically exactly like `dashboard.py` (date, then artist, then genre, with nulls last). Total milliseconds and per-date totals are conserved exactly and checked before writing.
+- The private overlay remains at `--output`; provenance and conservation summaries appear only in aggregate form in stdout and the sidecar report, never names, titles, or identifiers.
+- The reconciled dashboard is written only to the ignored `analysis/local/reconciliation/` path; it does not overwrite `analysis/local/dashboard.json`.
+
+Run the synthetic tests with `uv run --project analysis python analysis/test_reconcile.py` and `uv run --project analysis python analysis/test_reconcile_dashboard.py`.
+
 ## Shared handoff schema
 
 `analysis/local/dashboard.json` is a UTF-8 JSON object:
