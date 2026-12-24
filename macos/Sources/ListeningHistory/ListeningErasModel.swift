@@ -34,6 +34,16 @@ struct ListeningErasReport: Equatable {
         let significantCount: Int?
         let minAbsoluteDeltaPP: Double?
         let unknownShareDeltaPP: Double?
+
+        var maxAbsDeltaPP: Double {
+            let maxRising = rising.map { abs($0.deltaPP) }.max() ?? 0
+            let maxFalling = falling.map { abs($0.deltaPP) }.max() ?? 0
+            return max(maxRising, maxFalling)
+        }
+
+        var isEmpty: Bool {
+            rising.isEmpty && falling.isEmpty
+        }
     }
 
     struct BoundaryEvidence: Equatable {
@@ -85,10 +95,57 @@ struct ListeningErasReport: Equatable {
             end.dayNumber - start.dayNumber + 1
         }
 
+        var calendarWeeks: Int? {
+            dayCount >= 7 && dayCount % 7 == 0 ? dayCount / 7 : nil
+        }
+
+        var weekCoverageFraction: Double? {
+            guard let supportedWeeks, let calendarWeeks, calendarWeeks > 0 else { return nil }
+            return min(max(Double(supportedWeeks) / Double(calendarWeeks), 0), 1)
+        }
+
         var confidenceTitle: String {
             guard let confidence, !confidence.isEmpty else { return "Confidence not reported" }
             return "\(confidence.capitalized) confidence"
         }
+    }
+
+    struct DisplayInterval: Equatable {
+        let key: String
+        let label: String
+        let low: Double
+        let high: Double
+        let isPercent: Bool
+        let places: Int
+    }
+
+    static let uncertaintyOrder: [(key: String, label: String, isPercent: Bool, places: Int)] = [
+        ("effective_artists", "Effective artists", false, 1),
+        ("top1_artist_share", "Top-1 artist share", true, 1),
+        ("top5_artist_share", "Top-5 artist share", true, 1),
+        ("unknown_artist_share", "Unknown artist share", true, 1),
+        ("artist_hhi_known", "Artist HHI", false, 3),
+        ("concentration", "Concentration", false, 3),
+        ("unknown_genre_share", "Unknown genre share", true, 1),
+        ("genre_hhi_known", "Genre HHI", false, 3)
+    ]
+
+    static func orderedIntervals(for era: Era) -> [DisplayInterval] {
+        var result: [DisplayInterval] = []
+        var seen = Set<String>()
+        for spec in uncertaintyOrder where !seen.contains(spec.key) {
+            guard let interval = era.uncertainty[spec.key] else { continue }
+            seen.insert(spec.key)
+            result.append(DisplayInterval(
+                key: spec.key,
+                label: spec.label,
+                low: interval.low,
+                high: interval.high,
+                isPercent: spec.isPercent,
+                places: spec.places
+            ))
+        }
+        return result
     }
 
     struct Gap: Equatable {
