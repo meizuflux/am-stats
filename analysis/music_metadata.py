@@ -67,10 +67,12 @@ class MusicLibraryIndex:
         by_key: dict[tuple[str, str], SnapshotTrack],
         collisions: set[tuple[str, str]],
         stats: dict[str, Any],
+        duration_tolerance_ms: int = 0,
     ) -> None:
         self.by_key = by_key
         self.collisions = collisions
         self.stats = stats
+        self.duration_tolerance_ms = duration_tolerance_ms
 
     @property
     def available(self) -> bool:
@@ -125,7 +127,9 @@ class MusicLibraryIndex:
                 if media_duration_ms is not None
                 else play_duration_ms
             )
-            if event_duration is not None and event_duration != candidate.duration_ms:
+            # A partial play is not evidence of the recording's full length.
+            tolerance = self.duration_tolerance_ms if media_duration_ms else 0
+            if event_duration is not None and abs(event_duration - candidate.duration_ms) > tolerance:
                 return artist, genre, "duration_conflict"
 
         filled = False
@@ -184,8 +188,10 @@ def _validate_duration(value: Any) -> int | None:
     return value
 
 
-def load(path: str | Path) -> MusicLibraryIndex:
+def load(path: str | Path, *, duration_tolerance_ms: int = 0) -> MusicLibraryIndex:
     """Load and validate a local music-library snapshot v1."""
+    if type(duration_tolerance_ms) is not int or not 0 <= duration_tolerance_ms <= 1000:
+        raise MusicMetadataError("Duration tolerance must be 0 to 1000 milliseconds")
     source = Path(path)
     try:
         with open(source, "r", encoding="utf-8") as handle:
@@ -207,6 +213,7 @@ def load(path: str | Path) -> MusicLibraryIndex:
         raise MusicMetadataError("Music library snapshot tracks must be a list")
 
     stats = _empty_stats(rows_scanned=len(tracks))
+    stats["durationToleranceMs"] = duration_tolerance_ms
     grouped: dict[tuple[str, str], list[SnapshotTrack]] = defaultdict(list)
     for raw in tracks:
         if not isinstance(raw, dict):
@@ -271,4 +278,4 @@ def load(path: str | Path) -> MusicLibraryIndex:
     stats["uniqueKeys"] = len(by_key)
     stats["collisionKeys"] = len(collisions)
     stats["available"] = True
-    return MusicLibraryIndex(by_key, collisions, stats)
+    return MusicLibraryIndex(by_key, collisions, stats, duration_tolerance_ms)

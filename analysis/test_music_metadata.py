@@ -45,6 +45,23 @@ class MusicMetadataTests(unittest.TestCase):
         )
         return path
 
+    def test_tolerance_only_relaxes_full_media_duration(self) -> None:
+        path = self.write_snapshot([track(durationMs=180000)])
+        exact = music_metadata.load(path)
+        relaxed = music_metadata.load(path, duration_tolerance_ms=1000)
+        fields = dict(known_artist=None, known_genre=None)
+        for ms in (179000, 181000):
+            self.assertEqual(exact.resolve("Song", "Album", media_duration_ms=ms, **fields)[2], "duration_conflict")
+            self.assertEqual(relaxed.resolve("Song", "Album", media_duration_ms=ms, **fields)[2], "matched")
+        for ms in (178999, 181001):
+            self.assertEqual(relaxed.resolve("Song", "Album", media_duration_ms=ms, **fields)[2], "duration_conflict")
+        self.assertEqual(relaxed.resolve("Song", "Album", play_duration_ms=179999, **fields)[2], "duration_conflict")
+        self.assertEqual(relaxed.resolve("Song", "Album", media_duration_ms=179999,
+                                         known_artist="Other", known_genre=None)[2], "artist_conflict")
+        for invalid in (-1, 1001):
+            with self.assertRaises(music_metadata.MusicMetadataError):
+                music_metadata.load(path, duration_tolerance_ms=invalid)
+
     def test_exact_normalized_match_fills_and_keeps_known(self) -> None:
         index = music_metadata.load(
             self.write_snapshot(

@@ -1065,6 +1065,7 @@ def analyze_export(
     *,
     baseline: bool = False,
     music_library_path: str | os.PathLike[str] | None = None,
+    music_duration_tolerance_ms: int = 0,
     catalog_metadata_path: str | os.PathLike[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a local export and return (handoff_payload, aggregate_report)."""
@@ -1088,7 +1089,9 @@ def analyze_export(
     music_library = None
     if enrich and music_library_path is not None:
         try:
-            music_library = music_metadata.load(music_library_path)
+            music_library = music_metadata.load(
+                music_library_path, duration_tolerance_ms=music_duration_tolerance_ms
+            )
         except music_metadata.MusicMetadataError as exc:
             raise DashboardError(str(exc)) from None
     catalog_metadata = None
@@ -1321,6 +1324,10 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--music-duration-tolerance-ms", type=int, default=0,
+        help="Allow 0–1000 ms difference in full media duration for local Music matches (default 0).",
+    )
+    parser.add_argument(
         "--catalog-metadata",
         default=None,
         metavar="PATH",
@@ -1339,6 +1346,7 @@ def main(argv: list[str] | None = None) -> int:
             args.input,
             enrich=not args.baseline,
             music_library_path=args.music_library,
+            music_duration_tolerance_ms=args.music_duration_tolerance_ms,
             catalog_metadata_path=args.catalog_metadata,
         )
         destination = write_json_atomic(args.output, payload)
