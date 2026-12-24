@@ -74,21 +74,28 @@ struct MetalBarTransition: Equatable {
         let count = toMilliseconds.count
         let itemDuration = duration * (1 - staggerFraction)
         let staggerWindow = duration * staggerFraction
-        var values = [Double](repeating: 0, count: count)
-        for index in 0..<count {
-            let from = fromMilliseconds[index]
-            let to = toMilliseconds[index]
-            if from == to {
-                values[index] = to
-                continue
+        let values: [Double]
+        if fromMilliseconds == toMilliseconds {
+            values = toMilliseconds
+        } else {
+            var interpolated = [Double](repeating: 0, count: count)
+            let staggerDenominator = count > 1 ? Double(count - 1) : 1
+            for index in 0..<count {
+                let from = fromMilliseconds[index]
+                let to = toMilliseconds[index]
+                if from == to {
+                    interpolated[index] = to
+                    continue
+                }
+                let delay = count > 1 ? staggerWindow * Double(index) / staggerDenominator : 0
+                let local = Self.progress(elapsed: elapsed - delay, duration: itemDuration)
+                if local >= 1 {
+                    interpolated[index] = to
+                } else {
+                    interpolated[index] = from + (to - from) * Self.easeOutCubic(local)
+                }
             }
-            let delay = count > 1 ? staggerWindow * Double(index) / Double(count - 1) : 0
-            let local = Self.progress(elapsed: elapsed - delay, duration: itemDuration)
-            if local >= 1 {
-                values[index] = to
-            } else {
-                values[index] = from + (to - from) * Self.easeOutCubic(local)
-            }
+            values = interpolated
         }
 
         let averageProgress = Self.progress(elapsed: elapsed, duration: duration)

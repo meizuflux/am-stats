@@ -87,18 +87,66 @@ struct MetalDonutTransition: Equatable {
         if elapsed <= 0 {
             return MetalDonutTransitionSample(segments: fromSegments, isFinished: false)
         }
+        if fromSegments == toSegments {
+            return MetalDonutTransitionSample(segments: toSegments, isFinished: false)
+        }
 
-        let progress = Self.easeOutCubic(min(max(elapsed / duration, 0), 1))
-        let interpolated = zip(fromSegments, toSegments).map { source, target in
-            if source == target { return target }
-            return MetalDonutSegmentRange(
-                key: target.key,
-                name: target.name,
-                start: source.start + (target.start - source.start) * Float(progress),
-                end: source.end + (target.end - source.end) * Float(progress)
-            )
+        let progress = Float(Self.easeOutCubic(min(max(elapsed / duration, 0), 1)))
+        var interpolated: [MetalDonutSegmentRange] = []
+        interpolated.reserveCapacity(toSegments.count)
+        for index in toSegments.indices {
+            let target = toSegments[index]
+            let source = fromSegments[index]
+            if source == target {
+                interpolated.append(target)
+            } else {
+                interpolated.append(MetalDonutSegmentRange(
+                    key: target.key,
+                    name: target.name,
+                    start: source.start + (target.start - source.start) * progress,
+                    end: source.end + (target.end - source.end) * progress
+                ))
+            }
         }
         return MetalDonutTransitionSample(segments: interpolated, isFinished: false)
+    }
+
+    /// Allocation-free angular hit test matching `sample(at:)` and draw-order precedence.
+    func segmentKey(atAngle angle: Float, at time: TimeInterval) -> String? {
+        let elapsed = time - startTime
+        if elapsed >= duration || duration <= 0 {
+            return Self.firstSegment(in: toSegments, atAngle: angle)
+        }
+        if elapsed <= 0 {
+            return Self.firstSegment(in: fromSegments, atAngle: angle)
+        }
+        let progress = Float(Self.easeOutCubic(min(max(elapsed / duration, 0), 1)))
+        for index in toSegments.indices {
+            let target = toSegments[index]
+            let source = fromSegments[index]
+            let start: Float
+            let end: Float
+            if source == target {
+                start = target.start
+                end = target.end
+            } else {
+                start = source.start + (target.start - source.start) * progress
+                end = source.end + (target.end - source.end) * progress
+            }
+            if end - start > 0.0001, angle >= start, angle <= end {
+                return target.key
+            }
+        }
+        return nil
+    }
+
+    private static func firstSegment(in segments: [MetalDonutSegmentRange], atAngle angle: Float) -> String? {
+        for segment in segments where segment.end - segment.start > 0.0001 {
+            if angle >= segment.start, angle <= segment.end {
+                return segment.key
+            }
+        }
+        return nil
     }
 
     private static func easeOutCubic(_ value: Double) -> Double {
