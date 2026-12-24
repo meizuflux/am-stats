@@ -22,6 +22,7 @@ private enum ExplorerTone {
 // MARK: - Table cells
 
 final class SongListCellView: NSTableCellView {
+    let cover = AlbumArtView(cornerStyle: .rounded(radius: 6))
     static let identifier = NSUserInterfaceItemIdentifier("SongListCellView")
 
     let titleLabel = NSTextField(labelWithString: "")
@@ -54,12 +55,17 @@ final class SongListCellView: NSTableCellView {
         separator.wantsLayer = true
         separator.layer?.backgroundColor = ExplorerTone.hairline.withAlphaComponent(0.5).cgColor
 
-        for view in [titleLabel, artistLabel, metricsLabel, separator] as [NSView] {
+        cover.setAccessibilityElement(false)
+        for view in [cover, titleLabel, artistLabel, metricsLabel, separator] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            cover.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            cover.centerYAnchor.constraint(equalTo: centerYAnchor),
+            cover.widthAnchor.constraint(equalToConstant: 36),
+            cover.heightAnchor.constraint(equalTo: cover.widthAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 9),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: metricsLabel.leadingAnchor, constant: -10),
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
 
@@ -109,7 +115,8 @@ final class SongListCellView: NSTableCellView {
         updateEmphasis()
     }
 
-    func configure(song: SongRecord, sort: SongSort = .plays, isLast: Bool = false) {
+    func configure(song: SongRecord, sort: SongSort = .plays, isLast: Bool = false, covers: CoverLibrary? = nil) {
+        cover.display(using: covers, id: song.id, title: song.title, artist: song.displayArtist)
         songID = song.id
         currentSort = sort
         titleLabel.stringValue = song.title
@@ -345,6 +352,8 @@ final class SongMonthCellView: NSTableCellView {
 // MARK: - Detail
 
 final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableViewDelegate {
+    let cover = AlbumArtView(cornerStyle: .rounded(radius: 8))
+    var covers: CoverLibrary?
     let titleLabel = NSTextField(labelWithString: "")
     let artistLabel = NSTextField(labelWithString: "")
     let summaryLabel = NSTextField(labelWithString: "")
@@ -364,6 +373,15 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     let behaviorCaptionLabel = NSTextField(labelWithString: "")
     let behaviorModeControl = SongBehaviorModeControl()
     let behaviorHeatmapView = SongBehaviorHeatmapView()
+    let openHistoryButton = InsightActionButton(title: "View all history", symbolName: "clock.arrow.circlepath", style: .quiet)
+    var showsOpenHistoryAction = true {
+        didSet {
+            let show = showsOpenHistoryAction && song != nil
+            openHistoryButton.isHidden = !show
+            openHistoryButton.isEnabled = show
+        }
+    }
+    var onOpenHistory: ((SongRecord) -> Void)?
     private let behaviorSection = NSView()
     private var behaviorHeightConstraint: NSLayoutConstraint?
     private var behaviorLegendText = ""
@@ -435,9 +453,23 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         headerStack.alignment = .leading
         headerStack.spacing = 4
         headerStack.translatesAutoresizingMaskIntoConstraints = false
-        for view in [titleLabel, artistLabel, summaryLabel, highlightsRow] as [NSView] {
+        cover.setAccessibilityElement(false)
+        let identity = NSStackView(views: [titleLabel, artistLabel])
+        identity.orientation = .vertical
+        identity.alignment = .leading
+        identity.spacing = 2
+        let heading = NSStackView(views: [cover, identity])
+        heading.alignment = .centerY
+        heading.spacing = 10
+        NSLayoutConstraint.activate([
+            cover.widthAnchor.constraint(equalToConstant: 46),
+            cover.heightAnchor.constraint(equalTo: cover.widthAnchor),
+            titleLabel.widthAnchor.constraint(equalTo: identity.widthAnchor),
+            artistLabel.widthAnchor.constraint(lessThanOrEqualTo: identity.widthAnchor)
+        ])
+        for view in [heading, summaryLabel, highlightsRow] as [NSView] {
             headerStack.addArrangedSubview(view)
-            if view === titleLabel {
+            if view === heading {
                 view.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
             } else {
                 view.widthAnchor.constraint(lessThanOrEqualTo: headerStack.widthAnchor).isActive = true
@@ -445,6 +477,15 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         }
         headerStack.setCustomSpacing(8, after: summaryLabel)
         headerStack.setCustomSpacing(10, after: highlightsRow)
+
+        openHistoryButton.target = self
+        openHistoryButton.action = #selector(openHistoryClicked)
+        openHistoryButton.isHidden = true
+        openHistoryButton.isEnabled = false
+        openHistoryButton.toolTip = "Open this song's all-history detail page"
+        openHistoryButton.setAccessibilityLabel("View all history for selected song")
+        openHistoryButton.setAccessibilityHelp("Opens the all-history detail browser for the selected song without changing search, selection or scroll position.")
+        headerStack.addArrangedSubview(openHistoryButton)
 
         behaviorSummaryLabel.font = InsightType.digits(11.5, .semibold)
         behaviorSummaryLabel.textColor = InsightPalette.graphite
@@ -559,6 +600,11 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
 
     required init?(coder: NSCoder) { fatalError() }
 
+    @objc private func openHistoryClicked() {
+        guard let song else { return }
+        onOpenHistory?(song)
+    }
+
     private func buildTableHeader() {
         tableHeaderRow.translatesAutoresizingMaskIntoConstraints = false
 
@@ -639,12 +685,18 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     func update(song: SongRecord?) {
         let changed = self.song?.id != song?.id
         self.song = song
+        if changed {
+            cover.display(using: covers, id: song?.id, title: song?.title, artist: song?.displayArtist)
+        }
         guard let song else {
             displayedMonths = []
             maxMonthPlays = 0
             peakMonthKey = nil
             placeholderLabel.isHidden = false
             headerStack.isHidden = true
+            openHistoryButton.isHidden = true
+            openHistoryButton.isEnabled = false
+            openHistoryButton.setAccessibilityLabel("View all history for selected song")
             behaviorSection.isHidden = true
             monthsTitleLabel.isHidden = true
             tableHeaderRow.isHidden = true
@@ -665,6 +717,9 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
 
         placeholderLabel.isHidden = true
         headerStack.isHidden = false
+        openHistoryButton.isHidden = !showsOpenHistoryAction
+        openHistoryButton.isEnabled = showsOpenHistoryAction
+        openHistoryButton.setAccessibilityLabel(showsOpenHistoryAction ? "View all history for \(song.title)" : "View all history for selected song")
         titleLabel.stringValue = song.title
         titleLabel.toolTip = song.title
         let artist = song.displayArtist ?? "Artist not listed"
@@ -1004,6 +1059,7 @@ final class SongExplorerTableView: NSTableView {
 final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private(set) var archive: SongsArchive?
     let sourcePath: String?
+    private lazy var covers = CoverLibrary(sourcePath: sourcePath)
     private(set) var index: SongExplorerIndex?
     private var prepared: SongExplorerPreparedData?
     private(set) var query: String = ""
@@ -1017,6 +1073,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: Int = 0
     var onArchiveUpdated: ((SongsArchive?) -> Void)?
+    var onOpenSongHistory: ((SongRecord) -> Void)?
 
     let titleLabel = NSTextField(labelWithString: "Song explorer")
     let countLabel = NSTextField(labelWithString: "")
@@ -1278,8 +1335,11 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             loadingStateView.addSubview(row)
             let minHeight = loadingStateView.heightAnchor.constraint(greaterThanOrEqualToConstant: 260)
             minHeight.priority = .defaultHigh
+            let preferredHeight = loadingStateView.heightAnchor.constraint(equalToConstant: 260)
+            preferredHeight.priority = .defaultHigh
             NSLayoutConstraint.activate([
                 minHeight,
+                preferredHeight,
                 heading.leadingAnchor.constraint(equalTo: loadingStateView.leadingAnchor, constant: 20),
                 heading.topAnchor.constraint(equalTo: loadingStateView.topAnchor, constant: 18),
                 row.centerXAnchor.constraint(equalTo: loadingStateView.centerXAnchor),
@@ -1344,20 +1404,19 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     /// Selects a song by id from the active search results (clearing a search
     /// that hides it), scrolls it into view, and updates the detail pane.
     func selectSong(id: String) {
-        guard hasBuiltContent, let index else { return }
+        guard hasBuiltContent, let index,
+              index.songs.contains(where: { $0.id == id }) else { return }
         if !displayedSongs.contains(where: { $0.id == id }) {
             if !query.isEmpty {
                 query = ""
                 searchField.stringValue = ""
-                if clearSearchButton.isHidden == query.isEmpty { clearSearchButton.isHidden = true }
-                if let prepared {
-                    displayedSongs = prepared.results(query: "", sort: sort)
-                } else {
-                    displayedSongs = index.results(query: "", sort: sort)
-                }
+                clearSearchButton.isHidden = true
+                displayedSongs = results(matching: "", sort: sort)
                 let total = index.songs.count
                 countLabel.stringValue = "\(total) \(total == 1 ? "song" : "songs") · all songs, beyond top 100"
                 listTable.reloadData()
+                listEmptyLabel.isHidden = true
+                listEmptyContainer.isHidden = true
             }
         }
         guard let row = displayedSongs.firstIndex(where: { $0.id == id }) else { return }
@@ -1376,16 +1435,61 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         revealSelectedDetailIfNeeded(animated: true)
     }
 
+    /// Navigates by exact song identity when it exists in the archive, clearing
+    /// a query that would hide it. A nil or absent ID never forces a wrong
+    /// selection; a supplied query instead prefills the explorer search.
+    func select(songID: String? = nil, query requestedQuery: String? = nil) {
+        guard hasBuiltContent, let index else { return }
+        let targetID: String?
+        if let songID, index.songs.contains(where: { $0.id == songID }) {
+            targetID = songID
+        } else if let trimmed = songID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  index.songs.contains(where: { $0.id == trimmed }) {
+            targetID = trimmed
+        } else {
+            targetID = nil
+        }
+        let normalizedQuery = requestedQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let targetID {
+            if let normalizedQuery {
+                let queryKeepsTarget = results(matching: normalizedQuery, sort: sort).contains { $0.id == targetID }
+                if queryKeepsTarget {
+                    setSearchQuery(normalizedQuery)
+                } else if !query.isEmpty {
+                    setSearchQuery("")
+                }
+            }
+            selectSong(id: targetID)
+        } else if let normalizedQuery {
+            setSearchQuery(normalizedQuery)
+        }
+    }
+
+    private func results(matching query: String, sort: SongSort) -> [SongRecord] {
+        if let prepared {
+            return prepared.results(query: query, sort: sort)
+        }
+        guard let index else { return [] }
+        return index.results(query: query, sort: sort)
+    }
+
     private func updateSourceLabel() {
         guard let archive else { return }
-        sourceLabel.stringValue = SongsPresentation.sourceSummary(
+        let throughText = CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through
+        let songLabel = "\(archive.songs.count) \(archive.songs.count == 1 ? "song" : "songs")"
+        let display = "Through \(throughText) · \(songLabel)"
+        let provenance = SongsPresentation.sourceSummary(
             sourcePath: sourcePath,
             through: archive.through,
             songCount: archive.songs.count
         )
+        sourceLabel.stringValue = display
+        sourceLabel.setAccessibilityLabel("Song explorer source: \(provenance)")
         sourceLabel.toolTip = sourcePath.map {
-            "\($0)\n\(SongsArchive.fileName) in the same folder · all songs with monthly plays, skips and time"
-        }
+            "\(provenance)\n\($0)\n\(SongsArchive.fileName) in the same folder · all songs with monthly plays, skips and time"
+        } ?? provenance
     }
 
     private func configureSearchAndSort() {
@@ -1521,6 +1625,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     }
 
     private func buildContent() {
+        detailView.covers = covers
         hasBuiltContent = true
         configureHeader()
         configureSearchAndSort()
@@ -1559,6 +1664,9 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         outliersStrip.onSelectSong = { [weak self] id in
             self?.selectSong(id: id)
         }
+        detailView.onOpenHistory = { [weak self] song in
+            self?.onOpenSongHistory?(song)
+        }
         contentStack.addArrangedSubview(headerRow)
         contentStack.addArrangedSubview(controlsRow)
         contentStack.addArrangedSubview(sourceLabel)
@@ -1594,6 +1702,11 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             searchMin,
             searchField.heightAnchor.constraint(equalToConstant: 28)
         ])
+        // Prefer the card's natural content height inside scroll containers
+        // without preventing a fixed-size host from giving it extra room.
+        let fitBottom = contentStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18)
+        fitBottom.priority = .init(749)
+        fitBottom.isActive = true
     }
 
     private func buildEmptyState() {
@@ -1702,6 +1815,8 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
         let minHeight = emptyStateView.heightAnchor.constraint(greaterThanOrEqualToConstant: 240)
         minHeight.priority = .defaultHigh
+        let preferredHeight = emptyStateView.heightAnchor.constraint(equalToConstant: 248)
+        preferredHeight.priority = .defaultHigh
         emptyStateView.setContentHuggingPriority(.defaultHigh, for: .vertical)
         NSLayoutConstraint.activate([
             emptyStateView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -1709,6 +1824,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             emptyStateView.topAnchor.constraint(equalTo: topAnchor),
             emptyStateView.bottomAnchor.constraint(equalTo: bottomAnchor),
             minHeight,
+            preferredHeight,
 
             topRow.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor, constant: 20),
             topRow.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor, constant: -20),
@@ -1889,7 +2005,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             cell = SongListCellView()
             cell.identifier = SongListCellView.identifier
         }
-        cell.configure(song: displayedSongs[row], sort: sort, isLast: row == displayedSongs.count - 1)
+        cell.configure(song: displayedSongs[row], sort: sort, isLast: row == displayedSongs.count - 1, covers: covers)
         return cell
     }
 

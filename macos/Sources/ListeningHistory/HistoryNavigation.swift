@@ -1,9 +1,8 @@
 import AppKit
 import QuartzCore
 
-/// Top-level sections in the compact collapsible sidebar. Indices 0..5 are
-/// preserved for Overview, Years, Listening eras, Insights, Replay and Statistics;
-/// Discovery sits at index 6.
+/// Top-level sections in the compact collapsible sidebar. Indices 0..7 are
+/// preserved for existing sections; Songs is the dedicated Song Explorer destination.
 enum HistorySection: Int, CaseIterable, Sendable {
     case overview = 0
     case years = 1
@@ -13,6 +12,11 @@ enum HistorySection: Int, CaseIterable, Sendable {
     case statistics = 5
     case discovery = 6
     case library = 7
+    case songs = 8
+
+    static let allCases: [HistorySection] = [
+        .overview, .years, .eras, .insights, .replay, .statistics, .songs, .discovery, .library
+    ]
 
     var isDashboard: Bool { self == .overview || self == .years || self == .eras }
 
@@ -24,6 +28,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .insights: return "Insights"
         case .replay: return "Replay"
         case .statistics: return "Statistics"
+        case .songs: return "Songs"
         case .discovery: return "Discovery"
         case .library: return "Library"
         }
@@ -37,6 +42,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .insights: return "sparkles"
         case .replay: return "play.circle"
         case .statistics: return "chart.bar"
+        case .songs: return "music.note.list"
         case .discovery: return "sparkle.magnifyingglass"
         case .library: return "books.vertical"
         }
@@ -50,6 +56,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .insights: return "Ranked signals and evidence from your Replay archive."
         case .replay: return "Step through listening history as a visual story."
         case .statistics: return "Historical plays, skips and ranked artists and songs."
+        case .songs: return "Search every song and inspect monthly plays, skips and listening patterns."
         case .discovery: return "Find similar songs from session co-listening history."
         case .library: return "Saved library additions, playlists, favorites and listening overlap."
         }
@@ -636,6 +643,8 @@ final class HistoryNavigation: NSView {
 
     func setSidebarCollapsed(_ collapsed: Bool, animated: Bool = true) {
         guard collapsed != isSidebarCollapsed else { return }
+        // Finish the previous expansion before disabling its title constraints.
+        sidebarSettler.settle()
         isSidebarCollapsed = collapsed
         let targetWidth = collapsed ? Self.collapsedWidth : Self.expandedWidth
         let shouldAnimate = animated
@@ -684,7 +693,6 @@ final class HistoryNavigation: NSView {
                     }
                 )
             } else {
-                sidebarSettler.settle()
                 widthConstraint?.constant = targetWidth
                 superview?.layoutSubtreeIfNeeded()
             }
@@ -711,7 +719,6 @@ final class HistoryNavigation: NSView {
                     }
                 )
             } else {
-                sidebarSettler.settle()
                 // Expand width and lay out first, then activate the title
                 // constraints so they never conflict with the collapsed width.
                 widthConstraint?.constant = targetWidth
@@ -756,7 +763,7 @@ final class HistoryNavigation: NSView {
             setPeriods(eras)
             previews.isHidden = periods.isEmpty
             onPeriod?(periods.last)
-        case .insights, .replay, .statistics, .discovery, .library:
+        case .insights, .replay, .statistics, .songs, .discovery, .library:
             setPeriods([])
             previews.isHidden = true
         }

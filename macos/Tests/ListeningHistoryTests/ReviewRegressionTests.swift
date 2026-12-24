@@ -300,8 +300,7 @@ final class ReviewRegressionTests: XCTestCase {
         for width in [708.0, 900.0, 1140.0] {
             let stats = StatisticsView(
                 archive: StatisticsTestSupport.archive(),
-                sourcePath: "/tmp/dashboard.json",
-                songsArchive: songs
+                sourcePath: "/tmp/dashboard.json"
             )
             let (window, _) = InsightTestSupport.host(stats, size: NSSize(width: width, height: 854))
             defer { window.close() }
@@ -311,22 +310,21 @@ final class ReviewRegressionTests: XCTestCase {
             XCTAssertLessThanOrEqual(stats.cardsRow.frame.maxX, stats.document.frame.width + 0.5)
             XCTAssertGreaterThan(stats.artistsCard.frame.width, 200)
 
-            stats.setMode(.songExplorer)
-            stats.layoutSubtreeIfNeeded()
-            XCTAssertFalse(stats.hasAmbiguousLayout, "Song explorer ambiguous at width \(width)")
-            XCTAssertLessThanOrEqual(stats.songExplorer.frame.maxX, stats.document.frame.width + 0.5)
-            XCTAssertGreaterThan(stats.songExplorer.bodyView.bounds.height, 200)
-            stats.setMode(.rankings)
+            let songsView = SongsView(archive: songs, sourcePath: "/tmp/dashboard.json")
+            let (songsWindow, _) = InsightTestSupport.host(songsView, size: NSSize(width: width, height: 854))
+            defer { songsWindow.close() }
+            songsView.layoutSubtreeIfNeeded()
+            songsView.document.layoutSubtreeIfNeeded()
+            XCTAssertFalse(songsView.hasAmbiguousLayout, "Songs destination ambiguous at width \(width)")
+            XCTAssertFalse(songsView.explorer.hasAmbiguousLayout, "Song explorer ambiguous at width \(width)")
+            XCTAssertLessThanOrEqual(songsView.explorer.frame.maxX, songsView.document.frame.width + 0.5)
+            XCTAssertGreaterThan(songsView.explorer.bodyView.bounds.height, 200)
         }
 
-        let asyncStats = StatisticsView(
-            archive: StatisticsTestSupport.archive(),
-            sourcePath: "/tmp/dashboard.json",
-            loadSongsAsync: true
-        )
-        asyncStats.cancelPendingLoads()
-        XCTAssertFalse(asyncStats.songExplorer.isLoading)
-        XCTAssertNil(allSubviews(of: asyncStats.songExplorer).first { $0 is NSProgressIndicator })
+        let asyncSongs = SongsView(prepared: nil, sourcePath: "/tmp/dashboard.json", loadAsync: true)
+        asyncSongs.cancelPendingLoads()
+        XCTAssertFalse(asyncSongs.explorer.isLoading)
+        XCTAssertNil(allSubviews(of: asyncSongs.explorer).first { $0 is NSProgressIndicator })
     }
 
     // MARK: - Contrast tokens

@@ -137,6 +137,150 @@ struct DiscoveryResolvedNeighbor: Equatable, Sendable {
     let score: Double
 }
 
+/// A song from the listening history that was played often but not in the
+/// recent months covered by `songs.json`, matched to its discovery track.
+struct DiscoveryForgottenFavorite: Equatable, Sendable {
+    let track: DiscoveryTrack
+    let totalPlays: Int
+    let totalMilliseconds: Int64
+    let lastPlayedMonth: String
+    let monthsSinceLastPlayed: Int
+}
+
+enum DiscoveryRevisit {
+    static let minimumPlays = 5
+    static let minimumInactiveMonths = 6
+    static let maximumFavorites = 4
+
+    static func monthIndex(_ month: String) -> Int? {
+        let parts = month.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].count == 4, parts[1].count == 2,
+              let year = Int(parts[0]), let monthNumber = Int(parts[1]),
+              (1...12).contains(monthNumber),
+              parts[0].allSatisfy(\.isNumber), parts[1].allSatisfy(\.isNumber) else {
+            return nil
+        }
+        return year * 12 + (monthNumber - 1)
+    }
+
+    /// Selects well-played songs whose latest active month is at least
+    /// `minimumInactiveMonths` before the archive cutoff and that exist with
+    /// neighbors in the discovery graph. Unknown artist credits are never
+    /// matched by title alone.
+    static func forgottenFavorites(
+        from songs: SongsArchive,
+        in archive: DiscoveryArchive,
+        minimumPlays: Int = minimumPlays,
+        minimumInactiveMonths: Int = minimumInactiveMonths,
+        limit: Int = maximumFavorites
+    ) -> [DiscoveryForgottenFavorite] {
+        guard limit > 0, minimumPlays >= 0, minimumInactiveMonths >= 0,
+              let throughIndex = monthIndex(String(songs.through.prefix(7))) else { return [] }
+
+        var tracksByID: [String: DiscoveryTrack] = [:]
+        var tracksByKey: [String: DiscoveryTrack] = [:]
+        for track in archive.tracks {
+            tracksByID[track.id] = track
+            guard let artist = knownArtist(track.artist) else { continue }
+            let key = exactKey(title: track.title, artist: artist)
+            guard let existing = tracksByKey[key] else {
+                tracksByKey[key] = track
+                continue
+            }
+            if isPreferredTrack(track, over: existing) {
+                tracksByKey[key] = track
+            }
+        }
+
+        // Track the latest active month across every SongRecord resolving to
+        // the same discovery track so a recently played duplicate row (even
+        // below minimumPlays) disqualifies older entries from looking forgotten.
+        var resolvedSongs: [(song: SongRecord, track: DiscoveryTrack)] = []
+        var latestByTrackID: [String: (index: Int, month: String)] = [:]
+        for song in songs.songs {
+            guard let artist = knownArtist(song.artist) else { continue }
+            let key = exactKey(title: song.title, artist: artist)
+            let direct = tracksByID[song.id]
+            let track = (direct?.neighbors.isEmpty == false ? direct : nil) ?? tracksByKey[key] ?? direct
+            guard let track, !track.neighbors.isEmpty else { continue }
+
+            var latestMonth: String?
+            var latestIndex: Int?
+            for entry in song.months where entry.plays > 0 || entry.milliseconds > 0 {
+                guard let index = monthIndex(entry.month) else { continue }
+                if let current = latestIndex {
+                    if index < current { continue }
+                    if index == current, entry.month <= (latestMonth ?? "") { continue }
+                }
+                latestIndex = index
+                latestMonth = entry.month
+            }
+            guard let latestIndex, let latestMonth else { continue }
+            if let existing = latestByTrackID[track.id] {
+                if latestIndex > existing.index || (latestIndex == existing.index && latestMonth > existing.month) {
+                    latestByTrackID[track.id] = (latestIndex, latestMonth)
+                }
+            } else {
+                latestByTrackID[track.id] = (latestIndex, latestMonth)
+            }
+            if song.totalPlays >= minimumPlays {
+                resolvedSongs.append((song, track))
+            }
+        }
+
+        var candidates: [DiscoveryForgottenFavorite] = []
+        for (song, track) in resolvedSongs {
+            guard let latest = latestByTrackID[track.id] else { continue }
+            let inactiveMonths = throughIndex - latest.index
+            guard inactiveMonths >= minimumInactiveMonths else { continue }
+            candidates.append(DiscoveryForgottenFavorite(
+                track: track,
+                totalPlays: song.totalPlays,
+                totalMilliseconds: song.totalMilliseconds,
+                lastPlayedMonth: latest.month,
+                monthsSinceLastPlayed: inactiveMonths
+            ))
+        }
+
+        candidates.sort { lhs, rhs in
+            if lhs.totalPlays != rhs.totalPlays { return lhs.totalPlays > rhs.totalPlays }
+            if lhs.totalMilliseconds != rhs.totalMilliseconds { return lhs.totalMilliseconds > rhs.totalMilliseconds }
+            let order = lhs.track.title.localizedCaseInsensitiveCompare(rhs.track.title)
+            if order != .orderedSame { return order == .orderedAscending }
+            return lhs.track.id < rhs.track.id
+        }
+        var result: [DiscoveryForgottenFavorite] = []
+        var seen = Set<String>()
+        for candidate in candidates where seen.insert(candidate.track.id).inserted {
+            result.append(candidate)
+            if result.count == limit { break }
+        }
+        return result
+    }
+
+    private static func knownArtist(_ artist: String?) -> String? {
+        guard let artist = artist?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !artist.isEmpty else { return nil }
+        return artist
+    }
+
+    private static func exactKey(title: String, artist: String) -> String {
+        let foldedTitle = DiscoveryPresentation.normalizedKeyComponent(title)
+        let foldedArtist = DiscoveryPresentation.normalizedKeyComponent(artist)
+        return "artist:\(foldedArtist)|title:\(foldedTitle)"
+    }
+
+    private static func isPreferredTrack(_ lhs: DiscoveryTrack, over rhs: DiscoveryTrack) -> Bool {
+        if lhs.neighbors.count != rhs.neighbors.count { return lhs.neighbors.count > rhs.neighbors.count }
+        let lhsAlbum = lhs.album ?? ""
+        let rhsAlbum = rhs.album ?? ""
+        if (lhsAlbum.isEmpty != rhsAlbum.isEmpty) { return !lhsAlbum.isEmpty }
+        let albumOrder = lhsAlbum.localizedCaseInsensitiveCompare(rhsAlbum)
+        if albumOrder != .orderedSame { return albumOrder == .orderedAscending }
+        return lhs.id < rhs.id
+    }
+}
+
 /// Groups recordings that share the exact same normalized known artist and title.
 /// Tracks with unknown artist credits are never collapsed into a group.
 struct DiscoverySearchGroup: Equatable, Sendable {
@@ -275,7 +419,11 @@ enum DiscoveryPresentation {
     static let similarityExplanation = "Ranked by cosine similarity between listening-history embeddings. Similarity reflects shared listening patterns in this history, not audio or musical resemblance."
 
     static func artistText(_ artist: String?) -> String {
-        artist ?? "Unknown artist"
+        guard let trimmed = artist?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return "Unknown artist"
+        }
+        return trimmed
     }
 
     static func artistAlbumText(artist: String?, album: String?) -> String {
@@ -405,5 +553,28 @@ enum DiscoveryPresentation {
         let tracksText = "\(trackCount) \(trackCount == 1 ? "song" : "songs")"
         let neighborsText = "\(neighborCount) ranked \(neighborCount == 1 ? "link" : "links")"
         return "\(DiscoveryArchive.fileName) beside dashboard.json · \(tracksText) · \(neighborsText)"
+    }
+
+    static let forgottenFavoritesTitle = "Forgotten favorites"
+    static let forgottenFavoritesSubtitle = "Songs you played at least five times but haven't heard in six months or more."
+
+    static func monthLabel(_ month: String) -> String {
+        let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let parts = month.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, let monthNumber = Int(parts[1]),
+              (1...12).contains(monthNumber) else { return month }
+        return "\(names[monthNumber - 1]) \(parts[0])"
+    }
+
+    static func forgottenFavoriteSummary(plays: Int, lastPlayedMonth: String) -> String {
+        let playsText = "\(plays) \(plays == 1 ? "play" : "plays")"
+        return "\(playsText) · last played \(monthLabel(lastPlayedMonth))"
+    }
+
+    static func forgottenFavoriteAccessibilityLabel(_ favorite: DiscoveryForgottenFavorite) -> String {
+        let artist = artistText(favorite.track.artist)
+        let summary = forgottenFavoriteSummary(plays: favorite.totalPlays, lastPlayedMonth: favorite.lastPlayedMonth)
+        return "\(favorite.track.title), \(artist), \(summary). Show similar songs."
     }
 }

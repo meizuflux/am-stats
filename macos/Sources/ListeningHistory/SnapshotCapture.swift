@@ -82,17 +82,23 @@ enum SnapshotCapture {
         let namePrefix = prefix.isEmpty ? "" : "\(prefix)-"
         let originalMinSize = window.minSize
         let originalContentMinSize = window.contentMinSize
+        let originalCollapsed = controller.navigation.isSidebarCollapsed
+        let originalSidebarCallback = controller.navigation.onSidebarCollapsedChanged
+        controller.navigation.onSidebarCollapsedChanged = nil
         window.minSize = .zero
         window.contentMinSize = .zero
         defer {
+            controller.navigation.setSidebarCollapsed(originalCollapsed, animated: false)
+            controller.navigation.onSidebarCollapsedChanged = originalSidebarCallback
             window.minSize = originalMinSize
             window.contentMinSize = originalContentMinSize
         }
 
         controller.prepareForScreenshotCapture()
 
-        func snap(_ name: String, at size: NSSize, section: HistorySection? = nil) throws {
+        func snap(_ name: String, at size: NSSize, section: HistorySection? = nil, collapsed: Bool? = nil) throws {
             if let section { controller.navigation.select(section) }
+            controller.navigation.setSidebarCollapsed(collapsed ?? (size.width <= 708), animated: false)
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
@@ -107,6 +113,7 @@ enum SnapshotCapture {
         }
 
         // Hover tooltip on the overview daily bar chart.
+        controller.navigation.setSidebarCollapsed(false, animated: false)
         controller.navigation.select(.overview)
         window.setContentSize(sizes[0])
         content.layoutSubtreeIfNeeded()
@@ -123,9 +130,7 @@ enum SnapshotCapture {
         }
 
         // Collapsed sidebar at the minimum window size.
-        controller.toggleSidebar(animated: false)
-        try snap("overview-collapsed", at: NSSize(width: 900, height: 660), section: .overview)
-        controller.toggleSidebar(animated: false)
+        try snap("overview-collapsed", at: NSSize(width: 900, height: 660), section: .overview, collapsed: true)
 
         let sections: [(HistorySection, String)] = [
             (.years, "years"),
@@ -141,10 +146,10 @@ enum SnapshotCapture {
             }
         }
 
-        // Statistics Song Explorer tab.
-        controller.navigation.select(.statistics)
-        controller.statisticsView?.setMode(.songExplorer)
+        // Dedicated Songs destination.
+        controller.navigation.select(.songs)
         for size in sizes {
+            controller.navigation.setSidebarCollapsed(size.width <= 708, animated: false)
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
@@ -153,7 +158,6 @@ enum SnapshotCapture {
                 try renderView(content, controller: controller, scale: 2.0, to: file)
             }
         }
-        controller.statisticsView?.setMode(.rankings)
 
         // Replay contained inside the sidebar pane at both breakpoints.
         for size in [sizes[0], sizes[1]] {
@@ -174,6 +178,7 @@ enum SnapshotCapture {
             ?? controller.store.snapshot.peakDay?.isoDay {
             controller.selectDay(targetDay)
             for size in sizes {
+                controller.navigation.setSidebarCollapsed(size.width <= 708, animated: false)
                 window.setContentSize(size)
                 content.layoutSubtreeIfNeeded()
                 content.displayIfNeeded()

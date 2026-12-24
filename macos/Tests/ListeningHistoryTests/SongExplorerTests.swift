@@ -171,7 +171,9 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertTrue(view.detailView.summaryLabel.stringValue.contains("209 plays"))
         XCTAssertEqual(view.detailView.monthsTable.numberOfRows, 2)
         XCTAssertEqual(view.countLabel.stringValue, "150 songs · all songs, beyond top 100")
-        XCTAssertTrue(view.sourceLabel.stringValue.contains("songs.json"))
+        XCTAssertEqual(view.sourceLabel.stringValue, "Through Mar 15, 2024 · 150 songs")
+        XCTAssertFalse(view.sourceLabel.stringValue.contains("songs.json"))
+        XCTAssertTrue(view.sourceLabel.toolTip?.contains("songs.json") == true)
 
         view.setSearchQuery("hidden ensemble")
         XCTAssertEqual(view.query, "hidden ensemble")
@@ -213,40 +215,100 @@ final class SongExplorerViewTests: XCTestCase {
     }
 
     @MainActor
-    func testSearchableBeyondTop100ThroughStatisticsView() throws {
-        let statistics = StatisticsTestSupport.archive()
-        let view = StatisticsView(
-            archive: statistics,
-            sourcePath: "/tmp/dashboard.json",
-            songsArchive: SongTestSupport.archive()
-        )
+    func testSearchableBeyondTop100InOwnSongsDestination() throws {
+        let statistics = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
+        statistics.setSearchQuery("track 149")
+        XCTAssertTrue(statistics.displayedSongs.isEmpty)
+
+        let view = SongsView(archive: SongTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.explorer.displayedSongs.count, 150)
+        XCTAssertEqual(view.explorer.sourceLabel.stringValue, "Through Mar 15, 2024 · 150 songs")
 
-        // Statistics top-100 search stays separate from the song explorer.
-        view.setSearchQuery("track 149")
-        XCTAssertTrue(view.displayedSongs.isEmpty)
-        XCTAssertEqual(view.songExplorer.displayedSongs.count, 150)
-
-        view.songExplorer.setSearchQuery("hidden ensemble")
-        XCTAssertEqual(view.songExplorer.displayedSongs.map(\.id), ["song-145"])
-        XCTAssertEqual(view.songExplorer.detailView.song?.title, "Café Beyond")
+        view.explorer.setSearchQuery("hidden ensemble")
+        XCTAssertEqual(view.explorer.displayedSongs.map(\.id), ["song-145"])
+        XCTAssertEqual(view.explorer.detailView.song?.title, "Café Beyond")
         XCTAssertFalse(view.hasAmbiguousLayout)
     }
 
     @MainActor
+    func testSongsSelectEntryPointPreservesIdentityAndHandlesAbsentIDs() throws {
+        let archive = SongTestSupport.archive()
+        let view = SongsView(archive: archive, sourcePath: "/tmp/dashboard.json")
+        let explorer = view.explorer
+        XCTAssertEqual(explorer.selectedSongID, "song-149")
+
+        // Exact identity wins even alongside a search query.
+        view.select(songID: "song-145", query: "hidden ensemble")
+        XCTAssertEqual(explorer.query, "hidden ensemble")
+        XCTAssertEqual(explorer.displayedSongs.map(\.id), ["song-145"])
+        XCTAssertEqual(explorer.selectedSongID, "song-145")
+        XCTAssertEqual(explorer.detailView.song?.title, "Café Beyond")
+        XCTAssertEqual(explorer.searchField.stringValue, "hidden ensemble")
+
+        // A query that would hide the exact song is cleared so identity is kept.
+        explorer.setSearchQuery("track 001")
+        XCTAssertEqual(explorer.selectedSongID, "song-001")
+        view.select(songID: "song-145", query: "track 001")
+        XCTAssertEqual(explorer.query, "")
+        XCTAssertEqual(explorer.selectedSongID, "song-145")
+        XCTAssertEqual(explorer.detailView.song?.id, "song-145")
+        XCTAssertEqual(explorer.displayedSongs.count, 150)
+        XCTAssertEqual(explorer.searchField.stringValue, "")
+
+        // Nil/missing IDs fall back to the supplied query without selecting a bogus ID.
+        view.select(songID: nil, query: "hidden ensemble")
+        XCTAssertEqual(explorer.query, "hidden ensemble")
+        XCTAssertEqual(explorer.displayedSongs.map(\.id), ["song-145"])
+        XCTAssertEqual(explorer.selectedSongID, "song-145")
+
+        // Selecting an exact song clears an empty-result query and restores the list.
+        explorer.setSearchQuery("no such match")
+        XCTAssertTrue(explorer.displayedSongs.isEmpty)
+        XCTAssertFalse(explorer.listEmptyLabel.isHidden)
+        view.select(songID: "song-145", query: "no such match")
+        XCTAssertEqual(explorer.query, "")
+        XCTAssertEqual(explorer.selectedSongID, "song-145")
+        XCTAssertTrue(explorer.listEmptyLabel.isHidden)
+        XCTAssertEqual(explorer.searchField.stringValue, "")
+
+        view.select(songID: "missing-song", query: "track 001")
+        XCTAssertEqual(explorer.query, "track 001")
+        XCTAssertEqual(explorer.displayedSongs.map(\.id), ["song-001"])
+        XCTAssertEqual(explorer.selectedSongID, "song-001")
+        XCTAssertEqual(explorer.detailView.song?.id, "song-001")
+
+        // Absent IDs with no query leave the current search and selection untouched.
+        view.select(songID: "missing-song")
+        explorer.selectSong(id: "missing-song")
+        XCTAssertEqual(explorer.query, "track 001")
+        XCTAssertEqual(explorer.selectedSongID, "song-001")
+        XCTAssertEqual(explorer.detailView.song?.id, "song-001")
+
+        // Same exact identity keeps the selected detail model intact.
+        let selectedSong = explorer.detailView.song
+        view.select(songID: "song-001")
+        XCTAssertEqual(explorer.selectedSongID, "song-001")
+        XCTAssertTrue(explorer.detailView.song == selectedSong)
+
+        // No loaded archive is a safe no-op.
+        let missing = SongsView(archive: nil, sourcePath: nil)
+        missing.select(songID: "song-145", query: "hidden ensemble")
+        XCTAssertNil(missing.explorer.selectedSongID)
+        XCTAssertEqual(missing.explorer.query, "")
+    }
+
+    @MainActor
     func testMissingSongHistoryShowsOnlySongsEmptyState() throws {
-        let view = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: nil)
+        let view = SongsView(archive: nil, sourcePath: nil)
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
 
-        // Statistics remains usable while the song explorer explains its own gap.
-        XCTAssertNil(view.missingStateView)
-        XCTAssertEqual(view.artistsCard.rows.count, 3)
-        let explorer = view.songExplorer
-        XCTAssertNil(explorer.archive)
+        XCTAssertNil(view.explorer.archive)
+        let explorer = view.explorer
         XCTAssertEqual(explorer.emptyStateTitleLabel.stringValue, "Song history not found")
         XCTAssertTrue(explorer.emptyStateMessageLabel.stringValue.contains("songs.json"))
         XCTAssertTrue(explorer.emptyStateMessageLabel.stringValue.contains("schema version 1"))
@@ -273,18 +335,50 @@ final class SongExplorerViewTests: XCTestCase {
     }
 
     @MainActor
+    func testSongsSectionNavigationUsesDedicatedViewAndCachesIt() async throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory(replay: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try SongTestSupport.write(SongTestSupport.archive(), to: dir)
+        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        XCTAssertNil(store.loadError)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        let nav = controller.navigation
+        content.layoutSubtreeIfNeeded()
+
+        nav.select(.songs)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .songs)
+        XCTAssertEqual(nav.currentSection, .songs)
+        XCTAssertNil(controller.statisticsView)
+        let songsView = try XCTUnwrap(controller.songsView)
+        XCTAssertFalse(songsView.scrollView.isHidden)
+        let deadline = Date().addingTimeInterval(3)
+        while songsView.explorer.displayedSongs.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(songsView.explorer.displayedSongs.count, 150)
+        XCTAssertFalse(songsView.hasAmbiguousLayout)
+
+        nav.select(.statistics)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertTrue(songsView.scrollView.isHidden || songsView.superview?.isHidden == true)
+        nav.select(.songs)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertTrue(controller.songsView === songsView, "Songs destination should be cached across section switches")
+    }
+
+    @MainActor
     func testAdaptiveLayoutsAtNarrowAndWideWidths() throws {
-        let view = StatisticsView(
-            archive: StatisticsTestSupport.archive(),
-            sourcePath: "/tmp/dashboard.json",
-            songsArchive: SongTestSupport.archive()
-        )
-        view.setMode(.songExplorer)
+        let view = SongsView(archive: SongTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
 
-        let explorer = view.songExplorer
+        let explorer = view.explorer
         XCTAssertTrue(explorer.bodyView.isCompact)
         XCTAssertEqual(explorer.bodyView.bounds.height, SongExplorerBodyView.compactHeight, accuracy: 1)
         let detailRect = explorer.detailView.convert(explorer.detailView.bounds, to: explorer.bodyView)

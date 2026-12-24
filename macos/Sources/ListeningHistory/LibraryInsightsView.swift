@@ -397,6 +397,7 @@ final class LibraryArtistRowView: NSView {
     let nameLabel = NSTextField(labelWithString: "")
     let durationLabel = NSTextField(labelWithString: "")
     let bar = LibraryBarView()
+    var onOpen: (() -> Void)?
 
     init(rank: Int, name: String, milliseconds: Int, maxMilliseconds: Int) {
         super.init(frame: .zero)
@@ -459,12 +460,34 @@ final class LibraryArtistRowView: NSView {
 
         let summary = "Top library artist \(rank), \(name), \(duration) listened"
         setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
+        setAccessibilityRole(.button)
         setAccessibilityLabel(summary)
+        setAccessibilityHelp("Opens artist detail page")
         toolTip = summary
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseDown(with event: NSEvent) {
+        if let onOpen {
+            onOpen()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onOpen else { return super.accessibilityPerformPress() }
+        onOpen()
+        return true
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if onOpen != nil {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
 }
 
 @MainActor
@@ -941,6 +964,7 @@ final class LibraryInsightsView: NSView {
     let sourcePath: String?
     private(set) var insights: LibraryInsights?
     let missingStateView: LibraryMissingStateView?
+    var onOpenArtistDetail: ((String) -> Void)?
 
     let scrollView = NSScrollView()
     let document = FlippedView()
@@ -1856,6 +1880,7 @@ final class LibraryInsightsView: NSView {
         for (index, artist) in artists.enumerated() {
             let row = LibraryArtistRowView(rank: index + 1, name: artist.name,
                                            milliseconds: artist.listenedMs, maxMilliseconds: maxMs)
+            row.onOpen = { [weak self] in self?.onOpenArtistDetail?(artist.name) }
             addFullWidth(row, to: topArtistsStack)
             topArtistRows.append(row)
         }
@@ -2005,7 +2030,9 @@ final class LibraryInsightsView: NSView {
         let hasLimitations = !limitationsStack.arrangedSubviews.isEmpty
         setVisible(limitationsStack, hasLimitations)
         setVisible(limitationsEmptyLabel, !hasLimitations)
-        sourceLabel.stringValue = LibraryInsightsPresentation.sourceSummary(throughDate: insights.throughDate)
-        sourceLabel.toolTip = sourceLabel.stringValue
+        let through = insights.throughDate.map { LibraryInsightsPresentation.formatDate($0) } ?? "unknown date"
+        sourceLabel.stringValue = "Through \(through)"
+        sourceLabel.toolTip = LibraryInsightsPresentation.sourceSummary(throughDate: insights.throughDate)
+        sourceLabel.setAccessibilityLabel("Library insights source: \(LibraryInsightsPresentation.sourceSummary(throughDate: insights.throughDate))")
     }
 }

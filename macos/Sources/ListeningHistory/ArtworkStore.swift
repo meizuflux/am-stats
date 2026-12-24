@@ -188,10 +188,17 @@ final class ArtworkStore: @unchecked Sendable {
     private let cache: BoundedArtworkCache
     private let dataLoader: @Sendable (URL) throws -> Data
 
+    /// Returns the shared artwork directory beside a dashboard snapshot (independent of generation UUID).
+    static func artworkRootURL(beside snapshotURL: URL) -> URL {
+        let directory = snapshotURL.deletingLastPathComponent()
+        let root = SnapshotGeneration.isGeneration(directory)
+            ? directory.deletingLastPathComponent().deletingLastPathComponent() : directory
+        return root.appendingPathComponent("artwork", isDirectory: true)
+    }
+
     /// Returns the manifest location beside a dashboard snapshot.
     static func manifestURL(beside snapshotURL: URL) -> URL {
-        snapshotURL.deletingLastPathComponent()
-            .appendingPathComponent(manifestRelativePath, isDirectory: false)
+        artworkRootURL(beside: snapshotURL).appendingPathComponent("manifest.json", isDirectory: false)
     }
 
     /// Loads a store beside `dashboard.json`; returns `nil` when absent or invalid.
@@ -308,6 +315,10 @@ final class ArtworkStore: @unchecked Sendable {
 
     func cachedImage(for entryID: String) -> NSImage? {
         cache.get(entryID)
+    }
+
+    func prepareImage(for entry: ArtworkEntry) async {
+        _ = await loadImage(for: entry)
     }
 
     /// Loads and caches an image off the main thread; cancellation returns nil

@@ -150,6 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         let settings = AppSettings.shared
         store.setRange(settings.defaultRange)
+        ArtworkFetchPolicy.setImportInProgress(false)
         currentImportRunner?.cancel()
         currentImportRunner = nil
         currentImportJob = nil
@@ -212,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func showWelcome(error: String?) {
+        ArtworkFetchPolicy.setImportInProgress(false)
         currentImportRunner?.cancel()
         currentImportRunner = nil
         currentImportJob = nil
@@ -224,6 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.onOpenRecent = { [weak self] source in self?.openRecentSource(source) }
         view.onDropExportFolder = { [weak self] url in self?.handleImportFolder(url) }
         view.onDropSnapshot = { [weak self] url in self?.openSnapshotFromUser(url) }
+        view.setFetchArtworkEnabled(AppSettings.shared.fetchMissingArtworkFromApple)
+        view.onToggleFetchArtwork = { enabled in AppSettings.shared.fetchMissingArtworkFromApple = enabled }
         view.setUseExistingLocalAvailable(existingLocalDashboardExists())
         view.setRecentSources(recentStore.load())
         if let error, !error.isEmpty {
@@ -318,10 +322,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.onBackToWelcome = { [weak self] in self?.showWelcome(error: nil) }
         view.onOpenFolder = { [weak self] in self?.revealDataFolder(nil) }
         view.onOpenDashboard = { [weak self] in self?.openDashboardIfPossible() }
+        view.setFetchArtworkEnabled(AppSettings.shared.fetchMissingArtworkFromApple)
+        view.onToggleFetchArtwork = { enabled in AppSettings.shared.fetchMissingArtworkFromApple = enabled }
         importView = view
         welcomeView = nil
         showOnboarding(view: view, title: "Import Listening History")
 
+        ArtworkFetchPolicy.setImportInProgress(true)
         let runner = ProcessImportRunner()
         currentImportRunner = runner
         let job = ImportJob(input: input, dataDir: dataDir, skipDiscovery: options.skipDiscovery)
@@ -375,6 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func finishImport(_ result: Result<URL, ImportFailure>, input: URL, dataDir: URL) {
+        ArtworkFetchPolicy.setImportInProgress(false)
         currentImportRunner = nil
         switch result {
         case .success(let dashboardURL):
@@ -652,6 +660,7 @@ if let parseError = options.parseError {
 }
 
 if options.verify {
+    ArtworkFetchPolicy.setProcessDisabled(true)
     DarkAppearance.apply(to: NSApplication.shared)
     let snapshotURL: URL
     do {
@@ -719,6 +728,7 @@ if options.verify {
 }
 
 if let captureDir = options.captureDir {
+    ArtworkFetchPolicy.setProcessDisabled(true)
     let snapshotURL: URL
     do {
         snapshotURL = try runImportPipelineHeadless(options: options, force: false, toStdout: false)
@@ -746,6 +756,7 @@ if let captureDir = options.captureDir {
 }
 
 if options.importOnly {
+    ArtworkFetchPolicy.setProcessDisabled(true)
     do {
         let dashboard = try runImportPipelineHeadless(options: options, force: true, toStdout: true)
         writeStdoutLine("Import complete. Dashboard validated at \(dashboard.path)")

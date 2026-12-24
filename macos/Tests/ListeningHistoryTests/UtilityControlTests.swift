@@ -512,7 +512,7 @@ final class UtilityControlTests: XCTestCase {
         content.layoutSubtreeIfNeeded()
         let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
         let reset = resetButton(in: content)
-        let artist = try XCTUnwrap(nav.artist as? ArtistSearchComboBox)
+        let artist = nav.artist
 
         for control in [range as NSView, reset as NSView, artist as NSView] {
             let point = control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: content)
@@ -544,7 +544,7 @@ final class UtilityControlTests: XCTestCase {
             window.close()
             try? FileManager.default.removeItem(at: dir)
         }
-        let artist = try XCTUnwrap(nav.artist as? ArtistSearchComboBox)
+        let artist = nav.artist
         let ranked = controller.store.snapshot.rankedArtists
         XCTAssertFalse(ranked.isEmpty)
         XCTAssertEqual(artist.numberOfItems, ranked.count)
@@ -553,7 +553,7 @@ final class UtilityControlTests: XCTestCase {
         XCTAssertEqual(artist.accessibilityLabel(), "Find artist in this period")
         XCTAssertNotNil(artist.accessibilityHelp())
         XCTAssertTrue(artist.accessibilityHelp()?.contains("Return selects a match") == true)
-        XCTAssertEqual(artist.accessibilityValue() as? String, "")
+        XCTAssertEqual(artist.accessibilityValue(), "")
         XCTAssertTrue(artist.isBordered == false)
         XCTAssertFalse(artist.drawsBackground)
         XCTAssertEqual(artist.focusRingType, .none)
@@ -566,7 +566,7 @@ final class UtilityControlTests: XCTestCase {
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.store.selectedArtistIndex, target.index)
         XCTAssertEqual(artist.stringValue, target.name)
-        XCTAssertEqual(artist.accessibilityValue() as? String, target.name)
+        XCTAssertEqual(artist.accessibilityValue(), target.name)
         XCTAssertNotNil(artist.clearRect)
         // Filtering reaches the snapshot and shows the chip.
         XCTAssertEqual(controller.store.snapshot.selectedArtist, target.name)
@@ -610,11 +610,11 @@ final class UtilityControlTests: XCTestCase {
     func testStatisticsAndSongExplorerSortControlsUseCustomDarkSegmentedControl() throws {
         _ = NSApplication.shared
         let statistics = StatisticsTestSupport.archive()
-        let view = StatisticsView(archive: statistics, sourcePath: "/tmp/dashboard.json", songsArchive: SongTestSupport.archive())
+        let view = StatisticsView(archive: statistics, sourcePath: "/tmp/dashboard.json")
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
-        let sort = try XCTUnwrap(view.sortControl as? UtilityRangeControl)
+        let sort = view.sortControl
         XCTAssertEqual(sort.labels, StatisticsSort.allCases.map(\.title))
         XCTAssertEqual(sort.selectedSegment, StatisticsSort.plays.rawValue)
         XCTAssertEqual(sort.accessibilityRole(), .group)
@@ -628,7 +628,7 @@ final class UtilityControlTests: XCTestCase {
         let (songWindow, _) = InsightTestSupport.host(explorer, size: NSSize(width: 1140, height: 854))
         defer { songWindow.close() }
         explorer.layoutSubtreeIfNeeded()
-        let songSort = try XCTUnwrap(explorer.sortControl as? UtilityRangeControl)
+        let songSort = explorer.sortControl
         XCTAssertEqual(songSort.labels, SongSort.allCases.map(\.title))
         XCTAssertEqual(songSort.selectedSegment, SongSort.plays.rawValue)
         XCTAssertEqual(songSort.accessibilityLabel(), "Sort all songs")
@@ -769,7 +769,7 @@ final class UtilityControlTests: XCTestCase {
         window.minSize = .zero
         defer { window.minSize = originalMin }
         let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
-        let artist = try XCTUnwrap(nav.artist as? ArtistSearchComboBox)
+        let artist = nav.artist
 
         func capture(_ name: String, size: NSSize) throws {
             window.setContentSize(size)

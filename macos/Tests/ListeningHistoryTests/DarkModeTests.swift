@@ -131,7 +131,12 @@ final class DarkModeTests: XCTestCase {
 
         XCTAssertEqual(
             AppSettings.Key.all,
-            [AppSettings.Key.defaultRange, AppSettings.Key.reduceMotionPolicy, AppSettings.Key.startWithSidebarCollapsed]
+            [
+                AppSettings.Key.defaultRange,
+                AppSettings.Key.reduceMotionPolicy,
+                AppSettings.Key.startWithSidebarCollapsed,
+                AppSettings.Key.fetchMissingArtworkFromApple
+            ]
         )
         XCTAssertFalse(AppSettings.Key.all.contains("amstats.settings.appearance"))
         XCTAssertFalse(AppSettings.Key.all.contains { $0.lowercased().contains("appearance") })
@@ -142,14 +147,17 @@ final class DarkModeTests: XCTestCase {
         settings.defaultRange = .days90
         settings.reduceMotionPolicy = .alwaysReduce
         settings.startWithSidebarCollapsed = true
+        settings.fetchMissingArtworkFromApple = false
         XCTAssertEqual(AppSettings(defaults: defaults).defaultRange, .days90)
         XCTAssertEqual(AppSettings(defaults: defaults).reduceMotionPolicy, .alwaysReduce)
         XCTAssertTrue(AppSettings(defaults: defaults).startWithSidebarCollapsed)
+        XCTAssertFalse(AppSettings(defaults: defaults).fetchMissingArtworkFromApple)
 
         settings.resetToDefaults()
         XCTAssertEqual(settings.defaultRange, AppSettings.fallbackDefaultRange)
         XCTAssertEqual(settings.reduceMotionPolicy, AppSettings.fallbackReduceMotionPolicy)
         XCTAssertFalse(settings.startWithSidebarCollapsed)
+        XCTAssertTrue(settings.fetchMissingArtworkFromApple)
         XCTAssertNil(defaults.object(forKey: "amstats.settings.appearance"))
     }
 

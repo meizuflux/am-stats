@@ -44,6 +44,12 @@ enum DiscoveryTestSupport {
     static func writeRaw(_ string: String, to dir: URL) throws {
         try Data(string.utf8).write(to: dir.appendingPathComponent("discovery.json"))
     }
+
+    static func writeSongs(_ archive: SongsArchive, to dir: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(archive).write(to: dir.appendingPathComponent("songs.json"))
+    }
 }
 
 final class DiscoveryModelTests: XCTestCase {
@@ -207,6 +213,109 @@ final class DiscoveryModelTests: XCTestCase {
         XCTAssertEqual(unknownGroups.count, 3)
         XCTAssertTrue(unknownGroups.allSatisfy { !$0.isGrouped })
     }
+
+    func testForgottenFavoritesSelectsInactiveWellPlayedLinkedSongs() {
+        let archive = DiscoveryArchive(schemaVersion: 1, tracks: [
+            DiscoveryTrack(id: "t1", title: "Old Favorite", artist: "Artist One", neighbors: [
+                DiscoveryNeighbor(id: "n1", score: 0.8)
+            ]),
+            DiscoveryTrack(id: "t2", title: "Five Months", artist: "Artist Two", neighbors: [
+                DiscoveryNeighbor(id: "n1", score: 0.8)
+            ]),
+            DiscoveryTrack(id: "t3", title: "Six Months", artist: "Artist Three", neighbors: [
+                DiscoveryNeighbor(id: "n1", score: 0.8)
+            ]),
+            DiscoveryTrack(id: "t4", title: "Unknown Credit", artist: nil, neighbors: [
+                DiscoveryNeighbor(id: "n1", score: 0.8)
+            ]),
+            DiscoveryTrack(id: "t5", title: "No Links", artist: "Artist Five", neighbors: []),
+            DiscoveryTrack(id: "t6", title: "Split Plays", artist: "Artist Six", neighbors: [
+                DiscoveryNeighbor(id: "n1", score: 0.8)
+            ]),
+            DiscoveryTrack(id: "n1", title: "Bridge", artist: "Artist One", neighbors: [])
+        ])
+        let songs = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
+            SongRecord(id: "s1", title: "Old Favorite", artist: "Artist One", months: [
+                SongMonth(month: "2023-08", plays: 10, skips: 0, milliseconds: 1_000)
+            ]),
+            SongRecord(id: "s2", title: "Five Months", artist: "Artist Two", months: [
+                SongMonth(month: "2023-10", plays: 20, skips: 0, milliseconds: 2_000)
+            ]),
+            SongRecord(id: "s3", title: "Six Months", artist: "Artist Three", months: [
+                SongMonth(month: "2023-09", plays: 15, skips: 0, milliseconds: 1_500)
+            ]),
+            SongRecord(id: "s4", title: "Unknown Credit", artist: nil, months: [
+                SongMonth(month: "2022-01", plays: 50, skips: 0, milliseconds: 5_000)
+            ]),
+            SongRecord(id: "s5", title: "No Links", artist: "Artist Five", months: [
+                SongMonth(month: "2022-01", plays: 50, skips: 0, milliseconds: 5_000)
+            ]),
+            SongRecord(id: "s6", title: "Split Plays", artist: "Artist Six", months: [
+                SongMonth(month: "2023-05", plays: 2, skips: 0, milliseconds: 500),
+                SongMonth(month: "2023-06", plays: 3, skips: 0, milliseconds: 500)
+            ]),
+            SongRecord(id: "s7", title: "Old Favorite", artist: "Artist One", months: [
+                SongMonth(month: "2023-01", plays: 4, skips: 0, milliseconds: 400)
+            ])
+        ])
+
+        let selected = DiscoveryRevisit.forgottenFavorites(from: songs, in: archive)
+        XCTAssertEqual(selected.map(\.track.id), ["t3", "t1", "t6"])
+        XCTAssertEqual(selected.map(\.totalPlays), [15, 10, 5])
+        XCTAssertEqual(selected.map(\.lastPlayedMonth), ["2023-09", "2023-08", "2023-06"])
+        XCTAssertEqual(selected.map(\.monthsSinceLastPlayed), [6, 7, 9])
+        // Duplicate normalized key maps to one track and respects the limit.
+        XCTAssertEqual(DiscoveryRevisit.forgottenFavorites(from: songs, in: archive, limit: 2).map(\.track.id), ["t3", "t1"])
+        XCTAssertEqual(DiscoveryRevisit.forgottenFavorites(from: songs, in: archive, limit: 0).count, 0)
+        // Relaxing the inactive window includes the five-month song.
+        XCTAssertEqual(
+            DiscoveryRevisit.forgottenFavorites(from: songs, in: archive, minimumInactiveMonths: 5).map(\.track.id),
+            ["t2", "t3", "t1", "t6"]
+        )
+        XCTAssertNil(DiscoveryRevisit.monthIndex("2024-13"))
+        XCTAssertNil(DiscoveryRevisit.monthIndex("24-03"))
+
+        // A recently played duplicate row (even below minimumPlays) must disqualify the track.
+        let withRecentDuplicate = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: songs.songs + [
+            SongRecord(id: "s8", title: "Old Favorite", artist: "Artist One", months: [
+                SongMonth(month: "2024-02", plays: 1, skips: 0, milliseconds: 500)
+            ])
+        ])
+        XCTAssertEqual(
+            DiscoveryRevisit.forgottenFavorites(from: withRecentDuplicate, in: archive).map(\.track.id),
+            ["t3", "t6"]
+        )
+    }
+
+    func testForgottenFavoritePresentationSummaries() {
+        let favorite = DiscoveryForgottenFavorite(
+            track: DiscoveryTrack(id: "a", title: "Neon Harbor", artist: "Aurora Lane", neighbors: []),
+            totalPlays: 12,
+            totalMilliseconds: 1_000,
+            lastPlayedMonth: "2023-08",
+            monthsSinceLastPlayed: 7
+        )
+        XCTAssertEqual(DiscoveryPresentation.monthLabel("2023-08"), "Aug 2023")
+        XCTAssertEqual(DiscoveryPresentation.monthLabel("bad"), "bad")
+        XCTAssertEqual(DiscoveryPresentation.forgottenFavoriteSummary(plays: 12, lastPlayedMonth: "2023-08"),
+                       "12 plays · last played Aug 2023")
+        XCTAssertEqual(DiscoveryPresentation.forgottenFavoriteSummary(plays: 1, lastPlayedMonth: "2023-08"),
+                       "1 play · last played Aug 2023")
+        let label = DiscoveryPresentation.forgottenFavoriteAccessibilityLabel(favorite)
+        XCTAssertTrue(label.contains("Neon Harbor"))
+        XCTAssertTrue(label.contains("Aurora Lane"))
+        XCTAssertTrue(label.contains("12 plays"))
+        XCTAssertTrue(label.contains("Aug 2023"))
+        let blankArtist = DiscoveryForgottenFavorite(
+            track: DiscoveryTrack(id: "b", title: "Untitled", artist: "   ", neighbors: []),
+            totalPlays: 6,
+            totalMilliseconds: 1_000,
+            lastPlayedMonth: "2023-06",
+            monthsSinceLastPlayed: 9
+        )
+        XCTAssertTrue(DiscoveryPresentation.forgottenFavoriteAccessibilityLabel(blankArtist).contains("Unknown artist"))
+        XCTAssertEqual(DiscoveryPresentation.artistText("   "), "Unknown artist")
+    }
 }
 
 final class DiscoveryViewTests: XCTestCase {
@@ -247,14 +356,23 @@ final class DiscoveryViewTests: XCTestCase {
         XCTAssertNotNil(view.archive)
         XCTAssertNil(view.selectedSeed)
         XCTAssertTrue(view.seedResultsStack.isHidden)
+        XCTAssertTrue(view.seedResultsLabel.isHidden)
+        XCTAssertEqual(view.seedResultsLabel.stringValue, "")
+        XCTAssertTrue(view.seedCard.isHidden)
+        XCTAssertTrue(view.seedTitleLabel.stringValue.isEmpty)
+        XCTAssertTrue(view.seedArtistLabel.stringValue.isEmpty)
+        XCTAssertTrue(view.seedSummaryLabel.stringValue.isEmpty)
         XCTAssertTrue(view.neighborsStack.isHidden)
         XCTAssertFalse(view.neighborsEmptyLabel.isHidden)
-        XCTAssertTrue(view.neighborsEmptyLabel.stringValue.contains("Choose a seed song"))
-        XCTAssertEqual(view.seedTitleLabel.stringValue, "No seed selected")
+        XCTAssertEqual(view.neighborsEmptyLabel.stringValue, "Search for a song above to see similar songs.")
+        XCTAssertTrue(view.neighborsCountLabel.isHidden)
+        XCTAssertEqual(view.neighborsCountLabel.stringValue, "")
         XCTAssertTrue(view.seedBadge.isHidden)
-        XCTAssertEqual(view.explanationLabel.stringValue, DiscoveryPresentation.similarityExplanation)
-        XCTAssertTrue(view.explanationLabel.stringValue.contains("cosine similarity"))
+        XCTAssertEqual(view.explanationLabel.stringValue, "Similarity reflects shared listening patterns in your history, not audio or musical resemblance.")
+        XCTAssertTrue(view.explanationLabel.stringValue.contains("shared listening patterns"))
         XCTAssertTrue(view.explanationLabel.stringValue.contains("not audio"))
+        XCTAssertFalse(view.explanationLabel.stringValue.localizedCaseInsensitiveContains("cosine"))
+        XCTAssertFalse(view.explanationLabel.stringValue.localizedCaseInsensitiveContains("embedding"))
 
         view.setSearchQuery("aurora")
         XCTAssertEqual(view.searchQuery, "aurora")
@@ -265,6 +383,7 @@ final class DiscoveryViewTests: XCTestCase {
         XCTAssertEqual(view.seedButtons.count, 2)
         XCTAssertEqual(view.seedButtons[0].track.id, "a")
         XCTAssertTrue(view.seedResultsLabel.stringValue.contains("2 matches"))
+        XCTAssertFalse(view.seedResultsLabel.stringValue.localizedCaseInsensitiveContains("seed"))
         XCTAssertTrue(view.seedButtons[0].accessibilityLabel()?.contains("Neon Harbor") ?? false)
         XCTAssertTrue(view.seedButtons[0].accessibilityLabel()?.contains("Aurora Lane") ?? false)
 
@@ -272,6 +391,7 @@ final class DiscoveryViewTests: XCTestCase {
         view.seedButtons[0].performClick(nil)
         XCTAssertEqual(view.selectedSeedID, "a")
         XCTAssertEqual(view.selectedSeed?.title, "Neon Harbor")
+        XCTAssertFalse(view.seedCard.isHidden)
         XCTAssertEqual(view.seedTitleLabel.stringValue, "Neon Harbor")
         XCTAssertEqual(view.seedArtistLabel.stringValue, "Aurora Lane")
         XCTAssertFalse(view.seedBadge.isHidden)
@@ -321,16 +441,78 @@ final class DiscoveryViewTests: XCTestCase {
         XCTAssertEqual(view.searchQuery, "")
         XCTAssertTrue(view.seedResults.isEmpty)
         XCTAssertTrue(view.seedResultsStack.isHidden)
-        XCTAssertTrue(view.seedResultsLabel.stringValue.contains("Type a song title or artist"))
+        XCTAssertTrue(view.seedResultsLabel.isHidden)
+        XCTAssertEqual(view.seedResultsLabel.stringValue, "")
         XCTAssertEqual(view.selectedSeedID, "d")
 
-        // No match state is distinct from no seed selected.
+        // No match state is distinct from no selection and avoids internal filenames.
         view.setSearchQuery("zzzz")
         XCTAssertTrue(view.seedResults.isEmpty)
         XCTAssertTrue(view.seedResultsStack.isHidden)
-        XCTAssertTrue(view.seedResultsLabel.stringValue.contains("No songs in discovery.json match"))
+        XCTAssertFalse(view.seedResultsLabel.isHidden)
+        XCTAssertTrue(view.seedResultsLabel.stringValue.contains("No songs match"))
+        XCTAssertFalse(view.seedResultsLabel.stringValue.contains("discovery.json"))
+        XCTAssertFalse(view.seedResultsLabel.stringValue.localizedCaseInsensitiveContains("seed"))
         view.selectSeed(id: "not-a-track")
         XCTAssertEqual(view.selectedSeedID, "d")
+    }
+
+    @MainActor
+    func testInitialEmptyStateHidesSelectedCardAndUsesPlainInstructions() throws {
+        let dir = try DiscoveryTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let view = DiscoveryView(snapshotPath: dir.appendingPathComponent("dashboard.json").path)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(view.seedCard.isHidden)
+        XCTAssertTrue(view.seedTitleLabel.stringValue.isEmpty)
+        XCTAssertTrue(view.seedArtistLabel.stringValue.isEmpty)
+        XCTAssertTrue(view.seedSummaryLabel.stringValue.isEmpty)
+        XCTAssertTrue(view.seedBadge.isHidden)
+        XCTAssertTrue(view.neighborsStack.isHidden)
+        XCTAssertFalse(view.neighborsEmptyLabel.isHidden)
+        XCTAssertEqual(view.neighborsEmptyLabel.stringValue, "Search for a song above to see similar songs.")
+        XCTAssertTrue(view.neighborsCountLabel.isHidden)
+        XCTAssertEqual(view.neighborsCountLabel.stringValue, "")
+        XCTAssertTrue(view.seedResultsStack.isHidden)
+        XCTAssertTrue(view.seedResultsLabel.isHidden)
+        XCTAssertEqual(view.seedResultsLabel.stringValue, "")
+        XCTAssertEqual(view.searchField.placeholderString, "Search songs or artists")
+        XCTAssertEqual(view.searchField.accessibilityLabel(), "Search songs or artists")
+        XCTAssertEqual(view.sourceLabel.stringValue, "4 songs · 7 ranked links")
+        XCTAssertFalse(view.sourceLabel.stringValue.contains("discovery.json"))
+        XCTAssertTrue(view.sourceLabel.toolTip?.contains("discovery.json") == true)
+        XCTAssertTrue((view.sourceLabel.accessibilityLabel() ?? "").contains("discovery.json"))
+        XCTAssertEqual(view.explanationLabel.stringValue, "Similarity reflects shared listening patterns in your history, not audio or musical resemblance.")
+        XCTAssertFalse(view.explanationLabel.stringValue.localizedCaseInsensitiveContains("cosine"))
+        XCTAssertFalse(view.explanationLabel.stringValue.localizedCaseInsensitiveContains("embedding"))
+
+        let normalCopy = [
+            view.neighborsEmptyLabel.stringValue,
+            view.explanationLabel.stringValue,
+            view.searchField.placeholderString ?? "",
+            view.searchField.toolTip ?? ""
+        ]
+        for text in normalCopy {
+            XCTAssertFalse(text.localizedCaseInsensitiveContains("seed"))
+            XCTAssertFalse(text.localizedCaseInsensitiveContains("neighbor"))
+            XCTAssertFalse(text.localizedCaseInsensitiveContains("discovery.json"))
+        }
+
+        view.selectSeed(id: "a")
+        XCTAssertFalse(view.seedCard.isHidden)
+        XCTAssertEqual(view.seedTitleLabel.stringValue, "Neon Harbor")
+        XCTAssertFalse(view.neighborsCountLabel.isHidden)
+        XCTAssertEqual(view.neighborsCountLabel.stringValue, "3 neighbors")
+
+        view.resetForReentry()
+        XCTAssertNil(view.selectedSeed)
+        XCTAssertTrue(view.seedCard.isHidden)
+        XCTAssertEqual(view.seedTitleLabel.stringValue, "")
+        XCTAssertTrue(view.neighborsCountLabel.isHidden)
+        XCTAssertEqual(view.neighborsEmptyLabel.stringValue, "Search for a song above to see similar songs.")
     }
 
     @MainActor
@@ -387,7 +569,7 @@ final class DiscoveryViewTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(view.explanationLabel.frame.minX, view.neighborsCard.bounds.minX)
             XCTAssertLessThanOrEqual(view.explanationLabel.frame.maxX, view.neighborsCard.bounds.maxX + 0.5)
             XCTAssertEqual(view.accessibilityLabel(), "Similar songs")
-            XCTAssertEqual(view.searchField.accessibilityLabel(), "Search songs or artists for a seed")
+            XCTAssertEqual(view.searchField.accessibilityLabel(), "Search songs or artists")
         }
 
         // Second neighbor seed has a nullable artist; ensure its row still displays a fallback.
@@ -513,5 +695,100 @@ final class DiscoveryViewTests: XCTestCase {
             XCTAssertTrue(axLabel.contains(expectedTitle))
             XCTAssertTrue(axLabel.contains(expectedArtist))
         }
+    }
+
+    @MainActor
+    func testForgottenFavoritesLoadFromSongsAndSeedDiscovery() async throws {
+        let dir = try DiscoveryTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let songs = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
+            SongRecord(id: "s1", title: "Neon Harbor", artist: "Aurora Lane", months: [
+                SongMonth(month: "2023-08", plays: 12, skips: 1, milliseconds: 60_000)
+            ]),
+            SongRecord(id: "s2", title: "Velvet Static", artist: "Aurora Lane", months: [
+                SongMonth(month: "2024-01", plays: 8, skips: 0, milliseconds: 40_000)
+            ]),
+            SongRecord(id: "s3", title: "Paper Moons", artist: nil, months: [
+                SongMonth(month: "2022-01", plays: 50, skips: 0, milliseconds: 90_000)
+            ])
+        ])
+        try DiscoveryTestSupport.writeSongs(songs, to: dir)
+
+        let view = DiscoveryView(snapshotPath: dir.appendingPathComponent("dashboard.json").path)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
+        defer { window.close() }
+        XCTAssertTrue(view.forgottenCard.isHidden)
+
+        await view.loadForgottenFavorites()
+        window.contentView?.layoutSubtreeIfNeeded()
+        view.layoutSubtreeIfNeeded()
+        view.document.layoutSubtreeIfNeeded()
+
+        XCTAssertFalse(view.forgottenCard.isHidden)
+        XCTAssertEqual(view.forgottenFavorites.map(\.track.id), ["a"])
+        XCTAssertEqual(view.forgottenButtons.count, 1)
+        let button = try XCTUnwrap(view.forgottenButtons.first)
+        XCTAssertEqual(button.favorite.totalPlays, 12)
+        XCTAssertTrue(button.labelView.attributedStringValue.string.contains("Neon Harbor"))
+        XCTAssertTrue(button.labelView.attributedStringValue.string.contains("Aurora Lane"))
+        XCTAssertTrue(button.summaryLabel.stringValue.contains("12 plays"))
+        XCTAssertTrue(button.summaryLabel.stringValue.contains("Aug 2023"))
+        XCTAssertEqual(view.forgottenCard.accessibilityRole(), .group)
+        XCTAssertEqual(view.forgottenCard.accessibilityLabel(), DiscoveryPresentation.forgottenFavoritesTitle)
+        XCTAssertTrue(button.toolTip?.contains("12 plays") ?? false)
+        XCTAssertTrue(button.accessibilityLabel()?.contains("12 plays") ?? false)
+        XCTAssertGreaterThan(view.forgottenCard.frame.height, 0)
+        XCTAssertLessThanOrEqual(view.forgottenCard.frame.maxX, view.document.bounds.maxX + 0.5)
+
+        button.performClick(nil)
+        XCTAssertEqual(view.selectedSeedID, "a")
+        XCTAssertFalse(view.seedCard.isHidden)
+        XCTAssertTrue(view.forgottenCard.isHidden)
+
+        view.resetForReentry()
+        view.layoutSubtreeIfNeeded()
+        XCTAssertNil(view.selectedSeed)
+        XCTAssertFalse(view.forgottenCard.isHidden)
+
+        view.setSearchQuery("aurora")
+        XCTAssertTrue(view.forgottenCard.isHidden)
+        view.setSearchQuery("")
+        XCTAssertFalse(view.forgottenCard.isHidden)
+    }
+
+    @MainActor
+    func testForgottenFavoriteKeepsSummaryUntruncatedAtCompactWidth() throws {
+        let longTitle = "A Very Long Forgotten Song Title That Should Truncate Gracefully Without Hiding The Play Summary"
+        let longArtist = "An Equally Long Collaborating Artist Name"
+        let archive = DiscoveryArchive(schemaVersion: 1, tracks: [
+            DiscoveryTrack(id: "a", title: longTitle, artist: longArtist, neighbors: [
+                DiscoveryNeighbor(id: "b", score: 0.9)
+            ]),
+            DiscoveryTrack(id: "b", title: "Companion", artist: "Artist", neighbors: [])
+        ])
+        let songs = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
+            SongRecord(id: "a", title: longTitle, artist: longArtist, months: [
+                SongMonth(month: "2023-08", plays: 123, skips: 0, milliseconds: 120_000)
+            ])
+        ])
+        let view = DiscoveryView(
+            snapshotPath: nil,
+            preloadedArchive: archive,
+            hasPreloadedArchive: true,
+            preloadedSongs: songs,
+            hasPreloadedSongs: true
+        )
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 708, height: 660))
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        view.layoutSubtreeIfNeeded()
+        view.document.layoutSubtreeIfNeeded()
+
+        XCTAssertFalse(view.forgottenCard.isHidden)
+        let button = try XCTUnwrap(view.forgottenButtons.first)
+        let neededSummaryWidth = ceil(button.summaryLabel.attributedStringValue.size().width)
+        XCTAssertGreaterThanOrEqual(button.summaryLabel.frame.width + 0.5, neededSummaryWidth)
+        XCTAssertLessThanOrEqual(button.labelView.frame.maxX, button.summaryLabel.frame.minX)
+        XCTAssertLessThanOrEqual(button.summaryLabel.frame.maxX, button.bounds.maxX + 0.5)
     }
 }

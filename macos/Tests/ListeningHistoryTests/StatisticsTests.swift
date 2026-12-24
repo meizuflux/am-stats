@@ -155,9 +155,12 @@ final class StatisticsViewTests: XCTestCase {
         XCTAssertEqual(view.summaryCard.playsMetric.valueLabel.stringValue, "150")
         XCTAssertEqual(view.summaryCard.skipsMetric.valueLabel.stringValue, "12")
         XCTAssertEqual(view.summaryCard.activeMetric.valueLabel.stringValue, "20")
-        XCTAssertTrue(view.summaryCard.sourceLabel.stringValue.contains("statistics.json"))
-        XCTAssertTrue(view.summaryCard.sourceLabel.stringValue.contains("dashboard.json"))
-        XCTAssertTrue(view.summaryCard.sourceLabel.stringValue.contains("Mar 15, 2024"))
+        XCTAssertEqual(view.summaryCard.sourceLabel.stringValue, "Through Mar 15, 2024 · 3 periods")
+        XCTAssertFalse(view.summaryCard.sourceLabel.stringValue.contains(".json"))
+        let sourceTooltip = try XCTUnwrap(view.summaryCard.sourceLabel.toolTip)
+        XCTAssertTrue(sourceTooltip.contains("statistics.json"))
+        XCTAssertTrue(sourceTooltip.contains("dashboard.json"))
+        XCTAssertTrue(sourceTooltip.contains("Mar 15, 2024"))
         XCTAssertEqual(view.summaryCard.timeMetric.footnoteLabel.maximumNumberOfLines, 2)
         XCTAssertEqual(view.summaryCard.timeMetric.footnoteLabel.lineBreakMode, .byWordWrapping)
         XCTAssertFalse((view.summaryCard.timeMetric.footnoteLabel.toolTip ?? "").isEmpty)
@@ -359,6 +362,85 @@ final class StatisticsViewTests: XCTestCase {
     }
 
     @MainActor
+    func testSummaryMetricsFitLargeDurationAndFiveDigitCountersWithoutTruncation() throws {
+        // 3370h 55m = 12,135,300,000 ms (synthetic large duration matching reported truncation).
+        let ms: Int64 = (3370 * 60 + 55) * 60_000
+        let period = StatisticsPeriod(
+            key: "all", firstDay: "2020-01-01", lastDay: "2024-03-15",
+            plays: 98_765, skips: 12_345, milliseconds: ms, activeDays: 1_536,
+            artists: [StatisticsTestSupport.rank("Artist 01", plays: 1000, skips: 50, ms: 36_000_000)],
+            songs: [StatisticsTestSupport.rank("Song 01", plays: 500, skips: 25, ms: 18_000_000)]
+        )
+        let archive = StatisticsArchive(schemaVersion: 1, through: "2024-03-15", periods: [period])
+        let dir = try StatisticsTestSupport.makeDirectory(includeStatistics: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try StatisticsTestSupport.write(archive, to: dir)
+
+        let (controller, window, content, nav, _) = try makeController(size: NSSize(width: 900, height: 660), directory: dir)
+        defer { window.close() }
+        nav.select(.statistics)
+        content.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(controller.statisticsView)
+
+        func assertMetricsFit(in view: StatisticsView, label: String, expectEqualColumns: Bool = false) throws {
+            let card = view.summaryCard
+            let metrics: [(StatisticsMetricView, String, CGFloat)] = [
+                (card.timeMetric, "3370h 55m", 24),
+                (card.playsMetric, "98,765", 21),
+                (card.skipsMetric, "12,345", 21),
+                (card.activeMetric, "1,536", 21)
+            ]
+            for (metric, expectedValue, expectedPointSize) in metrics {
+                XCTAssertEqual(metric.valueLabel.stringValue, expectedValue, label)
+                XCTAssertEqual(metric.valueLabel.font?.pointSize ?? 0, expectedPointSize, accuracy: 0.01, "\(label) \(metric.caption) font")
+                XCTAssertTrue((metric.valueLabel.accessibilityLabel() ?? "").contains(expectedValue), "\(label) \(metric.caption) value a11y")
+                XCTAssertTrue((metric.accessibilityLabel() ?? "").contains(expectedValue), "\(label) \(metric.caption) metric a11y")
+                let cell = try XCTUnwrap(metric.valueLabel.cell)
+                let neededWidth = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)).width
+                XCTAssertGreaterThanOrEqual(
+                    metric.valueLabel.bounds.width + 0.5,
+                    neededWidth,
+                    "\(label) \(metric.caption) '\(expectedValue)' truncated: bounds=\(metric.valueLabel.bounds.width), needed=\(neededWidth)"
+                )
+                XCTAssertLessThanOrEqual(metric.convert(metric.valueLabel.bounds, to: card).maxX, card.bounds.width + 0.5, label)
+                XCTAssertFalse(metric.hasAmbiguousLayout, "\(label) \(metric.caption) ambiguous")
+            }
+            XCTAssertTrue((card.accessibilityLabel() ?? "").contains("3370h 55m"), label)
+            XCTAssertFalse(view.hasAmbiguousLayout, "\(label) view ambiguous")
+            XCTAssertFalse(card.hasAmbiguousLayout, "\(label) summaryCard ambiguous")
+            if expectEqualColumns {
+                XCTAssertEqual(card.timeMetric.frame.width, card.playsMetric.frame.width, accuracy: 1)
+                XCTAssertEqual(card.playsMetric.frame.width, card.skipsMetric.frame.width, accuracy: 1)
+                XCTAssertEqual(card.skipsMetric.frame.width, card.activeMetric.frame.width, accuracy: 1)
+            }
+        }
+
+        // Window-hosted checks: 900x660 expanded (708pt view) and 1140x854 expanded (948pt view, equal columns).
+        let windowCases: [(NSSize, Bool, CGFloat, Bool, String)] = [
+            (NSSize(width: 900, height: 660), false, 708, false, "900 expanded"),
+            (NSSize(width: 1140, height: 854), false, 948, true, "1140 expanded")
+        ]
+        for (size, collapsed, expectedViewWidth, expectEqual, label) in windowCases {
+            nav.setSidebarCollapsed(collapsed, animated: false)
+            window.setContentSize(size)
+            content.layoutSubtreeIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(view.bounds.width, expectedViewWidth, accuracy: 1, label)
+            try assertMetricsFit(in: view, label: label, expectEqualColumns: expectEqual)
+        }
+
+        // Direct view-width checks: 708pt and 652pt (708pt window minus 56pt collapsed sidebar).
+        for width in [CGFloat(708), CGFloat(652)] {
+            let narrow = StatisticsView(archive: archive, sourcePath: dir.appendingPathComponent("dashboard.json").path)
+            let (narrowWindow, _) = InsightTestSupport.host(narrow, size: NSSize(width: width, height: 660))
+            defer { narrowWindow.close() }
+            narrow.layoutSubtreeIfNeeded()
+            XCTAssertEqual(narrow.bounds.width, width, accuracy: 1)
+            try assertMetricsFit(in: narrow, label: "view \(Int(width))pt")
+        }
+    }
+
+    @MainActor
     func testMissingStateOffersGuidance() throws {
         let view = StatisticsView(archive: nil, sourcePath: "/tmp/dashboard.json")
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
@@ -403,11 +485,12 @@ final class StatisticsViewTests: XCTestCase {
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
-        XCTAssertEqual(nav.sectionButtons.count, 8)
+        XCTAssertEqual(nav.sectionButtons.count, 9)
         XCTAssertEqual(nav.button(for: .overview)?.section.rawValue, 0)
         XCTAssertEqual(nav.button(for: .insights)?.section.rawValue, 3)
         XCTAssertEqual(nav.button(for: .replay)?.section.rawValue, 4)
         XCTAssertEqual(nav.button(for: .statistics)?.section.rawValue, 5)
+        XCTAssertEqual(nav.button(for: .songs)?.section.rawValue, 8)
         XCTAssertEqual(nav.button(for: .discovery)?.section.rawValue, 6)
         XCTAssertEqual(nav.button(for: .library)?.section.rawValue, 7)
 
@@ -490,7 +573,7 @@ final class StatisticsViewTests: XCTestCase {
     }
 
     @MainActor
-    func testModeSwitchAndProgressiveDisclosureBalanceImbalancedCards() throws {
+    func testProgressiveDisclosureBalancesImbalancedCardsWithSongsAsSeparateDestination() throws {
         let artists = (1...48).map { StatisticsTestSupport.rank(String(format: "Artist %02d", $0), plays: 100 - $0, skips: $0 % 5, ms: Int64(1_000_000 - $0 * 5_000)) }
         let songs = (1...72).map { StatisticsTestSupport.rank(String(format: "Longer Track Title Number %02d (Remix)", $0), plays: 120 - $0, skips: $0 % 4, ms: Int64(900_000 - $0 * 3_000)) }
         let archive = StatisticsArchive(
@@ -506,13 +589,11 @@ final class StatisticsViewTests: XCTestCase {
             ]
         )
         let songsArchive = SongTestSupport.archive(count: 150)
-        let view = StatisticsView(archive: archive, sourcePath: "/tmp/dashboard.json", songsArchive: songsArchive)
+        let view = StatisticsView(archive: archive, sourcePath: "/tmp/dashboard.json")
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
 
-        XCTAssertEqual(view.mode, .rankings)
-        XCTAssertEqual(view.modeControl.selectedMode, .rankings)
         XCTAssertEqual(view.artistsCard.rows.count, 20)
         XCTAssertEqual(view.songsCard.rows.count, 20)
         XCTAssertEqual(view.artistsCard.countLabel.stringValue, "Top 20 of 48")
@@ -521,7 +602,6 @@ final class StatisticsViewTests: XCTestCase {
                        "Collapsed cards should have balanced heights despite 48 vs 72 entries")
         XCTAssertLessThan(view.document.frame.height, 1800,
                           "Rankings mode must stay compact instead of stretching past 4,000pt")
-        XCTAssertNil(view.songExplorer.superview, "Song explorer must not be buried below Rankings")
 
         // Expanding songs card shows all 72 entries and preserves artist card at 20.
         view.songsCard.toggleButton.performClick(nil)
@@ -548,20 +628,20 @@ final class StatisticsViewTests: XCTestCase {
         XCTAssertEqual(view.artistsCard.rows.count, 20)
         XCTAssertEqual(view.songsCard.rows.count, 20)
 
-        // Switching to Song explorer gives generous full-area space right below summary.
-        view.modeControl.songExplorerButton.performClick(nil)
-        view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(view.mode, .songExplorer)
-        XCTAssertNotNil(view.songExplorer.superview)
-        XCTAssertNil(view.cardsRow.superview?.superview)
-        let explorerTopY = view.songExplorer.convert(view.songExplorer.bounds, to: view.document).minY
-        XCTAssertLessThan(explorerTopY, 350, "Song explorer must appear immediately below summary/mode switch")
-        XCTAssertGreaterThanOrEqual(view.songExplorer.bodyView.bounds.height, 420)
-        XCTAssertLessThan(view.document.frame.height, 1000)
-        XCTAssertFalse(view.hasAmbiguousLayout)
+        // Song explorer now lives in its own Songs destination with full-area space.
+        let songsView = SongsView(archive: songsArchive, sourcePath: "/tmp/dashboard.json")
+        let (songsWindow, _) = InsightTestSupport.host(songsView, size: NSSize(width: 1140, height: 854))
+        defer { songsWindow.close() }
+        songsView.layoutSubtreeIfNeeded()
+        songsView.document.layoutSubtreeIfNeeded()
+        XCTAssertEqual(songsView.explorer.displayedSongs.count, 150)
+        let explorerTopY = songsView.explorer.convert(songsView.explorer.bounds, to: songsView.document).minY
+        XCTAssertLessThan(explorerTopY, 160, "Song explorer should sit directly below the Songs header")
+        XCTAssertGreaterThanOrEqual(songsView.explorer.bodyView.bounds.height, 420)
+        XCTAssertLessThan(songsView.document.frame.height, 1100)
+        XCTAssertFalse(songsView.hasAmbiguousLayout)
 
         // Escape inside search clears query and resigns focus; on empty search bubbles.
-        view.setMode(.rankings)
         view.layoutSubtreeIfNeeded()
         view.setSearchQuery("Artist 01")
         let editor = NSTextView()
@@ -573,30 +653,25 @@ final class StatisticsViewTests: XCTestCase {
     }
 
     @MainActor
-    func testModeSwitchDoesNotCancelInFlightSongLoad() async throws {
+    func testSongsDestinationLoadsAsyncWithoutBlockingStatistics() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("stats-mode-async-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("songs-destination-async-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try SongTestSupport.write(SongTestSupport.archive(count: 150), to: dir)
         let dashboard = dir.appendingPathComponent("dashboard.json").path
 
-        let view = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: dashboard, loadSongsAsync: true)
+        let view = SongsView(prepared: nil, sourcePath: dashboard, loadAsync: true)
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
         defer { window.close() }
-
-        // Toggle modes rapidly while async load is in flight.
-        view.setMode(.songExplorer)
-        view.setMode(.rankings)
-        view.setMode(.songExplorer)
+        XCTAssertTrue(view.explorer.isLoading)
 
         let deadline = Date().addingTimeInterval(3)
-        while view.songExplorer.displayedSongs.isEmpty && Date() < deadline {
+        while view.explorer.displayedSongs.isEmpty && Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTAssertFalse(view.songExplorer.isLoading)
-        XCTAssertEqual(view.songExplorer.displayedSongs.count, 150)
-        XCTAssertEqual(view.modeControl.songCount, 150)
+        XCTAssertFalse(view.explorer.isLoading)
+        XCTAssertEqual(view.explorer.displayedSongs.count, 150)
     }
 
     // Writes synthetic preview PNGs when VISUAL_PREVIEW_DIR is set.
@@ -735,7 +810,7 @@ final class StatisticsViewTests: XCTestCase {
             let tag = "\(Int(size.width))x\(Int(size.height))"
 
             // Rankings mode (default, imbalanced 48 artists vs 72 songs -> balanced top 20!)
-            let statsView = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: songsArchive)
+            let statsView = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json")
             let (sw, _) = InsightTestSupport.host(statsView, size: size)
             sw.appearance = NSAppearance(named: .darkAqua)
             statsView.layoutSubtreeIfNeeded()
@@ -746,11 +821,6 @@ final class StatisticsViewTests: XCTestCase {
             statsView.scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxRankingsY))
             statsView.scrollView.reflectScrolledClipView(statsView.scrollView.contentView)
             try save(statsView, name: "stats-rankings-bottom-\(tag).png")
-
-            // Song explorer mode (loaded, immediately visible below summary/mode bar!)
-            statsView.setMode(.songExplorer)
-            statsView.layoutSubtreeIfNeeded()
-            try save(statsView, name: "stats-songs-loaded-\(tag).png")
             sw.close()
 
             // Statistics missing state
@@ -760,24 +830,30 @@ final class StatisticsViewTests: XCTestCase {
             try save(statsMissing, name: "stats-missing-\(tag).png")
             smw.close()
 
-            // Song explorer missing inside Statistics
-            let statsNoSongs = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: nil)
-            let (snsw, _) = InsightTestSupport.host(statsNoSongs, size: size)
-            snsw.appearance = NSAppearance(named: .darkAqua)
-            statsNoSongs.setMode(.songExplorer)
-            statsNoSongs.layoutSubtreeIfNeeded()
-            try save(statsNoSongs, name: "stats-songs-missing-\(tag).png")
-            snsw.close()
+            // Songs destination loaded
+            let songsView = SongsView(archive: songsArchive, sourcePath: "/tmp/analysis/local/dashboard.json")
+            let (sow, _) = InsightTestSupport.host(songsView, size: size)
+            sow.appearance = NSAppearance(named: .darkAqua)
+            songsView.layoutSubtreeIfNeeded()
+            try save(songsView, name: "stats-songs-loaded-\(tag).png")
+            sow.close()
 
-            // Song explorer empty (songs: [])
+            // Songs destination missing
+            let songsMissing = SongsView(archive: nil, sourcePath: "/tmp/analysis/local/dashboard.json")
+            let (snmw, _) = InsightTestSupport.host(songsMissing, size: size)
+            snmw.appearance = NSAppearance(named: .darkAqua)
+            songsMissing.layoutSubtreeIfNeeded()
+            try save(songsMissing, name: "stats-songs-missing-\(tag).png")
+            snmw.close()
+
+            // Songs destination empty (songs: [])
             let emptySongs = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [])
-            let statsEmptySongs = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: emptySongs)
-            let (sesw, _) = InsightTestSupport.host(statsEmptySongs, size: size)
-            sesw.appearance = NSAppearance(named: .darkAqua)
-            statsEmptySongs.setMode(.songExplorer)
-            statsEmptySongs.layoutSubtreeIfNeeded()
-            try save(statsEmptySongs, name: "stats-songs-empty-\(tag).png")
-            sesw.close()
+            let songsEmpty = SongsView(archive: emptySongs, sourcePath: "/tmp/analysis/local/dashboard.json")
+            let (sew, _) = InsightTestSupport.host(songsEmpty, size: size)
+            sew.appearance = NSAppearance(named: .darkAqua)
+            songsEmpty.layoutSubtreeIfNeeded()
+            try save(songsEmpty, name: "stats-songs-empty-\(tag).png")
+            sew.close()
         }
         print("Synthetic visual previews written to \(outputDir.path)")
     }

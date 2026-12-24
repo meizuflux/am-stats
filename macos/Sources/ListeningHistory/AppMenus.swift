@@ -7,7 +7,7 @@ enum MenuContent {
     static let appVersionFallback = "1.0"
     static let appBuildFallback = "1"
     static let copyright = "© 2026 Listening History"
-    static let privacyLine = "Local-only listening observatory. No tracking, no network calls."
+    static let privacyLine = "Local-only listening analysis. No tracking. Optional displayed-item Apple artwork lookup."
 
     static let quickStartTitle = "Quick Start"
     static let quickStartBody = """
@@ -21,7 +21,7 @@ enum MenuContent {
     Shortcuts:
     • ⌘1–⌘4: last 7 / 30 / 90 days / All Time
     • ⌘0: reset range, filter, and day selection
-    • ⇧⌘1–⇧⌘8: jump between sections
+    • ⇧⌘1–⇧⌘9: jump between sections
     • ⌘F: find an artist (Overview)
     • ⌘\\: toggle sidebar
     • ⌘, : Settings
@@ -31,9 +31,11 @@ enum MenuContent {
 
     static let privacyTitle = "Privacy & Data"
     static let privacyBody = """
-    Listening History is local-only. It reads the dashboard snapshot and optional sibling JSON files you point it at, plus your export folder while importing.
+    Listening History analyzes your listening data locally. It reads the dashboard snapshot and optional sibling JSON files you point it at, plus your export folder while importing.
 
-    No analytics, no tracking, no accounts, and no network calls are made by the app. The import pipeline runs offline with UV_OFFLINE=1.
+    No analytics, no tracking, no accounts, and no network calls are made during imports, tests, headless checks, or captures. The import pipeline runs offline with UV_OFFLINE=1.
+
+    If "Fetch missing artwork from Apple" is on (adjustable in Welcome, Import, and Settings → Privacy), only displayed items missing local art send their numeric Apple Music catalog ID to Apple (itunes.apple.com) and download covers from Apple’s CDN (mzstatic.com). No titles, artists, albums, or bulk lists are sent.
 
     Discovery runs locally; it only needs the optional ML extra. Separate repository analysis recipes such as itunes-fetch may use the network only when you explicitly run them yourself.
 
@@ -92,8 +94,9 @@ struct SectionMenuSpec {
         SectionMenuSpec(section: .insights, keyEquivalent: "4"),
         SectionMenuSpec(section: .replay, keyEquivalent: "5"),
         SectionMenuSpec(section: .statistics, keyEquivalent: "6"),
-        SectionMenuSpec(section: .discovery, keyEquivalent: "7"),
-        SectionMenuSpec(section: .library, keyEquivalent: "8")
+        SectionMenuSpec(section: .songs, keyEquivalent: "7"),
+        SectionMenuSpec(section: .discovery, keyEquivalent: "8"),
+        SectionMenuSpec(section: .library, keyEquivalent: "9")
     ]
 }
 

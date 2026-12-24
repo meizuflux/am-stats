@@ -456,11 +456,14 @@ final class PerformanceBenchmarkTests: XCTestCase {
         controller.navigation.select(.statistics)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
         let stats = try XCTUnwrap(controller.statisticsView)
+        controller.navigation.select(.songs)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        let songsView = try XCTUnwrap(controller.songsView)
         let waitDeadline = Date(timeIntervalSinceNow: 10)
-        while stats.songExplorer.archive == nil && Date() < waitDeadline {
+        while songsView.explorer.archive == nil && Date() < waitDeadline {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
         }
-        XCTAssertNotNil(stats.songExplorer.archive)
+        XCTAssertNotNil(songsView.explorer.archive)
         let periodKeys = stats.periodKeys
         if periodKeys.count > 4 {
             let a = periodKeys[periodKeys.count - 2]
@@ -480,13 +483,13 @@ final class PerformanceBenchmarkTests: XCTestCase {
             }
             stats.setSearchQuery("")
         }
-        measure("stats_mode_switch", trials: 5) {
-            stats.setMode(.songExplorer)
+        measure("songs_destination_switch", trials: 5) {
+            controller.navigation.select(.songs)
             controller.window?.contentView?.layoutSubtreeIfNeeded()
-            stats.setMode(.rankings)
+            controller.navigation.select(.statistics)
             controller.window?.contentView?.layoutSubtreeIfNeeded()
         }
-        let explorer = stats.songExplorer
+        let explorer = songsView.explorer
         explorer.setSearchQuery("")
         measure("explorer_search_keystrokes", trials: 5) {
             for query in ["c", "ca", "cat", "cata", "catal", "catalo", "catalog 0"] {

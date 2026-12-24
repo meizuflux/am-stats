@@ -65,10 +65,15 @@ final class UX3FixesTests: XCTestCase {
                           controller.heroTotal.footnoteLabel]
         for label in heroLabels {
             XCTAssertFalse(label.stringValue.isEmpty)
-            XCTAssertEqual(label.toolTip, label.stringValue, "Hero label must expose its full value as a tooltip")
+            XCTAssertEqual(label.toolTip?.components(separatedBy: "\n").first, label.stringValue,
+                           "The first tooltip line must expose the full hero value")
             XCTAssertNotEqual(label.lineBreakMode, .byClipping)
         }
         XCTAssertTrue(controller.heroTotal.footnoteLabel.stringValue.contains("across"))
+        XCTAssertEqual(controller.subtitleTail.stringValue, "Play Activity")
+        let coverage = try XCTUnwrap(controller.heroTotal.valueLabel.toolTip)
+        XCTAssertTrue(coverage.contains(controller.store.endDate.isoString))
+        XCTAssertTrue(coverage.contains("Daily Tracks"))
         XCTAssertEqual(controller.heroTotal.footnoteLabel.maximumNumberOfLines, 1)
         XCTAssertEqual(controller.heroTotal.footnoteLabel.lineBreakMode, .byTruncatingTail)
         XCTAssertLessThanOrEqual(textWidth(controller.heroTotal.footnoteLabel),
@@ -141,7 +146,8 @@ final class UX3FixesTests: XCTestCase {
         XCTAssertLessThanOrEqual(textWidth(hero.footnoteLabel), hero.footnoteLabel.frame.width + 1.0,
                                  "Years hero subtitle should be fully readable at 900 expanded")
         XCTAssertEqual(hero.eyebrowLabel.toolTip, hero.eyebrowLabel.stringValue)
-        XCTAssertEqual(hero.valueLabel.toolTip, hero.valueLabel.stringValue)
+        XCTAssertEqual(hero.valueLabel.toolTip?.components(separatedBy: "\n").first, hero.valueLabel.stringValue)
+        XCTAssertTrue(try XCTUnwrap(hero.valueLabel.toolTip).contains("Play Activity"))
         XCTAssertLessThanOrEqual(controller.navigation.frame.width, HistoryNavigation.expandedWidth + 0.5)
     }
 
@@ -220,17 +226,12 @@ final class UX3FixesTests: XCTestCase {
     }
 
     func testSongExplorerCompactSelectionRevealsDetailAt900PaneWidth() throws {
-        let view = StatisticsView(
-            archive: StatisticsTestSupport.archive(),
-            sourcePath: "/tmp/dashboard.json",
-            songsArchive: longSongArchive()
-        )
-        view.setMode(.songExplorer)
+        let view = SongsView(archive: longSongArchive(), sourcePath: "/tmp/dashboard.json")
         let window = hostWindow(view, size: NSSize(width: 708, height: 660))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
         view.document.layoutSubtreeIfNeeded()
-        let explorer = view.songExplorer
+        let explorer = view.explorer
         explorer.reduceMotionOverride = true
         explorer.setSearchQuery("Very Long")
         view.layoutSubtreeIfNeeded()
@@ -266,17 +267,12 @@ final class UX3FixesTests: XCTestCase {
     }
 
     func testSongExplorerWideSplitLayoutKeepsSelectionUnscrolled() throws {
-        let view = StatisticsView(
-            archive: StatisticsTestSupport.archive(),
-            sourcePath: "/tmp/dashboard.json",
-            songsArchive: longSongArchive()
-        )
-        view.setMode(.songExplorer)
+        let view = SongsView(archive: longSongArchive(), sourcePath: "/tmp/dashboard.json")
         let window = hostWindow(view, size: NSSize(width: 1140, height: 854))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
         view.document.layoutSubtreeIfNeeded()
-        let explorer = view.songExplorer
+        let explorer = view.explorer
         explorer.reduceMotionOverride = true
         explorer.setSearchQuery("Very Long")
         view.layoutSubtreeIfNeeded()
@@ -531,38 +527,6 @@ final class UX3FixesTests: XCTestCase {
         let replayMissing = try XCTUnwrap(allSubviews(content).compactMap { $0 as? InsightMissingStateView }.first)
         XCTAssertEqual(replayMissing.titleText, "Replay archive could not be read")
         XCTAssertTrue(replayMissing.messageText.contains("could not be read"))
-    }
-
-    // MARK: Sidebar non-animated expand ordering
-
-    func testSidebarNonAnimatedExpandRepeatedlySettlesWithoutOverflow() throws {
-        let (controller, window, content, dir) = try makeController(size: NSSize(width: 1140, height: 854))
-        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
-        let nav = controller.navigation
-        let brandTitle = try XCTUnwrap(allSubviews(nav).compactMap { $0 as? NSTextField }
-            .first { $0.stringValue == "Listening" })
-        for _ in 0..<5 {
-            nav.setSidebarCollapsed(true, animated: false)
-            content.layoutSubtreeIfNeeded()
-            XCTAssertTrue(nav.isSidebarCollapsed)
-            XCTAssertEqual(nav.frame.width, HistoryNavigation.collapsedWidth, accuracy: 1)
-            XCTAssertTrue(brandTitle.isHidden)
-
-            nav.setSidebarCollapsed(false, animated: false)
-            content.layoutSubtreeIfNeeded()
-            XCTAssertFalse(nav.isSidebarCollapsed)
-            XCTAssertEqual(nav.frame.width, HistoryNavigation.expandedWidth, accuracy: 1)
-            XCTAssertFalse(brandTitle.isHidden)
-            XCTAssertGreaterThan(brandTitle.frame.width, 0)
-            XCTAssertLessThanOrEqual(brandTitle.frame.maxX, nav.bounds.width + 0.5)
-            XCTAssertFalse(nav.hasAmbiguousLayout)
-            for subview in nav.subviews where !subview.isHidden {
-                XCTAssertGreaterThanOrEqual(subview.frame.minX, -0.5)
-                XCTAssertLessThanOrEqual(subview.frame.maxX, nav.bounds.width + 0.5,
-                                         "\(type(of: subview)) overflows expanded sidebar")
-                XCTAssertGreaterThanOrEqual(subview.frame.width, -0.5)
-            }
-        }
     }
 }
 

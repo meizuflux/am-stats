@@ -158,7 +158,7 @@ final class MenuBarTests: XCTestCase {
 
         let expectedSections: [(HistorySection, String)] = [
             (.overview, "1"), (.years, "2"), (.eras, "3"), (.insights, "4"),
-            (.replay, "5"), (.statistics, "6"), (.discovery, "7"), (.library, "8")
+            (.replay, "5"), (.statistics, "6"), (.songs, "7"), (.discovery, "8"), (.library, "9")
         ]
         for (section, key) in expectedSections {
             let item = try XCTUnwrap(view.items.first { $0.title == section.title }, "Missing section \(section.title)")
@@ -229,10 +229,12 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(MenuContent.quickStartBody.contains("macos/run.command --input temp"))
         XCTAssertTrue(MenuContent.quickStartBody.contains("just demo"))
         XCTAssertTrue(MenuContent.quickStartBody.contains("⌘I"))
-        XCTAssertTrue(MenuContent.quickStartBody.contains("⇧⌘1–⇧⌘8"))
+        XCTAssertTrue(MenuContent.quickStartBody.contains("⇧⌘1–⇧⌘9"))
         XCTAssertFalse(MenuContent.quickStartBody.contains("http"))
-        XCTAssertTrue(MenuContent.privacyBody.localizedCaseInsensitiveContains("local-only"))
-        XCTAssertTrue(MenuContent.privacyBody.contains("no network calls"))
+        XCTAssertTrue(MenuContent.privacyBody.localizedCaseInsensitiveContains("local"))
+        XCTAssertTrue(MenuContent.privacyBody.contains("no network calls are made during imports"))
+        XCTAssertTrue(MenuContent.privacyBody.contains("itunes.apple.com"))
+        XCTAssertTrue(MenuContent.privacyBody.contains("mzstatic.com"))
         XCTAssertTrue(MenuContent.privacyBody.contains("UV_OFFLINE=1"))
         XCTAssertFalse(MenuContent.privacyBody.contains("http"))
     }
@@ -248,8 +250,9 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(options[.applicationIcon] as? NSImage === icon)
 
         let credits = try XCTUnwrap(options[.credits] as? NSAttributedString)
-        XCTAssertTrue(credits.string.contains("Local-only listening observatory"))
-        XCTAssertTrue(credits.string.contains("No tracking, no network calls"))
+        XCTAssertTrue(credits.string.contains("Local-only listening analysis"))
+        XCTAssertTrue(credits.string.contains("No tracking"))
+        XCTAssertTrue(credits.string.contains("Optional displayed-item Apple artwork lookup"))
         XCTAssertTrue(credits.string.contains(MenuContent.copyright))
         XCTAssertTrue(credits.string.contains(version))
 

@@ -60,7 +60,7 @@ struct SettingsRootView: View {
             case .diagnostics:
                 DiagnosticsSettingsSection(store: store, actions: actions)
             case .privacy:
-                PrivacySettingsSection()
+                PrivacySettingsSection(settings: settings)
             }
         }
         .formStyle(.grouped)
@@ -309,13 +309,15 @@ private struct DiagnosticsSettingsSection: View {
 
 @MainActor
 private struct PrivacySettingsSection: View {
+    @ObservedObject var settings: AppSettings
+
     var body: some View {
         Section {
             Label {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("All data stays local")
+                    Text("Listening analysis stays local")
                         .font(.body.weight(.medium))
-                    Text("Listening history is read from files on this Mac. The app is offline and never makes network requests.")
+                    Text("Listening history is read and analyzed offline on this Mac. Imports, tests, headless checks, and captures never access the network.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -327,6 +329,25 @@ private struct PrivacySettingsSection: View {
             .accessibilityElement(children: .combine)
         } header: {
             Text("On-device only")
+        }
+
+        Section {
+            Toggle(
+                ArtworkPrivacyCopy.toggleTitle,
+                isOn: Binding(
+                    get: { settings.fetchMissingArtworkFromApple },
+                    set: { settings.fetchMissingArtworkFromApple = $0 }
+                )
+            )
+            .accessibilityLabel(ArtworkPrivacyCopy.toggleTitle)
+            .accessibilityHint(ArtworkPrivacyCopy.disclosure)
+
+            Text(ArtworkPrivacyCopy.disclosure)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } header: {
+            Text("Artwork lookup")
         }
 
         Section {

@@ -838,9 +838,10 @@ final class LibraryInsightsViewTests: XCTestCase {
         XCTAssertEqual(view.limitationLabels.count, 2)
         XCTAssertTrue(view.limitationLabels[0].stringValue.contains("last import"))
         XCTAssertTrue(view.limitationsEmptyLabel.isHidden)
-        XCTAssertEqual(view.sourceLabel.stringValue,
+        XCTAssertEqual(view.sourceLabel.stringValue, "Through Mar 15, 2024")
+        XCTAssertEqual(view.sourceLabel.toolTip,
                        "Source · library_insights.json beside dashboard.json · through Mar 15, 2024")
-        XCTAssertEqual(view.sourceLabel.toolTip, view.sourceLabel.stringValue)
+        XCTAssertTrue((view.sourceLabel.accessibilityLabel() ?? "").contains("library_insights.json"))
     }
 
     @MainActor
@@ -874,7 +875,8 @@ final class LibraryInsightsViewTests: XCTestCase {
         XCTAssertTrue(empty.activityContentStack.isHidden)
         XCTAssertTrue(empty.limitationLabels.isEmpty)
         XCTAssertFalse(empty.limitationsEmptyLabel.isHidden)
-        XCTAssertEqual(empty.sourceLabel.stringValue,
+        XCTAssertEqual(empty.sourceLabel.stringValue, "Through unknown date")
+        XCTAssertEqual(empty.sourceLabel.toolTip,
                        "Source · library_insights.json beside dashboard.json · through unknown date")
 
         empty.growthMetricControl.selectedSegment = 0
@@ -1228,10 +1230,12 @@ final class LibraryNavigationTests: XCTestCase {
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
-        XCTAssertEqual(nav.sectionButtons.count, 8)
+        XCTAssertEqual(nav.sectionButtons.count, 9)
         XCTAssertEqual(nav.sectionButtons.map(\.section), HistorySection.allCases)
         XCTAssertEqual(HistorySection.library.rawValue, 7)
+        XCTAssertEqual(HistorySection.songs.rawValue, 8)
         XCTAssertEqual(HistorySection.library.title, "Library")
+        XCTAssertEqual(HistorySection.songs.title, "Songs")
         XCTAssertEqual(HistorySection.overview.rawValue, 0)
         XCTAssertEqual(HistorySection.years.rawValue, 1)
         XCTAssertEqual(HistorySection.eras.rawValue, 2)
@@ -1240,7 +1244,7 @@ final class LibraryNavigationTests: XCTestCase {
         XCTAssertEqual(HistorySection.statistics.rawValue, 5)
         XCTAssertEqual(HistorySection.discovery.rawValue, 6)
         XCTAssertEqual(nav.sectionButtons.map { $0.section.title }, [
-            "Overview", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Discovery", "Library"
+            "Overview", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Songs", "Discovery", "Library"
         ])
         let button = try XCTUnwrap(nav.button(for: .library))
         XCTAssertEqual(button.section, .library)

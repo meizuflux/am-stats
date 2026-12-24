@@ -162,9 +162,10 @@ final class UtilityBarFilteringRegressionTests: XCTestCase {
         XCTAssertNotEqual(controller.store.snapshot.totalMilliseconds, before.totalMilliseconds)
         XCTAssertEqual(segmented.selectedSegment, 3)
 
-        // Reset becomes visible after the non-default range and must be clickable.
+        // Reset stays visible and becomes clickable for a non-default range.
         content.layoutSubtreeIfNeeded()
         XCTAssertFalse(reset.isHidden)
+        XCTAssertTrue(reset.isEnabled)
         let resetCenter = NSPoint(x: reset.bounds.midX, y: reset.bounds.midY)
         let resetHit = hitView(AccentButton.self, at: resetCenter, in: reset, window: window)
         XCTAssertTrue(resetHit === reset)
@@ -173,7 +174,8 @@ final class UtilityBarFilteringRegressionTests: XCTestCase {
         XCTAssertEqual(controller.store.selectedRange, .days30)
         XCTAssertEqual(controller.store.snapshot.range, .days30)
         XCTAssertEqual(segmented.selectedSegment, 1)
-        XCTAssertTrue(reset.isHidden)
+        XCTAssertFalse(reset.isHidden)
+        XCTAssertFalse(reset.isEnabled)
 
         // Type an artist through the combo field editor and submit with Return.
         let artist = try XCTUnwrap(controller.store.snapshot.rankedArtists.first)

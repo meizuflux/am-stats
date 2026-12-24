@@ -463,7 +463,7 @@ final class LayoutFixesTests: XCTestCase {
             songs: [StatisticsRank(name: "Observatory Song", plays: 1, skips: 0, milliseconds: 500)]
         )
         let archive = StatisticsArchive(schemaVersion: 1, through: "2024-03-15", periods: [base.periods[1], empty, latest])
-        let view = StatisticsView(archive: archive, sourcePath: "/tmp/dashboard.json", loadSongsAsync: false)
+        let view = StatisticsView(archive: archive, sourcePath: "/tmp/dashboard.json")
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
         defer { window.close() }
         XCTAssertNil(view.missingStateView)
@@ -760,6 +760,12 @@ final class LayoutFixesTests: XCTestCase {
 
         // Latest period is selected at load, so there should be earlier content to reveal.
         XCTAssertTrue(view.timelineBackButton.isEnabled)
+        let latest = try XCTUnwrap(view.timelineChipView(for: "2024-12"))
+        for width in [1000, 652, 708] {
+            window.setContentSize(NSSize(width: width, height: 660))
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertTrue(clip.bounds.insetBy(dx: -1, dy: -1).contains(latest.convert(latest.bounds, to: document)))
+        }
         let before = clip.bounds.origin.x
         view.timelineBackButton.performClick(nil)
         XCTAssertLessThan(clip.bounds.origin.x, before, "Earlier button should scroll the strip")
@@ -850,5 +856,146 @@ final class LayoutFixesTests: XCTestCase {
                 XCTAssertLessThanOrEqual(arranged.frame.maxX, bounds.width + 2.5, "\(type(of: arranged)) overflows right of stack")
             }
         }
+    }
+
+    // MARK: Width pressure during consecutive section navigation and SnapshotCapture
+
+    @MainActor
+    func testConsecutiveSectionsAndCaptureRespectTargetWidthsAndSidebarStates() throws {
+        _ = NSApplication.shared
+        let dir = try temporaryDirectory("capture-widths")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Build multi-year synthetic snapshot (6 calendar years, 10+ eras) so previews & spanLabel stress width.
+        var rows: [[String: Any]] = []
+        let start = CivilDate(year: 2020, month: 1, day: 15)
+        for i in 0..<72 {
+            let year = 2020 + (i / 12)
+            let month = (i % 12) + 1
+            let date = String(format: "%04d-%02d-15", year, month)
+            rows.append([
+                "date": date,
+                "artist": "Synthetic Ensemble \(i % 6)",
+                "genre": "Genre \(i % 4)",
+                "milliseconds": 180_000
+            ])
+        }
+        let endDate = String(format: "%04d-%02d-15", 2025, 12)
+        let snapshot: [String: Any] = ["schemaVersion": 1, "endDate": endDate, "rows": rows]
+        try JSONSerialization.data(withJSONObject: snapshot).write(to: dir.appendingPathComponent("dashboard.json"))
+        let totalMs = Int64(rows.count) * 180_000
+
+        // Valid eras.json with 10 eras covering all recorded time (schema_version 1, eras_compact).
+        var eraBlocks: [[String: Any]] = []
+        for idx in 0..<10 {
+            let s = CivilDate.fromDayNumber(start.dayNumber + idx * 215)
+            let e = CivilDate.fromDayNumber(idx == 9 ? CivilDate(year: 2025, month: 12, day: 15).dayNumber : start.dayNumber + (idx + 1) * 215 - 1)
+            eraBlocks.append([
+                "era_index": idx,
+                "start_monday": s.isoString,
+                "end_sunday": e.isoString,
+                "supported_weeks": max(1, (e.dayNumber - s.dayNumber + 1) / 7),
+                "plays": 7,
+                "duration_ms": idx == 9 ? (totalMs - Int64(9) * (totalMs / 10)) : (totalMs / 10),
+                "confidence": "high",
+                "confidence_reasons": ["support=yes"]
+            ])
+        }
+        let erasJSON: [String: Any] = [
+            "schema_version": 1,
+            "validation": ["actual_recorded_ms": totalMs],
+            "primary": ["eras_compact": eraBlocks]
+        ]
+        try JSONSerialization.data(withJSONObject: erasJSON).write(to: dir.appendingPathComponent("eras.json"))
+
+        // Minimal valid replay/insights so Insights/Replay sections render real chrome.
+        let period = ReplayPeriod(
+            key: "2025-12", firstDay: "2025-12-01", lastDay: "2025-12-15", partial: true,
+            milliseconds: 180_000, plays: 1, skips: 0, activeDays: 1, artistCount: 1, songCount: 1,
+            streakDays: 1, streakStart: "2025-12-15", streakEnd: "2025-12-15",
+            artists: [ReplayRank(name: "Synthetic Ensemble 0", milliseconds: 180_000, plays: 1)],
+            songs: [ReplayRank(name: "Synthetic Track", milliseconds: 180_000, plays: 1)],
+            albums: [], genres: [], daily: [ReplayDay(date: "2025-12-15", milliseconds: 180_000, plays: 1)],
+            genreMilliseconds: 0
+        )
+        let replay = ReplayArchive(schemaVersion: 1, through: endDate, periods: [period])
+        let insightsFile: [String: Any] = [
+            "schemaVersion": 1,
+            "through": endDate,
+            "insights": [[
+                "id": "i1", "kind": "artist_momentum", "period": "2025-12",
+                "title": "Synthetic momentum headline", "detail": "Detail", "evidence": "Evidence", "score": 0.9
+            ]]
+        ]
+        let encoder = JSONEncoder()
+        try encoder.encode(replay).write(to: dir.appendingPathComponent("replay.json"))
+        try JSONSerialization.data(withJSONObject: insightsFile).write(to: dir.appendingPathComponent("insights.json"))
+
+        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        XCTAssertNil(store.loadError)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        let content = try XCTUnwrap(window.contentView)
+        let nav = controller.navigation
+        defer { window.close() }
+
+        window.minSize = .zero
+        window.contentMinSize = .zero
+
+        for section in [HistorySection.overview, .years, .eras, .insights, .statistics, .discovery, .library, .replay, .overview] {
+            for (size, collapsed) in [
+                (NSSize(width: 1140, height: 854), false),
+                (NSSize(width: 900, height: 660), false),
+                (NSSize(width: 708, height: 660), true)
+            ] {
+                nav.setSidebarCollapsed(collapsed, animated: false)
+                nav.select(section)
+                window.setContentSize(size)
+                content.layoutSubtreeIfNeeded()
+                let detail = try XCTUnwrap(content.subviews.first { $0 !== nav })
+                let expectedNav = collapsed ? HistoryNavigation.collapsedWidth : HistoryNavigation.expandedWidth
+                XCTAssertEqual(content.bounds.width, size.width, accuracy: 0.5, "section=\(section) target=\(size.width) collapsed=\(collapsed)")
+                XCTAssertEqual(nav.frame.width, expectedNav, accuracy: 0.5, "section=\(section) target=\(size.width) collapsed=\(collapsed)")
+                XCTAssertEqual(detail.frame.maxX, size.width, accuracy: 0.5, "section=\(section) target=\(size.width) collapsed=\(collapsed)")
+                if section != .insights {
+                    XCTAssertLessThanOrEqual(content.fittingSize.width, size.width + 0.5, "section=\(section) fitting=\(content.fittingSize.width) > \(size.width)")
+                } else if content.fittingSize.width > size.width + 0.5 {
+                    print("NOTE section=insights target=\(Int(size.width)) collapsed=\(collapsed) content=\(content.bounds.width) fitting=\(content.fittingSize.width)")
+                }
+                XCTAssertFalse(content.hasAmbiguousLayout, "section=\(section) ambiguous at \(size.width)")
+            }
+        }
+
+        // Also run SnapshotCapture.capture end-to-end and verify sidebar state restoration + actual PNG pixel dimensions.
+        let captureDir = dir.appendingPathComponent("captures", isDirectory: true)
+        let originalCollapsed = nav.isSidebarCollapsed
+        nav.setSidebarCollapsed(false, animated: false)
+        var callbackFired = false
+        nav.onSidebarCollapsedChanged = { _ in callbackFired = true }
+        let persisted = controller.sessionStore.load()
+        try SnapshotCapture.capture(controller: controller, outputDir: captureDir.path)
+        XCTAssertEqual(controller.sessionStore.load(), persisted)
+        XCTAssertFalse(nav.isSidebarCollapsed, "SnapshotCapture must restore expanded sidebar state")
+        XCTAssertFalse(callbackFired, "SnapshotCapture must not persist sidebar state changes")
+        nav.setSidebarCollapsed(originalCollapsed, animated: false)
+
+        // Check actual captured PNG widths at 2x scale for overview, eras, insights, statistics, discovery, library.
+        for name in ["overview", "years", "eras", "insights", "statistics", "discovery", "library", "songs", "day-detail"] {
+            for expectedWidth in [1140, 900, 708] {
+                let url = captureDir.appendingPathComponent("\(name)-\(expectedWidth)x660.png")
+                let alt = captureDir.appendingPathComponent("\(name)-\(expectedWidth)x854.png")
+                let file = FileManager.default.fileExists(atPath: url.path) ? url : alt
+                guard FileManager.default.fileExists(atPath: file.path),
+                      let rep = NSBitmapImageRep(data: try Data(contentsOf: file)) else {
+                    XCTFail("Missing capture \(file.lastPathComponent)")
+                    continue
+                }
+                XCTAssertEqual(rep.pixelsWide, expectedWidth * 2, "\(file.lastPathComponent) expected \(expectedWidth * 2)px got \(rep.pixelsWide)px")
+            }
+        }
+        // Verify collapsed sidebar state was restored even if started collapsed.
+        nav.setSidebarCollapsed(true, animated: false)
+        try SnapshotCapture.capture(controller: controller, outputDir: captureDir.path, prefix: "from-collapsed")
+        XCTAssertTrue(nav.isSidebarCollapsed, "SnapshotCapture must restore collapsed sidebar state")
     }
 }

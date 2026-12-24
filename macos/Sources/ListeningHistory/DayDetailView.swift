@@ -4,12 +4,17 @@ import AppKit
 /// directly below the daily bar chart. Supports full `days.json` detail and
 /// honest legacy fallback to `dashboard.json` aggregates.
 final class DayDetailView: NSView {
+    var covers: CoverLibrary?
     static let initialSongLimit = 15
     static let initialArtistLimit = 8
+    private static let immediateSongExpansionLimit = 80
+    private static let firstAsyncSongBatch = 30
+    private static let subsequentAsyncSongBatch = 30
 
     var onClose: (() -> Void)?
     var onStepDay: ((Int) -> Void)?
     var onToggleArtist: ((Int) -> Void)?
+    var onOpenDetail: ((MusicRoute) -> Void)?
 
     private(set) var summary: DayDetailSummary?
     private(set) var showAllSongs = false
@@ -42,7 +47,14 @@ final class DayDetailView: NSView {
     private let splitContainer = NSView()
     private let songsSection = NSView()
     private let songsHeaderCount = NSTextField(labelWithString: "")
-    private let songsListStack = NSStackView()
+    private let songsListStack = DaySongListContainerView()
+    private var songRowViews: [DaySongRowView] = []
+    private var songExpansionTask: Task<Void, Never>?
+    private var songExpansionGeneration = 0
+    private var renderedSongShowPlays = false
+    private var renderedSongMaxPlays = 1
+    private var renderedSongMaxMs: Int64 = 1
+    var realizedSongRows: [NSView] { songRowViews }
 
     private let sideColumn = NSStackView()
     private let artistsSection = NSView()
@@ -72,6 +84,19 @@ final class DayDetailView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        activeLoadTask?.cancel()
+        songExpansionTask?.cancel()
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden && !oldValue {
+                cancelSongExpansion()
+            }
+        }
     }
 
     private func setup() {
@@ -220,9 +245,6 @@ final class DayDetailView: NSView {
             showAllSongsButton.leadingAnchor.constraint(greaterThanOrEqualTo: songsHeaderLeft.trailingAnchor, constant: 8)
         ])
 
-        songsListStack.orientation = .vertical
-        songsListStack.alignment = .width
-        songsListStack.spacing = 0
         songsListStack.translatesAutoresizingMaskIntoConstraints = false
 
         songsSection.translatesAutoresizingMaskIntoConstraints = false
@@ -416,6 +438,9 @@ final class DayDetailView: NSView {
         dateLabel.textColor = Theme.textPrimary
         subtitleLabel.textColor = Theme.textSecondary
         statusBannerLabel.textColor = Theme.textSecondary
+        for row in songRowViews {
+            row.refreshAppearance()
+        }
     }
 
     private func configureIconButton(_ button: NSButton, symbol: String, label: String, tip: String) {
@@ -560,6 +585,7 @@ final class DayDetailView: NSView {
 
         // Empty state handling
         if let emptyMessage = summary.emptyMessage {
+            clearSongRows()
             emptyLabel.stringValue = emptyMessage
             emptyLabel.isHidden = false
             splitContainer.isHidden = true
@@ -578,43 +604,17 @@ final class DayDetailView: NSView {
         dividerRule.isHidden = !showSongs || layoutMode != .wide
         updateLayoutMode()
 
-        for sub in songsListStack.arrangedSubviews {
-            songsListStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
+        clearSongRows()
         if showSongs {
-            let showPlays = summary.playCountsAvailable
-            let maxPlays = max(summary.songs.compactMap(\.plays).max() ?? 0, 1)
-            let maxMs = max(summary.songs.map(\.milliseconds).max() ?? 0, 1)
-            let visible = showAllSongs ? summary.songs : Array(summary.songs.prefix(Self.initialSongLimit))
-            displayedSongRows = visible
-            let baseCount = summary.songs.count > visible.count
-                ? "\(visible.count) of \(summary.songs.count)"
-                : "\(summary.songs.count)"
-            let sortNote = showPlays ? "sorted by plays" : "time · play counts not covered"
-            songsHeaderCount.stringValue = "\(baseCount) · \(sortNote)"
-            if summary.songs.count > Self.initialSongLimit {
-                showAllSongsButton.isHidden = false
-                showAllSongsButton.title = showAllSongs ? "Show top \(Self.initialSongLimit)" : "Show all \(summary.songs.count)"
-            } else {
-                showAllSongsButton.isHidden = true
-            }
-            for (idx, item) in visible.enumerated() {
-                let ratio: Double
-                if showPlays {
-                    ratio = item.plays.map { Double($0) / Double(maxPlays) } ?? 0
-                } else {
-                    ratio = Double(item.milliseconds) / Double(maxMs)
-                }
-                let row = DaySongRowView(
-                    rank: idx + 1,
-                    item: item,
-                    ratio: ratio,
-                    showsPlayCounts: showPlays
-                )
-                songsListStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: songsListStack.widthAnchor).isActive = true
-            }
+            renderedSongShowPlays = summary.playCountsAvailable
+            renderedSongMaxPlays = max(summary.songs.reduce(0) { max($0, $1.plays ?? 0) }, 1)
+            renderedSongMaxMs = max(summary.songs.reduce(Int64(0)) { max($0, $1.milliseconds) }, 1)
+            let target = showAllSongs
+                ? summary.songs.count
+                : min(summary.songs.count, Self.initialSongLimit)
+            appendSongRows(summary: summary, start: 0, end: target)
+            displayedSongRows = Array(summary.songs.prefix(target))
+            updateSongsHeaderAndButton(summary: summary, displayedCount: target, fullExpansion: showAllSongs)
         } else {
             displayedSongRows = []
             showAllSongsButton.isHidden = true
@@ -825,10 +825,114 @@ final class DayDetailView: NSView {
         onStepDay?(1)
     }
 
+    private func clearSongRows() {
+        cancelSongExpansion()
+        songsListStack.removeAllRows()
+        songRowViews.removeAll()
+    }
+
+    private func cancelSongExpansion() {
+        songExpansionGeneration &+= 1
+        songExpansionTask?.cancel()
+        songExpansionTask = nil
+    }
+
+    private func appendSongRows(summary: DayDetailSummary, start: Int, end: Int) {
+        guard start < end, start >= 0, end <= summary.songs.count else { return }
+        for idx in start..<end {
+            let item = summary.songs[idx]
+            let ratio: Double
+            if renderedSongShowPlays {
+                ratio = item.plays.map { Double($0) / Double(renderedSongMaxPlays) } ?? 0
+            } else {
+                ratio = Double(item.milliseconds) / Double(renderedSongMaxMs)
+            }
+            let onOpenDetail = onOpenDetail
+            let row = DaySongRowView(
+                rank: idx + 1,
+                item: item,
+                covers: covers,
+                ratio: ratio,
+                showsPlayCounts: renderedSongShowPlays,
+                onOpen: onOpenDetail == nil || item.title == nil ? nil : { [weak self] in
+                    guard let self,
+                          let route = MusicRoute.songLink(id: nil, title: item.title, artist: item.artist) else { return }
+                    self.onOpenDetail?(route)
+                }
+            )
+            songsListStack.appendRow(row)
+            songRowViews.append(row)
+        }
+    }
+
+    private func updateSongsHeaderAndButton(summary: DayDetailSummary, displayedCount: Int, fullExpansion: Bool) {
+        let baseCount = summary.songs.count > displayedCount
+            ? "\(displayedCount) of \(summary.songs.count)"
+            : "\(summary.songs.count)"
+        let sortNote = renderedSongShowPlays ? "sorted by plays" : "time · play counts not covered"
+        songsHeaderCount.stringValue = "\(baseCount) · \(sortNote)"
+        if summary.songs.count > Self.initialSongLimit {
+            showAllSongsButton.isHidden = false
+            let title = showAllSongs ? "Show top \(Self.initialSongLimit)" : "Show all \(summary.songs.count)"
+            if showAllSongsButton.title != title { showAllSongsButton.title = title }
+        } else {
+            showAllSongsButton.isHidden = true
+        }
+    }
+
+    private func trimSongRows(to target: Int) {
+        guard songRowViews.count > target else { return }
+        songsListStack.removeRows(from: target)
+        songRowViews.removeSubrange(target...)
+    }
+
     @objc private func toggleAllSongsAction() {
+        guard let summary, summary.source == .daysFile else {
+            showAllSongs.toggle()
+            return
+        }
         showAllSongs.toggle()
-        if let summary {
-            configure(summary: summary, canStepPrevious: previousButton.isEnabled, canStepNext: nextButton.isEnabled)
+        cancelSongExpansion()
+        renderedSongShowPlays = summary.playCountsAvailable
+        renderedSongMaxPlays = max(summary.songs.reduce(0) { max($0, $1.plays ?? 0) }, 1)
+        renderedSongMaxMs = max(summary.songs.reduce(Int64(0)) { max($0, $1.milliseconds) }, 1)
+
+        if !showAllSongs {
+            let target = min(summary.songs.count, Self.initialSongLimit)
+            trimSongRows(to: target)
+            let existing = min(songRowViews.count, target)
+            if existing < target {
+                appendSongRows(summary: summary, start: existing, end: target)
+            }
+            displayedSongRows = Array(summary.songs.prefix(target))
+            updateSongsHeaderAndButton(summary: summary, displayedCount: target, fullExpansion: false)
+            return
+        }
+
+        let total = summary.songs.count
+        displayedSongRows = summary.songs
+        if total <= Self.immediateSongExpansionLimit {
+            appendSongRows(summary: summary, start: songRowViews.count, end: total)
+            updateSongsHeaderAndButton(summary: summary, displayedCount: total, fullExpansion: true)
+            return
+        }
+
+        let firstTarget = min(total, songRowViews.count + Self.firstAsyncSongBatch)
+        appendSongRows(summary: summary, start: songRowViews.count, end: firstTarget)
+        updateSongsHeaderAndButton(summary: summary, displayedCount: total, fullExpansion: true)
+
+        let generation = songExpansionGeneration
+        songExpansionTask = Task { @MainActor [weak self] in
+            var next = firstTarget
+            while next < total {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+                guard let self, !Task.isCancelled, self.songExpansionGeneration == generation else { return }
+                let end = min(total, next + Self.subsequentAsyncSongBatch)
+                self.appendSongRows(summary: summary, start: next, end: end)
+                next = end
+            }
+            guard let self, self.songExpansionGeneration == generation else { return }
+            self.songExpansionTask = nil
         }
     }
 
@@ -880,26 +984,105 @@ private final class DayMetricChip: NSView {
     }
 }
 
-private final class DaySongRowView: NSView {
-    private let track = NSView()
-    private let fill = NSView()
-    private let isUnassigned: Bool
+private final class DaySongListContainerView: NSView {
+    private var rows: [NSView] = []
+    private var heightConstraint: NSLayoutConstraint?
 
-    init(rank: Int, item: DayDetailSummary.SongItem, ratio: Double, showsPlayCounts: Bool = false) {
-        self.isUnassigned = item.isUnassignedArtist
-        super.init(frame: .zero)
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
+        let height = heightAnchor.constraint(equalToConstant: 0)
+        height.isActive = true
+        heightConstraint = height
+    }
 
-        let rankLabel = NSTextField(labelWithString: "\(rank)")
-        rankLabel.font = FontSupport.monospacedDigit(size: 10.5, weight: .medium)
-        rankLabel.textColor = Theme.textTertiary
-        rankLabel.alignment = .right
-        rankLabel.translatesAutoresizingMaskIntoConstraints = false
+    required init?(coder: NSCoder) { fatalError() }
 
-        let titleLabel = NSTextField(labelWithString: "")
+    func appendRow(_ row: NSView) {
+        rows.append(row)
+        addSubview(row)
+        updateHeight()
+    }
+
+    func removeRows(from index: Int) {
+        guard index < rows.count else { return }
+        for row in rows[index...] { row.removeFromSuperview() }
+        rows.removeSubrange(index...)
+        updateHeight()
+    }
+
+    func removeAllRows() {
+        for row in rows { row.removeFromSuperview() }
+        rows.removeAll()
+        updateHeight()
+    }
+
+    private func updateHeight() {
+        heightConstraint?.constant = CGFloat(rows.count) * 46
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        guard width > 0 else { return }
+        var y: CGFloat = 0
+        for row in rows {
+            let target = NSRect(x: 0, y: y, width: width, height: 46)
+            if row.frame != target {
+                row.frame = target
+                row.needsLayout = true
+            }
+            y += 46
+        }
+    }
+}
+
+private final class DaySongRowView: NSView {
+    private static let rankFont = FontSupport.monospacedDigit(size: 10.5, weight: .medium)
+    private static let valueFont = FontSupport.monospacedDigit(size: 12, weight: .semibold)
+    private static let detailFont = FontSupport.monospacedDigit(size: 10, weight: .regular)
+    private static let rightParagraph: NSParagraphStyle = {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .right
+        paragraph.lineBreakMode = .byTruncatingTail
+        return paragraph
+    }()
+
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let metaLabel = NSTextField(labelWithString: "")
+    private var cover: AlbumArtView?
+    private let rank: Int
+    private var valueText = ""
+    private var detailText = ""
+    private var valueColor: NSColor = Theme.textPrimary
+    private let isUnassigned: Bool
+    private let clampedRatio: CGFloat
+    private var valueTextWidth: CGFloat = 0
+    private var detailTextWidth: CGFloat = 0
+    private let onOpen: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    init(
+        rank: Int,
+        item: DayDetailSummary.SongItem,
+        covers: CoverLibrary?,
+        ratio: Double,
+        showsPlayCounts: Bool = false,
+        onOpen: (() -> Void)? = nil
+    ) {
+        self.rank = rank
+        self.isUnassigned = item.isUnassignedArtist
+        let clamped = ratio > 0 ? max(0.03, min(1.0, ratio)) : 0
+        self.clampedRatio = CGFloat(clamped)
+        self.onOpen = onOpen
+        super.init(frame: .zero)
+
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
         if let title = item.title {
             titleLabel.stringValue = title
             titleLabel.font = FontSupport.system(size: 12.5, weight: .medium)
@@ -918,105 +1101,51 @@ private final class DaySongRowView: NSView {
         if item.isUnassignedArtist, let reason = item.reason {
             metaParts.append(DayDetailReasonPresentation.label(for: reason))
         }
-        let metaLabel = NSTextField(labelWithString: metaParts.joined(separator: " · "))
+        metaLabel.stringValue = metaParts.joined(separator: " · ")
         metaLabel.font = FontSupport.system(size: 11, weight: .regular)
         metaLabel.textColor = item.isUnassignedArtist ? Theme.textTertiary : Theme.textSecondary
         metaLabel.lineBreakMode = .byTruncatingTail
         metaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         metaLabel.toolTip = metaLabel.stringValue
-        metaLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let durationText = FormatSupport.formatDuration(milliseconds: item.milliseconds)
-        let valueLabel = NSTextField(labelWithString: "")
-        valueLabel.font = FontSupport.monospacedDigit(size: 12, weight: .semibold)
-        valueLabel.textColor = item.isUnassignedArtist ? Theme.textSecondary : Theme.textPrimary
-        valueLabel.alignment = .right
-        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let detailValueLabel = NSTextField(labelWithString: "")
-        detailValueLabel.font = FontSupport.monospacedDigit(size: 10, weight: .regular)
-        detailValueLabel.textColor = Theme.textTertiary
-        detailValueLabel.alignment = .right
-        detailValueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        detailValueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        detailValueLabel.translatesAutoresizingMaskIntoConstraints = false
-
         var secondarySpeech = ""
+        var valueColor = item.isUnassignedArtist ? Theme.textSecondary : Theme.textPrimary
         if showsPlayCounts {
             if let plays = item.plays {
-                valueLabel.stringValue = "\(plays) \(plays == 1 ? "play" : "plays")"
+                valueText = "\(plays) \(plays == 1 ? "play" : "plays")"
             } else {
-                valueLabel.stringValue = "— plays"
-                valueLabel.textColor = Theme.textTertiary
+                valueText = "— plays"
+                valueColor = Theme.textTertiary
             }
             var secondary = durationText
             if let skips = item.skips, skips > 0 {
                 secondary += " · \(skips) \(skips == 1 ? "skip" : "skips")"
             }
-            detailValueLabel.stringValue = secondary
-            secondarySpeech = ", \(valueLabel.stringValue), \(secondary)"
+            detailText = secondary
+            secondarySpeech = ", \(valueText), \(secondary)"
         } else {
-            valueLabel.stringValue = durationText
-            detailValueLabel.stringValue = "plays not covered"
-            detailValueLabel.isHidden = true
+            valueText = durationText
+            detailText = ""
             secondarySpeech = ", \(durationText)"
         }
+        self.valueColor = valueColor
+        valueTextWidth = ceil((valueText as NSString).size(withAttributes: [.font: Self.valueFont]).width)
+        detailTextWidth = detailText.isEmpty
+            ? 0
+            : ceil((detailText as NSString).size(withAttributes: [.font: Self.detailFont]).width)
 
-        track.wantsLayer = true
-        track.layer?.cornerRadius = 1.5
-        track.translatesAutoresizingMaskIntoConstraints = false
-
-        fill.wantsLayer = true
-        fill.layer?.cornerRadius = 1.5
-        fill.translatesAutoresizingMaskIntoConstraints = false
-        track.addSubview(fill)
-        refreshAppearance()
-
-        let divider = HairlineView(axis: .horizontal, color: Theme.borderSubtle)
-
-        [rankLabel, titleLabel, metaLabel, valueLabel, detailValueLabel, track, divider].forEach { addSubview($0) }
-
-        let clamped = ratio > 0 ? max(0.03, min(1.0, ratio)) : 0
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 46),
-
-            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            rankLabel.widthAnchor.constraint(equalToConstant: 24),
-            rankLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-
-            titleLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 8),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -10),
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-
-            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -10),
-            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-
-            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            valueLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-
-            detailValueLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            detailValueLabel.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 1),
-            detailValueLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8),
-
-            track.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            track.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            track.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            track.heightAnchor.constraint(equalToConstant: 2.0),
-
-            fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
-            fill.topAnchor.constraint(equalTo: track.topAnchor),
-            fill.bottomAnchor.constraint(equalTo: track.bottomAnchor),
-            clamped > 0
-                ? fill.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: clamped)
-                : fill.widthAnchor.constraint(equalToConstant: 0),
-
-            divider.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            divider.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        var artView: AlbumArtView?
+        if let covers {
+            let art = AlbumArtView(cornerStyle: .rounded(radius: 5))
+            art.setAccessibilityElement(false)
+            art.display(using: covers, title: item.title, artist: item.artist, album: item.album)
+            addSubview(art)
+            artView = art
+        }
+        cover = artView
+        addSubview(titleLabel)
+        addSubview(metaLabel)
 
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -1026,13 +1155,101 @@ private final class DaySongRowView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func refreshAppearance() {
-        track.setLayerBackground(Theme.surfaceSubtle)
-        fill.setLayerBackground(
-            isUnassigned
+    override func mouseDown(with event: NSEvent) {
+        if let onOpen {
+            onOpen()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onOpen else { return super.accessibilityPerformPress() }
+        onOpen()
+        return true
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if onOpen != nil {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        guard width > 0 else { return }
+        cover?.frame = NSRect(x: 32, y: 7, width: 32, height: 32)
+        let rightLimit = width - 2
+        let textLeft: CGFloat = cover != nil ? 72 : 32
+        let textRight = max(textLeft, rightLimit - max(valueTextWidth, detailTextWidth) - 10)
+        let textWidth = max(0, textRight - textLeft)
+        titleLabel.frame = NSRect(x: textLeft, y: 6, width: textWidth, height: 16)
+        metaLabel.frame = NSRect(x: textLeft, y: 24, width: textWidth, height: 15)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let width = bounds.width
+        let height = bounds.height > 0 ? bounds.height : 46
+        guard width > 0 else { return }
+        let rightLimit = width - 2
+        let valueX = rightLimit - valueTextWidth
+
+        let rankAttrs: [NSAttributedString.Key: Any] = [
+            .font: Self.rankFont,
+            .foregroundColor: Theme.textTertiary,
+            .paragraphStyle: Self.rightParagraph
+        ]
+        ("\(rank)" as NSString).draw(
+            in: NSRect(x: 0, y: 7, width: 24, height: 16),
+            withAttributes: rankAttrs
+        )
+        let valueAttrs: [NSAttributedString.Key: Any] = [
+            .font: Self.valueFont,
+            .foregroundColor: valueColor,
+            .paragraphStyle: Self.rightParagraph
+        ]
+        (valueText as NSString).draw(
+            in: NSRect(x: valueX, y: 5, width: valueTextWidth, height: 16),
+            withAttributes: valueAttrs
+        )
+        if !detailText.isEmpty {
+            let detailX = rightLimit - detailTextWidth
+            let detailAttrs: [NSAttributedString.Key: Any] = [
+                .font: Self.detailFont,
+                .foregroundColor: Theme.textTertiary,
+                .paragraphStyle: Self.rightParagraph
+            ]
+            (detailText as NSString).draw(
+                in: NSRect(x: detailX, y: 22, width: detailTextWidth, height: 14),
+                withAttributes: detailAttrs
+            )
+        }
+
+        let trackX: CGFloat = cover != nil ? 72 : 32
+        let trackWidth = max(0, width - 2 - trackX)
+        Theme.surfaceSubtle.setFill()
+        NSBezierPath(roundedRect: NSRect(x: trackX, y: 40, width: trackWidth, height: 2), xRadius: 1.5, yRadius: 1.5).fill()
+        if clampedRatio > 0 {
+            let fillColor = isUnassigned
                 ? Theme.unknownGenreColor.withAlphaComponent(0.7)
                 : Theme.raspberrySoft.withAlphaComponent(0.8)
-        )
+            fillColor.setFill()
+            NSBezierPath(
+                roundedRect: NSRect(x: trackX, y: 40, width: trackWidth * clampedRatio, height: 2),
+                xRadius: 1.5,
+                yRadius: 1.5
+            ).fill()
+        }
+        Theme.borderSubtle.setFill()
+        NSRect(x: trackX, y: max(0, height - 0.5), width: max(0, width - trackX), height: 0.5).fill()
+    }
+
+    func refreshAppearance() {
+        needsDisplay = true
     }
 }
 

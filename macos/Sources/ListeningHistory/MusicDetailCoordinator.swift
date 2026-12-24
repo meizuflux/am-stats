@@ -1,0 +1,259 @@
+import AppKit
+
+/// Owns the all-history artist, album and song detail overlay flow: route
+/// navigation stack, lazy overlay view lifecycle, coalesced off-main index
+/// loading with generation cancellation, Back/in-flow navigation, and source
+/// responder restoration.
+///
+/// The hosting controller retains app-specific responsibilities (origin state
+/// capture, overlay host placement, and section/Songs transitions) through
+/// small explicit callbacks.
+@MainActor
+final class MusicDetailCoordinator {
+    typealias IndexLoader = @Sendable (DashboardStore, String?) async -> MusicDetailLoadResult
+
+    let navigation = MusicNavigationModel()
+    private(set) var detailView: MusicDetailView?
+    private(set) var currentIndex: MusicDetailIndex?
+
+    private weak var hostView: NSView?
+    private let store: DashboardStore
+    private var covers: CoverLibrary?
+    private let indexLoader: IndexLoader
+    private let makeOrigin: () -> MusicOriginState
+    private let onOpenSongs: (MusicSongsAction) -> Void
+
+    private var loadTask: Task<Void, Never>?
+    private var loadGeneration = 0
+    private weak var previousResponder: NSResponder?
+
+    var isVisible: Bool {
+        guard let hostView else { return false }
+        return !hostView.isHidden
+    }
+
+    init(
+        store: DashboardStore,
+        covers: CoverLibrary? = nil,
+        hostView: NSView? = nil,
+        indexLoader: @escaping IndexLoader = { store, path in
+            await MusicDetailIndexCache.shared.load(store: store, beside: path)
+        },
+        makeOrigin: @escaping () -> MusicOriginState = { MusicOriginState() },
+        onOpenSongs: @escaping (MusicSongsAction) -> Void = { _ in }
+    ) {
+        self.store = store
+        self.covers = covers
+        self.hostView = hostView
+        self.indexLoader = indexLoader
+        self.makeOrigin = makeOrigin
+        self.onOpenSongs = onOpenSongs
+    }
+
+    deinit {
+        loadTask?.cancel()
+    }
+
+    func attach(hostView: NSView, covers: CoverLibrary? = nil) {
+        self.hostView = hostView
+        if let covers {
+            self.covers = covers
+            detailView?.covers = covers
+        }
+    }
+
+    func refreshAppearance() {
+        detailView?.refreshAppearance()
+    }
+
+    /// Opens a detail route in the overlay host. Requires `hostView` to be
+    /// attached (via `init` or `attach(hostView:covers:)`); when unattached,
+    /// this is a safe no-op that does not mutate navigation or launch a load.
+    /// The navigation stack is only mutated once the index load finishes with
+    /// `.loaded`, keeping the stack aligned with the visible overlay if a load
+    /// is cancelled or stale.
+    func open(_ route: MusicRoute, origin: MusicOriginState? = nil) {
+        guard hostView != nil else { return }
+        let state = origin ?? makeOrigin()
+        if !isVisible {
+            capturePreviousResponder()
+        }
+        cancelPendingLoad()
+        let generation = loadGeneration
+        _ = ensureDetailView()
+        let store = store
+        let path = store.sourcePath
+        let loader = indexLoader
+        loadTask = Task { [weak self] in
+            let result = await loader(store, path)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.loadGeneration == generation else { return }
+                self.loadTask = nil
+                guard case .loaded(let index) = result else {
+                    if !self.isVisible {
+                        self.previousResponder = nil
+                    }
+                    return
+                }
+                self.navigation.open(route, from: state)
+                self.currentIndex = index
+                if let current = self.navigation.current {
+                    self.render(index, route: current, canGoBack: self.navigation.canGoBack)
+                }
+            }
+        }
+    }
+
+    func openArtist(_ name: String?) {
+        guard let route = MusicRoute.artistLink(name) else { return }
+        open(route)
+    }
+
+    func openAlbum(title: String?, artist: String?) {
+        guard let route = MusicRoute.creditedAlbum(title: title, artist: artist) else { return }
+        open(route)
+    }
+
+    func openSong(id: String?, title: String?, artist: String?) {
+        guard let route = MusicRoute.songLink(id: id, title: title, artist: artist) else { return }
+        open(route)
+    }
+
+    /// Closes the detail overlay, cancels pending work, and optionally restores
+    /// the previously focused responder beneath the overlay.
+    func dismiss(restoreFocus: Bool = true) {
+        _ = navigation.close()
+        cancelPendingLoad()
+        detailView?.cancelPendingBehaviorLoad()
+        hideOverlay(restoreFocus: restoreFocus)
+    }
+
+    /// Rewinds one page in the detail stack or closes the overlay and restores
+    /// focus to the source responder, invalidating any pending replacement load.
+    /// Returns `true` when handled.
+    @discardableResult
+    func handleBack() -> Bool {
+        guard isVisible, navigation.canGoBack else { return false }
+        cancelPendingLoad()
+        switch navigation.back() {
+        case .route(let route):
+            guard let index = currentIndex else { return false }
+            render(index, route: route, canGoBack: navigation.canGoBack)
+            return true
+        case .origin:
+            detailView?.cancelPendingBehaviorLoad()
+            hideOverlay(restoreFocus: true)
+            return true
+        case .none:
+            return false
+        }
+    }
+
+    private func cancelPendingLoad() {
+        loadGeneration &+= 1
+        loadTask?.cancel()
+        loadTask = nil
+    }
+
+    private func ensureDetailView() -> MusicDetailView? {
+        guard let host = hostView else { return nil }
+        if let existing = detailView { return existing }
+        let view = MusicDetailView(covers: covers, sourcePath: store.sourcePath)
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.onBack = { [weak self] in
+            self?.handleBack()
+        }
+        view.onNavigate = { [weak self] route in
+            self?.handleNavigate(route)
+        }
+        view.onOpenSongs = { [weak self] action in
+            self?.onOpenSongs(action)
+        }
+        host.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            view.topAnchor.constraint(equalTo: host.topAnchor),
+            view.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+        ])
+        detailView = view
+        return view
+    }
+
+    private func render(_ index: MusicDetailIndex, route: MusicRoute, canGoBack: Bool) {
+        guard let view = detailView, let host = hostView else { return }
+        host.isHidden = false
+        view.isHidden = false
+        view.show(index: index, route: route, canGoBack: canGoBack)
+        view.layoutSubtreeIfNeeded()
+        host.window?.makeFirstResponder(view)
+    }
+
+    private func handleNavigate(_ route: MusicRoute) {
+        guard let view = detailView, let index = currentIndex else { return }
+        switch view.currentPage {
+        case .songChoices, .albumChoices:
+            navigation.replaceTop(with: route)
+        default:
+            navigation.push(route)
+        }
+        guard let current = navigation.current else { return }
+        render(index, route: current, canGoBack: navigation.canGoBack)
+    }
+
+    private func capturePreviousResponder() {
+        guard let responder = hostView?.window?.firstResponder else {
+            previousResponder = nil
+            return
+        }
+        let target: NSResponder
+        if let textView = responder as? NSTextView,
+           let delegate = textView.delegate as? NSResponder {
+            target = delegate
+        } else {
+            target = responder
+        }
+        if let detail = detailView, isResponder(target, inside: detail) {
+            return
+        }
+        previousResponder = target
+    }
+
+    private func isResponder(_ responder: NSResponder, inside container: NSView) -> Bool {
+        if responder === container { return true }
+        if let view = responder as? NSView {
+            if view.isDescendant(of: container) { return true }
+            if let textView = view as? NSTextView,
+               let delegateView = textView.delegate as? NSView,
+               delegateView.isDescendant(of: container) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func hideOverlay(restoreFocus: Bool) {
+        hostView?.isHidden = true
+        let saved = previousResponder
+        previousResponder = nil
+        guard let window = hostView?.window else { return }
+        let currentWasInsideDetail = detailView.map { detail in
+            window.firstResponder.map { isResponder($0, inside: detail) } ?? false
+        } ?? false
+        if restoreFocus, let saved {
+            if let view = saved as? NSView {
+                if view.window === window && !view.isHiddenOrHasHiddenAncestor && view.acceptsFirstResponder {
+                    window.makeFirstResponder(view)
+                    return
+                }
+            } else {
+                window.makeFirstResponder(saved)
+                return
+            }
+        }
+        if currentWasInsideDetail {
+            window.makeFirstResponder(nil)
+        }
+    }
+}

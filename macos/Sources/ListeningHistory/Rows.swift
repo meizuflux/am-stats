@@ -12,6 +12,9 @@ final class ArtistRowControl: NSControl {
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
 
+    let cover = AlbumArtView(cornerStyle: .rounded(radius: 5))
+    private var configuredCoverArtist: String?
+    private var configuredCovers: CoverLibrary?
     private let rankLabel = NSTextField(labelWithString: "")
     private let nameLabel = NSTextField(labelWithString: "")
     private let genreDot = NSView()
@@ -44,9 +47,11 @@ final class ArtistRowControl: NSControl {
         rankLabel.alignment = .right
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        cover.translatesAutoresizingMaskIntoConstraints = false
+
         nameLabel.font = FontSupport.system(size: 13.5, weight: .medium)
         nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        nameLabel.setContentCompressionResistancePriority(.init(48), for: .horizontal)
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
         genreDot.wantsLayer = true
@@ -55,7 +60,7 @@ final class ArtistRowControl: NSControl {
 
         genreLabel.font = FontSupport.system(size: 11, weight: .regular)
         genreLabel.lineBreakMode = .byTruncatingTail
-        genreLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        genreLabel.setContentCompressionResistancePriority(.init(48), for: .horizontal)
         genreLabel.textColor = Theme.textTertiary
         genreLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -84,7 +89,7 @@ final class ArtistRowControl: NSControl {
         divider.wantsLayer = true
         divider.translatesAutoresizingMaskIntoConstraints = false
 
-        [rankLabel, nameLabel, genreDot, genreLabel, checkLabel, barTrack, durationLabel, shareLabel, divider].forEach {
+        [rankLabel, cover, nameLabel, genreDot, genreLabel, checkLabel, barTrack, durationLabel, shareLabel, divider].forEach {
             addSubview($0)
         }
 
@@ -92,7 +97,7 @@ final class ArtistRowControl: NSControl {
         barFillWidthConstraint = fillWidth
 
         let barWidth = barTrack.widthAnchor.constraint(equalToConstant: 96)
-        barWidth.priority = .defaultHigh
+        barWidth.priority = .init(47)
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 44),
@@ -101,7 +106,12 @@ final class ArtistRowControl: NSControl {
             rankLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             rankLabel.widthAnchor.constraint(equalToConstant: 18),
 
-            nameLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 10),
+            cover.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 7),
+            cover.centerYAnchor.constraint(equalTo: centerYAnchor),
+            cover.widthAnchor.constraint(equalToConstant: 24),
+            cover.heightAnchor.constraint(equalToConstant: 24),
+
+            nameLabel.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 8),
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: barTrack.leadingAnchor, constant: -14),
 
@@ -148,6 +158,8 @@ final class ArtistRowControl: NSControl {
         ratio: Double,
         isSelected: Bool,
         hasAnySelection: Bool,
+        covers: CoverLibrary? = nil,
+        representativeSong: SongRecord? = nil,
         onClick: @escaping (Int) -> Void
     ) {
         let clampedRatio = max(0, min(1, ratio))
@@ -158,6 +170,7 @@ final class ArtistRowControl: NSControl {
         self.isSelected = isSelected
         self.hasAnySelection = hasAnySelection
         self.onClick = onClick
+        updateCover(artistName: artist.name, covers: covers, representativeSong: representativeSong)
 
         setAccessibilitySelected(isSelected)
         if !sameArtist {
@@ -178,6 +191,26 @@ final class ArtistRowControl: NSControl {
         applyColors()
         updateBackground()
         if !sameArtist || selectionChanged { needsLayout = true }
+    }
+
+    private func updateCover(artistName: String, covers: CoverLibrary?, representativeSong: SongRecord?) {
+        if configuredCovers !== covers || configuredCoverArtist != artistName {
+            configuredCovers = covers
+            configuredCoverArtist = artistName
+            cover.display(using: covers, artist: artistName)
+        }
+        let tooltip: String
+        let accessibility: String
+        if let song = representativeSong {
+            let songArtist = song.displayArtist ?? artistName
+            tooltip = "Representative song cover: \(song.title) · \(songArtist)"
+            accessibility = "Representative song cover for \(song.title) by \(songArtist)"
+        } else {
+            tooltip = "Cover for \(artistName)"
+            accessibility = "Cover for \(artistName)"
+        }
+        if cover.toolTip != tooltip { cover.toolTip = tooltip }
+        if cover.accessibilityText != accessibility { cover.accessibilityText = accessibility }
     }
 
     private func applyColors() {
@@ -313,11 +346,13 @@ final class UnassignedArtistRowControl: NSControl {
         nameLabel.font = FontSupport.system(size: 13, weight: .medium)
         nameLabel.textColor = Theme.textSecondary
         nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.init(48), for: .horizontal)
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
         tagLabel.font = FontSupport.system(size: 11, weight: .regular)
         tagLabel.textColor = Theme.textTertiary
         tagLabel.lineBreakMode = .byTruncatingTail
+        tagLabel.setContentCompressionResistancePriority(.init(48), for: .horizontal)
         tagLabel.translatesAutoresizingMaskIntoConstraints = false
 
         checkLabel.font = FontSupport.system(size: 11, weight: .bold)
@@ -352,6 +387,9 @@ final class UnassignedArtistRowControl: NSControl {
         let fillWidth = barFill.widthAnchor.constraint(equalToConstant: 4)
         barFillWidthConstraint = fillWidth
 
+        let barWidth = barTrack.widthAnchor.constraint(equalToConstant: 96)
+        barWidth.priority = .init(47)
+
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 42),
 
@@ -361,6 +399,7 @@ final class UnassignedArtistRowControl: NSControl {
 
             nameLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 10),
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: barTrack.leadingAnchor, constant: -14),
 
             tagLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
             tagLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 1),
@@ -368,10 +407,11 @@ final class UnassignedArtistRowControl: NSControl {
 
             checkLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 6),
             checkLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+            checkLabel.trailingAnchor.constraint(lessThanOrEqualTo: barTrack.leadingAnchor, constant: -8),
 
             barTrack.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -14),
             barTrack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            barTrack.widthAnchor.constraint(equalToConstant: 96),
+            barWidth,
             barTrack.heightAnchor.constraint(equalToConstant: 3.5),
 
             barFill.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),

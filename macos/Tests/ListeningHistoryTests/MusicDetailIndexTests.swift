@@ -1,0 +1,885 @@
+import Foundation
+import XCTest
+@testable import ListeningHistory
+
+// Synthetic fixtures only. No private exports, local reports or real music data.
+
+enum MusicDetailTestSupport {
+    static let endDate = CivilDate(year: 2024, month: 3, day: 15)
+    static let endISO = "2024-03-15"
+
+    static func dayISO(_ daysAgo: Int) -> String {
+        CivilDate.fromDayNumber(endDate.dayNumber - daysAgo).isoString
+    }
+
+    static func store(_ rows: [DashboardRow]) -> DashboardStore {
+        DashboardStore(rawRows: rows, endDate: endDate)
+    }
+
+    static func row(_ daysAgo: Int, artist: String?, genre: String?, milliseconds: Int64) -> DashboardRow {
+        DashboardRow(date: dayISO(daysAgo), artist: artist, genre: genre, milliseconds: milliseconds)
+    }
+
+    static func song(
+        _ id: String,
+        _ title: String,
+        artist: String? = "Artist A",
+        months: [SongMonth] = []
+    ) -> SongRecord {
+        SongRecord(id: id, title: title, artist: artist, months: months)
+    }
+
+    static func month(_ month: String, plays: Int, skips: Int = 0, ms: Int64) -> SongMonth {
+        SongMonth(month: month, plays: plays, skips: skips, milliseconds: ms)
+    }
+
+    static func songs(_ list: [SongRecord]) -> SongsArchive {
+        SongsArchive(schemaVersion: 1, through: endISO, songs: list)
+    }
+
+    static func dayRow(
+        title: String?,
+        album: String?,
+        artist: String?,
+        ms: Int64,
+        plays: Int? = nil,
+        skips: Int? = nil,
+        genre: String? = nil,
+        reason: String? = nil
+    ) -> DayDetailRow {
+        DayDetailRow(
+            title: title,
+            album: album,
+            artist: artist,
+            genre: genre,
+            reason: reason,
+            milliseconds: ms,
+            plays: plays,
+            skips: skips
+        )
+    }
+
+    static func days(_ entries: [(String, [DayDetailRow])]) -> DayDetailArchive {
+        var map: [String: [DayDetailRow]] = [:]
+        for (date, rows) in entries {
+            map[date] = rows
+        }
+        return DayDetailArchive(
+            days: map,
+            playCoverage: DayPlayCoverage(
+                available: true,
+                through: endISO,
+                matchedDayRows: nil,
+                unmatchedDayRows: nil,
+                ambiguousKeys: nil,
+                unavailableReason: nil
+            )
+        )
+    }
+
+    static func index(
+        store: DashboardStore,
+        songs archive: SongsArchive? = nil,
+        days archiveDays: DayDetailArchive? = nil
+    ) -> MusicDetailIndex {
+        MusicDetailIndex(
+            store: store,
+            songs: archive,
+            days: archiveDays,
+            songsStatus: archive == nil ? .missing : .available,
+            daysStatus: archiveDays == nil ? .missing : .available
+        )
+    }
+
+    static func writeSnapshot(
+        directory: URL,
+        rows: [DashboardRow],
+        songs: SongsArchive?,
+        days: DayDetailArchive?
+    ) throws -> (directory: URL, dashboardPath: String) {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let document = DashboardDocument(schemaVersion: 1, endDate: endISO, rows: rows)
+        try encoder.encode(document).write(to: directory.appendingPathComponent("dashboard.json"), options: .atomic)
+        if let songs {
+            try encoder.encode(songs).write(to: directory.appendingPathComponent("songs.json"), options: .atomic)
+        }
+        if let days {
+            let dayDocument = DayDetailDocument(schemaVersion: 1, days: days.days, playCoverage: days.playCoverage)
+            try encoder.encode(dayDocument).write(to: directory.appendingPathComponent("days.json"), options: .atomic)
+        }
+        return (directory, directory.appendingPathComponent("dashboard.json").path)
+    }
+
+    static func temporaryDirectory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("music-detail-tests-\(UUID().uuidString)", isDirectory: true)
+    }
+}
+
+final class MusicDetailIndexTests: XCTestCase {
+    // MARK: Artist identity, credited time and genres
+
+    func testArtistPageUsesCreditedPlayActivityGenresAndExactArtistMatching() {
+        let store = MusicDetailTestSupport.store([
+            .init(date: MusicDetailTestSupport.dayISO(0), artist: "The Band", genre: "Rock", milliseconds: 9_000),
+            .init(date: MusicDetailTestSupport.dayISO(1), artist: "The Band", genre: "Rock", milliseconds: 5_000),
+            .init(date: MusicDetailTestSupport.dayISO(1), artist: "The Band", genre: "Jazz", milliseconds: 2_000),
+            .init(date: MusicDetailTestSupport.dayISO(0), artist: "The Bandmate", genre: "Rock", milliseconds: 7_000),
+            .init(date: MusicDetailTestSupport.dayISO(0), artist: nil, genre: "Rock", milliseconds: 4_000)
+        ])
+        let archive = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song(
+                "s1", "First Song", artist: "The Band",
+                months: [
+                    MusicDetailTestSupport.month("2024-03", plays: 4, skips: 1, ms: 12_000),
+                    MusicDetailTestSupport.month("2024-02", plays: 2, ms: 4_000)
+                ]
+            ),
+            MusicDetailTestSupport.song(
+                "s2", "Other Song", artist: "The Bandmate",
+                months: [MusicDetailTestSupport.month("2024-03", plays: 9, ms: 15_000)]
+            )
+        ])
+        let days = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: "First Song", album: "First Album", artist: "The Band", ms: 6_000, plays: 4, skips: 1),
+                MusicDetailTestSupport.dayRow(title: "Other Song", album: "Other Album", artist: "The Bandmate", ms: 7_000, plays: 5, skips: 0)
+            ]),
+            (MusicDetailTestSupport.dayISO(1), [
+                MusicDetailTestSupport.dayRow(title: "Second Song", album: "Second Album", artist: "The Band", ms: 3_000, plays: 2, skips: 0)
+            ])
+        ])
+        let index = MusicDetailTestSupport.index(store: store, songs: archive, days: days)
+
+        guard case .artist(let page) = index.page(for: .artist(name: "the band")) else {
+            return XCTFail("Expected an artist page")
+        }
+        XCTAssertEqual(page.name, "The Band")
+        XCTAssertEqual(page.route, .artist(name: "The Band"))
+        XCTAssertEqual(page.songs.map(\.id), ["s1"])
+        XCTAssertEqual(page.songs.first?.title, "First Song")
+        XCTAssertEqual(Set(page.albums.map(\.title)), ["First Album", "Second Album"])
+        XCTAssertFalse(page.albums.contains { $0.title == "Other Album" })
+
+        let activity = try? XCTUnwrap(page.playActivity)
+        XCTAssertEqual(activity?.creditedMilliseconds, 16_000)
+        XCTAssertEqual(activity?.activeDayCount, 2)
+        XCTAssertEqual(activity?.firstDayISO, MusicDetailTestSupport.dayISO(1))
+        XCTAssertEqual(activity?.lastDayISO, MusicDetailTestSupport.dayISO(0))
+        XCTAssertEqual(activity?.topGenres.map(\.name), ["Rock", "Jazz"])
+        XCTAssertEqual(activity?.topGenres.first?.milliseconds, 14_000)
+        XCTAssertEqual(activity?.topGenres.first?.share ?? 0, 14_000.0 / 16_000.0, accuracy: 0.0001)
+        XCTAssertEqual(activity?.hasUnknownGenreTime, false)
+        XCTAssertEqual(page.dashboardStatus, .available)
+        XCTAssertEqual(page.songsStatus, .available)
+        XCTAssertEqual(page.daysStatus, .available)
+    }
+
+    // MARK: Sources stay separate (no double counting)
+
+    func testPlayActivityDailyTracksAndDayDetailAreNeverAddedTogether() {
+        let store = MusicDetailTestSupport.store([
+            .init(date: MusicDetailTestSupport.dayISO(0), artist: "Artist A", genre: "Pop", milliseconds: 9_000)
+        ])
+        let songs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song(
+                "s1", "Observed Song", artist: "Artist A",
+                months: [MusicDetailTestSupport.month("2024-03", plays: 10, skips: 1, ms: 1_200)]
+            )
+        ])
+        let days = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: "Observed Song", album: "Observed Album", artist: "Artist A", ms: 700, plays: 4, skips: 1)
+            ]),
+            (MusicDetailTestSupport.dayISO(1), [
+                MusicDetailTestSupport.dayRow(title: "Observed Song", album: "Observed Album", artist: "Artist A", ms: 300)
+            ])
+        ])
+        let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
+
+        guard case .artist(let artist) = index.page(for: .artist(name: "Artist A")),
+              case .song(let song) = index.page(for: .song(id: "s1", title: nil, artist: nil)),
+              case .album(let album) = index.page(for: .album(title: "Observed Album", artist: "Artist A", artistIsKnown: true)) else {
+            return XCTFail("Expected artist, song and album pages")
+        }
+
+        XCTAssertEqual(artist.playActivity?.creditedMilliseconds, 9_000)
+        XCTAssertEqual(song.record?.totalMilliseconds, 1_200)
+        XCTAssertEqual(song.record?.totalPlays, 10)
+        XCTAssertEqual(song.observed?.observedMilliseconds, 1_000)
+        XCTAssertEqual(song.observed?.plays.value, 4)
+        XCTAssertEqual(song.observed?.plays.state, .partial)
+        XCTAssertEqual(song.observed?.plays.matchedRows, 1)
+        XCTAssertEqual(song.observed?.plays.totalRows, 2)
+        XCTAssertEqual(album.observedMilliseconds, 1_000)
+        XCTAssertEqual(album.plays.state, .partial)
+        XCTAssertEqual(album.tracks.first?.observedMilliseconds, 1_000)
+
+        // None of the displayed totals are sums across sources.
+        XCTAssertNotEqual(song.record?.totalMilliseconds, 9_000 + 1_200 + 1_000)
+        XCTAssertTrue(MusicDetailIndex.scopeNote.contains("never added together"))
+        XCTAssertTrue(song.notes.joined(separator: " ").contains("not added to Daily Tracks totals"))
+        XCTAssertTrue(artist.notes.joined(separator: " ").contains("not added together"))
+    }
+
+    // MARK: Song identity resolution and collisions
+
+    func testSongResolutionPrefersIDThenUniqueTitleArtistThenUniqueTitle() {
+        let store = MusicDetailTestSupport.store([])
+        let songs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song("opaque-a", "Same Title", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 10, ms: 1_000)]),
+            MusicDetailTestSupport.song("opaque-b", "Same Title", artist: "Artist B", months: [MusicDetailTestSupport.month("2024-03", plays: 5, ms: 900)]),
+            MusicDetailTestSupport.song("opaque-c", "One of One", artist: nil, months: [MusicDetailTestSupport.month("2024-03", plays: 2, ms: 300)]),
+            MusicDetailTestSupport.song("dup-1", "Duplicate Pair", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 4, ms: 400)]),
+            MusicDetailTestSupport.song("dup-2", "Duplicate Pair", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 6, ms: 600)])
+        ])
+        let index = MusicDetailTestSupport.index(store: store, songs: songs)
+
+        func resolvedID(_ route: MusicRoute) -> String? {
+            if case .song(let page) = index.page(for: route) { return page.record?.id }
+            return nil
+        }
+
+        // Exact ID wins even when title/artist disagree.
+        XCTAssertEqual(resolvedID(.song(id: "opaque-a", title: "Wrong", artist: "Wrong")), "opaque-a")
+        // Unique title + artist.
+        XCTAssertEqual(resolvedID(.song(id: nil, title: "same title", artist: "artist a")), "opaque-a")
+        XCTAssertEqual(resolvedID(.song(id: nil, title: "Same Title", artist: "Artist B")), "opaque-b")
+        // Unique title when artist is absent.
+        XCTAssertEqual(resolvedID(.song(id: nil, title: "One of One", artist: nil)), "opaque-c")
+        // Missing ID falls back to unique title + artist, with an honest note.
+        if case .song(let page) = index.page(for: .song(id: "missing-id", title: "Same Title", artist: "Artist A")) {
+            XCTAssertEqual(page.record?.id, "opaque-a")
+            XCTAssertTrue(page.notes.joined(separator: " ").contains("missing-id"))
+        } else {
+            XCTFail("Expected ID-miss fallback to resolve by title and artist")
+        }
+
+        // Same title without an artist is ambiguous, never merged.
+        guard case .songChoices(let title, let artist, let candidates) = index.page(for: .song(id: nil, title: "Same Title", artist: nil)) else {
+            return XCTFail("Expected song choices for ambiguous title-only route")
+        }
+        XCTAssertEqual(title, "Same Title")
+        XCTAssertNil(artist)
+        XCTAssertEqual(candidates.map(\.id), ["opaque-a", "opaque-b"])
+
+        // Duplicate title + artist IDs are also ambiguous.
+        guard case .songChoices(_, _, let duplicates) = index.page(for: .song(id: nil, title: "Duplicate Pair", artist: "Artist A")) else {
+            return XCTFail("Expected song choices for duplicate title+artist")
+        }
+        XCTAssertEqual(Set(duplicates.map(\.id)), ["dup-1", "dup-2"])
+
+        // Unknown song and invalid references are distinct unavailable states.
+        guard case .unavailable(let missing) = index.page(for: .song(id: "missing-id", title: "Nowhere", artist: nil)) else {
+            return XCTFail("Expected unavailable page")
+        }
+        XCTAssertEqual(missing.reason, .notFound)
+        XCTAssertTrue(missing.message.contains("missing-id"))
+
+        guard case .unavailable(let invalid) = index.page(for: .song(id: nil, title: nil, artist: nil)) else {
+            return XCTFail("Expected invalid reference page")
+        }
+        XCTAssertEqual(invalid.reason, .invalidReference)
+        XCTAssertNil(MusicRoute.songLink(id: nil, title: nil, artist: "Artist A"))
+    }
+
+    // MARK: Album identity, collisions, editions and counters
+
+    func testAlbumIdentityKeepsCreditedArtistsDistinctAndMergesSameArtistEditions() throws {
+        let store = MusicDetailTestSupport.store([])
+        let songs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song("t1", "Track 1", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 5, ms: 2_500)]),
+            MusicDetailTestSupport.song("t2", "Track 2", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 2, ms: 2_000)]),
+            MusicDetailTestSupport.song("o1", "Other Track", artist: "Artist B", months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 4_000)]),
+            MusicDetailTestSupport.song("u1", "Uncredited Track", artist: nil, months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 800)]),
+            MusicDetailTestSupport.song("amb-1", "Ambiguous", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 100)]),
+            MusicDetailTestSupport.song("amb-2", "Ambiguous", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 100)])
+        ])
+        let days = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(1), [
+                MusicDetailTestSupport.dayRow(title: "Track 1", album: "Greatest Hits", artist: "Artist A", ms: 1_000, plays: 2, skips: 0),
+                MusicDetailTestSupport.dayRow(title: "Track 2", album: "Greatest Hits", artist: "Artist A", ms: 2_000)
+            ]),
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: "Track 1", album: "Greatest Hits", artist: "Artist A", ms: 1_500, plays: 3, skips: 1),
+                MusicDetailTestSupport.dayRow(title: nil, album: "Greatest Hits", artist: "Artist A", ms: 500),
+                MusicDetailTestSupport.dayRow(title: "Ambiguous", album: "Greatest Hits", artist: "Artist A", ms: 100, plays: 1, skips: 0),
+                MusicDetailTestSupport.dayRow(title: "Missing Song", album: "Greatest Hits", artist: "Artist A", ms: 200),
+                MusicDetailTestSupport.dayRow(title: "Other Track", album: "Greatest Hits", artist: "Artist B", ms: 4_000, plays: 1, skips: 0),
+                MusicDetailTestSupport.dayRow(title: "Uncredited Track", album: "Greatest Hits", artist: nil, ms: 800)
+            ])
+        ])
+        let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
+
+        // Same title + credited artist across dates/editions merges into one observed album.
+        guard case .album(let albumA) = index.page(for: .album(title: "Greatest Hits", artist: "artist a", artistIsKnown: true)) else {
+            return XCTFail("Expected album A")
+        }
+        XCTAssertEqual(albumA.artist, "Artist A")
+        XCTAssertEqual(albumA.artistRoute, .artist(name: "Artist A"))
+        XCTAssertEqual(albumA.observedMilliseconds, 5_300)
+        XCTAssertEqual(albumA.observedDayCount, 2)
+        XCTAssertEqual(albumA.rowCount, 6)
+        XCTAssertEqual(albumA.untitledRowCount, 1)
+        XCTAssertEqual(albumA.firstObservedDate, MusicDetailTestSupport.dayISO(1))
+        XCTAssertEqual(albumA.lastObservedDate, MusicDetailTestSupport.dayISO(0))
+        XCTAssertEqual(albumA.plays.value, 6)
+        XCTAssertEqual(albumA.plays.matchedRows, 3)
+        XCTAssertEqual(albumA.plays.totalRows, 6)
+        XCTAssertEqual(albumA.plays.state, .partial)
+        XCTAssertEqual(albumA.skips.value, 1)
+        XCTAssertEqual(albumA.skips.matchedRows, 3)
+        XCTAssertEqual(albumA.skips.state, .partial)
+        XCTAssertEqual(Set(albumA.tracks.map(\.title)), ["Track 1", "Track 2", "Ambiguous", "Missing Song"])
+        XCTAssertFalse(albumA.tracks.contains { $0.title == "Other Track" })
+        XCTAssertFalse(albumA.tracks.contains { $0.title == "Uncredited Track" })
+
+        let track1 = try XCTUnwrap(albumA.tracks.first { $0.title == "Track 1" })
+        XCTAssertEqual(track1.observedMilliseconds, 2_500)
+        XCTAssertEqual(track1.observedDayCount, 2)
+        XCTAssertEqual(track1.plays.value, 5)
+        XCTAssertEqual(track1.plays.state, .complete)
+        XCTAssertEqual(track1.skips.value, 1)
+        XCTAssertEqual(track1.skips.state, .complete)
+        XCTAssertEqual(track1.songResolution, .resolved(id: "t1", title: "Track 1", artist: "Artist A", route: .song(id: "t1", title: "Track 1", artist: "Artist A")))
+
+        let track2 = try XCTUnwrap(albumA.tracks.first { $0.title == "Track 2" })
+        XCTAssertEqual(track2.plays.state, .unavailable)
+        XCTAssertNil(track2.plays.value)
+        XCTAssertEqual(track2.plays.matchedRows, 0)
+        XCTAssertEqual(track2.skips.state, .unavailable)
+
+        let ambiguous = try XCTUnwrap(albumA.tracks.first { $0.title == "Ambiguous" })
+        XCTAssertEqual(ambiguous.songResolution, .ambiguous(route: .song(id: nil, title: "Ambiguous", artist: "Artist A"), candidateCount: 2))
+        let missing = try XCTUnwrap(albumA.tracks.first { $0.title == "Missing Song" })
+        XCTAssertEqual(missing.songResolution, .notInSongs)
+
+        // Same album title with another credited artist stays separate.
+        guard case .album(let albumB) = index.page(for: .album(title: "Greatest Hits", artist: "Artist B", artistIsKnown: true)) else {
+            return XCTFail("Expected album B")
+        }
+        XCTAssertEqual(albumB.artist, "Artist B")
+        XCTAssertEqual(albumB.observedMilliseconds, 4_000)
+        XCTAssertEqual(albumB.tracks.map(\.title), ["Other Track"])
+        XCTAssertEqual(albumB.plays.state, .complete)
+        XCTAssertEqual(albumB.plays.value, 1)
+
+        // Unknown credited artist is its own album entity.
+        guard case .album(let albumUnknown) = index.page(for: .album(title: "Greatest Hits", artist: nil, artistIsKnown: true)) else {
+            return XCTFail("Expected uncredited album")
+        }
+        XCTAssertNil(albumUnknown.artist)
+        XCTAssertNil(albumUnknown.artistRoute)
+        XCTAssertEqual(albumUnknown.observedMilliseconds, 800)
+        XCTAssertEqual(albumUnknown.tracks.map(\.title), ["Uncredited Track"])
+
+        // Title-only route with colliding credits offers a picker, never merges.
+        guard case .albumChoices(let choiceTitle, let candidates) = index.page(for: .album(title: "Greatest Hits", artist: nil, artistIsKnown: false)) else {
+            return XCTFail("Expected album choices")
+        }
+        XCTAssertEqual(choiceTitle, "Greatest Hits")
+        XCTAssertEqual(candidates.map(\.artist), ["Artist A", "Artist B", nil])
+        XCTAssertEqual(candidates.map(\.observedMilliseconds), [5_300, 4_000, 800])
+        XCTAssertEqual(candidates[0].route, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+
+        // Title-only route resolves uniquely when there is only one observed album.
+        guard case .album(let unique) = index.page(for: .album(title: "greatest hits", artist: nil, artistIsKnown: true)) else {
+            return XCTFail("Expected unique uncredited album")
+        }
+        XCTAssertNil(unique.artist)
+
+        guard case .unavailable(let missingAlbum) = index.page(for: .album(title: "Not Recorded", artist: nil, artistIsKnown: false)) else {
+            return XCTFail("Expected missing album")
+        }
+        XCTAssertEqual(missingAlbum.reason, .notFound)
+
+        XCTAssertNil(MusicRoute.creditedAlbum(title: "  ", artist: "Artist A"))
+        XCTAssertNil(MusicRoute.titleOnlyAlbum(nil))
+    }
+
+    // MARK: Observed song pages and partial pages
+
+    func testSongObservedContextAndPartialSongWhenSongsFileIsMissing() throws {
+        let store = MusicDetailTestSupport.store([
+            .init(date: MusicDetailTestSupport.dayISO(0), artist: "Artist A", genre: "Pop", milliseconds: 500)
+        ])
+        let days = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(1), [
+                MusicDetailTestSupport.dayRow(title: "Track 1", album: "Greatest Hits", artist: "Artist A", ms: 1_000, plays: 2, skips: 0),
+                MusicDetailTestSupport.dayRow(title: "Only In Days", album: "Basement Tapes", artist: "Artist A", ms: 700)
+            ]),
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: "Track 1", album: "Greatest Hits", artist: "Artist A", ms: 1_500, plays: 3, skips: 1),
+                MusicDetailTestSupport.dayRow(title: "Only In Days", album: nil, artist: "Artist A", ms: 100)
+            ])
+        ])
+        let songs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song(
+                "t1", "Track 1", artist: "Artist A",
+                months: [MusicDetailTestSupport.month("2024-03", plays: 9, skips: 2, ms: 3_000)]
+            )
+        ])
+        let fullIndex = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
+
+        guard case .song(let fullSong) = fullIndex.page(for: .song(id: "t1", title: nil, artist: nil)) else {
+            return XCTFail("Expected resolved song page")
+        }
+        XCTAssertFalse(fullSong.isPartial)
+        XCTAssertEqual(fullSong.route, .song(id: "t1", title: "Track 1", artist: "Artist A"))
+        XCTAssertEqual(fullSong.artistRoute, .artist(name: "Artist A"))
+        let observed = try XCTUnwrap(fullSong.observed)
+        XCTAssertEqual(observed.observedMilliseconds, 2_500)
+        XCTAssertEqual(observed.observedDayCount, 2)
+        XCTAssertEqual(observed.observationDates, [MusicDetailTestSupport.dayISO(0), MusicDetailTestSupport.dayISO(1)])
+        XCTAssertEqual(observed.plays.value, 5)
+        XCTAssertEqual(observed.plays.state, .complete)
+        XCTAssertEqual(observed.albums.map(\.title), ["Greatest Hits"])
+        XCTAssertEqual(observed.albums.first?.route, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+
+        // Observed-only song (not in songs.json) remains usable with honest notes.
+        guard case .song(let partialSong) = fullIndex.page(for: .song(id: nil, title: "Only In Days", artist: "Artist A")) else {
+            return XCTFail("Expected partial observed song page")
+        }
+        XCTAssertTrue(partialSong.isPartial)
+        XCTAssertNil(partialSong.record)
+        XCTAssertEqual(partialSong.title, "Only In Days")
+        XCTAssertEqual(partialSong.artist, "Artist A")
+        XCTAssertEqual(partialSong.observed?.observedMilliseconds, 800)
+        XCTAssertEqual(partialSong.observed?.observedDayCount, 2)
+        XCTAssertEqual(partialSong.observed?.rowsWithMissingAlbum, 1)
+        XCTAssertEqual(partialSong.observed?.albums.map(\.title), ["Basement Tapes"])
+        XCTAssertTrue(partialSong.notes.joined(separator: " ").contains("not in songs.json"))
+
+        // Missing songs.json still offers partial day-detail pages and an explicit missing state.
+        let missingSongsIndex = MusicDetailTestSupport.index(store: store, songs: nil, days: days)
+        XCTAssertEqual(missingSongsIndex.songsStatus, .missing)
+        guard case .song(let partialMissing) = missingSongsIndex.page(for: .song(id: nil, title: "Only In Days", artist: "Artist A")) else {
+            return XCTFail("Expected partial page when songs.json is missing")
+        }
+        XCTAssertTrue(partialMissing.isPartial)
+        XCTAssertTrue(partialMissing.notes.joined(separator: " ").contains("songs.json is missing"))
+        guard case .unavailable(let unavailableSong) = missingSongsIndex.page(for: .song(id: nil, title: "Not Anywhere", artist: "Artist A")) else {
+            return XCTFail("Expected unavailable page")
+        }
+        XCTAssertEqual(unavailableSong.reason, .sourcesUnavailable)
+        XCTAssertTrue(unavailableSong.message.contains("songs.json is missing"))
+
+        // Invalid songs.json is rejected as a whole and reported as invalid, not empty.
+        let invalidSongs = SongsArchive(schemaVersion: 1, through: MusicDetailTestSupport.endISO, songs: [
+            MusicDetailTestSupport.song("dup", "One"),
+            MusicDetailTestSupport.song("dup", "Two")
+        ])
+        let invalidIndex = MusicDetailTestSupport.index(store: store, songs: invalidSongs, days: nil)
+        XCTAssertEqual(invalidIndex.songsStatus, .invalid)
+        guard case .artist(let artistPage) = invalidIndex.page(for: .artist(name: "Artist A")) else {
+            return XCTFail("Expected artist page from dashboard")
+        }
+        XCTAssertEqual(artistPage.songsStatus, .invalid)
+        XCTAssertTrue(artistPage.songs.isEmpty)
+        XCTAssertTrue(artistPage.notes.joined(separator: " ").contains("could not be read"))
+    }
+
+    // MARK: Empty vs unavailable and label guards
+
+    func testEmptyAndUnavailableStatesRemainDistinct() {
+        let store = MusicDetailTestSupport.store([
+            .init(date: MusicDetailTestSupport.dayISO(0), artist: "Dashboard Only", genre: "Ambient", milliseconds: 3_000)
+        ])
+        let emptySourcesIndex = MusicDetailTestSupport.index(
+            store: store,
+            songs: MusicDetailTestSupport.songs([]),
+            days: DayDetailArchive(days: [:])
+        )
+        guard case .artist(let page) = emptySourcesIndex.page(for: .artist(name: "Dashboard Only")) else {
+            return XCTFail("Expected artist page")
+        }
+        XCTAssertNotNil(page.playActivity)
+        XCTAssertEqual(page.songsStatus, .available)
+        XCTAssertTrue(page.songs.isEmpty)
+        XCTAssertEqual(page.daysStatus, .available)
+        XCTAssertTrue(page.albums.isEmpty)
+        XCTAssertFalse(page.notes.joined(separator: " ").contains("Unavailable"))
+
+        guard case .unavailable(let missingAlbum) = emptySourcesIndex.page(for: .album(title: "No Album", artist: "Dashboard Only", artistIsKnown: true)) else {
+            return XCTFail("Expected missing album")
+        }
+        XCTAssertEqual(missingAlbum.reason, .notFound)
+
+        // days.json missing: album detail reports the source gap, not "empty album".
+        let noDaysIndex = MusicDetailTestSupport.index(store: store, songs: MusicDetailTestSupport.songs([]), days: nil)
+        guard case .unavailable(let unavailableAlbum) = noDaysIndex.page(for: .album(title: "No Album", artist: "Dashboard Only", artistIsKnown: true)) else {
+            return XCTFail("Expected unavailable album")
+        }
+        XCTAssertEqual(unavailableAlbum.reason, .sourcesUnavailable)
+        XCTAssertTrue(unavailableAlbum.message.contains("days.json is missing"))
+        XCTAssertEqual(noDaysIndex.daysStatus, .missing)
+
+        // Artist missing from every readable source is not found; all-unreadable is unavailable.
+        guard case .unavailable(let ghost) = emptySourcesIndex.page(for: .artist(name: "Ghost")) else {
+            return XCTFail("Expected missing artist")
+        }
+        XCTAssertEqual(ghost.reason, .notFound)
+
+        let failedStore = DashboardStore.failed(loadError: "synthetic failure", sourcePath: nil)
+        let failedIndex = MusicDetailIndex(store: failedStore, songs: nil, days: nil, songsStatus: .missing, daysStatus: .missing)
+        guard case .unavailable(let allUnavailable) = failedIndex.page(for: .artist(name: "Ghost")) else {
+            return XCTFail("Expected unavailable artist")
+        }
+        XCTAssertEqual(allUnavailable.reason, .sourcesUnavailable)
+        XCTAssertEqual(failedIndex.dashboardStatus, .invalid)
+
+        // Credited day rows still establish the artist even when album/title labels are missing.
+        let dayOnly = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: nil, album: nil, artist: "Day Only", ms: 100)
+            ])
+        ])
+        let dayOnlyIndex = MusicDetailTestSupport.index(store: MusicDetailTestSupport.store([]), songs: MusicDetailTestSupport.songs([]), days: dayOnly)
+        guard case .artist(let dayOnlyPage) = dayOnlyIndex.page(for: .artist(name: "Day Only")) else {
+            return XCTFail("Expected artist credited only in day detail")
+        }
+        XCTAssertTrue(dayOnlyPage.songs.isEmpty)
+        XCTAssertTrue(dayOnlyPage.albums.isEmpty)
+        XCTAssertEqual(dayOnlyPage.daysStatus, .available)
+        XCTAssertNil(dayOnlyPage.playActivity)
+
+        XCTAssertNil(MusicRoute.artistLink(nil))
+        XCTAssertNil(MusicRoute.artistLink("   "))
+        XCTAssertNotNil(MusicRoute.artistLink("  Artist  "))
+        XCTAssertNil(MusicRoute.creditedAlbum(title: "", artist: "Artist"))
+        XCTAssertNotNil(MusicRoute.songLink(id: "id", title: nil, artist: nil))
+        XCTAssertNil(MusicRoute.songLink(id: nil, title: " ", artist: nil))
+    }
+
+    // MARK: Loader cache, snapshot replacement and cancellation
+
+    func testLoaderBuildsOncePerSnapshotAndInvalidatesOnFileReplacement() async throws {
+        let dir = MusicDetailTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rows = [
+            MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 4_000)
+        ]
+        let firstSongs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song("s1", "First Version", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 100)])
+        ])
+        let firstDays = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: "First Version", album: "First Album", artist: "Artist A", ms: 100)
+            ])
+        ])
+        let snapshot = try MusicDetailTestSupport.writeSnapshot(directory: dir, rows: rows, songs: firstSongs, days: firstDays)
+        let store = DashboardStore.load(path: snapshot.dashboardPath)
+        XCTAssertNil(store.loadError)
+
+        let cache = MusicDetailIndexCache()
+        let first = await cache.load(store: store, beside: snapshot.dashboardPath)
+        guard case .loaded(let firstIndex) = first else {
+            return XCTFail("Expected loaded index")
+        }
+        XCTAssertEqual(firstIndex.songsStatus, .available)
+        XCTAssertEqual(firstIndex.daysStatus, .available)
+        guard case .artist(let artistPage) = firstIndex.page(for: .artist(name: "Artist A")) else {
+            return XCTFail("Expected artist page")
+        }
+        XCTAssertEqual(artistPage.songs.map(\.title), ["First Version"])
+        XCTAssertEqual(artistPage.albums.map(\.title), ["First Album"])
+        let decodesAfterFirst = await cache.decodeStartCount()
+        let cachedAfterFirst = await cache.cachedEntryCount()
+        XCTAssertEqual(decodesAfterFirst, 1)
+        XCTAssertEqual(cachedAfterFirst, 1)
+
+        // Identical snapshot reuses the cached index.
+        let second = await cache.load(store: store, beside: snapshot.dashboardPath)
+        guard case .loaded(let secondIndex) = second else {
+            return XCTFail("Expected cached index")
+        }
+        XCTAssertEqual(secondIndex.songsStatus, .available)
+        let decodesAfterSecond = await cache.decodeStartCount()
+        XCTAssertEqual(decodesAfterSecond, 1)
+
+        // Replace songs.json atomically: snapshot key changes and the old data is gone.
+        let replacedSongs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song("s2", "Second Version", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 2, ms: 200)])
+        ])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(replacedSongs).write(to: dir.appendingPathComponent("songs.json"), options: .atomic)
+
+        let third = await cache.load(store: store, beside: snapshot.dashboardPath)
+        guard case .loaded(let thirdIndex) = third else {
+            return XCTFail("Expected refreshed index")
+        }
+        guard case .artist(let refreshedArtist) = thirdIndex.page(for: .artist(name: "Artist A")) else {
+            return XCTFail("Expected refreshed artist page")
+        }
+        XCTAssertEqual(refreshedArtist.songs.map(\.title), ["Second Version"])
+        let decodesAfterReplacement = await cache.decodeStartCount()
+        XCTAssertEqual(decodesAfterReplacement, 2)
+
+        // Replacing days.json is also noticed.
+        let replacedDays = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: "Second Version", album: "Replacement Album", artist: "Artist A", ms: 200, plays: 1, skips: 0)
+            ])
+        ])
+        let dayDocument = DayDetailDocument(schemaVersion: 1, days: replacedDays.days, playCoverage: replacedDays.playCoverage)
+        try encoder.encode(dayDocument).write(to: dir.appendingPathComponent("days.json"), options: .atomic)
+        let fourth = await cache.load(store: store, beside: snapshot.dashboardPath)
+        guard case .loaded(let fourthIndex) = fourth,
+              case .artist(let albumArtist) = fourthIndex.page(for: .artist(name: "Artist A")) else {
+            return XCTFail("Expected refreshed days index")
+        }
+        XCTAssertEqual(albumArtist.albums.map(\.title), ["Replacement Album"])
+        let decodesAfterDaysReplacement = await cache.decodeStartCount()
+        XCTAssertEqual(decodesAfterDaysReplacement, 3)
+    }
+
+    func testLoaderCoalescesConcurrentLoadsAndHonorsCancellation() async throws {
+        let dir = MusicDetailTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let snapshot = try MusicDetailTestSupport.writeSnapshot(
+            directory: dir,
+            rows: [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)],
+            songs: MusicDetailTestSupport.songs([]),
+            days: MusicDetailTestSupport.days([])
+        )
+        let store = DashboardStore.load(path: snapshot.dashboardPath)
+
+        let cache = MusicDetailIndexCache()
+        async let first = cache.load(store: store, beside: snapshot.dashboardPath)
+        async let second = cache.load(store: store, beside: snapshot.dashboardPath)
+        let (a, b) = await (first, second)
+        if case .loaded = a {} else { XCTFail("Expected first load to succeed") }
+        if case .loaded = b {} else { XCTFail("Expected second load to succeed") }
+        let decodeCount = await cache.decodeStartCount()
+        XCTAssertEqual(decodeCount, 1)
+
+        let cancelledCache = MusicDetailIndexCache()
+        let task = Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            return await cancelledCache.load(store: store, beside: snapshot.dashboardPath)
+        }
+        task.cancel()
+        let cancelledResult = await task.value
+        if case .cancelled = cancelledResult {} else {
+            XCTFail("Expected cancelled load result")
+        }
+        let cancelledDecodes = await cancelledCache.decodeStartCount()
+        XCTAssertEqual(cancelledDecodes, 0)
+        let cancelledCacheEntries = await cancelledCache.cachedEntryCount()
+        XCTAssertEqual(cancelledCacheEntries, 0)
+    }
+
+    // MARK: Focused review regressions
+
+    func testUncreditedAlbumTracksResolveOnlyUncreditedSongs() throws {
+        let songs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song("credited-shared", "Shared Track", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 9, ms: 900)]),
+            MusicDetailTestSupport.song("uncredited-shared", "Shared Track", artist: nil, months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 100)]),
+            MusicDetailTestSupport.song("credited-only", "Credited Only", artist: "Artist A", months: [MusicDetailTestSupport.month("2024-03", plays: 2, ms: 200)]),
+            MusicDetailTestSupport.song("twin-u1", "Uncredited Twin", artist: nil, months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 50)]),
+            MusicDetailTestSupport.song("twin-u2", "Uncredited Twin", artist: "  ", months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 60)])
+        ])
+        let days = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: "Shared Track", album: "Orphan Album", artist: nil, ms: 100, plays: 1, skips: 0),
+                MusicDetailTestSupport.dayRow(title: "Credited Only", album: "Orphan Album", artist: nil, ms: 200),
+                MusicDetailTestSupport.dayRow(title: "Uncredited Twin", album: "Orphan Album", artist: nil, ms: 300),
+                MusicDetailTestSupport.dayRow(title: "Shared Track", album: "Credited Album", artist: "Artist A", ms: 400, plays: 1, skips: 0)
+            ])
+        ])
+        let index = MusicDetailTestSupport.index(store: MusicDetailTestSupport.store([]), songs: songs, days: days)
+
+        guard case .album(let orphan) = index.page(for: .album(title: "Orphan Album", artist: nil, artistIsKnown: true)) else {
+            return XCTFail("Expected uncredited album")
+        }
+        let shared = try XCTUnwrap(orphan.tracks.first { $0.title == "Shared Track" })
+        XCTAssertEqual(shared.songResolution, .resolved(
+            id: "uncredited-shared",
+            title: "Shared Track",
+            artist: nil,
+            route: .song(id: "uncredited-shared", title: "Shared Track", artist: nil)
+        ))
+        let creditedOnly = try XCTUnwrap(orphan.tracks.first { $0.title == "Credited Only" })
+        XCTAssertEqual(creditedOnly.songResolution, .notInSongs)
+        let twin = try XCTUnwrap(orphan.tracks.first { $0.title == "Uncredited Twin" })
+        XCTAssertEqual(twin.songResolution, .ambiguous(
+            route: .song(id: nil, title: "Uncredited Twin", artist: nil),
+            candidateCount: 2
+        ))
+
+        // Credited album tracks still resolve against that credited artist.
+        guard case .album(let credited) = index.page(for: .album(title: "Credited Album", artist: "Artist A", artistIsKnown: true)) else {
+            return XCTFail("Expected credited album")
+        }
+        let creditedShared = try XCTUnwrap(credited.tracks.first { $0.title == "Shared Track" })
+        XCTAssertEqual(creditedShared.songResolution, .resolved(
+            id: "credited-shared",
+            title: "Shared Track",
+            artist: "Artist A",
+            route: .song(id: "credited-shared", title: "Shared Track", artist: "Artist A")
+        ))
+    }
+
+    func testIncompatibleDaysThroughDatesAreRejectedByIndexAndLoader() async throws {
+        let store = MusicDetailTestSupport.store([
+            MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)
+        ])
+        let futureThrough = "2024-04-01"
+        let incompatibleDays = DayDetailArchive(
+            days: [
+                MusicDetailTestSupport.dayISO(0): [
+                    MusicDetailTestSupport.dayRow(title: "Track", album: "Album", artist: "Artist A", ms: 500)
+                ]
+            ],
+            playCoverage: DayPlayCoverage(
+                available: true,
+                through: futureThrough,
+                matchedDayRows: nil,
+                unmatchedDayRows: nil,
+                ambiguousKeys: nil,
+                unavailableReason: nil
+            )
+        )
+
+        let directIndex = MusicDetailTestSupport.index(
+            store: store,
+            songs: MusicDetailTestSupport.songs([]),
+            days: incompatibleDays
+        )
+        XCTAssertEqual(directIndex.daysStatus, .invalid)
+        XCTAssertNil(directIndex.daysThroughISO)
+        XCTAssertTrue(directIndex.scopeLabel.contains("days.json invalid"))
+        guard case .unavailable(let unavailableAlbum) = directIndex.page(for: .album(title: "Album", artist: "Artist A", artistIsKnown: true)) else {
+            return XCTFail("Expected unavailable album for invalid days source")
+        }
+        XCTAssertEqual(unavailableAlbum.reason, .sourcesUnavailable)
+
+        // A days file whose date coverage extends past the dashboard end date is invalid, not loaded partially.
+        let dir = MusicDetailTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let snapshot = try MusicDetailTestSupport.writeSnapshot(
+            directory: dir,
+            rows: [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)],
+            songs: MusicDetailTestSupport.songs([]),
+            days: incompatibleDays
+        )
+        let loadedStore = DashboardStore.load(path: snapshot.dashboardPath)
+        XCTAssertNil(loadedStore.loadError)
+        let cache = MusicDetailIndexCache()
+        let result = await cache.load(store: loadedStore, beside: snapshot.dashboardPath)
+        guard case .loaded(let loadedIndex) = result else {
+            return XCTFail("Expected index with days marked invalid")
+        }
+        XCTAssertEqual(loadedIndex.songsStatus, .available)
+        XCTAssertEqual(loadedIndex.daysStatus, .invalid)
+        XCTAssertNil(loadedIndex.daysThroughISO)
+        guard case .unavailable(let loaderAlbum) = loadedIndex.page(for: .album(title: "Album", artist: "Artist A", artistIsKnown: true)) else {
+            return XCTFail("Expected album unavailable after invalid days rejection")
+        }
+        XCTAssertTrue(loaderAlbum.message.contains("could not be read as a valid schema version 1 file"))
+    }
+
+    func testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters() async throws {
+        let dir = MusicDetailTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Enough synthetic rows that the shared off-main build is still in flight
+        // when the first waiter is cancelled.
+        let manySongs = (0..<8_000).map { index in
+            MusicDetailTestSupport.song(
+                "song-\(index)",
+                "Synthetic Song \(index)",
+                artist: "Synthetic Artist \(index % 40)",
+                months: [
+                    MusicDetailTestSupport.month("2024-03", plays: 1, ms: 1_000),
+                    MusicDetailTestSupport.month("2024-02", plays: 1, ms: 500)
+                ]
+            )
+        }
+        let snapshot = try MusicDetailTestSupport.writeSnapshot(
+            directory: dir,
+            rows: [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)],
+            songs: MusicDetailTestSupport.songs(manySongs),
+            days: MusicDetailTestSupport.days([
+                (MusicDetailTestSupport.dayISO(0), [
+                    MusicDetailTestSupport.dayRow(title: "Synthetic Song 0", album: "Album", artist: "Synthetic Artist 0", ms: 1_000)
+                ])
+            ])
+        )
+        let store = DashboardStore.load(path: snapshot.dashboardPath)
+        let cache = MusicDetailIndexCache()
+
+        let first = Task { await cache.load(store: store, beside: snapshot.dashboardPath) }
+        var spins = 0
+        while await cache.decodeStartCount() == 0 && spins < 10_000 {
+            await Task.yield()
+            spins += 1
+        }
+        let decodes = await cache.decodeStartCount()
+        XCTAssertEqual(decodes, 1)
+        let second = Task { await cache.load(store: store, beside: snapshot.dashboardPath) }
+        for _ in 0..<50 { await Task.yield() }
+        first.cancel()
+
+        let firstResult = await first.value
+        let secondResult = await second.value
+        if case .cancelled = firstResult {} else {
+            XCTFail("Expected cancelled first waiter, got \(firstResult)")
+        }
+        guard case .loaded(let index) = secondResult else {
+            return XCTFail("Expected second waiter to receive the shared build")
+        }
+        XCTAssertEqual(index.songsStatus, .available)
+        XCTAssertEqual(index.daysStatus, .available)
+        let finalDecodes = await cache.decodeStartCount()
+        let cachedEntries = await cache.cachedEntryCount()
+        XCTAssertEqual(finalDecodes, 1)
+        XCTAssertEqual(cachedEntries, 1)
+
+        // A later waiter reuses the completed result instead of rebuilding.
+        let thirdResult = await cache.load(store: store, beside: snapshot.dashboardPath)
+        if case .loaded = thirdResult {} else {
+            XCTFail("Expected cached result after shared build")
+        }
+        let decodesAfterCacheHit = await cache.decodeStartCount()
+        XCTAssertEqual(decodesAfterCacheHit, 1)
+    }
+
+    func testCacheClearPreventsInFlightBuildFromRepopulatingCache() async throws {
+        let dir = MusicDetailTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manySongs = (0..<8_000).map { index in
+            MusicDetailTestSupport.song(
+                "clear-song-\(index)",
+                "Synthetic Song \(index)",
+                artist: "Synthetic Artist \(index % 40)",
+                months: [MusicDetailTestSupport.month("2024-03", plays: 1, ms: 1_000)]
+            )
+        }
+        let snapshot = try MusicDetailTestSupport.writeSnapshot(
+            directory: dir,
+            rows: [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)],
+            songs: MusicDetailTestSupport.songs(manySongs),
+            days: nil
+        )
+        let store = DashboardStore.load(path: snapshot.dashboardPath)
+        let cache = MusicDetailIndexCache()
+
+        let inFlightLoad = Task { await cache.load(store: store, beside: snapshot.dashboardPath) }
+        var spins = 0
+        while await cache.decodeStartCount() == 0 && spins < 10_000 {
+            await Task.yield()
+            spins += 1
+        }
+        await cache.clear()
+        let result = await inFlightLoad.value
+        if case .loaded = result {
+            XCTFail("Expected clear() to prevent stale in-flight build from returning .loaded")
+        }
+        let cachedCount = await cache.cachedEntryCount()
+        XCTAssertEqual(cachedCount, 0)
+    }
+
+}

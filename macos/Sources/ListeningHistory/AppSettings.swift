@@ -50,12 +50,19 @@ final class AppSettings: ObservableObject {
         static let defaultRange = prefix + "defaultRange"
         static let reduceMotionPolicy = prefix + "reduceMotionPolicy"
         static let startWithSidebarCollapsed = prefix + "startWithSidebarCollapsed"
-        static let all: [String] = [defaultRange, reduceMotionPolicy, startWithSidebarCollapsed]
+        static let fetchMissingArtworkFromApple = prefix + "fetchMissingArtworkFromApple"
+        static let all: [String] = [
+            defaultRange,
+            reduceMotionPolicy,
+            startWithSidebarCollapsed,
+            fetchMissingArtworkFromApple
+        ]
     }
 
     static let fallbackDefaultRange: TimeRange = .days30
     static let fallbackReduceMotionPolicy: ReduceMotionPolicy = .followSystem
     static let fallbackStartWithSidebarCollapsed = false
+    static let fallbackFetchMissingArtworkFromApple = true
 
     let defaults: UserDefaults
 
@@ -102,6 +109,20 @@ final class AppSettings: ObservableObject {
         }
         set {
             defaults.set(newValue, forKey: Key.startWithSidebarCollapsed)
+            didChange()
+        }
+    }
+
+    var fetchMissingArtworkFromApple: Bool {
+        get {
+            guard let stored = defaults.object(forKey: Key.fetchMissingArtworkFromApple) as? NSNumber,
+                  CFGetTypeID(stored) == CFBooleanGetTypeID() else {
+                return Self.fallbackFetchMissingArtworkFromApple
+            }
+            return stored.boolValue
+        }
+        set {
+            defaults.set(newValue, forKey: Key.fetchMissingArtworkFromApple)
             didChange()
         }
     }

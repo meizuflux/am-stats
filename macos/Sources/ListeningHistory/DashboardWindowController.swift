@@ -230,6 +230,17 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private(set) var dayDetailArchive: DayDetailArchive?
     private(set) var isDayArchiveLoading = false
 
+    // All-history music detail flow. One shared overlay host sits above every
+    // section so artist, album and song pages keep the source view untouched.
+    private(set) lazy var musicDetailCoordinator = MusicDetailCoordinator(
+        store: store,
+        makeOrigin: { [weak self] in self?.makeMusicOrigin() ?? MusicOriginState() },
+        onOpenSongs: { [weak self] action in self?.openSongs(with: action) }
+    )
+    var musicNavigation: MusicNavigationModel { musicDetailCoordinator.navigation }
+    var musicDetailView: MusicDetailView? { musicDetailCoordinator.detailView }
+    private var pendingSongsAction: MusicSongsAction?
+
     // Background preloads so opening Statistics or clicking a day never blocks UI.
     private var dayArchiveLoadTask: Task<Void, Never>?
     private var dayDetailLoadGeneration = 0
@@ -247,6 +258,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private var didLoadDiscoveryArchive = false
     private var cachedDiscoveryArchive: DiscoveryArchive?
     private var sectionPreloadTask: Task<Void, Never>?
+    private lazy var covers: CoverLibrary? = CoverLibrary(sourcePath: store.sourcePath)
+    private var artworkCatalog: ArtworkCatalogIndex?
+    private var artworkCatalogTask: Task<Void, Never>?
 
     private(set) var currentSection: HistorySection = .overview
     private(set) var erasView: ListeningErasView?
@@ -254,6 +268,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private(set) var replayView: NSView?
     private(set) var activeReplayInitialPeriod: String?
     private(set) var statisticsView: StatisticsView?
+    private(set) var songsView: SongsView?
     private(set) var discoveryView: DiscoveryView?
     private(set) var libraryView: LibraryInsightsView?
 
@@ -262,9 +277,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private var insightsHost: NSView?
     private var replayHost: NSView?
     private var statisticsHost: NSView?
+    private var songsHost: NSView?
     private var discoveryHost: NSView?
     private var libraryHost: NSView?
     private var sectionHostConstraints: [ObjectIdentifier: [NSLayoutConstraint]] = [:]
+    private var dashboardConstraints: [NSLayoutConstraint] = []
     private var pendingReplayPeriod: String?
 
     private(set) lazy var navigation = HistoryNavigation(store: store)
@@ -342,6 +359,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             restoreSessionState()
             render(store.snapshot)
             startBackgroundPreloads()
+            startArtworkCatalogLoad()
         }
         NotificationCenter.default.addObserver(
             self,
@@ -474,7 +492,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// Writes the current UI state immediately. Called on termination,
     /// deactivation, section/range/sidebar changes, and window close.
     func saveSessionState() {
-        guard !isRestoringSession else { return }
+        // Headless previews also change section and frame, independently of sidebar callbacks.
+        guard !isRestoringSession, !usesSynchronousStatisticsCapture else { return }
         guard let state = currentSessionState() else { return }
         sessionStore.save(state)
     }
@@ -525,12 +544,15 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         erasView?.refreshAppearance()
         insightsView?.refreshAppearance()
         statisticsView?.refreshAppearance()
+        songsView?.refreshAppearance()
         discoveryView?.refreshAppearance()
+        musicDetailCoordinator.refreshAppearance()
     }
 
     deinit {
         dayArchiveLoadTask?.cancel()
         statisticsPreloadTask?.cancel()
+        artworkCatalogTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -798,8 +820,28 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         preloadedSongsData = nil
         // Rebuild lazily loaded views so they pick up synchronous archives.
         if let stats = statisticsView {
+            if let host = statisticsHost,
+               let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
+                NSLayoutConstraint.deactivate(constraints)
+            }
             stats.removeFromSuperview()
             statisticsView = nil
+        }
+        if let songs = songsView {
+            if let host = songsHost,
+               let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
+                NSLayoutConstraint.deactivate(constraints)
+            }
+            songs.removeFromSuperview()
+            songsView = nil
+        }
+        if let discovery = discoveryView {
+            if let host = discoveryHost,
+               let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
+                NSLayoutConstraint.deactivate(constraints)
+            }
+            discovery.removeFromSuperview()
+            discoveryView = nil
         }
         dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
         isDayArchiveLoading = false
@@ -839,6 +881,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     @discardableResult
     private func handleEscape() -> Bool {
+        if musicDetailCoordinator.handleBack() {
+            return true
+        }
         if currentSection != .overview && currentSection != .years {
             navigation.select(.overview)
             return true
@@ -847,6 +892,61 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             return true
         }
         return clearArtistFilter()
+    }
+
+    // MARK: - All-history music detail
+
+    private func makeMusicOrigin() -> MusicOriginState {
+        MusicOriginState(
+            section: currentSection,
+            timeRange: store.selectedRange,
+            customDayCount: store.customDayCount,
+            artistFilter: store.snapshot.selectedArtist,
+            selectedDayISO: selectedDayISO,
+            scrollY: Double(scrollView.contentView.bounds.origin.y)
+        )
+    }
+
+    /// Opens a detail route in the single overlay host above the current
+    /// section. The source view's range, filter, day selection and scroll stay
+    /// untouched; Back closes the overlay and returns to that same state.
+    func openMusicDetail(_ route: MusicRoute, origin: MusicOriginState? = nil) {
+        musicDetailCoordinator.open(route, origin: origin)
+    }
+
+    func openArtistDetail(_ name: String?) {
+        musicDetailCoordinator.openArtist(name)
+    }
+
+    func openAlbumDetail(title: String?, artist: String?) {
+        musicDetailCoordinator.openAlbum(title: title, artist: artist)
+    }
+
+    func openSongDetail(id: String?, title: String?, artist: String?) {
+        musicDetailCoordinator.openSong(id: id, title: title, artist: artist)
+    }
+
+    /// Closes the detail overlay and returns to the untouched source view.
+    func dismissMusicDetail(restoreFocus: Bool = true) {
+        musicDetailCoordinator.dismiss(restoreFocus: restoreFocus)
+    }
+
+    /// Jumps from a detail page's explicit Songs action to the Songs section,
+    /// preserving exact song identity or falling back to a search query once
+    /// the explorer has finished loading its archive.
+    func openSongs(with action: MusicSongsAction) {
+        dismissMusicDetail(restoreFocus: false)
+        pendingSongsAction = action
+        navigation.select(.songs)
+        applyPendingSongsActionIfReady()
+    }
+
+    private func applyPendingSongsActionIfReady() {
+        guard let action = pendingSongsAction,
+              let songs = songsView,
+              songs.explorer.archive != nil else { return }
+        pendingSongsAction = nil
+        songs.select(songID: action.songID, query: action.query)
     }
 
     /// Opens Replay at a matching archive period, replacing the Replay view.
@@ -1025,9 +1125,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let replayHost = LayerSurfaceView()
         replayHost.backgroundColorProvider = { InsightPalette.ink }
         let statisticsHost = NSView()
+        let songsHost = NSView()
         let discoveryHost = NSView()
         let libraryHost = NSView()
-        for host in [erasHost, insightsHost, replayHost, statisticsHost, discoveryHost, libraryHost] {
+        for host in [erasHost, insightsHost, replayHost, statisticsHost, songsHost, discoveryHost, libraryHost] {
             host.translatesAutoresizingMaskIntoConstraints = false
             host.wantsLayer = true
             host.clipsToBounds = true
@@ -1045,8 +1146,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         self.insightsHost = insightsHost
         self.replayHost = replayHost
         self.statisticsHost = statisticsHost
+        self.songsHost = songsHost
         self.discoveryHost = discoveryHost
         self.libraryHost = libraryHost
+
+        let musicDetailHost = NSView()
+        musicDetailHost.translatesAutoresizingMaskIntoConstraints = false
+        musicDetailHost.wantsLayer = true
+        musicDetailHost.isHidden = true
+        detailContainer.addSubview(musicDetailHost)
+        NSLayoutConstraint.activate([
+            musicDetailHost.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
+            musicDetailHost.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
+            musicDetailHost.topAnchor.constraint(equalTo: detailContainer.topAnchor),
+            musicDetailHost.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
+        ])
+        musicDetailCoordinator.attach(hostView: musicDetailHost, covers: covers)
 
         // Overview vertical document flow (borderless, editorial rhythm)
         scrollDocument.translatesAutoresizingMaskIntoConstraints = false
@@ -1055,6 +1170,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let heroBand = makeHeroBand()
         let chartSection = makeChartSection()
         dayDetailView.isHidden = true
+        dayDetailView.covers = covers
         dayDetailView.onClose = { [weak self] in
             self?.clearSelectedDay()
         }
@@ -1063,6 +1179,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         dayDetailView.onToggleArtist = { [weak self] artistIndex in
             self?.toggleArtist(index: artistIndex)
+        }
+        dayDetailView.onOpenDetail = { [weak self] route in
+            self?.openMusicDetail(route)
         }
         let sectionDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
         let breakdownSection = makeBreakdownSection()
@@ -1088,7 +1207,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         scrollDocument.addSubview(mainStack)
 
-        NSLayoutConstraint.activate([
+        dashboardConstraints = [
             utilityBar.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
             utilityBar.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
             utilityBar.topAnchor.constraint(equalTo: detailContainer.topAnchor),
@@ -1097,8 +1216,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             scrollView.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: utilityBar.bottomAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
+        ]
+        NSLayoutConstraint.activate(dashboardConstraints)
 
+        NSLayoutConstraint.activate([
             scrollDocument.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
             scrollDocument.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
             scrollDocument.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
@@ -1159,13 +1281,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         subtitleTail.font = FontSupport.system(size: 12, weight: .regular)
         subtitleTail.textColor = Theme.textTertiary
         subtitleTail.lineBreakMode = .byTruncatingTail
-        subtitleTail.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(100), for: .horizontal)
+        subtitleTail.setContentCompressionResistancePriority(.init(48), for: .horizontal)
 
         filterChip.target = self
         filterChip.action = #selector(clearArtistAction(_:))
         filterChip.isHidden = true
         filterChip.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
-        filterChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        filterChip.setContentCompressionResistancePriority(.init(49), for: .horizontal)
         filterChip.cell?.lineBreakMode = .byTruncatingTail
 
         let leftStack = NSStackView(views: [spanLabel, subtitleTail, filterChip])
@@ -1401,7 +1523,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         unassignedNoteLabel.textColor = Theme.textTertiary
         unassignedNoteLabel.lineBreakMode = .byWordWrapping
         unassignedNoteLabel.maximumNumberOfLines = 0
-        unassignedNoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        unassignedNoteLabel.setContentCompressionResistancePriority(.init(48), for: .horizontal)
 
         let unassignedDivider = HairlineView(axis: .horizontal, color: Theme.borderSubtle)
         unassignedSection.orientation = .vertical
@@ -1512,6 +1634,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Sections
 
+    private func startArtworkCatalogLoad() {
+        artworkCatalogTask?.cancel()
+        let path = store.sourcePath
+        artworkCatalogTask = Task { [weak self] in
+            let catalog = await ArtworkCatalogIndex.load(beside: path)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.artworkCatalog = catalog
+                if catalog != nil {
+                    self.render(self.store.snapshot)
+                }
+            }
+        }
+    }
+
     private func startBackgroundPreloads() {
         guard let sourcePath = store.sourcePath,
               URL(fileURLWithPath: sourcePath).lastPathComponent == "dashboard.json" else {
@@ -1570,8 +1708,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 self.preloadedStatisticsArchive = stats
                 self.preloadedStatisticsLoaded = true
                 self.preloadedSongsData = songsData
-                if let existingStats = self.statisticsView, let songsData, existingStats.songExplorer.archive == nil {
-                    existingStats.applyPreparedSongs(songsData)
+                if let existingSongs = self.songsView, let songsData, existingSongs.explorer.archive == nil {
+                    existingSongs.explorer.applyPrepared(songsData)
                 }
             }
         }
@@ -1580,26 +1718,33 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private func show(section: HistorySection) {
         let previousSection = currentSection
         let sectionChanged = previousSection != section
+        if section != .songs { pendingSongsAction = nil }
+        if musicDetailCoordinator.isVisible {
+            musicDetailCoordinator.dismiss(restoreFocus: false)
+        }
         captureOverviewContextIfNeeded()
         currentSection = section
         if previousSection == .statistics && section != .statistics {
             statisticsView?.cancelPendingLoads()
         }
+        if previousSection == .songs && section != .songs {
+            songsView?.cancelPendingLoads()
+        }
         if (section != .overview && section != .years), let window {
             window.makeFirstResponder(nil)
         }
         let showDashboard = (section == .overview || section == .years)
-        utilityBar.isHidden = !showDashboard
         // Settle every host before changing visibility so old animations never
         // keep running against hidden views or leave alpha below 1.
-        for host in [scrollView, erasHost, insightsHost, replayHost, statisticsHost, discoveryHost, libraryHost] {
+        for host in [scrollView, erasHost, insightsHost, replayHost, statisticsHost, songsHost, discoveryHost, libraryHost] {
             Motion.settle(host)
         }
-        scrollView.isHidden = !showDashboard
+        setDashboardVisible(showDashboard)
         setHost(erasHost, visible: section == .eras)
         setHost(insightsHost, visible: section == .insights)
         setHost(replayHost, visible: section == .replay)
         setHost(statisticsHost, visible: section == .statistics)
+        setHost(songsHost, visible: section == .songs)
         setHost(discoveryHost, visible: section == .discovery)
         setHost(libraryHost, visible: section == .library)
 
@@ -1624,6 +1769,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         case .statistics:
             loadStatisticsView()
             if sectionChanged { reveal(statisticsHost) } else { Motion.settle(statisticsHost) }
+        case .songs:
+            loadSongsView()
+            if sectionChanged { reveal(songsHost) } else { Motion.settle(songsHost) }
         case .discovery:
             loadDiscoveryView()
             if sectionChanged { reveal(discoveryHost) } else { Motion.settle(discoveryHost) }
@@ -1660,6 +1808,18 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         sectionHostConstraints[ObjectIdentifier(host)] = constraints
         if !host.isHidden {
             NSLayoutConstraint.activate(constraints)
+        }
+    }
+
+    private func setDashboardVisible(_ visible: Bool) {
+        utilityBar.isHidden = !visible
+        scrollView.isHidden = !visible
+        guard !dashboardConstraints.isEmpty else { return }
+        let active = dashboardConstraints.contains { $0.isActive }
+        if visible && !active {
+            NSLayoutConstraint.activate(dashboardConstraints)
+        } else if !visible && active {
+            NSLayoutConstraint.deactivate(dashboardConstraints)
         }
     }
 
@@ -1796,30 +1956,58 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         guard let host = statisticsHost else { return }
         // Reuse cached StatisticsView to eliminate repeat JSON decoding, sorting,
         // and view recreation when switching back to Statistics.
-        if let existing = statisticsView, existing.superview === host {
-            if existing.songExplorer.archive == nil {
-                if let songsData = preloadedSongsData {
-                    existing.applyPreparedSongs(songsData)
-                } else {
-                    existing.songExplorer.startAsyncLoad()
-                }
-            }
-            return
-        }
+        if let existing = statisticsView, existing.superview === host { return }
         for view in host.subviews { view.removeFromSuperview() }
         let archive = (preloadedStatisticsLoaded ? preloadedStatisticsArchive : nil)
             ?? StatisticsArchive.load(beside: store.sourcePath)
-        let shouldLoadSongsAsync = !usesSynchronousStatisticsCapture && (preloadedSongsData == nil)
-        let view = StatisticsView(
-            archive: archive,
-            sourcePath: store.sourcePath,
-            loadSongsAsync: shouldLoadSongsAsync
-        )
-        if let songsData = preloadedSongsData {
-            view.applyPreparedSongs(songsData)
+        let view = StatisticsView(archive: archive, sourcePath: store.sourcePath)
+        view.onOpenDetail = { [weak self] route in
+            self?.openMusicDetail(route)
         }
         pin(view, to: host)
         statisticsView = view
+    }
+
+    private func loadSongsView() {
+        guard let host = songsHost else { return }
+        // Reuse the cached Songs destination so search, sort, and selected song
+        // survive section switches without rebuilding.
+        if let existing = songsView, existing.superview === host {
+            existing.explorer.onArchiveUpdated = { [weak self] archive in
+                guard archive != nil else { return }
+                self?.applyPendingSongsActionIfReady()
+            }
+            if existing.explorer.archive == nil {
+                if let songsData = preloadedSongsData {
+                    existing.explorer.applyPrepared(songsData)
+                } else if !usesSynchronousStatisticsCapture {
+                    existing.explorer.startAsyncLoad()
+                }
+            }
+            applyPendingSongsActionIfReady()
+            return
+        }
+        for view in host.subviews { view.removeFromSuperview() }
+        let view: SongsView
+        if usesSynchronousStatisticsCapture {
+            view = SongsView(archive: SongsArchive.load(beside: store.sourcePath), sourcePath: store.sourcePath)
+        } else {
+            view = SongsView(
+                prepared: preloadedSongsData,
+                sourcePath: store.sourcePath,
+                loadAsync: preloadedSongsData == nil
+            )
+        }
+        view.explorer.onArchiveUpdated = { [weak self] archive in
+            guard archive != nil else { return }
+            self?.applyPendingSongsActionIfReady()
+        }
+        view.onOpenSongDetail = { [weak self] route, origin in
+            self?.openMusicDetail(route, origin: origin)
+        }
+        pin(view, to: host)
+        songsView = view
+        applyPendingSongsActionIfReady()
     }
 
     private func loadDiscoveryView() {
@@ -1832,11 +2020,27 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             didLoadDiscoveryArchive = true
             cachedDiscoveryArchive = DiscoveryArchive.load(beside: store.sourcePath)
         }
-        let view = DiscoveryView(
-            snapshotPath: store.sourcePath,
-            preloadedArchive: cachedDiscoveryArchive,
-            hasPreloadedArchive: true
-        )
+        let view: DiscoveryView
+        if usesSynchronousStatisticsCapture {
+            view = DiscoveryView(
+                snapshotPath: store.sourcePath,
+                preloadedArchive: cachedDiscoveryArchive,
+                hasPreloadedArchive: true,
+                preloadedSongs: SongsArchive.load(beside: store.sourcePath),
+                hasPreloadedSongs: true
+            )
+        } else {
+            view = DiscoveryView(
+                snapshotPath: store.sourcePath,
+                preloadedArchive: cachedDiscoveryArchive,
+                hasPreloadedArchive: true,
+                preloadedSongs: preloadedSongsData?.archive,
+                hasPreloadedSongs: preloadedSongsData != nil
+            )
+        }
+        view.onOpenDetail = { [weak self] route in
+            self?.openMusicDetail(route)
+        }
         pin(view, to: host)
         discoveryView = view
     }
@@ -1849,6 +2053,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         for view in host.subviews { view.removeFromSuperview() }
         let view = LibraryInsightsView(snapshotPath: store.sourcePath)
+        view.onOpenArtistDetail = { [weak self] name in
+            self?.openArtistDetail(name)
+        }
         pin(view, to: host)
         libraryView = view
     }
@@ -1881,7 +2088,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             subtitleText = period.note
         } else {
             spanText = s.dateSpanLabel
-            subtitleText = s.selectedArtist == nil ? "Provisional recorded time" : ""
+            subtitleText = s.selectedArtist == nil ? "Play Activity" : ""
         }
         if spanLabel.stringValue != spanText {
             spanLabel.stringValue = spanText
@@ -1924,6 +2131,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             value: FormatSupport.formatDuration(milliseconds: s.totalMilliseconds),
             footnote: totalFootnote
         )
+        let coverage = "Play Activity through \(store.endDate.isoString). This provisional total adds recorded playback durations. Replay uses Daily Tracks, which can cover different dates and excludes Apple radio stations."
+        heroTotal.valueLabel.toolTip = "\(heroTotal.valueLabel.stringValue)\n\(coverage)"
+        heroTotal.valueLabel.setAccessibilityHelp(coverage)
 
         // Quiet inline supporting metrics
         let artistsFootnote: String = {
@@ -2013,6 +2223,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             artistRowViews.append(row)
         }
         let maxArtistMs = max(s.maxArtistMilliseconds, 1)
+        let catalog = artworkCatalog
+        let covers = self.covers
         for (i, row) in artistRowViews.enumerated() {
             if i < visibleArtists.count {
                 let artist = visibleArtists[i]
@@ -2021,7 +2233,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                     artist: artist,
                     ratio: Double(artist.milliseconds) / Double(maxArtistMs),
                     isSelected: s.selectedArtistIndex == artist.index,
-                    hasAnySelection: s.selectedArtistIndex != nil
+                    hasAnySelection: s.selectedArtistIndex != nil,
+                    covers: covers,
+                    representativeSong: catalog?.resolve(title: nil, artist: artist.name)
                 ) { [weak self] clickedIndex in
                     self?.toggleArtist(index: clickedIndex)
                 }

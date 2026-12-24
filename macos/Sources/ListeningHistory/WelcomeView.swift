@@ -102,6 +102,7 @@ final class WelcomeView: NSView {
     var onOpenRecent: ((RecentSource) -> Void)?
     var onDropExportFolder: ((URL) -> Void)?
     var onDropSnapshot: ((URL) -> Void)?
+    var onToggleFetchArtwork: ((Bool) -> Void)?
 
     private(set) var state: State = .idle
     private(set) var recentSources: [RecentSource] = []
@@ -116,6 +117,8 @@ final class WelcomeView: NSView {
     let importButton = NSButton(title: "Import Apple Music Export Folder…", target: nil, action: nil)
     let openSnapshotButton = NSButton(title: "Open Dashboard Snapshot…", target: nil, action: nil)
     let existingLocalButton = NSButton(title: "Use existing analysis/local", target: nil, action: nil)
+    let fetchArtworkCheckbox = NSButton(checkboxWithTitle: ArtworkPrivacyCopy.toggleTitle, target: nil, action: nil)
+    let fetchArtworkDisclosure = NSTextField(wrappingLabelWithString: ArtworkPrivacyCopy.shortDisclosure)
     let statusLabel = NSTextField(wrappingLabelWithString: "")
     let errorBox = NSView()
     let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -241,6 +244,24 @@ final class WelcomeView: NSView {
         actions.spacing = 10
         actions.translatesAutoresizingMaskIntoConstraints = false
 
+        fetchArtworkCheckbox.state = .on
+        fetchArtworkCheckbox.font = FontSupport.system(size: 12.5, weight: .medium)
+        fetchArtworkCheckbox.target = self
+        fetchArtworkCheckbox.action = #selector(fetchArtworkToggled(_:))
+        fetchArtworkCheckbox.setAccessibilityIdentifier("welcome.fetchArtwork")
+        fetchArtworkCheckbox.setAccessibilityHelp(ArtworkPrivacyCopy.disclosure)
+
+        fetchArtworkDisclosure.font = FontSupport.system(size: 11)
+        fetchArtworkDisclosure.textColor = Theme.textTertiary
+        fetchArtworkDisclosure.maximumNumberOfLines = 2
+        fetchArtworkDisclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let artworkOptionStack = NSStackView(views: [fetchArtworkCheckbox, fetchArtworkDisclosure])
+        artworkOptionStack.orientation = .vertical
+        artworkOptionStack.alignment = .leading
+        artworkOptionStack.spacing = 3
+        artworkOptionStack.translatesAutoresizingMaskIntoConstraints = false
+
         // Status / error
         statusLabel.font = FontSupport.system(size: 12, weight: .medium)
         statusLabel.textColor = Theme.textSecondary
@@ -288,12 +309,13 @@ final class WelcomeView: NSView {
         contentStack.addArrangedSubview(privacyLabel)
         contentStack.addArrangedSubview(dropZone)
         contentStack.addArrangedSubview(actions)
+        contentStack.addArrangedSubview(artworkOptionStack)
         contentStack.addArrangedSubview(statusLabel)
         contentStack.addArrangedSubview(errorBox)
         contentStack.addArrangedSubview(recentHeading)
         contentStack.addArrangedSubview(recentStack)
         contentStack.addArrangedSubview(recentEmptyLabel)
-        let footer = NSTextField(labelWithString: "No account, no network. Your export stays on disk and can be removed at any time.")
+        let footer = NSTextField(labelWithString: "No account. Analysis runs offline; optional Apple artwork lookup applies only to displayed items.")
         footer.font = FontSupport.system(size: 11.5)
         footer.textColor = Theme.textTertiary
         contentStack.addArrangedSubview(footer)
@@ -306,13 +328,16 @@ final class WelcomeView: NSView {
             contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -36),
             contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
             dropZone.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            artworkOptionStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            fetchArtworkDisclosure.widthAnchor.constraint(equalTo: artworkOptionStack.widthAnchor),
             errorBox.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             subtitleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             privacyLabel.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor)
         ])
         contentStack.setCustomSpacing(22, after: privacyLabel)
         contentStack.setCustomSpacing(10, after: dropZone)
-        contentStack.setCustomSpacing(22, after: actions)
+        contentStack.setCustomSpacing(10, after: actions)
+        contentStack.setCustomSpacing(18, after: artworkOptionStack)
         contentStack.setCustomSpacing(18, after: recentStack)
         setContentHuggingPriority(.defaultLow, for: .vertical)
         applyAppearanceColors()
@@ -362,6 +387,10 @@ final class WelcomeView: NSView {
         recentHeading.isHidden = false
     }
 
+    func setFetchArtworkEnabled(_ enabled: Bool) {
+        fetchArtworkCheckbox.state = enabled ? .on : .off
+    }
+
     func setUseExistingLocalAvailable(_ available: Bool) {
         showsUseExistingLocal = available
         existingLocalButton.isHidden = !available
@@ -401,6 +430,9 @@ final class WelcomeView: NSView {
     @objc private func importFolderClicked() { onImportFolder?() }
     @objc private func openSnapshotClicked() { onOpenSnapshot?() }
     @objc private func useExistingLocalClicked() { onUseExistingLocal?() }
+    @objc private func fetchArtworkToggled(_ sender: NSButton) {
+        onToggleFetchArtwork?(sender.state == .on)
+    }
     @objc private func recentClicked(_ sender: NSButton) {
         guard sender.tag >= 0, sender.tag < recentSources.count else { return }
         onOpenRecent?(recentSources[sender.tag])

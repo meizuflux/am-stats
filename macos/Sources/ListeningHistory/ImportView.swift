@@ -127,11 +127,14 @@ final class ImportView: NSView {
     var onBackToWelcome: (() -> Void)?
     var onOpenFolder: (() -> Void)?
     var onOpenDashboard: (() -> Void)?
+    var onToggleFetchArtwork: ((Bool) -> Void)?
 
     let titleLabel = NSTextField(labelWithString: "Importing your listening history")
     let subtitleLabel = NSTextField(wrappingLabelWithString: "")
     let statusLabel = NSTextField(wrappingLabelWithString: "Preparing…")
     let progressIndicator = NSProgressIndicator()
+    let fetchArtworkCheckbox = NSButton(checkboxWithTitle: ArtworkPrivacyCopy.toggleTitle, target: nil, action: nil)
+    let fetchArtworkDisclosure = NSTextField(wrappingLabelWithString: ArtworkPrivacyCopy.shortDisclosure)
     let stepsStack = NSStackView()
     let logTextView = NSTextView()
     let logScrollView = NSScrollView()
@@ -316,6 +319,24 @@ final class ImportView: NSView {
         openDashboardButton.action = #selector(openDashboardClicked)
         openDashboardButton.setAccessibilityIdentifier("import.openDashboard")
 
+        fetchArtworkCheckbox.state = .on
+        fetchArtworkCheckbox.font = FontSupport.system(size: 12.5, weight: .medium)
+        fetchArtworkCheckbox.target = self
+        fetchArtworkCheckbox.action = #selector(fetchArtworkToggled(_:))
+        fetchArtworkCheckbox.setAccessibilityIdentifier("import.fetchArtwork")
+        fetchArtworkCheckbox.setAccessibilityHelp(ArtworkPrivacyCopy.disclosure)
+
+        fetchArtworkDisclosure.font = FontSupport.system(size: 11)
+        fetchArtworkDisclosure.textColor = Theme.textTertiary
+        fetchArtworkDisclosure.maximumNumberOfLines = 2
+        fetchArtworkDisclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let artworkOptionStack = NSStackView(views: [fetchArtworkCheckbox, fetchArtworkDisclosure])
+        artworkOptionStack.orientation = .vertical
+        artworkOptionStack.alignment = .leading
+        artworkOptionStack.spacing = 2
+        artworkOptionStack.translatesAutoresizingMaskIntoConstraints = false
+
         let buttons = NSStackView(views: [
             cancelButton, retryButton, chooseFolderButton, backToWelcomeButton,
             openFolderButton, openDashboardButton
@@ -334,6 +355,7 @@ final class ImportView: NSView {
         contentStack.addArrangedSubview(stepsStack)
         contentStack.addArrangedSubview(errorBox)
         contentStack.addArrangedSubview(logScrollView)
+        contentStack.addArrangedSubview(artworkOptionStack)
         contentStack.addArrangedSubview(buttons)
 
         addSubview(contentStack)
@@ -346,7 +368,9 @@ final class ImportView: NSView {
             subtitleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             errorBox.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             stepsStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            logScrollView.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
+            logScrollView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            artworkOptionStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            fetchArtworkDisclosure.widthAnchor.constraint(equalTo: artworkOptionStack.widthAnchor)
         ])
         contentStack.setCustomSpacing(18, after: stepsStack)
         contentStack.setCustomSpacing(14, after: errorBox)
@@ -487,10 +511,17 @@ final class ImportView: NSView {
         }
     }
 
+    func setFetchArtworkEnabled(_ enabled: Bool) {
+        fetchArtworkCheckbox.state = enabled ? .on : .off
+    }
+
     @objc private func cancelClicked() { onCancel?() }
     @objc private func retryClicked() { onRetry?() }
     @objc private func chooseFolderClicked() { onChooseAnotherFolder?() }
     @objc private func backToWelcomeClicked() { onBackToWelcome?() }
     @objc private func openFolderClicked() { onOpenFolder?() }
     @objc private func openDashboardClicked() { onOpenDashboard?() }
+    @objc private func fetchArtworkToggled(_ sender: NSButton) {
+        onToggleFetchArtwork?(sender.state == .on)
+    }
 }

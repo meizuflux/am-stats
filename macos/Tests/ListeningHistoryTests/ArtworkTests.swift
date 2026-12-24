@@ -85,6 +85,37 @@ private enum ArtworkFixture {
 }
 
 final class ArtworkTests: XCTestCase {
+    @MainActor
+    func testSongCoverFromManagedSnapshotAndReusedRow() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let entry = ArtworkFixture.entry(id: "cover", file: "images/cover.png")
+        let manifest = ArtworkManifest(source: "synthetic", entries: [entry], index: ArtworkFixture.index(entryID: entry.id))
+        let file = try ArtworkFixture.writeManifest(manifest, in: dir)
+        try makePNG(width: 32, height: 32, red: 1, green: 0, blue: 0)
+            .write(to: file.deletingLastPathComponent().appendingPathComponent(entry.file))
+        let path = dir.appendingPathComponent("snapshots/\(UUID().uuidString)/dashboard.json").path
+        let library = try XCTUnwrap(CoverLibrary(sourcePath: path))
+        let row = SongListCellView()
+        let first = SongRecord(id: "123456", title: "Different Name", artist: nil, months: [])
+        let second = SongRecord(id: "other", title: "Missing Cover", artist: nil, months: [])
+        row.configure(song: first, covers: library)
+        await row.cover.request?.value
+        XCTAssertNotNil(row.cover.artwork)
+        row.configure(song: first, covers: library)
+        let pending = row.cover.request
+        row.configure(song: second, covers: library)
+        XCTAssertNil(row.cover.artwork)
+        await pending?.value
+        await row.cover.request?.value
+        XCTAssertNil(row.cover.artwork)
+        XCTAssertEqual(row.cover.monogram, "MC")
+        let byName = await library.image(id: nil, title: "Example Song", artist: "Example Artist", album: nil)
+        XCTAssertNotNil(byName)
+        let byAlbum = await library.image(id: nil, title: nil, artist: "Example Artist", album: "Example Album")
+        XCTAssertNotNil(byAlbum)
+    }
+
     func testLookupHelpersUseHashedKeysAndLoadImageBesideSnapshot() async throws {
         let dir = ArtworkFixture.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -378,5 +409,315 @@ final class ArtworkTests: XCTestCase {
         view.cornerStyle = .rounded(radius: 0)
         view.cornerStyle = .rounded(radius: 0)
         XCTAssertEqual(view.cornerStyle, .rounded(radius: 0))
+    }
+
+    // MARK: - AppleArtworkFetcher & on-demand CoverLibrary tests (synthetic mocks only)
+
+    private final class MockArtworkTransport: ArtworkHTTPTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var requestedURLs: [URL] = []
+        var handler: @Sendable (URL) async throws -> (Data, Int, TimeInterval?)
+
+        init(handler: @escaping @Sendable (URL) async throws -> (Data, Int, TimeInterval?)) {
+            self.handler = handler
+        }
+
+        func fetch(url: URL) async throws -> (data: Data, statusCode: Int, retryAfterSeconds: TimeInterval?) {
+            let currentHandler = lock.withLock {
+                requestedURLs.append(url)
+                return handler
+            }
+            let result = try await currentHandler(url)
+            return (result.0, result.1, result.2)
+        }
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return requestedURLs.count
+        }
+    }
+
+    private final class SleepRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var intervals: [TimeInterval] = []
+        func record(_ interval: TimeInterval) {
+            lock.lock()
+            intervals.append(interval)
+            lock.unlock()
+        }
+        var current: [TimeInterval] {
+            lock.lock()
+            defer { lock.unlock() }
+            return intervals
+        }
+    }
+
+    private func mockLookupJSON(artworkURL: String = "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg") -> Data {
+        try! JSONSerialization.data(withJSONObject: ["results": [["artworkUrl100": artworkURL]]])
+    }
+
+    func testStrictCatalogIDLookupAndCDNValidation() {
+        XCTAssertEqual(AppleArtworkFetcher.validatedCatalogID("123456"), "123456")
+        XCTAssertEqual(AppleArtworkFetcher.validatedCatalogID(" 9876543210 "), "9876543210")
+        XCTAssertNil(AppleArtworkFetcher.validatedCatalogID(nil))
+        XCTAssertNil(AppleArtworkFetcher.validatedCatalogID(""))
+        XCTAssertNil(AppleArtworkFetcher.validatedCatalogID("0"))
+        XCTAssertNil(AppleArtworkFetcher.validatedCatalogID("000"))
+        XCTAssertNil(AppleArtworkFetcher.validatedCatalogID("-123"))
+        XCTAssertNil(AppleArtworkFetcher.validatedCatalogID("+123"))
+        XCTAssertNil(AppleArtworkFetcher.validatedCatalogID("123,456"))
+        XCTAssertNil(AppleArtworkFetcher.validatedCatalogID("abc123"))
+        XCTAssertNil(AppleArtworkFetcher.validatedCatalogID(String(repeating: "1", count: 21)))
+
+        let lookup = AppleArtworkFetcher.lookupURL(for: "123456")
+        XCTAssertEqual(lookup?.absoluteString, "https://itunes.apple.com/lookup?id=123456&country=us")
+        XCTAssertNil(AppleArtworkFetcher.lookupURL(for: "123,456"))
+        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "http://itunes.apple.com/lookup?id=123&country=us")!))
+        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://itunes.apple.com/lookup?id=123,456&country=us")!))
+        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://itunes.apple.com/lookup?id=123&term=secret")!))
+        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://evil.example/lookup?id=123&country=us")!))
+        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://user@itunes.apple.com/lookup?id=123&country=us")!))
+        XCTAssertFalse(AppleArtworkFetcher.isAllowedLookupURL(URL(string: "https://itunes.apple.com:8443/lookup?id=123&country=us")!))
+
+        XCTAssertNotNil(AppleArtworkFetcher.validateArtworkURL("https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg"))
+        XCTAssertNil(AppleArtworkFetcher.validateArtworkURL("http://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg"))
+        XCTAssertNil(AppleArtworkFetcher.validateArtworkURL("https://evilmzstatic.com/image.jpg"))
+        XCTAssertNil(AppleArtworkFetcher.validateArtworkURL("https://mzstatic.com/image.jpg"))
+        XCTAssertNil(AppleArtworkFetcher.validateArtworkURL("https://example.com/image.jpg"))
+        XCTAssertNil(AppleArtworkFetcher.validateArtworkURL("https://user@is1-ssl.mzstatic.com/image.jpg"))
+
+        let upgraded = AppleArtworkFetcher.selectArtworkURL(from: mockLookupJSON())
+        XCTAssertEqual(upgraded?.absoluteString, "https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg")
+        let untrusted = AppleArtworkFetcher.selectArtworkURL(from: mockLookupJSON(artworkURL: "https://evil.example/100x100bb.jpg"))
+        XCTAssertNil(untrusted)
+    }
+
+    func testFetcherCachesHashedFilesDeduplicatesRateLimitsAndBacksOff() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cacheDir = dir.appendingPathComponent("artwork/remote", isDirectory: true)
+        let png = makePNG(width: 24, height: 24, red: 0.2, green: 0.4, blue: 0.9)
+        let lookupData = mockLookupJSON()
+        let sleepRecorder = SleepRecorder()
+
+        let transport = MockArtworkTransport { url in
+            if url.host == "itunes.apple.com" {
+                try await Task.sleep(nanoseconds: 25_000_000)
+                return (lookupData, 200, nil)
+            }
+            return (png, 200, nil)
+        }
+        let fetcher = AppleArtworkFetcher(
+            cacheDirectory: cacheDir,
+            transport: transport,
+            minInterval: 1.0,
+            sleeper: { sleepRecorder.record($0) }
+        )
+
+        // Concurrent requests for the same ID coalesce to 1 lookup + 1 CDN image request.
+        async let a = fetcher.image(forCatalogID: "424242", allowNetwork: true)
+        async let b = fetcher.image(forCatalogID: "424242", allowNetwork: true)
+        let (imgA, imgB) = await (a, b)
+        XCTAssertNotNil(imgA)
+        XCTAssertNotNil(imgB)
+        XCTAssertEqual(transport.count, 2)
+        XCTAssertEqual(transport.requestedURLs.first?.absoluteString, "https://itunes.apple.com/lookup?id=424242&country=us")
+        XCTAssertEqual(transport.requestedURLs.last?.absoluteString, "https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg")
+
+        // Disk cache uses SHA-256 hash filename (no raw catalog ID) and 0600 permissions.
+        let files = try FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
+        let imgFile = try XCTUnwrap(files.first { $0.pathExtension == "img" })
+        XCTAssertFalse(imgFile.lastPathComponent.contains("424242"))
+        let mode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: imgFile.path)[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(mode.intValue & 0o777, 0o600)
+
+        // New fetcher instance serves from disk with zero network calls even when allowNetwork == false.
+        let offlineTransport = MockArtworkTransport { _ in XCTFail("Must not hit network on disk cache hit"); return (Data(), 500, nil) }
+        let reloaded = AppleArtworkFetcher(cacheDirectory: cacheDir, transport: offlineTransport, minInterval: 0)
+        let fromDisk = await reloaded.image(forCatalogID: "424242", allowNetwork: false)
+        XCTAssertNotNil(fromDisk)
+        XCTAssertEqual(offlineTransport.count, 0)
+
+        // Second distinct ID hits rate-limiter interval (~1.0s requested sleep).
+        let second = await fetcher.image(forCatalogID: "515151", allowNetwork: true)
+        XCTAssertNotNil(second)
+        XCTAssertGreaterThan(sleepRecorder.current.last ?? 0, 0.5)
+
+        // HTTP 429 records backoff + negative miss cache so subsequent call skips network.
+        let rateLimitedTransport = MockArtworkTransport { _ in (Data(), 429, 12) }
+        let limitedFetcher = AppleArtworkFetcher(
+            cacheDirectory: dir.appendingPathComponent("limited", isDirectory: true),
+            transport: rateLimitedTransport,
+            minInterval: 0,
+            sleeper: { _ in }
+        )
+        let miss1 = await limitedFetcher.image(forCatalogID: "999999", allowNetwork: true)
+        XCTAssertNil(miss1)
+        XCTAssertEqual(rateLimitedTransport.count, 1)
+        let miss2 = await limitedFetcher.image(forCatalogID: "999999", allowNetwork: true)
+        XCTAssertNil(miss2)
+        XCTAssertEqual(rateLimitedTransport.count, 1)
+
+        // Invalid/non-image response body is rejected and never saved.
+        let corruptTransport = MockArtworkTransport { url in
+            if url.host == "itunes.apple.com" { return (lookupData, 200, nil) }
+            return (Data("not an image".utf8), 200, nil)
+        }
+        let corruptDir = dir.appendingPathComponent("corrupt", isDirectory: true)
+        let corruptFetcher = AppleArtworkFetcher(cacheDirectory: corruptDir, transport: corruptTransport, minInterval: 0)
+        let corruptImg = await corruptFetcher.image(forCatalogID: "777777", allowNetwork: true)
+        XCTAssertNil(corruptImg)
+        let corruptFiles = (try? FileManager.default.contentsOfDirectory(at: corruptDir, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertFalse(corruptFiles.contains { $0.pathExtension == "img" })
+    }
+
+    func testArtworkFetchPolicyDisabledUnderTestsAndImportAndHeadless() {
+        XCTAssertTrue(ArtworkFetchPolicy.isRunningUnderTests)
+        XCTAssertTrue(ArtworkFetchPolicy.isProcessDisabled)
+        ArtworkFetchPolicy.setImportInProgress(true)
+        XCTAssertTrue(ArtworkFetchPolicy.isProcessDisabled)
+        ArtworkFetchPolicy.setImportInProgress(false)
+        ArtworkFetchPolicy.setProcessDisabled(true)
+        XCTAssertTrue(ArtworkFetchPolicy.isProcessDisabled)
+        ArtworkFetchPolicy.setProcessDisabled(false)
+    }
+
+    @MainActor
+    func testCoverLibraryLocalPriorityVisibilityDebounceAndDisabledGating() async throws {
+        let dir = ArtworkFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let localPNG = makePNG(width: 16, height: 16, red: 1, green: 0, blue: 0)
+        let remotePNG = makePNG(width: 16, height: 16, red: 0, green: 1, blue: 0)
+        let localEntry = ArtworkFixture.entry(id: "local1", file: "images/local1.png")
+        let manifest = ArtworkManifest(
+            source: "synthetic",
+            entries: [localEntry],
+            index: ArtworkFixture.index(album: "Local Album", artist: "Local Artist", title: "Local Song", catalogID: "111111", entryID: localEntry.id)
+        )
+        let manifestURL = try ArtworkFixture.writeManifest(manifest, in: dir)
+        try localPNG.write(to: manifestURL.deletingLastPathComponent().appendingPathComponent(localEntry.file))
+        let snapshotPath = dir.appendingPathComponent("dashboard.json").path
+
+        let lookupData = mockLookupJSON()
+        let transport = MockArtworkTransport { url in
+            if url.host == "itunes.apple.com" { return (lookupData, 200, nil) }
+            return (remotePNG, 200, nil)
+        }
+        let fetcher = AppleArtworkFetcher(
+            cacheDirectory: dir.appendingPathComponent("artwork/remote", isDirectory: true),
+            transport: transport,
+            minInterval: 0,
+            sleeper: { _ in }
+        )
+
+        var enabled = true
+        let library = try XCTUnwrap(CoverLibrary(
+            sourcePath: snapshotPath,
+            remoteFetcher: fetcher,
+            isRemoteFetchEnabled: { enabled },
+            requireVisibleWindow: false,
+            scrollDebounce: 0.02,
+            catalogIDResolver: { title, artist in
+                if title == "Resolved Song" && artist == "Resolved Artist" { return "222222" }
+                return nil
+            }
+        ))
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        window.contentView = container
+
+        // 1) Local hit takes priority with zero network calls.
+        let localArt = AlbumArtView(frame: NSRect(x: 0, y: 0, width: 44, height: 44))
+        container.addSubview(localArt)
+        localArt.display(using: library, id: "111111", title: "Local Song", artist: "Local Artist")
+        await localArt.request?.value
+        XCTAssertNotNil(localArt.artwork)
+        XCTAssertEqual(transport.count, 0)
+
+        // 2) Hidden ancestor prevents network fetch.
+        let hiddenParent = NSView(frame: NSRect(x: 0, y: 0, width: 60, height: 60))
+        hiddenParent.isHidden = true
+        let hiddenChild = AlbumArtView(frame: NSRect(x: 0, y: 0, width: 44, height: 44))
+        hiddenParent.addSubview(hiddenChild)
+        container.addSubview(hiddenParent)
+        hiddenChild.display(using: library, id: "333333", title: "Hidden Song", artist: "Hidden Artist")
+        await hiddenChild.request?.value
+        XCTAssertNil(hiddenChild.artwork)
+        XCTAssertEqual(transport.count, 0)
+
+        // 3) Clipped outside scroll view prevents network fetch until scrolled into view.
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        let doc = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 400))
+        let scrolledTile = AlbumArtView(frame: NSRect(x: 10, y: 300, width: 44, height: 44))
+        doc.addSubview(scrolledTile)
+        scroll.documentView = doc
+        container.addSubview(scroll)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        scrolledTile.display(using: library, id: "444444", title: "Scrolled Song", artist: "Scrolled Artist")
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(transport.count, 0)
+
+        // Scrolling into view triggers on-demand debounced fetch.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 280))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let deadline = Date().addingTimeInterval(1.0)
+        while scrolledTile.artwork == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotNil(scrolledTile.artwork)
+        XCTAssertEqual(transport.count, 2)
+
+        // 4) Disabled setting makes zero network calls.
+        enabled = false
+        let disabledTile = AlbumArtView(frame: NSRect(x: 0, y: 0, width: 44, height: 44))
+        container.addSubview(disabledTile)
+        disabledTile.display(using: library, id: "555555", title: "Disabled Song", artist: "Disabled Artist")
+        await disabledTile.request?.value
+        XCTAssertNil(disabledTile.artwork)
+        XCTAssertEqual(transport.count, 2)
+
+        // 5) Re-enabling + catalog index fallback fetches on demand for later viewed song.
+        enabled = true
+        let resolvedTile = AlbumArtView(frame: NSRect(x: 50, y: 0, width: 44, height: 44))
+        container.addSubview(resolvedTile)
+        resolvedTile.display(using: library, id: nil, title: "Resolved Song", artist: "Resolved Artist")
+        await resolvedTile.request?.value
+        XCTAssertNotNil(resolvedTile.artwork)
+        XCTAssertEqual(transport.count, 4)
+        XCTAssertTrue(transport.requestedURLs.contains { $0.absoluteString == "https://itunes.apple.com/lookup?id=222222&country=us" })
+    }
+
+    @MainActor
+    func testWelcomeAndImportViewsExposeDefaultOnArtworkToggleWithDisclosure() {
+        _ = NSApplication.shared
+        let welcome = WelcomeView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
+        XCTAssertEqual(welcome.fetchArtworkCheckbox.title, ArtworkPrivacyCopy.toggleTitle)
+        XCTAssertEqual(welcome.fetchArtworkCheckbox.state, .on)
+        XCTAssertTrue(welcome.fetchArtworkDisclosure.stringValue.contains("itunes.apple.com"))
+        XCTAssertTrue(welcome.fetchArtworkDisclosure.stringValue.contains("mzstatic.com"))
+        var welcomeValues: [Bool] = []
+        welcome.onToggleFetchArtwork = { welcomeValues.append($0) }
+        welcome.fetchArtworkCheckbox.performClick(nil)
+        XCTAssertEqual(welcomeValues, [false])
+
+        let importView = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
+        XCTAssertEqual(importView.fetchArtworkCheckbox.title, ArtworkPrivacyCopy.toggleTitle)
+        XCTAssertEqual(importView.fetchArtworkCheckbox.state, .on)
+        XCTAssertTrue(importView.fetchArtworkDisclosure.stringValue.contains("itunes.apple.com"))
+        XCTAssertTrue(importView.fetchArtworkDisclosure.stringValue.contains("mzstatic.com"))
+        var importValues: [Bool] = []
+        importView.onToggleFetchArtwork = { importValues.append($0) }
+        importView.fetchArtworkCheckbox.performClick(nil)
+        XCTAssertEqual(importValues, [false])
     }
 }
