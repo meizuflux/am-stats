@@ -137,3 +137,34 @@ The ignored aggregate sidecar (`analysis/local/dashboard-report.json` by default
 - A positive-duration row without a usable local timestamp/offset cannot be placed in the date-keyed handoff; see the excluded local-time report.
 - An export with no included rows fails with a safe error because `endDate` would be undefined.
 - Single-user, local-only analysis: no network, no cross-user aggregation, and no personal data should be committed or logged.
+
+## Library insights
+
+`analysis/library_insights.py` builds a broader offline snapshot of the current library, additions, playlists, favorites, library activity, and listening attribution. It reads the existing export files read-only with the Python standard library (plus `analysis/library.py` helpers), never uses the network, and writes a private 0600 JSON file atomically (`analysis/local/library_insights.json` by default, ignored by git). Stdout contains only aggregate counts and conservation diagnostics; titles, artist names, identifiers, and rows are never printed.
+
+```sh
+# Regenerate analysis/local/library_insights.json from temp/
+just library-insights
+
+# Equivalent explicit invocation
+uv run --project analysis python analysis/library_insights.py \
+    --input temp \
+    --output analysis/local/library_insights.json
+
+# Run the synthetic-fixture tests
+just test-library-insights
+# or: uv run --project analysis python analysis/test_library_insights.py
+```
+
+The schemaVersion 1 JSON contains `throughDate`, `summary`, `additions`, `playlists`, `favorites`, `activity`, `listening`, and `limitations`:
+
+- **summary**: current snapshot row counts for tracks, albums, artists, playlists, imported tracks, favorite playlists, favorites, and playlist membership (`tracksInPlaylists`, `tracksInNoPlaylist`, `playlistOnlyTracks`, raw `playlistItemReferences`, `playlistsWithItems`).
+- **additions**: track/album/artist additions by UTC year and month plus earliest/latest track and album dates, using `Date Added To Library` and `Date Created In Library`. Dates accept ISO-8601 (including fractional seconds and offsets), date-only/space-separated forms, and Unix epoch seconds/milliseconds/microseconds; missing or invalid dates are omitted and noted.
+- **playlists**: container counts by `Container Type`, total/raw item references, average items per library playlist container, top five largest playlists (title, item count, added/last-played dates, favorite and shared flags), and five most recently added playlists. Playlist item references resolve against `Track Identifier`, `Apple Music Track Identifier`, or `Purchased Track Identifier`; duplicates remain in raw totals.
+- **favorites**: totals from `Apple Music - Favorites.csv` by type, modified year, and preference.
+- **activity**: per-year library activity events plus added/removed track and playlist deltas, first/last transaction dates, and transaction-type counts. `addItems` `Tracks` entries count as added tracks; `deleteItems` `Track Identifiers` count as removed tracks; `addContainer`, `addContainers` `Playlists` entries, and `subscribeToPlaylist` count as added playlists; `deleteContainer` counts as removed playlists. Other transaction types still count toward events and `transactionTypes`, with zero deltas.
+- **listening**: streams `Apple Music Play Activity.csv` using the same inclusion rules as `dashboard.py` (`Media Type = AUDIO`, `Event Type = PLAY_END`, positive integer duration, valid local timestamp/offset). Listening is attributed to the current library only through conservative unique exact normalized title + album matches (`library.classify_match`); ambiguous exact-key events and unmatched rows are counted in `notInLibraryMs` with separate diagnostic extras. `inLibraryMs + notInLibraryMs == includedMs` is asserted and matches the dashboard snapshot's total row milliseconds. `topArtists` is capped (default 10, `--top-artists`), sorted deterministically; track played/unplayed counts use tracks belonging to unique matched keys.
+- **throughDate**: the latest included listening local date or library activity UTC transaction date, or null when unavailable.
+- **limitations**: explicit notes for missing/unreadable/empty export files, unparseable dates, unresolved playlist references, activity mapping, snapshot scope, and attribution rules. Missing files degrade to zero/null counts and a note instead of failing.
+
+The private JSON is written via a same-directory temporary file, fsynced, chmod 0600, and atomically replaced; the CLI prints aggregate counts only. Tests use synthetic fixtures only and never require or read the real export.

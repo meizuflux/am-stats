@@ -104,6 +104,10 @@ test-history:
 test-library:
     uv run --project analysis python analysis/test_library.py
 
+# Run the library insights unit tests (synthetic fixtures only).
+test-library-insights:
+    uv run --project analysis python analysis/test_library_insights.py
+
 # Run the Swift package tests (uses local full Xcode developer tools if present).
 test-swift:
     #!/usr/bin/env fish
@@ -121,6 +125,10 @@ history:
 # Regenerate the private library report (analysis/local/library.{json,md}).
 library:
     uv run --project analysis python analysis/library.py --input temp --output-dir analysis/local
+
+# Generate private aggregate library insights (analysis/local/library_insights.json).
+library-insights:
+    uv run --project analysis python analysis/library_insights.py --input temp --output analysis/local/library_insights.json
 
 # Regenerate all Python reports: history, library, and dashboard handoff.
 analyze: history library dashboard
