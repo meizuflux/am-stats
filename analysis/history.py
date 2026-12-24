@@ -291,6 +291,76 @@ def _finalize_bucket(
     }
 
 
+def _context_label(raw: str | None) -> str:
+    value = (raw or "").strip()
+    return value if value else "(empty)"
+
+
+def _new_context_stat() -> dict[str, Any]:
+    return {
+        "all_rows": 0,
+        "buckets": Counter(),
+        "qualifying_rows": 0,
+        "sum_ms": 0,
+        "durations": [],
+        "dates": set(),
+    }
+
+
+def _finalize_context_store(
+    store: dict[str, dict[str, Any]], total_qualifying_ms: int
+) -> dict[str, Any]:
+    ordered = sorted(
+        store.items(),
+        key=lambda item: (-item[1]["sum_ms"], -item[1]["all_rows"], item[0]),
+    )
+    output: dict[str, Any] = {}
+    for key, stat in ordered:
+        summary = summarize_values(stat["durations"])
+        output[key] = {
+            "audio_play_end_rows": stat["all_rows"],
+            "qualifying_rows": stat["qualifying_rows"],
+            "excluded_non_positive_or_invalid_rows": stat["all_rows"]
+            - stat["qualifying_rows"],
+            "duration_buckets": {
+                bucket: stat["buckets"].get(bucket, 0)
+                for bucket in DURATION_BUCKET_ORDER
+            },
+            "sum_ms": stat["sum_ms"],
+            "hours": round(stat["sum_ms"] / HOUR_MS, 6),
+            "pct_of_total_qualifying_ms": _pct(
+                stat["sum_ms"], total_qualifying_ms
+            ),
+            "mean_ms": (
+                round(stat["sum_ms"] / stat["qualifying_rows"], 3)
+                if stat["qualifying_rows"]
+                else None
+            ),
+            "median_ms": summary["median_ms"],
+            "active_days": len(stat["dates"]),
+        }
+    return output
+
+
+def _peak_local_hour(store: dict[str, Any]) -> dict[str, Any] | None:
+    candidates = [
+        (key, info)
+        for key, info in store.items()
+        if info["rows"] > 0 and info["sum_ms"] > 0
+    ]
+    if not candidates:
+        return None
+    key, info = sorted(
+        candidates, key=lambda item: (-item[1]["sum_ms"], item[0])
+    )[0]
+    return {
+        "hour": key,
+        "sum_ms": info["sum_ms"],
+        "rows": info["rows"],
+        "pct_of_total_ms": info["pct_of_total_ms"],
+    }
+
+
 def _sorted_counts(counter: Counter[str]) -> dict[str, int]:
     return {
         key: count
@@ -365,12 +435,16 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
     ap_negative_min_ms: int | None = None
 
     reason_stats: dict[str, dict[str, Any]] = {}
+    container_context_stats: dict[str, dict[str, Any]] = {}
+    container_origin_stats: dict[str, dict[str, Any]] = {}
     qualifying_rows = 0
     qualifying_sum_ms = 0
     audio_positive_values: list[int] = []
 
     local_valid_qualifying_rows = 0
     local_valid_qualifying_ms = 0
+    local_valid_gt24_rows = 0
+    local_valid_gt24_sum_ms = 0
     local_excluded_rows = 0
     local_excluded_ms = 0
     local_excluded_by_reason = {
@@ -407,6 +481,9 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
     month_local = {f"{month:02d}": _new_bucket() for month in range(1, 13)}
     weekday_local = {day: _new_bucket() for day in WEEKDAYS}
     hour_local = {f"{hour:02d}": _new_bucket() for hour in range(24)}
+    hour_local_excl_gt24 = {
+        f"{hour:02d}": _new_bucket() for hour in range(24)
+    }
 
     with open(path, "r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.reader(handle)
@@ -439,6 +516,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
         i_media_duration = col_index["Media Duration In Milliseconds"]
         i_item = col_index.get("Item Type")
         i_container = col_index.get("Container Type")
+        i_container_origin = col_index.get("Container Origin Type")
 
         try:
             for raw_row in reader:
@@ -556,6 +634,31 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
 
                 if event_type == "PLAY_END" and media_type == "AUDIO":
                     audio_play_end_total_rows += 1
+                    container_type_label = (
+                        _context_label(row[i_container])
+                        if i_container is not None
+                        else "(column_missing)"
+                    )
+                    container_origin_label = (
+                        _context_label(row[i_container_origin])
+                        if i_container_origin is not None
+                        else None
+                    )
+                    ct_stat = container_context_stats.get(container_type_label)
+                    if ct_stat is None:
+                        ct_stat = _new_context_stat()
+                        container_context_stats[container_type_label] = ct_stat
+                    ct_stat["all_rows"] += 1
+                    ct_stat["buckets"][duration_bucket] += 1
+                    co_stat: dict[str, Any] | None = None
+                    if container_origin_label is not None:
+                        co_stat = container_origin_stats.get(container_origin_label)
+                        if co_stat is None:
+                            co_stat = _new_context_stat()
+                            container_origin_stats[container_origin_label] = co_stat
+                        co_stat["all_rows"] += 1
+                        co_stat["buckets"][duration_bucket] += 1
+
                     reason_stat = reason_stats.get(end_reason)
                     if reason_stat is None:
                         reason_stat = {
@@ -583,6 +686,13 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
                         reason_stat["qualifying_rows"] += 1
                         reason_stat["sum_ms"] += duration_value
                         reason_stat["durations"].append(duration_value)
+                        ct_stat["qualifying_rows"] += 1
+                        ct_stat["sum_ms"] += duration_value
+                        ct_stat["durations"].append(duration_value)
+                        if co_stat is not None:
+                            co_stat["qualifying_rows"] += 1
+                            co_stat["sum_ms"] += duration_value
+                            co_stat["durations"].append(duration_value)
 
                         if offset_status == "valid" and offset_seconds is not None:
                             offset_qualifying_distribution[str(offset_seconds)] += 1
@@ -598,6 +708,9 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
                                 local_qual_max = local_dt_row
                             local_date = local_dt_row.date().isoformat()
                             all_active_dates.add(local_date)
+                            ct_stat["dates"].add(local_date)
+                            if co_stat is not None:
+                                co_stat["dates"].add(local_date)
                             year_key = str(local_dt_row.year)
                             if year_key not in year_local:
                                 year_local[year_key] = _new_bucket()
@@ -612,6 +725,15 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
                             _add_to_bucket(weekday_local[weekday_key], duration_value, local_date)
                             hour_key = f"{local_dt_row.hour:02d}"
                             _add_to_bucket(hour_local[hour_key], duration_value, local_date)
+                            if duration_value <= DAY_MS:
+                                _add_to_bucket(
+                                    hour_local_excl_gt24[hour_key],
+                                    duration_value,
+                                    local_date,
+                                )
+                            else:
+                                local_valid_gt24_rows += 1
+                                local_valid_gt24_sum_ms += duration_value
                             if local_date != utc_dt.date().isoformat():
                                 local_date_differs_rows += 1
                             if local_dt_row.year != utc_dt.year:
@@ -849,6 +971,119 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
     by_weekday = finalize_store(weekday_local)
     by_local_hour = finalize_store(hour_local)
 
+    local_trimmed_qualifying_ms = (
+        local_valid_qualifying_ms - local_valid_gt24_sum_ms
+    )
+    by_local_hour_excluding_gt_24h = {
+        key: _finalize_bucket(bucket, local_trimmed_qualifying_ms)
+        for key, bucket in hour_local_excl_gt24.items()
+    }
+    raw_peak_local_hour = _peak_local_hour(by_local_hour)
+    trimmed_peak_local_hour = _peak_local_hour(by_local_hour_excluding_gt_24h)
+    raw_peak_hour = raw_peak_local_hour["hour"] if raw_peak_local_hour else None
+    trimmed_peak_hour = (
+        trimmed_peak_local_hour["hour"] if trimmed_peak_local_hour else None
+    )
+    sensitivity_excluding_gt_24h = {
+        "question": "Does excluding AUDIO PLAY_END rows with Play Duration Milliseconds > 24 hours change the peak local hour?",
+        "baseline_retained": "The raw baseline above is unchanged and still includes all finite positive integer AUDIO PLAY_END durations, including >24h rows.",
+        "threshold_ms": DAY_MS,
+        "all_qualifying_gt_24h_rows": gt24_count,
+        "all_qualifying_gt_24h_sum_ms": gt24_sum_ms,
+        "local_gt_24h_rows": local_valid_gt24_rows,
+        "local_gt_24h_sum_ms": local_valid_gt24_sum_ms,
+        "raw_total_ms": qualifying_sum_ms,
+        "raw_total_hours": round(qualifying_sum_ms / HOUR_MS, 6),
+        "trimmed_total_ms": qualifying_sum_ms - gt24_sum_ms,
+        "trimmed_total_hours": round(
+            (qualifying_sum_ms - gt24_sum_ms) / HOUR_MS, 6
+        ),
+        "local_raw_total_ms": local_valid_qualifying_ms,
+        "local_trimmed_total_ms": local_trimmed_qualifying_ms,
+        "raw_peak_local_hour": raw_peak_local_hour,
+        "trimmed_peak_local_hour": trimmed_peak_local_hour,
+        "peak_local_hour_changes": raw_peak_hour != trimmed_peak_hour,
+        "by_local_hour_excluding_gt_24h": by_local_hour_excluding_gt_24h,
+    }
+
+    container_type_out = _finalize_context_store(
+        container_context_stats, qualifying_sum_ms
+    )
+    container_origin_out = (
+        _finalize_context_store(container_origin_stats, qualifying_sum_ms)
+        if i_container_origin is not None
+        else None
+    )
+    container_type_interpretations = {
+        "PLAYLIST": "Playback originated in a playlist container context at event time. This is playlist-origin context, not proof that the song is currently a member of any library playlist or playlist reference, and not evidence of automatic library addition.",
+        "ALBUM": "Playback occurred in an album container context. This does not establish ownership, saved-library status, exploration intent, or manual selection.",
+        "UNKNOWN": "Container Type was reported as UNKNOWN; retained as unknown and not imputed, dropped, or reclassified.",
+        "(empty)": "Container Type was empty; retained as empty and not imputed, dropped, or reclassified.",
+        "RADIO": "Playback occurred in a radio container context; retained without library-membership or ownership assumptions.",
+        "ARTIST": "Playback occurred in an artist container context; retained without library-membership or ownership assumptions.",
+        "(column_missing)": "Container Type column was not present in the input; all rows retained under this audit key without library-membership assumptions.",
+    }
+    observed_container_interpretation = {
+        key: container_type_interpretations.get(
+            key,
+            "Other reported Container Type value; retained as playback context without library-membership, ownership, or intent assumptions.",
+        )
+        for key in container_type_out
+    }
+    container_all_rows_sum = sum(
+        item["audio_play_end_rows"] for item in container_type_out.values()
+    )
+    container_qualifying_rows_sum = sum(
+        item["qualifying_rows"] for item in container_type_out.values()
+    )
+    container_sum_ms = sum(
+        item["sum_ms"] for item in container_type_out.values()
+    )
+    playback_container_context = {
+        "basis": "AUDIO PLAY_END rows only; qualifying_rows are finite positive-integer durations included in recorded_sum_ms. Container Type and Container Origin Type are event-time playback context labels; no library, playlist-reference, or favorites export is joined and no membership filter is applied.",
+        "container_type_column_present": i_container is not None,
+        "container_origin_type_column_present": i_container_origin is not None,
+        "historical_listening_retained_independent_of_library": True,
+        "library_membership_required_for_inclusion": False,
+        "filters_applied_for_library_status_playlist_membership_or_favorites": False,
+        "playlist_origin_vs_membership": "Container Type == PLAYLIST indicates playlist-origin playback context at event time; it does not establish current membership in any playlist, membership in the library, or whether automatic library additions were enabled. Playlist references, library flags, and favorites are independent and are not inferred or required here.",
+        "by_container_type": container_type_out,
+        "container_type_interpretation": observed_container_interpretation,
+        "by_container_origin_type": container_origin_out,
+        "container_origin_type_note": "Container Origin Type is the reported origin label for the playback container when present (for example USER_PLAYLIST, EDITORIAL_PLAYLIST, FAVORITE_SONGS_PLAYLIST, or radio station labels). FAVORITE_SONGS_PLAYLIST is a playback-context label, not a library favorite flag; origin labels are playback context, not playlist membership or library status.",
+        "flags_and_limits": [
+            "All historical AUDIO PLAY_END time is retained regardless of library status, library flags, playlist references, favorites, or container labels; inclusion never requires library or playlist membership.",
+            "PLAYLIST container context means playlist-origin playback at event time, not current playlist membership, automatic library addition, saved-library status, or ownership.",
+            "ALBUM container context may reflect saved albums or exploratory listening; this export does not identify which, and no ownership or intent is inferred.",
+            "UNKNOWN and (empty) container contexts are retained and reported separately; they are not dropped, reclassified, or imputed.",
+            "Presence or absence of library flags, playlist references, favorites, or container labels is never interpreted as abandonment, dislike, ownership, or manual intent.",
+            "FAVORITE_SONGS_PLAYLIST in Container Origin Type is a playback-context label, not a library favorite flag.",
+        ],
+        "reconciliation": {
+            "by_container_type_audio_play_end_rows": container_all_rows_sum,
+            "audio_play_end_rows_total": audio_play_end_total_rows,
+            "reconciles_audio_play_end_rows": container_all_rows_sum
+            == audio_play_end_total_rows,
+            "by_container_type_qualifying_rows": container_qualifying_rows_sum,
+            "qualifying_rows": qualifying_rows,
+            "reconciles_qualifying_rows": container_qualifying_rows_sum
+            == qualifying_rows,
+            "by_container_type_sum_ms": container_sum_ms,
+            "qualifying_sum_ms": qualifying_sum_ms,
+            "reconciles_sum_ms": container_sum_ms == qualifying_sum_ms,
+        },
+    }
+    library_and_membership_independence = {
+        "historical_listening_retained_independent_of_library_status": True,
+        "filters_applied_for_library_status": False,
+        "filters_applied_for_playlist_membership_or_references": False,
+        "filters_applied_for_favorites": False,
+        "library_or_playlist_or_favorites_files_joined": False,
+        "membership_required_for_inclusion": False,
+        "container_type_is_playback_context_not_membership": True,
+        "note": "All historical qualifying listening is retained independently of library status, library flags, playlist membership/references, and favorites. No membership or library flag is required for inclusion, and absence or presence of such flags is never interpreted as abandonment, dislike, ownership, or manual intent.",
+    }
+
     # End-reason exact stats and segments.
     reason_rows: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
     for reason, stat in reason_stats.items():
@@ -998,6 +1233,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
         "recorded_sum_ms": qualifying_sum_ms,
         "recorded_hours": round(qualifying_sum_ms / HOUR_MS, 6),
         "distinct_active_days": len(all_active_dates),
+        "library_and_membership_independence": library_and_membership_independence,
         "local_date_range": {
             "min": _format_datetime(local_qual_min),
             "max": _format_datetime(local_qual_max),
@@ -1045,6 +1281,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
         "by_month_of_year": by_month_of_year,
         "by_weekday": by_weekday,
         "by_local_hour": by_local_hour,
+        "sensitivity_excluding_gt_24h": sensitivity_excluding_gt_24h,
         "end_reason_comparison": {
             "basis": "AUDIO PLAY_END rows only; qualifying rows are positive-integer durations included in recorded_sum_ms. Other rows are counted and excluded from segment time sums.",
             "reason_to_segment": {
@@ -1055,6 +1292,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
             "segments": segments_out,
             "pause_or_scrub_rollup": pause_or_scrub_rollup,
         },
+        "playback_container_context": playback_container_context,
         "top_song_album_pairs": top_song_album_pairs,
     }
 
@@ -1066,12 +1304,22 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
         "Local date/weekday/hour/year/month use Event Start Timestamp (UTC) plus the recorded UTC Offset In Seconds. No historical timezone database is used, offsets are trusted as recorded, and rows with missing/invalid/out-of-range timestamps or offsets are excluded from local breakdowns (and reported).",
         "Distinct active days are unique local calendar dates with at least one qualifying AUDIO PLAY_END row; they are not listening sessions or plays. Local-hour active_days count dates with activity in that hour and overlap across hours. Month-of-year totals aggregate the same calendar month across years; year-month totals are shown separately.",
         "Top song+album pairs use exact trimmed Song Name and Album Name strings; metadata spelling/edition variations can split the same work, and rows missing either field are excluded from pair rankings and counted. Pair active days count distinct local dates among qualifying rows with valid timestamp+offset.",
+        "All historical listening is retained independently of library status, library flags, playlist membership/references, and favorites; no library, playlist-reference, or favorites export is joined, membership is never required for inclusion, and absence or presence of any flag is never interpreted as abandonment, dislike, ownership, or manual intent.",
+        "Playback Container Type/Origin describe event-time playback context only. PLAYLIST indicates playlist-origin context, not current membership in any playlist or library and not whether automatic library additions were enabled; ALBUM does not distinguish saved-library albums from exploratory listening; UNKNOWN/(empty)/other reported contexts are retained, not imputed, and no ownership, saving, or intent is inferred from container labels.",
         "This is a descriptive baseline only: no modeling, forecasting, causal inference, or imputation. Percentages and means are rounded for readability; exact millisecond sums are reported as integers. Empty coverage years or sparse periods reflect the export, not proof of no listening.",
         "The report contains private listening metadata (including top song+album names) and is written only under ignored analysis/local/; do not print raw records, identifiers, or names to shared logs or commit the outputs.",
     ]
     if empty_years:
+        insert_at = next(
+            (
+                idx
+                for idx, item in enumerate(limitations)
+                if item.startswith("This is a descriptive baseline only")
+            ),
+            len(limitations),
+        )
         limitations.insert(
-            6,
+            insert_at,
             "UTC year coverage has zero scanned rows in calendar years: "
             + ", ".join(empty_years)
             + "; treat these as missing export coverage rather than proof of no listening.",
@@ -1257,6 +1505,7 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add(f"- Local time-breakdown denominator (qualifying rows with valid timestamp and valid +/-14h integer offset): **{_fmt_int(local_denom['rows'])}** rows, **{_fmt_int(local_denom['sum_ms'])} ms**; excluded from local breakdowns: {_fmt_int(local_denom['excluded_rows'])} rows / {_fmt_int(local_denom['excluded_sum_ms'])} ms.")
     add(f"- Distinct local active days (unique local dates among the local breakdown rows): **{_fmt_int(rec['distinct_active_days'])}**; local date range {rec['local_date_range']['min']} to {rec['local_date_range']['max']}.")
     add(f"- Top-pairs denominator (qualifying rows with non-empty trimmed Song Name and Album Name): **{_fmt_int(rec['top_song_album_pairs']['eligible_rows'])}** rows / **{_fmt_int(rec['top_song_album_pairs']['eligible_sum_ms'])} ms**; excluded {_fmt_int(rec['top_song_album_pairs']['excluded_rows_missing_song_or_album'])} rows / {_fmt_int(rec['top_song_album_pairs']['excluded_sum_ms_missing_song_or_album'])} ms.")
+    add("- Historical listening is retained independently of library status, library flags, playlist membership/references, and favorites; inclusion never requires membership, and absence or presence of flags is never interpreted as abandonment, dislike, ownership, or manual intent.")
     add()
 
     add("## 1. Row and event-type audit")
@@ -1554,6 +1803,24 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add_bucket_table("By local weekday", rec["by_weekday"], "Weekday")
     add_bucket_table("By local hour (0-23)", rec["by_local_hour"], "Local hour")
 
+    sens = rec["sensitivity_excluding_gt_24h"]
+
+    def _fmt_peak(peak: dict[str, Any] | None) -> str:
+        if not peak:
+            return "none"
+        return (
+            f"hour {peak['hour']} ({_fmt_int(peak['sum_ms'])} ms, "
+            f"{_fmt_pct(peak['pct_of_total_ms'])})"
+        )
+
+    add("### Sensitivity check: excluding >24h durations (raw baseline retained)")
+    add()
+    add(f"- Question: {_md_cell(sens['question'])} Raw baseline above is unchanged and still includes every positive-integer row.")
+    add(f"- Qualifying rows with duration > {_fmt_int(sens['threshold_ms'])} ms: {_fmt_int(sens['all_qualifying_gt_24h_rows'])} row(s) / {_fmt_int(sens['all_qualifying_gt_24h_sum_ms'])} ms total; local-valid portion {_fmt_int(sens['local_gt_24h_rows'])} row(s) / {_fmt_int(sens['local_gt_24h_sum_ms'])} ms.")
+    add(f"- Raw total: {_fmt_int(sens['raw_total_ms'])} ms; trimmed total excluding >24h rows: {_fmt_int(sens['trimmed_total_ms'])} ms ({_fmt_hours(sens['trimmed_total_ms'])}).")
+    add(f"- Peak local hour raw: {_fmt_peak(sens['raw_peak_local_hour'])}; excluding >24h: {_fmt_peak(sens['trimmed_peak_local_hour'])}; peak local hour changes: **{'yes' if sens['peak_local_hour_changes'] else 'no'}**.")
+    add()
+
     add("## 7. End reason comparison (AUDIO PLAY_END segments, not plays)")
     add()
     add("### Exact End Reason Type for AUDIO PLAY_END rows")
@@ -1647,7 +1914,113 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add("End reasons describe why a recorded segment ended, not user intent or completed track listens; skips, pauses, scrubs, and natural ends are different segment types over a population of PLAY_END rows.")
     add()
 
-    add("## 8. Top song+album pairs by recorded AUDIO PLAY_END time")
+    add("## 8. Playback container context (playlist-origin vs membership; independent of library status)")
+    add()
+    pcc = rec["playback_container_context"]
+    add(f"- Basis: {_md_cell(pcc['basis'])}")
+    add("- All historical listening is retained independent of library status, library flags, playlist membership/references, and favorites; membership is never required for inclusion. Absence or presence of flags or container labels is never interpreted as abandonment, dislike, ownership, or manual intent.")
+    add("- Playlist-origin distinction: `PLAYLIST` Container Type means playback originated in a playlist context at event time, not that the track is a current member of any library playlist or playlist reference and not whether automatic library additions were enabled. `ALBUM` context does not establish saved-library ownership or exploratory intent; `UNKNOWN`/(empty)/other reported contexts are retained, not imputed.")
+    add()
+    ct_out = pcc["by_container_type"]
+    if ct_out:
+        add("### By Container Type (AUDIO PLAY_END rows)")
+        add()
+        ct_rows = [
+            [
+                key,
+                _fmt_int(info["audio_play_end_rows"]),
+                _fmt_int(info["qualifying_rows"]),
+                _fmt_int(info["excluded_non_positive_or_invalid_rows"]),
+                _fmt_int(info["sum_ms"]),
+                _fmt_hours(info["sum_ms"]),
+                _fmt_pct(info["pct_of_total_qualifying_ms"]),
+                _fmt_seconds(info["mean_ms"]),
+                _fmt_seconds(info["median_ms"]),
+                _fmt_int(info["active_days"]),
+            ]
+            for key, info in ct_out.items()
+        ]
+        lines.extend(
+            _table(
+                [
+                    "Container Type",
+                    "All AUDIO PLAY_END rows",
+                    "Qualifying rows",
+                    "Excluded non-positive/invalid",
+                    "Recorded ms",
+                    "Hours",
+                    "% of total ms",
+                    "Mean (qualifying)",
+                    "Median (qualifying)",
+                    "Active days",
+                ],
+                ct_rows,
+            )
+        )
+        add()
+        recon = pcc["reconciliation"]
+        add(
+            f"Container Type reconciliation: qualifying rows {_fmt_int(recon['by_container_type_qualifying_rows'])} vs total {_fmt_int(recon['qualifying_rows'])} ({recon['reconciles_qualifying_rows']}); "
+            f"recorded ms {_fmt_int(recon['by_container_type_sum_ms'])} vs total {_fmt_int(recon['qualifying_sum_ms'])} ({recon['reconciles_sum_ms']}); "
+            f"all AUDIO PLAY_END rows {_fmt_int(recon['by_container_type_audio_play_end_rows'])} vs total {_fmt_int(recon['audio_play_end_rows_total'])} ({recon['reconciles_audio_play_end_rows']})."
+        )
+        add()
+        add("Container Type interpretations and flags:")
+        add()
+        for key, info in ct_out.items():
+            add(f"- `{_md_cell(key)}`: {_md_cell(pcc['container_type_interpretation'].get(key, ''))}")
+        add()
+    else:
+        add("No AUDIO PLAY_END rows available for Container Type breakdown.")
+        add()
+
+    co_out = pcc["by_container_origin_type"]
+    if co_out is not None:
+        add("### By Container Origin Type (AUDIO PLAY_END rows, playback-context label)")
+        add()
+        co_rows = [
+            [
+                key,
+                _fmt_int(info["audio_play_end_rows"]),
+                _fmt_int(info["qualifying_rows"]),
+                _fmt_int(info["sum_ms"]),
+                _fmt_hours(info["sum_ms"]),
+                _fmt_pct(info["pct_of_total_qualifying_ms"]),
+                _fmt_seconds(info["mean_ms"]),
+                _fmt_seconds(info["median_ms"]),
+                _fmt_int(info["active_days"]),
+            ]
+            for key, info in co_out.items()
+        ]
+        lines.extend(
+            _table(
+                [
+                    "Container Origin Type",
+                    "All AUDIO PLAY_END rows",
+                    "Qualifying rows",
+                    "Recorded ms",
+                    "Hours",
+                    "% of total ms",
+                    "Mean (qualifying)",
+                    "Median (qualifying)",
+                    "Active days",
+                ],
+                co_rows,
+            )
+        )
+        add()
+        add(f"- {_md_cell(pcc['container_origin_type_note'])}")
+        add()
+    else:
+        add("Container Origin Type column absent; origin breakdown unavailable.")
+        add()
+    add("### Container context flags and limits")
+    add()
+    for flag in pcc["flags_and_limits"]:
+        add(f"- {flag}")
+    add()
+
+    add("## 9. Top song+album pairs by recorded AUDIO PLAY_END time")
     add()
     tp = rec["top_song_album_pairs"]
     add(f"- Grouping: {_md_cell(tp['grouping'])}")
@@ -1680,14 +2053,14 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add("Strings are shown only in this ignored local report/JSON and are deliberately omitted from console output.")
     add()
 
-    add("## 9. Limitations and interpretation caveats")
+    add("## 10. Limitations and interpretation caveats")
     add()
     for item in result["limitations"]:
         add(f"- {item}")
     add()
-    add("## 10. Machine-readable output")
+    add("## 11. Machine-readable output")
     add()
-    add(f"- JSON schema version: {result['schema_version']}. Full field-level missingness, all event/media end-reason combinations, per-bucket aggregates, and the top-pair list are in the companion JSON file (`analysis/local/history.json` by default).")
+    add(f"- JSON schema version: {result['schema_version']}. Full field-level missingness, all event/media end-reason combinations, per-bucket aggregates, playback container context, >24h sensitivity, and the top-pair list are in the companion JSON file (`analysis/local/history.json` by default).")
     add()
 
     return "\n".join(lines) + "\n"

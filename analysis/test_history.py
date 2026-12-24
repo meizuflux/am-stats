@@ -17,7 +17,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import history  # noqa: E402
 
-HEADER = list(history.REQUIRED_COLUMNS)
+HEADER = list(history.REQUIRED_COLUMNS) + [
+    "Container Type",
+    "Container Origin Type",
+]
 
 
 def make_row(
@@ -32,6 +35,8 @@ def make_row(
     song: str = "Song A",
     album: str = "Album A",
     media_duration: str = "60000",
+    container_type: str = "PLAYLIST",
+    container_origin_type: str = "USER_PLAYLIST",
 ) -> dict[str, str]:
     return {
         "Event Type": event_type,
@@ -44,6 +49,8 @@ def make_row(
         "Song Name": song,
         "Album Name": album,
         "Media Duration In Milliseconds": media_duration,
+        "Container Type": container_type,
+        "Container Origin Type": container_origin_type,
     }
 
 
@@ -607,6 +614,295 @@ class DuplicateAnomalyPairAndSegmentTests(HistoryTestBase):
         )
 
 
+class ContainerAndSensitivityTests(HistoryTestBase):
+    def test_playback_container_context_playlist_origin_and_library_independence(
+        self,
+    ) -> None:
+        rows = [
+            make_row(
+                event_id="E1",
+                duration="1000",
+                container_type="PLAYLIST",
+                container_origin_type="USER_PLAYLIST",
+            ),
+            make_row(
+                event_id="E2",
+                duration="2000",
+                container_type="PLAYLIST",
+                container_origin_type="EDITORIAL_PLAYLIST",
+            ),
+            make_row(
+                event_id="E3",
+                duration="3000",
+                container_type="ALBUM",
+                container_origin_type="",
+            ),
+            make_row(
+                event_id="E4",
+                duration="4000",
+                container_type="UNKNOWN",
+                container_origin_type="UNKNOWN",
+            ),
+            make_row(
+                event_id="E5",
+                duration="500",
+                container_type="",
+                container_origin_type="",
+            ),
+            make_row(
+                event_id="E6",
+                duration="1000",
+                container_type="ALBUM",
+                container_origin_type="",
+            ),
+            make_row(
+                event_id="E7",
+                duration="0",
+                container_type="PLAYLIST",
+                container_origin_type="USER_PLAYLIST",
+            ),
+            make_row(
+                event_id="E8",
+                event_type="PLAY_START",
+                duration="9999",
+                container_type="PLAYLIST",
+                container_origin_type="USER_PLAYLIST",
+            ),
+        ]
+        result = self.analyze_rows(rows)
+        rec = result["recorded_audio_play_end"]
+        pcc = rec["playback_container_context"]
+
+        self.assertEqual(rec["qualifying_rows"], 6)
+        self.assertEqual(rec["recorded_sum_ms"], 11500)
+        self.assertTrue(rec["library_and_membership_independence"]["historical_listening_retained_independent_of_library_status"])
+        self.assertFalse(rec["library_and_membership_independence"]["filters_applied_for_library_status"])
+        self.assertFalse(rec["library_and_membership_independence"]["filters_applied_for_playlist_membership_or_references"])
+        self.assertFalse(rec["library_and_membership_independence"]["filters_applied_for_favorites"])
+        self.assertFalse(rec["library_and_membership_independence"]["library_or_playlist_or_favorites_files_joined"])
+        self.assertFalse(rec["library_and_membership_independence"]["membership_required_for_inclusion"])
+        self.assertTrue(rec["library_and_membership_independence"]["container_type_is_playback_context_not_membership"])
+        self.assertIn("never interpreted as abandonment", rec["library_and_membership_independence"]["note"])
+
+        self.assertTrue(pcc["container_type_column_present"])
+        self.assertTrue(pcc["container_origin_type_column_present"])
+        self.assertTrue(pcc["historical_listening_retained_independent_of_library"])
+        self.assertFalse(pcc["library_membership_required_for_inclusion"])
+        self.assertFalse(pcc["filters_applied_for_library_status_playlist_membership_or_favorites"])
+        self.assertIn("playlist-origin", pcc["playlist_origin_vs_membership"])
+        self.assertIn("not establish current membership", pcc["playlist_origin_vs_membership"])
+        self.assertIn("does not establish", pcc["playlist_origin_vs_membership"])
+        self.assertGreaterEqual(len(pcc["flags_and_limits"]), 5)
+        self.assertTrue(
+            any("abandonment" in item and "dislike" in item for item in pcc["flags_and_limits"])
+        )
+        self.assertIn("not proof", pcc["container_type_interpretation"]["PLAYLIST"])
+        self.assertIn("ownership", pcc["container_type_interpretation"]["ALBUM"])
+        self.assertIn("retained", pcc["container_type_interpretation"]["UNKNOWN"])
+        self.assertIn("retained", pcc["container_type_interpretation"]["(empty)"])
+        self.assertIn("FAVORITE_SONGS_PLAYLIST", pcc["container_origin_type_note"])
+        self.assertIn("not a library favorite flag", pcc["container_origin_type_note"])
+
+        by_ct = pcc["by_container_type"]
+        self.assertEqual(
+            sorted(by_ct),
+            sorted(["PLAYLIST", "ALBUM", "UNKNOWN", "(empty)"]),
+        )
+        playlist = by_ct["PLAYLIST"]
+        self.assertEqual(playlist["audio_play_end_rows"], 3)
+        self.assertEqual(playlist["qualifying_rows"], 2)
+        self.assertEqual(playlist["excluded_non_positive_or_invalid_rows"], 1)
+        self.assertEqual(playlist["sum_ms"], 3000)
+        self.assertAlmostEqual(
+            playlist["pct_of_total_qualifying_ms"], 3000 / 11500 * 100, places=4
+        )
+        self.assertEqual(playlist["mean_ms"], 1500)
+        self.assertEqual(playlist["median_ms"], 1500)
+        self.assertEqual(playlist["active_days"], 1)
+
+        album = by_ct["ALBUM"]
+        self.assertEqual(album["audio_play_end_rows"], 2)
+        self.assertEqual(album["qualifying_rows"], 2)
+        self.assertEqual(album["sum_ms"], 4000)
+        self.assertAlmostEqual(
+            album["pct_of_total_qualifying_ms"], 4000 / 11500 * 100, places=4
+        )
+        self.assertEqual(album["mean_ms"], 2000)
+        self.assertEqual(album["median_ms"], 2000)
+
+        unknown = by_ct["UNKNOWN"]
+        self.assertEqual(unknown["qualifying_rows"], 1)
+        self.assertEqual(unknown["sum_ms"], 4000)
+        empty = by_ct["(empty)"]
+        self.assertEqual(empty["qualifying_rows"], 1)
+        self.assertEqual(empty["sum_ms"], 500)
+
+        recon = pcc["reconciliation"]
+        self.assertEqual(recon["by_container_type_qualifying_rows"], 6)
+        self.assertEqual(recon["by_container_type_sum_ms"], 11500)
+        self.assertEqual(recon["by_container_type_audio_play_end_rows"], 7)
+        self.assertTrue(recon["reconciles_qualifying_rows"])
+        self.assertTrue(recon["reconciles_sum_ms"])
+        self.assertTrue(recon["reconciles_audio_play_end_rows"])
+
+        by_origin = pcc["by_container_origin_type"]
+        self.assertIsNotNone(by_origin)
+        assert by_origin is not None
+        self.assertEqual(sorted(by_origin), sorted(["USER_PLAYLIST", "EDITORIAL_PLAYLIST", "(empty)", "UNKNOWN"]))
+        self.assertEqual(by_origin["USER_PLAYLIST"]["audio_play_end_rows"], 2)
+        self.assertEqual(by_origin["USER_PLAYLIST"]["qualifying_rows"], 1)
+        self.assertEqual(by_origin["USER_PLAYLIST"]["sum_ms"], 1000)
+        self.assertEqual(by_origin["EDITORIAL_PLAYLIST"]["sum_ms"], 2000)
+        self.assertEqual(by_origin["(empty)"]["qualifying_rows"], 3)
+        self.assertEqual(by_origin["(empty)"]["sum_ms"], 4500)
+        self.assertEqual(by_origin["UNKNOWN"]["sum_ms"], 4000)
+        self.assertEqual(sum(item["sum_ms"] for item in by_origin.values()), 11500)
+
+        report = history.build_markdown_report(result)
+        self.assertIn("## 8. Playback container context", report)
+        self.assertIn("playlist-origin", report.lower())
+        self.assertIn("independent of library status", report)
+        self.assertIn("abandonment", report)
+        self.assertIn("## 9. Top song+album pairs", report)
+
+    def test_missing_container_columns_keep_all_listening_in_fallback_context(
+        self,
+    ) -> None:
+        row = make_row(event_id="E1", duration="1000")
+        minimal_row = {key: row[key] for key in history.REQUIRED_COLUMNS}
+        with open(self.csv_path, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(history.REQUIRED_COLUMNS))
+            writer.writeheader()
+            writer.writerow(minimal_row)
+
+        result = history.analyze_csv(self.csv_path)
+        rec = result["recorded_audio_play_end"]
+        pcc = rec["playback_container_context"]
+        self.assertEqual(rec["qualifying_rows"], 1)
+        self.assertEqual(rec["recorded_sum_ms"], 1000)
+        self.assertFalse(pcc["container_type_column_present"])
+        self.assertFalse(pcc["container_origin_type_column_present"])
+        self.assertIsNone(pcc["by_container_origin_type"])
+        self.assertEqual(list(pcc["by_container_type"]), ["(column_missing)"])
+        fallback = pcc["by_container_type"]["(column_missing)"]
+        self.assertEqual(fallback["qualifying_rows"], 1)
+        self.assertEqual(fallback["sum_ms"], 1000)
+        self.assertTrue(pcc["reconciliation"]["reconciles_qualifying_rows"])
+        self.assertTrue(pcc["reconciliation"]["reconciles_sum_ms"])
+        self.assertTrue(rec["library_and_membership_independence"]["historical_listening_retained_independent_of_library_status"])
+        report = history.build_markdown_report(result)
+        self.assertIn("Container Origin Type column absent", report)
+
+    def test_sensitivity_excluding_gt_24h_checks_peak_hour_without_changing_raw(
+        self,
+    ) -> None:
+        rows = [
+            make_row(
+                event_id="E1",
+                start="2024-01-01T12:00:00Z",
+                duration="1000",
+                media_duration="1000",
+            ),
+            make_row(
+                event_id="E2",
+                start="2024-01-01T13:00:00Z",
+                duration="20000",
+                media_duration="20000",
+            ),
+            make_row(
+                event_id="E3",
+                start="2024-01-01T14:00:00Z",
+                duration="90000000",
+                media_duration="100000000",
+            ),
+        ]
+        result = self.analyze_rows(rows)
+        rec = result["recorded_audio_play_end"]
+        sens = rec["sensitivity_excluding_gt_24h"]
+
+        # Raw baseline still includes the >24h row and peaks at local hour 14.
+        self.assertEqual(rec["qualifying_rows"], 3)
+        self.assertEqual(rec["recorded_sum_ms"], 90_021_000)
+        self.assertEqual(rec["by_local_hour"]["14"]["sum_ms"], 90_000_000)
+        self.assertEqual(rec["by_local_hour"]["14"]["rows"], 1)
+
+        self.assertIn("> 24 hours", sens["question"])
+        self.assertEqual(sens["threshold_ms"], 86_400_000)
+        self.assertEqual(sens["all_qualifying_gt_24h_rows"], 1)
+        self.assertEqual(sens["all_qualifying_gt_24h_sum_ms"], 90_000_000)
+        self.assertEqual(sens["local_gt_24h_rows"], 1)
+        self.assertEqual(sens["local_gt_24h_sum_ms"], 90_000_000)
+        self.assertEqual(sens["raw_total_ms"], 90_021_000)
+        self.assertEqual(sens["trimmed_total_ms"], 21_000)
+        self.assertEqual(sens["local_raw_total_ms"], 90_021_000)
+        self.assertEqual(sens["local_trimmed_total_ms"], 21_000)
+        self.assertEqual(sens["raw_peak_local_hour"]["hour"], "14")
+        self.assertEqual(sens["raw_peak_local_hour"]["sum_ms"], 90_000_000)
+        self.assertEqual(sens["trimmed_peak_local_hour"]["hour"], "13")
+        self.assertEqual(sens["trimmed_peak_local_hour"]["sum_ms"], 20_000)
+        self.assertTrue(sens["peak_local_hour_changes"])
+        self.assertEqual(len(sens["by_local_hour_excluding_gt_24h"]), 24)
+        self.assertEqual(sens["by_local_hour_excluding_gt_24h"]["14"]["rows"], 0)
+        self.assertEqual(sens["by_local_hour_excluding_gt_24h"]["14"]["sum_ms"], 0)
+        self.assertEqual(sens["by_local_hour_excluding_gt_24h"]["13"]["sum_ms"], 20_000)
+        self.assertEqual(sens["by_local_hour_excluding_gt_24h"]["12"]["sum_ms"], 1000)
+        self.assertAlmostEqual(
+            sens["by_local_hour_excluding_gt_24h"]["13"]["pct_of_total_ms"],
+            20000 / 21000 * 100,
+            places=4,
+        )
+        self.assertEqual(
+            sum(
+                info["sum_ms"]
+                for info in sens["by_local_hour_excluding_gt_24h"].values()
+            ),
+            21_000,
+        )
+
+        report = history.build_markdown_report(result)
+        self.assertIn("Sensitivity check: excluding >24h durations", report)
+        self.assertIn("peak local hour changes: **yes**", report)
+        self.assertIn("Raw baseline above is unchanged", report)
+
+        # Without a >24h row the sensitivity check reports no peak change.
+        normal_result = self.analyze_rows(rows[:2])
+        normal_sens = normal_result["recorded_audio_play_end"]["sensitivity_excluding_gt_24h"]
+        self.assertEqual(normal_sens["all_qualifying_gt_24h_rows"], 0)
+        self.assertEqual(normal_sens["raw_peak_local_hour"]["hour"], "13")
+        self.assertEqual(normal_sens["trimmed_peak_local_hour"]["hour"], "13")
+        self.assertFalse(normal_sens["peak_local_hour_changes"])
+        self.assertEqual(normal_sens["trimmed_total_ms"], 21_000)
+
+    def test_sensitivity_ignores_local_invalid_gt24_for_hour_peak(self) -> None:
+        rows = [
+            make_row(
+                event_id="E1",
+                start="2024-01-01T12:00:00Z",
+                duration="5000",
+                media_duration="5000",
+            ),
+            make_row(
+                event_id="E2",
+                start="",
+                duration="90000000",
+                media_duration="100000000",
+                offset="0",
+            ),
+        ]
+        result = self.analyze_rows(rows)
+        rec = result["recorded_audio_play_end"]
+        sens = rec["sensitivity_excluding_gt_24h"]
+        self.assertEqual(rec["qualifying_rows"], 2)
+        self.assertEqual(rec["recorded_sum_ms"], 90_005_000)
+        self.assertEqual(sens["all_qualifying_gt_24h_rows"], 1)
+        self.assertEqual(sens["local_gt_24h_rows"], 0)
+        self.assertEqual(sens["trimmed_total_ms"], 5000)
+        self.assertEqual(sens["local_trimmed_total_ms"], 5000)
+        self.assertEqual(sens["raw_peak_local_hour"]["hour"], "12")
+        self.assertEqual(sens["trimmed_peak_local_hour"]["hour"], "12")
+        self.assertFalse(sens["peak_local_hour_changes"])
+
+
 class LocalExclusionAndCLITests(HistoryTestBase):
     def test_local_breakdown_excludes_missing_or_invalid_timestamp_and_offset(
         self,
@@ -831,7 +1127,8 @@ class LocalExclusionAndCLITests(HistoryTestBase):
         self.assertIn("not plays", report.lower())
         self.assertIn("Private Song A", report)
         self.assertIn("exact denominators", report.lower())
-        self.assertIn("## 8. Top song+album pairs", report)
+        self.assertIn("## 8. Playback container context", report)
+        self.assertIn("## 9. Top song+album pairs", report)
         self.assertIn("90,000 ms", report)
 
     def test_empty_data_rows_still_produce_outputs(self) -> None:
