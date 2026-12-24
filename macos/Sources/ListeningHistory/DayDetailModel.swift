@@ -1,0 +1,448 @@
+import Foundation
+
+// MARK: - Private sibling days.json handoff
+
+/// Per-day title-level detail handoff at `analysis/local/days.json` beside `dashboard.json`:
+/// `{schemaVersion: 1, days: {"YYYY-MM-DD": [{title, album, artist, genre, reason, milliseconds}]}}`.
+/// Missing titles stay `nil` in the model and are never coerced to placeholder strings.
+struct DayDetailDocument: Codable, Sendable, Equatable {
+    let schemaVersion: Int
+    let days: [String: [DayDetailRow]]
+}
+
+struct DayDetailRow: Codable, Sendable, Equatable {
+    let title: String?
+    let album: String?
+    let artist: String?
+    let genre: String?
+    let reason: String?
+    let milliseconds: Int64
+}
+
+/// Validated read-only index of `days.json`.
+struct DayDetailArchive: Sendable {
+    static let fileName = "days.json"
+
+    let days: [String: [DayDetailRow]]
+
+    static func siblingURL(beside dashboardPath: String?) -> URL? {
+        guard let dashboardPath, !dashboardPath.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: dashboardPath)
+        guard url.lastPathComponent == "dashboard.json" else { return nil }
+        return url.deletingLastPathComponent().appendingPathComponent(fileName)
+    }
+
+    /// Loads and validates `days.json` beside `dashboard.json`. Returns `nil` when absent or invalid.
+    static func load(beside dashboardPath: String?) -> DayDetailArchive? {
+        guard let file = siblingURL(beside: dashboardPath) else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            return nil
+        }
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+        return decode(data)
+    }
+
+    static func decode(_ data: Data) -> DayDetailArchive? {
+        let decoder = JSONDecoder()
+        guard let document = try? decoder.decode(DayDetailDocument.self, from: data),
+              document.schemaVersion == 1 else {
+            return nil
+        }
+        for (dateKey, rows) in document.days {
+            guard CivilDate.parseISO(dateKey) != nil else { return nil }
+            for row in rows {
+                guard row.milliseconds > 0 else { return nil }
+                if !isCleanOptionalString(row.title)
+                    || !isCleanOptionalString(row.album)
+                    || !isCleanOptionalString(row.artist)
+                    || !isCleanOptionalString(row.genre)
+                    || !isCleanOptionalString(row.reason) {
+                    return nil
+                }
+            }
+        }
+        return DayDetailArchive(days: document.days)
+    }
+
+    private static func isCleanOptionalString(_ value: String?) -> Bool {
+        guard let value else { return true }
+        return !value.utf8.contains { $0 == 0 || $0 == 10 || $0 == 13 }
+    }
+
+    func rows(for isoDay: String) -> [DayDetailRow]? {
+        days[isoDay]
+    }
+}
+
+// MARK: - Reason & normalization helpers
+
+enum DayDetailReasonPresentation {
+    static func label(for code: String?) -> String {
+        guard let trimmed = code?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return "Reason not recorded"
+        }
+        switch trimmed {
+        case "missing_title_or_album":
+            return "Missing title or album"
+        case "not_in_library":
+            return "Not in library"
+        case "ambiguous_artist_conflict":
+            return "Ambiguous artist conflict"
+        default:
+            let words = trimmed.replacingOccurrences(of: "_", with: " ")
+            return words.prefix(1).uppercased() + words.dropFirst()
+        }
+    }
+
+    static func normalizedCode(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
+// MARK: - Built day detail view model
+
+struct DayDetailSummary: Sendable, Equatable {
+    enum Source: Sendable, Equatable {
+        case daysFile
+        case legacyFallback
+        case loadingDaysFile
+    }
+
+    struct SongItem: Sendable, Equatable {
+        let title: String?
+        let album: String?
+        let artist: String?
+        let genre: String?
+        let reason: String?
+        let milliseconds: Int64
+        let shareOfTotal: Double
+
+        var isUnassignedArtist: Bool {
+            let trimmed = artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty
+        }
+
+        var isMissingTitle: Bool {
+            let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty
+        }
+    }
+
+    struct ArtistItem: Sendable, Equatable {
+        let name: String
+        let artistIndex: Int?
+        let genre: String
+        let milliseconds: Int64
+        let shareOfTotal: Double
+        let isUnassigned: Bool
+    }
+
+    struct ReasonItem: Sendable, Equatable {
+        let code: String?
+        let label: String
+        let milliseconds: Int64
+        let rowCount: Int
+        let shareOfDay: Double
+    }
+
+    let isoDay: String
+    let displayDate: String
+    let source: Source
+    let filteredArtistName: String?
+    let filteredArtistIsUnassigned: Bool
+    let totalMilliseconds: Int64
+    let dayTotalMilliseconds: Int64
+    let songs: [SongItem]
+    let artists: [ArtistItem]
+    let attributedArtistCount: Int
+    let unassignedTotalMilliseconds: Int64
+    let unassignedReasons: [ReasonItem]
+    let missingTitleRowCount: Int
+    let totalsMatchDashboard: Bool
+    let emptyMessage: String?
+
+    var hasUnassigned: Bool { unassignedTotalMilliseconds > 0 }
+}
+
+enum DayDetailBuilder {
+    private static func normalized(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    static func build(
+        isoDay: String,
+        store: DashboardStore,
+        archive: DayDetailArchive?,
+        isArchiveLoading: Bool = false,
+        selectedArtistIndex: Int?
+    ) -> DayDetailSummary? {
+        guard let civil = CivilDate.parseISO(isoDay) else { return nil }
+        let daysAgo = store.endDayNumber - civil.dayNumber
+
+        let selectedName: String?
+        let selectedIsUnassigned: Bool
+        if let selectedArtistIndex, selectedArtistIndex >= 0, selectedArtistIndex < store.artistNames.count {
+            selectedName = store.artistNames[selectedArtistIndex]
+            selectedIsUnassigned = store.artistIsUnknown[selectedArtistIndex]
+        } else {
+            selectedName = nil
+            selectedIsUnassigned = false
+        }
+
+        // Compute dashboard aggregate totals for this exact day (for validation & fallback).
+        var dashboardDayTotalMs: Int64 = 0
+        var dashboardArtistTotals: [Int: Int64] = [:]
+        var dashboardUnassignedMs: Int64 = 0
+        for entry in store.entries where entry.daysAgo == daysAgo {
+            dashboardDayTotalMs += entry.milliseconds
+            dashboardArtistTotals[entry.artistIndex, default: 0] += entry.milliseconds
+            if store.artistIsUnknown[entry.artistIndex] {
+                dashboardUnassignedMs += entry.milliseconds
+            }
+        }
+
+        // Use days.json if available; otherwise fall back cleanly to dashboard aggregates.
+        if let archive {
+            let rawRows = archive.rows(for: isoDay) ?? []
+            let archiveDayTotalMs = rawRows.reduce(Int64(0)) { $0 + $1.milliseconds }
+            let totalsMatch = (archiveDayTotalMs == dashboardDayTotalMs)
+
+            let filteredRows: [DayDetailRow]
+            if let selectedName {
+                if selectedIsUnassigned {
+                    filteredRows = rawRows.filter { normalized($0.artist) == nil }
+                } else {
+                    filteredRows = rawRows.filter { normalized($0.artist) == selectedName }
+                }
+            } else {
+                filteredRows = rawRows
+            }
+
+            let filteredTotalMs = filteredRows.reduce(Int64(0)) { $0 + $1.milliseconds }
+            let filteredDenom = Double(max(filteredTotalMs, 1))
+            let dayDenom = Double(max(archiveDayTotalMs, 1))
+
+            // Sort grouped rows by duration descending, keeping missing titles strictly nil.
+            var missingTitleRows = 0
+            let sortedRows = filteredRows.sorted { lhs, rhs in
+                if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds > rhs.milliseconds }
+                let lt = normalized(lhs.title)
+                let rt = normalized(rhs.title)
+                if (lt == nil) != (rt == nil) { return lt != nil }
+                if let lt, let rt, lt != rt { return lt < rt }
+                let la = normalized(lhs.artist) ?? ""
+                let ra = normalized(rhs.artist) ?? ""
+                if la != ra { return la < ra }
+                let lb = normalized(lhs.album) ?? ""
+                let rb = normalized(rhs.album) ?? ""
+                if lb != rb { return lb < rb }
+                return (normalized(lhs.reason) ?? "") < (normalized(rhs.reason) ?? "")
+            }
+
+            let songs: [DayDetailSummary.SongItem] = sortedRows.map { row in
+                let cleanTitle = normalized(row.title)
+                if cleanTitle == nil { missingTitleRows += 1 }
+                return DayDetailSummary.SongItem(
+                    title: cleanTitle,
+                    album: normalized(row.album),
+                    artist: normalized(row.artist),
+                    genre: normalized(row.genre),
+                    reason: DayDetailReasonPresentation.normalizedCode(row.reason),
+                    milliseconds: row.milliseconds,
+                    shareOfTotal: filteredTotalMs > 0 ? Double(row.milliseconds) / filteredDenom : 0
+                )
+            }
+
+            // Build artist breakdown and unassigned reason breakdown from filteredRows
+            // (unassigned reasons reflect the active view: full day when unfiltered, or
+            // unassigned bucket when filtered to unassigned).
+            var artistMs: [String: Int64] = [:]
+            var artistGenreTotals: [String: [String: Int64]] = [:]
+            var unassignedMs: Int64 = 0
+            var reasonTotals: [String?: (ms: Int64, count: Int)] = [:]
+
+            for row in filteredRows {
+                let genre = normalized(row.genre) ?? "Unknown genre"
+                if let artist = normalized(row.artist) {
+                    artistMs[artist, default: 0] += row.milliseconds
+                    artistGenreTotals[artist, default: [:]][genre, default: 0] += row.milliseconds
+                } else {
+                    unassignedMs += row.milliseconds
+                    let code = DayDetailReasonPresentation.normalizedCode(row.reason)
+                    var bucket = reasonTotals[code] ?? (ms: 0, count: 0)
+                    bucket.ms += row.milliseconds
+                    bucket.count += 1
+                    reasonTotals[code] = bucket
+                }
+            }
+
+            var artistItems: [DayDetailSummary.ArtistItem] = artistMs.map { name, ms in
+                let primaryGenre = artistGenreTotals[name]?.max { lhs, rhs in
+                    if lhs.value != rhs.value { return lhs.value < rhs.value }
+                    return lhs.key > rhs.key
+                }?.key ?? "Unknown genre"
+                let idx = store.artistNames.enumerated().first { !$0.element.isEmpty && !store.artistIsUnknown[$0.offset] && $0.element == name }?.offset
+                return DayDetailSummary.ArtistItem(
+                    name: name,
+                    artistIndex: idx,
+                    genre: primaryGenre,
+                    milliseconds: ms,
+                    shareOfTotal: filteredTotalMs > 0 ? Double(ms) / filteredDenom : 0,
+                    isUnassigned: false
+                )
+            }.sorted { lhs, rhs in
+                if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds > rhs.milliseconds }
+                return lhs.name < rhs.name
+            }
+
+            let attributedArtistCount = artistItems.count
+            if unassignedMs > 0 {
+                let unknownIdx = store.artistIsUnknown.firstIndex(of: true)
+                artistItems.append(DayDetailSummary.ArtistItem(
+                    name: UnassignedArtistStat.displayName,
+                    artistIndex: unknownIdx,
+                    genre: "No artist attribution",
+                    milliseconds: unassignedMs,
+                    shareOfTotal: filteredTotalMs > 0 ? Double(unassignedMs) / filteredDenom : 0,
+                    isUnassigned: true
+                ))
+            }
+
+            let reasons: [DayDetailSummary.ReasonItem] = reasonTotals.map { code, bucket in
+                DayDetailSummary.ReasonItem(
+                    code: code,
+                    label: DayDetailReasonPresentation.label(for: code),
+                    milliseconds: bucket.ms,
+                    rowCount: bucket.count,
+                    shareOfDay: archiveDayTotalMs > 0 ? Double(bucket.ms) / dayDenom : 0
+                )
+            }.sorted { lhs, rhs in
+                if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds > rhs.milliseconds }
+                return lhs.label < rhs.label
+            }
+
+            let emptyMessage: String?
+            if filteredRows.isEmpty {
+                if let selectedName {
+                    emptyMessage = selectedIsUnassigned
+                        ? "No unassigned listening recorded on \(civil.monthDayYear)."
+                        : "No recorded listening for \(selectedName) on \(civil.monthDayYear)."
+                } else {
+                    emptyMessage = "No recorded listening on \(civil.monthDayYear)."
+                }
+            } else {
+                emptyMessage = nil
+            }
+
+            return DayDetailSummary(
+                isoDay: isoDay,
+                displayDate: civil.tooltipLabel,
+                source: .daysFile,
+                filteredArtistName: selectedName,
+                filteredArtistIsUnassigned: selectedIsUnassigned,
+                totalMilliseconds: filteredTotalMs,
+                dayTotalMilliseconds: archiveDayTotalMs,
+                songs: songs,
+                artists: artistItems,
+                attributedArtistCount: attributedArtistCount,
+                unassignedTotalMilliseconds: unassignedMs,
+                unassignedReasons: reasons,
+                missingTitleRowCount: missingTitleRows,
+                totalsMatchDashboard: totalsMatch,
+                emptyMessage: emptyMessage
+            )
+        }
+
+        // Legacy fallback: dashboard.json aggregates only (no song titles or reason codes).
+        let filteredEntries: [Int: Int64]
+        if let selectedArtistIndex {
+            if let ms = dashboardArtistTotals[selectedArtistIndex], ms > 0 {
+                filteredEntries = [selectedArtistIndex: ms]
+            } else {
+                filteredEntries = [:]
+            }
+        } else {
+            filteredEntries = dashboardArtistTotals
+        }
+
+        let filteredTotalMs = filteredEntries.values.reduce(Int64(0), +)
+        let filteredDenom = Double(max(filteredTotalMs, 1))
+        var fallbackArtists: [DayDetailSummary.ArtistItem] = []
+        var fallbackUnassignedMs: Int64 = 0
+
+        for (aIdx, ms) in filteredEntries where ms > 0 {
+            if store.artistIsUnknown[aIdx] {
+                fallbackUnassignedMs += ms
+            } else {
+                let genreIdx = store.artistPrimaryGenreIndex[aIdx]
+                let genre = store.genreNames.indices.contains(genreIdx) ? store.genreNames[genreIdx] : "Unknown genre"
+                fallbackArtists.append(DayDetailSummary.ArtistItem(
+                    name: store.artistNames[aIdx],
+                    artistIndex: aIdx,
+                    genre: genre,
+                    milliseconds: ms,
+                    shareOfTotal: filteredTotalMs > 0 ? Double(ms) / filteredDenom : 0,
+                    isUnassigned: false
+                ))
+            }
+        }
+        fallbackArtists.sort { lhs, rhs in
+            if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds > rhs.milliseconds }
+            return lhs.name < rhs.name
+        }
+        let attributedCount = fallbackArtists.count
+        if fallbackUnassignedMs > 0 {
+            let unknownIdx = store.artistIsUnknown.firstIndex(of: true)
+            fallbackArtists.append(DayDetailSummary.ArtistItem(
+                name: UnassignedArtistStat.displayName,
+                artistIndex: unknownIdx,
+                genre: "No artist attribution",
+                milliseconds: fallbackUnassignedMs,
+                shareOfTotal: filteredTotalMs > 0 ? Double(fallbackUnassignedMs) / filteredDenom : 0,
+                isUnassigned: true
+            ))
+        }
+
+        let emptyMessage: String?
+        if filteredTotalMs == 0 {
+            if let selectedName {
+                emptyMessage = selectedIsUnassigned
+                    ? "No unassigned listening recorded on \(civil.monthDayYear)."
+                    : "No recorded listening for \(selectedName) on \(civil.monthDayYear)."
+            } else {
+                emptyMessage = "No recorded listening on \(civil.monthDayYear)."
+            }
+        } else {
+            emptyMessage = nil
+        }
+
+        return DayDetailSummary(
+            isoDay: isoDay,
+            displayDate: civil.tooltipLabel,
+            source: isArchiveLoading ? .loadingDaysFile : .legacyFallback,
+            filteredArtistName: selectedName,
+            filteredArtistIsUnassigned: selectedIsUnassigned,
+            totalMilliseconds: filteredTotalMs,
+            dayTotalMilliseconds: dashboardDayTotalMs,
+            songs: [],
+            artists: fallbackArtists,
+            attributedArtistCount: attributedCount,
+            unassignedTotalMilliseconds: selectedIsUnassigned ? filteredTotalMs : (selectedArtistIndex == nil ? dashboardUnassignedMs : 0),
+            unassignedReasons: [],
+            missingTitleRowCount: 0,
+            totalsMatchDashboard: true,
+            emptyMessage: emptyMessage
+        )
+    }
+}

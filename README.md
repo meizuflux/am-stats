@@ -25,7 +25,7 @@ just discovery             # generate private similar-song discovery data (ml ex
 just itunes-fetch          # opt in to US catalog lookups by numeric song ID
 just itunes-preview        # offline, write a separate dashboard using cached matches
 just insights              # rerank insights from the local Replay archive
-just dashboard             # regenerate analysis/local/dashboard.json only
+just dashboard             # regenerate analysis/local/dashboard.json and days.json
 just history               # regenerate analysis/local/history.{json,md}
 just library               # regenerate analysis/local/library.{json,md}
 just dev                   # watch Swift, Metal, resources and Package.swift in debug mode
@@ -47,8 +47,10 @@ given. The app displays the shared snapshot path if the file is missing or inval
 ## Data placement and privacy
 
 - `temp/` holds the extracted local Apple Music export (ignored; keep it local).
-- `analysis/local/` holds private generated reports and the shared `dashboard.json` snapshot
-  (ignored by git). Never commit, paste, or share its rows, names, or identifiers.
+- `analysis/local/` holds private generated reports, the shared `dashboard.json` snapshot,
+  and the optional sibling `days.json` per-day song detail used by day drilldown
+  (ignored by git). When `days.json` is absent, the app falls back to daily totals from
+  `dashboard.json`. Never commit, paste, or share its rows, names, or identifiers.
 - `.archive/prototypes/` holds retired prototypes kept for reference; the production app lives
   only under `macos/`.
 - Python scripts and `--verify` print aggregate counts/diagnostics only. Test recipes use

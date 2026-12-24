@@ -15,12 +15,12 @@ dev snapshot="":
 
 # Launch the macOS app (builds the shared snapshot from temp/ first if missing).
 run *args:
-    @if test -z '{{args}}'; and not test -e analysis/local/dashboard.json; uv run --project analysis python analysis/dashboard.py; end
+    @if test -z '{{args}}'; and not test -e analysis/local/dashboard.json; uv run --project analysis python analysis/dashboard.py --input temp --output analysis/local/dashboard.json --days-output analysis/local/days.json; end
     macos/run.command {{args}}
 
-# Regenerate the private grouped dashboard handoff (analysis/local/dashboard.json).
+# Regenerate the private grouped dashboard handoff and per-day detail sibling.
 dashboard:
-    uv run --project analysis python analysis/dashboard.py --input temp --output analysis/local/dashboard.json
+    uv run --project analysis python analysis/dashboard.py --input temp --output analysis/local/dashboard.json --days-output analysis/local/days.json
 
 # Build historical Replay and rank insights from the private export.
 replay:
