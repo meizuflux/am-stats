@@ -330,6 +330,249 @@ final class LibraryBarRowView: NSView {
 }
 
 @MainActor
+final class LibraryPillControl: NSView {
+    let titles: [String]
+    private(set) var buttons: [NSButton] = []
+    private let stack = NSStackView()
+    weak var target: AnyObject?
+    var action: Selector?
+    var selectedSegment: Int = 0 {
+        didSet {
+            selectedSegment = min(max(0, selectedSegment), max(0, titles.count - 1))
+            updateSelection()
+        }
+    }
+
+    init(titles: [String], accessibilityLabel: String, toolTip: String) {
+        self.titles = titles
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
+        layer?.backgroundColor = InsightPalette.surfaceMuted.cgColor
+        layer?.borderWidth = 0.5
+        layer?.borderColor = Theme.hairline.cgColor
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(accessibilityLabel)
+        self.toolTip = toolTip
+
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.distribution = .fillEqually
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 32),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
+        ])
+        for (index, title) in titles.enumerated() {
+            let button = NSButton(title: title, target: self, action: #selector(pillClicked(_:)))
+            button.tag = index
+            button.isBordered = false
+            button.bezelStyle = .inline
+            button.setButtonType(.momentaryChange)
+            button.focusRingType = .none
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 7
+            button.layer?.cornerCurve = .continuous
+            button.imagePosition = .noImage
+            button.toolTip = "\(title) — \(toolTip)"
+            button.setAccessibilityRole(.radioButton)
+            button.setAccessibilityLabel(title)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+            stack.addArrangedSubview(button)
+            buttons.append(button)
+        }
+        updateSelection()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func updateSelection() {
+        for (index, button) in buttons.enumerated() {
+            let selected = index == selectedSegment
+            button.layer?.backgroundColor = (selected ? InsightPalette.violetSoft : NSColor.clear).cgColor
+            button.attributedTitle = NSAttributedString(string: titles[index], attributes: [
+                .font: InsightType.system(11.5, .semibold),
+                .foregroundColor: selected ? InsightPalette.violetDeep : InsightPalette.secondary
+            ])
+            button.setAccessibilityValue(selected ? "selected" : "not selected")
+        }
+    }
+
+    @objc private func pillClicked(_ sender: NSButton) {
+        selectedSegment = sender.tag
+        sendAction(action, to: target)
+    }
+
+    func sendAction(_ action: Selector?, to target: Any?) {
+        guard let action else { return }
+        NSApp.sendAction(action, to: target, from: self)
+    }
+}
+
+@MainActor
+final class LibraryDivergingBarView: NSView {
+    var positiveFraction: CGFloat = 0 { didSet { needsDisplay = true } }
+    var negativeFraction: CGFloat = 0 { didSet { needsDisplay = true } }
+    var positiveColor: NSColor = InsightPalette.violet { didSet { needsDisplay = true } }
+    var negativeColor: NSColor = InsightPalette.coral { didSet { needsDisplay = true } }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let radius = bounds.height / 2
+            let track = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+            InsightPalette.surfaceMuted.setFill()
+            track.fill()
+            let centerX = bounds.midX
+            let halfWidth = max(0, bounds.width / 2 - 1)
+            let axis = NSRect(x: centerX - 0.5, y: 0, width: 1, height: bounds.height)
+            InsightPalette.border.setFill()
+            axis.fill()
+            let positive = min(1, max(0, positiveFraction))
+            if positive > 0, halfWidth > 0 {
+                let width = max(bounds.height, halfWidth * positive)
+                let rect = NSRect(x: centerX, y: 0, width: min(halfWidth, width), height: bounds.height)
+                let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+                positiveColor.setFill()
+                path.fill()
+            }
+            let negative = min(1, max(0, negativeFraction))
+            if negative > 0, halfWidth > 0 {
+                let width = max(bounds.height, halfWidth * negative)
+                let rect = NSRect(x: centerX - min(halfWidth, width), y: 0, width: min(halfWidth, width), height: bounds.height)
+                let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+                negativeColor.setFill()
+                path.fill()
+            }
+        }
+    }
+}
+
+@MainActor
+final class LibraryActivityChartRowView: NSView {
+    let periodLabel = NSTextField(labelWithString: "")
+    let tracksCaption = NSTextField(labelWithString: "Tracks")
+    let playlistsCaption = NSTextField(labelWithString: "Playlists")
+    let tracksBar = LibraryDivergingBarView()
+    let playlistsBar = LibraryDivergingBarView()
+    let tracksValueLabel = NSTextField(labelWithString: "")
+    let playlistsValueLabel = NSTextField(labelWithString: "")
+    let summaryText: String
+    let point: LibraryActivityChartPoint
+
+    init(point: LibraryActivityChartPoint, maxTracks: Int, maxPlaylists: Int) {
+        self.point = point
+        summaryText = LibraryInsightsPresentation.activityChartAccessibilityLabel(point)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        periodLabel.stringValue = point.label
+        periodLabel.font = InsightType.digits(11.5, .semibold)
+        periodLabel.textColor = InsightPalette.graphite
+        periodLabel.lineBreakMode = .byTruncatingTail
+        periodLabel.toolTip = point.label
+        periodLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        periodLabel.translatesAutoresizingMaskIntoConstraints = false
+        periodLabel.setAccessibilityElement(false)
+
+        for caption in [tracksCaption, playlistsCaption] {
+            caption.font = InsightType.system(10.5, .regular)
+            caption.textColor = InsightPalette.tertiary
+            caption.lineBreakMode = .byTruncatingTail
+            caption.translatesAutoresizingMaskIntoConstraints = false
+            caption.setAccessibilityElement(false)
+        }
+        for bar in [tracksBar, playlistsBar] {
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            bar.heightAnchor.constraint(equalToConstant: 6).isActive = true
+        }
+        tracksBar.positiveColor = InsightPalette.violet
+        tracksBar.negativeColor = InsightPalette.coral
+        playlistsBar.positiveColor = InsightPalette.apricot
+        playlistsBar.negativeColor = InsightPalette.coral.withAlphaComponent(0.55)
+        let trackScale = max(1, maxTracks)
+        let playlistScale = max(1, maxPlaylists)
+        tracksBar.positiveFraction = CGFloat(point.addedTracks) / CGFloat(trackScale)
+        tracksBar.negativeFraction = CGFloat(point.removedTracks) / CGFloat(trackScale)
+        playlistsBar.positiveFraction = CGFloat(point.addedPlaylists) / CGFloat(playlistScale)
+        playlistsBar.negativeFraction = CGFloat(point.removedPlaylists) / CGFloat(playlistScale)
+
+        let valueText: (Int, Int) -> String = { added, removed in
+            "+\(LibraryInsightsPresentation.formatInteger(added)) / −\(LibraryInsightsPresentation.formatInteger(removed))"
+        }
+        tracksValueLabel.stringValue = valueText(point.addedTracks, point.removedTracks)
+        playlistsValueLabel.stringValue = valueText(point.addedPlaylists, point.removedPlaylists)
+        for label in [tracksValueLabel, playlistsValueLabel] {
+            label.font = InsightType.digits(10.5, .medium)
+            label.textColor = InsightPalette.secondary
+            label.alignment = .right
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentHuggingPriority(.required, for: .horizontal)
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.setAccessibilityElement(false)
+        }
+
+        for subview in [periodLabel, tracksCaption, tracksBar, tracksValueLabel,
+                        playlistsCaption, playlistsBar, playlistsValueLabel] as [NSView] {
+            addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 40),
+            periodLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            periodLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            periodLabel.widthAnchor.constraint(equalToConstant: 82),
+
+            tracksCaption.leadingAnchor.constraint(equalTo: periodLabel.trailingAnchor, constant: 6),
+            tracksCaption.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            tracksCaption.widthAnchor.constraint(equalToConstant: 48),
+
+            tracksBar.leadingAnchor.constraint(equalTo: tracksCaption.trailingAnchor, constant: 6),
+            tracksBar.centerYAnchor.constraint(equalTo: tracksCaption.centerYAnchor),
+            tracksBar.trailingAnchor.constraint(equalTo: tracksValueLabel.leadingAnchor, constant: -8),
+
+            tracksValueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            tracksValueLabel.centerYAnchor.constraint(equalTo: tracksCaption.centerYAnchor),
+            tracksValueLabel.widthAnchor.constraint(equalToConstant: 108),
+
+            playlistsCaption.leadingAnchor.constraint(equalTo: tracksCaption.leadingAnchor),
+            playlistsCaption.topAnchor.constraint(equalTo: tracksCaption.bottomAnchor, constant: 6),
+            playlistsCaption.widthAnchor.constraint(equalToConstant: 48),
+
+            playlistsBar.leadingAnchor.constraint(equalTo: playlistsCaption.trailingAnchor, constant: 6),
+            playlistsBar.centerYAnchor.constraint(equalTo: playlistsCaption.centerYAnchor),
+            playlistsBar.trailingAnchor.constraint(equalTo: playlistsValueLabel.leadingAnchor, constant: -8),
+
+            playlistsValueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            playlistsValueLabel.centerYAnchor.constraint(equalTo: playlistsCaption.centerYAnchor),
+            playlistsValueLabel.widthAnchor.constraint(equalToConstant: 108)
+        ])
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(summaryText)
+        toolTip = summaryText
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+@MainActor
 final class LibraryArtistRowView: NSView {
     let rankLabel = NSTextField(labelWithString: "")
     let nameLabel = NSTextField(labelWithString: "")
@@ -892,8 +1135,16 @@ final class LibraryInsightsView: NSView {
 
     // Growth
     let growthCard = InsightSurfaceView()
-    let growthMetricControl = NSSegmentedControl(labels: ["Tracks", "Albums", "Artists"], trackingMode: .selectOne, target: nil, action: nil)
-    let growthRangeControl = NSSegmentedControl(labels: ["By year", "By month"], trackingMode: .selectOne, target: nil, action: nil)
+    let growthMetricControl = LibraryPillControl(
+        titles: ["Tracks", "Albums", "Artists", "Playlists", "Favorites"],
+        accessibilityLabel: "Growth metric",
+        toolTip: "Choose whether the timeline counts tracks, albums, artists, playlists or favorites"
+    )
+    let growthRangeControl = LibraryPillControl(
+        titles: ["By year", "By month"],
+        accessibilityLabel: "Growth range",
+        toolTip: "Choose yearly or monthly additions"
+    )
     let growthRowsStack = NSStackView()
     let growthEmptyLabel = NSTextField(wrappingLabelWithString: "")
     let growthFootnoteLabel = NSTextField(wrappingLabelWithString: "")
@@ -943,6 +1194,17 @@ final class LibraryInsightsView: NSView {
     // Activity
     let activityCard = InsightSurfaceView()
     let activitySummaryLabel = NSTextField(wrappingLabelWithString: "")
+    let activityChartTitleLabel = NSTextField(labelWithString: "")
+    let activityRangeControl = LibraryPillControl(
+        titles: ["By year", "By month"],
+        accessibilityLabel: "Activity chart range",
+        toolTip: "Choose yearly or monthly activity"
+    )
+    let activityChartLegendStack = NSStackView()
+    let activityChartRowsStack = NSStackView()
+    let activityChartEmptyLabel = NSTextField(wrappingLabelWithString: "")
+    private(set) var activityChartRows: [LibraryActivityChartRowView] = []
+    private(set) var activityChartRange: LibraryGrowthRange = .year
     let activityRowsStack = NSStackView()
     let activityRowsEmptyLabel = NSTextField(wrappingLabelWithString: "")
     let transactionTitleLabel = NSTextField(labelWithString: "")
@@ -1261,18 +1523,12 @@ final class LibraryInsightsView: NSView {
         let stack = makeCardStack(growthCard, spacing: 9)
 
         growthMetricControl.selectedSegment = 0
-        growthMetricControl.controlSize = .small
         growthMetricControl.target = self
         growthMetricControl.action = #selector(growthControlsChanged(_:))
-        growthMetricControl.setAccessibilityLabel("Growth metric")
-        growthMetricControl.toolTip = "Choose whether the timeline counts tracks, albums or artists"
 
         growthRangeControl.selectedSegment = 0
-        growthRangeControl.controlSize = .small
         growthRangeControl.target = self
         growthRangeControl.action = #selector(growthControlsChanged(_:))
-        growthRangeControl.setAccessibilityLabel("Growth range")
-        growthRangeControl.toolTip = "Choose yearly or monthly additions"
 
         configureVerticalStack(growthRowsStack, spacing: 4)
         growthEmptyLabel.font = InsightType.system(12.5, .regular)
@@ -1288,7 +1544,7 @@ final class LibraryInsightsView: NSView {
         let divider = HairlineView(axis: .horizontal, color: Theme.hairline)
 
         let title = makeTitle("Growth timeline")
-        let subtitle = makeSubtitle("What entered the library, read as tracks, albums and artists added over time.")
+        let subtitle = makeSubtitle("What entered the library, read as tracks, albums, artists, playlists and favorites over time.")
         addFullWidth(title, to: stack)
         addFullWidth(subtitle, to: stack)
         stack.setCustomSpacing(12, after: subtitle)
@@ -1540,6 +1796,57 @@ final class LibraryInsightsView: NSView {
         activitySummaryLabel.maximumNumberOfLines = 0
         activitySummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        activityChartTitleLabel.attributedStringValue = NSAttributedString(
+            string: "ACTIVITY OVER TIME",
+            attributes: [
+                .font: InsightType.system(9.5, .semibold),
+                .foregroundColor: InsightPalette.tertiary,
+                .kern: 0.7
+            ]
+        )
+        activityChartTitleLabel.lineBreakMode = .byTruncatingTail
+        activityChartTitleLabel.toolTip = "Added versus removed tracks and playlists over time"
+
+        activityRangeControl.selectedSegment = 0
+        activityRangeControl.target = self
+        activityRangeControl.action = #selector(activityRangeChanged(_:))
+
+        activityChartLegendStack.orientation = .horizontal
+        activityChartLegendStack.alignment = .centerY
+        activityChartLegendStack.spacing = 14
+        activityChartLegendStack.translatesAutoresizingMaskIntoConstraints = false
+        let legendItems: [(String, NSColor)] = [
+            ("Added tracks", InsightPalette.violet),
+            ("Removed tracks", InsightPalette.coral),
+            ("Added playlists", InsightPalette.apricot),
+            ("Removed playlists", InsightPalette.coral.withAlphaComponent(0.55))
+        ]
+        for (title, color) in legendItems {
+            let swatch = NSView()
+            swatch.wantsLayer = true
+            swatch.layer?.backgroundColor = color.cgColor
+            swatch.layer?.cornerRadius = 3
+            swatch.translatesAutoresizingMaskIntoConstraints = false
+            swatch.widthAnchor.constraint(equalToConstant: 8).isActive = true
+            swatch.heightAnchor.constraint(equalToConstant: 8).isActive = true
+            let label = NSTextField(labelWithString: title)
+            label.font = InsightType.system(10.5, .regular)
+            label.textColor = InsightPalette.secondary
+            label.lineBreakMode = .byTruncatingTail
+            let item = NSStackView(views: [swatch, label])
+            item.orientation = .horizontal
+            item.alignment = .centerY
+            item.spacing = 5
+            item.translatesAutoresizingMaskIntoConstraints = false
+            activityChartLegendStack.addArrangedSubview(item)
+        }
+
+        configureVerticalStack(activityChartRowsStack, spacing: 4)
+        activityChartEmptyLabel.stringValue = "No dated activity to chart in this snapshot."
+        activityChartEmptyLabel.font = InsightType.system(12, .regular)
+        activityChartEmptyLabel.textColor = InsightPalette.secondary
+        activityChartEmptyLabel.maximumNumberOfLines = 0
+
         configureVerticalStack(activityRowsStack, spacing: 2)
         activityRowsEmptyLabel.stringValue = "No yearly activity breakdown reported in this snapshot."
         activityRowsEmptyLabel.font = InsightType.system(12, .regular)
@@ -1560,6 +1867,11 @@ final class LibraryInsightsView: NSView {
 
         configureVerticalStack(activityContentStack, spacing: 10)
         addFullWidth(activitySummaryLabel, to: activityContentStack)
+        addFullWidth(activityChartTitleLabel, to: activityContentStack)
+        addFullWidth(activityRangeControl, to: activityContentStack)
+        addFullWidth(activityChartLegendStack, to: activityContentStack)
+        addFullWidth(activityChartRowsStack, to: activityContentStack)
+        addFullWidth(activityChartEmptyLabel, to: activityContentStack)
         addFullWidth(activityRowsStack, to: activityContentStack)
         addFullWidth(activityRowsEmptyLabel, to: activityContentStack)
         addFullWidth(transactionTitleLabel, to: activityContentStack)
@@ -1635,6 +1947,7 @@ final class LibraryInsightsView: NSView {
 
         growthMetricControl.selectedSegment = growthMetric.rawValue
         growthRangeControl.selectedSegment = growthRange.rawValue
+        activityRangeControl.selectedSegment = activityChartRange.rawValue
         updateGrowth(with: insights)
 
         updateListening(with: insights)
@@ -1644,13 +1957,24 @@ final class LibraryInsightsView: NSView {
         updateFootnote(with: insights)
     }
 
-    @objc private func growthControlsChanged(_ sender: NSSegmentedControl) {
+    @objc private func growthControlsChanged(_ sender: LibraryPillControl) {
         if sender === growthMetricControl {
             growthMetric = LibraryGrowthMetric(rawValue: max(0, sender.selectedSegment)) ?? .tracks
         } else if sender === growthRangeControl {
             growthRange = LibraryGrowthRange(rawValue: max(0, sender.selectedSegment)) ?? .year
         }
         if let insights { updateGrowth(with: insights) }
+    }
+
+    @objc private func activityRangeChanged(_ sender: LibraryPillControl) {
+        activityChartRange = LibraryGrowthRange(rawValue: max(0, sender.selectedSegment)) ?? .year
+        if let insights { updateActivity(with: insights) }
+    }
+
+    func selectActivityRange(_ range: LibraryGrowthRange) {
+        activityChartRange = range
+        activityRangeControl.selectedSegment = range.rawValue
+        if let insights { updateActivity(with: insights) }
     }
 
     func selectGrowth(metric: LibraryGrowthMetric, range: LibraryGrowthRange) {
@@ -1787,13 +2111,18 @@ final class LibraryInsightsView: NSView {
 
     private func updateActivity(with insights: LibraryInsights) {
         let activity = insights.activity
-        let isEmpty = activity.byYear.isEmpty && activity.transactionTypes.isEmpty
+        let isEmpty = activity.byYear.isEmpty && activity.byMonth.isEmpty
+            && activity.transactionTypes.isEmpty
             && activity.firstDate == nil && activity.lastDate == nil
+            && activity.addedTracks == 0 && activity.removedTracks == 0
+            && activity.addedPlaylists == 0 && activity.removedPlaylists == 0
         setVisible(activityEmptyLabel, isEmpty)
         setVisible(activityContentStack, !isEmpty)
         guard !isEmpty else { return }
 
         activitySummaryLabel.stringValue = LibraryInsightsPresentation.activitySummary(activity)
+        activityRangeControl.selectedSegment = activityChartRange.rawValue
+        updateActivityChart(with: insights)
 
         removeArranged(activityRowsStack)
         activityRows = []
@@ -1818,6 +2147,25 @@ final class LibraryInsightsView: NSView {
         let hasTransactions = !transactionRows.isEmpty
         setVisible(transactionTitleLabel, hasTransactions)
         setVisible(transactionStack, hasTransactions)
+    }
+
+    private func updateActivityChart(with insights: LibraryInsights) {
+        removeArranged(activityChartRowsStack)
+        activityChartRows = []
+        let points = LibraryInsightsPresentation.activityChartPoints(for: insights, range: activityChartRange)
+        let maxTracks = points.map { max($0.addedTracks, $0.removedTracks) }.max() ?? 0
+        let maxPlaylists = points.map { max($0.addedPlaylists, $0.removedPlaylists) }.max() ?? 0
+        for point in points {
+            let row = LibraryActivityChartRowView(point: point, maxTracks: maxTracks, maxPlaylists: maxPlaylists)
+            addFullWidth(row, to: activityChartRowsStack)
+            activityChartRows.append(row)
+        }
+        activityChartEmptyLabel.stringValue = LibraryInsightsPresentation.activityChartEmptyMessage(range: activityChartRange)
+        setVisible(activityChartRowsStack, !points.isEmpty)
+        setVisible(activityChartEmptyLabel, points.isEmpty)
+        setVisible(activityChartLegendStack, !points.isEmpty)
+        setVisible(activityChartTitleLabel, true)
+        setVisible(activityRangeControl, true)
     }
 
     private func updateFootnote(with insights: LibraryInsights) {

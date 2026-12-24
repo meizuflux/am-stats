@@ -45,6 +45,17 @@ enum LibraryInsightsTestSupport {
           {"year": "2023", "count": 200},
           {"year": "2024", "count": 413}
         ],
+        "playlistsByYear": [
+          {"year": "2021", "count": 1},
+          {"year": "2022", "count": 1},
+          {"year": "2024", "count": 2}
+        ],
+        "playlistsByMonth": [
+          {"month": "2021-01", "count": 1},
+          {"month": "2022-05", "count": 1},
+          {"month": "2024-02", "count": 1},
+          {"month": "2024-03", "count": 1}
+        ],
         "earliestTrackAdded": "2018-06-01",
         "latestTrackAdded": "2024-03-14",
         "earliestAlbumAdded": "2019-02-10",
@@ -93,6 +104,11 @@ enum LibraryInsightsTestSupport {
           {"year": "2022", "count": 8},
           {"year": "2023", "count": 21},
           {"year": "2024", "count": 28}
+        ],
+        "byMonth": [
+          {"month": "2023-12", "count": 10},
+          {"month": "2024-01", "count": 18},
+          {"month": "2024-03", "count": 10}
         ]
       },
       "activity": {
@@ -114,13 +130,27 @@ enum LibraryInsightsTestSupport {
             "removedPlaylists": 0
           }
         ],
+        "byMonth": [
+          {"month": "2023-06", "activityEvents": 70, "addedTracks": 25,
+           "removedTracks": 4, "addedPlaylists": 2, "removedPlaylists": 1},
+          {"month": "2023-11", "activityEvents": 50, "addedTracks": 15,
+           "removedTracks": 1, "addedPlaylists": 1, "removedPlaylists": 0},
+          {"month": "2024-02", "activityEvents": 40, "addedTracks": 14,
+           "removedTracks": 1, "addedPlaylists": 1, "removedPlaylists": 0},
+          {"month": "2024-03", "activityEvents": 24, "addedTracks": 6,
+           "removedTracks": 1, "addedPlaylists": 0, "removedPlaylists": 0}
+        ],
         "firstDate": "2022-01-03",
         "lastDate": "2024-03-14",
         "transactionTypes": [
           {"type": "added_track", "count": 60},
           {"type": "removed_track", "count": 7},
           {"type": "added_playlist", "count": 4}
-        ]
+        ],
+        "addedTracks": 60,
+        "removedTracks": 7,
+        "addedPlaylists": 4,
+        "removedPlaylists": 1
       },
       "listening": {
         "inLibraryMs": 8640000,
@@ -152,7 +182,7 @@ enum LibraryInsightsTestSupport {
       },
       "additions": {
         "tracksByYear": [], "tracksByMonth": [], "albumsByYear": [], "albumsByMonth": [],
-        "artistsByYear": [],
+        "artistsByYear": [], "playlistsByYear": [], "playlistsByMonth": [],
         "earliestTrackAdded": null, "latestTrackAdded": null,
         "earliestAlbumAdded": null, "latestAlbumAdded": null
       },
@@ -160,8 +190,12 @@ enum LibraryInsightsTestSupport {
         "total": 0, "withItems": 0, "totalItems": 0, "averageItems": 0,
         "byType": [], "largest": [], "recentlyAdded": []
       },
-      "favorites": {"total": 0, "byType": [], "byYear": []},
-      "activity": {"byYear": [], "firstDate": null, "lastDate": null, "transactionTypes": []},
+      "favorites": {"total": 0, "byType": [], "byYear": [], "byMonth": []},
+      "activity": {
+        "byYear": [], "byMonth": [], "firstDate": null, "lastDate": null,
+        "transactionTypes": [], "addedTracks": 0, "removedTracks": 0,
+        "addedPlaylists": 0, "removedPlaylists": 0
+      },
       "listening": {
         "inLibraryMs": 0, "notInLibraryMs": 0, "inLibraryShare": 0.0,
         "topArtists": [], "libraryTracksPlayed": 0, "libraryTracksUnplayed": 0
@@ -186,6 +220,8 @@ enum LibraryInsightsTestSupport {
         "albumsByYear": [{"year": "2024", "count": 2}],
         "albumsByMonth": [{"month": "2024-03", "count": 2}],
         "artistsByYear": [{"year": "2024", "count": 3}],
+        "playlistsByYear": [{"year": "2024", "count": 1}],
+        "playlistsByMonth": [{"month": "2024-03", "count": 1}],
         "earliestTrackAdded": "2024-03-01", "latestTrackAdded": "2024-03-14",
         "earliestAlbumAdded": null, "latestAlbumAdded": null
       },
@@ -197,15 +233,21 @@ enum LibraryInsightsTestSupport {
       },
       "favorites": {
         "total": 1, "byType": [{"type": "tracks", "count": 1}],
-        "byYear": [{"year": "2024", "count": 1}]
+        "byYear": [{"year": "2024", "count": 1}],
+        "byMonth": [{"month": "2024-03", "count": 1}]
       },
       "activity": {
         "byYear": [{
           "year": "2024", "activityEvents": 2, "addedTracks": 2,
           "removedTracks": 0, "addedPlaylists": 0, "removedPlaylists": 0
         }],
+        "byMonth": [{
+          "month": "2024-03", "activityEvents": 2, "addedTracks": 2,
+          "removedTracks": 0, "addedPlaylists": 0, "removedPlaylists": 0
+        }],
         "firstDate": "2024-03-01", "lastDate": "2024-03-02",
-        "transactionTypes": [{"type": "added_track", "count": 2}]
+        "transactionTypes": [{"type": "added_track", "count": 2}],
+        "addedTracks": 2, "removedTracks": 0, "addedPlaylists": 0, "removedPlaylists": 0
       },
       "listening": {
         "inLibraryMs": 60000, "notInLibraryMs": 0, "inLibraryShare": 1.0,
@@ -260,6 +302,9 @@ final class LibraryInsightsModelTests: XCTestCase {
         XCTAssertEqual(insights.additions.albumsByYear.count, 2)
         XCTAssertEqual(insights.additions.albumsByMonth.count, 2)
         XCTAssertEqual(insights.additions.artistsByYear.count, 2)
+        XCTAssertEqual(insights.additions.playlistsByYear.map(\.year), ["2021", "2022", "2024"])
+        XCTAssertEqual(insights.additions.playlistsByYear.map(\.count), [1, 1, 2])
+        XCTAssertEqual(insights.additions.playlistsByMonth.count, 4)
         XCTAssertEqual(insights.additions.earliestTrackAdded, "2018-06-01")
         XCTAssertEqual(insights.additions.latestAlbumAdded, "2024-03-15")
 
@@ -278,9 +323,17 @@ final class LibraryInsightsModelTests: XCTestCase {
         XCTAssertEqual(insights.favorites.total, 57)
         XCTAssertEqual(insights.favorites.byType.count, 3)
         XCTAssertEqual(insights.favorites.byYear.count, 3)
+        XCTAssertEqual(insights.favorites.byMonth.map(\.month), ["2023-12", "2024-01", "2024-03"])
+        XCTAssertEqual(insights.favorites.byMonth.map(\.count), [10, 18, 10])
 
         XCTAssertEqual(insights.activity.byYear.count, 2)
         XCTAssertEqual(insights.activity.byYear[0].addedTracks, 40)
+        XCTAssertEqual(insights.activity.byMonth.count, 4)
+        XCTAssertEqual(insights.activity.byMonth.first?.month, "2023-06")
+        XCTAssertEqual(insights.activity.addedTracks, 60)
+        XCTAssertEqual(insights.activity.removedTracks, 7)
+        XCTAssertEqual(insights.activity.addedPlaylists, 4)
+        XCTAssertEqual(insights.activity.removedPlaylists, 1)
         XCTAssertEqual(insights.activity.firstDate, "2022-01-03")
         XCTAssertEqual(insights.activity.transactionTypes.count, 3)
 
@@ -368,6 +421,37 @@ final class LibraryInsightsModelTests: XCTestCase {
             of: "\"isFavorite\": true,", with: "\"isFavorite\": \"yes\","
         )
         XCTAssertNil(LibraryInsights.decode(Data(invalidBool.utf8)))
+
+        // New timeline fields are required and validated.
+        let missingPlaylistMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
+            of: "\"playlistsByMonth\": [", with: "\"playlistsMonth\": ["
+        )
+        XCTAssertNil(LibraryInsights.decode(Data(missingPlaylistMonth.utf8)))
+        let missingFavoriteMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
+            of: "\"byMonth\": [", with: "\"byMonthRenamed\": ["
+        )
+        XCTAssertNil(LibraryInsights.decode(Data(missingFavoriteMonth.utf8)))
+        let missingActivityTotals = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
+            of: "\"addedTracks\": 60,", with: "\"addedTracksRenamed\": 60,"
+        )
+        XCTAssertNil(LibraryInsights.decode(Data(missingActivityTotals.utf8)))
+        let negativePlaylistMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
+            of: "{\"month\": \"2022-05\", \"count\": 1}", with: "{\"month\": \"2022-05\", \"count\": -1}"
+        )
+        XCTAssertNil(LibraryInsights.decode(Data(negativePlaylistMonth.utf8)))
+        let negativeFavoriteMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
+            of: "{\"month\": \"2023-12\", \"count\": 10}", with: "{\"month\": \"2023-12\", \"count\": -2}"
+        )
+        XCTAssertNil(LibraryInsights.decode(Data(negativeFavoriteMonth.utf8)))
+        let inconsistentTotals = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
+            of: "\"addedTracks\": 60,", with: "\"addedTracks\": 10,"
+        )
+        XCTAssertNil(LibraryInsights.decode(Data(inconsistentTotals.utf8)))
+        let negativeActivityMonth = LibraryInsightsTestSupport.validJSON.replacingOccurrences(
+            of: "{\"month\": \"2024-03\", \"activityEvents\": 24, \"addedTracks\": 6,",
+            with: "{\"month\": \"2024-03\", \"activityEvents\": 24, \"addedTracks\": -6,"
+        )
+        XCTAssertNil(LibraryInsights.decode(Data(negativeActivityMonth.utf8)))
     }
 
     func testAllZeroLibraryAndEmptyCollectionsAreValid() throws {
@@ -377,7 +461,11 @@ final class LibraryInsightsModelTests: XCTestCase {
         XCTAssertTrue(insights.additions.tracksByYear.isEmpty)
         XCTAssertTrue(insights.playlists.largest.isEmpty)
         XCTAssertTrue(insights.favorites.byType.isEmpty)
+        XCTAssertTrue(insights.favorites.byMonth.isEmpty)
+        XCTAssertTrue(insights.additions.playlistsByYear.isEmpty)
         XCTAssertTrue(insights.activity.byYear.isEmpty)
+        XCTAssertTrue(insights.activity.byMonth.isEmpty)
+        XCTAssertEqual(insights.activity.addedTracks, 0)
         XCTAssertTrue(insights.listening.topArtists.isEmpty)
         XCTAssertTrue(insights.limitations.isEmpty)
         XCTAssertNil(insights.listening.inLibraryShare.isNaN ? insights : nil)
@@ -457,6 +545,30 @@ final class LibraryInsightsPresentationTests: XCTestCase {
         XCTAssertTrue(P.growthEmptyMessage(metric: .artists, range: .month).contains("year only"))
         XCTAssertTrue(P.growthEmptyMessage(metric: .tracks, range: .month).contains("No tracks additions"))
 
+        let playlistsYear = P.growthPoints(for: insights, metric: .playlists, range: .year)
+        XCTAssertEqual(playlistsYear.map(\.key), ["2021", "2022", "2024"])
+        XCTAssertEqual(playlistsYear.map(\.count), [1, 1, 2])
+        let playlistsMonth = P.growthPoints(for: insights, metric: .playlists, range: .month)
+        XCTAssertEqual(playlistsMonth.map(\.key), ["2021-01", "2022-05", "2024-02", "2024-03"])
+        XCTAssertEqual(playlistsMonth.map(\.label), ["Jan 2021", "May 2022", "Feb 2024", "Mar 2024"])
+        XCTAssertEqual(playlistsMonth.map(\.count), [1, 1, 1, 1])
+
+        let favoritesYear = P.growthPoints(for: insights, metric: .favorites, range: .year)
+        XCTAssertEqual(favoritesYear.map(\.key), ["2022", "2023", "2024"])
+        XCTAssertEqual(favoritesYear.map(\.count), [8, 21, 28])
+        let favoritesMonth = P.growthPoints(for: insights, metric: .favorites, range: .month)
+        XCTAssertEqual(favoritesMonth.map(\.key), ["2023-12", "2024-01", "2024-03"])
+        XCTAssertEqual(favoritesMonth.map(\.label), ["Dec 2023", "Jan 2024", "Mar 2024"])
+        XCTAssertEqual(favoritesMonth.map(\.count), [10, 18, 10])
+        XCTAssertTrue(P.growthEmptyMessage(metric: .playlists, range: .month).contains("No dated playlist additions"))
+        XCTAssertTrue(P.growthEmptyMessage(metric: .favorites, range: .year).contains("No dated favorite changes"))
+        XCTAssertEqual(P.growthAccessibilityLabel(metric: .playlists, range: .year,
+                                                   point: LibraryGrowthPoint(key: "2024", label: "2024", count: 1)),
+                       "1 playlist added in 2024")
+        XCTAssertEqual(P.growthAccessibilityLabel(metric: .favorites, range: .month,
+                                                   point: LibraryGrowthPoint(key: "2023-12", label: "Dec 2023", count: 10)),
+                       "10 favorites modified in Dec 2023")
+
         let point = LibraryGrowthPoint(key: "2024", label: "2024", count: 1)
         XCTAssertEqual(P.growthAccessibilityLabel(metric: .tracks, range: .year, point: point),
                        "1 track added in 2024")
@@ -494,12 +606,27 @@ final class LibraryInsightsPresentationTests: XCTestCase {
 
         XCTAssertEqual(P.activitySummary(insights.activity),
                        "First recorded change Jan 3, 2022 · Latest Mar 14, 2024")
-        XCTAssertEqual(P.activitySummary(LibraryActivity(byYear: [], firstDate: nil, lastDate: nil, transactionTypes: [])),
-                       "Change date range not reported.")
+        XCTAssertEqual(P.activitySummary(LibraryActivity(
+            byYear: [], byMonth: [], firstDate: nil, lastDate: nil, transactionTypes: [],
+            addedTracks: 0, removedTracks: 0, addedPlaylists: 0, removedPlaylists: 0
+        )), "Change date range not reported.")
         XCTAssertEqual(P.activityDetail(insights.activity.byYear[0]),
                        "+40 tracks · −5 tracks · +3 playlists · −1 playlists")
         XCTAssertEqual(P.transactionTypeLabel(LibraryTypeCount(type: "added_track", count: 60)),
                        "Added Track: 60")
+
+        let activityYear = P.activityChartPoints(for: insights, range: .year)
+        XCTAssertEqual(activityYear.map(\.key), ["2023", "2024"])
+        XCTAssertEqual(activityYear[0].addedTracks, 40)
+        XCTAssertEqual(activityYear[0].removedTracks, 5)
+        let activityMonth = P.activityChartPoints(for: insights, range: .month)
+        XCTAssertEqual(activityMonth.map(\.key), ["2023-06", "2023-11", "2024-02", "2024-03"])
+        XCTAssertEqual(activityMonth.map(\.label), ["Jun 2023", "Nov 2023", "Feb 2024", "Mar 2024"])
+        XCTAssertEqual(activityMonth.map(\.addedTracks), [25, 15, 14, 6])
+        XCTAssertEqual(P.activityChartAccessibilityLabel(activityYear[0]),
+                       "2023: Added tracks 40, removed tracks 5, added playlists 3, removed playlists 1, across 120 changes")
+        XCTAssertTrue(P.activityChartEmptyMessage(range: .year).contains("No dated yearly activity"))
+        XCTAssertTrue(P.activityChartEmptyMessage(range: .month).contains("No dated monthly activity"))
 
         // Deterministic sorting used by rows.
         let years = P.sortedYearCounts(insights.additions.tracksByYear)
@@ -591,6 +718,34 @@ final class LibraryInsightsViewTests: XCTestCase {
         settle(view)
         XCTAssertEqual(view.growthRows.count, 3)
 
+        // Playlists and favorites growth series work by year and by month.
+        view.selectGrowth(metric: .playlists, range: .year)
+        settle(view)
+        XCTAssertEqual(view.growthMetric, .playlists)
+        XCTAssertEqual(view.growthMetricControl.selectedSegment, 3)
+        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue), ["2021", "2022", "2024"])
+        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["1", "1", "2"])
+        XCTAssertEqual(view.growthRows[2].accessibilityLabel(), "2 playlists added in 2024")
+        XCTAssertTrue(view.growthEmptyLabel.isHidden)
+        view.selectGrowth(metric: .playlists, range: .month)
+        settle(view)
+        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue),
+                       ["Jan 2021", "May 2022", "Feb 2024", "Mar 2024"])
+        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["1", "1", "1", "1"])
+
+        view.selectGrowth(metric: .favorites, range: .year)
+        settle(view)
+        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue), ["2022", "2023", "2024"])
+        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["8", "21", "28"])
+        view.selectGrowth(metric: .favorites, range: .month)
+        settle(view)
+        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue),
+                       ["Dec 2023", "Jan 2024", "Mar 2024"])
+        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["10", "18", "10"])
+        XCTAssertEqual(view.growthRows[0].accessibilityLabel(), "10 favorites modified in Dec 2023")
+        view.selectGrowth(metric: .tracks, range: .year)
+        settle(view)
+
         // Listening overlap: readable durations, share and caveat.
         XCTAssertFalse(view.overlapSection.isHidden)
         XCTAssertTrue(view.listeningEmptyLabel.isHidden)
@@ -651,6 +806,34 @@ final class LibraryInsightsViewTests: XCTestCase {
         XCTAssertEqual(view.transactionRows[0].accessibilityLabel(), "Added Track: 60")
         XCTAssertFalse(view.transactionTitleLabel.isHidden)
 
+        // Activity over time chart: yearly default, monthly toggle updates rows and values.
+        XCTAssertFalse(view.activityChartRowsStack.isHidden)
+        XCTAssertTrue(view.activityChartEmptyLabel.isHidden)
+        XCTAssertFalse(view.activityChartLegendStack.isHidden)
+        XCTAssertEqual(view.activityChartRange, .year)
+        XCTAssertEqual(view.activityChartRows.map(\.periodLabel.stringValue), ["2023", "2024"])
+        XCTAssertEqual(view.activityChartRows[0].point.addedTracks, 40)
+        XCTAssertEqual(view.activityChartRows[0].tracksValueLabel.stringValue, "+40 / −5")
+        XCTAssertEqual(view.activityChartRows[0].playlistsValueLabel.stringValue, "+3 / −1")
+        XCTAssertEqual(view.activityChartRows[0].accessibilityLabel(),
+                       "2023: Added tracks 40, removed tracks 5, added playlists 3, removed playlists 1, across 120 changes")
+        XCTAssertTrue(view.activityChartRows[0].toolTip?.contains("removed tracks 5") ?? false)
+        XCTAssertEqual(view.activityChartRows[0].tracksBar.positiveColor, InsightPalette.violet)
+        XCTAssertEqual(view.activityChartRows[0].tracksBar.negativeColor, InsightPalette.coral)
+        view.activityRangeControl.selectedSegment = 1
+        view.activityRangeControl.sendAction(view.activityRangeControl.action, to: view.activityRangeControl.target)
+        settle(view)
+        XCTAssertEqual(view.activityChartRange, .month)
+        XCTAssertEqual(view.activityChartRows.map(\.periodLabel.stringValue),
+                       ["Jun 2023", "Nov 2023", "Feb 2024", "Mar 2024"])
+        XCTAssertEqual(view.activityChartRows.map(\.tracksValueLabel.stringValue),
+                       ["+25 / −4", "+15 / −1", "+14 / −1", "+6 / −1"])
+        XCTAssertEqual(view.activityChartRows[0].accessibilityLabel(),
+                       "Jun 2023: Added tracks 25, removed tracks 4, added playlists 2, removed playlists 1, across 70 changes")
+        view.selectActivityRange(.year)
+        settle(view)
+        XCTAssertEqual(view.activityRangeControl.selectedSegment, 0)
+
         // Limitations and source footer.
         XCTAssertEqual(view.limitationLabels.count, 2)
         XCTAssertTrue(view.limitationLabels[0].stringValue.contains("last import"))
@@ -687,6 +870,8 @@ final class LibraryInsightsViewTests: XCTestCase {
         XCTAssertFalse(empty.activityEmptyLabel.isHidden)
         XCTAssertTrue(empty.activityRows.isEmpty)
         XCTAssertTrue(empty.transactionRows.isEmpty)
+        XCTAssertTrue(empty.activityChartRows.isEmpty)
+        XCTAssertTrue(empty.activityContentStack.isHidden)
         XCTAssertTrue(empty.limitationLabels.isEmpty)
         XCTAssertFalse(empty.limitationsEmptyLabel.isHidden)
         XCTAssertEqual(empty.sourceLabel.stringValue,
@@ -717,6 +902,13 @@ final class LibraryInsightsViewTests: XCTestCase {
         XCTAssertEqual(single.overlapBar.inLibraryFraction, 1.0, accuracy: 0.001)
         XCTAssertEqual(single.activityRows.count, 1)
         XCTAssertEqual(single.activityRows[0].eventsLabel.stringValue, "2 changes")
+        XCTAssertEqual(single.activityChartRows.count, 1)
+        XCTAssertEqual(single.activityChartRows[0].periodLabel.stringValue, "2024")
+        XCTAssertEqual(single.activityChartRows[0].tracksValueLabel.stringValue, "+2 / −0")
+        single.selectActivityRange(.month)
+        settle(single)
+        XCTAssertEqual(single.activityChartRows.map(\.periodLabel.stringValue), ["Mar 2024"])
+        XCTAssertTrue(single.activityChartRowsStack.isHidden == false)
         XCTAssertEqual(single.transactionRows.count, 1)
         XCTAssertTrue(single.activityRows[0].detailLabel.stringValue.contains("−0 tracks"))
     }
@@ -800,6 +992,20 @@ final class LibraryInsightsViewTests: XCTestCase {
                 XCTAssertGreaterThan(row.detailLabel.frame.height, 0)
                 XCTAssertLessThanOrEqual(row.detailLabel.frame.maxX, row.bounds.maxX + 3.0)
             }
+            for row in view.activityChartRows {
+                XCTAssertFalse(row.hasAmbiguousLayout)
+                XCTAssertGreaterThan(row.tracksBar.frame.width, 120, "activity bar narrow at \(width)")
+                XCTAssertEqual(row.tracksBar.frame.height, 6, accuracy: 0.5)
+                XCTAssertGreaterThan(row.playlistsBar.frame.width, 120)
+                XCTAssertLessThanOrEqual(row.tracksValueLabel.frame.maxX, row.bounds.maxX + 3.0)
+                XCTAssertLessThanOrEqual(row.playlistsValueLabel.frame.maxX, row.bounds.maxX + 3.0)
+                XCTAssertLessThanOrEqual(row.tracksBar.frame.maxX, row.tracksValueLabel.frame.minX + 0.5)
+            }
+            XCTAssertFalse(view.activityRangeControl.hasAmbiguousLayout)
+            XCTAssertGreaterThan(view.activityRangeControl.frame.width, 200)
+            XCTAssertLessThanOrEqual(view.activityRangeControl.frame.maxX, view.activityCard.bounds.maxX + 2.0)
+            XCTAssertLessThanOrEqual(view.activityChartLegendStack.frame.maxX,
+                                     view.activityCard.bounds.maxX + 2.0)
             for row in view.favoritesRows {
                 XCTAssertGreaterThan(row.bar.frame.width, 100)
             }
@@ -818,6 +1024,12 @@ final class LibraryInsightsViewTests: XCTestCase {
             XCTAssertLessThanOrEqual(view.playlistRightColumn.frame.maxX, view.document.bounds.maxX + 2.0)
             XCTAssertGreaterThan(view.growthMetricControl.frame.width, 200)
             XCTAssertGreaterThan(view.growthRangeControl.frame.width, 200)
+            XCTAssertEqual(view.growthMetricControl.buttons.count, 5)
+            XCTAssertEqual(view.growthMetricControl.buttons.map(\.tag), [0, 1, 2, 3, 4])
+            XCTAssertEqual(view.growthMetricControl.accessibilityLabel(), "Growth metric")
+            XCTAssertEqual(view.growthMetricControl.buttons[3].accessibilityLabel(), "Playlists")
+            XCTAssertEqual(view.growthMetricControl.buttons[4].toolTip?.contains("Favorites") ?? false, true)
+            XCTAssertEqual(view.growthMetricControl.buttons[0].accessibilityRole(), .radioButton)
             XCTAssertLessThanOrEqual(view.growthMetricControl.frame.maxX, view.growthCard.bounds.maxX + 2.0)
             XCTAssertLessThanOrEqual(view.growthRangeControl.frame.maxX, view.growthCard.bounds.maxX + 2.0)
         }
@@ -914,6 +1126,78 @@ final class LibraryInsightsViewTests: XCTestCase {
         settle(missing)
         XCTAssertEqual(missing.layer?.backgroundColor, InsightPalette.ivory.cgColor)
         XCTAssertFalse(missing.hasAmbiguousLayout)
+    }
+
+    @MainActor
+    func testSyntheticLibraryGrowthPreviews() throws {
+        guard let outputPath = ProcessInfo.processInfo.environment["LIBRARY_GROWTH_PREVIEW_DIR"],
+              !outputPath.isEmpty else {
+            throw XCTSkip("Set LIBRARY_GROWTH_PREVIEW_DIR to capture synthetic library previews.")
+        }
+        _ = NSApplication.shared
+        let outURL = URL(fileURLWithPath: outputPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        let dir = try LibraryInsightsTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sizes = [
+            NSSize(width: 1140, height: 854),
+            NSSize(width: 900, height: 660),
+            NSSize(width: 708, height: 660)
+        ]
+        for size in sizes {
+            let tag = "\(Int(size.width))x\(Int(size.height))"
+            let view = LibraryInsightsView(snapshotPath: dir.appendingPathComponent("dashboard.json").path)
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.isReleasedWhenClosed = false
+            view.translatesAutoresizingMaskIntoConstraints = true
+            view.autoresizingMask = [.width, .height]
+            view.frame = NSRect(origin: .zero, size: size)
+            window.contentView = view
+            window.setContentSize(size)
+            defer { window.orderOut(nil) }
+
+            func capture(card: NSView, name: String) throws {
+                view.layoutSubtreeIfNeeded()
+                view.document.layoutSubtreeIfNeeded()
+                let cardFrame = card.convert(card.bounds, to: view.document)
+                let maxScroll = max(0, view.document.frame.height - view.scrollView.contentView.bounds.height)
+                let target = max(0, min(cardFrame.minY - 16, maxScroll))
+                view.scrollView.contentView.scroll(to: NSPoint(x: 0, y: target))
+                view.scrollView.reflectScrolledClipView(view.scrollView.contentView)
+                view.layoutSubtreeIfNeeded()
+                view.displayIfNeeded()
+                guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+                    XCTFail("Could not create bitmap for \(name)")
+                    return
+                }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                try data.write(to: outURL.appendingPathComponent("\(name)-\(tag).png"), options: .atomic)
+            }
+
+            for metric in LibraryGrowthMetric.allCases {
+                for range in LibraryGrowthRange.allCases {
+                    view.selectGrowth(metric: metric, range: range)
+                    try capture(
+                        card: view.growthCard,
+                        name: "library-growth-\(metric.title.lowercased())-\(range.title.lowercased().replacingOccurrences(of: " ", with: "-"))"
+                    )
+                }
+            }
+            for range in LibraryGrowthRange.allCases {
+                view.selectActivityRange(range)
+                try capture(
+                    card: view.activityCard,
+                    name: "library-activity-\(range.title.lowercased().replacingOccurrences(of: " ", with: "-"))"
+                )
+            }
+        }
     }
 
 }
