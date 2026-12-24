@@ -20,7 +20,7 @@ struct DayDetailRow: Codable, Sendable, Equatable {
 }
 
 /// Validated read-only index of `days.json`.
-struct DayDetailArchive: Sendable {
+struct DayDetailArchive: Sendable, Equatable {
     static let fileName = "days.json"
 
     let days: [String: [DayDetailRow]]
