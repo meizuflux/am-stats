@@ -919,17 +919,25 @@ final class WelcomeImportViewTests: XCTestCase {
         let light = try XCTUnwrap(NSAppearance(named: .aqua))
         let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
 
-        func resolvedDescription(_ color: NSColor, in appearance: NSAppearance) -> String {
-            var description = ""
-            appearance.performAsCurrentDrawingAppearance {
-                description = String(describing: color.cgColor)
-            }
-            return description
-        }
         for color in [OnboardingPalette.errorText, OnboardingPalette.errorBackground,
                       OnboardingPalette.errorBorder, OnboardingPalette.successText,
                       OnboardingPalette.failureText] {
-            XCTAssertEqual(resolvedDescription(color, in: light), resolvedDescription(color, in: dark))
+            // Compare resolved RGBA components; CGColor descriptions include
+            // ephemeral object addresses and make this assertion flaky.
+            func components(_ color: NSColor, in appearance: NSAppearance) -> [CGFloat] {
+                var resolved = color
+                appearance.performAsCurrentDrawingAppearance {
+                    resolved = color.usingColorSpace(.sRGB) ?? color
+                }
+                return [resolved.redComponent, resolved.greenComponent,
+                        resolved.blueComponent, resolved.alphaComponent]
+            }
+            let lightComponents = components(color, in: light)
+            let darkComponents = components(color, in: dark)
+            XCTAssertEqual(lightComponents.count, darkComponents.count)
+            for (lhs, rhs) in zip(lightComponents, darkComponents) {
+                XCTAssertEqual(lhs, rhs, accuracy: 0.0001)
+            }
         }
         XCTAssertEqual(OnboardingPalette.errorBackground, NSColor(hex: 0x3B211E))
         XCTAssertEqual(OnboardingPalette.successText, NSColor(hex: 0x6FD69A))
@@ -1010,7 +1018,9 @@ final class WelcomeImportViewTests: XCTestCase {
 
         view.apply(.cancelled)
         XCTAssertTrue(view.cancelButton.isHidden)
-        XCTAssertFalse(view.retryButton.isHidden)
+        XCTAssertTrue(view.retryButton.isHidden)
+        XCTAssertFalse(view.chooseFolderButton.isHidden)
+        XCTAssertFalse(view.backToWelcomeButton.isHidden)
         XCTAssertEqual(view.stepRows.map(\.status), [.done, .skipped, .pending])
 
         view.apply(.succeeded(dataDir: "/tmp/data"))

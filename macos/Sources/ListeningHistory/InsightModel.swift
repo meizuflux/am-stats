@@ -54,6 +54,21 @@ enum InsightPresentation {
             .capitalized
     }
 
+    /// Robust singular/plural helper shared by insight headings. Counts of
+    /// zero always take the plural form ("0 signals").
+    static func pluralized(_ count: Int, singular: String, plural: String? = nil) -> String {
+        let noun = count == 1 ? singular : (plural ?? singular + "s")
+        return "\(count) \(noun)"
+    }
+
+    static func sectionCountText(displayed: Int, total: Int, filterName: String?, title: String) -> String {
+        if let filterName {
+            let noun = total == 1 ? "signal" : "signals"
+            return "\(displayed) of \(total) \(filterName.lowercased()) \(noun) for \(title)"
+        }
+        return "\(pluralized(displayed, singular: "signal", plural: "signals")) for \(title)"
+    }
+
     static func sourceSummary(sourcePath: String?, through: String, insightCount: Int) -> String {
         let archiveName = "replay.json"
         let insightName = "insights.json"

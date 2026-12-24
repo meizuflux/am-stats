@@ -964,9 +964,12 @@ final class LibraryInsightsView: NSView {
         self.insights = loaded
 
         if loaded == nil {
+            let unreadable = HandoffContract.siblingExists(LibraryInsights.fileName, beside: snapshotPath)
             missingStateView = LibraryMissingStateView(
-                title: "Library insights not found",
-                message: "Place the private library_insights.json (schema version 1) beside dashboard.json, then reopen this section. It must include complete summary, additions, playlists, favorites, activity and listening fields. Run this from the repository root:"
+                title: unreadable ? "Library insights unavailable" : "Library insights not found",
+                message: unreadable
+                    ? "library_insights.json could not be read as schema version 1. Rebuild it beside dashboard.json with complete summary, additions, playlists, favorites, activity and listening fields, then reopen this section. Run this from the repository root:"
+                    : "Place the private library_insights.json (schema version 1) beside dashboard.json, then reopen this section. It must include complete summary, additions, playlists, favorites, activity and listening fields. Run this from the repository root:"
             )
             super.init(frame: .zero)
             wantsLayer = true
@@ -1627,7 +1630,7 @@ final class LibraryInsightsView: NSView {
             LibraryMetricTile(caption: "Playlists", value: LibraryInsightsPresentation.formatInteger(s.playlists),
                               detail: "\(LibraryInsightsPresentation.formatInteger(s.playlistsWithItems)) with items"),
             LibraryMetricTile(caption: "Imported", value: LibraryInsightsPresentation.formatInteger(s.importedTracks),
-                              detail: "Tracks added by import"),
+                              detail: "From imports"),
             LibraryMetricTile(caption: "Playlist-only", value: LibraryInsightsPresentation.formatInteger(s.playlistOnlyTracks),
                               detail: "\(LibraryInsightsPresentation.formatInteger(s.tracksInNoPlaylist)) in no playlist")
         ]

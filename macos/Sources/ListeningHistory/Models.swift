@@ -355,6 +355,17 @@ enum HandoffContract {
         return through == expected
     }
 
+    /// True when a sibling handoff file exists beside a `dashboard.json`
+    /// snapshot, letting views distinguish "not found" from "unreadable".
+    static func siblingExists(_ fileName: String, beside path: String?) -> Bool {
+        guard let path, !path.isEmpty,
+              URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return false }
+        let sibling = URL(fileURLWithPath: path)
+            .deletingLastPathComponent()
+            .appendingPathComponent(fileName)
+        return FileManager.default.fileExists(atPath: sibling.path)
+    }
+
     /// Rejects NUL and other ASCII control characters in user-facing text fields.
     static func isCleanText(_ value: String) -> Bool {
         value.unicodeScalars.allSatisfy { scalar in

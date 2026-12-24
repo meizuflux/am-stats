@@ -100,8 +100,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     // Compact top utility strip controls
     private let utilityBar = LayerSurfaceView()
-    private let spanLabel = NSTextField(labelWithString: "")
-    private let subtitleTail = NSTextField(labelWithString: "")
+    let spanLabel = NSTextField(labelWithString: "")
+    let subtitleTail = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
     private let resetButton = AccentButton(title: "Reset")
     private let rangeControl = NSSegmentedControl(
@@ -123,10 +123,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     ))
 
     // Editorial hero & quiet inline supporting metrics
-    private let heroTotal = HeroTotalView()
-    private let metricArtists = QuietMetricView(title: "ARTISTS")
-    private let metricAverage = QuietMetricView(title: "DAILY AVG")
-    private let metricPeak = QuietMetricView(title: "PEAK DAY")
+    let heroTotal = HeroTotalView()
+    let metricArtists = QuietMetricView(title: "ARTISTS")
+    let metricAverage = QuietMetricView(title: "DAILY AVG")
+    let metricPeak = QuietMetricView(title: "PEAK DAY")
+    private(set) var heroBandView: HeroBandView?
 
     // Chart header
     private let chartTitleLabel = NSTextField(labelWithString: "Daily listening")
@@ -957,7 +958,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         spanLabel.textColor = Theme.textSecondary
         spanLabel.lineBreakMode = .byTruncatingTail
-        spanLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        spanLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         subtitleTail.font = FontSupport.system(size: 12, weight: .regular)
         subtitleTail.textColor = Theme.textTertiary
@@ -1048,58 +1049,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func makeHeroBand() -> NSView {
-        let band = NSView()
-        heroTotal.translatesAutoresizingMaskIntoConstraints = false
-
-        let div1 = HairlineView(axis: .vertical, color: Theme.hairline)
-        let div2 = HairlineView(axis: .vertical, color: Theme.hairline)
-
-        let supportRow = NSView()
-        supportRow.translatesAutoresizingMaskIntoConstraints = false
-        for sub in [metricArtists, div1, metricAverage, div2, metricPeak] as [NSView] {
-            sub.translatesAutoresizingMaskIntoConstraints = false
-            supportRow.addSubview(sub)
-        }
-        NSLayoutConstraint.activate([
-            metricArtists.leadingAnchor.constraint(equalTo: supportRow.leadingAnchor),
-            metricArtists.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
-            metricArtists.topAnchor.constraint(greaterThanOrEqualTo: supportRow.topAnchor),
-            metricArtists.bottomAnchor.constraint(lessThanOrEqualTo: supportRow.bottomAnchor),
-
-            div1.leadingAnchor.constraint(equalTo: metricArtists.trailingAnchor, constant: 22),
-            div1.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
-            div1.heightAnchor.constraint(equalToConstant: 32),
-
-            metricAverage.leadingAnchor.constraint(equalTo: div1.trailingAnchor, constant: 22),
-            metricAverage.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
-            metricAverage.topAnchor.constraint(greaterThanOrEqualTo: supportRow.topAnchor),
-            metricAverage.bottomAnchor.constraint(lessThanOrEqualTo: supportRow.bottomAnchor),
-
-            div2.leadingAnchor.constraint(equalTo: metricAverage.trailingAnchor, constant: 22),
-            div2.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
-            div2.heightAnchor.constraint(equalToConstant: 32),
-
-            metricPeak.leadingAnchor.constraint(equalTo: div2.trailingAnchor, constant: 22),
-            metricPeak.trailingAnchor.constraint(equalTo: supportRow.trailingAnchor),
-            metricPeak.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
-            metricPeak.topAnchor.constraint(greaterThanOrEqualTo: supportRow.topAnchor),
-            metricPeak.bottomAnchor.constraint(lessThanOrEqualTo: supportRow.bottomAnchor)
-        ])
-
-        band.addSubview(heroTotal)
-        band.addSubview(supportRow)
-
-        NSLayoutConstraint.activate([
-            heroTotal.leadingAnchor.constraint(equalTo: band.leadingAnchor),
-            heroTotal.topAnchor.constraint(equalTo: band.topAnchor),
-            heroTotal.bottomAnchor.constraint(lessThanOrEqualTo: band.bottomAnchor),
-
-            supportRow.trailingAnchor.constraint(equalTo: band.trailingAnchor),
-            supportRow.bottomAnchor.constraint(equalTo: heroTotal.bottomAnchor, constant: -3),
-            supportRow.leadingAnchor.constraint(greaterThanOrEqualTo: heroTotal.trailingAnchor, constant: 24),
-            supportRow.bottomAnchor.constraint(lessThanOrEqualTo: band.bottomAnchor)
-        ])
-
+        let band = HeroBandView(
+            heroTotal: heroTotal,
+            metricArtists: metricArtists,
+            metricAverage: metricAverage,
+            metricPeak: metricPeak
+        )
+        heroBandView = band
         return band
     }
 
@@ -1554,7 +1510,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             eras: [], gaps: [], suppressedBlocks: [],
             observedWeeks: nil, supportedWeeks: nil, unsupportedWeeks: nil
         )
-        let view = ListeningErasView(report: report)
+        let view = ListeningErasView(
+            report: report,
+            siblingUnreadable: cachedErasReport == nil && HandoffContract.siblingExists("eras.json", beside: store.sourcePath)
+        )
         view.onSelectEra = { [weak self] era in
             guard let self, let period = self.makeEraPeriod(for: era) else { return }
             self.store.selectPeriod(period)
@@ -1614,9 +1573,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         activeReplayInitialPeriod = nil
         let (archive, insights) = replaySources()
         guard let archive else {
+            let unreadable = HandoffContract.siblingExists("replay.json", beside: store.sourcePath)
             let missing = InsightMissingStateView(
-                title: "Replay archive not found",
-                message: "Build the historical Replay archive beside dashboard.json. Run this from the repository root:",
+                title: unreadable ? "Replay archive could not be read" : "Replay archive not found",
+                message: unreadable
+                    ? "replay.json beside dashboard.json could not be read as schema version 1. Rebuild the archive from the repository root:"
+                    : "Build the historical Replay archive beside dashboard.json. Run this from the repository root:",
                 symbolName: "play.circle",
                 style: .ink
             )
@@ -1710,8 +1672,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             spanText = s.dateSpanLabel
             subtitleText = s.selectedArtist == nil ? "Provisional recorded time" : ""
         }
-        if spanLabel.stringValue != spanText { spanLabel.stringValue = spanText }
-        if subtitleTail.stringValue != subtitleText { subtitleTail.stringValue = subtitleText }
+        if spanLabel.stringValue != spanText {
+            spanLabel.stringValue = spanText
+            spanLabel.toolTip = spanText
+        }
+        if subtitleTail.stringValue != subtitleText {
+            subtitleTail.stringValue = subtitleText
+            subtitleTail.toolTip = subtitleText
+        }
 
         if let artist = s.selectedArtist {
             subtitleTail.isHidden = true
@@ -1773,7 +1741,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         metricAverage.update(
             value: FormatSupport.formatDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded())),
             suffix: "/ day",
-            footnote: "\(s.activeDaysCount)/\(s.dayCount) active (\(FormatSupport.formatWholePercent(activePct)))"
+            footnote: "\(FormatSupport.groupedInteger(s.activeDaysCount))/\(FormatSupport.groupedInteger(s.dayCount)) active · \(FormatSupport.formatWholePercent(activePct))"
         )
 
         if let peak = s.peakDay, peak.milliseconds > 0 {

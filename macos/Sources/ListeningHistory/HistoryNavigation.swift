@@ -696,19 +696,34 @@ final class HistoryNavigation: NSView {
                     curve: .standard,
                     changes: { self.widthConstraint?.animator().constant = targetWidth },
                     settle: {
-                        applyExpandedState()
+                        // Width must already be expanded before the title
+                        // constraints activate, otherwise Auto Layout sees the
+                        // leading/trailing title pair inside a 56pt sidebar and
+                        // logs a conflict on the settle frame.
                         self.widthConstraint?.constant = targetWidth
+                        self.superview?.layoutSubtreeIfNeeded()
+                        applyExpandedState()
                         self.superview?.layoutSubtreeIfNeeded()
                     }
                 )
             } else {
                 sidebarSettler.settle()
-                applyExpandedState()
+                // Expand width and lay out first, then activate the title
+                // constraints so they never conflict with the collapsed width.
                 widthConstraint?.constant = targetWidth
+                superview?.layoutSubtreeIfNeeded()
+                applyExpandedState()
                 superview?.layoutSubtreeIfNeeded()
             }
         }
         onSidebarCollapsedChanged?(collapsed)
+    }
+
+    /// Test seam: synchronously settles an in-flight sidebar width transition
+    /// so assertions do not depend on RunLoop/MainActor timer delivery.
+    func settleSidebarAnimationForTesting() {
+        sidebarSettler.settle()
+        superview?.layoutSubtreeIfNeeded()
     }
 
     private func syncSelectionHighlight() {

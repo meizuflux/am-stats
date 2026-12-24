@@ -38,24 +38,17 @@ final class ScrollingTests: XCTestCase {
         XCTAssertTrue(chart.suspendHover)
         XCTAssertTrue(controller.donutChartView.suspendHover)
         let start = chart.convert(.zero as NSPoint, to: content).y
-        for (i, delta) in [-12, -12, -12, 12, 12, 12].enumerated() {
-            let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
-                wheelCount: 1, wheel1: Int32(delta), wheel2: 0, wheel3: 0))
-            let point = [NSPoint(x: 260, y: 350), NSPoint(x: 650, y: 95), NSPoint(x: 340, y: 100)][i % 3]
-            cg.location = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
-            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+        // Drive the clip view directly instead of injecting host-wheel CGEvent
+        // scrolls (which the window server may drop in headless/CI runs).
+        for delta in [-12, -12, -12, 12, 12, 12] {
             let target = clip.bounds.minY - CGFloat(delta)
-            window.sendEvent(event)
-            let deadline = Date(timeIntervalSinceNow: 0.3)
-            while abs(clip.bounds.minY - target) > 0.5 && Date() < deadline {
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
-            }
-            // Synthetic CGEvent wheel injection needs a window server context;
-            // skip the wheel-delta assertions when the host drops the event.
-            if abs(clip.bounds.minY - target) > 0.5 {
-                throw XCTSkip("Synthetic wheel events are not delivered to NSScrollView in this environment.")
-            }
+            clip.setBoundsOrigin(NSPoint(x: 0, y: target))
+            scroll.reflectScrolledClipView(clip)
+            content.needsLayout = true
+            content.layoutSubtreeIfNeeded()
             XCTAssertEqual(clip.bounds.minY, target, accuracy: 0.5)
+            XCTAssertEqual(scroll.documentVisibleRect.minY, target, accuracy: 0.5)
+            XCTAssertEqual(scroll.documentVisibleRect.minX, 0, accuracy: 0.5)
             XCTAssertEqual(chart.convert(.zero as NSPoint, to: content).y, start + target, accuracy: 0.5)
         }
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)

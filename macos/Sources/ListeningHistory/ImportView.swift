@@ -123,6 +123,8 @@ final class ImportView: NSView {
 
     var onCancel: (() -> Void)?
     var onRetry: (() -> Void)?
+    var onChooseAnotherFolder: (() -> Void)?
+    var onBackToWelcome: (() -> Void)?
     var onOpenFolder: (() -> Void)?
     var onOpenDashboard: (() -> Void)?
 
@@ -138,6 +140,8 @@ final class ImportView: NSView {
     let errorDetailsLabel = NSTextField(wrappingLabelWithString: "")
     let cancelButton = NSButton(title: "Cancel Import", target: nil, action: nil)
     let retryButton = NSButton(title: "Retry Import", target: nil, action: nil)
+    let chooseFolderButton = NSButton(title: "Choose Another Folder", target: nil, action: nil)
+    let backToWelcomeButton = NSButton(title: "Back to Welcome", target: nil, action: nil)
     let openFolderButton = NSButton(title: "Open Data Folder", target: nil, action: nil)
     let openDashboardButton = NSButton(title: "Open Dashboard", target: nil, action: nil)
     private(set) var steps: [Step] = []
@@ -184,6 +188,8 @@ final class ImportView: NSView {
         logTextView.textColor = Theme.textSecondary
         cancelButton.contentTintColor = Theme.textPrimary
         retryButton.bezelColor = Theme.raspberry
+        chooseFolderButton.bezelColor = Theme.raspberry
+        backToWelcomeButton.contentTintColor = Theme.textPrimary
         openFolderButton.contentTintColor = Theme.textPrimary
         openDashboardButton.bezelColor = Theme.raspberry
         for row in stepRows { row.applyAppearance() }
@@ -285,6 +291,20 @@ final class ImportView: NSView {
         retryButton.action = #selector(retryClicked)
         retryButton.setAccessibilityIdentifier("import.retry")
 
+        style(primary: chooseFolderButton, isPrimary: false)
+        chooseFolderButton.target = self
+        chooseFolderButton.action = #selector(chooseFolderClicked)
+        chooseFolderButton.setAccessibilityIdentifier("import.chooseFolder")
+        chooseFolderButton.setAccessibilityLabel("Choose Another Folder")
+        chooseFolderButton.toolTip = "Choose a different Apple Music export folder"
+
+        style(primary: backToWelcomeButton, isPrimary: false)
+        backToWelcomeButton.target = self
+        backToWelcomeButton.action = #selector(backToWelcomeClicked)
+        backToWelcomeButton.setAccessibilityIdentifier("import.backToWelcome")
+        backToWelcomeButton.setAccessibilityLabel("Back to Welcome")
+        backToWelcomeButton.toolTip = "Return to the Welcome screen"
+
         style(primary: openFolderButton, isPrimary: false)
         openFolderButton.target = self
         openFolderButton.action = #selector(openFolderClicked)
@@ -295,7 +315,10 @@ final class ImportView: NSView {
         openDashboardButton.action = #selector(openDashboardClicked)
         openDashboardButton.setAccessibilityIdentifier("import.openDashboard")
 
-        let buttons = NSStackView(views: [cancelButton, retryButton, openFolderButton, openDashboardButton])
+        let buttons = NSStackView(views: [
+            cancelButton, retryButton, chooseFolderButton, backToWelcomeButton,
+            openFolderButton, openDashboardButton
+        ])
         buttons.orientation = .horizontal
         buttons.alignment = .centerY
         buttons.spacing = 10
@@ -354,6 +377,8 @@ final class ImportView: NSView {
             errorDetailsLabel.stringValue = ""
             cancelButton.isHidden = true
             retryButton.isHidden = true
+            chooseFolderButton.isHidden = true
+            backToWelcomeButton.isHidden = true
             openFolderButton.isHidden = true
             openDashboardButton.isHidden = true
             resetRows(to: .pending)
@@ -368,6 +393,8 @@ final class ImportView: NSView {
             cancelButton.isHidden = false
             cancelButton.isEnabled = true
             retryButton.isHidden = true
+            chooseFolderButton.isHidden = true
+            backToWelcomeButton.isHidden = true
             openFolderButton.isHidden = true
             openDashboardButton.isHidden = true
             updateRows(active: stepIndex)
@@ -381,6 +408,9 @@ final class ImportView: NSView {
             errorBox.isHidden = false
             cancelButton.isHidden = true
             retryButton.isHidden = false
+            retryButton.title = "Retry Import"
+            chooseFolderButton.isHidden = false
+            backToWelcomeButton.isHidden = false
             openFolderButton.isHidden = true
             openDashboardButton.isHidden = true
             if let index = activeStepIndex, index < stepRows.count {
@@ -393,6 +423,8 @@ final class ImportView: NSView {
             errorBox.isHidden = true
             cancelButton.isHidden = true
             retryButton.isHidden = true
+            chooseFolderButton.isHidden = true
+            backToWelcomeButton.isHidden = true
             openFolderButton.isHidden = false
             openDashboardButton.isHidden = false
             errorLabel.stringValue = ""
@@ -404,7 +436,11 @@ final class ImportView: NSView {
             progressIndicator.isHidden = true
             errorBox.isHidden = true
             cancelButton.isHidden = true
-            retryButton.isHidden = false
+            // A user-cancelled job should not offer "Retry Import"; give clear
+            // recovery paths to pick another folder or return to Welcome.
+            retryButton.isHidden = true
+            chooseFolderButton.isHidden = false
+            backToWelcomeButton.isHidden = false
             openFolderButton.isHidden = true
             openDashboardButton.isHidden = true
             if let index = activeStepIndex, index < stepRows.count {
@@ -452,6 +488,8 @@ final class ImportView: NSView {
 
     @objc private func cancelClicked() { onCancel?() }
     @objc private func retryClicked() { onRetry?() }
+    @objc private func chooseFolderClicked() { onChooseAnotherFolder?() }
+    @objc private func backToWelcomeClicked() { onBackToWelcome?() }
     @objc private func openFolderClicked() { onOpenFolder?() }
     @objc private func openDashboardClicked() { onOpenDashboard?() }
 }
