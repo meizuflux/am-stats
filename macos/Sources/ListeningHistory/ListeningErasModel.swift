@@ -1,0 +1,420 @@
+import Foundation
+
+// MARK: - Reading the optional eras report
+
+/// Structured subset of `eras.json`. Every optional value is preserved as
+/// optional so compact reports and older analyses never cause the UI to invent
+/// a confidence reason, driver, interval or gap that the source did not report.
+struct ListeningErasReport: Equatable {
+    struct Share: Equatable {
+        let name: String
+        let fraction: Double
+    }
+
+    struct Interval: Equatable {
+        let low: Double
+        let high: Double
+    }
+
+    struct Driver: Equatable {
+        let name: String
+        let deltaPP: Double
+        let lowPP: Double?
+        let highPP: Double?
+        let qValue: Double?
+        let previousPlays: Int?
+        let currentPlays: Int?
+        let chronologicalSignConsistent: Bool?
+    }
+
+    struct DriverFamily: Equatable {
+        let rising: [Driver]
+        let falling: [Driver]
+        let candidatesTested: Int?
+        let significantCount: Int?
+        let minAbsoluteDeltaPP: Double?
+        let unknownShareDeltaPP: Double?
+    }
+
+    struct BoundaryEvidence: Equatable {
+        let startMonday: String
+        let hellingerArtist: Double?
+        let hellingerGenre: Double?
+        let recoveryExact: Double?
+        let recoveryNear: Double?
+    }
+
+    struct Track: Equatable {
+        let reference: String
+        let linkedArtist: String?
+        let plays: Int?
+        let durationMs: Int64?
+    }
+
+    struct Era: Equatable {
+        let index: Int
+        let title: String
+        let blockStartMonday: String?
+        let start: CivilDate
+        let end: CivilDate
+        let supportedWeeks: Int?
+        let plays: Int?
+        let durationMs: Int64?
+        let confidence: String?
+        let confidenceReasons: [String]
+        let topArtist: Share?
+        let topGenre: Share?
+        let artistHHI: Double?
+        let effectiveArtists: Double?
+        let topOneArtistShare: Double?
+        let unknownArtistShare: Double?
+        let unknownGenreShare: Double?
+        let uncertainty: [String: Interval]
+        let boundary: BoundaryEvidence?
+        let artists: DriverFamily?
+        let genres: DriverFamily?
+        let tracks: [Track]
+        let isDetailed: Bool
+        let isFirstInBlock: Bool
+
+        var span: String {
+            TimeRange.rangeLabel(start: start, end: end)
+        }
+
+        var dayCount: Int {
+            end.dayNumber - start.dayNumber + 1
+        }
+
+        var confidenceTitle: String {
+            guard let confidence, !confidence.isEmpty else { return "Confidence not reported" }
+            return "\(confidence.capitalized) confidence"
+        }
+    }
+
+    struct Gap: Equatable {
+        let start: CivilDate
+        let end: CivilDate
+
+        var dayCount: Int {
+            end.dayNumber - start.dayNumber + 1
+        }
+
+        var span: String {
+            TimeRange.rangeLabel(start: start, end: end)
+        }
+    }
+
+    struct SuppressedBlock: Equatable {
+        let start: CivilDate
+        let end: CivilDate
+        let supportedWeeks: Int?
+        let plays: Int?
+        let durationMs: Int64?
+
+        var span: String {
+            TimeRange.rangeLabel(start: start, end: end)
+        }
+    }
+
+    let eras: [Era]
+    let gaps: [Gap]
+    let suppressedBlocks: [SuppressedBlock]
+    let observedWeeks: Int?
+    let supportedWeeks: Int?
+    let unsupportedWeeks: Int?
+
+    var isDetailed: Bool { eras.contains(where: \.isDetailed) }
+
+    /// Reads `eras.json` beside `dashboard.json`. When
+    /// `expectedRecordedMilliseconds` is supplied, a mismatched validation
+    /// total rejects the report exactly like `ListeningPeriod.eras`.
+    static func load(beside dashboardPath: String, expectedRecordedMilliseconds: Int64? = nil) -> Self? {
+        let url = URL(fileURLWithPath: dashboardPath)
+        guard url.lastPathComponent == "dashboard.json" else { return nil }
+        let erasURL = url.deletingLastPathComponent().appendingPathComponent("eras.json")
+        return load(from: erasURL, expectedRecordedMilliseconds: expectedRecordedMilliseconds)
+    }
+
+    static func load(from url: URL, expectedRecordedMilliseconds: Int64? = nil) -> Self? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return decode(data, expectedRecordedMilliseconds: expectedRecordedMilliseconds)
+    }
+
+    static func decode(_ data: Data, expectedRecordedMilliseconds: Int64? = nil) -> Self? {
+        guard let raw = try? JSONDecoder().decode(RawReport.self, from: data) else { return nil }
+        if let expectedRecordedMilliseconds,
+           raw.validation?.actual_recorded_ms != expectedRecordedMilliseconds {
+            return nil
+        }
+        guard let primary = raw.primary else { return nil }
+        let sourceEras: [RawEra]
+        if let blocks = primary.blocks, !blocks.isEmpty {
+            sourceEras = blocks.flatMap { block in
+                (block.eras ?? []).map { era in
+                    var copy = era
+                    if copy.block_start_monday == nil { copy.block_start_monday = block.start_monday }
+                    return copy
+                }
+            }
+        } else {
+            sourceEras = primary.eras_compact ?? []
+        }
+        let eras = sourceEras.enumerated().compactMap { offset, era -> Era? in
+            era.makeEra(index: offset, titleIndex: offset)
+        }
+        guard eras.count == sourceEras.count else { return nil }
+        return Self(
+            eras: eras,
+            gaps: gaps(between: eras),
+            suppressedBlocks: (primary.coverage?.suppressed_blocks ?? []).compactMap { block in
+                guard let start = block.start_monday.flatMap(CivilDate.parseISO),
+                      let end = block.end_sunday.flatMap(CivilDate.parseISO),
+                      start.dayNumber <= end.dayNumber else { return nil }
+                return SuppressedBlock(
+                    start: start, end: end, supportedWeeks: block.supported_weeks,
+                    plays: block.plays, durationMs: block.duration_ms
+                )
+            },
+            observedWeeks: primary.coverage?.observed_weeks,
+            supportedWeeks: primary.coverage?.supported_weeks,
+            unsupportedWeeks: primary.coverage?.unsupported_weeks
+        )
+    }
+
+    /// Unobserved calendar days strictly between consecutive modeled eras.
+    /// Suppressed sparse blocks remain listed separately rather than being
+    /// counted as eras or bridged.
+    static func gaps(between eras: [Era]) -> [Gap] {
+        let ordered = eras.sorted {
+            $0.start.dayNumber == $1.start.dayNumber
+                ? $0.end.dayNumber < $1.end.dayNumber
+                : $0.start.dayNumber < $1.start.dayNumber
+        }
+        var result: [Gap] = []
+        var furthestEnd: Int?
+        for era in ordered {
+            if let previousEnd = furthestEnd, era.start.dayNumber > previousEnd + 1 {
+                result.append(Gap(
+                    start: CivilDate.fromDayNumber(previousEnd + 1),
+                    end: CivilDate.fromDayNumber(era.start.dayNumber - 1)
+                ))
+            }
+            furthestEnd = max(furthestEnd ?? era.end.dayNumber, era.end.dayNumber)
+        }
+        return result
+    }
+}
+
+// MARK: - Decoding
+
+private struct RawReport: Decodable {
+    struct Validation: Decodable {
+        let actual_recorded_ms: Int64?
+    }
+    let validation: Validation?
+    let primary: RawPrimary?
+}
+
+private struct RawPrimary: Decodable {
+    let eras_compact: [RawEra]?
+    let blocks: [RawBlock]?
+    let coverage: RawCoverage?
+}
+
+private struct RawBlock: Decodable {
+    let start_monday: String?
+    let eras: [RawEra]?
+}
+
+private struct RawCoverage: Decodable {
+    let observed_weeks: Int?
+    let supported_weeks: Int?
+    let unsupported_weeks: Int?
+    let suppressed_blocks: [RawSuppressed]?
+}
+
+private struct RawSuppressed: Decodable {
+    let start_monday: String?
+    let end_sunday: String?
+    let supported_weeks: Int?
+    let plays: Int?
+    let duration_ms: Int64?
+}
+
+private struct RawInterval: Decodable {
+    let low: Double?
+    let high: Double?
+}
+
+private struct RawBoundary: Decodable {
+    let start_monday: String?
+    let recovery_exact: Double?
+    let recovery_near: Double?
+}
+
+private struct RawDriver: Decodable {
+    let name: String?
+    let delta_pp: Double?
+    let ci_low_pp: Double?
+    let ci_high_pp: Double?
+    let q_value: Double?
+    let prev_plays: Int?
+    let cur_plays: Int?
+    let chronological_sign_consistent: Bool?
+}
+
+private struct RawDriverFamily: Decodable {
+    let candidates_tested: Int?
+    let significant_q_0_1: Int?
+    let min_abs_delta_pp: Double?
+    let unknown_share_delta_pp: Double?
+    let rising: [RawDriver]?
+    let falling: [RawDriver]?
+}
+
+private struct RawTrack: Decodable {
+    let track_ref: String?
+    let linked_artist: String?
+    let plays: Int?
+    let duration_ms: Int64?
+}
+
+private struct RawConcentration: Decodable {
+    let hhi_known: Double?
+    let effective_known: Double?
+    let top1_known_share: Double?
+    let unknown_share: Double?
+    let top_known_artist: String?
+    let top_known_artist_share: Double?
+    let top_known_genre: String?
+    let top_known_genre_share: Double?
+}
+
+private struct RawUncertainty: Decodable {
+    let metrics: [String: RawInterval]?
+}
+
+private struct RawEvidence: Decodable {
+    let prior_boundary: RawBoundary?
+    let hellinger_artist_vs_prior: Double?
+    let hellinger_genre_vs_prior: Double?
+}
+
+private struct RawEra: Decodable {
+    let era_index: Int?
+    var block_start_monday: String?
+    let start_monday: String?
+    let end_sunday: String?
+    let supported_weeks: Int?
+    let plays: Int?
+    let duration_ms: Int64?
+    let confidence: String?
+    let confidence_reasons: [String]?
+    let artist_concentration: RawConcentration?
+    let genre_concentration: RawConcentration?
+    let uncertainty: RawUncertainty?
+    let evidence: RawEvidence?
+    let artist_drivers: RawDriverFamily?
+    let genre_drivers: RawDriverFamily?
+    let drivers_vs_prior: RawDrivers?
+    let representative_tracks: [RawTrack]?
+
+    struct RawDrivers: Decodable {
+        let artist_drivers: RawDriverFamily?
+        let genre_drivers: RawDriverFamily?
+    }
+
+    func makeEra(index: Int, titleIndex: Int) -> ListeningErasReport.Era? {
+        guard let start = start_monday.flatMap(CivilDate.parseISO),
+              let end = end_sunday.flatMap(CivilDate.parseISO),
+              start.dayNumber <= end.dayNumber else { return nil }
+        let artistFamily = drivers_vs_prior?.artist_drivers ?? artist_drivers
+        let genreFamily = drivers_vs_prior?.genre_drivers ?? genre_drivers
+        let metrics = uncertainty?.metrics?.compactMapValues { raw -> ListeningErasReport.Interval? in
+            guard let low = raw.low, let high = raw.high else { return nil }
+            return .init(low: low, high: high)
+        } ?? [:]
+        let boundary: ListeningErasReport.BoundaryEvidence?
+        if let evidence, !(evidence.prior_boundary == nil) {
+            let prior = evidence.prior_boundary
+            boundary = .init(
+                startMonday: prior?.start_monday ?? "",
+                hellingerArtist: evidence.hellinger_artist_vs_prior,
+                hellingerGenre: evidence.hellinger_genre_vs_prior,
+                recoveryExact: prior?.recovery_exact,
+                recoveryNear: prior?.recovery_near
+            )
+        } else if let evidence {
+            boundary = .init(
+                startMonday: "",
+                hellingerArtist: evidence.hellinger_artist_vs_prior,
+                hellingerGenre: evidence.hellinger_genre_vs_prior,
+                recoveryExact: nil,
+                recoveryNear: nil
+            )
+        } else {
+            boundary = nil
+        }
+        let detailed = confidence_reasons != nil || artist_concentration != nil
+            || genre_concentration != nil || uncertainty != nil || evidence != nil
+            || drivers_vs_prior != nil || representative_tracks != nil
+        return .init(
+            index: index,
+            title: "Era \(titleIndex + 1)",
+            blockStartMonday: block_start_monday,
+            start: start,
+            end: end,
+            supportedWeeks: supported_weeks,
+            plays: plays,
+            durationMs: duration_ms,
+            confidence: confidence,
+            confidenceReasons: confidence_reasons ?? [],
+            topArtist: Self.share(artist_concentration?.top_known_artist,
+                                  artist_concentration?.top_known_artist_share),
+            topGenre: Self.share(genre_concentration?.top_known_genre,
+                                 genre_concentration?.top_known_genre_share),
+            artistHHI: artist_concentration?.hhi_known,
+            effectiveArtists: artist_concentration?.effective_known,
+            topOneArtistShare: artist_concentration?.top1_known_share,
+            unknownArtistShare: artist_concentration?.unknown_share,
+            unknownGenreShare: genre_concentration?.unknown_share,
+            uncertainty: metrics,
+            boundary: boundary,
+            artists: artistFamily.map { Self.family($0) },
+            genres: genreFamily.map { Self.family($0) },
+            tracks: (representative_tracks ?? []).compactMap { track in
+                guard let reference = track.track_ref, !reference.isEmpty else { return nil }
+                return .init(reference: reference, linkedArtist: track.linked_artist,
+                             plays: track.plays, durationMs: track.duration_ms)
+            },
+            isDetailed: detailed,
+            isFirstInBlock: evidence?.prior_boundary == nil
+        )
+    }
+
+    private static func share(_ name: String?, _ fraction: Double?) -> ListeningErasReport.Share? {
+        guard let name, !name.isEmpty, let fraction else { return nil }
+        return .init(name: name, fraction: fraction)
+    }
+
+    private static func family(_ raw: RawDriverFamily) -> ListeningErasReport.DriverFamily {
+        func rows(_ source: [RawDriver]?) -> [ListeningErasReport.Driver] {
+            (source ?? []).compactMap { row in
+                guard let name = row.name, !name.isEmpty, let delta = row.delta_pp else { return nil }
+                return .init(
+                    name: name, deltaPP: delta, lowPP: row.ci_low_pp, highPP: row.ci_high_pp,
+                    qValue: row.q_value, previousPlays: row.prev_plays,
+                    currentPlays: row.cur_plays,
+                    chronologicalSignConsistent: row.chronological_sign_consistent
+                )
+            }
+        }
+        return .init(
+            rising: rows(raw.rising), falling: rows(raw.falling),
+            candidatesTested: raw.candidates_tested,
+            significantCount: raw.significant_q_0_1,
+            minAbsoluteDeltaPP: raw.min_abs_delta_pp,
+            unknownShareDeltaPP: raw.unknown_share_delta_pp
+        )
+    }
+}
