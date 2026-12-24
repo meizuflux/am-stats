@@ -43,6 +43,16 @@ struct DonutUniforms {
     var gapPixels: Float
 }
 
+/// One alluvial flow ribbon (start/end nodes, share-derived half thicknesses,
+/// straight sRGB endpoints and alpha/highlight params). 64 bytes, float4 packed.
+struct RibbonInstance {
+    var p0: SIMD4<Float>
+    var p1: SIMD4<Float>
+    var colorA: SIMD4<Float>
+    var colorB: SIMD4<Float>
+    var params: SIMD4<Float>
+}
+
 /// Shared Metal GPU context (single device, queue, library, and pipelines) to minimize memory and startup overhead.
 @MainActor
 final class MetalChartEngine {
@@ -54,6 +64,7 @@ final class MetalChartEngine {
     let rectPipeline: MTLRenderPipelineState
     let barPipeline: MTLRenderPipelineState
     let donutPipeline: MTLRenderPipelineState
+    let ribbonPipeline: MTLRenderPipelineState
 
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -70,7 +81,9 @@ final class MetalChartEngine {
               let barVert = library.makeFunction(name: "barVertex"),
               let barFrag = library.makeFunction(name: "barFragment"),
               let donutVert = library.makeFunction(name: "donutVertex"),
-              let donutFrag = library.makeFunction(name: "donutFragment") else {
+              let donutFrag = library.makeFunction(name: "donutFragment"),
+              let ribbonVert = library.makeFunction(name: "ribbonVertex"),
+              let ribbonFrag = library.makeFunction(name: "ribbonFragment") else {
             return nil
         }
 
@@ -96,7 +109,8 @@ final class MetalChartEngine {
 
         guard let rectPipe = makePremultipliedPipeline(vertex: rectVert, fragment: rectFrag, label: "ChartRectPipeline"),
               let barPipe = makePremultipliedPipeline(vertex: barVert, fragment: barFrag, label: "ChartBarPipeline"),
-              let donutPipe = makePremultipliedPipeline(vertex: donutVert, fragment: donutFrag, label: "ChartDonutPipeline") else {
+              let donutPipe = makePremultipliedPipeline(vertex: donutVert, fragment: donutFrag, label: "ChartDonutPipeline"),
+              let ribbonPipe = makePremultipliedPipeline(vertex: ribbonVert, fragment: ribbonFrag, label: "InsightRibbonPipeline") else {
             return nil
         }
 
@@ -106,6 +120,7 @@ final class MetalChartEngine {
         self.rectPipeline = rectPipe
         self.barPipeline = barPipe
         self.donutPipeline = donutPipe
+        self.ribbonPipeline = ribbonPipe
     }
 
     private static func loadLibrary(device: MTLDevice) -> (MTLLibrary, String)? {

@@ -280,3 +280,75 @@ fragment float4 donutFragment(
     if (accum.a < 0.002) discard_fragment();
     return accum;
 }
+
+// MARK: - Insight Flow Ribbons (Alluvial artist movers)
+
+struct RibbonInstance {
+    float4 p0;      // start x, y, half thickness left, half thickness right
+    float4 p1;      // end x, y, reserved, reserved
+    float4 colorA;  // source color RGBA (straight)
+    float4 colorB;  // destination color RGBA (straight)
+    float4 params;  // x = alpha, y = highlight 0..1, z/w reserved
+};
+
+struct RibbonVarying {
+    float4 position [[position]];
+    float across;
+    float halfT;
+    float t;
+    float4 colorA;
+    float4 colorB;
+    float4 params;
+};
+
+vertex RibbonVarying ribbonVertex(
+    uint vertexID [[vertex_id]],
+    uint instanceID [[instance_id]],
+    constant ChartUniforms& uniforms [[buffer(0)]],
+    constant RibbonInstance* instances [[buffer(1)]]
+) {
+    const uint segments = 40;
+    RibbonInstance inst = instances[instanceID];
+    uint seg = min(vertexID / 2, segments);
+    float t = float(seg) / float(segments);
+    float2 p0 = inst.p0.xy;
+    float2 p1 = inst.p1.xy;
+    float dx = p1.x - p0.x;
+    float2 c0 = float2(p0.x + dx * 0.55, p0.y);
+    float2 c1 = float2(p1.x - dx * 0.55, p1.y);
+    float u = 1.0 - t;
+    float2 center = u * u * u * p0 + 3.0 * u * u * t * c0 + 3.0 * u * t * t * c1 + t * t * t * p1;
+    float2 deriv = 3.0 * u * u * (c0 - p0) + 6.0 * u * t * (c1 - c0) + 3.0 * t * t * (p1 - c1);
+    float2 tangent = normalize(deriv + float2(0.0001, 0.0));
+    float2 normal = float2(-tangent.y, tangent.x);
+    float halfT = max(0.0, mix(inst.p0.z, inst.p0.w, t));
+    float side = (vertexID & 1u) == 0u ? -1.0 : 1.0;
+    float pad = 1.25;
+    float2 pos = center + normal * side * (halfT + pad);
+
+    RibbonVarying out;
+    out.position = float4(toClipSpace(pos, uniforms.viewportSize), 0.0, 1.0);
+    out.across = side * (halfT + pad);
+    out.halfT = halfT;
+    out.t = t;
+    out.colorA = inst.colorA;
+    out.colorB = inst.colorB;
+    out.params = inst.params;
+    return out;
+}
+
+fragment float4 ribbonFragment(RibbonVarying in [[stage_in]]) {
+    float dist = abs(in.across) - in.halfT;
+    float aa = max(fwidth(in.across) * 0.75, 0.5);
+    float cov = 1.0 - smoothstep(-aa, aa, dist);
+    if (cov < 0.002) discard_fragment();
+    float3 rgb = mix(in.colorA.rgb, in.colorB.rgb, clamp(in.t, 0.0, 1.0));
+    // Soft centerline sheen keeps translucent ribbons crisp on graphite.
+    float sheen = 1.0 - smoothstep(0.0, max(in.halfT, 0.5), abs(in.across));
+    rgb += 0.07 * sheen;
+    float highlight = clamp(in.params.y, 0.0, 1.0);
+    rgb += 0.10 * highlight;
+    float alpha = in.params.x * cov;
+    alpha = min(alpha, 1.0);
+    return float4(rgb * alpha, alpha);
+}

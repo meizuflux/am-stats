@@ -867,10 +867,14 @@ final class InsightArtistMoverRowView: NSView {
 
 final class InsightArtistComparisonView: NSView {
     let movers: [InsightArtistMover]
+    let flowView: InsightArtistFlowView?
 
     init(comparison: InsightArtistComparison) {
         let list = comparison.movers ?? []
         self.movers = list
+        let flowModel = InsightMetalRuntime.isAvailable ? InsightArtistFlowModel(movers: list) : nil
+        let flow = flowModel.map { InsightArtistFlowView(model: $0, movers: list) }
+        self.flowView = flow
         super.init(frame: .zero)
         let header = NSTextField(labelWithString: "COMPARE ARTISTS")
         header.attributedStringValue = NSAttributedString(string: "COMPARE ARTISTS", attributes: [
@@ -898,18 +902,29 @@ final class InsightArtistComparisonView: NSView {
         headingRow.alignment = .firstBaseline
         headingRow.spacing = 8
 
-        let rowsStack = NSStackView()
-        rowsStack.orientation = .vertical
-        rowsStack.alignment = .leading
-        rowsStack.spacing = 6
-        let maxShare = max(0.0001, list.flatMap { [$0.priorShare ?? 0, $0.currentShare ?? 0] }.max() ?? 0.0001)
-        for mover in list {
-            let row = InsightArtistMoverRowView(mover: mover, maxShare: maxShare)
-            rowsStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+        let content: NSView
+        let rowsStack: NSStackView?
+        if let flow {
+            content = flow
+            rowsStack = nil
+            content.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            content.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        } else {
+            let stack = NSStackView()
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 6
+            let maxShare = max(0.0001, list.flatMap { [$0.priorShare ?? 0, $0.currentShare ?? 0] }.max() ?? 0.0001)
+            for mover in list {
+                let row = InsightArtistMoverRowView(mover: mover, maxShare: maxShare)
+                stack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+            rowsStack = stack
+            content = stack
         }
 
-        let stack = NSStackView(views: [header, headingRow, rowsStack])
+        let stack = NSStackView(views: [header, headingRow, content])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 4
@@ -922,8 +937,11 @@ final class InsightArtistComparisonView: NSView {
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             headingRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            rowsStack.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            content.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
+        if rowsStack == nil, let flow {
+            flow.heightAnchor.constraint(equalToConstant: flow.intrinsicContentSize.height).isActive = true
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
