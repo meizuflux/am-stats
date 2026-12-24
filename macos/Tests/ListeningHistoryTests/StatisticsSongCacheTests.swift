@@ -247,7 +247,13 @@ final class StatisticsSongCacheTests: XCTestCase {
         defer { window.close() }
         window.contentView?.layoutSubtreeIfNeeded()
 
+        // Progressive disclosure starts collapsed at top 20 per card; expanding shows all 100.
+        XCTAssertEqual(view.artistsCard.rows.count, 20)
+        XCTAssertEqual(view.songsCard.rows.count, 20)
+        view.setArtistsExpanded(true)
+        view.setSongsExpanded(true)
         XCTAssertEqual(view.artistsCard.rows.count, 100)
+        XCTAssertEqual(view.songsCard.rows.count, 100)
         XCTAssertLessThanOrEqual(view.artistsCard.rowViewCreationCount, 100)
         let firstArtistRow = view.artistsCard.rows[0]
         let firstSongRow = view.songsCard.rows[0]
@@ -255,6 +261,8 @@ final class StatisticsSongCacheTests: XCTestCase {
 
         for periodKey in view.periodKeys {
             view.selectPeriod(key: periodKey)
+            view.setArtistsExpanded(true)
+            view.setSongsExpanded(true)
             for sort in StatisticsSort.allCases {
                 view.setSort(sort)
                 for query in ["", "same", "song 0", "café", "artist 1"] {
@@ -280,6 +288,8 @@ final class StatisticsSongCacheTests: XCTestCase {
         view.clearSearch()
         view.setSort(.plays)
         view.selectPeriod(key: "all")
+        view.setArtistsExpanded(true)
+        view.setSongsExpanded(true)
         XCTAssertTrue(view.artistsCard.rows.contains { $0 === firstArtistRow }, "existing row views should be reused in place")
         XCTAssertTrue(view.songsCard.rows.contains { $0 === firstSongRow }, "existing row views should be reused in place")
         XCTAssertLessThanOrEqual(seenRows.count, 200, "at most 100 row views per card")

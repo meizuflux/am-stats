@@ -280,7 +280,11 @@ final class StatisticsMetricView: NSView {
 
         footnoteLabel.font = InsightType.system(11, .regular)
         footnoteLabel.textColor = StatisticsTone.mutedInk
-        footnoteLabel.lineBreakMode = .byTruncatingTail
+        footnoteLabel.usesSingleLineMode = false
+        footnoteLabel.cell?.wraps = true
+        footnoteLabel.cell?.isScrollable = false
+        footnoteLabel.lineBreakMode = .byWordWrapping
+        footnoteLabel.maximumNumberOfLines = 2
         footnoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         footnoteLabel.isHidden = true
 
@@ -307,15 +311,17 @@ final class StatisticsMetricView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(value: String, footnote: String? = nil) {
+    func update(value: String, footnote: String? = nil, footnoteToolTip: String? = nil) {
         valueLabel.stringValue = value
         valueLabel.setAccessibilityLabel("\(caption), \(value)")
         if let footnote, !footnote.isEmpty {
             footnoteLabel.stringValue = footnote
+            footnoteLabel.toolTip = footnoteToolTip ?? footnote
             footnoteLabel.isHidden = false
-            setAccessibilityLabel("\(caption), \(value), \(footnote)")
+            setAccessibilityLabel("\(caption), \(value), \(footnoteToolTip ?? footnote)")
         } else {
             footnoteLabel.stringValue = ""
+            footnoteLabel.toolTip = nil
             footnoteLabel.isHidden = true
             setAccessibilityLabel("\(caption), \(value)")
         }
@@ -469,29 +475,37 @@ final class StatisticsSummaryCard: InsightSurfaceView {
         periodLabel.stringValue = title
         rangeLabel.stringValue = StatisticsPresentation.rangeLabel(for: period)
 
-        let timeFoot: String? = period.activeDays > 0
-            ? "Avg \(FormatSupport.formatDuration(milliseconds: period.milliseconds / Int64(period.activeDays))) / active day"
+        let avgDuration = period.activeDays > 0
+            ? FormatSupport.formatDuration(milliseconds: period.milliseconds / Int64(period.activeDays))
             : nil
+        let timeFoot: String? = avgDuration.map { "Avg \($0) / day" }
+        let timeFootTip: String? = avgDuration.map { "Avg \($0) per active day" }
         let playsFoot: String? = period.activeDays > 0
-            ? String(format: "%.1f / active day", Double(period.plays) / Double(period.activeDays))
+            ? String(format: "%.1f / day", Double(period.plays) / Double(period.activeDays))
+            : nil
+        let playsFootTip: String? = period.activeDays > 0
+            ? String(format: "%.1f plays per active day", Double(period.plays) / Double(period.activeDays))
             : nil
         let totalEvents = period.plays + period.skips
         let skipsFoot: String? = totalEvents > 0
+            ? String(format: "%.1f%% of events", (Double(period.skips) / Double(totalEvents)) * 100)
+            : nil
+        let skipsFootTip: String? = totalEvents > 0
             ? String(format: "%.1f%% of plays & skips", (Double(period.skips) / Double(totalEvents)) * 100)
             : nil
-        let activeFoot: String? = {
+        let activeSpan: (short: String, full: String)? = {
             guard let first = CivilDate.parseISO(period.firstDay),
                   let last = CivilDate.parseISO(period.lastDay),
                   last.dayNumber >= first.dayNumber else { return nil }
             let spanDays = max(1, last.dayNumber - first.dayNumber + 1)
             let pct = Int((Double(min(period.activeDays, spanDays)) / Double(spanDays) * 100).rounded())
-            return "\(pct)% of \(spanDays)-day span"
+            return ("\(pct)% of \(spanDays)d span", "\(pct)% of \(spanDays)-day span")
         }()
 
-        timeMetric.update(value: FormatSupport.formatDuration(milliseconds: period.milliseconds), footnote: timeFoot)
-        playsMetric.update(value: Self.integer(period.plays), footnote: playsFoot)
-        skipsMetric.update(value: Self.integer(period.skips), footnote: skipsFoot)
-        activeMetric.update(value: Self.integer(period.activeDays), footnote: activeFoot)
+        timeMetric.update(value: FormatSupport.formatDuration(milliseconds: period.milliseconds), footnote: timeFoot, footnoteToolTip: timeFootTip)
+        playsMetric.update(value: Self.integer(period.plays), footnote: playsFoot, footnoteToolTip: playsFootTip)
+        skipsMetric.update(value: Self.integer(period.skips), footnote: skipsFoot, footnoteToolTip: skipsFootTip)
+        activeMetric.update(value: Self.integer(period.activeDays), footnote: activeSpan?.short, footnoteToolTip: activeSpan?.full)
         sourceLabel.stringValue = sourceSummary
         sourceLabel.toolTip = sourceToolTip
         setAccessibilityLabel("Statistics for \(title): \(rangeLabel.stringValue), \(FormatSupport.formatDuration(milliseconds: period.milliseconds)) recorded, \(period.plays) Apple plays, \(period.skips) Apple skips, \(period.activeDays) active days.")
@@ -499,6 +513,226 @@ final class StatisticsSummaryCard: InsightSurfaceView {
 
     private static func integer(_ value: Int) -> String {
         NumberFormatter.localizedString(from: NSNumber(value: value), number: .decimal)
+    }
+}
+
+// MARK: - Mode switcher
+
+enum StatisticsMode: Int, CaseIterable, Sendable {
+    case rankings = 0
+    case songExplorer = 1
+
+    var title: String {
+        switch self {
+        case .rankings: return "Rankings"
+        case .songExplorer: return "Song explorer"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .rankings: return "list.number"
+        case .songExplorer: return "music.note.list"
+        }
+    }
+}
+
+/// Crisp pill-style mode switch matching InsightPalette tokens.
+final class StatisticsModeControl: NSView {
+    var onSelect: ((StatisticsMode) -> Void)?
+    private(set) var selectedMode: StatisticsMode = .rankings
+    private(set) var songCount: Int?
+
+    let rankingsButton = NSButton()
+    let songExplorerButton = NSButton()
+    private let rankingsTab = NSView()
+    private let songExplorerTab = NSView()
+    private let rankingsIcon = NSImageView()
+    private let rankingsLabel = NSTextField(labelWithString: StatisticsMode.rankings.title)
+    private let songIcon = NSImageView()
+    private let songLabel = NSTextField(labelWithString: StatisticsMode.songExplorer.title)
+    private let countBadge = InsightBadgeLabel(
+        text: "",
+        textColor: StatisticsTone.secondaryInk,
+        background: StatisticsTone.softSurface,
+        font: InsightType.digits(10, .semibold),
+        horizontalInset: 6, verticalInset: 1.5
+    )
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.cornerCurve = .continuous
+        layer?.backgroundColor = InsightPalette.surfaceMuted.cgColor
+        layer?.borderColor = StatisticsTone.hairline.cgColor
+        layer?.borderWidth = 0.5
+        setAccessibilityRole(.tabGroup)
+        setAccessibilityLabel("Statistics view mode")
+
+        configureTab(
+            tab: rankingsTab,
+            button: rankingsButton,
+            iconView: rankingsIcon,
+            label: rankingsLabel,
+            badge: nil,
+            mode: .rankings,
+            action: #selector(rankingsTapped)
+        )
+        configureTab(
+            tab: songExplorerTab,
+            button: songExplorerButton,
+            iconView: songIcon,
+            label: songLabel,
+            badge: countBadge,
+            mode: .songExplorer,
+            action: #selector(songExplorerTapped)
+        )
+        countBadge.isHidden = true
+
+        let stack = NSStackView(views: [rankingsTab, songExplorerTab])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 36),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            rankingsTab.heightAnchor.constraint(equalToConstant: 30),
+            songExplorerTab.heightAnchor.constraint(equalToConstant: 30)
+        ])
+
+        applyAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func configureTab(
+        tab: NSView,
+        button: NSButton,
+        iconView: NSImageView,
+        label: NSTextField,
+        badge: InsightBadgeLabel?,
+        mode: StatisticsMode,
+        action: Selector
+    ) {
+        tab.wantsLayer = true
+        tab.layer?.cornerRadius = 8.5
+        tab.layer?.cornerCurve = .continuous
+        tab.translatesAutoresizingMaskIntoConstraints = false
+
+        iconView.image = NSImage(systemSymbolName: mode.symbolName, accessibilityDescription: nil)
+        iconView.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        label.font = InsightType.system(12.5, .medium)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let innerViews: [NSView] = badge.map { [iconView, label, $0] } ?? [iconView, label]
+        let inner = NSStackView(views: innerViews)
+        inner.orientation = .horizontal
+        inner.alignment = .centerY
+        inner.spacing = 6
+        inner.translatesAutoresizingMaskIntoConstraints = false
+
+        // Transparent overlay button handles clicks, keyboard focus, performClick, and VoiceOver
+        // without AppKit's button layer interfering with the icon/label/badge stack.
+        button.title = ""
+        button.isBordered = false
+        button.isTransparent = true
+        button.focusRingType = .default
+        button.setButtonType(.momentaryChange)
+        button.target = self
+        button.action = action
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setAccessibilityRole(.radioButton)
+        button.setAccessibilityLabel(mode.title)
+
+        tab.addSubview(inner)
+        tab.addSubview(button)
+        NSLayoutConstraint.activate([
+            inner.leadingAnchor.constraint(equalTo: tab.leadingAnchor, constant: 12),
+            inner.trailingAnchor.constraint(equalTo: tab.trailingAnchor, constant: -12),
+            inner.centerYAnchor.constraint(equalTo: tab.centerYAnchor),
+
+            button.leadingAnchor.constraint(equalTo: tab.leadingAnchor),
+            button.trailingAnchor.constraint(equalTo: tab.trailingAnchor),
+            button.topAnchor.constraint(equalTo: tab.topAnchor),
+            button.bottomAnchor.constraint(equalTo: tab.bottomAnchor)
+        ])
+    }
+
+    func setSelectedMode(_ mode: StatisticsMode) {
+        guard selectedMode != mode else { return }
+        selectedMode = mode
+        applyAppearance()
+    }
+
+    func setSongCount(_ count: Int?) {
+        songCount = count
+        if let count {
+            let formatted = NumberFormatter.localizedString(from: NSNumber(value: count), number: .decimal)
+            countBadge.text = formatted
+            countBadge.isHidden = false
+            songExplorerButton.setAccessibilityLabel("Song explorer, \(count) \(count == 1 ? "song" : "songs")")
+        } else {
+            countBadge.isHidden = true
+            songExplorerButton.setAccessibilityLabel("Song explorer")
+        }
+        applyAppearance()
+        invalidateIntrinsicContentSize()
+    }
+
+    private func applyAppearance() {
+        applyTabState(tab: rankingsTab, button: rankingsButton, iconView: rankingsIcon, label: rankingsLabel, selected: selectedMode == .rankings)
+        applyTabState(tab: songExplorerTab, button: songExplorerButton, iconView: songIcon, label: songLabel, selected: selectedMode == .songExplorer)
+        if !countBadge.isHidden {
+            let selected = selectedMode == .songExplorer
+            countBadge.layer?.backgroundColor = (selected ? InsightPalette.violetSoft : InsightPalette.border.withAlphaComponent(0.6)).cgColor
+        }
+    }
+
+    private func applyTabState(tab: NSView, button: NSButton, iconView: NSImageView, label: NSTextField, selected: Bool) {
+        let ink = selected ? InsightPalette.violetDeep : StatisticsTone.secondaryInk
+        iconView.contentTintColor = ink
+        label.textColor = ink
+        label.font = InsightType.system(12.5, selected ? .semibold : .medium)
+        tab.layer?.backgroundColor = (selected ? InsightPalette.surface : NSColor.clear).cgColor
+        tab.layer?.borderColor = (selected ? InsightPalette.violetBorder.withAlphaComponent(0.85) : NSColor.clear).cgColor
+        tab.layer?.borderWidth = selected ? 0.5 : 0
+        tab.layer?.shadowColor = NSColor.black.cgColor
+        tab.layer?.shadowOpacity = selected ? 0.08 : 0
+        tab.layer?.shadowRadius = 4
+        tab.layer?.shadowOffset = CGSize(width: 0, height: -1)
+        button.state = selected ? .on : .off
+        button.setAccessibilityValue(selected ? 1 : 0)
+    }
+
+    @objc private func rankingsTapped() {
+        guard selectedMode != .rankings else { return }
+        selectedMode = .rankings
+        applyAppearance()
+        onSelect?(.rankings)
+    }
+
+    @objc private func songExplorerTapped() {
+        guard selectedMode != .songExplorer else { return }
+        selectedMode = .songExplorer
+        applyAppearance()
+        onSelect?(.songExplorer)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(rankingsTab.frame.offsetBy(dx: 3, dy: 3), cursor: .pointingHand)
+        addCursorRect(songExplorerTab.frame.offsetBy(dx: 3, dy: 3), cursor: .pointingHand)
     }
 }
 
@@ -693,13 +927,20 @@ final class StatisticsRankRowView: NSView {
 }
 
 final class StatisticsRankCardView: InsightSurfaceView {
+    static let defaultVisibleLimit = 20
+
     let titleLabel = NSTextField(labelWithString: "")
     let countLabel = NSTextField(labelWithString: "")
     let rowsStack = NSStackView()
     let emptyLabel = NSTextField(wrappingLabelWithString: "")
+    let toggleButton = NSButton()
+    private let footerDivider = NSView()
+    private let footerContainer = NSView()
     private let emptyContainer = NSView()
     private let emptyClearButton = InsightActionButton(title: "Clear search", style: .quiet)
     private var onClearSearch: (() -> Void)?
+    private var onToggleExpanded: (() -> Void)?
+    private(set) var isExpanded = false
     private(set) var rows: [StatisticsRankRowView] = []
     private var rowPool: [StatisticsRankRowView] = []
     private(set) var rowViewCreationCount = 0
@@ -770,10 +1011,49 @@ final class StatisticsRankCardView: InsightSurfaceView {
         rowsStack.spacing = 0
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [headerRow, rowsStack, emptyContainer])
+        footerDivider.wantsLayer = true
+        footerDivider.layer?.backgroundColor = StatisticsTone.hairline.withAlphaComponent(0.75).cgColor
+        footerDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        toggleButton.wantsLayer = true
+        toggleButton.isBordered = false
+        toggleButton.bezelStyle = .inline
+        toggleButton.focusRingType = .default
+        toggleButton.setButtonType(.momentaryChange)
+        toggleButton.layer?.cornerRadius = 8
+        toggleButton.layer?.cornerCurve = .continuous
+        toggleButton.layer?.backgroundColor = InsightPalette.violetSoft.withAlphaComponent(0.55).cgColor
+        toggleButton.imagePosition = .imageTrailing
+        toggleButton.imageHugsTitle = true
+        toggleButton.imageScaling = .scaleProportionallyDown
+        toggleButton.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        toggleButton.contentTintColor = InsightPalette.violetDeep
+        toggleButton.target = self
+        toggleButton.action = #selector(togglePressed)
+        toggleButton.translatesAutoresizingMaskIntoConstraints = false
+
+        footerContainer.translatesAutoresizingMaskIntoConstraints = false
+        footerContainer.isHidden = true
+        footerContainer.addSubview(footerDivider)
+        footerContainer.addSubview(toggleButton)
+        NSLayoutConstraint.activate([
+            footerDivider.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor, constant: 4),
+            footerDivider.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor, constant: -4),
+            footerDivider.topAnchor.constraint(equalTo: footerContainer.topAnchor),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            toggleButton.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor, constant: 2),
+            toggleButton.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor, constant: -2),
+            toggleButton.topAnchor.constraint(equalTo: footerDivider.bottomAnchor, constant: 7),
+            toggleButton.bottomAnchor.constraint(equalTo: footerContainer.bottomAnchor, constant: -2),
+            toggleButton.heightAnchor.constraint(equalToConstant: 30)
+        ])
+
+        let stack = NSStackView(views: [headerRow, rowsStack, emptyContainer, footerContainer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
+        stack.setCustomSpacing(4, after: rowsStack)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
@@ -781,10 +1061,11 @@ final class StatisticsRankCardView: InsightSurfaceView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
             headerRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             rowsStack.widthAnchor.constraint(equalTo: stack.widthAnchor),
             emptyContainer.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            footerContainer.widthAnchor.constraint(equalTo: stack.widthAnchor),
 
             titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor, constant: 4),
             titleLabel.topAnchor.constraint(equalTo: headerRow.topAnchor),
@@ -801,6 +1082,10 @@ final class StatisticsRankCardView: InsightSurfaceView {
         onClearSearch?()
     }
 
+    @objc private func togglePressed() {
+        onToggleExpanded?()
+    }
+
     func update(
         title: String,
         ranks: [StatisticsRank],
@@ -808,28 +1093,43 @@ final class StatisticsRankCardView: InsightSurfaceView {
         totalCount: Int? = nil,
         query: String = "",
         sort: StatisticsSort = .plays,
-        onClearSearch: (() -> Void)? = nil
+        isExpanded: Bool = false,
+        defaultLimit: Int = StatisticsRankCardView.defaultVisibleLimit,
+        onClearSearch: (() -> Void)? = nil,
+        onToggleExpanded: (() -> Void)? = nil
     ) {
         self.onClearSearch = onClearSearch
+        self.onToggleExpanded = onToggleExpanded
+        self.isExpanded = isExpanded
         titleLabel.stringValue = title
         let total = totalCount ?? ranks.count
+        let canToggle = query.isEmpty && ranks.count > defaultLimit
+        let visibleRanks: [StatisticsRank]
+        if canToggle && !isExpanded {
+            visibleRanks = Array(ranks.prefix(defaultLimit))
+        } else {
+            visibleRanks = ranks
+        }
+
         if !query.isEmpty && total > 0 {
             countLabel.stringValue = "\(ranks.count) of \(total) \(total == 1 ? "entry" : "entries")"
+        } else if canToggle && !isExpanded {
+            countLabel.stringValue = "Top \(visibleRanks.count) of \(total)"
         } else {
             countLabel.stringValue = "\(ranks.count) \(ranks.count == 1 ? "entry" : "entries")"
         }
-        // Reuse row views across period, sort and search updates instead of
-        // allocating a fresh stack of rows each time.
-        if rows.count > ranks.count {
-            for row in rows[ranks.count...] {
+
+        // Reuse row views across period, sort, search, and expand/collapse updates.
+        if rows.count > visibleRanks.count {
+            for row in rows[visibleRanks.count...] {
                 rowsStack.removeArrangedSubview(row)
                 row.removeFromSuperview()
                 row.isHidden = true
                 rowPool.append(row)
             }
-            rows.removeSubrange(ranks.count...)
+            rows.removeSubrange(visibleRanks.count...)
         }
-        while rows.count < ranks.count {
+        while rows.count < visibleRanks.count {
             let row: StatisticsRankRowView
             if let pooled = rowPool.popLast() {
                 row = pooled
@@ -849,7 +1149,7 @@ final class StatisticsRankCardView: InsightSurfaceView {
             case .name: return 0
             }
         }()
-        for (index, rank) in ranks.enumerated() {
+        for (index, rank) in visibleRanks.enumerated() {
             let value: Double = {
                 switch sort {
                 case .plays: return Double(rank.plays)
@@ -864,17 +1164,37 @@ final class StatisticsRankCardView: InsightSurfaceView {
                 position: index + 1,
                 ratio: ratio,
                 sort: sort,
-                isLast: index == ranks.count - 1
+                isLast: index == visibleRanks.count - 1
             )
         }
         if emptyLabel.stringValue != emptyMessage {
             emptyLabel.stringValue = emptyMessage
         }
-        let showEmpty = ranks.isEmpty
+        let showEmpty = visibleRanks.isEmpty
         rowsStack.isHidden = showEmpty
         emptyContainer.isHidden = !showEmpty
         emptyLabel.isHidden = !showEmpty
         emptyClearButton.isHidden = !(showEmpty && !query.isEmpty && total > 0 && onClearSearch != nil)
+
+        footerContainer.isHidden = !canToggle
+        if canToggle {
+            let toggleTitle = isExpanded ? "Show top \(defaultLimit)" : "Show all \(ranks.count)"
+            let symbol = isExpanded ? "chevron.up" : "chevron.down"
+            toggleButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            toggleButton.attributedTitle = NSAttributedString(string: toggleTitle, attributes: [
+                .font: InsightType.system(11.5, .semibold),
+                .foregroundColor: InsightPalette.violetDeep
+            ])
+            toggleButton.setAccessibilityLabel("\(toggleTitle) \(title.lowercased())")
+        }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if !footerContainer.isHidden {
+            let rect = toggleButton.convert(toggleButton.bounds, to: self)
+            addCursorRect(rect, cursor: .pointingHand)
+        }
     }
 }
 
@@ -886,9 +1206,12 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     private(set) var periods: [StatisticsPeriod] = []
     private(set) var selectedPeriodKey: String?
     private(set) var sort: StatisticsSort = .plays
+    private(set) var mode: StatisticsMode = .rankings
     private(set) var searchQuery: String = ""
     private(set) var displayedArtists: [StatisticsRank] = []
     private(set) var displayedSongs: [StatisticsRank] = []
+    private(set) var artistsExpanded = false
+    private(set) var songsExpanded = false
     private var sortedArtists: [StatisticsRank] = []
     private var sortedSongs: [StatisticsRank] = []
     private struct PeriodRankings {
@@ -905,6 +1228,8 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     let previousButton = InsightIconButton(symbolName: "chevron.left", accessibilityLabel: "Older period", toolTip: "Older period")
     let nextButton = InsightIconButton(symbolName: "chevron.right", accessibilityLabel: "Newer period", toolTip: "Newer period")
     let periodButton = InsightPeriodMenuButton()
+    let modeControl = StatisticsModeControl()
+    private let modeHintLabel = NSTextField(labelWithString: "")
     let sortControl = NSSegmentedControl(
         labels: StatisticsSort.allCases.map(\.title),
         trackingMode: .selectOne,
@@ -922,6 +1247,9 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     private let titleLabel = NSTextField(labelWithString: "Statistics")
     private let subtitleLabel = NSTextField(labelWithString: "Recorded plays, skips and top listening patterns across periods.")
     let cardsRow = NSView()
+    private let rankingsContainer = NSView()
+    private let modeContentContainer = NSView()
+    private var modeContentConstraints: [NSLayoutConstraint] = []
     private let contentStack = NSStackView()
 
     init(archive: StatisticsArchive?, sourcePath: String?, songsArchive: SongsArchive? = nil, loadSongsAsync: Bool = false) {
@@ -1097,6 +1425,35 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
 
         summaryCard.translatesAutoresizingMaskIntoConstraints = false
 
+        // Crisp segmented mode bar right below the period summary card.
+        modeControl.translatesAutoresizingMaskIntoConstraints = false
+        modeControl.setSongCount(songExplorer.archive?.songs.count)
+        modeControl.onSelect = { [weak self] newMode in
+            self?.setMode(newMode)
+        }
+        songExplorer.onArchiveUpdated = { [weak self] archive in
+            self?.modeControl.setSongCount(archive?.songs.count)
+        }
+
+        modeHintLabel.font = InsightType.system(11.5, .regular)
+        modeHintLabel.textColor = StatisticsTone.mutedInk
+        modeHintLabel.lineBreakMode = .byTruncatingTail
+        modeHintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        modeHintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let modeBarRow = NSView()
+        modeBarRow.translatesAutoresizingMaskIntoConstraints = false
+        modeBarRow.addSubview(modeControl)
+        modeBarRow.addSubview(modeHintLabel)
+        NSLayoutConstraint.activate([
+            modeControl.leadingAnchor.constraint(equalTo: modeBarRow.leadingAnchor),
+            modeControl.topAnchor.constraint(equalTo: modeBarRow.topAnchor),
+            modeControl.bottomAnchor.constraint(equalTo: modeBarRow.bottomAnchor),
+            modeHintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: modeControl.trailingAnchor, constant: 12),
+            modeHintLabel.trailingAnchor.constraint(equalTo: modeBarRow.trailingAnchor),
+            modeHintLabel.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor)
+        ])
+
         // Rankings header with sort within displayed results.
         let rankingsTitle = NSTextField(labelWithString: "Ranked artists & songs")
         rankingsTitle.font = InsightType.system(16.5, .semibold)
@@ -1185,7 +1542,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         rankingsRow.translatesAutoresizingMaskIntoConstraints = false
         rankingsRow.addSubview(rankingsHeaderRow)
         rankingsRow.addSubview(searchRow)
-        let preferredSearchWidth = searchField.widthAnchor.constraint(equalToConstant: 320)
+        let preferredSearchWidth = searchField.widthAnchor.constraint(equalToConstant: 360)
         preferredSearchWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             rankingsHeaderRow.leadingAnchor.constraint(equalTo: rankingsRow.leadingAnchor),
@@ -1230,18 +1587,34 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             artistsBottom, songsBottom
         ])
 
+        rankingsContainer.translatesAutoresizingMaskIntoConstraints = false
+        rankingsRow.translatesAutoresizingMaskIntoConstraints = false
+        cardsRow.translatesAutoresizingMaskIntoConstraints = false
+        rankingsContainer.addSubview(rankingsRow)
+        rankingsContainer.addSubview(cardsRow)
+        NSLayoutConstraint.activate([
+            rankingsRow.leadingAnchor.constraint(equalTo: rankingsContainer.leadingAnchor),
+            rankingsRow.trailingAnchor.constraint(equalTo: rankingsContainer.trailingAnchor),
+            rankingsRow.topAnchor.constraint(equalTo: rankingsContainer.topAnchor),
+            cardsRow.leadingAnchor.constraint(equalTo: rankingsContainer.leadingAnchor),
+            cardsRow.trailingAnchor.constraint(equalTo: rankingsContainer.trailingAnchor),
+            cardsRow.topAnchor.constraint(equalTo: rankingsRow.bottomAnchor, constant: 12),
+            cardsRow.bottomAnchor.constraint(equalTo: rankingsContainer.bottomAnchor)
+        ])
+
+        modeContentContainer.translatesAutoresizingMaskIntoConstraints = false
+        songExplorer.translatesAutoresizingMaskIntoConstraints = false
+
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
-        contentStack.spacing = 18
+        contentStack.spacing = 16
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        songExplorer.translatesAutoresizingMaskIntoConstraints = false
-        for view in [headerRow, summaryCard, rankingsRow, cardsRow, songExplorer] as [NSView] {
+        for view in [headerRow, summaryCard, modeBarRow, modeContentContainer] as [NSView] {
             contentStack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
-        contentStack.setCustomSpacing(24, after: summaryCard)
-        contentStack.setCustomSpacing(12, after: rankingsRow)
-        contentStack.setCustomSpacing(24, after: cardsRow)
+        contentStack.setCustomSpacing(14, after: summaryCard)
+        contentStack.setCustomSpacing(14, after: modeBarRow)
         document.addSubview(contentStack)
 
         NSLayoutConstraint.activate([
@@ -1256,8 +1629,8 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
             document.heightAnchor.constraint(greaterThanOrEqualTo: scrollView.contentView.heightAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
-            contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -32),
+            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
+            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -28),
             contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
             contentStack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
@@ -1266,6 +1639,75 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         let fill = contentStack.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -56)
         fill.priority = .defaultHigh
         fill.isActive = true
+        let contentBottom = contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28)
+        contentBottom.priority = .init(200)
+        contentBottom.isActive = true
+
+        installModeContent(mode, scrollToTop: false)
+    }
+
+    // MARK: Mode switching
+
+    /// Switches between the balanced Rankings cards and the full-area Song
+    /// explorer without cancelling any in-flight background song load.
+    func setMode(_ newMode: StatisticsMode, scrollToTop: Bool = true) {
+        let changed = mode != newMode
+        mode = newMode
+        modeControl.setSelectedMode(newMode)
+        if changed || modeContentContainer.subviews.isEmpty {
+            installModeContent(newMode, scrollToTop: scrollToTop)
+        } else if scrollToTop {
+            document.scroll(.zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+
+    private func installModeContent(_ activeMode: StatisticsMode, scrollToTop: Bool) {
+        NSLayoutConstraint.deactivate(modeContentConstraints)
+        modeContentConstraints.removeAll()
+        for subview in modeContentContainer.subviews {
+            subview.removeFromSuperview()
+        }
+        let targetView: NSView = activeMode == .rankings ? rankingsContainer : songExplorer
+        modeContentContainer.addSubview(targetView)
+        let constraints = [
+            targetView.leadingAnchor.constraint(equalTo: modeContentContainer.leadingAnchor),
+            targetView.trailingAnchor.constraint(equalTo: modeContentContainer.trailingAnchor),
+            targetView.topAnchor.constraint(equalTo: modeContentContainer.topAnchor),
+            targetView.bottomAnchor.constraint(equalTo: modeContentContainer.bottomAnchor)
+        ]
+        NSLayoutConstraint.activate(constraints)
+        modeContentConstraints = constraints
+        updateModeHint()
+
+        if scrollToTop {
+            document.scroll(.zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        needsLayout = true
+    }
+
+    private func updateModeHint() {
+        switch mode {
+        case .rankings:
+            modeHintLabel.stringValue = "Period-scoped top 100 · showing top \(StatisticsRankCardView.defaultVisibleLimit) by default"
+        case .songExplorer:
+            modeHintLabel.stringValue = "All-time searchable catalog beyond the top 100"
+        }
+    }
+
+    /// Expands or collapses the Ranked artists card to show all entries or top 20.
+    func setArtistsExpanded(_ expanded: Bool) {
+        guard artistsExpanded != expanded else { return }
+        artistsExpanded = expanded
+        refreshRankings()
+    }
+
+    /// Expands or collapses the Ranked songs card to show all entries or top 20.
+    func setSongsExpanded(_ expanded: Bool) {
+        guard songsExpanded != expanded else { return }
+        songsExpanded = expanded
+        refreshRankings()
     }
 
     // MARK: Period and sorting state
@@ -1297,6 +1739,10 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     private func applyPeriod(key: String, scrollToTop: Bool, animated: Bool) {
         guard let index = periods.firstIndex(where: { $0.key == key }) else { return }
         let period = periods[index]
+        if selectedPeriodKey != key {
+            artistsExpanded = false
+            songsExpanded = false
+        }
         selectedPeriodKey = key
         let title = StatisticsPresentation.periodTitle(for: key)
         periodButton.setTitle(title)
@@ -1404,7 +1850,12 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             totalCount: sortedArtists.count,
             query: searchQuery,
             sort: sort,
-            onClearSearch: clearHandler
+            isExpanded: artistsExpanded,
+            onClearSearch: clearHandler,
+            onToggleExpanded: { [weak self] in
+                guard let self else { return }
+                self.setArtistsExpanded(!self.artistsExpanded)
+            }
         )
 
         let songsMessage: String
@@ -1422,11 +1873,25 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             totalCount: sortedSongs.count,
             query: searchQuery,
             sort: sort,
-            onClearSearch: clearHandler
+            isExpanded: songsExpanded,
+            onClearSearch: clearHandler,
+            onToggleExpanded: { [weak self] in
+                guard let self else { return }
+                self.setSongsExpanded(!self.songsExpanded)
+            }
         )
 
         if searchQuery.isEmpty {
-            rankingCountLabel.stringValue = "Top \(current.artists.count) artists · Top \(current.songs.count) songs · sorted in displayed results"
+            let limit = StatisticsRankCardView.defaultVisibleLimit
+            let artistsTruncated = !artistsExpanded && displayedArtists.count > limit
+            let songsTruncated = !songsExpanded && displayedSongs.count > limit
+            if artistsTruncated || songsTruncated {
+                let shownArtists = artistsTruncated ? limit : displayedArtists.count
+                let shownSongs = songsTruncated ? limit : displayedSongs.count
+                rankingCountLabel.stringValue = "Showing top \(shownArtists) of \(current.artists.count) artists · top \(shownSongs) of \(current.songs.count) songs"
+            } else {
+                rankingCountLabel.stringValue = "Top \(current.artists.count) artists · Top \(current.songs.count) songs · sorted in displayed results"
+            }
         } else {
             rankingCountLabel.stringValue = "\(displayedArtists.count) of \(sortedArtists.count) artists · \(displayedSongs.count) of \(sortedSongs.count) songs · search within top 100"
         }
@@ -1460,6 +1925,20 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSSearchField, field === searchField else { return }
         setSearchQuery(field.stringValue)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === searchField, commandSelector == #selector(NSResponder.cancelOperation(_:)) else {
+            return false
+        }
+        let hadText = !searchQuery.isEmpty || !searchField.stringValue.isEmpty
+        if hadText {
+            clearSearch()
+            window?.makeFirstResponder(nil)
+            return true
+        }
+        window?.makeFirstResponder(nil)
+        return false
     }
 
     // MARK: Actions

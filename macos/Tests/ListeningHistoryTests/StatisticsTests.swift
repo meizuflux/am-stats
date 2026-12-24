@@ -158,6 +158,12 @@ final class StatisticsViewTests: XCTestCase {
         XCTAssertTrue(view.summaryCard.sourceLabel.stringValue.contains("statistics.json"))
         XCTAssertTrue(view.summaryCard.sourceLabel.stringValue.contains("dashboard.json"))
         XCTAssertTrue(view.summaryCard.sourceLabel.stringValue.contains("Mar 15, 2024"))
+        XCTAssertEqual(view.summaryCard.timeMetric.footnoteLabel.maximumNumberOfLines, 2)
+        XCTAssertEqual(view.summaryCard.timeMetric.footnoteLabel.lineBreakMode, .byWordWrapping)
+        XCTAssertFalse((view.summaryCard.timeMetric.footnoteLabel.toolTip ?? "").isEmpty)
+        XCTAssertFalse((view.summaryCard.playsMetric.footnoteLabel.toolTip ?? "").isEmpty)
+        XCTAssertFalse((view.summaryCard.skipsMetric.footnoteLabel.toolTip ?? "").isEmpty)
+        XCTAssertFalse((view.summaryCard.activeMetric.footnoteLabel.toolTip ?? "").isEmpty)
         XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 01", "Artist 02", "Artist 03"])
         XCTAssertEqual(view.artistsCard.rows.count, 3)
         XCTAssertEqual(view.artistsCard.rows[0].nameLabel.stringValue, "Artist 01")
@@ -482,6 +488,116 @@ final class StatisticsViewTests: XCTestCase {
         XCTAssertTrue(view.frame.width > 800)
     }
 
+    @MainActor
+    func testModeSwitchAndProgressiveDisclosureBalanceImbalancedCards() throws {
+        let artists = (1...48).map { StatisticsTestSupport.rank(String(format: "Artist %02d", $0), plays: 100 - $0, skips: $0 % 5, ms: Int64(1_000_000 - $0 * 5_000)) }
+        let songs = (1...72).map { StatisticsTestSupport.rank(String(format: "Longer Track Title Number %02d (Remix)", $0), plays: 120 - $0, skips: $0 % 4, ms: Int64(900_000 - $0 * 3_000)) }
+        let archive = StatisticsArchive(
+            schemaVersion: 1,
+            through: "2024-03-15",
+            periods: [
+                StatisticsPeriod(key: "all", firstDay: "2023-01-01", lastDay: "2024-03-15",
+                                 plays: 3200, skips: 210, milliseconds: 520_000_000, activeDays: 240,
+                                 artists: artists, songs: songs),
+                StatisticsPeriod(key: "2024", firstDay: "2024-01-01", lastDay: "2024-03-15",
+                                 plays: 900, skips: 60, milliseconds: 140_000_000, activeDays: 60,
+                                 artists: Array(artists.prefix(30)), songs: Array(songs.prefix(50)))
+            ]
+        )
+        let songsArchive = SongTestSupport.archive(count: 150)
+        let view = StatisticsView(archive: archive, sourcePath: "/tmp/dashboard.json", songsArchive: songsArchive)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(view.mode, .rankings)
+        XCTAssertEqual(view.modeControl.selectedMode, .rankings)
+        XCTAssertEqual(view.artistsCard.rows.count, 20)
+        XCTAssertEqual(view.songsCard.rows.count, 20)
+        XCTAssertEqual(view.artistsCard.countLabel.stringValue, "Top 20 of 48")
+        XCTAssertEqual(view.songsCard.countLabel.stringValue, "Top 20 of 72")
+        XCTAssertEqual(view.artistsCard.frame.height, view.songsCard.frame.height, accuracy: 1,
+                       "Collapsed cards should have balanced heights despite 48 vs 72 entries")
+        XCTAssertLessThan(view.document.frame.height, 1800,
+                          "Rankings mode must stay compact instead of stretching past 4,000pt")
+        XCTAssertNil(view.songExplorer.superview, "Song explorer must not be buried below Rankings")
+
+        // Expanding songs card shows all 72 entries and preserves artist card at 20.
+        view.songsCard.toggleButton.performClick(nil)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(view.songsExpanded)
+        XCTAssertFalse(view.artistsExpanded)
+        XCTAssertEqual(view.songsCard.rows.count, 72)
+        XCTAssertEqual(view.artistsCard.rows.count, 20)
+        XCTAssertEqual(view.songsCard.countLabel.stringValue, "72 entries")
+
+        // Searching shows all matching rows without top-20 truncation.
+        view.setSongsExpanded(false)
+        view.setSearchQuery("Track Title")
+        XCTAssertEqual(view.songsCard.rows.count, 72)
+        XCTAssertEqual(view.artistsCard.rows.count, 0)
+
+        // Switching period resets expansion to compact top-20 default.
+        view.clearSearch()
+        view.setArtistsExpanded(true)
+        XCTAssertEqual(view.artistsCard.rows.count, 48)
+        view.selectPeriod(key: "2024")
+        XCTAssertFalse(view.artistsExpanded)
+        XCTAssertFalse(view.songsExpanded)
+        XCTAssertEqual(view.artistsCard.rows.count, 20)
+        XCTAssertEqual(view.songsCard.rows.count, 20)
+
+        // Switching to Song explorer gives generous full-area space right below summary.
+        view.modeControl.songExplorerButton.performClick(nil)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.mode, .songExplorer)
+        XCTAssertNotNil(view.songExplorer.superview)
+        XCTAssertNil(view.cardsRow.superview?.superview)
+        let explorerTopY = view.songExplorer.convert(view.songExplorer.bounds, to: view.document).minY
+        XCTAssertLessThan(explorerTopY, 350, "Song explorer must appear immediately below summary/mode switch")
+        XCTAssertGreaterThanOrEqual(view.songExplorer.bodyView.bounds.height, 420)
+        XCTAssertLessThan(view.document.frame.height, 1000)
+        XCTAssertFalse(view.hasAmbiguousLayout)
+
+        // Escape inside search clears query and resigns focus; on empty search bubbles.
+        view.setMode(.rankings)
+        view.layoutSubtreeIfNeeded()
+        view.setSearchQuery("Artist 01")
+        let editor = NSTextView()
+        let consumed = view.control(view.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertTrue(consumed)
+        XCTAssertEqual(view.searchQuery, "")
+        let bubbled = view.control(view.searchField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertFalse(bubbled)
+    }
+
+    @MainActor
+    func testModeSwitchDoesNotCancelInFlightSongLoad() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("stats-mode-async-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try SongTestSupport.write(SongTestSupport.archive(count: 150), to: dir)
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+
+        let view = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: dashboard, loadSongsAsync: true)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+
+        // Toggle modes rapidly while async load is in flight.
+        view.setMode(.songExplorer)
+        view.setMode(.rankings)
+        view.setMode(.songExplorer)
+
+        let deadline = Date().addingTimeInterval(3)
+        while view.songExplorer.displayedSongs.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(view.songExplorer.isLoading)
+        XCTAssertEqual(view.songExplorer.displayedSongs.count, 150)
+        XCTAssertEqual(view.modeControl.songCount, 150)
+    }
+
     // Writes synthetic preview PNGs when VISUAL_PREVIEW_DIR is set.
     @MainActor
     func testRenderSyntheticVisualPreviewsWhenRequested() throws {
@@ -500,23 +616,37 @@ final class StatisticsViewTests: XCTestCase {
             try data.write(to: outputDir.appendingPathComponent(name))
         }
 
-        // Rich synthetic statistics archive
-        let artists = [
-            StatisticsTestSupport.rank("Aurora Lane", plays: 184, skips: 9, ms: 34_800_000),
-            StatisticsTestSupport.rank("Glass Harbor", plays: 142, skips: 15, ms: 26_400_000),
-            StatisticsTestSupport.rank("Moss & Co", plays: 97, skips: 6, ms: 18_900_000),
-            StatisticsTestSupport.rank("Café Sol", plays: 76, skips: 11, ms: 14_200_000),
-            StatisticsTestSupport.rank("Northbound Static", plays: 58, skips: 4, ms: 11_100_000),
-            StatisticsTestSupport.rank("Velvet Echo", plays: 41, skips: 19, ms: 7_800_000)
+        // Rich synthetic statistics archive with imbalanced counts (48 artists, 72 songs)
+        let baseArtists = [
+            "Aurora Lane", "Glass Harbor", "Moss & Co", "Café Sol", "Northbound Static",
+            "Velvet Echo", "Silver Pine", "Harbor Signals", "Golden Meridian", "Quiet Orchard"
         ]
-        let songs = [
+        var artists: [StatisticsRank] = []
+        for i in 0..<48 {
+            let name = i < baseArtists.count ? baseArtists[i] : String(format: "Independent Artist %02d", i + 1)
+            artists.append(StatisticsTestSupport.rank(
+                name,
+                plays: max(4, 184 - i * 4),
+                skips: (i * 3) % 19,
+                ms: Int64(max(600_000, 34_800_000 - i * 680_000))
+            ))
+        }
+        var songs: [StatisticsRank] = [
             StatisticsTestSupport.rank("Neon Harbor", plays: 64, skips: 2, ms: 12_960_000),
-            StatisticsTestSupport.rank("Paper Moons (Late Night Acoustic Version)", plays: 52, skips: 1, ms: 11_240_000),
+            StatisticsTestSupport.rank("Paper Moons (Late Night Acoustic Version With Extra Long Subtitle)", plays: 52, skips: 1, ms: 11_240_000),
             StatisticsTestSupport.rank("Velvet Static", plays: 48, skips: 5, ms: 9_120_000),
             StatisticsTestSupport.rank("Quiet Tides", plays: 39, skips: 0, ms: 8_420_000),
             StatisticsTestSupport.rank("Morning Light Through Curtains", plays: 33, skips: 7, ms: 6_350_000),
             StatisticsTestSupport.rank("Amber Signal", plays: 27, skips: 3, ms: 5_100_000)
         ]
+        for i in 6..<72 {
+            songs.append(StatisticsTestSupport.rank(
+                String(format: "Synthetic Track %02d", i + 1),
+                plays: max(2, 26 - (i - 6) / 3),
+                skips: i % 6,
+                ms: Int64(max(240_000, 4_800_000 - (i - 6) * 65_000))
+            ))
+        }
         let statsArchive = StatisticsArchive(
             schemaVersion: 1,
             through: "2024-03-15",
@@ -535,7 +665,7 @@ final class StatisticsViewTests: XCTestCase {
 
         // Rich synthetic songs archive (120 songs including multi-month history)
         var allSongs: [SongRecord] = [
-            SongRecord(id: "s-001", title: "Neon Harbor", artist: "Aurora Lane", months: [
+            SongRecord(id: "s-001", title: "Neon Harbor (The Very Long Song Title That Keeps Going Across Two Lines)", artist: "Aurora Lane", months: [
                 SongMonth(month: "2023-10", plays: 6, skips: 0, milliseconds: 1_210_000),
                 SongMonth(month: "2023-11", plays: 11, skips: 1, milliseconds: 2_240_000),
                 SongMonth(month: "2023-12", plays: 14, skips: 0, milliseconds: 2_820_000),
@@ -600,70 +730,53 @@ final class StatisticsViewTests: XCTestCase {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(discoveryArchive).write(to: discoveryDir.appendingPathComponent("discovery.json"))
 
-        for size in [NSSize(width: 708, height: 660), NSSize(width: 900, height: 660), NSSize(width: 948, height: 854), NSSize(width: 1140, height: 854)] {
+        for size in [NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
             let tag = "\(Int(size.width))x\(Int(size.height))"
 
-            // Statistics top
+            // Rankings mode (default, imbalanced 48 artists vs 72 songs -> balanced top 20!)
             let statsView = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: songsArchive)
             let (sw, _) = InsightTestSupport.host(statsView, size: size)
             sw.appearance = NSAppearance(named: .aqua)
             statsView.layoutSubtreeIfNeeded()
-            try save(statsView, name: "stats-top-\(tag).png")
+            try save(statsView, name: "stats-rankings-top-\(tag).png")
 
-            // Statistics scrolled to Song Explorer
-            let explorerOrigin = statsView.songExplorer.convert(statsView.songExplorer.bounds.origin, to: statsView.document)
-            let maxY = max(0, statsView.document.bounds.height - statsView.scrollView.contentView.bounds.height)
-            statsView.scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(maxY, max(0, explorerOrigin.y - 20))))
+            // Scroll to bottom of Rankings mode to inspect balanced footer toggle buttons.
+            let maxRankingsY = max(0, statsView.document.bounds.height - statsView.scrollView.contentView.bounds.height)
+            statsView.scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxRankingsY))
             statsView.scrollView.reflectScrolledClipView(statsView.scrollView.contentView)
-            try save(statsView, name: "stats-explorer-\(tag).png")
+            try save(statsView, name: "stats-rankings-bottom-\(tag).png")
+
+            // Song explorer mode (loaded, immediately visible below summary/mode bar!)
+            statsView.setMode(.songExplorer)
+            statsView.layoutSubtreeIfNeeded()
+            try save(statsView, name: "stats-songs-loaded-\(tag).png")
             sw.close()
 
-            if size.width == 900 || size.width == 1140 {
-                // Statistics missing state
-                let statsMissing = StatisticsView(archive: nil, sourcePath: "/tmp/analysis/local/dashboard.json")
-                let (smw, _) = InsightTestSupport.host(statsMissing, size: size)
-                smw.appearance = NSAppearance(named: .aqua)
-                try save(statsMissing, name: "stats-missing-\(tag).png")
-                smw.close()
+            // Statistics missing state
+            let statsMissing = StatisticsView(archive: nil, sourcePath: "/tmp/analysis/local/dashboard.json")
+            let (smw, _) = InsightTestSupport.host(statsMissing, size: size)
+            smw.appearance = NSAppearance(named: .aqua)
+            try save(statsMissing, name: "stats-missing-\(tag).png")
+            smw.close()
 
-                // Song explorer missing inside Statistics
-                let statsNoSongs = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: nil)
-                let (snsw, _) = InsightTestSupport.host(statsNoSongs, size: size)
-                snsw.appearance = NSAppearance(named: .aqua)
-                statsNoSongs.layoutSubtreeIfNeeded()
-                let maxY2 = max(0, statsNoSongs.document.bounds.height - statsNoSongs.scrollView.contentView.bounds.height)
-                statsNoSongs.scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY2))
-                statsNoSongs.scrollView.reflectScrolledClipView(statsNoSongs.scrollView.contentView)
-                try save(statsNoSongs, name: "explorer-missing-\(tag).png")
-                snsw.close()
+            // Song explorer missing inside Statistics
+            let statsNoSongs = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: nil)
+            let (snsw, _) = InsightTestSupport.host(statsNoSongs, size: size)
+            snsw.appearance = NSAppearance(named: .aqua)
+            statsNoSongs.setMode(.songExplorer)
+            statsNoSongs.layoutSubtreeIfNeeded()
+            try save(statsNoSongs, name: "stats-songs-missing-\(tag).png")
+            snsw.close()
 
-                // Discovery missing state
-                let discoveryMissing = DiscoveryView(snapshotPath: "/tmp/missing-\(UUID().uuidString)/dashboard.json")
-                let (dmw, _) = InsightTestSupport.host(discoveryMissing, size: size)
-                dmw.appearance = NSAppearance(named: .aqua)
-                try save(discoveryMissing, name: "discovery-missing-\(tag).png")
-                dmw.close()
-            }
-
-            // Discovery with seed selected, history breadcrumb, and search results visible
-            let discovery = DiscoveryView(snapshotPath: discoveryDir.appendingPathComponent("dashboard.json").path)
-            let (dw, _) = InsightTestSupport.host(discovery, size: size)
-            dw.appearance = NSAppearance(named: .aqua)
-            discovery.selectSeed(id: "c")
-            discovery.selectSeed(id: "a")
-            discovery.setSearchQuery("a")
-            if let groupKey = discovery.seedGroupButtons.first?.group.key {
-                discovery.toggleGroup(key: groupKey)
-            }
-            try save(discovery, name: "discovery-active-\(tag).png")
-
-            // Discovery empty (no seed selected)
-            let discoveryEmpty = DiscoveryView(snapshotPath: discoveryDir.appendingPathComponent("dashboard.json").path)
-            let (dew, _) = InsightTestSupport.host(discoveryEmpty, size: size)
-            dew.appearance = NSAppearance(named: .aqua)
-            try save(discoveryEmpty, name: "discovery-noseed-\(tag).png")
-            dew.close()
-            dw.close()
+            // Song explorer empty (songs: [])
+            let emptySongs = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [])
+            let statsEmptySongs = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: emptySongs)
+            let (sesw, _) = InsightTestSupport.host(statsEmptySongs, size: size)
+            sesw.appearance = NSAppearance(named: .aqua)
+            statsEmptySongs.setMode(.songExplorer)
+            statsEmptySongs.layoutSubtreeIfNeeded()
+            try save(statsEmptySongs, name: "stats-songs-empty-\(tag).png")
+            sesw.close()
         }
         print("Synthetic visual previews written to \(outputDir.path)")
     }
