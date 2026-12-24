@@ -91,14 +91,24 @@ if command -v codesign >/dev/null 2>&1; then
     codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
 fi
 
-# Default to the shared handoff snapshot at analysis/local/dashboard.json.
+# Let the app resolve repository-relative inputs, data directories, and the
+# default snapshot from the repository root even though the build runs in macos/.
+export AM_STATS_ROOT="$REPO_ROOT"
+
+# Default to the shared handoff snapshot at analysis/local/dashboard.json only
+# for a bare launch. Any CLI flag (including --input, --data-dir, --verify,
+# --capture-dir, --generate, --no-generate, --import-only, --skip-discovery)
+# suppresses the implicit positional snapshot.
 if [ "$#" -eq 0 ]; then
     set -- "$DEFAULT_SNAPSHOT"
 else
     needs_default=1
     for arg in "$@"; do
         case "$arg" in
-            --snapshot)
+            --snapshot|--input|--data-dir|--capture-dir|--verify|--generate|--no-generate|--skip-discovery|--import-only|--help|-h)
+                needs_default=0
+                ;;
+            --snapshot=*|--input=*|--data-dir=*|--capture-dir=*)
                 needs_default=0
                 ;;
             -*)
