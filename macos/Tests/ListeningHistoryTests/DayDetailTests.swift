@@ -201,7 +201,7 @@ final class DayDetailTests: XCTestCase {
         XCTAssertEqual(controller.selectedDayISO, "2024-10-28")
         chart.mouseDown(with: NSEvent.mouseEvent(
             with: .leftMouseDown,
-            location: chart.convert(NSPoint(x: 42 + (CGFloat(oct28Idx) + 0.5) * (chart.bounds.width - 54) / 30, y: 100), to: nil),
+            location: chart.convert(NSPoint(x: 42 + (CGFloat(oct28Idx) + 0.5) * chart.contentSlotWidth - chart.scrollOffset, y: 100), to: nil),
             modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
             context: nil, eventNumber: 0, clickCount: 1, pressure: 1
         )!)

@@ -34,7 +34,9 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     private let leftInset: CGFloat = 42
     private let rightInset: CGFloat = 12
     private let topInset: CGFloat = 12
-    private let bottomInset: CGFloat = 24
+    private let baseBottomInset: CGFloat = 24
+    private let scrollingBottomInset: CGFloat = 38
+    private var bottomInset: CGFloat { isScrollable ? scrollingBottomInset : baseBottomInset }
 
     private var yTickLabels: [NSTextField] = []
     private var xTickLabels: [NSTextField] = []
@@ -42,6 +44,30 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     private let xTickFont = FontSupport.system(size: 10.5, weight: .medium)
     private let tooltipView = BarTooltipView()
     private var trackingArea: NSTrackingArea?
+    private let xAxisClipView = ChartAxisClipView(frame: .zero)
+
+    // Native horizontal scrolling for long daily series. The Metal drawable
+    // stays viewport-sized; only the transparent document width grows.
+    private let scrollView = ChartScrollContainer(frame: .zero)
+    private let scrollDocumentView = ChartScrollDocumentView(frame: .zero)
+    private var isSyncingScroll = false
+    private var lastMousePoint: CGPoint?
+    private var cachedPeakMilliseconds: Int64 = 0
+    private var lastScrollableFlag = false
+
+    private enum ScrollIntent {
+        case leading
+        case trailing
+        case preserve
+        case revealSelection
+    }
+    private var pendingScrollIntent: ScrollIntent?
+
+    private(set) var isScrollable = false
+    private(set) var scrollOffset: CGFloat = 0
+    private(set) var contentSlotWidth: CGFloat = 0
+    private(set) var contentWidth: CGFloat = 0
+    private var geometryPlotWidth: CGFloat = 0
 
     private struct Palette {
         var gridColor = SIMD4<Float>()
@@ -96,6 +122,14 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     private var pendingBusyRetry = false
     var hasPendingRedraw: Bool { needsDrawWhenVisible || pendingBusyRetry }
     var hasPendingBusyRetry: Bool { pendingBusyRetry }
+
+    var usesNativeScrollContainer: Bool { !scrollView.isHidden && scrollView.hasHorizontalScroller }
+    var usesGraphiteScroller: Bool { scrollView.horizontalScroller is GraphiteHorizontalScroller }
+    var tooltipFrame: CGRect { tooltipView.frame }
+    var isTooltipHidden: Bool { tooltipView.isHidden }
+    var xTickLabelTexts: [String] { xTickLabels.map(\.stringValue) }
+    var scrollDocumentWidth: CGFloat { scrollDocumentView.frame.width }
+    var scrollClipView: NSClipView { scrollView.contentView }
     /// Test seam to deterministically simulate all ring slots being GPU-owned.
     var forceBusyFrameForTesting: (() -> Bool)?
     var onHoverChanged: ((Int?) -> Void)?
@@ -162,6 +196,32 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
         addSubview(mtkView)
 
+        scrollView.drawsBackground = false
+        scrollView.backgroundColor = .clear
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.verticalScrollElasticity = .none
+        scrollView.contentView.drawsBackground = false
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.documentView = scrollDocumentView
+        scrollView.isHidden = true
+        scrollView.wantsLayer = true
+        scrollView.layer?.backgroundColor = NSColor.clear.cgColor
+        addSubview(scrollView)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(clipViewBoundsDidChange(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+
+        xAxisClipView.isHidden = false
+        addSubview(xAxisClipView)
+
         tooltipView.isHidden = true
         addSubview(tooltipView)
 
@@ -202,6 +262,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         let size = bounds.size
         guard size != cachedLayoutSize else { return }
         cachedLayoutSize = size
+        syncScrollGeometry()
         layoutAxisLabels()
         positionTooltip()
         if size.width > 0, size.height > 0 {
@@ -288,6 +349,10 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         let hoverWasActive = hoveredIndex != nil || !tooltipView.isHidden
 
         let keys = series.map(\.key)
+        let previousKeys = previousSeries.map(\.key)
+        let seriesIdentityChanged = previousKeys != keys
+            || self.range != range
+            || self.granularity != granularity
         let targetMilliseconds = series.map { Double($0.milliseconds) }
         var presentedAverageMilliseconds: Double
         var fromMilliseconds: [Double]
@@ -339,17 +404,26 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             selectedIndex = nil
             selectedKey = nil
         }
+        cachedPeakMilliseconds = series.map(\.milliseconds).max() ?? 0
+        // Range/series identity changes choose a sensible scroll position:
+        // reveal the kept selection, otherwise latest date at the trailing end.
+        // Value-only updates (artist filter) leave the scroll window untouched.
+        if seriesIdentityChanged {
+            pendingScrollIntent = selectedIndex != nil ? .revealSelection : .trailing
+        }
         setAccessibilityHelp(
             granularity == .day
-                ? "Daily listening chart. Click a bar or use left and right arrow keys to open day details. Press Escape to clear."
+                ? "Daily listening chart. Click a bar or use left and right arrow keys to open day details. Scroll horizontally to browse dates. Press Escape to clear."
                 : "Aggregated \(granularity.noun) listening chart. Switch to a daily range to inspect individual days."
         )
         updateAccessibilityValue()
         window?.invalidateCursorRects(for: self)
+        syncScrollGeometry()
         if axisChanged || !hadAppliedUpdate {
             rebuildAxisLabels()
-            layoutAxisLabels()
         }
+        layoutAxisLabels()
+        positionTooltip()
 
         let targetAverageMilliseconds = max(0, dailyAverage) * 60_000
         let unchanged = fromMilliseconds == targetMilliseconds
@@ -417,6 +491,213 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         transitionLink?.invalidate()
         transitionLink = nil
         activeTransition = nil
+    }
+
+    // MARK: - Horizontal Scrolling (native NSScrollView above viewport-sized Metal)
+
+    /// Current maximum horizontal scroll offset for the active series/layout.
+    var maxScrollOffset: CGFloat {
+        ChartScrollMetrics.maxOffset(bucketCount: series.count, plotWidth: geometryPlotWidth)
+    }
+
+    /// Programmatically shows the native overlay scroller (preview capture/tests).
+    func flashScrollIndicator() {
+        guard isScrollable else { return }
+        scrollView.flashScrollers()
+    }
+
+    /// Programmatically scrolls (clamped) and keeps labels/tooltip/GPU in sync.
+    func setScrollOffset(_ offset: CGFloat, redraw: Bool = true) {
+        guard geometryPlotWidth > 0 else { return }
+        applyScrollOffset(offset, redraw: redraw)
+    }
+
+    private func syncScrollGeometry(explicitIntent: ScrollIntent? = nil) {
+        let rect = plotRect
+        let plotWidth = rect.width
+        let count = series.count
+        let previousScrollable = isScrollable
+        let previousOffset = scrollOffset
+        let newScrollable = ChartScrollMetrics.isScrollable(bucketCount: count, plotWidth: plotWidth)
+        let newSlot = ChartScrollMetrics.slotWidth(bucketCount: count, plotWidth: plotWidth)
+        let newContent = ChartScrollMetrics.contentWidth(bucketCount: count, plotWidth: plotWidth)
+        let intent = explicitIntent ?? pendingScrollIntent
+
+        geometryPlotWidth = plotWidth
+        isScrollable = newScrollable
+        contentSlotWidth = newSlot
+        contentWidth = newContent
+
+        guard plotWidth > 0, rect.height > 0 else {
+            scrollView.isHidden = true
+            scrollView.hasHorizontalScroller = false
+            if let explicitIntent {
+                pendingScrollIntent = explicitIntent
+            }
+            updateScrollAccessibilityIfNeeded()
+            return
+        }
+        pendingScrollIntent = nil
+
+        if newScrollable {
+            scrollView.isHidden = false
+            if !scrollView.hasHorizontalScroller {
+                scrollView.hasHorizontalScroller = true
+            }
+            if !(scrollView.horizontalScroller is GraphiteHorizontalScroller) {
+                let scroller = GraphiteHorizontalScroller(frame: .zero)
+                scroller.controlSize = .small
+                scrollView.horizontalScroller = scroller
+            }
+            // The scroll view spans the chart body + label gutter so the native
+            // overlay scroller sits cleanly below the date labels instead of
+            // painting over the baseline.
+            let updatedRect = plotRect
+            let frame = CGRect(
+                x: updatedRect.minX,
+                y: updatedRect.minY,
+                width: updatedRect.width,
+                height: max(1, bounds.height - updatedRect.minY)
+            )
+            if scrollView.frame != frame {
+                scrollView.frame = frame
+            }
+            // Frame changes during tiling can reset scroller visibility.
+            if !scrollView.hasHorizontalScroller {
+                scrollView.hasHorizontalScroller = true
+            }
+            let docFrame = CGRect(x: 0, y: 0, width: newContent, height: max(1, frame.height))
+            if scrollDocumentView.frame != docFrame {
+                scrollDocumentView.frame = docFrame
+            }
+        } else {
+            scrollView.isHidden = true
+            if scrollView.hasHorizontalScroller {
+                scrollView.hasHorizontalScroller = false
+            }
+        }
+
+        let target: CGFloat
+        if let intent {
+            switch intent {
+            case .leading:
+                target = 0
+            case .trailing:
+                target = newScrollable
+                    ? ChartScrollMetrics.maxOffset(bucketCount: count, plotWidth: plotWidth)
+                    : 0
+            case .preserve:
+                target = previousOffset
+            case .revealSelection:
+                if let selectedIndex {
+                    target = ChartScrollMetrics.revealOffset(
+                        forBucket: selectedIndex,
+                        currentOffset: previousOffset,
+                        bucketCount: count,
+                        plotWidth: plotWidth
+                    )
+                } else {
+                    target = newScrollable
+                        ? ChartScrollMetrics.maxOffset(bucketCount: count, plotWidth: plotWidth)
+                        : 0
+                }
+            }
+        } else if !newScrollable {
+            target = 0
+        } else if !previousScrollable {
+            // Resize from a fit layout into overflow: keep the latest dates in
+            // view, matching the default trailing anchor.
+            target = ChartScrollMetrics.maxOffset(bucketCount: count, plotWidth: plotWidth)
+        } else {
+            // Pure resize while scrollable: fixed slot width preserves the
+            // same leading date; only clamp if the viewport grew.
+            target = previousOffset
+        }
+        applyScrollOffset(target, redraw: false)
+        updateScrollAccessibilityIfNeeded()
+    }
+
+    private func applyScrollOffset(_ target: CGFloat, redraw: Bool) {
+        let clamped = ChartScrollMetrics.clampedOffset(
+            target,
+            bucketCount: series.count,
+            plotWidth: geometryPlotWidth
+        )
+        let changed = abs(clamped - scrollOffset) > 0.001
+        scrollOffset = clamped
+        if isScrollable {
+            let clip = scrollView.contentView
+            if abs(clip.bounds.origin.x - clamped) > 0.001 {
+                isSyncingScroll = true
+                clip.setBoundsOrigin(NSPoint(x: clamped, y: 0))
+                scrollView.reflectScrolledClipView(clip)
+                isSyncingScroll = false
+            }
+        }
+        guard changed else { return }
+        refreshHoverAfterScroll()
+        layoutAxisLabels()
+        positionTooltip()
+        if redraw {
+            requestRedraw()
+        }
+    }
+
+    @objc private func clipViewBoundsDidChange(_ notification: Notification) {
+        guard !isSyncingScroll, isScrollable else { return }
+        let originX = scrollView.contentView.bounds.origin.x
+        applyScrollOffset(originX, redraw: true)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard isScrollable else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        let shifted = event.modifierFlags.contains(.shift)
+        // Horizontal trackpad gestures and horizontal wheels are native scroll
+        // events for the inner scroll view. Shift + vertical wheel is mapped.
+        if abs(dx) > abs(dy) && abs(dx) > 0 {
+            scrollView.scrollWheel(with: event)
+            return
+        }
+        if shifted && abs(dy) > 0 {
+            let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1.0 : 14.0
+            let delta = (dx != 0 ? dx : dy) * scale
+            let direction: CGFloat = event.isDirectionInvertedFromDevice ? -1 : 1
+            // Wheel toward the user advances toward later dates (larger offset).
+            setScrollOffset(scrollOffset - delta * direction, redraw: true)
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
+    private func updateScrollAccessibilityIfNeeded() {
+        guard isScrollable != lastScrollableFlag else { return }
+        lastScrollableFlag = isScrollable
+        if isScrollable {
+            let earlier = NSAccessibilityCustomAction(name: "Scroll to earlier dates", target: self, selector: #selector(accessibilityScrollEarlier))
+            let later = NSAccessibilityCustomAction(name: "Scroll to later dates", target: self, selector: #selector(accessibilityScrollLater))
+            setAccessibilityCustomActions([earlier, later])
+        } else {
+            setAccessibilityCustomActions(nil)
+        }
+    }
+
+    @objc func accessibilityScrollEarlier() -> Bool {
+        guard isScrollable else { return false }
+        let step = max(contentSlotWidth, geometryPlotWidth * 0.6)
+        setScrollOffset(scrollOffset - step, redraw: true)
+        return true
+    }
+
+    @objc func accessibilityScrollLater() -> Bool {
+        guard isScrollable else { return false }
+        let step = max(contentSlotWidth, geometryPlotWidth * 0.6)
+        setScrollOffset(scrollOffset + step, redraw: true)
+        return true
     }
 
     private var shouldAnimateTransitions: Bool {
@@ -496,6 +777,21 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         guard resolved != selectedIndex || resolvedKey != selectedKey else { return }
         selectedIndex = resolved
         selectedKey = resolvedKey
+        if let resolved {
+            if geometryPlotWidth > 0 {
+                let target = ChartScrollMetrics.revealOffset(
+                    forBucket: resolved,
+                    currentOffset: scrollOffset,
+                    bucketCount: series.count,
+                    plotWidth: geometryPlotWidth
+                )
+                if abs(target - scrollOffset) > 0.001 {
+                    applyScrollOffset(target, redraw: false)
+                }
+            } else {
+                pendingScrollIntent = .revealSelection
+            }
+        }
         updateAccessibilityValue()
         requestRedraw()
         if notify {
@@ -527,11 +823,13 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     override func mouseMoved(with event: NSEvent) {
         guard !suspendHover else { return }
         let pt = convert(event.locationInWindow, from: nil)
+        lastMousePoint = pt
         let hit = hitTestBarIndex(at: pt)
         setHoveredIndex(hit)
     }
 
     override func mouseExited(with event: NSEvent) {
+        lastMousePoint = nil
         setHoveredIndex(nil)
     }
 
@@ -542,6 +840,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             return
         }
         let pt = convert(event.locationInWindow, from: nil)
+        lastMousePoint = pt
         guard let hit = hitTestBarIndex(at: pt) else { return }
         if selectedIndex == hit {
             setSelectedIndex(nil, notify: true)
@@ -592,7 +891,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         }
     }
 
-    private func hitTestBarIndex(at point: CGPoint) -> Int? {
+    func hitTestBarIndex(at point: CGPoint) -> Int? {
         let rect = plotRect
         guard !series.isEmpty,
               rect.width > 0,
@@ -602,12 +901,42 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
               point.y <= rect.maxY else {
             return nil
         }
+        let slot = contentSlotWidth > 0 ? contentSlotWidth : rect.width / CGFloat(series.count)
+        let totalWidth = CGFloat(series.count) * slot
         return Self.bucketIndex(
             atX: point.x,
-            minX: rect.minX,
-            width: rect.width,
+            minX: rect.minX - scrollOffset,
+            width: totalWidth,
             count: series.count
         )
+    }
+
+    /// Re-maps hover to the pointer after the content scrolls beneath it.
+    private func refreshHoverAfterScroll() {
+        guard !suspendHover else {
+            if hoveredIndex != nil {
+                hoveredIndex = nil
+                tooltipView.isHidden = true
+                onHoverChanged?(nil)
+            }
+            return
+        }
+        guard let pt = lastMousePoint else {
+            // Programmatic hover (previews/tests) stays pinned to its bucket;
+            // it only hides if that bucket scrolls out of the viewport.
+            updateTooltipContent()
+            positionTooltip()
+            return
+        }
+        let hit = hitTestBarIndex(at: pt)
+        if hit != hoveredIndex {
+            hoveredIndex = hit
+            updateTooltipContent()
+            onHoverChanged?(hit)
+        } else {
+            updateTooltipContent()
+        }
+        positionTooltip()
     }
 
     /// Maps a horizontal plot coordinate to the hovered bucket slot.
@@ -649,6 +978,17 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
     private func xTickIndices() -> [Int] {
         guard !series.isEmpty else { return [] }
+        if isScrollable {
+            if granularity == .day && range == .days7 {
+                return Array(0..<series.count)
+            }
+            return ChartScrollMetrics.visibleTickIndices(
+                bucketCount: series.count,
+                plotWidth: geometryPlotWidth,
+                offset: scrollOffset,
+                slot: contentSlotWidth
+            )
+        }
         if granularity == .day {
             switch range {
             case .days7:
@@ -681,26 +1021,37 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         return indices.filter { $0 >= 0 && $0 < series.count && seen.insert($0).inserted }
     }
 
+    private func xTickTexts(for indices: [Int]) -> [String] {
+        let weekdays = granularity == .day && range == .days7
+        return indices.map { idx in
+            guard series.indices.contains(idx) else { return "" }
+            let pt = series[idx]
+            return weekdays ? pt.weekdayLabel : pt.shortLabel
+        }
+    }
+
     private func rebuildAxisLabels() {
         cachedYTicks = yTickValues()
         cachedXIndices = xTickIndices()
         let yTexts = cachedYTicks.map { tick in
             tick <= 0.5 ? "0" : "\(Int(tick.rounded()))m"
         }
-        let weekdays = granularity == .day && range == .days7
-        let xTexts = cachedXIndices.map { idx in
-            let pt = series[idx]
-            return weekdays ? pt.weekdayLabel : pt.shortLabel
-        }
-        syncTickLabels(&yTickLabels, texts: yTexts, font: yTickFont, alignment: .right)
-        syncTickLabels(&xTickLabels, texts: xTexts, font: xTickFont, alignment: .center)
+        syncTickLabels(&yTickLabels, texts: yTexts, font: yTickFont, alignment: .right, parent: self)
+        syncTickLabels(
+            &xTickLabels,
+            texts: xTickTexts(for: cachedXIndices),
+            font: xTickFont,
+            alignment: .center,
+            parent: xAxisClipView
+        )
     }
 
     private func syncTickLabels(
         _ labels: inout [NSTextField],
         texts: [String],
         font: NSFont,
-        alignment: NSTextAlignment
+        alignment: NSTextAlignment,
+        parent: NSView
     ) {
         while labels.count > texts.count {
             labels.removeLast().removeFromSuperview()
@@ -710,7 +1061,11 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             label.font = font
             label.textColor = Theme.textTertiary
             label.alignment = alignment
-            addSubview(label, positioned: .below, relativeTo: tooltipView)
+            if parent === self {
+                addSubview(label, positioned: .below, relativeTo: tooltipView)
+            } else {
+                parent.addSubview(label)
+            }
             labels.append(label)
         }
         for (index, text) in texts.enumerated() {
@@ -740,24 +1095,49 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             }
         }
 
-        let xIndices = cachedXIndices
+        let axisY = rect.maxY + 7
+        let clipFrame = CGRect(
+            x: rect.minX,
+            y: axisY,
+            width: rect.width,
+            height: max(0, bounds.height - axisY)
+        )
+        if xAxisClipView.frame != clipFrame {
+            xAxisClipView.frame = clipFrame
+        }
+
         guard !series.isEmpty else { return }
+        // Keep the visible date label pool in sync with scroll offset/size.
+        let desired = xTickIndices()
+        if desired != cachedXIndices {
+            cachedXIndices = desired
+            syncTickLabels(
+                &xTickLabels,
+                texts: xTickTexts(for: desired),
+                font: xTickFont,
+                alignment: .center,
+                parent: xAxisClipView
+            )
+        }
+        let xIndices = cachedXIndices
         let weekdays = granularity == .day && range == .days7
-        let slotWidth = rect.width / CGFloat(series.count)
+        let slotW = contentSlotWidth > 0 ? contentSlotWidth : rect.width / CGFloat(series.count)
+        let contentW = contentWidth > 0 ? contentWidth : rect.width
         for (i, label) in xTickLabels.enumerated() where i < xIndices.count {
             let dataIdx = xIndices[i]
-            let centerX = rect.minX + (CGFloat(dataIdx) + 0.5) * slotWidth
+            guard series.indices.contains(dataIdx) else { continue }
+            let centerContentX = (CGFloat(dataIdx) + 0.5) * slotW
             let size = label.frame.size
             let x: CGFloat
             let alignment: NSTextAlignment
-            if !weekdays && i == 0 {
-                x = rect.minX
+            if !weekdays && dataIdx == 0 {
+                x = -scrollOffset
                 alignment = .left
-            } else if !weekdays && i == xIndices.count - 1 {
-                x = rect.maxX - size.width
+            } else if !weekdays && dataIdx == series.count - 1 {
+                x = contentW - scrollOffset - size.width
                 alignment = .right
             } else {
-                x = centerX - size.width * 0.5
+                x = centerContentX - scrollOffset - size.width * 0.5
                 alignment = .center
             }
             if label.alignment != alignment {
@@ -765,20 +1145,36 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             }
             let frame = CGRect(
                 x: x,
-                y: rect.maxY + 7,
+                y: 0,
                 width: size.width,
                 height: size.height
             )
             if label.frame != frame {
                 label.frame = frame
             }
+            if isScrollable {
+                let hidden = x < -0.5 || x + size.width > clipFrame.width + 0.5
+                if label.isHidden != hidden {
+                    label.isHidden = hidden
+                }
+            } else if label.isHidden {
+                label.isHidden = false
+            }
         }
     }
 
     // MARK: - Tooltip
 
+    private func isSlotVisible(_ idx: Int) -> Bool {
+        let rect = plotRect
+        guard rect.width > 0 else { return false }
+        let slot = contentSlotWidth > 0 ? contentSlotWidth : rect.width / CGFloat(max(series.count, 1))
+        let center = (CGFloat(idx) + 0.5) * slot
+        return center >= scrollOffset && center <= scrollOffset + rect.width
+    }
+
     private func updateTooltipContent() {
-        guard let idx = hoveredIndex, idx >= 0, idx < series.count else {
+        guard let idx = hoveredIndex, idx >= 0, idx < series.count, isSlotVisible(idx) else {
             tooltipView.isHidden = true
             return
         }
@@ -795,8 +1191,8 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         }
         let rect = plotRect
         guard rect.width > 0 else { return }
-        let slotWidth = rect.width / CGFloat(series.count)
-        let barCenterX = rect.minX + (CGFloat(idx) + 0.5) * slotWidth
+        let slotWidth = contentSlotWidth > 0 ? contentSlotWidth : rect.width / CGFloat(series.count)
+        let barCenterX = rect.minX + (CGFloat(idx) + 0.5) * slotWidth - scrollOffset
         let tipSize = tooltipView.preferredSize
         let margin: CGFloat = 12
         let placeLeft = (barCenterX + margin + tipSize.width) > (bounds.width - 4)
@@ -906,6 +1302,11 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         let rect = plotRect
         let yTicks = cachedYTicks.isEmpty ? yTickValues() : cachedYTicks
         let transitionSample = activeTransition?.sample(at: CACurrentMediaTime())
+        let barCount = series.count
+        let slotW = contentSlotWidth > 0 ? contentSlotWidth : (barCount > 0 ? rect.width / CGFloat(barCount) : 0)
+        let offset = scrollOffset
+        let visibleLeft = offset
+        let visibleRight = offset + rect.width
 
         // Build rect instances: gridlines, baseline, selection/hover column bands, dashed average line.
         reusableRects.removeAll(keepingCapacity: true)
@@ -927,41 +1328,46 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         let activeSelected = (granularity == .day) ? selectedIndex : nil
 
         // Persistent selection column band + baseline accent underline (independent from hover).
-        if let sIdx = activeSelected, sIdx >= 0, sIdx < series.count, rect.width > 0 {
-            let slotW = rect.width / CGFloat(series.count)
-            let colX = rect.minX + CGFloat(sIdx) * slotW
-            reusableRects.append(RectInstance(
-                rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
-                color: palette.selectedBandColor,
-                params: SIMD4<Float>(0, 0, 4, 0)
-            ))
-            reusableRects.append(RectInstance(
-                rect: SIMD4<Float>(Float(colX + 1), Float(rect.maxY - 1.5), Float(max(2, slotW - 2)), 2.5),
-                color: palette.selectedIndicatorColor,
-                params: SIMD4<Float>(0, 0, 1.25, 0)
-            ))
+        if let sIdx = activeSelected, sIdx >= 0, sIdx < series.count, rect.width > 0, slotW > 0 {
+            let colLeft = CGFloat(sIdx) * slotW
+            if colLeft + slotW >= visibleLeft && colLeft <= visibleRight {
+                let colX = rect.minX + colLeft - offset
+                reusableRects.append(RectInstance(
+                    rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
+                    color: palette.selectedBandColor,
+                    params: SIMD4<Float>(0, 0, 4, 0)
+                ))
+                reusableRects.append(RectInstance(
+                    rect: SIMD4<Float>(Float(colX + 1), Float(rect.maxY - 1.5), Float(max(2, slotW - 2)), 2.5),
+                    color: palette.selectedIndicatorColor,
+                    params: SIMD4<Float>(0, 0, 1.25, 0)
+                ))
+            }
         }
 
         // Hover vertical soft band behind the hovered bar (skipped only if same slot as selected).
-        if let hIdx = hoveredIndex, hIdx >= 0, hIdx < series.count, hIdx != activeSelected, rect.width > 0 {
-            let slotW = rect.width / CGFloat(series.count)
-            let colX = rect.minX + CGFloat(hIdx) * slotW
-            reusableRects.append(RectInstance(
-                rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
-                color: palette.hoverBandColor,
-                params: SIMD4<Float>(0, 0, 4, 0)
-            ))
+        if let hIdx = hoveredIndex, hIdx >= 0, hIdx < series.count, hIdx != activeSelected, rect.width > 0, slotW > 0 {
+            let colLeft = CGFloat(hIdx) * slotW
+            if colLeft + slotW >= visibleLeft && colLeft <= visibleRight {
+                let colX = rect.minX + colLeft - offset
+                reusableRects.append(RectInstance(
+                    rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
+                    color: palette.hoverBandColor,
+                    params: SIMD4<Float>(0, 0, 4, 0)
+                ))
+            }
         }
 
-        // Build bar instances.
-        let barCount = series.count
+        // Build bar instances (visible viewport window only for long series).
         reusableBars.removeAll(keepingCapacity: true)
-        if reusableBars.capacity < barCount {
-            reusableBars.reserveCapacity(barCount)
-        }
 
-        if barCount > 0 && rect.width > 0 && rect.height > 0 {
-            let slotW = rect.width / CGFloat(barCount)
+        if barCount > 0 && rect.width > 0 && rect.height > 0 && slotW > 0 {
+            let firstVisible = max(0, Int(floor(visibleLeft / slotW)) - 1)
+            let lastVisibleExclusive = min(barCount, Int(ceil(visibleRight / slotW)) + 1)
+            let visibleCount = max(0, lastVisibleExclusive - firstVisible)
+            if reusableBars.capacity < visibleCount {
+                reusableBars.reserveCapacity(visibleCount)
+            }
             let ratio: CGFloat
             switch granularity {
             case .month: ratio = 0.54
@@ -978,15 +1384,17 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let topRadius: Float = (granularity == .day && range == .days90) ? 2.5 : (granularity == .day ? 4.5 : 3.5)
             let hasHover = hoveredIndex != nil
             let hasSelection = activeSelected != nil
-            let peakMs = series.map(\.milliseconds).max() ?? 0
+            let peakMs = cachedPeakMilliseconds
 
             let axisMilliseconds = yAxisUpperBound * 60_000.0
-            for (idx, pt) in series.enumerated() {
+            if visibleCount > 0 {
+            for idx in firstVisible..<lastVisibleExclusive {
+                let pt = series[idx]
                 let displayedMilliseconds = transitionSample?.milliseconds[idx] ?? Double(pt.milliseconds)
                 guard displayedMilliseconds > 0 else { continue }
                 let frac = CGFloat(displayedMilliseconds / axisMilliseconds)
                 let h = max(2.0, frac * rect.height)
-                let x = rect.minX + (CGFloat(idx) + 0.5) * slotW - barW * 0.5
+                let x = rect.minX + (CGFloat(idx) + 0.5) * slotW - barW * 0.5 - offset
                 let y = rect.maxY - h
                 let isHovered = (hoveredIndex == idx)
                 let isSelected = (activeSelected == idx)
@@ -1029,6 +1437,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
                     bottomColor: botCol,
                     params: SIMD4<Float>(topRadius, alpha, (isHovered || isSelected) ? 1.0 : 0.0, 0.0)
                 ))
+            }
             }
         }
 
