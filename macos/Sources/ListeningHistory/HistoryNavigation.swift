@@ -376,6 +376,11 @@ final class HistoryNavigation: NSView {
     static let expandedWidth: CGFloat = 192
     static let collapsedWidth: CGFloat = 56
     static let sectionTitles = HistorySection.allCases.map(\.title)
+    private static let overviewSections: [HistorySection] = [.overview]
+    private static let librarySections: [HistorySection] = [.songs, .library]
+    private static let analyticsSections: [HistorySection] = [
+        .years, .eras, .insights, .replay, .statistics, .discovery
+    ]
 
     private(set) var currentSection: HistorySection = .overview
     private(set) var isSidebarCollapsed = false
@@ -389,8 +394,10 @@ final class HistoryNavigation: NSView {
     let collapseButton = NSButton()
     private let brandBadge = BrandBadgeView()
     private let brandTitle = NSTextField(labelWithString: "Listening")
+    private let overviewHeader = NSTextField(labelWithString: "")
     private let libraryHeader = NSTextField(labelWithString: "")
-    private let exploreHeader = NSTextField(labelWithString: "")
+    private let analyticsHeader = NSTextField(labelWithString: "")
+    private var sectionHeaders: [NSTextField] { [overviewHeader, libraryHeader, analyticsHeader] }
     private let rightRule = HairlineView(axis: .vertical, color: Theme.hairline)
     private let backdrop = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
@@ -472,28 +479,23 @@ final class HistoryNavigation: NSView {
         collapseButton.action = #selector(toggleSidebarAction)
         collapseButton.translatesAutoresizingMaskIntoConstraints = false
 
-        func makeHeader(_ text: String) -> NSAttributedString {
-            NSAttributedString(string: text, attributes: [
-                .font: FontSupport.system(size: 9.5, weight: .semibold),
-                .foregroundColor: Theme.textTertiary,
-                .kern: 0.85
-            ])
+        overviewHeader.attributedStringValue = Self.headerString("OVERVIEW")
+        libraryHeader.attributedStringValue = Self.headerString("LIBRARY")
+        analyticsHeader.attributedStringValue = Self.headerString("ANALYTICS")
+
+        func makeStack() -> NSStackView {
+            let stack = NSStackView()
+            stack.orientation = .vertical
+            stack.alignment = .width
+            stack.spacing = 2
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            return stack
         }
-        libraryHeader.attributedStringValue = makeHeader("LIBRARY")
-        exploreHeader.attributedStringValue = makeHeader("EXPLORE")
+        let overviewStack = makeStack()
+        let libraryStack = makeStack()
+        let analyticsStack = makeStack()
 
-        let libraryStack = NSStackView()
-        libraryStack.orientation = .vertical
-        libraryStack.alignment = .width
-        libraryStack.spacing = 2
-        libraryStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let exploreStack = NSStackView()
-        exploreStack.orientation = .vertical
-        exploreStack.alignment = .width
-        exploreStack.spacing = 2
-        exploreStack.translatesAutoresizingMaskIntoConstraints = false
-
+        var buttonsBySection: [HistorySection: SidebarItemButton] = [:]
         for section in HistorySection.allCases {
             let button = SidebarItemButton(section: section)
             button.target = self
@@ -509,14 +511,18 @@ final class HistoryNavigation: NSView {
             }
             button.isSelectedItem = (section == .overview)
             sectionButtons.append(button)
-            if section.isDashboard {
-                libraryStack.addArrangedSubview(button)
-                button.widthAnchor.constraint(equalTo: libraryStack.widthAnchor).isActive = true
-            } else {
-                exploreStack.addArrangedSubview(button)
-                button.widthAnchor.constraint(equalTo: exploreStack.widthAnchor).isActive = true
+            buttonsBySection[section] = button
+        }
+        func add(_ sections: [HistorySection], to stack: NSStackView) {
+            for section in sections {
+                guard let button = buttonsBySection[section] else { continue }
+                stack.addArrangedSubview(button)
+                button.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             }
         }
+        add(Self.overviewSections, to: overviewStack)
+        add(Self.librarySections, to: libraryStack)
+        add(Self.analyticsSections, to: analyticsStack)
 
         // Artist combobox configured here; placed into detail utility strip by controller.
         artist.placeholderString = ""
@@ -541,16 +547,17 @@ final class HistoryNavigation: NSView {
         previews.spacing = 10
         previews.isHidden = true
 
-        libraryHeader.translatesAutoresizingMaskIntoConstraints = false
-        exploreHeader.translatesAutoresizingMaskIntoConstraints = false
+        for header in sectionHeaders { header.translatesAutoresizingMaskIntoConstraints = false }
 
         addSubview(brandBadge)
         addSubview(brandTitle)
         addSubview(collapseButton)
+        addSubview(overviewHeader)
+        addSubview(overviewStack)
         addSubview(libraryHeader)
         addSubview(libraryStack)
-        addSubview(exploreHeader)
-        addSubview(exploreStack)
+        addSubview(analyticsHeader)
+        addSubview(analyticsStack)
         addSubview(rightRule)
 
         let cTrailing = collapseButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10)
@@ -578,19 +585,26 @@ final class HistoryNavigation: NSView {
             collapseButton.widthAnchor.constraint(equalToConstant: 26),
             collapseButton.heightAnchor.constraint(equalToConstant: 26),
 
+            overviewHeader.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            overviewHeader.topAnchor.constraint(equalTo: brandBadge.bottomAnchor, constant: 22),
+
+            overviewStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            overviewStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            overviewStack.topAnchor.constraint(equalTo: overviewHeader.bottomAnchor, constant: 6),
+
             libraryHeader.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            libraryHeader.topAnchor.constraint(equalTo: brandBadge.bottomAnchor, constant: 22),
+            libraryHeader.topAnchor.constraint(equalTo: overviewStack.bottomAnchor, constant: 22),
 
             libraryStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
             libraryStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
             libraryStack.topAnchor.constraint(equalTo: libraryHeader.bottomAnchor, constant: 6),
 
-            exploreHeader.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            exploreHeader.topAnchor.constraint(equalTo: libraryStack.bottomAnchor, constant: 22),
+            analyticsHeader.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            analyticsHeader.topAnchor.constraint(equalTo: libraryStack.bottomAnchor, constant: 22),
 
-            exploreStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            exploreStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
-            exploreStack.topAnchor.constraint(equalTo: exploreHeader.bottomAnchor, constant: 6),
+            analyticsStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            analyticsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            analyticsStack.topAnchor.constraint(equalTo: analyticsHeader.bottomAnchor, constant: 6),
 
             rightRule.trailingAnchor.constraint(equalTo: trailingAnchor),
             rightRule.topAnchor.constraint(equalTo: topAnchor),
@@ -600,20 +614,21 @@ final class HistoryNavigation: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private static func headerString(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [
+            .font: FontSupport.system(size: 9.5, weight: .semibold),
+            .foregroundColor: Theme.textTertiary,
+            .kern: 0.85
+        ])
+    }
+
     func refreshAppearance() {
         setLayerBackground(Theme.sidebar)
         collapseButton.contentTintColor = Theme.textSecondary
         brandTitle.textColor = Theme.textPrimary
-        libraryHeader.attributedStringValue = NSAttributedString(string: "LIBRARY", attributes: [
-            .font: FontSupport.system(size: 9.5, weight: .semibold),
-            .foregroundColor: Theme.textTertiary,
-            .kern: 0.85
-        ])
-        exploreHeader.attributedStringValue = NSAttributedString(string: "EXPLORE", attributes: [
-            .font: FontSupport.system(size: 9.5, weight: .semibold),
-            .foregroundColor: Theme.textTertiary,
-            .kern: 0.85
-        ])
+        overviewHeader.attributedStringValue = Self.headerString("OVERVIEW")
+        libraryHeader.attributedStringValue = Self.headerString("LIBRARY")
+        analyticsHeader.attributedStringValue = Self.headerString("ANALYTICS")
         for button in sectionButtons { button.refreshAppearance() }
         artist.refreshAppearance()
     }
@@ -653,10 +668,10 @@ final class HistoryNavigation: NSView {
         func applyCollapsedState() {
             self.brandBadge.isHidden = true
             self.brandTitle.isHidden = true
-            self.libraryHeader.isHidden = true
-            self.exploreHeader.isHidden = true
-            self.libraryHeader.alphaValue = 0
-            self.exploreHeader.alphaValue = 0
+            for header in self.sectionHeaders {
+                header.isHidden = true
+                header.alphaValue = 0
+            }
             self.brandTitleLeadingConstraint?.isActive = false
             self.brandTitleTrailingConstraint?.isActive = false
             self.collapseTrailingConstraint?.isActive = false
@@ -668,10 +683,10 @@ final class HistoryNavigation: NSView {
         func applyExpandedState() {
             self.brandBadge.isHidden = false
             self.brandTitle.isHidden = false
-            self.libraryHeader.isHidden = false
-            self.exploreHeader.isHidden = false
-            self.libraryHeader.alphaValue = 1
-            self.exploreHeader.alphaValue = 1
+            for header in self.sectionHeaders {
+                header.isHidden = false
+                header.alphaValue = 1
+            }
             self.collapseCenterXConstraint?.isActive = false
             self.collapseTrailingConstraint?.isActive = true
             self.brandTitleLeadingConstraint?.isActive = true
@@ -699,10 +714,10 @@ final class HistoryNavigation: NSView {
         } else {
             if shouldAnimate {
                 brandBadge.isHidden = false
-                libraryHeader.isHidden = true
-                exploreHeader.isHidden = true
-                libraryHeader.alphaValue = 0
-                exploreHeader.alphaValue = 0
+                for header in sectionHeaders {
+                    header.isHidden = true
+                    header.alphaValue = 0
+                }
                 sidebarSettler.animate(
                     duration: Motion.standard,
                     curve: .standard,

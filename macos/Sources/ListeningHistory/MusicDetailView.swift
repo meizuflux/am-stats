@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 // MARK: - Explicit Songs destination action
 
@@ -63,6 +64,101 @@ final class MusicLinkButton: NSButton {
     }
 }
 
+// MARK: - Share bar
+
+/// Thin capsule meter used by bento list rows. The track stays muted while the
+/// fill uses the iris-violet accent tokens.
+private final class BentoShareBarView: NSView {
+    private let fraction: Double
+    private let fillColor: NSColor
+    private let fillView = NSView()
+
+    init(fraction: Double, fillColor: NSColor) {
+        self.fraction = max(0, min(1, fraction))
+        self.fillColor = fillColor
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        fillView.wantsLayer = true
+        fillView.layer?.cornerCurve = .continuous
+        addSubview(fillView)
+        refreshAppearance()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func refreshAppearance() {
+        layer?.backgroundColor = resolvedCGColor(InsightPalette.violetSoft)
+        fillView.layer?.backgroundColor = resolvedCGColor(fillColor)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let radius = bounds.height / 2
+        layer?.cornerRadius = radius
+        fillView.layer?.cornerRadius = radius
+        fillView.frame = CGRect(
+            x: 0,
+            y: 0,
+            width: bounds.width * CGFloat(fraction),
+            height: bounds.height
+        )
+    }
+}
+
+// MARK: - Hero ambient wash
+
+/// Quiet iris-violet wash behind the hero identity, clipped to the card radius.
+private final class HeroAmbientWashView: NSView {
+    private let gradient = CAGradientLayer()
+
+    init(cornerRadius: CGFloat) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        layer?.cornerRadius = cornerRadius
+        layer?.masksToBounds = true
+        gradient.type = .radial
+        gradient.startPoint = CGPoint(x: 0.0, y: 1.0)
+        gradient.endPoint = CGPoint(x: 1.0, y: 0.0)
+        gradient.locations = [0, 0.55, 1]
+        layer?.addSublayer(gradient)
+        refreshAppearance()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func refreshAppearance() {
+        gradient.colors = [
+            resolvedCGColor(Theme.raspberry.withAlphaComponent(0.22)),
+            resolvedCGColor(Theme.raspberry.withAlphaComponent(0.08)),
+            resolvedCGColor(NSColor.clear)
+        ]
+        gradient.frame = bounds
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        gradient.frame = bounds
+    }
+}
+
+private struct RankedRowArtwork {
+    let id: String?
+    let title: String?
+    let artist: String?
+    let album: String?
+}
+
 // MARK: - Detail view
 
 /// Cohesive all-history detail surface for artist, album and song routes.
@@ -89,6 +185,10 @@ final class MusicDetailView: NSView {
     let coverageNoteLabel = NSTextField(wrappingLabelWithString: MusicDetailIndex.scopeNote)
     let songDetailView = SongDetailView()
     let sectionsStack = NSStackView()
+    private let heroCard = InsightSurfaceView()
+    private let heroWash = HeroAmbientWashView(cornerRadius: 15)
+    private let heroPillsStack = NSStackView()
+    private let kpiRow = NSStackView()
 
     var onBack: (() -> Void)?
     var onNavigate: ((MusicRoute) -> Void)?
@@ -232,6 +332,40 @@ final class MusicDetailView: NSView {
         topRow.spacing = 10
         topRow.translatesAutoresizingMaskIntoConstraints = false
 
+        // Hero bento surface: breadcrumb, artwork/identity, verified pills, actions
+        heroCard.cornerRadius = 16
+        heroCard.fillColor = InsightPalette.surface
+        heroCard.borderColor = InsightPalette.borderSubtle
+        heroCard.borderWidth = 1
+        heroCard.shadowOpacity = 0
+        heroCard.translatesAutoresizingMaskIntoConstraints = false
+        heroCard.setAccessibilityRole(.group)
+        heroCard.setAccessibilityLabel("Detail summary")
+
+        heroCard.addSubview(heroWash)
+        NSLayoutConstraint.activate([
+            heroWash.leadingAnchor.constraint(equalTo: heroCard.leadingAnchor),
+            heroWash.trailingAnchor.constraint(equalTo: heroCard.trailingAnchor),
+            heroWash.topAnchor.constraint(equalTo: heroCard.topAnchor),
+            heroWash.bottomAnchor.constraint(equalTo: heroCard.bottomAnchor)
+        ])
+
+        let heroStack = NSStackView()
+        heroStack.orientation = .vertical
+        heroStack.alignment = .leading
+        heroStack.spacing = 12
+        heroStack.translatesAutoresizingMaskIntoConstraints = false
+        heroCard.addSubview(heroStack)
+        NSLayoutConstraint.activate([
+            heroStack.leadingAnchor.constraint(equalTo: heroCard.leadingAnchor, constant: 20),
+            heroStack.trailingAnchor.constraint(equalTo: heroCard.trailingAnchor, constant: -20),
+            heroStack.topAnchor.constraint(equalTo: heroCard.topAnchor, constant: 16),
+            heroStack.bottomAnchor.constraint(equalTo: heroCard.bottomAnchor, constant: -16)
+        ])
+
+        heroStack.addArrangedSubview(topRow)
+        topRow.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true
+
         // Identity header: cover + title + subtitle
         identityRow.translatesAutoresizingMaskIntoConstraints = false
         cover.translatesAutoresizingMaskIntoConstraints = false
@@ -286,11 +420,27 @@ final class MusicDetailView: NSView {
         hugTitle.priority = .init(748)
         hugTitle.isActive = true
 
+        heroStack.addArrangedSubview(identityRow)
+        identityRow.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true
+
+        heroPillsStack.orientation = .horizontal
+        heroPillsStack.alignment = .centerY
+        heroPillsStack.spacing = 8
+        heroPillsStack.translatesAutoresizingMaskIntoConstraints = false
+        heroPillsStack.isHidden = true
+        heroStack.addArrangedSubview(heroPillsStack)
+        let pillsTrailing = heroPillsStack.trailingAnchor.constraint(lessThanOrEqualTo: heroStack.trailingAnchor)
+        pillsTrailing.priority = .init(999)
+        pillsTrailing.isActive = true
+
         // Action links
         actionRow.orientation = .horizontal
         actionRow.alignment = .centerY
         actionRow.spacing = 14
         actionRow.translatesAutoresizingMaskIntoConstraints = false
+        actionRow.isHidden = true
+        heroStack.addArrangedSubview(actionRow)
+        actionRow.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true
 
         // Notes / disclosures
         notesLabel.font = InsightType.system(11.5, .regular)
@@ -340,12 +490,20 @@ final class MusicDetailView: NSView {
         sectionsStack.spacing = 12
         sectionsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [topRow, identityRow, actionRow, songDetailView, notesLabel, scopeBox, sectionsStack] {
+        // KPI strip: four equal-width metric cards
+        kpiRow.orientation = .horizontal
+        kpiRow.alignment = .top
+        kpiRow.distribution = .fillEqually
+        kpiRow.spacing = 12
+        kpiRow.translatesAutoresizingMaskIntoConstraints = false
+        kpiRow.isHidden = true
+
+        for view in [heroCard, kpiRow, songDetailView, notesLabel, scopeBox, sectionsStack] {
             contentStack.addArrangedSubview(view)
         }
         NSLayoutConstraint.activate([
-            identityRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            actionRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            heroCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            kpiRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             songDetailView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             notesLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             scopeBox.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
@@ -412,11 +570,23 @@ final class MusicDetailView: NSView {
             sectionsStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
+        for view in heroPillsStack.arrangedSubviews {
+            heroPillsStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for view in kpiRow.arrangedSubviews {
+            kpiRow.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        actionRow.isHidden = true
+        heroPillsStack.isHidden = true
+        kpiRow.isHidden = true
         navigationButtons.removeAll()
         candidateButtons.removeAll()
         actionButtons.removeAll()
         identityRow.isHidden = false
         cover.isHidden = false
+        cover.cornerStyle = .rounded(radius: 10)
         cover.display(using: nil)
         cover.monogram = ""
         cover.toolTip = nil
@@ -515,11 +685,14 @@ final class MusicDetailView: NSView {
     // MARK: Artist page
 
     private func renderArtist(_ page: MusicArtistPage) {
-        setEyebrow("Artist")
+        setEyebrow("Artists › \(page.name)")
         titleLabel.stringValue = page.name
         titleLabel.toolTip = page.name
+        let activity = page.dashboardStatus == .available ? page.playActivity : nil
+        let songs = page.songsStatus == .available ? page.songs : []
+        let albums = page.daysStatus == .available ? page.albums : []
         let activityText: String
-        if let activity = page.playActivity {
+        if let activity {
             activityText = "\(FormatSupport.formatDuration(milliseconds: activity.creditedMilliseconds)) credited Play Activity"
         } else {
             activityText = "Play Activity unavailable"
@@ -528,6 +701,7 @@ final class MusicDetailView: NSView {
 
         // Representative artwork preference: most-played resolved song, then an
         // observed album cover, then placeholder. Never used for identity.
+        cover.cornerStyle = .circular
         if let representative = page.songs.first {
             let artistName = representative.artist ?? page.name
             cover.display(using: covers, id: representative.id, title: representative.title, artist: artistName)
@@ -552,68 +726,62 @@ final class MusicDetailView: NSView {
             self?.onOpenSongs?(MusicSongsAction(songID: nil, query: page.name))
         }
         actionRow.addArrangedSubview(songsAction)
+        actionRow.isHidden = false
 
-        var cards: [NSView] = []
+        let songMilliseconds = songs.reduce(Int64(0)) { $0 + $1.totalMilliseconds }
+        let songPlays = songs.reduce(0) { $0 + $1.totalPlays }
+        let albumMilliseconds = albums.reduce(Int64(0)) { $0 + $1.observedMilliseconds }
 
-        // Play Activity card
-        var activityBody: [NSView] = []
-        if page.dashboardStatus != .available {
-            activityBody.append(stateLabel("Unavailable — dashboard.json could not be loaded."))
-        } else if let activity = page.playActivity {
-            activityBody.append(metricRow("Credited time", FormatSupport.formatDuration(milliseconds: activity.creditedMilliseconds)))
-            activityBody.append(metricRow("Active days", FormatSupport.groupedInteger(activity.activeDayCount)))
-            if let first = activity.firstDayISO, let last = activity.lastDayISO {
-                activityBody.append(metricRow("Observed span", "\(dateText(first)) – \(dateText(last))"))
-            }
-            if activity.topGenres.isEmpty {
-                activityBody.append(stateLabel("No genre credits recorded for this artist."))
+        // Hero pills: verified totals only
+        if let activity {
+            addPill("\(FormatSupport.formatDuration(milliseconds: activity.creditedMilliseconds)) credited", emphasized: true)
+        }
+        if !songs.isEmpty {
+            addPill("\(FormatSupport.groupedInteger(songPlays)) plays")
+        }
+        if let activity {
+            addPill("\(FormatSupport.groupedInteger(activity.activeDayCount)) active \(activity.activeDayCount == 1 ? "day" : "days")")
+        }
+        if heroPillsStack.arrangedSubviews.isEmpty {
+            addPill("No verified totals")
+        }
+
+        // 4-card KPI strip
+        let playtimeValue: String
+        let playtimeDetail: String
+        if let activity {
+            playtimeValue = FormatSupport.formatDuration(milliseconds: activity.creditedMilliseconds)
+            playtimeDetail = "credited Play Activity"
+        } else if !songs.isEmpty {
+            playtimeValue = FormatSupport.formatDuration(milliseconds: songMilliseconds)
+            playtimeDetail = "songs.json total"
+        } else {
+            playtimeValue = "—"
+            playtimeDetail = "unavailable"
+        }
+        let playsValue = songs.isEmpty ? "—" : FormatSupport.groupedInteger(songPlays)
+        let activeDaysValue = activity.map { FormatSupport.groupedInteger($0.activeDayCount) } ?? "—"
+        let firstValue: String
+        let firstDetail: String
+        if let first = activity?.firstDayISO {
+            firstValue = dateText(first)
+            if let last = activity?.lastDayISO {
+                firstDetail = "to \(dateText(last))"
             } else {
-                for genre in activity.topGenres.prefix(4) {
-                    let share = FormatSupport.formatWholePercent(genre.share)
-                    activityBody.append(metricRow(genre.name, "\(FormatSupport.formatDuration(milliseconds: genre.milliseconds)) · \(share)"))
-                }
-                if activity.hasUnknownGenreTime {
-                    activityBody.append(stateLabel("Some credited rows have no genre tag."))
-                }
+                firstDetail = "Play Activity"
             }
         } else {
-            activityBody.append(stateLabel("No credited Play Activity rows match this artist."))
+            firstValue = "—"
+            firstDetail = "unavailable"
         }
-        cards.append(card(
-            title: "Play Activity",
-            source: "dashboard.json · credited time and genres · all-history",
-            body: activityBody
-        ))
+        setKPIs([
+            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: playtimeDetail, toolTip: "All-history playtime"),
+            makeKPICard(title: "Total Plays", value: playsValue, detail: "songs.json sum", toolTip: "Sum of songs matched to this artist in songs.json"),
+            makeKPICard(title: "Active Days", value: activeDaysValue, detail: "Play Activity", toolTip: "Active days with credited Play Activity"),
+            makeKPICard(title: "First Listened", value: firstValue, detail: firstDetail, toolTip: "First credited Play Activity day")
+        ])
 
-        // Songs card
-        var songBody: [NSView] = []
-        if page.songsStatus != .available {
-            songBody.append(stateLabel("Unavailable — \(page.songsStatus.description(for: "songs.json")) Run `just songs` to generate song history."))
-        } else if page.songs.isEmpty {
-            songBody.append(stateLabel("No songs in songs.json credit this artist."))
-        } else {
-            let limit = 10
-            for song in page.songs.prefix(limit) {
-                let button = makeNavigationButton(
-                    title: song.title,
-                    accessibilityLabel: "Song \(song.title) by \(song.artist ?? "artist not listed")",
-                    route: song.route,
-                    identifier: "music-detail-song-\(song.id)"
-                )
-                let meta = metaLabel("\(song.totalPlays) plays · \(song.totalSkips) skips · \(FormatSupport.formatDuration(milliseconds: song.totalMilliseconds))")
-                songBody.append(linkRow(button: button, meta: meta))
-            }
-            if page.songs.count > limit {
-                songBody.append(stateLabel("Showing top \(limit) of \(page.songs.count) songs in songs.json."))
-            }
-        }
-        cards.append(card(
-            title: "Top songs",
-            source: "songs.json · Daily Tracks plays, skips and time",
-            body: songBody
-        ))
-
-        // Observed albums card
+        // Top Albums card
         var albumBody: [NSView] = []
         if page.daysStatus != .available {
             albumBody.append(stateLabel("Unavailable — \(page.daysStatus.description(for: "days.json")) Album credits need day-detail rows."))
@@ -621,7 +789,7 @@ final class MusicDetailView: NSView {
             albumBody.append(stateLabel("No album credits in days.json match this artist."))
         } else {
             let limit = 10
-            for album in page.albums.prefix(limit) {
+            for (index, album) in page.albums.prefix(limit).enumerated() {
                 let button = makeNavigationButton(
                     title: album.title,
                     accessibilityLabel: "Album \(album.title) by \(album.artist ?? "artist not credited")",
@@ -629,19 +797,111 @@ final class MusicDetailView: NSView {
                     identifier: "music-detail-album-\(album.title)"
                 )
                 let meta = metaLabel("\(FormatSupport.formatDuration(milliseconds: album.observedMilliseconds)) observed · \(album.observedDayCount) \(album.observedDayCount == 1 ? "day" : "days") · \(album.trackCount) \(album.trackCount == 1 ? "track" : "tracks")")
-                albumBody.append(linkRow(button: button, meta: meta))
+                let fraction = albumMilliseconds > 0
+                    ? min(1, max(0, Double(album.observedMilliseconds) / Double(albumMilliseconds)))
+                    : 0
+                albumBody.append(makeRankedRow(
+                    rank: index + 1,
+                    titleView: button,
+                    meta: meta,
+                    artwork: RankedRowArtwork(id: nil, title: album.title, artist: album.artist ?? page.name, album: album.title),
+                    shareFraction: fraction,
+                    color: InsightPalette.violet,
+                    shareToolTip: "Share of observed album time for this artist"
+                ))
             }
             if page.albums.count > limit {
                 albumBody.append(stateLabel("Showing top \(limit) of \(page.albums.count) observed albums."))
             }
         }
-        cards.append(card(
-            title: "Observed albums",
+
+        // Top Songs card
+        var songBody: [NSView] = []
+        if page.songsStatus != .available {
+            songBody.append(stateLabel("Unavailable — \(page.songsStatus.description(for: "songs.json")) Run `just songs` to generate song history."))
+        } else if page.songs.isEmpty {
+            songBody.append(stateLabel("No songs in songs.json credit this artist."))
+        } else {
+            let limit = 10
+            for (index, song) in page.songs.prefix(limit).enumerated() {
+                let button = makeNavigationButton(
+                    title: song.title,
+                    accessibilityLabel: "Song \(song.title) by \(song.artist ?? "artist not listed")",
+                    route: song.route,
+                    identifier: "music-detail-song-\(song.id)"
+                )
+                let meta = metaLabel("\(song.totalPlays) plays · \(song.totalSkips) skips · \(FormatSupport.formatDuration(milliseconds: song.totalMilliseconds))")
+                let fraction = songMilliseconds > 0
+                    ? min(1, max(0, Double(song.totalMilliseconds) / Double(songMilliseconds)))
+                    : 0
+                songBody.append(makeRankedRow(
+                    rank: index + 1,
+                    titleView: button,
+                    meta: meta,
+                    artwork: RankedRowArtwork(id: song.id, title: song.title, artist: song.artist ?? page.name, album: nil),
+                    shareFraction: fraction,
+                    color: Theme.raspberry,
+                    shareToolTip: "Share of songs.json time matched to this artist"
+                ))
+            }
+            if page.songs.count > limit {
+                songBody.append(stateLabel("Showing top \(limit) of \(page.songs.count) songs in songs.json."))
+            }
+        }
+
+        let albumsCard = makeBentoCard(
+            title: "Top Albums",
             source: "days.json · observed album + credited artist rows",
             body: albumBody
-        ))
+        )
+        let songsCard = makeBentoCard(
+            title: "Top Songs",
+            source: "songs.json · Daily Tracks plays, skips and time",
+            body: songBody
+        )
+        let columns = NSStackView(views: [albumsCard, songsCard])
+        columns.orientation = .horizontal
+        columns.alignment = .top
+        columns.distribution = .fillEqually
+        columns.spacing = 14
+        columns.translatesAutoresizingMaskIntoConstraints = false
+        appendFullWidth(columns, to: sectionsStack)
 
-        for view in cards { appendFullWidth(view, to: sectionsStack) }
+        // Listening summary card: credited activity, genres and coverage notes
+        var summaryBody: [NSView] = []
+        if page.dashboardStatus != .available {
+            summaryBody.append(stateLabel("Unavailable — dashboard.json could not be loaded."))
+        } else if let activity = page.playActivity {
+            summaryBody.append(metricRow("Credited time", FormatSupport.formatDuration(milliseconds: activity.creditedMilliseconds)))
+            summaryBody.append(metricRow("Active days", FormatSupport.groupedInteger(activity.activeDayCount)))
+            if let first = activity.firstDayISO, let last = activity.lastDayISO {
+                summaryBody.append(metricRow("Observed span", "\(dateText(first)) – \(dateText(last))"))
+            }
+            if activity.topGenres.isEmpty {
+                summaryBody.append(stateLabel("No genre credits recorded for this artist."))
+            } else {
+                for genre in activity.topGenres.prefix(4) {
+                    summaryBody.append(makeShareBarMetricRow(
+                        title: genre.name,
+                        value: FormatSupport.formatDuration(milliseconds: genre.milliseconds),
+                        fraction: genre.share,
+                        color: InsightPalette.violet
+                    ))
+                }
+                if activity.hasUnknownGenreTime {
+                    summaryBody.append(stateLabel("Some credited rows have no genre tag."))
+                }
+            }
+        } else {
+            summaryBody.append(stateLabel("No credited Play Activity rows match this artist."))
+        }
+        let summaryCard = makeBentoCard(
+            title: "Listening Summary",
+            source: "dashboard.json · credited time and genres · all-history",
+            body: summaryBody
+        )
+        appendFullWidth(summaryCard, to: sectionsStack)
+
         setNotes(page.notes)
         setAccessibilityLabel("Artist detail for \(page.name)")
     }
@@ -649,12 +909,13 @@ final class MusicDetailView: NSView {
     // MARK: Album page
 
     private func renderAlbum(_ page: MusicAlbumPage) {
-        setEyebrow("Album")
+        setEyebrow("Albums › \(page.title)")
         titleLabel.stringValue = page.title
         titleLabel.toolTip = page.title
         let artistText = page.artist ?? "Artist not credited"
         subtitleLabel.stringValue = "\(artistText) · \(FormatSupport.formatDuration(milliseconds: page.observedMilliseconds)) observed across \(page.observedDayCount) \(page.observedDayCount == 1 ? "day" : "days")"
 
+        cover.cornerStyle = .rounded(radius: 10)
         cover.display(using: covers, artist: page.artist, album: page.title)
         let coverMessage = "Album cover or representative artwork for \(page.title) · \(artistText)"
         cover.toolTip = coverMessage
@@ -679,33 +940,48 @@ final class MusicDetailView: NSView {
             self?.onOpenSongs?(MusicSongsAction(songID: nil, query: page.title))
         }
         actionRow.addArrangedSubview(songsAction)
+        actionRow.isHidden = false
 
-        // Observed coverage card
-        var coverageBody: [NSView] = []
-        coverageBody.append(metricRow("Observed time", FormatSupport.formatDuration(milliseconds: page.observedMilliseconds)))
-        coverageBody.append(metricRow("Observed days", FormatSupport.groupedInteger(page.observedDayCount)))
-        if !page.firstObservedDate.isEmpty, !page.lastObservedDate.isEmpty {
-            coverageBody.append(metricRow("Observed span", "\(dateText(page.firstObservedDate)) – \(dateText(page.lastObservedDate))"))
+        let playtimeValue = FormatSupport.formatDuration(milliseconds: page.observedMilliseconds)
+        let observedDaysValue = FormatSupport.groupedInteger(page.observedDayCount)
+        let playsKPI = kpiCounter(page.plays, noun: "play")
+        let firstObserved = page.firstObservedDate.isEmpty ? "—" : dateText(page.firstObservedDate)
+        let firstDetail: String
+        if !page.lastObservedDate.isEmpty {
+            firstDetail = "to \(dateText(page.lastObservedDate))"
+        } else if !page.firstObservedDate.isEmpty {
+            firstDetail = "days.json"
+        } else {
+            firstDetail = "unavailable"
         }
-        coverageBody.append(metricRow("Plays", counterText(page.plays, noun: "play")))
-        coverageBody.append(metricRow("Skips", counterText(page.skips, noun: "skip")))
-        coverageBody.append(metricRow("Rows / tracks", "\(page.rowCount) \(page.rowCount == 1 ? "row" : "rows") · \(page.tracks.count) \(page.tracks.count == 1 ? "track" : "tracks")"))
-        if page.untitledRowCount > 0 {
-            coverageBody.append(stateLabel("\(page.untitledRowCount) \(page.untitledRowCount == 1 ? "row" : "rows") lack a title and are included in observed time but not listed as tracks."))
-        }
-        let coverageCard = card(
-            title: "Observed coverage",
-            source: "days.json · \(page.artist ?? "No credited artist")",
-            body: coverageBody
-        )
-        appendFullWidth(coverageCard, to: sectionsStack)
 
-        // Heard tracks card
+        // Hero pills: verified observed totals only
+        addPill("\(playtimeValue) observed", emphasized: true)
+        switch page.plays.state {
+        case .complete:
+            addPill("\(FormatSupport.groupedInteger(page.plays.value ?? 0)) plays")
+        case .partial:
+            addPill("\(FormatSupport.groupedInteger(page.plays.value ?? 0)) plays partial")
+        case .unavailable:
+            break
+        }
+        addPill("\(observedDaysValue) observed \(page.observedDayCount == 1 ? "day" : "days")")
+
+        // 4-card KPI strip
+        setKPIs([
+            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: "days.json observed", toolTip: "Observed album time in days.json"),
+            makeKPICard(title: "Total Plays", value: playsKPI.value, detail: playsKPI.detail, toolTip: playsKPI.help),
+            makeKPICard(title: "Observed Days", value: observedDaysValue, detail: "days.json", toolTip: "Days with observed rows for this album"),
+            makeKPICard(title: "First Observed", value: firstObserved, detail: firstDetail, toolTip: "First and last observed dates for this album")
+        ])
+
+        // Track Breakdown card: rich ranked rows with share bars and skip rate
         var trackBody: [NSView] = []
         if page.tracks.isEmpty {
             trackBody.append(stateLabel("No titled tracks were observed for this album in days.json."))
         } else {
-            for track in page.tracks {
+            trackBody.append(makeTrackColumnHeader())
+            for (index, track) in page.tracks.enumerated() {
                 let titleView: NSView
                 switch track.songResolution {
                 case .resolved(let id, let title, let artist, let route):
@@ -758,15 +1034,48 @@ final class MusicDetailView: NSView {
                     break
                 }
                 let meta = metaLabel(parts.joined(separator: " · "))
-                trackBody.append(linkRow(titleView: titleView, meta: meta))
+                let fraction = page.observedMilliseconds > 0
+                    ? min(1, max(0, Double(track.observedMilliseconds) / Double(page.observedMilliseconds)))
+                    : 0
+                trackBody.append(makeRankedRow(
+                    rank: index + 1,
+                    titleView: titleView,
+                    meta: meta,
+                    shareFraction: fraction,
+                    color: InsightPalette.violet,
+                    shareToolTip: "Share of observed album time",
+                    trailingValue: trackSkipRate(plays: track.plays, skips: track.skips),
+                    trailingWidth: 72
+                ))
             }
         }
-        let tracksCard = card(
-            title: "Heard tracks",
+        let tracksCard = makeBentoCard(
+            title: "Track Breakdown",
             source: "days.json · observed titles for this album credit",
             body: trackBody
         )
         appendFullWidth(tracksCard, to: sectionsStack)
+
+        // Observed coverage card
+        var coverageBody: [NSView] = []
+        coverageBody.append(metricRow("Observed time", FormatSupport.formatDuration(milliseconds: page.observedMilliseconds)))
+        coverageBody.append(metricRow("Observed days", FormatSupport.groupedInteger(page.observedDayCount)))
+        if !page.firstObservedDate.isEmpty, !page.lastObservedDate.isEmpty {
+            coverageBody.append(metricRow("Observed span", "\(dateText(page.firstObservedDate)) – \(dateText(page.lastObservedDate))"))
+        }
+        coverageBody.append(metricRow("Plays", counterText(page.plays, noun: "play")))
+        coverageBody.append(metricRow("Skips", counterText(page.skips, noun: "skip")))
+        coverageBody.append(metricRow("Rows / tracks", "\(page.rowCount) \(page.rowCount == 1 ? "row" : "rows") · \(page.tracks.count) \(page.tracks.count == 1 ? "track" : "tracks")"))
+        if page.untitledRowCount > 0 {
+            coverageBody.append(stateLabel("\(page.untitledRowCount) \(page.untitledRowCount == 1 ? "row" : "rows") lack a title and are included in observed time but not listed as tracks."))
+        }
+        let coverageCard = makeBentoCard(
+            title: "Observed coverage",
+            source: "days.json · \(page.artist ?? "No credited artist")",
+            body: coverageBody
+        )
+        appendFullWidth(coverageCard, to: sectionsStack)
+
         setNotes(page.notes)
         setAccessibilityLabel("Album detail for \(page.title) by \(artistText)")
     }
@@ -774,7 +1083,7 @@ final class MusicDetailView: NSView {
     // MARK: Song page
 
     private func renderSong(_ page: MusicSongPage) {
-        setEyebrow("Song")
+        setEyebrow("Songs › \(page.title)")
 
         let openSongs = makeActionButton(
             title: "Open in Songs",
@@ -796,6 +1105,9 @@ final class MusicDetailView: NSView {
             )
             actionRow.addArrangedSubview(artistButton)
         }
+        actionRow.isHidden = false
+
+        let observed = page.daysStatus == .available ? page.observed : nil
 
         if let record = page.record {
             // Full song page reuses the established SongDetailView (monthly
@@ -818,36 +1130,115 @@ final class MusicDetailView: NSView {
             titleLabel.toolTip = page.title
             let artistText = page.artist ?? "Artist not listed"
             subtitleLabel.stringValue = "\(artistText) · observed in day detail only"
+            cover.cornerStyle = .rounded(radius: 10)
             cover.display(using: covers, title: page.title, artist: page.artist)
             let coverMessage = "Song artwork or representative cover for \(page.title) · \(artistText)"
             cover.toolTip = coverMessage
             cover.accessibilityText = coverMessage
         }
 
-        var songContextBody: [NSView] = []
+        // Hero pills: verified totals only
+        if let record = page.record {
+            addPill("\(FormatSupport.formatDuration(milliseconds: record.totalMilliseconds)) Daily Tracks", emphasized: true)
+            addPill("\(FormatSupport.groupedInteger(record.totalPlays)) plays")
+            addPill("\(FormatSupport.groupedInteger(record.totalSkips)) skips")
+        } else if let observed {
+            addPill("\(FormatSupport.formatDuration(milliseconds: observed.observedMilliseconds)) observed", emphasized: true)
+            if observed.plays.state != .unavailable {
+                addPill("\(FormatSupport.groupedInteger(observed.plays.value ?? 0)) plays")
+            }
+            addPill("\(FormatSupport.groupedInteger(observed.observedDayCount)) observed \(observed.observedDayCount == 1 ? "day" : "days")")
+        } else {
+            addPill("No verified totals")
+        }
+
+        // 4-card KPI strip
+        let playtimeValue: String
+        let playtimeDetail: String
+        if let record = page.record {
+            playtimeValue = FormatSupport.formatDuration(milliseconds: record.totalMilliseconds)
+            playtimeDetail = "Daily Tracks time"
+        } else if let observed {
+            playtimeValue = FormatSupport.formatDuration(milliseconds: observed.observedMilliseconds)
+            playtimeDetail = "days.json observed"
+        } else {
+            playtimeValue = "—"
+            playtimeDetail = "unavailable"
+        }
+
+        let playsValue: String
+        let playsDetail: String
+        let playsHelp: String?
+        if let record = page.record {
+            playsValue = FormatSupport.groupedInteger(record.totalPlays)
+            playsDetail = "songs.json"
+            playsHelp = "\(FormatSupport.groupedInteger(record.totalPlays)) plays in songs.json"
+        } else if let observed {
+            let kpi = kpiCounter(observed.plays, noun: "play")
+            playsValue = kpi.value
+            playsDetail = kpi.detail
+            playsHelp = kpi.help
+        } else {
+            playsValue = "—"
+            playsDetail = "unavailable"
+            playsHelp = nil
+        }
+
+        let skipsValue: String
+        let skipsDetail: String
+        let skipsHelp: String?
+        if let record = page.record {
+            skipsValue = FormatSupport.groupedInteger(record.totalSkips)
+            skipsDetail = "songs.json"
+            skipsHelp = "\(FormatSupport.groupedInteger(record.totalSkips)) skips in songs.json"
+        } else if let observed {
+            let kpi = kpiCounter(observed.skips, noun: "skip")
+            skipsValue = kpi.value
+            skipsDetail = kpi.detail
+            skipsHelp = kpi.help
+        } else {
+            skipsValue = "—"
+            skipsDetail = "unavailable"
+            skipsHelp = nil
+        }
+
+        let firstValue: String
+        let firstDetail: String
+        if let observed, let first = observed.firstObservationDate {
+            firstValue = dateText(first)
+            if let last = observed.lastObservationDate {
+                firstDetail = "to \(dateText(last))"
+            } else {
+                firstDetail = "days.json observed"
+            }
+        } else {
+            firstValue = "—"
+            firstDetail = "no day detail"
+        }
+
+        setKPIs([
+            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: playtimeDetail, toolTip: "All-history song playtime"),
+            makeKPICard(title: "Total Plays", value: playsValue, detail: playsDetail, toolTip: playsHelp ?? "All-history plays"),
+            makeKPICard(title: "Skips", value: skipsValue, detail: skipsDetail, toolTip: skipsHelp ?? "All-history skips"),
+            makeKPICard(title: "First Observed", value: firstValue, detail: firstDetail, toolTip: "First day observed in day detail")
+        ])
+
+        let contextSource = "days.json · observed dates and album credits, not added to Daily Tracks totals"
         if page.daysStatus != .available {
-            songContextBody.append(stateLabel("Unavailable — \(page.daysStatus.description(for: "days.json")) Observed dates and album credits need day-detail rows."))
-        } else if let observed = page.observed {
+            let historyCard = makeBentoCard(
+                title: "Observed History",
+                source: contextSource,
+                body: [stateLabel("Unavailable — \(page.daysStatus.description(for: "days.json")) Observed dates and album credits need day-detail rows.")]
+            )
+            appendFullWidth(historyCard, to: sectionsStack)
+        } else if let observed {
+            var songContextBody: [NSView] = []
             songContextBody.append(metricRow("Observed time", FormatSupport.formatDuration(milliseconds: observed.observedMilliseconds)))
             songContextBody.append(metricRow("Observed days", FormatSupport.groupedInteger(observed.observedDayCount)))
             songContextBody.append(metricRow("Plays", counterText(observed.plays, noun: "play")))
             songContextBody.append(metricRow("Skips", counterText(observed.skips, noun: "skip")))
             if let first = observed.firstObservationDate, let last = observed.lastObservationDate {
                 songContextBody.append(metricRow("Observed span", "\(dateText(first)) – \(dateText(last))"))
-            }
-            if !observed.albums.isEmpty {
-                let caption = metaLabel("Observed albums")
-                songContextBody.append(caption)
-                for album in observed.albums {
-                    let button = makeNavigationButton(
-                        title: album.title,
-                        accessibilityLabel: "Album \(album.title) by \(album.artist ?? "artist not credited")",
-                        route: album.route,
-                        identifier: "music-detail-observed-album-\(album.title)"
-                    )
-                    let meta = metaLabel("\(album.artist ?? "Artist not credited") · \(FormatSupport.formatDuration(milliseconds: album.observedMilliseconds)) · \(album.observedDayCount) \(album.observedDayCount == 1 ? "day" : "days")")
-                    songContextBody.append(linkRow(button: button, meta: meta))
-                }
             }
             if observed.rowsWithMissingAlbum > 0 {
                 songContextBody.append(stateLabel("\(observed.rowsWithMissingAlbum) \(observed.rowsWithMissingAlbum == 1 ? "row has" : "rows have") no album credit."))
@@ -856,18 +1247,43 @@ final class MusicDetailView: NSView {
                 let dates = observed.observationDates.map(dateText).joined(separator: " · ")
                 songContextBody.append(metricRow("Observed dates", dates))
             }
+            let historyCard = makeBentoCard(
+                title: "Observed History",
+                source: contextSource,
+                body: songContextBody
+            )
+            appendFullWidth(historyCard, to: sectionsStack)
+
+            if !observed.albums.isEmpty {
+                var albumBody: [NSView] = []
+                for album in observed.albums {
+                    let button = makeNavigationButton(
+                        title: album.title,
+                        accessibilityLabel: "Album \(album.title) by \(album.artist ?? "artist not credited")",
+                        route: album.route,
+                        identifier: "music-detail-observed-album-\(album.title)"
+                    )
+                    let meta = metaLabel("\(album.artist ?? "Artist not credited") · \(FormatSupport.formatDuration(milliseconds: album.observedMilliseconds)) · \(album.observedDayCount) \(album.observedDayCount == 1 ? "day" : "days")")
+                    albumBody.append(linkRow(button: button, meta: meta))
+                }
+                let albumCard = makeBentoCard(
+                    title: "Observed Albums",
+                    source: "days.json · observed album + credited artist rows",
+                    body: albumBody
+                )
+                appendFullWidth(albumCard, to: sectionsStack)
+            }
         } else {
-            songContextBody.append(stateLabel("No day-detail rows match this song."))
+            let historyCard = makeBentoCard(
+                title: "Observed History",
+                source: contextSource,
+                body: [stateLabel("No day-detail rows match this song.")]
+            )
+            appendFullWidth(historyCard, to: sectionsStack)
         }
-        let contextCard = card(
-            title: "Observed in day detail",
-            source: "days.json · observed dates and album credits, not added to Daily Tracks totals",
-            body: songContextBody
-        )
-        appendFullWidth(contextCard, to: sectionsStack)
 
         if page.record == nil, page.songsStatus != .available {
-            let unavailableCard = card(
+            let unavailableCard = makeBentoCard(
                 title: "Daily Tracks",
                 source: "songs.json",
                 body: [stateLabel("Unavailable — \(page.songsStatus.description(for: "songs.json"))")]
@@ -994,7 +1410,7 @@ final class MusicDetailView: NSView {
             appendFullWidth(row, to: rowStack)
         }
         body.append(rowStack)
-        let choiceCard = card(
+        let choiceCard = makeBentoCard(
             title: "Choose a song",
             source: "songs.json · exact song ID stays distinct",
             body: body
@@ -1031,7 +1447,7 @@ final class MusicDetailView: NSView {
             appendFullWidth(row, to: rowStack)
         }
         body.append(rowStack)
-        let choiceCard = card(
+        let choiceCard = makeBentoCard(
             title: "Choose an album",
             source: "days.json · observed album + credited artist",
             body: body
@@ -1146,7 +1562,289 @@ final class MusicDetailView: NSView {
         view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
     }
 
-    private func card(title: String, source: String?, body: [NSView]) -> NSView {
+    // MARK: Bento components
+
+    private func addPill(_ text: String, emphasized: Bool = false) {
+        let badge = makePillBadge(text, emphasized: emphasized)
+        heroPillsStack.addArrangedSubview(badge)
+        heroPillsStack.isHidden = false
+    }
+
+    private func makePillBadge(_ text: String, emphasized: Bool = false) -> InsightBadgeLabel {
+        let badge = InsightBadgeLabel(
+            text: text,
+            textColor: emphasized ? InsightPalette.violetDeep : InsightPalette.secondary,
+            background: emphasized ? InsightPalette.violetSoft : InsightPalette.surfaceMuted,
+            border: emphasized ? InsightPalette.violetBorder : InsightPalette.borderSubtle,
+            font: InsightType.system(10.5, .semibold),
+            horizontalInset: 9,
+            verticalInset: 4
+        )
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.refreshAppearance()
+        return badge
+    }
+
+    private func setKPIs(_ cards: [NSView]) {
+        for view in kpiRow.arrangedSubviews {
+            kpiRow.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for card in cards {
+            card.translatesAutoresizingMaskIntoConstraints = false
+            kpiRow.addArrangedSubview(card)
+        }
+        kpiRow.isHidden = cards.isEmpty
+    }
+
+    private func makeKPICard(title: String, value: String, detail: String, toolTip: String? = nil) -> NSView {
+        let surface = InsightSurfaceView()
+        surface.cornerRadius = 12
+        surface.fillColor = InsightPalette.surface
+        surface.borderColor = InsightPalette.borderSubtle
+        surface.borderWidth = 1
+        surface.shadowOpacity = 0
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        surface.setAccessibilityRole(.group)
+        surface.setAccessibilityLabel("\(title): \(value). \(detail)")
+
+        let titleLabel = NSTextField(labelWithString: title.uppercased())
+        titleLabel.attributedStringValue = NSAttributedString(string: title.uppercased(), attributes: [
+            .font: InsightType.system(9.5, .semibold),
+            .foregroundColor: InsightPalette.tertiary,
+            .kern: 0.75
+        ])
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let valueLabel = NSTextField(labelWithString: value)
+        valueLabel.font = InsightType.digits(20, .semibold)
+        valueLabel.textColor = InsightPalette.graphite
+        valueLabel.lineBreakMode = .byTruncatingTail
+        valueLabel.maximumNumberOfLines = 1
+        valueLabel.setContentCompressionResistancePriority(.init(700), for: .horizontal)
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailLabel = NSTextField(labelWithString: detail)
+        detailLabel.font = InsightType.system(11, .regular)
+        detailLabel.textColor = InsightPalette.tertiary
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.maximumNumberOfLines = 1
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [titleLabel, valueLabel, detailLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(stack)
+        NSLayoutConstraint.activate([
+            surface.heightAnchor.constraint(equalToConstant: 92),
+            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: surface.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: surface.bottomAnchor, constant: -12),
+            titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            valueLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+        if let toolTip {
+            surface.toolTip = toolTip
+            titleLabel.toolTip = toolTip
+        }
+        return surface
+    }
+
+    private func makeShareBar(fraction: Double, color: NSColor = InsightPalette.violet) -> BentoShareBarView {
+        let bar = BentoShareBarView(fraction: fraction, fillColor: color)
+        bar.heightAnchor.constraint(equalToConstant: 8).isActive = true
+        return bar
+    }
+
+    private func makeShareBarLine(
+        fraction: Double,
+        label: String,
+        color: NSColor = InsightPalette.violet,
+        toolTip: String? = nil
+    ) -> NSView {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        let bar = makeShareBar(fraction: fraction, color: color)
+        let percent = NSTextField(labelWithString: label)
+        percent.font = InsightType.digits(10.5, .semibold)
+        percent.textColor = InsightPalette.violetDeep
+        percent.alignment = .right
+        percent.lineBreakMode = .byTruncatingTail
+        percent.setContentHuggingPriority(.required, for: .horizontal)
+        percent.setContentCompressionResistancePriority(.required, for: .horizontal)
+        percent.translatesAutoresizingMaskIntoConstraints = false
+        if let toolTip {
+            container.toolTip = toolTip
+            bar.toolTip = toolTip
+            percent.toolTip = toolTip
+        }
+        container.addSubview(bar)
+        container.addSubview(percent)
+        let minBar = bar.widthAnchor.constraint(greaterThanOrEqualToConstant: 8)
+        minBar.priority = .init(750)
+        NSLayoutConstraint.activate([
+            container.heightAnchor.constraint(equalToConstant: 18),
+            bar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            bar.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            minBar,
+            percent.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 8),
+            percent.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            percent.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        return container
+    }
+
+    private func makeShareBarMetricRow(
+        title: String,
+        value: String,
+        fraction: Double,
+        color: NSColor = InsightPalette.violet
+    ) -> NSView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        appendFullWidth(metricRow(title, value), to: stack)
+        let line = makeShareBarLine(
+            fraction: fraction,
+            label: FormatSupport.formatWholePercent(fraction),
+            color: color,
+            toolTip: "\(title): \(FormatSupport.formatWholePercent(fraction)) share"
+        )
+        appendFullWidth(line, to: stack)
+        return stack
+    }
+
+    private func makeTrackColumnHeader() -> NSView {
+        let title = NSTextField(labelWithString: "TRACK")
+        title.attributedStringValue = NSAttributedString(string: "TRACK", attributes: [
+            .font: InsightType.system(9.5, .semibold),
+            .foregroundColor: InsightPalette.tertiary,
+            .kern: 0.75
+        ])
+        title.translatesAutoresizingMaskIntoConstraints = false
+        let rate = NSTextField(labelWithString: "SKIP RATE")
+        rate.attributedStringValue = NSAttributedString(string: "SKIP RATE", attributes: [
+            .font: InsightType.system(9.5, .semibold),
+            .foregroundColor: InsightPalette.tertiary,
+            .kern: 0.75
+        ])
+        rate.alignment = .right
+        rate.setContentHuggingPriority(.required, for: .horizontal)
+        rate.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rate.translatesAutoresizingMaskIntoConstraints = false
+        let spacer = NSView()
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        let row = NSStackView(views: [spacer, title, rate])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.distribution = .fill
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        rate.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        return row
+    }
+
+    private func trackSkipRate(plays: MusicCounterCoverage, skips: MusicCounterCoverage) -> String {
+        guard plays.state != .unavailable,
+              skips.state != .unavailable,
+              let playCount = plays.value,
+              let skipCount = skips.value,
+              playCount > 0 else { return "—" }
+        return String(format: "%.1f%%", Double(skipCount) / Double(playCount) * 100)
+    }
+
+    private func makeRankedRow(
+        rank: Int,
+        titleView: NSView,
+        meta: NSTextField,
+        artwork: RankedRowArtwork? = nil,
+        shareFraction: Double? = nil,
+        shareText: String? = nil,
+        color: NSColor = InsightPalette.violet,
+        shareToolTip: String? = nil,
+        trailingValue: String? = nil,
+        trailingWidth: CGFloat = 72
+    ) -> NSView {
+        let rankLabel = NSTextField(labelWithString: "\(rank)")
+        rankLabel.font = InsightType.digits(10.5, .semibold)
+        rankLabel.textColor = InsightPalette.tertiary
+        rankLabel.alignment = .right
+        rankLabel.translatesAutoresizingMaskIntoConstraints = false
+        rankLabel.setContentHuggingPriority(.required, for: .horizontal)
+        rankLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let body = NSStackView()
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.spacing = 3
+        body.translatesAutoresizingMaskIntoConstraints = false
+        appendFullWidth(titleView, to: body)
+        appendFullWidth(meta, to: body)
+        if let shareFraction {
+            body.setCustomSpacing(5, after: meta)
+            let line = makeShareBarLine(
+                fraction: shareFraction,
+                label: shareText ?? FormatSupport.formatWholePercent(shareFraction),
+                color: color,
+                toolTip: shareToolTip
+            )
+            appendFullWidth(line, to: body)
+        }
+
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .top
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.addArrangedSubview(rankLabel)
+        rankLabel.widthAnchor.constraint(equalToConstant: 22).isActive = true
+
+        var bodyInset: CGFloat = 30
+        if let artwork {
+            let thumb = AlbumArtView(cornerStyle: .rounded(radius: 5))
+            thumb.translatesAutoresizingMaskIntoConstraints = false
+            thumb.display(using: covers, id: artwork.id, title: artwork.title, artist: artwork.artist, album: artwork.album)
+            if let name = artwork.title ?? artwork.album ?? artwork.artist, !name.isEmpty {
+                thumb.toolTip = "Artwork for \(name)"
+                thumb.accessibilityText = "Artwork for \(name)"
+            }
+            NSLayoutConstraint.activate([
+                thumb.widthAnchor.constraint(equalToConstant: 28),
+                thumb.heightAnchor.constraint(equalToConstant: 28)
+            ])
+            row.addArrangedSubview(thumb)
+            bodyInset += 36
+        }
+        row.addArrangedSubview(body)
+
+        if let trailingValue {
+            let trailingLabel = NSTextField(labelWithString: trailingValue)
+            trailingLabel.font = InsightType.digits(11.5, .semibold)
+            trailingLabel.textColor = InsightPalette.graphite
+            trailingLabel.alignment = .right
+            trailingLabel.lineBreakMode = .byTruncatingTail
+            trailingLabel.toolTip = "Skip rate · skips ÷ plays"
+            trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
+            trailingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+            trailingLabel.translatesAutoresizingMaskIntoConstraints = false
+            trailingLabel.widthAnchor.constraint(equalToConstant: trailingWidth).isActive = true
+            row.addArrangedSubview(trailingLabel)
+            bodyInset += trailingWidth + 8
+        }
+        body.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -bodyInset).isActive = true
+        return row
+    }
+
+    private func makeBentoCard(title: String, source: String? = nil, body: [NSView]) -> NSView {
         let surface = InsightSurfaceView()
         surface.cornerRadius = 14
         surface.fillColor = InsightPalette.surface
@@ -1214,15 +1912,50 @@ final class MusicDetailView: NSView {
         }
     }
 
+    private func kpiCounter(
+        _ coverage: MusicCounterCoverage,
+        noun: String
+    ) -> (value: String, detail: String, help: String) {
+        let help = counterText(coverage, noun: noun)
+        switch coverage.state {
+        case .unavailable:
+            return ("—", "not covered", help)
+        case .complete:
+            return (FormatSupport.groupedInteger(coverage.value ?? 0), "days.json", help)
+        case .partial:
+            return (
+                FormatSupport.groupedInteger(coverage.value ?? 0),
+                "partial · \(coverage.matchedRows) of \(coverage.totalRows) rows",
+                help
+            )
+        }
+    }
+
     // MARK: Appearance and keyboard
 
     func refreshAppearance() {
         setLayerBackground(InsightPalette.ivory)
         songDetailView.refreshAppearance()
-        for view in sectionsStack.arrangedSubviews {
-            (view as? InsightSurfaceView)?.refreshAppearance()
-        }
+        refreshBentoAppearance(in: contentStack)
         needsDisplay = true
+    }
+
+    private func refreshBentoAppearance(in view: NSView) {
+        if let surface = view as? InsightSurfaceView {
+            surface.refreshAppearance()
+        }
+        if let badge = view as? InsightBadgeLabel {
+            badge.refreshAppearance()
+        }
+        if let bar = view as? BentoShareBarView {
+            bar.refreshAppearance()
+        }
+        if let wash = view as? HeroAmbientWashView {
+            wash.refreshAppearance()
+        }
+        for subview in view.subviews {
+            refreshBentoAppearance(in: subview)
+        }
     }
 
     override var acceptsFirstResponder: Bool { true }
