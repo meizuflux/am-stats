@@ -223,8 +223,9 @@ final class ImportView: NSView {
 
         // Error details
         errorBox.wantsLayer = true
-        errorBox.layer?.cornerRadius = 9
+        errorBox.layer?.cornerRadius = 10
         errorBox.layer?.cornerCurve = .continuous
+        errorBox.layer?.borderWidth = 0.75
         errorBox.translatesAutoresizingMaskIntoConstraints = false
         errorBox.isHidden = true
 
@@ -243,11 +244,11 @@ final class ImportView: NSView {
         NSLayoutConstraint.activate([
             errorLabel.leadingAnchor.constraint(equalTo: errorBox.leadingAnchor, constant: 12),
             errorLabel.trailingAnchor.constraint(equalTo: errorBox.trailingAnchor, constant: -12),
-            errorLabel.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 9),
+            errorLabel.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 10),
             errorDetailsLabel.leadingAnchor.constraint(equalTo: errorLabel.leadingAnchor),
             errorDetailsLabel.trailingAnchor.constraint(equalTo: errorLabel.trailingAnchor),
-            errorDetailsLabel.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 5),
-            errorDetailsLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -9)
+            errorDetailsLabel.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 4),
+            errorDetailsLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -10)
         ])
 
         // Aggregate-only streaming log

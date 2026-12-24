@@ -17,237 +17,51 @@ private enum StatisticsTone {
     static let successFill = NSColor(hex: 0x1C3226)
 }
 
-// MARK: - Small copyable feedback button
-
-private final class StatisticsCopyButton: NSButton {
-    private let textToCopy: String
-    private let idleTitle: String
-    private var resetWorkItem: DispatchWorkItem?
-    private var copiedState = false
-
-    init(title: String, textToCopy: String, accessibilityLabel: String) {
-        self.idleTitle = title
-        self.textToCopy = textToCopy
-        super.init(frame: .zero)
-        wantsLayer = true
-        isBordered = false
-        bezelStyle = .inline
-        focusRingType = .default
-        setButtonType(.momentaryChange)
-        layer?.cornerRadius = 7
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 0.5
-        imagePosition = .imageLeading
-        imageHugsTitle = true
-        imageScaling = .scaleProportionallyDown
-        symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
-        setAccessibilityLabel(accessibilityLabel)
-        target = self
-        action = #selector(copyText)
-        applyState(copied: false)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        let base = super.intrinsicContentSize
-        return NSSize(width: max(68, base.width + 18), height: 26)
-    }
-
-    private func applyState(copied: Bool) {
-        copiedState = copied
-        let color = copied ? StatisticsTone.successText : InsightPalette.violetDeep
-        let symbol = copied ? "checkmark" : "doc.on.doc"
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        contentTintColor = color
-        attributedTitle = NSAttributedString(string: copied ? "Copied" : idleTitle, attributes: [
-            .font: InsightType.system(11.5, .semibold),
-            .foregroundColor: color
-        ])
-        setLayerBackground(copied ? StatisticsTone.successFill : InsightPalette.surface)
-        setLayerBorder(StatisticsTone.hairline)
-        invalidateIntrinsicContentSize()
-    }
-
-    func refreshAppearance() {
-        applyState(copied: copiedState)
-    }
-
-    @objc private func copyText() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(textToCopy, forType: .string)
-        applyState(copied: true)
-        resetWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.applyState(copied: false)
-        }
-        resetWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-}
-
 // MARK: - Missing guidance
 
 /// Full-size missing state for the optional private statistics handoff.
 final class StatisticsMissingStateView: NSView {
     let titleText: String
     let messageText: String
-    let pathLabel = NSTextField(labelWithString: "analysis/local/statistics.json")
-    private let card = InsightSurfaceView()
-    private let iconWell = NSView()
-    private let pathBox = NSView()
+    let pathLabel: NSTextField
+    let panel: StatePanelView
 
     init(title: String, message: String) {
         titleText = title
         messageText = message
+        let panel = StatePanelView(
+            title: title,
+            message: message,
+            symbolName: "chart.bar.xaxis",
+            commandText: "analysis/local/statistics.json",
+            prompt: nil,
+            caption: StatePresentation.pathCaption,
+            copyAccessibilityLabel: "Copy expected statistics path"
+        )
+        self.panel = panel
+        self.pathLabel = panel.commandLabel
         super.init(frame: .zero)
         wantsLayer = true
-        setLayerBackground(InsightPalette.ivory)
-        setAccessibilityLabel("Statistics unavailable")
-
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.cornerRadius = 20
-        card.fillColor = InsightPalette.surface
-        card.borderColor = StatisticsTone.hairline
-        card.borderWidth = 0.5
-        card.shadowOpacity = 0.04
-        addSubview(card)
-
-        // Soft icon well
-        iconWell.wantsLayer = true
-        iconWell.layer?.cornerRadius = 12
-        iconWell.layer?.cornerCurve = .continuous
-        iconWell.setLayerBackground(InsightPalette.violetSoft)
-        iconWell.translatesAutoresizingMaskIntoConstraints = false
-
-        let icon = NSImageView(image: NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: nil)!)
-        icon.contentTintColor = InsightPalette.violetDeep
-        icon.symbolConfiguration = .init(pointSize: 20, weight: .semibold)
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        iconWell.addSubview(icon)
-
-        let privacyBadge = InsightBadgeLabel(
-            text: "LOCAL · PRIVATE",
-            textColor: StatisticsTone.secondaryInk,
-            background: StatisticsTone.softSurface,
-            font: InsightType.system(9.5, .semibold),
-            horizontalInset: 8, verticalInset: 3.5
-        )
-        privacyBadge.translatesAutoresizingMaskIntoConstraints = false
-
-        let topRow = NSView()
-        topRow.translatesAutoresizingMaskIntoConstraints = false
-        topRow.addSubview(iconWell)
-        topRow.addSubview(privacyBadge)
-
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = InsightType.system(21, .bold)
-        titleLabel.textColor = InsightPalette.graphite
-        titleLabel.lineBreakMode = .byWordWrapping
-        titleLabel.maximumNumberOfLines = 0
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let detailLabel = NSTextField(wrappingLabelWithString: message)
-        detailLabel.font = InsightType.system(13, .regular)
-        detailLabel.textColor = StatisticsTone.secondaryInk
-        detailLabel.maximumNumberOfLines = 0
-        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        pathBox.wantsLayer = true
-        pathBox.layer?.cornerRadius = 12
-        pathBox.layer?.cornerCurve = .continuous
-        pathBox.setLayerBackground(StatisticsTone.softSurface)
-        pathBox.translatesAutoresizingMaskIntoConstraints = false
-
-        let caption = NSTextField(labelWithString: "EXPECTED PRIVATE HANDOFF")
-        caption.attributedStringValue = NSAttributedString(string: "EXPECTED PRIVATE HANDOFF", attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: StatisticsTone.mutedInk,
-            .kern: 0.75
-        ])
-        caption.translatesAutoresizingMaskIntoConstraints = false
-
-        pathLabel.font = InsightType.digits(12.5, .semibold)
-        pathLabel.textColor = InsightPalette.graphite
-        pathLabel.isSelectable = true
-        pathLabel.lineBreakMode = .byTruncatingMiddle
-        pathLabel.setAccessibilityLabel("Expected path \(pathLabel.stringValue)")
-        pathLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let copyButton = StatisticsCopyButton(
-            title: "Copy",
-            textToCopy: pathLabel.stringValue,
-            accessibilityLabel: "Copy expected statistics path"
-        )
-        copyButton.translatesAutoresizingMaskIntoConstraints = false
-
-        pathBox.addSubview(caption)
-        pathBox.addSubview(pathLabel)
-        pathBox.addSubview(copyButton)
-
-        let stack = NSStackView(views: [topRow, titleLabel, detailLabel, pathBox])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.setCustomSpacing(16, after: detailLabel)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        let preferredWidth = card.widthAnchor.constraint(equalToConstant: 480)
-        preferredWidth.priority = .defaultHigh
-
+        setLayerBackground(StatePresentation.canvas)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panel)
         NSLayoutConstraint.activate([
-            card.centerXAnchor.constraint(equalTo: centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: centerYAnchor),
-            preferredWidth,
-            card.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
-            card.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 32),
-            card.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -32),
-
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 30),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -30),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 28),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -28),
-
-            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            iconWell.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
-            iconWell.topAnchor.constraint(equalTo: topRow.topAnchor),
-            iconWell.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
-            iconWell.widthAnchor.constraint(equalToConstant: 44),
-            iconWell.heightAnchor.constraint(equalToConstant: 44),
-            icon.centerXAnchor.constraint(equalTo: iconWell.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
-            privacyBadge.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
-            privacyBadge.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
-
-            titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            pathBox.widthAnchor.constraint(equalTo: stack.widthAnchor),
-
-            caption.leadingAnchor.constraint(equalTo: pathBox.leadingAnchor, constant: 14),
-            caption.topAnchor.constraint(equalTo: pathBox.topAnchor, constant: 11),
-            caption.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -10),
-            pathLabel.leadingAnchor.constraint(equalTo: pathBox.leadingAnchor, constant: 14),
-            pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -12),
-            pathLabel.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 4),
-            pathLabel.bottomAnchor.constraint(equalTo: pathBox.bottomAnchor, constant: -12),
-
-            copyButton.trailingAnchor.constraint(equalTo: pathBox.trailingAnchor, constant: -12),
-            copyButton.centerYAnchor.constraint(equalTo: pathBox.centerYAnchor)
+            panel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            panel.topAnchor.constraint(equalTo: topAnchor),
+            panel.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Statistics unavailable")
+        setAccessibilityHelp("\(title). \(message)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func refreshAppearance() {
-        setLayerBackground(InsightPalette.ivory)
-        iconWell.setLayerBackground(InsightPalette.violetSoft)
-        pathBox.setLayerBackground(StatisticsTone.softSurface)
+        setLayerBackground(StatePresentation.canvas)
+        panel.refreshAppearance()
     }
 }
 

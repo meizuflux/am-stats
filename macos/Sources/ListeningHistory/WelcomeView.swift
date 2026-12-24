@@ -248,13 +248,14 @@ final class WelcomeView: NSView {
         statusLabel.maximumNumberOfLines = 0
 
         errorBox.wantsLayer = true
-        errorBox.layer?.cornerRadius = 9
+        errorBox.layer?.cornerRadius = 10
         errorBox.layer?.cornerCurve = .continuous
+        errorBox.layer?.borderWidth = 0.75
         errorBox.translatesAutoresizingMaskIntoConstraints = false
         errorBox.isHidden = true
         errorBox.setAccessibilityIdentifier("welcome.errorBox")
 
-        errorLabel.font = FontSupport.system(size: 12.5)
+        errorLabel.font = FontSupport.system(size: 12.5, weight: .semibold)
         errorLabel.maximumNumberOfLines = 0
         errorLabel.isSelectable = true
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -262,8 +263,8 @@ final class WelcomeView: NSView {
         NSLayoutConstraint.activate([
             errorLabel.leadingAnchor.constraint(equalTo: errorBox.leadingAnchor, constant: 12),
             errorLabel.trailingAnchor.constraint(equalTo: errorBox.trailingAnchor, constant: -12),
-            errorLabel.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 9),
-            errorLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -9)
+            errorLabel.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 10),
+            errorLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -10)
         ])
 
         // Recent sources

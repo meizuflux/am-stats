@@ -1554,25 +1554,34 @@ final class InsightsView: NSView {
     }
 
     private func buildEmptyPeriodCard() {
-        emptyPeriodCard.cornerRadius = 16
-        emptyPeriodCard.fillColor = InsightsTone.surface
-        emptyPeriodCard.borderColor = InsightsTone.cardBorder
-        emptyPeriodCard.borderWidth = 0.5
-        emptyPeriodCard.shadowOpacity = 0.02
+        emptyPeriodCard.cornerRadius = StatePresentation.cardRadius
+        emptyPeriodCard.fillColor = StatePresentation.surface
+        emptyPeriodCard.borderColor = StatePresentation.border
+        emptyPeriodCard.borderWidth = StatePresentation.cardBorderWidth
+        emptyPeriodCard.shadowOpacity = StatePresentation.cardShadowOpacity
         emptyPeriodCard.translatesAutoresizingMaskIntoConstraints = false
         emptyPeriodCard.isHidden = true
 
-        let icon = NSImageView(image: NSImage(systemSymbolName: "chart.line.uptrend.xyaxis", accessibilityDescription: nil)!)
-        icon.contentTintColor = InsightsTone.accent
-        icon.symbolConfiguration = .init(pointSize: 18, weight: .medium)
+        let iconWell = NSView()
+        iconWell.wantsLayer = true
+        iconWell.layer?.cornerRadius = StatePresentation.iconWellRadius
+        iconWell.layer?.cornerCurve = .continuous
+        iconWell.setLayerBackground(StatePresentation.accentSoft)
+        iconWell.translatesAutoresizingMaskIntoConstraints = false
+        let icon = StateSymbolView(image: NSImage(systemSymbolName: "chart.line.uptrend.xyaxis", accessibilityDescription: nil)!)
+        icon.contentTintColor = StatePresentation.accent
+        icon.symbolConfiguration = .init(pointSize: StatePresentation.iconPointSize, weight: .semibold)
+        icon.imageScaling = .scaleProportionallyDown
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconWell.addSubview(icon)
 
-        emptyPeriodTitle.font = InsightType.system(15, .semibold)
-        emptyPeriodTitle.textColor = InsightsTone.ink
+        emptyPeriodTitle.font = InsightType.system(17, .semibold)
+        emptyPeriodTitle.textColor = StatePresentation.ink
         emptyPeriodTitle.lineBreakMode = .byWordWrapping
         emptyPeriodTitle.maximumNumberOfLines = 0
 
-        emptyPeriodDetail.font = InsightType.system(12.5, .regular)
-        emptyPeriodDetail.textColor = InsightsTone.secondary
+        emptyPeriodDetail.font = InsightType.system(13, .regular)
+        emptyPeriodDetail.textColor = StatePresentation.secondary
         emptyPeriodDetail.maximumNumberOfLines = 0
         emptyPeriodDetail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -1592,13 +1601,17 @@ final class InsightsView: NSView {
         textStack.spacing = 6
         textStack.setCustomSpacing(12, after: emptyPeriodDetail)
 
-        let row = NSStackView(views: [icon, textStack])
+        let row = NSStackView(views: [iconWell, textStack])
         row.orientation = .horizontal
         row.alignment = .top
         row.spacing = 14
         row.translatesAutoresizingMaskIntoConstraints = false
         emptyPeriodCard.addSubview(row)
         NSLayoutConstraint.activate([
+            iconWell.widthAnchor.constraint(equalToConstant: 36),
+            iconWell.heightAnchor.constraint(equalToConstant: 36),
+            icon.centerXAnchor.constraint(equalTo: iconWell.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
             row.leadingAnchor.constraint(equalTo: emptyPeriodCard.leadingAnchor, constant: 22),
             row.trailingAnchor.constraint(equalTo: emptyPeriodCard.trailingAnchor, constant: -22),
             row.topAnchor.constraint(equalTo: emptyPeriodCard.topAnchor, constant: 20),
