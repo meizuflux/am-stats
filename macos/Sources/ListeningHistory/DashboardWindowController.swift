@@ -150,6 +150,7 @@ final class DashboardWindowController: NSWindowController {
     private(set) var activeReplayInitialPeriod: String?
     private(set) var statisticsView: StatisticsView?
     private(set) var discoveryView: DiscoveryView?
+    private(set) var libraryView: LibraryInsightsView?
 
     private let detailContainer = NSView()
     private var erasHost: NSView?
@@ -157,6 +158,7 @@ final class DashboardWindowController: NSWindowController {
     private var replayHost: NSView?
     private var statisticsHost: NSView?
     private var discoveryHost: NSView?
+    private var libraryHost: NSView?
     private var pendingReplayPeriod: String?
 
     private(set) lazy var navigation = HistoryNavigation(store: store)
@@ -510,7 +512,8 @@ final class DashboardWindowController: NSWindowController {
         let replayHost = NSView()
         let statisticsHost = NSView()
         let discoveryHost = NSView()
-        for host in [erasHost, insightsHost, replayHost, statisticsHost, discoveryHost] {
+        let libraryHost = NSView()
+        for host in [erasHost, insightsHost, replayHost, statisticsHost, discoveryHost, libraryHost] {
             host.translatesAutoresizingMaskIntoConstraints = false
             host.wantsLayer = true
             host.clipsToBounds = true
@@ -530,6 +533,7 @@ final class DashboardWindowController: NSWindowController {
         self.replayHost = replayHost
         self.statisticsHost = statisticsHost
         self.discoveryHost = discoveryHost
+        self.libraryHost = libraryHost
 
         // Overview vertical document flow (borderless, editorial rhythm)
         scrollDocument.translatesAutoresizingMaskIntoConstraints = false
@@ -1075,6 +1079,7 @@ final class DashboardWindowController: NSWindowController {
         replayHost?.isHidden = (section != .replay)
         statisticsHost?.isHidden = (section != .statistics)
         discoveryHost?.isHidden = (section != .discovery)
+        libraryHost?.isHidden = (section != .library)
 
         switch section {
         case .overview, .years:
@@ -1094,6 +1099,9 @@ final class DashboardWindowController: NSWindowController {
         case .discovery:
             loadDiscoveryView()
             reveal(discoveryHost)
+        case .library:
+            loadLibraryView()
+            reveal(libraryHost)
         }
     }
 
@@ -1229,6 +1237,18 @@ final class DashboardWindowController: NSWindowController {
         let view = DiscoveryView(snapshotPath: store.sourcePath)
         pin(view, to: host)
         discoveryView = view
+    }
+
+    private func loadLibraryView() {
+        guard let host = libraryHost else { return }
+        // Reuse the cached Library view (including an honest missing state) on re-entry.
+        if let existing = libraryView, existing.superview === host {
+            return
+        }
+        for view in host.subviews { view.removeFromSuperview() }
+        let view = LibraryInsightsView(snapshotPath: store.sourcePath)
+        pin(view, to: host)
+        libraryView = view
     }
 
     // MARK: - State Rendering

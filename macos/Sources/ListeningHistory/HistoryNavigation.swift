@@ -11,6 +11,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
     case replay = 4
     case statistics = 5
     case discovery = 6
+    case library = 7
 
     var isDashboard: Bool { self == .overview || self == .years || self == .eras }
 
@@ -23,6 +24,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .replay: return "Replay"
         case .statistics: return "Statistics"
         case .discovery: return "Discovery"
+        case .library: return "Library"
         }
     }
 
@@ -35,6 +37,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .replay: return "play.circle"
         case .statistics: return "chart.bar"
         case .discovery: return "sparkle.magnifyingglass"
+        case .library: return "books.vertical"
         }
     }
 
@@ -47,6 +50,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .replay: return "Step through listening history as a visual story."
         case .statistics: return "Historical plays, skips and ranked artists and songs."
         case .discovery: return "Find similar songs from session co-listening history."
+        case .library: return "Saved library additions, playlists, favorites and listening overlap."
         }
     }
 }
@@ -558,7 +562,7 @@ final class HistoryNavigation: NSView {
             setPeriods(eras)
             previews.isHidden = periods.isEmpty
             onPeriod?(periods.last)
-        case .insights, .replay, .statistics, .discovery:
+        case .insights, .replay, .statistics, .discovery, .library:
             setPeriods([])
             previews.isHidden = true
         }
