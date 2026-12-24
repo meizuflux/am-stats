@@ -7,7 +7,7 @@ struct ReplayArchive: Codable, Sendable {
     let periods: [ReplayPeriod]
 }
 
-struct ReplayPeriod: Codable, Sendable {
+struct ReplayPeriod: Codable, Sendable, Equatable {
     let key: String  // YYYY or YYYY-MM
     let firstDay, lastDay: String
     let partial: Bool
@@ -20,13 +20,13 @@ struct ReplayPeriod: Codable, Sendable {
     let genreMilliseconds: Int64
 }
 
-struct ReplayDay: Codable, Sendable {
+struct ReplayDay: Codable, Sendable, Equatable {
     let date: String
     let milliseconds: Int64
     let plays: Int
 }
 
-struct ReplayRank: Codable, Sendable {
+struct ReplayRank: Codable, Sendable, Equatable {
     let name: String
     let milliseconds: Int64
     let plays: Int?

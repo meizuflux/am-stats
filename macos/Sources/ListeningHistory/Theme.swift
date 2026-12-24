@@ -145,7 +145,7 @@ final class CardView: NSView {
     }
 }
 
-final class FlippedView: NSView {
+class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
