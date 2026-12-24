@@ -33,6 +33,32 @@ class Model(Protocol):
     def recommend(self, prefix: list[Listen], *, k: int) -> list[str]: ...
 
 
+class RepeatFirst:
+    """Baseline that repeats the prefix track when it belongs to train catalog."""
+
+    def __init__(self) -> None:
+        self._train_tracks: list[str] = []
+        self._train_set: set[str] = set()
+
+    def fit(self, train: list[Listen]) -> None:
+        counts = Counter(item.track for item in train)
+        self._train_tracks = sorted(
+            counts, key=lambda track: (-counts[track], track)
+        )
+        self._train_set = set(self._train_tracks)
+
+    def recommend(self, prefix: list[Listen], *, k: int) -> list[str]:
+        order: list[str] = []
+        if prefix:
+            track = prefix[-1].track
+            if track in self._train_set:
+                order.append(track)
+        for track in self._train_tracks:
+            if track not in order:
+                order.append(track)
+        return order[:k]
+
+
 @dataclass(frozen=True, slots=True)
 class SplitResult:
     train: tuple[Listen, ...]
@@ -217,6 +243,9 @@ def _evaluate_ranker(
     recommended_union: set[str] = set()
     novelty_values: list[float] = []
     recommendation_count = 0
+    repeat_support = 0
+    repeat_hits = 0
+    different_records: list[tuple[float, float, bool, bool]] = []
 
     for query in queries:
         recommendations = _clean_recommendations(
@@ -244,6 +273,36 @@ def _evaluate_ranker(
         autoplay_off = query.target.autoplay is False
         records.append((recall, ndcg, is_warm, autoplay_off))
 
+        prefix_track = query.prefix[-1].track
+        if target_track == prefix_track:
+            repeat_support += 1
+            if target_track in recommendations:
+                repeat_hits += 1
+            continue
+
+        reranked = _clean_recommendations(
+            ranker.recommend(list(query.prefix), k=cutoff + 1),
+            train_tracks,
+            cutoff + 1,
+        )
+        reranked = [track for track in reranked if track != prefix_track]
+        reranked = reranked[:cutoff]
+        diff_rank = (
+            reranked.index(target_track) + 1
+            if target_track in reranked
+            else None
+        )
+        different_records.append(
+            (
+                1.0 if diff_rank is not None else 0.0,
+                1.0 / math.log2(diff_rank + 1)
+                if diff_rank is not None
+                else 0.0,
+                is_warm,
+                autoplay_off,
+            )
+        )
+
     coverage = (
         len(recommended_union) / len(train_tracks) if train_tracks else 0.0
     )
@@ -254,6 +313,27 @@ def _evaluate_ranker(
             "catalog_coverage": round(coverage, 6),
             "novelty": _mean(novelty_values),
             "recommendation_count": recommendation_count,
+            "repeat_targets": {
+                "support": repeat_support,
+                "hits_at_10": repeat_hits,
+                "hit_rate_at_10": round(
+                    repeat_hits / repeat_support, 6
+                )
+                if repeat_support
+                else 0.0,
+            },
+            "different_targets": {
+                "support": len(different_records),
+                "cold_targets": sum(
+                    1 for record in different_records if not record[2]
+                ),
+                "recall_at_10": _mean(
+                    [record[0] for record in different_records]
+                ),
+                "ndcg_at_10": _mean(
+                    [record[1] for record in different_records]
+                ),
+            },
             "breakdowns": {
                 "warm": _query_metrics(
                     [record for record in records if record[2]]
@@ -293,10 +373,13 @@ def evaluate(
         1 for q in queries if q.target.autoplay is False
     )
 
+    all_rankers = dict(rankers)
+    if "RepeatFirst" not in all_rankers:
+        all_rankers["RepeatFirst"] = RepeatFirst()
     model_results: dict[str, Any] = {}
-    for name in sorted(rankers):
+    for name in sorted(all_rankers):
         model_results[name] = _evaluate_ranker(
-            rankers[name],
+            all_rankers[name],
             train,
             train_tracks,
             train_counts,
@@ -438,11 +521,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     for name in sorted(report["models"]):
         metrics = report["models"][name]
+        repeat = metrics["repeat_targets"]
+        different = metrics["different_targets"]
         print(
             f"{name}: recall@10={metrics['recall_at_10']:.6f} "
             f"ndcg@10={metrics['ndcg_at_10']:.6f} "
             f"coverage={metrics['catalog_coverage']:.6f} "
-            f"novelty={metrics['novelty']:.6f} support={metrics['support']}"
+            f"novelty={metrics['novelty']:.6f} support={metrics['support']} "
+            f"repeat_support={repeat['support']} "
+            f"repeat_hits_at_10={repeat['hits_at_10']} "
+            f"different_support={different['support']} "
+            f"different_recall@10={different['recall_at_10']:.6f} "
+            f"different_ndcg@10={different['ndcg_at_10']:.6f}"
         )
     print(f"wrote {output}")
     return 0

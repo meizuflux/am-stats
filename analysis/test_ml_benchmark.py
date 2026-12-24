@@ -244,14 +244,96 @@ class MetricTests(unittest.TestCase):
         ) / 7
         self.assertAlmostEqual(metrics["novelty"], novelty, places=6)
 
-        # Only one call per eligible session, prefix has exactly one play.
+        self.assertEqual(metrics["repeat_targets"]["support"], 0)
+        self.assertEqual(metrics["repeat_targets"]["hits_at_10"], 0)
+        self.assertEqual(metrics["different_targets"]["support"], 3)
+        self.assertEqual(metrics["different_targets"]["cold_targets"], 1)
+        self.assertAlmostEqual(
+            metrics["different_targets"]["recall_at_10"], 2 / 3, places=6
+        )
+        self.assertAlmostEqual(
+            metrics["different_targets"]["ndcg_at_10"], 0.5, places=6
+        )
+
+        # Existing k=10 scoring plus k=11 different-target rescoring.
         self.assertEqual(len(self.ranker.fit_calls), 1)
-        self.assertEqual(len(self.ranker.prefix_calls), 3)
+        self.assertEqual(len(self.ranker.prefix_calls), 6)
         self.assertTrue(all(len(prefix) == 1 for prefix in self.ranker.prefix_calls))
-        self.assertEqual(self.ranker.k_calls, [10, 10, 10])
+        self.assertEqual(self.ranker.k_calls, [10, 11, 10, 11, 10, 11])
         self.assertEqual(
             {item.track for item in self.ranker.fit_calls[0]}, {"A", "B", "C"}
         )
+
+    def test_repeat_and_different_target_rules_preserve_overall_scores(self) -> None:
+        class SplitKRanker:
+            def fit(self, train: list[Listen]) -> None:
+                self.tracks = {item.track for item in train}
+
+            def recommend(self, prefix: list[Listen], *, k: int) -> list[str]:
+                top = ["P"] + [f"F{i}" for i in range(1, 10)]
+                if k == 11:
+                    return top + ["T"]
+                return top[:k]
+
+        train = [listen("P", 0, 0), listen("T", 0, 1)]
+        train.extend(listen(f"F{i}", 0, i + 2) for i in range(1, 10))
+        validation = [
+            listen("P", 1, 10), listen("P", 1, 11),  # repeat target
+            listen("P", 2, 12), listen("T", 2, 13),  # different, rank 10 after cut
+            listen("P", 3, 14), listen("Z", 3, 15),  # different cold target
+        ]
+        report = ml_benchmark.evaluate(
+            {"Split": SplitKRanker()},
+            base_split(train, validation),
+            split_name="validation",
+        )
+        self.assertIn("RepeatFirst", report["models"])
+        metrics = report["models"]["Split"]
+        self.assertEqual(metrics["support"], 3)
+        self.assertAlmostEqual(metrics["recall_at_10"], 1 / 3, places=6)
+        self.assertAlmostEqual(metrics["ndcg_at_10"], 1 / 3, places=6)
+        self.assertEqual(metrics["repeat_targets"]["support"], 1)
+        self.assertEqual(metrics["repeat_targets"]["hits_at_10"], 1)
+        self.assertEqual(metrics["repeat_targets"]["hit_rate_at_10"], 1.0)
+        self.assertEqual(metrics["different_targets"]["support"], 2)
+        self.assertEqual(metrics["different_targets"]["cold_targets"], 1)
+        self.assertAlmostEqual(
+            metrics["different_targets"]["recall_at_10"], 0.5, places=6
+        )
+        self.assertAlmostEqual(
+            metrics["different_targets"]["ndcg_at_10"],
+            0.5 / math.log2(11),
+            places=6,
+        )
+
+        baseline = report["models"]["RepeatFirst"]
+        self.assertEqual(baseline["repeat_targets"]["support"], 1)
+        self.assertEqual(baseline["repeat_targets"]["hits_at_10"], 1)
+        self.assertEqual(baseline["different_targets"]["support"], 2)
+        self.assertAlmostEqual(
+            baseline["different_targets"]["recall_at_10"], 0.5, places=6
+        )
+        self.assertAlmostEqual(
+            baseline["different_targets"]["ndcg_at_10"],
+            0.5 / math.log2(11),
+            places=6,
+        )
+
+    def test_repeat_first_baseline_is_train_vocab_only(self) -> None:
+        baseline = ml_benchmark.RepeatFirst()
+        baseline.fit(
+            [
+                listen("P", 0, 0),
+                listen("T", 0, 1),
+                listen("P", 1, 2),
+            ]
+        )
+        repeated = baseline.recommend([listen("T", 2, 3)], k=1)
+        self.assertEqual(repeated, ["T"])
+        unseen_prefix = baseline.recommend([listen("UNSEEN", 3, 4)], k=10)
+        self.assertNotIn("UNSEEN", unseen_prefix)
+        self.assertEqual(unseen_prefix, ["P", "T"])
+        self.assertLessEqual(set(unseen_prefix), {"P", "T"})
 
     def test_cold_target_retained_in_denominator_and_non_train_filtered(self) -> None:
         ranker = RecordingRanker({"P1": ["NOT_IN_TRAIN", "A"]})
@@ -370,7 +452,14 @@ class LazyAndCliTests(unittest.TestCase):
             self.assertEqual(test_report["split"], "test")
             self.assertEqual(
                 sorted(report["models"]),
-                ["EASE", "PPMISVD", "Popularity", "Recency", "SessionKNN"],
+                [
+                    "EASE",
+                    "PPMISVD",
+                    "Popularity",
+                    "Recency",
+                    "RepeatFirst",
+                    "SessionKNN",
+                ],
             )
             self.assertEqual(report["counts"]["eligible_queries"], 1)
             self.assertEqual(test_report["counts"]["eligible_queries"], 1)
