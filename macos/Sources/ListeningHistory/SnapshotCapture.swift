@@ -97,7 +97,9 @@ enum SnapshotCapture {
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
             let file = dirURL.appendingPathComponent("\(namePrefix)\(name)-\(Int(size.width))x\(Int(size.height)).png")
-            try renderView(content, controller: controller, scale: 2.0, to: file)
+            try autoreleasepool {
+                try renderView(content, controller: controller, scale: 2.0, to: file)
+            }
         }
 
         for size in sizes {
@@ -114,7 +116,9 @@ enum SnapshotCapture {
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
             let hoverFile = dirURL.appendingPathComponent("\(namePrefix)overview-hover-\(Int(sizes[0].width))x\(Int(sizes[0].height)).png")
-            try renderView(content, controller: controller, scale: 2.0, to: hoverFile)
+            try autoreleasepool {
+                try renderView(content, controller: controller, scale: 2.0, to: hoverFile)
+            }
             controller.barChartView.setHoveredIndex(nil)
         }
 
@@ -123,8 +127,15 @@ enum SnapshotCapture {
         try snap("overview-collapsed", at: NSSize(width: 900, height: 660), section: .overview)
         controller.toggleSidebar(animated: false)
 
-        for section in [HistorySection.years, .eras, .insights, .statistics, .discovery] {
-            let name = section.rawValue == 1 ? "years" : (section == .eras ? "eras" : (section == .insights ? "insights" : (section == .statistics ? "statistics" : "discovery")))
+        let sections: [(HistorySection, String)] = [
+            (.years, "years"),
+            (.eras, "eras"),
+            (.insights, "insights"),
+            (.statistics, "statistics"),
+            (.discovery, "discovery"),
+            (.library, "library")
+        ]
+        for (section, name) in sections {
             for size in sizes {
                 try snap(name, at: size, section: section)
             }
@@ -138,7 +149,9 @@ enum SnapshotCapture {
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
             let file = dirURL.appendingPathComponent("\(namePrefix)songs-\(Int(size.width))x\(Int(size.height)).png")
-            try renderView(content, controller: controller, scale: 2.0, to: file)
+            try autoreleasepool {
+                try renderView(content, controller: controller, scale: 2.0, to: file)
+            }
         }
         controller.statisticsView?.setMode(.rankings)
 
@@ -149,7 +162,9 @@ enum SnapshotCapture {
             content.layoutSubtreeIfNeeded()
             content.displayIfNeeded()
             let replayFile = dirURL.appendingPathComponent("\(namePrefix)replay-\(Int(size.width))x\(Int(size.height)).png")
-            try renderView(content, controller: controller, scale: 2.0, to: replayFile)
+            try autoreleasepool {
+                try renderView(content, controller: controller, scale: 2.0, to: replayFile)
+            }
         }
 
         // Overview day drilldown with persistent bar selection.
@@ -163,7 +178,9 @@ enum SnapshotCapture {
                 content.layoutSubtreeIfNeeded()
                 content.displayIfNeeded()
                 let dayFile = dirURL.appendingPathComponent("\(namePrefix)day-detail-\(Int(size.width))x\(Int(size.height)).png")
-                try renderView(content, controller: controller, scale: 2.0, to: dayFile)
+                try autoreleasepool {
+                    try renderView(content, controller: controller, scale: 2.0, to: dayFile)
+                }
             }
             controller.clearSelectedDay()
         }
