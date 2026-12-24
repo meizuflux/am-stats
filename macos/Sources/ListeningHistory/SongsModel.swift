@@ -84,18 +84,24 @@ struct SongsArchive: Codable, Sendable, Equatable {
             var observed: Int64 = 0
             var entries: [SongMonth] = []
             entries.reserveCapacity(song.months.count)
+            var isSorted = true
+            var previousMonth: String?
             for entry in song.months {
                 guard validMonth(entry.month),
                       entry.month <= throughMonth,
                       months.insert(entry.month).inserted,
                       entry.plays >= 0, entry.skips >= 0, entry.milliseconds >= 0 else { return nil }
+                if let previousMonth, entry.month < previousMonth { isSorted = false }
+                previousMonth = entry.month
                 played += Int64(entry.plays)
                 observed += entry.milliseconds
                 entries.append(entry)
             }
             // Keep within Int bounds for deterministic presentation totals.
             guard played <= Int64(Int.max), observed <= Int64(Int.max) else { return nil }
-            entries.sort { $0.month < $1.month }
+            if !isSorted {
+                entries.sort { $0.month < $1.month }
+            }
             songs.append(SongRecord(id: song.id, title: song.title, artist: song.artist, months: entries))
         }
         return Self(schemaVersion: 1, through: archive.through, songs: songs, isNormalized: true)
@@ -397,11 +403,43 @@ struct SongExplorerIndex: Sendable {
             if checkCancellation && idx & 255 == 0 && Task.isCancelled { return nil }
             rows.append(SongExplorerRow(song: song))
         }
-        var sorted: [SongSort: [Int]] = [:]
-        for option in SongSort.allCases {
+        // Resolve the expensive localized title order once, then reuse its rank
+        // as the deterministic tie-breaker for the other three sorts.
+        if checkCancellation && Task.isCancelled { return nil }
+        let titleOrder = rows.indices.sorted { lhs, rhs in
+            SongsPresentation.titleOrder(rows[lhs].song, rows[rhs].song)
+        }
+        var titleRank = [Int](repeating: 0, count: rows.count)
+        for (rank, index) in titleOrder.enumerated() {
+            titleRank[index] = rank
+        }
+        var sorted: [SongSort: [Int]] = [.title: titleOrder]
+        for option in SongSort.allCases where option != .title {
             if checkCancellation && Task.isCancelled { return nil }
             sorted[option] = rows.indices.sorted { lhs, rhs in
-                SongsPresentation.rowOrder(rows[lhs], rows[rhs], by: option)
+                let left = rows[lhs].song
+                let right = rows[rhs].song
+                switch option {
+                case .plays:
+                    if left.totalPlays != right.totalPlays { return left.totalPlays > right.totalPlays }
+                    if left.totalMilliseconds != right.totalMilliseconds {
+                        return left.totalMilliseconds > right.totalMilliseconds
+                    }
+                case .time:
+                    if left.totalMilliseconds != right.totalMilliseconds {
+                        return left.totalMilliseconds > right.totalMilliseconds
+                    }
+                    if left.totalPlays != right.totalPlays { return left.totalPlays > right.totalPlays }
+                case .skips:
+                    if left.totalSkips != right.totalSkips { return left.totalSkips > right.totalSkips }
+                    if left.totalPlays != right.totalPlays { return left.totalPlays > right.totalPlays }
+                    if left.totalMilliseconds != right.totalMilliseconds {
+                        return left.totalMilliseconds > right.totalMilliseconds
+                    }
+                case .title:
+                    break
+                }
+                return titleRank[lhs] < titleRank[rhs]
             }
         }
         return SongExplorerIndex(songs: songs, rows: rows, sortedRowIndices: sorted)
@@ -488,7 +526,7 @@ enum SongsPresentation {
         }
     }
 
-    private static func titleOrder(_ lhs: SongRecord, _ rhs: SongRecord) -> Bool {
+    static func titleOrder(_ lhs: SongRecord, _ rhs: SongRecord) -> Bool {
         let left = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
         if left != .orderedSame { return left == .orderedAscending }
         if lhs.title != rhs.title { return lhs.title < rhs.title }
