@@ -153,22 +153,25 @@ class GateAndLoaderTests(unittest.TestCase):
         self.assertEqual(blocked.item_type_missing_events, 1)
         self.assertIn("Item Type", blocked.reasons[0])
 
-        structural = [
-            ev(0, start, 180_000, item_type="AGGREGATE_NON_CATALOG_PLAY_TIME")
-        ]
-        plays_structural = inference.build_plays(structural)
-        gate = inference.check_gates(structural, plays_structural)
-        self.assertTrue(gate.structural_gate_pass)
-        self.assertEqual(gate.structural_events_known, 1)
-        self.assertTrue(plays_structural[0].structural)
-        excluded = inference.filter_plays(
-            plays_structural, exclude_structural=True
-        )
-        included = inference.filter_plays(
-            plays_structural, exclude_structural=False
-        )
-        self.assertEqual(len(excluded), 0)
-        self.assertEqual(len(included), 1)
+        for structural_type in (
+            "AGGREGATE_NON_CATALOG_PLAY_TIME",
+            "STREAM",
+            "TIMED_METADATA_PING",
+        ):
+            structural = [ev(0, start, 180_000, item_type=structural_type)]
+            plays_structural = inference.build_plays(structural)
+            gate = inference.check_gates(structural, plays_structural)
+            self.assertTrue(gate.structural_gate_pass)
+            self.assertEqual(gate.structural_events_known, 1)
+            self.assertTrue(plays_structural[0].structural)
+            excluded = inference.filter_plays(
+                plays_structural, exclude_structural=True
+            )
+            included = inference.filter_plays(
+                plays_structural, exclude_structural=False
+            )
+            self.assertEqual(len(excluded), 0)
+            self.assertEqual(len(included), 1)
 
     def test_build_plays_offset_stitch_and_global_union(self) -> None:
         # 04:00 UTC with -5 h offset -> local 23:00 previous day.

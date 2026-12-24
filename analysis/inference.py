@@ -18,11 +18,13 @@ Protocol reconciliation
   are reported as related descriptive/sensitivity views rather than conflated.
 * The review's structural-stratum eligibility rule requires ``Item Type`` (or
   an additive equivalent) to exclude ``AGGREGATE_NON_CATALOG_PLAY_TIME``,
-  ``STREAM`` and ``TIMED_METADATA_PING``.  The shared ``Event`` contract only
-  preserves ``Container Type`` in ``context``.  A deterministic item-type field
-  is accepted when present (duck-typed ``event.item_type``); if absent, the
-  structural gate fails and confirmatory inference is blocked.  Exploratory
-  inclusive tables may still be generated and are labelled non-confirmatory.
+  ``STREAM`` and ``TIMED_METADATA_PING``.  The shared ``Event`` contract now
+  preserves this as trailing optional ``item_type`` (``str | None = None``,
+  populated from the actual CSV field).  ``context`` still carries Container
+  Type only.  A deterministic non-empty item type on every event is required
+  for the structural gate; missing/blank values leave the gate failed and
+  confirmatory inference blocked, while exploratory inclusive tables remain
+  explicitly non-confirmatory.
 
 Public API
 ----------
@@ -63,6 +65,17 @@ DEFAULT_STITCH_SECONDS = 30
 DEFAULT_SEED = 20_240_101
 DEFAULT_BOOTSTRAP = 2000
 DEFAULT_BLOCK_LENGTH = 4
+
+# Recorded aggregate snapshot from the prior blocked run before Event.item_type
+# was integrated; used only for explicit gate-change reporting.
+PRIOR_BLOCKED_SNAPSHOT = {
+    "item_type_missing_events": 172_949,
+    "structural_events_known": 0,
+    "structural_gate": "FAIL",
+    "coverage": "1/20",
+    "missingness": "FLAGGED (2/4 bins)",
+    "status": "BLOCKED",
+}
 
 STRUCTURAL_ITEM_TYPES = frozenset(
     {"AGGREGATE_NON_CATALOG_PLAY_TIME", "STREAM", "TIMED_METADATA_PING"}
@@ -954,6 +967,8 @@ def run_chronological_analysis(
     seed: int = DEFAULT_SEED,
     confidence: float = 0.95,
     month_weight_map: Mapping[int, float] | None = None,
+    gate_pass: bool = False,
+    gate_note: str | None = None,
 ) -> dict[str, Any]:
     """Run training-only panels and chronological block estimates."""
 
@@ -998,7 +1013,8 @@ def run_chronological_analysis(
         seed=seed, confidence=confidence, month_weight_map=month_weight_map,
     )
     replication = assess_replication(
-        train_result, validation_result, test_result, pooled_result
+        train_result, validation_result, test_result, pooled_result,
+        gate_pass=gate_pass, gate_note=gate_note,
     )
     return {
         "partition": blocks,
@@ -1031,6 +1047,7 @@ def assess_replication(
     pooled: EstimationResult,
     *,
     gate_pass: bool = False,
+    gate_note: str | None = None,
 ) -> ReplicationAssessment:
     """Apply pre-specified direction/CI/pooled-BH replication rules."""
 
@@ -1111,8 +1128,8 @@ def assess_replication(
         for genre in pooled.panel
         if genre in train.panel and genre in validation.panel and genre in test.panel
     )
-    note = (
-        "confirmatory flags false because structural gate is blocked"
+    note = gate_note or (
+        "confirmatory flags false because upstream gate is not satisfied"
         if not gate_pass
         else "confirmatory flags require all pre-specified rules"
     )
@@ -1307,7 +1324,14 @@ def _render_report(data: dict[str, Any]) -> str:
         f"{'PASS' if gate.structural_gate_pass else 'FAIL'} | "
         f"item_type_missing_events={gate.item_type_missing_events}, "
         f"structural_known_events={gate.structural_events_known}; "
-        f"shared Event context encodes Container Type only, not Item Type |",
+        + (
+            "Event.item_type populated from actual Item Type and structural "
+            "strata excluded"
+            if gate.structural_gate_pass
+            else "Event.item_type missing/blank; structural strata cannot be "
+            "excluded deterministically"
+        )
+        + " |",
         "| Mode mapping | DOCUMENTED | exact ON/OFF booleans; unknown/"
         "unsupported/blank stay None; mixed segment flags excluded from named "
         "mode cells |",
@@ -1335,6 +1359,30 @@ def _render_report(data: dict[str, Any]) -> str:
     ]
     boundary_idx = next(i for i, line in enumerate(lines) if line.startswith("| Boundary leakage"))
     lines[boundary_idx:boundary_idx] = gate_rows
+    lines.extend(
+        [
+            "",
+            "### Gate change versus prior blocked run",
+            "",
+            "| Metric | Prior blocked run | Current run |",
+            "|---|---:|---:|",
+            f"| Item-type missing events | "
+            f"{PRIOR_BLOCKED_SNAPSHOT['item_type_missing_events']:,} | "
+            f"{gate.item_type_missing_events:,} |",
+            f"| Known structural events | "
+            f"{PRIOR_BLOCKED_SNAPSHOT['structural_events_known']:,} | "
+            f"{gate.structural_events_known:,} |",
+            f"| Structural gate | {PRIOR_BLOCKED_SNAPSHOT['structural_gate']} | "
+            f"{'PASS' if gate.structural_gate_pass else 'FAIL'} |",
+            f"| Coverage gate cells | {PRIOR_BLOCKED_SNAPSHOT['coverage']} | "
+            f"{coverage['passing']}/{coverage['total']} |",
+            f"| Missingness gate | {PRIOR_BLOCKED_SNAPSHOT['missingness']} | "
+            f"{'PASS' if missingness_reliable else 'FLAGGED'} "
+            f"({missingness['unreliable_bins']}/{missingness['supported_bins']} bins) |",
+            f"| Confirmatory status | {PRIOR_BLOCKED_SNAPSHOT['status']} | "
+            f"{status.split(' —')[0]} |",
+        ]
+    )
     if gate.reasons:
         lines.append("Blocking reasons:")
         for reason in gate.reasons:
@@ -1378,7 +1426,8 @@ def _render_report(data: dict[str, Any]) -> str:
             f"({elig['unknown_genre_plays'] / elig['plays']:.2%} of plays).",
             f"- Stitched plays (2+ segments): **{elig['stitched_plays']:,}**; "
             f"completed-only plays: **{elig['completed_plays']:,}**; "
-            f"known-structural plays flagged: **{elig['structural_known_plays']}**; "
+            f"known-structural plays flagged: **{elig['structural_known_plays']}** "
+            f"(excluded from analysis pools when structural gate passes); "
             f"structural status unknown: **{elig['structural_unknown_plays']:,}**.",
             "",
             "## 3. Chronological folds and panels",
@@ -1401,8 +1450,9 @@ def _render_report(data: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            f"- Primary training panel (2024 AUTO_OFF eligible; provisional if "
-            f"structural gate failed): {', '.join(data['panel_primary']) or '(none)'}.",
+            f"- Primary training panel (2024 AUTO_OFF eligible, structural "
+            f"strata excluded when gate passes): "
+            f"{', '.join(data['panel_primary']) or '(none)'}.",
             f"- Expanded training panel (2024-2025): "
             f"{', '.join(data['panel_expanded']) or '(none)'}.",
             f"- Panel overlap: {', '.join(data['panel_overlap']) or '(none)'}.",
@@ -1450,7 +1500,7 @@ def _render_report(data: dict[str, Any]) -> str:
             "## 5. Exploratory pooled results (NON-CONFIRMATORY if gate failed)",
             "",
             "These tables are reported for every pre-specified contrast, "
-            "including nulls, with BH/BY adjustment. If the structural gate "
+            "including nulls, with BH/BY adjustment. If any upstream gate "
             "failed, no row below is a confirmatory claim.",
             "",
         ]
@@ -1498,9 +1548,10 @@ def _render_report(data: dict[str, Any]) -> str:
             "",
             "- Single listener observational playback; no causal or preference "
             "claim and no generalization beyond the export.",
-            "- Structural anomaly exclusion is blocked unless Item Type is "
-            "preserved; inclusive exploratory estimates may include aggregate, "
-            "STREAM, or metadata rows and are not primary eligible estimates.",
+            "- Structural anomaly exclusion depends on a deterministic Item "
+            "Type on every event; when missing/blank the primary eligible set "
+            "cannot be formed and exploratory inclusive estimates may include "
+            "aggregate, STREAM, or metadata rows.",
             "- Genre/artist attribution is an evolving current-snapshot join; "
             "missing labels are retained in the all-eligible denominator and "
             "reported separately. Known-only results are sensitivity only.",
@@ -1604,6 +1655,21 @@ def analyze(
             seed=seed, bin_labels=labels,
         )
 
+    analysis_coverage_pass = (
+        coverage_total > 0 and coverage_passing == coverage_total
+    )
+    if not gate.interface_pass:
+        gate_note = "confirmatory flags false because interface conservation gate failed"
+    elif not gate.structural_gate_pass:
+        gate_note = "confirmatory flags false because structural gate is blocked"
+    elif not analysis_coverage_pass:
+        gate_note = "confirmatory flags false because outcome-blind coverage gate failed"
+    else:
+        gate_note = None
+    analysis_gate_pass = bool(
+        gate.interface_pass and gate.structural_gate_pass and analysis_coverage_pass
+    )
+
     pooled_auto_off = pooled_estimate(auto_off_base, count_spec, "AUTO_OFF_count_start")
     unknown_supported = [
         contrast for contrast in pooled_auto_off.unknown_contrasts
@@ -1634,6 +1700,7 @@ def analyze(
     chrono = run_chronological_analysis(
         auto_off_base, count_spec, bootstrap_replicates=bootstrap_replicates,
         block_length=block_length, seed=seed,
+        gate_pass=analysis_gate_pass, gate_note=gate_note,
     )
 
     sensitivity_results: dict[str, EstimationResult] = {}
@@ -1677,7 +1744,7 @@ def analyze(
             "BLOCKED — structural provenance gate failed; pooled/sensitivity "
             "tables below are exploratory only, not confirmatory"
         )
-    elif coverage_passing != coverage_total:
+    elif not analysis_coverage_pass:
         inference_status = (
             "DOWNGRADED — outcome-blind cell-coverage gate failed; confirmatory "
             "tier downgraded to descriptive/exploratory"
@@ -1724,8 +1791,14 @@ def analyze(
     output_path.write_text(report, encoding="utf-8")
 
     # Return aggregate-only console summary (no private genre names/labels).
+    summary_status = (
+        "blocked" if gate.blocked
+        else "downgraded" if not analysis_coverage_pass
+        else "flagged" if not missingness_reliable
+        else "enabled"
+    )
     return {
-        "status": "blocked" if gate.blocked else "enabled",
+        "status": summary_status,
         "events": gate.events_count,
         "event_ms": gate.events_ms,
         "plays": gate.plays_count,

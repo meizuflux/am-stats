@@ -261,6 +261,7 @@ class EventInterfaceTest(unittest.TestCase):
                 "shuffle",
                 "autoplay",
                 "crossfade",
+                "item_type",
             ],
         )
         event = events.Event(
@@ -278,6 +279,9 @@ class EventInterfaceTest(unittest.TestCase):
             autoplay=None,
             crossfade=False,
         )
+        self.assertIsNone(event.item_type)
+        with_item = dataclasses.replace(event, item_type="ITUNES_STORE_CONTENT")
+        self.assertEqual(with_item.item_type, "ITUNES_STORE_CONTENT")
         with self.assertRaises(dataclasses.FrozenInstanceError):
             event.row = 5  # type: ignore[misc]
 
@@ -337,6 +341,7 @@ class SyntheticExportTest(unittest.TestCase):
         self.assertIs(first.shuffle, True)
         self.assertIs(first.autoplay, False)
         self.assertIs(first.crossfade, False)
+        self.assertEqual(first.item_type, "ITUNES_STORE_CONTENT")
         self.assertEqual(first.device, events.device_key("devA"))
         self.assertEqual(first.track, events.track_key("Alpha", "First"))
 
@@ -417,6 +422,11 @@ class SyntheticExportTest(unittest.TestCase):
         self.assertEqual(cov["distinct_tracks"], 4)
         self.assertEqual(cov["missing_track"], {"events": 1, "ms": 5000})
         self.assertEqual(cov["missing_context"], {"events": 2, "ms": 8000})
+        self.assertEqual(
+            cov["item_type_counts"],
+            {"ITUNES_STORE_CONTENT": {"events": 7, "ms": 90_016_100}},
+        )
+        self.assertEqual(cov["missing_item_type"], {"events": 0, "ms": 0})
         self.assertEqual(cov["first_utc_date"], "2025-01-01")
         self.assertEqual(cov["last_utc_date"], "2025-01-06")
 
@@ -522,6 +532,57 @@ class SyntheticExportTest(unittest.TestCase):
             self.assertNotIn("Artist One", printed)
             self.assertNotIn("Daily Song", printed)
             self.assertEqual(out.read_text(encoding="utf-8"), markdown)
+
+    def test_item_type_preserves_structural_and_handles_missing_cells(self) -> None:
+        structural = "AGGREGATE_NON_CATALOG_PLAY_TIME"
+        rows = [
+            make_row(),
+            make_row(**{"Item Type": structural, "Play Duration Milliseconds": "2000"}),
+            make_row(**{"Item Type": "", "Play Duration Milliseconds": "3000"}),
+            make_row(**{"Item Type": "STREAM", "Play Duration Milliseconds": "4000"}),
+            make_row(**{"Item Type": "   ", "Play Duration Milliseconds": "5000"}),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = write_export(Path(directory), rows)
+            loaded, report = events.load_events_with_report(root)
+        by_row = {event.row: event for event in loaded}
+        self.assertEqual(by_row[0].item_type, "ITUNES_STORE_CONTENT")
+        self.assertEqual(by_row[1].item_type, structural)
+        self.assertIsNone(by_row[2].item_type)
+        self.assertEqual(by_row[3].item_type, "STREAM")
+        self.assertIsNone(by_row[4].item_type)
+        cov = report["coverage"]
+        self.assertEqual(
+            cov["item_type_counts"],
+            {
+                "ITUNES_STORE_CONTENT": {"events": 1, "ms": 1000},
+                "STREAM": {"events": 1, "ms": 4000},
+                structural: {"events": 1, "ms": 2000},
+            },
+        )
+        self.assertEqual(cov["missing_item_type"], {"events": 2, "ms": 8000})
+
+    def test_missing_item_type_column_is_explicit_none_not_error(self) -> None:
+        fields = [name for name in FIELDS if name != "Item Type"]
+        rows = [make_row(), make_row(**{"Event Start Timestamp": "2025-01-02T00:00:00Z"})]
+        with tempfile.TemporaryDirectory() as directory:
+            root = write_export(Path(directory), rows)
+            csv_path = root / "Apple Music Activity" / "Apple Music Play Activity.csv"
+            with open(csv_path, "w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(rows)
+            loaded, report = events.load_events_with_report(root)
+        self.assertEqual(len(loaded), 2)
+        self.assertTrue(all(event.item_type is None for event in loaded))
+        self.assertEqual(
+            report["coverage"]["missing_item_type"],
+            {"events": 2, "ms": 2000},
+        )
+        self.assertEqual(report["coverage"]["item_type_counts"], {})
+        markdown = events.render_markdown(report)
+        self.assertIn("Missing/blank Item Type", markdown)
+        self.assertIn("Item Type categories", markdown)
 
     def test_bad_input_fails_safely(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

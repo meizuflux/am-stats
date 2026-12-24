@@ -113,6 +113,7 @@ class Event:
     shuffle: bool | None
     autoplay: bool | None
     crossfade: bool
+    item_type: str | None = None
 
 
 def _hash_key(prefix: str, value: str) -> str:
@@ -163,6 +164,12 @@ def flag_category(raw: str | None, on_value: str, off_value: str) -> str:
 
 def context_label(raw: str | None) -> str | None:
     """Playback Container Type as cleaned categorical context; blank -> None."""
+    text = library.clean_display(raw)
+    return text or None
+
+
+def item_type_label(raw: str | None) -> str | None:
+    """Playback Item Type classification; missing/blank -> None explicitly."""
     text = library.clean_display(raw)
     return text or None
 
@@ -312,6 +319,8 @@ def load_events_with_report(
     missing_track = {"events": 0, "ms": 0}
     missing_context = {"events": 0, "ms": 0}
     context_counts: dict[str, dict[str, int]] = {}
+    missing_item_type = {"events": 0, "ms": 0}
+    item_type_counts: dict[str, dict[str, int]] = {}
     end_reason_counts: dict[str, dict[str, int]] = {}
     over_24h = {"events": 0, "ms": 0}
     over_7d = {"events": 0, "ms": 0}
@@ -465,6 +474,12 @@ def load_events_with_report(
                 device = device_key(cell(raw_row, "Device Identifier"))
                 track = track_key(song, album)
                 context = context_label(cell(raw_row, "Container Type"))
+                item_type = item_type_label(cell(raw_row, "Item Type"))
+                if item_type is None:
+                    missing_item_type["events"] += 1
+                    missing_item_type["ms"] += duration_ms
+                else:
+                    _add_event_ms(item_type_counts, item_type, duration_ms)
 
                 event = Event(
                     row=ordinal,
@@ -480,6 +495,7 @@ def load_events_with_report(
                     shuffle=shuffle,
                     autoplay=autoplay,
                     crossfade=transition_marked,
+                    item_type=item_type,
                 )
                 events.append(event)
                 intervals.append((start_ms, end_ms))
@@ -588,6 +604,14 @@ def load_events_with_report(
                 )
             },
             "missing_context": missing_context,
+            "missing_item_type": missing_item_type,
+            "item_type_counts": {
+                key: value
+                for key, value in sorted(
+                    item_type_counts.items(),
+                    key=lambda item: (-item[1]["ms"], item[0]),
+                )
+            },
             "end_reason_count": len(end_reason_counts),
         },
         "attribution": {
@@ -664,6 +688,7 @@ def load_events_with_report(
             "Intervals are half-open [start_ms, start_ms + duration_ms); recorded offsets are fixed and no DST/timezone inference is made.",
             "device and track are opaque SHA-256 keys of exact trimmed Device Identifier and exact normalized Song Name + Album Name; blanks stay None and are never guessed.",
             "context is the cleaned Container Type playback label (or None if blank); it is event-time playback context, not library/playlist membership or intent.",
+            "item_type is the cleaned Item Type playback classification (or None if blank/column missing); structural values AGGREGATE_NON_CATALOG_PLAY_TIME, STREAM, and TIMED_METADATA_PING are preserved for downstream exclusion without changing segment eligibility.",
             "shuffle/autoplay are True only for SHUFFLE_ON/AUTO_ON and False only for SHUFFLE_OFF/AUTO_OFF; unknown, unsupported, blank, or other values stay None.",
             "artist/genre follow dashboard enrich mode; unresolved values stay None and are never inferred from duration, membership, or other fields.",
             "No causal or preference claims are made; single-user observational data only.",
@@ -788,6 +813,23 @@ def render_markdown(report: dict[str, Any]) -> str:
     add("|---|---:|---:|")
     for key, item in cov["context_counts"].items():
         add(f"| {key} | {_fmt_int(item['events'])} | {_fmt_int(item['ms'])} |")
+    add("")
+    add("### Item Type categories (aggregate)")
+    add("")
+    add("| Item Type | Events | Recorded ms |")
+    add("|---|---:|---:|")
+    item_type_counts = cov.get("item_type_counts", {})
+    if item_type_counts:
+        for key, item in item_type_counts.items():
+            add(f"| {key} | {_fmt_int(item['events'])} | {_fmt_int(item['ms'])} |")
+    else:
+        add("| (none) | 0 | 0 |")
+    missing_item_type = cov.get("missing_item_type", {"events": 0, "ms": 0})
+    add("")
+    add(
+        f"- Missing/blank Item Type: **{_fmt_int(missing_item_type['events'])}** "
+        f"events, **{_fmt_ms(missing_item_type['ms'])}**."
+    )
     add("")
     add("## 3. Missing genre and attribution provenance")
     add("")
