@@ -201,6 +201,8 @@ final class SongListCellView: NSTableCellView {
 }
 
 final class SongTableRowView: NSTableRowView {
+    static let identifier = NSUserInterfaceItemIdentifier("SongTableRowView")
+
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
         let rect = bounds.insetBy(dx: 5, dy: 2.5)
@@ -1388,17 +1390,24 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         listTable.reloadData()
         if displayedSongs.isEmpty {
             if total == 0 {
-                listEmptyLabel.stringValue = "No songs recorded yet."
+                if listEmptyLabel.stringValue != "No songs recorded yet." {
+                    listEmptyLabel.stringValue = "No songs recorded yet."
+                }
                 listEmptyClearButton.isHidden = true
             } else {
-                listEmptyLabel.stringValue = "No songs match \"\(query)\". Search titles and artists across all \(total) songs."
+                let message = "No songs match \"\(query)\". Search titles and artists across all \(total) songs."
+                if listEmptyLabel.stringValue != message {
+                    listEmptyLabel.stringValue = message
+                }
                 listEmptyClearButton.isHidden = query.isEmpty
             }
             listEmptyLabel.isHidden = false
             listEmptyContainer.isHidden = false
             selectedSongID = nil
-            detailView.update(song: nil)
-            updateExplorerAccessibility()
+            if detailView.song != nil {
+                detailView.update(song: nil)
+            }
+            updateExplorerAccessibility(selectionTitle: nil)
             return
         }
         listEmptyLabel.isHidden = true
@@ -1411,20 +1420,32 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         } else {
             row = 0
         }
-        isProgrammaticSelection = true
-        listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        listTable.scrollRowToVisible(row)
-        isProgrammaticSelection = false
+        if listTable.selectedRow != row {
+            isProgrammaticSelection = true
+            listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            listTable.scrollRowToVisible(row)
+            isProgrammaticSelection = false
+        }
         let song = displayedSongs[row]
         selectedSongID = song.id
-        detailView.update(song: song)
-        updateExplorerAccessibility()
+        if detailView.song != song {
+            detailView.update(song: song)
+        }
+        updateExplorerAccessibility(selectionTitle: song.title)
     }
 
-    private func updateExplorerAccessibility() {
-        let selection = displayedSongs.first(where: { $0.id == selectedSongID })
-        let selectionText = selection.map { "Selected \($0.title)." } ?? "No song selected."
-        setAccessibilityLabel("Song explorer. \(countLabel.stringValue). \(selectionText)")
+    private func updateExplorerAccessibility(selectionTitle: String? = nil) {
+        let title: String?
+        if let selectionTitle {
+            title = selectionTitle
+        } else {
+            title = displayedSongs.first(where: { $0.id == selectedSongID })?.title
+        }
+        let selectionText = title.map { "Selected \($0)." } ?? "No song selected."
+        let label = "Song explorer. \(countLabel.stringValue). \(selectionText)"
+        if accessibilityLabel() != label {
+            setAccessibilityLabel(label)
+        }
     }
 
     // MARK: NSTableView
@@ -1449,7 +1470,12 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         guard tableView === listTable else { return nil }
-        return SongTableRowView()
+        if let reused = tableView.makeView(withIdentifier: SongTableRowView.identifier, owner: self) as? SongTableRowView {
+            return reused
+        }
+        let rowView = SongTableRowView()
+        rowView.identifier = SongTableRowView.identifier
+        return rowView
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -1458,14 +1484,18 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         let row = listTable.selectedRow
         guard displayedSongs.indices.contains(row) else {
             selectedSongID = nil
-            detailView.update(song: nil)
-            updateExplorerAccessibility()
+            if detailView.song != nil {
+                detailView.update(song: nil)
+            }
+            updateExplorerAccessibility(selectionTitle: nil)
             return
         }
         let song = displayedSongs[row]
         selectedSongID = song.id
-        detailView.update(song: song)
-        updateExplorerAccessibility()
+        if detailView.song != song {
+            detailView.update(song: song)
+        }
+        updateExplorerAccessibility(selectionTitle: song.title)
     }
 
     // MARK: Adaptivity
