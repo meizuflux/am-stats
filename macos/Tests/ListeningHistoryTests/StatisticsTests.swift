@@ -386,7 +386,7 @@ final class StatisticsViewTests: XCTestCase {
         let content = try XCTUnwrap(window.contentView)
         content.layoutSubtreeIfNeeded()
         let nav = try XCTUnwrap(content.subviews.compactMap { $0 as? HistoryNavigation }.first)
-        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        let scroll = try XCTUnwrap((window as? DashboardWindow)?.dashboardScrollView)
         return (controller, window, content, nav, scroll)
     }
 
@@ -397,16 +397,17 @@ final class StatisticsViewTests: XCTestCase {
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
-        XCTAssertEqual(nav.tabs.segmentCount, 6)
-        XCTAssertEqual(nav.tabs.label(forSegment: 0), "Overview")
-        XCTAssertEqual(nav.tabs.label(forSegment: 3), "Insights")
-        XCTAssertEqual(nav.tabs.label(forSegment: 4), "Replay")
-        XCTAssertEqual(nav.tabs.label(forSegment: 5), "Statistics")
+        XCTAssertEqual(nav.sectionButtons.count, 7)
+        XCTAssertEqual(nav.button(for: .overview)?.section.rawValue, 0)
+        XCTAssertEqual(nav.button(for: .insights)?.section.rawValue, 3)
+        XCTAssertEqual(nav.button(for: .replay)?.section.rawValue, 4)
+        XCTAssertEqual(nav.button(for: .statistics)?.section.rawValue, 5)
+        XCTAssertEqual(nav.button(for: .discovery)?.section.rawValue, 6)
 
         nav.select(.statistics)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .statistics)
-        XCTAssertEqual(nav.tabs.selectedSegment, 5)
+        XCTAssertEqual(nav.currentSection, .statistics)
         XCTAssertTrue(scroll.isHidden)
         XCTAssertTrue(nav.artist.isHidden)
         XCTAssertTrue(nav.previews.isHidden)
@@ -419,14 +420,21 @@ final class StatisticsViewTests: XCTestCase {
             content.layoutSubtreeIfNeeded()
             let host = try XCTUnwrap(view.superview)
             XCTAssertFalse(host.isHidden)
-            XCTAssertEqual(host.frame.width, content.bounds.width, accuracy: 1)
-            XCTAssertEqual(host.frame.height, content.bounds.height - nav.frame.height, accuracy: 1)
-            XCTAssertEqual(host.frame.maxY, nav.frame.minY, accuracy: 1)
+            XCTAssertEqual(host.frame.width, content.bounds.width - nav.frame.width, accuracy: 1)
+            XCTAssertEqual(host.frame.height, content.bounds.height, accuracy: 1)
+            XCTAssertEqual(host.convert(host.bounds, to: content).minX, nav.frame.maxX, accuracy: 1)
             XCTAssertEqual(view.frame, host.bounds)
-            XCTAssertEqual(nav.tabs.selectedSegment, 5)
+            XCTAssertEqual(nav.currentSection, .statistics)
             XCTAssertEqual(controller.currentSection, .statistics)
             XCTAssertFalse(view.hasAmbiguousLayout)
         }
+
+        // Discovery wires cleanly through the sidebar.
+        nav.select(.discovery)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .discovery)
+        XCTAssertNotNil(controller.discoveryView)
+        XCTAssertTrue(view.superview?.isHidden ?? true)
 
         // Other sections keep working and hide statistics again.
         nav.select(.insights)
@@ -443,7 +451,7 @@ final class StatisticsViewTests: XCTestCase {
         window.keyDown(with: escape)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .overview)
-        XCTAssertEqual(nav.tabs.selectedSegment, 0)
+        XCTAssertEqual(nav.currentSection, .overview)
         XCTAssertFalse(scroll.isHidden)
         XCTAssertFalse(nav.artist.isHidden)
 

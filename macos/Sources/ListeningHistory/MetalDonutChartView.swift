@@ -51,7 +51,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
 
     private func setup() {
         wantsLayer = true
-        layer?.backgroundColor = Theme.surface.cgColor
+        layer?.backgroundColor = Theme.canvas.cgColor
 
         mtkView.delegate = self
         mtkView.isPaused = true
@@ -60,20 +60,25 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         mtkView.framebufferOnly = true
         mtkView.sampleCount = 1
         mtkView.autoResizeDrawable = true
-        mtkView.clearColor = MTLClearColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+        mtkView.clearColor = MTLClearColor(
+            red: Double(0xFC) / 255.0,
+            green: Double(0xFC) / 255.0,
+            blue: Double(0xFA) / 255.0,
+            alpha: 1.0
+        )
         mtkView.layer?.isOpaque = true
         addSubview(mtkView)
 
-        centerTitleLabel.font = FontSupport.system(size: 10, weight: .semibold)
+        centerTitleLabel.font = FontSupport.system(size: 9.5, weight: .semibold)
         centerTitleLabel.textColor = Theme.textTertiary
         centerTitleLabel.alignment = .center
 
-        centerValueLabel.font = FontSupport.monospacedDigit(size: 17.5, weight: .bold)
+        centerValueLabel.font = FontSupport.monospacedDigit(size: 16, weight: .semibold)
         centerValueLabel.textColor = Theme.textPrimary
         centerValueLabel.alignment = .center
         centerValueLabel.lineBreakMode = .byClipping
 
-        centerSubLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        centerSubLabel.font = FontSupport.monospacedDigit(size: 10.5, weight: .regular)
         centerSubLabel.textColor = Theme.textSecondary
         centerSubLabel.alignment = .center
 
@@ -253,7 +258,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         let dy = Float(pt.y - bounds.midY)
         let dist = sqrt(dx * dx + dy * dy)
         let outerR = Float(min(bounds.width, bounds.height) * 0.45)
-        let innerR = outerR * 0.65
+        let innerR = outerR * 0.72
 
         guard dist >= innerR - 4 && dist <= outerR + 4 else {
             setHoveredGenre(nil, notify: true)
@@ -286,10 +291,46 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
             return
         }
 
+        encodeDonut(into: encoder, engine: engine)
+        encoder.endEncoding()
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+
+        drawCount += 1
+    }
+
+    func renderCaptureImage(scale: CGFloat = 2.0, clearColor: MTLClearColor? = nil) -> CGImage? {
+        guard let engine else { return nil }
+        let width = max(1, Int((bounds.width * scale).rounded()))
+        let height = max(1, Int((bounds.height * scale).rounded()))
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .shared
+        guard let texture = engine.device.makeTexture(descriptor: desc) else { return nil }
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = clearColor ?? mtkView.clearColor
+
+        guard let commandBuffer = engine.commandQueue.makeCommandBuffer(),
+              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        encodeDonut(into: encoder, engine: engine)
+        encoder.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+
+        return MetalCaptureHelper.cgImage(from: texture)
+    }
+
+    private func encodeDonut(into encoder: MTLRenderCommandEncoder, engine: MetalChartEngine) {
         let vpW = Float(max(bounds.width, 1))
         let vpH = Float(max(bounds.height, 1))
         let outerR = min(vpW, vpH) * 0.45
-        let innerR = outerR * 0.65
+        let innerR = outerR * 0.72
 
         var segments: [DonutSegment] = []
         segments.reserveCapacity(segmentRanges.count)
@@ -325,7 +366,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
                     innerRadius: innerR,
                     outerRadius: outerR,
                     segmentCount: UInt32(segments.count),
-                    gapPixels: segments.count > 1 ? 3.0 : 0.0
+                    gapPixels: segments.count > 1 ? 2.5 : 0.0
                 )
 
                 encoder.setRenderPipelineState(engine.donutPipeline)
@@ -335,11 +376,5 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
         }
-
-        encoder.endEncoding()
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
-
-        drawCount += 1
     }
 }

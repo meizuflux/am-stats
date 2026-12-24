@@ -2,42 +2,46 @@ import AppKit
 import simd
 
 enum Theme {
-    // Dashboard surfaces
-    static let canvas = NSColor(hex: 0xF7F7F3)
+    // Editorial calm surfaces
+    static let canvas = NSColor(hex: 0xFCFCFA)
+    static let sidebar = NSColor(hex: 0xF3F2ED)
+    static let sidebarHover = NSColor(hex: 0xEAE8E1)
+    static let sidebarActive = NSColor(hex: 0xE8E4FA)
     static let surface = NSColor(hex: 0xFFFFFF)
-    static let surfaceSubtle = NSColor(hex: 0xF0EFF4)
-    static let surfaceHover = NSColor(hex: 0xF5F3FC)
-    static let border = NSColor(hex: 0xE5E4E9)
-    static let borderSubtle = NSColor(hex: 0xEEEEF2)
+    static let surfaceSubtle = NSColor(hex: 0xF3F2EE)
+    static let surfaceHover = NSColor(hex: 0xF4F2FB)
+    static let border = NSColor(hex: 0xE4E2DA)
+    static let borderSubtle = NSColor(hex: 0xECEAE3)
+    static let hairline = NSColor(hex: 0xE6E4DC)
+    static let axisBaseline = NSColor(hex: 0xD8D5CC)
 
     // Ink colors
-    static let textPrimary = NSColor(hex: 0x1C1C21)
-    static let textSecondary = NSColor(hex: 0x565560)
-    static let textTertiary = NSColor(hex: 0x706F7A)
+    static let textPrimary = NSColor(hex: 0x16161B)
+    static let textSecondary = NSColor(hex: 0x5A5864)
+    static let textTertiary = NSColor(hex: 0x7A7885)
 
-    // Violet accent system
-    static let raspberry = NSColor(hex: 0x6945E5)
-    static let raspberryDeep = NSColor(hex: 0x5734C9)
-    static let raspberrySoft = NSColor(hex: 0x9B85F6)
-    static let raspberryTint = NSColor(hex: 0xF0ECFF)
-    static let raspberryBorder = NSColor(hex: 0xD5C9FF)
+    // Refined iris-violet accent system
+    static let raspberry = NSColor(hex: 0x5B3FD9)
+    static let raspberryDeep = NSColor(hex: 0x4A2FC0)
+    static let raspberrySoft = NSColor(hex: 0x8F7EF2)
+    static let raspberryTint = NSColor(hex: 0xEFEBFF)
+    static let raspberryBorder = NSColor(hex: 0xD1C7FC)
 
-    // Genre palette anchored around violet. Arbitrary genre names get a stable
-    // deterministic color; Other and Unknown genre keep reserved neutral swatches.
+    // Harmonized muted-editorial genre palette anchored around iris-violet.
     private static let genrePalette: [UInt32] = [
-        0x6945E5, // Violet
-        0x4761CA, // Slate Indigo
-        0x2C7A75, // Deep Sage Teal
-        0xD56547, // Warm Terracotta
-        0x7A4E9E, // Plum
-        0x3F7D4E, // Forest
-        0xB0892E, // Ochre
-        0x9E3A6B, // Berry
-        0x347AA4, // Steel Blue
-        0x8F6575  // Dusty Plum
+        0x5B3FD9, // Iris Violet
+        0x3E60B8, // Cobalt Slate
+        0x2D7E79, // Mineral Teal
+        0xC7664B, // Warm Clay
+        0x7C519C, // Muted Plum
+        0x3F7D56, // Moss Green
+        0xB58A35, // Antique Ochre
+        0x9C426B, // Dusk Berry
+        0x39769E, // Harbor Blue
+        0x8A6674  // Mauve Slate
     ]
-    static let otherGenreHex: UInt32 = 0xC7C6CE
-    static let unknownGenreHex: UInt32 = 0x898795
+    static let otherGenreHex: UInt32 = 0xCBC9C3
+    static let unknownGenreHex: UInt32 = 0x8E8C96
 
     static func stableHash(_ text: String) -> UInt32 {
         var hash: UInt32 = 2_166_136_261
@@ -79,10 +83,10 @@ enum Theme {
         return SIMD4<Float>(r, g, b, alpha)
     }
 
-    static let cardCornerRadius: CGFloat = 17
-    static let cardShadowOpacity: Float = 0.045
-    static let cardShadowRadius: CGFloat = 9
-    static let cardShadowOffset = CGSize(width: 0, height: -2.5)
+    static let cardCornerRadius: CGFloat = 14
+    static let cardShadowOpacity: Float = 0.025
+    static let cardShadowRadius: CGFloat = 8
+    static let cardShadowOffset = CGSize(width: 0, height: -2)
 }
 
 extension NSColor {
@@ -101,6 +105,14 @@ enum FontSupport {
 
     static func monospacedDigit(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
         NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+    }
+
+    static func editorialHero(size: CGFloat = 52) -> NSFont {
+        let base = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+        if let desc = base.fontDescriptor.withDesign(.default) {
+            return NSFont(descriptor: desc, size: size) ?? base
+        }
+        return base
     }
 }
 
@@ -124,7 +136,7 @@ final class CardView: NSView {
         layer.backgroundColor = Theme.surface.cgColor
         layer.cornerRadius = Theme.cardCornerRadius
         layer.cornerCurve = .continuous
-        layer.borderColor = Theme.border.cgColor
+        layer.borderColor = Theme.borderSubtle.cgColor
         layer.borderWidth = 0.5
         layer.shadowColor = Theme.textPrimary.cgColor
         layer.shadowOpacity = Theme.cardShadowOpacity
@@ -135,7 +147,6 @@ final class CardView: NSView {
 
     override func layout() {
         super.layout()
-        // Explicit shadowPath avoids offscreen shadow rasterization every frame.
         layer?.shadowPath = CGPath(
             roundedRect: bounds,
             cornerWidth: Theme.cardCornerRadius,
@@ -155,7 +166,7 @@ extension NSView {
         guard window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let layer, layer.animation(forKey: "chartRefresh") == nil else { return }
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0.72
+        fade.fromValue = 0.78
         fade.toValue = 1
         fade.duration = 0.16
         fade.timingFunction = CAMediaTimingFunction(name: .easeOut)

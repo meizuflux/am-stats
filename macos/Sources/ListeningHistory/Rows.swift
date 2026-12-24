@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - Ranked Artist Interactive Row (reusable)
+// MARK: - Ranked Artist Interactive Row (editorial, hairline-separated, reusable)
 
 final class ArtistRowControl: NSControl {
     private var artist: ArtistStat?
@@ -16,13 +16,13 @@ final class ArtistRowControl: NSControl {
     private let nameLabel = NSTextField(labelWithString: "")
     private let genreDot = NSView()
     private let genreLabel = NSTextField(labelWithString: "")
-    private let activeDaysLabel = NSTextField(labelWithString: "")
     private let checkLabel = NSTextField(labelWithString: "✓")
-    private let durationLabel = NSTextField(labelWithString: "")
-    private let shareLabel = NSTextField(labelWithString: "")
     private let barTrack = NSView()
     private let barFill = NSView()
     private var barFillWidthConstraint: NSLayoutConstraint?
+    private let durationLabel = NSTextField(labelWithString: "")
+    private let shareLabel = NSTextField(labelWithString: "")
+    private let divider = NSView()
 
     init() {
         super.init(frame: .zero)
@@ -35,24 +35,24 @@ final class ArtistRowControl: NSControl {
 
     private func setup() {
         wantsLayer = true
-        layer?.cornerRadius = 9
+        layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
-        layer?.borderWidth = 1.0
         setAccessibilityRole(.button)
 
-        rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .semibold)
+        rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
         rankLabel.alignment = .right
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        nameLabel.font = FontSupport.system(size: 13, weight: .semibold)
+        nameLabel.font = FontSupport.system(size: 13.5, weight: .medium)
         nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
         genreDot.wantsLayer = true
-        genreDot.layer?.cornerRadius = 3
+        genreDot.layer?.cornerRadius = 2.75
         genreDot.translatesAutoresizingMaskIntoConstraints = false
 
-        genreLabel.font = FontSupport.system(size: 10.5, weight: .medium)
+        genreLabel.font = FontSupport.system(size: 11, weight: .regular)
         genreLabel.lineBreakMode = .byTruncatingTail
         genreLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         genreLabel.textColor = Theme.textTertiary
@@ -63,76 +63,83 @@ final class ArtistRowControl: NSControl {
         checkLabel.isHidden = true
         checkLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        activeDaysLabel.font = FontSupport.monospacedDigit(size: 10.5, weight: .regular)
-        activeDaysLabel.textColor = Theme.textTertiary
-        activeDaysLabel.translatesAutoresizingMaskIntoConstraints = false
-
         barTrack.wantsLayer = true
-        barTrack.layer?.cornerRadius = 2.75
+        barTrack.layer?.cornerRadius = 2
         barTrack.translatesAutoresizingMaskIntoConstraints = false
 
         barFill.wantsLayer = true
-        barFill.layer?.cornerRadius = 2.75
+        barFill.layer?.cornerRadius = 2
         barFill.translatesAutoresizingMaskIntoConstraints = false
         barTrack.addSubview(barFill)
 
-        durationLabel.font = FontSupport.monospacedDigit(size: 12, weight: .semibold)
+        durationLabel.font = FontSupport.monospacedDigit(size: 12.5, weight: .semibold)
         durationLabel.alignment = .right
         durationLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        shareLabel.font = FontSupport.monospacedDigit(size: 10.5, weight: .regular)
+        shareLabel.font = FontSupport.monospacedDigit(size: 11, weight: .regular)
         shareLabel.alignment = .right
         shareLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        [rankLabel, nameLabel, genreDot, genreLabel, checkLabel, activeDaysLabel, barTrack, durationLabel, shareLabel].forEach {
+        divider.wantsLayer = true
+        divider.layer?.backgroundColor = Theme.borderSubtle.cgColor
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        [rankLabel, nameLabel, genreDot, genreLabel, checkLabel, barTrack, durationLabel, shareLabel, divider].forEach {
             addSubview($0)
         }
 
-        let fillWidth = barFill.widthAnchor.constraint(equalToConstant: 8)
+        let fillWidth = barFill.widthAnchor.constraint(equalToConstant: 4)
         barFillWidthConstraint = fillWidth
 
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 42),
+        let barWidth = barTrack.widthAnchor.constraint(equalToConstant: 96)
+        barWidth.priority = .defaultHigh
 
-            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 44),
+
+            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             rankLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             rankLabel.widthAnchor.constraint(equalToConstant: 18),
 
             nameLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 10),
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: barTrack.leadingAnchor, constant: -14),
 
-            genreDot.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 7),
-            genreDot.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-            genreDot.widthAnchor.constraint(equalToConstant: 6),
-            genreDot.heightAnchor.constraint(equalToConstant: 6),
+            genreDot.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+            genreDot.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 5),
+            genreDot.widthAnchor.constraint(equalToConstant: 5.5),
+            genreDot.heightAnchor.constraint(equalToConstant: 5.5),
 
-            genreLabel.leadingAnchor.constraint(equalTo: genreDot.trailingAnchor, constant: 4),
-            genreLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+            genreLabel.leadingAnchor.constraint(equalTo: genreDot.trailingAnchor, constant: 5),
+            genreLabel.centerYAnchor.constraint(equalTo: genreDot.centerYAnchor),
+            genreLabel.trailingAnchor.constraint(lessThanOrEqualTo: barTrack.leadingAnchor, constant: -14),
 
-            checkLabel.leadingAnchor.constraint(equalTo: genreLabel.trailingAnchor, constant: 5),
+            checkLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 6),
             checkLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+            checkLabel.trailingAnchor.constraint(lessThanOrEqualTo: barTrack.leadingAnchor, constant: -8),
 
-            activeDaysLabel.trailingAnchor.constraint(equalTo: barTrack.trailingAnchor),
-            activeDaysLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-            activeDaysLabel.leadingAnchor.constraint(greaterThanOrEqualTo: checkLabel.trailingAnchor, constant: 6),
-
-            barTrack.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            barTrack.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -12),
-            barTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
-            barTrack.heightAnchor.constraint(equalToConstant: 4),
+            barTrack.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -14),
+            barTrack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            barTrack.heightAnchor.constraint(equalToConstant: 3.5),
+            barWidth,
 
             barFill.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),
             barFill.topAnchor.constraint(equalTo: barTrack.topAnchor),
             barFill.bottomAnchor.constraint(equalTo: barTrack.bottomAnchor),
             fillWidth,
 
-            durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            durationLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            durationLabel.widthAnchor.constraint(equalToConstant: 84),
+            durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            durationLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            durationLabel.widthAnchor.constraint(equalToConstant: 66),
 
             shareLabel.trailingAnchor.constraint(equalTo: durationLabel.trailingAnchor),
-            shareLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            shareLabel.widthAnchor.constraint(equalToConstant: 50)
+            shareLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
+            shareLabel.widthAnchor.constraint(equalToConstant: 46),
+
+            divider.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            divider.bottomAnchor.constraint(equalTo: bottomAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 1)
         ])
     }
 
@@ -154,22 +161,19 @@ final class ArtistRowControl: NSControl {
         )
 
         rankLabel.stringValue = "\(artist.rank)"
-        rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: isSelected ? .bold : .semibold)
         rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
 
         nameLabel.stringValue = artist.name
-        nameLabel.font = FontSupport.system(size: 13, weight: isSelected ? .bold : .semibold)
+        nameLabel.font = FontSupport.system(size: 13.5, weight: isSelected ? .semibold : .medium)
         nameLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textSecondary : Theme.textPrimary
 
         genreDot.layer?.backgroundColor = Theme.genreColor(for: artist.genre).cgColor
-        genreLabel.stringValue = artist.genre
+        genreLabel.stringValue = "\(artist.genre) · \(artist.activeDays)d"
 
         checkLabel.isHidden = !isSelected
 
-        activeDaysLabel.stringValue = "\(artist.activeDays)d"
-
         barTrack.layer?.backgroundColor = (
-            isSelected ? Theme.raspberryBorder.withAlphaComponent(0.35) : Theme.surfaceSubtle
+            isSelected ? Theme.raspberryBorder.withAlphaComponent(0.45) : Theme.surfaceSubtle
         ).cgColor
 
         let fillColor: NSColor
@@ -178,7 +182,7 @@ final class ArtistRowControl: NSControl {
         } else if hasAnySelection {
             fillColor = Theme.raspberry.withAlphaComponent(0.24)
         } else {
-            fillColor = artist.rank == 1 ? Theme.raspberry : Theme.raspberrySoft.withAlphaComponent(0.80)
+            fillColor = artist.rank == 1 ? Theme.raspberry : Theme.raspberrySoft.withAlphaComponent(0.75)
         }
         barFill.layer?.backgroundColor = fillColor.cgColor
 
@@ -197,13 +201,12 @@ final class ArtistRowControl: NSControl {
         super.layout()
         let trackW = barTrack.bounds.width
         if trackW > 0 {
-            barFillWidthConstraint?.constant = max(6, trackW * CGFloat(ratio))
+            barFillWidthConstraint?.constant = max(4, trackW * CGFloat(ratio))
         }
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        // AppKit keeps .inVisibleRect in sync while scrolling.
         guard trackingArea == nil else { return }
         let area = NSTrackingArea(
             rect: bounds,
@@ -243,13 +246,13 @@ final class ArtistRowControl: NSControl {
     private func updateBackground() {
         if isSelected {
             layer?.backgroundColor = Theme.raspberryTint.cgColor
-            layer?.borderColor = Theme.raspberryBorder.cgColor
+            divider.isHidden = true
         } else if isHovered {
             layer?.backgroundColor = Theme.surfaceHover.cgColor
-            layer?.borderColor = NSColor.clear.cgColor
+            divider.isHidden = true
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
-            layer?.borderColor = NSColor.clear.cgColor
+            divider.isHidden = false
         }
     }
 }
@@ -268,13 +271,12 @@ final class UnassignedArtistRowControl: NSControl {
     private let rankLabel = NSTextField(labelWithString: "—")
     private let nameLabel = NSTextField(labelWithString: UnassignedArtistStat.displayName)
     private let tagLabel = NSTextField(labelWithString: "No artist attribution")
-    private let activeDaysLabel = NSTextField(labelWithString: "")
     private let checkLabel = NSTextField(labelWithString: "✓")
-    private let durationLabel = NSTextField(labelWithString: "")
-    private let shareLabel = NSTextField(labelWithString: "")
     private let barTrack = NSView()
     private let barFill = NSView()
     private var barFillWidthConstraint: NSLayoutConstraint?
+    private let durationLabel = NSTextField(labelWithString: "")
+    private let shareLabel = NSTextField(labelWithString: "")
 
     init() {
         super.init(frame: .zero)
@@ -287,23 +289,22 @@ final class UnassignedArtistRowControl: NSControl {
 
     private func setup() {
         wantsLayer = true
-        layer?.cornerRadius = 9
+        layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
-        layer?.borderWidth = 1.0
         setAccessibilityRole(.button)
         toolTip = UnassignedArtistStat.explanation
 
-        rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .semibold)
+        rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
         rankLabel.alignment = .right
         rankLabel.textColor = Theme.textTertiary
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        nameLabel.font = FontSupport.system(size: 13, weight: .semibold)
+        nameLabel.font = FontSupport.system(size: 13, weight: .medium)
         nameLabel.textColor = Theme.textSecondary
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        tagLabel.font = FontSupport.system(size: 10.5, weight: .medium)
+        tagLabel.font = FontSupport.system(size: 11, weight: .regular)
         tagLabel.textColor = Theme.textTertiary
         tagLabel.lineBreakMode = .byTruncatingTail
         tagLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -313,74 +314,67 @@ final class UnassignedArtistRowControl: NSControl {
         checkLabel.isHidden = true
         checkLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        activeDaysLabel.font = FontSupport.monospacedDigit(size: 10.5, weight: .regular)
-        activeDaysLabel.textColor = Theme.textTertiary
-        activeDaysLabel.translatesAutoresizingMaskIntoConstraints = false
-
         barTrack.wantsLayer = true
-        barTrack.layer?.cornerRadius = 2.75
+        barTrack.layer?.cornerRadius = 2
         barTrack.translatesAutoresizingMaskIntoConstraints = false
 
         barFill.wantsLayer = true
-        barFill.layer?.cornerRadius = 2.75
-        barFill.layer?.backgroundColor = NSColor(hex: 0x898795).cgColor
+        barFill.layer?.cornerRadius = 2
+        barFill.layer?.backgroundColor = NSColor(hex: Theme.unknownGenreHex).cgColor
         barFill.translatesAutoresizingMaskIntoConstraints = false
         barTrack.addSubview(barFill)
 
-        durationLabel.font = FontSupport.monospacedDigit(size: 12, weight: .semibold)
+        durationLabel.font = FontSupport.monospacedDigit(size: 12.5, weight: .semibold)
         durationLabel.alignment = .right
         durationLabel.textColor = Theme.textSecondary
         durationLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        shareLabel.font = FontSupport.monospacedDigit(size: 10.5, weight: .regular)
+        shareLabel.font = FontSupport.monospacedDigit(size: 11, weight: .regular)
         shareLabel.alignment = .right
         shareLabel.textColor = Theme.textTertiary
         shareLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        [rankLabel, nameLabel, tagLabel, checkLabel, activeDaysLabel, barTrack, durationLabel, shareLabel].forEach {
+        [rankLabel, nameLabel, tagLabel, checkLabel, barTrack, durationLabel, shareLabel].forEach {
             addSubview($0)
         }
 
-        let fillWidth = barFill.widthAnchor.constraint(equalToConstant: 8)
+        let fillWidth = barFill.widthAnchor.constraint(equalToConstant: 4)
         barFillWidthConstraint = fillWidth
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 39),
+            heightAnchor.constraint(equalToConstant: 42),
 
-            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            rankLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            rankLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             rankLabel.widthAnchor.constraint(equalToConstant: 18),
 
             nameLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 10),
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
 
-            tagLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 7),
-            tagLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-            tagLabel.trailingAnchor.constraint(lessThanOrEqualTo: activeDaysLabel.leadingAnchor, constant: -9),
+            tagLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+            tagLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 1),
+            tagLabel.trailingAnchor.constraint(lessThanOrEqualTo: barTrack.leadingAnchor, constant: -14),
 
             checkLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 6),
             checkLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
 
-            activeDaysLabel.trailingAnchor.constraint(equalTo: barTrack.trailingAnchor),
-            activeDaysLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-
-            barTrack.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            barTrack.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -12),
-            barTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
-            barTrack.heightAnchor.constraint(equalToConstant: 4),
+            barTrack.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -14),
+            barTrack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            barTrack.widthAnchor.constraint(equalToConstant: 96),
+            barTrack.heightAnchor.constraint(equalToConstant: 3.5),
 
             barFill.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),
             barFill.topAnchor.constraint(equalTo: barTrack.topAnchor),
             barFill.bottomAnchor.constraint(equalTo: barTrack.bottomAnchor),
             fillWidth,
 
-            durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             durationLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            durationLabel.widthAnchor.constraint(equalToConstant: 84),
+            durationLabel.widthAnchor.constraint(equalToConstant: 66),
 
             shareLabel.trailingAnchor.constraint(equalTo: durationLabel.trailingAnchor),
-            shareLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            shareLabel.widthAnchor.constraint(equalToConstant: 50)
+            shareLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            shareLabel.widthAnchor.constraint(equalToConstant: 46)
         ])
     }
 
@@ -402,19 +396,18 @@ final class UnassignedArtistRowControl: NSControl {
         )
         setAccessibilityHelp(UnassignedArtistStat.explanation)
 
-        tagLabel.isHidden = isSelected
+        tagLabel.stringValue = "No artist attribution · \(stat.activeDays)d"
         checkLabel.isHidden = !isSelected
-        activeDaysLabel.stringValue = "\(stat.activeDays)d"
         durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: stat.milliseconds)
         shareLabel.stringValue = FormatSupport.formatPercent(stat.share)
-        durationLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textTertiary : Theme.textPrimary
+        durationLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textTertiary : Theme.textSecondary
         nameLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textSecondary
         rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
         barTrack.layer?.backgroundColor = (
-            isSelected ? Theme.raspberryBorder.withAlphaComponent(0.35) : Theme.surfaceSubtle
+            isSelected ? Theme.raspberryBorder.withAlphaComponent(0.45) : Theme.surfaceSubtle
         ).cgColor
         barFill.layer?.backgroundColor = (
-            isSelected ? Theme.raspberry : NSColor(hex: 0x898795).withAlphaComponent(hasAnySelection ? 0.35 : 0.72)
+            isSelected ? Theme.raspberry : NSColor(hex: Theme.unknownGenreHex).withAlphaComponent(hasAnySelection ? 0.35 : 0.72)
         ).cgColor
         toolTip = isSelected
             ? "Click to clear the unassigned artist filter. \(UnassignedArtistStat.explanation)"
@@ -427,13 +420,12 @@ final class UnassignedArtistRowControl: NSControl {
         super.layout()
         let trackW = barTrack.bounds.width
         if trackW > 0 {
-            barFillWidthConstraint?.constant = max(6, trackW * CGFloat(ratio))
+            barFillWidthConstraint?.constant = max(4, trackW * CGFloat(ratio))
         }
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        // AppKit keeps .inVisibleRect in sync while scrolling.
         guard trackingArea == nil else { return }
         let area = NSTrackingArea(
             rect: bounds,
@@ -473,18 +465,15 @@ final class UnassignedArtistRowControl: NSControl {
     private func updateBackground() {
         if isSelected {
             layer?.backgroundColor = Theme.raspberryTint.cgColor
-            layer?.borderColor = Theme.raspberryBorder.cgColor
         } else if isHovered {
             layer?.backgroundColor = Theme.surfaceHover.cgColor
-            layer?.borderColor = Theme.border.cgColor
         } else {
-            layer?.backgroundColor = Theme.surfaceSubtle.withAlphaComponent(0.55).cgColor
-            layer?.borderColor = Theme.borderSubtle.cgColor
+            layer?.backgroundColor = NSColor.clear.cgColor
         }
     }
 }
 
-// MARK: - Genre Legend Row (reusable, bidirectional hover with Metal donut)
+// MARK: - Genre Legend Row (calm inline swatch + hairline bar, bidirectional hover)
 
 final class GenreRowView: NSView {
     private var genre: GenreStat?
@@ -525,31 +514,32 @@ final class GenreRowView: NSView {
         layer?.cornerCurve = .continuous
 
         dot.wantsLayer = true
-        dot.layer?.cornerRadius = 4
+        dot.layer?.cornerRadius = 3.5
         dot.translatesAutoresizingMaskIntoConstraints = false
 
-        nameLabel.font = FontSupport.system(size: 13, weight: .medium)
+        nameLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         nameLabel.textColor = Theme.textPrimary
         nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        durationLabel.font = FontSupport.monospacedDigit(size: 12, weight: .semibold)
-        durationLabel.textColor = Theme.textPrimary
+        durationLabel.font = FontSupport.monospacedDigit(size: 12, weight: .medium)
+        durationLabel.textColor = Theme.textSecondary
         durationLabel.alignment = .right
         durationLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        shareLabel.font = FontSupport.monospacedDigit(size: 11, weight: .regular)
-        shareLabel.textColor = Theme.textSecondary
+        shareLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .semibold)
+        shareLabel.textColor = Theme.textPrimary
         shareLabel.alignment = .right
         shareLabel.translatesAutoresizingMaskIntoConstraints = false
 
         track.wantsLayer = true
         track.layer?.backgroundColor = Theme.surfaceSubtle.cgColor
-        track.layer?.cornerRadius = 2.5
+        track.layer?.cornerRadius = 1.5
         track.translatesAutoresizingMaskIntoConstraints = false
 
         fill.wantsLayer = true
-        fill.layer?.cornerRadius = 2.5
+        fill.layer?.cornerRadius = 1.5
         fill.translatesAutoresizingMaskIntoConstraints = false
         track.addSubview(fill)
 
@@ -559,28 +549,28 @@ final class GenreRowView: NSView {
         fillWidthConstraint = widthC
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
+            heightAnchor.constraint(equalToConstant: 29),
 
-            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             dot.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            dot.widthAnchor.constraint(equalToConstant: 8),
-            dot.heightAnchor.constraint(equalToConstant: 8),
+            dot.widthAnchor.constraint(equalToConstant: 7),
+            dot.heightAnchor.constraint(equalToConstant: 7),
 
-            nameLabel.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 7),
+            nameLabel.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
             nameLabel.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: durationLabel.leadingAnchor, constant: -9),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: durationLabel.leadingAnchor, constant: -8),
 
-            shareLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
+            shareLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             shareLabel.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
             shareLabel.widthAnchor.constraint(equalToConstant: 42),
 
-            durationLabel.trailingAnchor.constraint(equalTo: shareLabel.leadingAnchor, constant: -9),
+            durationLabel.trailingAnchor.constraint(equalTo: shareLabel.leadingAnchor, constant: -8),
             durationLabel.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
 
-            track.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
-            track.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
+            track.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+            track.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             track.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            track.heightAnchor.constraint(equalToConstant: 5),
+            track.heightAnchor.constraint(equalToConstant: 3),
 
             fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
             fill.topAnchor.constraint(equalTo: track.topAnchor),
@@ -596,7 +586,7 @@ final class GenreRowView: NSView {
         nameLabel.stringValue = genre.name
         durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: genre.milliseconds)
         shareLabel.stringValue = FormatSupport.formatPercent(genre.share)
-        fill.layer?.backgroundColor = color.withAlphaComponent(isHovered ? 1.0 : 0.86).cgColor
+        fill.layer?.backgroundColor = color.withAlphaComponent(isHovered ? 1.0 : 0.80).cgColor
         toolTip = genre.isOther
             ? "Other groups \(genre.memberCount) smaller genre\(genre.memberCount == 1 ? "" : "s")"
             : "\(genre.name) · \(FormatSupport.formatMinutes(milliseconds: genre.milliseconds))"
@@ -614,7 +604,6 @@ final class GenreRowView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        // AppKit keeps .inVisibleRect in sync while scrolling.
         guard trackingArea == nil else { return }
         let area = NSTrackingArea(
             rect: bounds,
@@ -643,6 +632,6 @@ final class GenreRowView: NSView {
         guard let genre else { return }
         let color = Theme.genreColor(forKey: genre.key, name: genre.name)
         layer?.backgroundColor = isHovered ? Theme.surfaceHover.cgColor : NSColor.clear.cgColor
-        fill.layer?.backgroundColor = color.withAlphaComponent(isHovered ? 1.0 : 0.86).cgColor
+        fill.layer?.backgroundColor = color.withAlphaComponent(isHovered ? 1.0 : 0.80).cgColor
     }
 }

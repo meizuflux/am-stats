@@ -3,21 +3,21 @@ import AppKit
 /// Local design tokens for the navigation and Insights surfaces owned by this
 /// slice. Kept independent from the chart/theme components so both can evolve.
 enum InsightPalette {
-    static let ivory = NSColor(hex: 0xF7F7F3)
+    static let ivory = NSColor(hex: 0xFCFCFA)
     static let surface = NSColor(hex: 0xFFFFFF)
-    static let surfaceMuted = NSColor(hex: 0xF1F1EC)
-    static let surfaceHover = NSColor(hex: 0xF5F4EF)
-    static let border = NSColor(hex: 0xE5E4DC)
-    static let borderSubtle = NSColor(hex: 0xEEEDE7)
+    static let surfaceMuted = NSColor(hex: 0xF3F2EE)
+    static let surfaceHover = NSColor(hex: 0xF4F2FB)
+    static let border = NSColor(hex: 0xE6E4DC)
+    static let borderSubtle = NSColor(hex: 0xECEAE3)
 
-    static let graphite = NSColor(hex: 0x1C1C21)
-    static let secondary = NSColor(hex: 0x65646D)
-    static let tertiary = NSColor(hex: 0x95949C)
+    static let graphite = NSColor(hex: 0x16161B)
+    static let secondary = NSColor(hex: 0x5A5864)
+    static let tertiary = NSColor(hex: 0x7A7885)
 
-    static let violet = NSColor(hex: 0x6945E5)
-    static let violetDeep = NSColor(hex: 0x5734C9)
-    static let violetSoft = NSColor(hex: 0xF0ECFF)
-    static let violetBorder = NSColor(hex: 0xD5C9FF)
+    static let violet = NSColor(hex: 0x5B3FD9)
+    static let violetDeep = NSColor(hex: 0x4A2FC0)
+    static let violetSoft = NSColor(hex: 0xEFEBFF)
+    static let violetBorder = NSColor(hex: 0xD1C7FC)
 
     // Replay sits apart on deep ink with warm highlights.
     static let ink = NSColor(hex: 0x0F0E17)

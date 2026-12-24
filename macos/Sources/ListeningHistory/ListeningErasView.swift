@@ -359,7 +359,7 @@ final class EraTimelineView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard let dayBounds else { return }
+        guard dayBounds != nil else { return }
         let track = trackRect
         let clip = NSBezierPath(roundedRect: track, xRadius: 9, yRadius: 9)
         InsightPalette.surfaceMuted.setFill()
@@ -737,10 +737,11 @@ final class ListeningErasView: NSView {
     }
 
     private func buildEmptyState() {
-        emptyStateCard.cornerRadius = 16
-        emptyStateCard.fillColor = InsightPalette.surface
-        emptyStateCard.borderColor = InsightPalette.border
-        emptyStateCard.shadowOpacity = 0.02
+        emptyStateCard.cornerRadius = 14
+        emptyStateCard.fillColor = InsightPalette.surfaceMuted.withAlphaComponent(0.65)
+        emptyStateCard.borderColor = InsightPalette.borderSubtle
+        emptyStateCard.borderWidth = 1
+        emptyStateCard.shadowOpacity = 0
         emptyStateCard.translatesAutoresizingMaskIntoConstraints = false
         emptyTitleLabel.font = InsightType.system(16, .semibold)
         emptyTitleLabel.textColor = InsightPalette.graphite
@@ -767,10 +768,11 @@ final class ListeningErasView: NSView {
 
     private func buildTimelineCard() {
         let card = InsightSurfaceView()
-        card.cornerRadius = 16
-        card.fillColor = InsightPalette.surface
-        card.borderColor = InsightPalette.border
-        card.shadowOpacity = 0.025
+        card.cornerRadius = 14
+        card.fillColor = InsightPalette.surfaceMuted.withAlphaComponent(0.6)
+        card.borderColor = InsightPalette.borderSubtle
+        card.borderWidth = 1
+        card.shadowOpacity = 0
         card.translatesAutoresizingMaskIntoConstraints = false
 
         let caption = NSTextField(labelWithString: "TIMELINE · SELECT AN ERA")
@@ -808,11 +810,14 @@ final class ListeningErasView: NSView {
 
     private func buildDetailCard() {
         let card = InsightSurfaceView()
-        card.cornerRadius = 16
-        card.fillColor = InsightPalette.surface
-        card.borderColor = InsightPalette.border
-        card.shadowOpacity = 0.025
+        card.cornerRadius = 0
+        card.fillColor = .clear
+        card.borderColor = .clear
+        card.borderWidth = 0
+        card.shadowOpacity = 0
         card.translatesAutoresizingMaskIntoConstraints = false
+
+        let topRule = HairlineView(axis: .horizontal, color: Theme.hairline)
 
         let heading = NSTextField(labelWithString: "SELECTED ERA")
         heading.font = InsightType.system(10, .semibold)
@@ -822,17 +827,22 @@ final class ListeningErasView: NSView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(detailView)
+        card.addSubview(topRule)
         card.addSubview(heading)
         card.addSubview(container)
         NSLayoutConstraint.activate([
-            heading.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            heading.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            heading.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            topRule.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            topRule.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            topRule.topAnchor.constraint(equalTo: card.topAnchor),
 
-            container.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            container.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
+            heading.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            heading.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            heading.topAnchor.constraint(equalTo: topRule.bottomAnchor, constant: 18),
+
+            container.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             container.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 10),
-            container.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
+            container.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
 
             detailView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             detailView.trailingAnchor.constraint(equalTo: container.trailingAnchor),

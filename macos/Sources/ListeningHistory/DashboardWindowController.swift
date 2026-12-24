@@ -6,21 +6,28 @@ import QuartzCore
 enum DashboardShortcutCommand: Equatable {
     case range(TimeRange)
     case reset
+    case toggleSidebar
 }
 
 enum DashboardShortcuts {
     /// Pure resolver shared by the window's direct key-equivalent handler and tests.
     static func resolve(keyEquivalent: String, modifiers: NSEvent.ModifierFlags) -> DashboardShortcutCommand? {
         let relevant = modifiers.intersection([.command, .option, .control, .shift])
-        guard relevant == .command else { return nil }
-        switch keyEquivalent {
-        case "1": return .range(.days7)
-        case "2": return .range(.days30)
-        case "3": return .range(.days90)
-        case "4": return .range(.allTime)
-        case "0": return .reset
-        default: return nil
+        if relevant == .command {
+            switch keyEquivalent {
+            case "1": return .range(.days7)
+            case "2": return .range(.days30)
+            case "3": return .range(.days90)
+            case "4": return .range(.allTime)
+            case "0": return .reset
+            case "\\": return .toggleSidebar
+            default: return nil
+            }
         }
+        if relevant == [.command, .control] && keyEquivalent.lowercased() == "s" {
+            return .toggleSidebar
+        }
+        return nil
     }
 
     static func command(for event: NSEvent) -> DashboardShortcutCommand? {
@@ -34,6 +41,7 @@ enum DashboardShortcuts {
 
 final class DashboardWindow: NSWindow {
     weak var dashboardScrollView: NSScrollView?
+    weak var sidebarNavigation: HistoryNavigation?
 
     // The dashboard has one scrolling surface. Keep the same target across
     // charts, labels and controls, including the momentum phase of a swipe.
@@ -53,7 +61,7 @@ final class DashboardWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers == "f",
-           let nav = contentView?.subviews.compactMap({ $0 as? HistoryNavigation }).first,
+           let nav = sidebarNavigation,
            nav.currentSection.isDashboard, !nav.artist.isHidden {
             nav.artist.selectText(nil)
             return true
@@ -79,42 +87,41 @@ final class DashboardWindowController: NSWindowController {
     let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()
 
-    // Header controls
+    // Compact top utility strip controls
+    private let utilityBar = NSView()
     private let spanLabel = NSTextField(labelWithString: "")
-    private let subtitleSep = NSTextField(labelWithString: "·")
-    private let subtitleTail = NSTextField(labelWithString: "Provisional recorded time")
+    private let subtitleTail = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
     private let resetButton = AccentButton(title: "Reset")
     private let rangeControl = NSSegmentedControl(
-        labels: TimeRange.allCases.map(\.label),
+        labels: ["7D", "30D", "90D", "All"],
         trackingMode: .selectOne,
         target: nil,
         action: nil
     )
 
-    // KPI cards
-    private let kpiTotal = KpiCardView(title: "RECORDED TIME", accent: true)
-    private let kpiArtists = KpiCardView(title: "UNIQUE ARTISTS", accent: false)
-    private let kpiAverage = KpiCardView(title: "DAILY AVERAGE", accent: false)
-    private let kpiPeak = KpiCardView(title: "PEAK DAY", accent: false)
+    // Editorial hero & quiet inline supporting metrics
+    private let heroTotal = HeroTotalView()
+    private let metricArtists = QuietMetricView(title: "ARTISTS")
+    private let metricAverage = QuietMetricView(title: "DAILY AVG")
+    private let metricPeak = QuietMetricView(title: "PEAK DAY")
 
-    // Daily chart card header
-    private let chartTitleLabel = NSTextField(labelWithString: "Daily Recorded Time")
-    private let chartSubtitleLabel = NSTextField(labelWithString: "Recorded time per day — hover any day for details")
-    private let minutesAxisLabel = NSTextField(labelWithString: "Minutes")
+    // Chart header
+    private let chartTitleLabel = NSTextField(labelWithString: "Daily listening")
+    private let chartSubtitleLabel = NSTextField(labelWithString: "")
     private let avgLegendLabel = NSTextField(labelWithString: "Avg 0m")
 
-    // Ranked artists card
-    private let artistsSubtitleLabel = NSTextField(labelWithString: "Click any artist to filter chart and stats")
-    private let showAllButton = AccentButton(title: "Show All")
+    // Ranked artists section
+    private let artistsSubtitleLabel = NSTextField(labelWithString: "Click to filter")
+    private let showAllButton = AccentButton(title: "Show all")
     private let artistsListStack = NSStackView()
     private let unassignedSection = NSStackView()
     private let unassignedRow = UnassignedArtistRowControl()
     private let unassignedNoteLabel = NSTextField(wrappingLabelWithString: "")
     private var artistRowViews: [ArtistRowControl] = []
 
-    // Genre card
-    private let genreSubtitleLabel = NSTextField(labelWithString: "Share of recorded time across genres")
+    // Genre section
+    private let genreSubtitleLabel = NSTextField(labelWithString: "")
     private let genreRowsStack = NSStackView()
     private let genreNoteBox = NSView()
     private let genreNoteLabel = NSTextField(wrappingLabelWithString: "")
@@ -124,17 +131,22 @@ final class DashboardWindowController: NSWindowController {
     weak var resetMenuItem: NSMenuItem?
 
     private(set) var currentSection: HistorySection = .overview
+    private(set) var erasView: ListeningErasView?
     private(set) var insightsView: InsightsView?
     private(set) var replayView: NSView?
     private(set) var activeReplayInitialPeriod: String?
     private(set) var statisticsView: StatisticsView?
+    private(set) var discoveryView: DiscoveryView?
+
+    private let detailContainer = NSView()
+    private var erasHost: NSView?
     private var insightsHost: NSView?
     private var replayHost: NSView?
     private var statisticsHost: NSView?
+    private var discoveryHost: NSView?
     private var pendingReplayPeriod: String?
 
-    private lazy var navigation = HistoryNavigation(store: store)
-    private let heading = NSTextField(labelWithString: "Overview")
+    private(set) lazy var navigation = HistoryNavigation(store: store)
     private let scrollView = NSScrollView()
     private let scrollDocument = FlippedView()
 
@@ -168,6 +180,9 @@ final class DashboardWindowController: NSWindowController {
             case .reset:
                 self.resetView()
                 return true
+            case .toggleSidebar:
+                self.navigation.toggleSidebar()
+                return true
             }
         }
 
@@ -200,7 +215,9 @@ final class DashboardWindowController: NSWindowController {
     }
 
     func setRange(_ range: TimeRange) {
-        if !currentSection.isDashboard { navigation.select(.overview) }
+        if currentSection != .overview && currentSection != .years {
+            navigation.select(.overview)
+        }
         guard store.setRange(range) else { return }
         render(store.snapshot)
     }
@@ -223,7 +240,7 @@ final class DashboardWindowController: NSWindowController {
     }
 
     func resetView() {
-        if !currentSection.isDashboard {
+        if currentSection != .overview && currentSection != .years {
             navigation.select(.overview)
             return
         }
@@ -231,9 +248,13 @@ final class DashboardWindowController: NSWindowController {
         render(store.snapshot)
     }
 
+    func toggleSidebar(animated: Bool = true) {
+        navigation.toggleSidebar(animated: animated)
+    }
+
     @discardableResult
     private func handleEscape() -> Bool {
-        if !currentSection.isDashboard {
+        if currentSection != .overview && currentSection != .years {
             navigation.select(.overview)
             return true
         }
@@ -252,7 +273,7 @@ final class DashboardWindowController: NSWindowController {
         donutChartView.redrawNow()
     }
 
-    // MARK: - UI Construction
+    // MARK: - Error UI
 
     private func buildErrorUI(message: String) {
         guard let content = window?.contentView else { return }
@@ -324,6 +345,8 @@ final class DashboardWindowController: NSWindowController {
         for row in genreRowViews { row.suspendHover = false }
     }
 
+    // MARK: - Editorial Shell Construction
+
     private func buildDashboardUI() {
         guard let content = window?.contentView else { return }
         content.wantsLayer = true
@@ -331,6 +354,24 @@ final class DashboardWindowController: NSWindowController {
 
         navigation.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(navigation)
+        (window as? DashboardWindow)?.sidebarNavigation = navigation
+
+        detailContainer.translatesAutoresizingMaskIntoConstraints = false
+        detailContainer.wantsLayer = true
+        detailContainer.layer?.backgroundColor = Theme.canvas.cgColor
+        content.addSubview(detailContainer)
+
+        NSLayoutConstraint.activate([
+            navigation.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            navigation.topAnchor.constraint(equalTo: content.topAnchor),
+            navigation.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+
+            detailContainer.leadingAnchor.constraint(equalTo: navigation.trailingAnchor),
+            detailContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            detailContainer.topAnchor.constraint(equalTo: content.topAnchor),
+            detailContainer.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        ])
+
         navigation.onPeriod = { [weak self] period in
             guard let self else { return }
             if let period {
@@ -349,11 +390,24 @@ final class DashboardWindowController: NSWindowController {
         navigation.onSection = { [weak self] section in
             self?.show(section: section)
         }
+
+        // Top utility bar for dashboard sections
+        buildUtilityBar()
+        utilityBar.translatesAutoresizingMaskIntoConstraints = false
+        detailContainer.addSubview(utilityBar)
+
+        // Single Overview scroll surface
         scrollView.hasHorizontalScroller = false
         scrollView.horizontalScrollElasticity = .none
         scrollView.verticalScrollElasticity = .none
         (window as? DashboardWindow)?.dashboardScrollView = scrollView
         scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        detailContainer.addSubview(scrollView)
+
         NotificationCenter.default.addObserver(
             self, selector: #selector(beginScrolling),
             name: NSScrollView.willStartLiveScrollNotification, object: scrollView
@@ -362,99 +416,95 @@ final class DashboardWindowController: NSWindowController {
             self, selector: #selector(endScrolling),
             name: NSScrollView.didEndLiveScrollNotification, object: scrollView
         )
-        scrollView.autohidesScrollers = true
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(scrollView)
 
+        // Secondary section hosts fill the full detail container (no dashboard utility bar).
+        let erasHost = NSView()
         let insightsHost = NSView()
         let replayHost = NSView()
         let statisticsHost = NSView()
-        insightsHost.translatesAutoresizingMaskIntoConstraints = false
-        replayHost.translatesAutoresizingMaskIntoConstraints = false
-        statisticsHost.translatesAutoresizingMaskIntoConstraints = false
+        let discoveryHost = NSView()
+        for host in [erasHost, insightsHost, replayHost, statisticsHost, discoveryHost] {
+            host.translatesAutoresizingMaskIntoConstraints = false
+            host.isHidden = true
+            detailContainer.addSubview(host)
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
+                host.topAnchor.constraint(equalTo: detailContainer.topAnchor),
+                host.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
+            ])
+        }
         replayHost.wantsLayer = true
         replayHost.layer?.backgroundColor = InsightPalette.ink.cgColor
-        insightsHost.isHidden = true
-        replayHost.isHidden = true
-        statisticsHost.isHidden = true
-        content.addSubview(insightsHost)
-        content.addSubview(replayHost)
-        content.addSubview(statisticsHost)
+        self.erasHost = erasHost
         self.insightsHost = insightsHost
         self.replayHost = replayHost
         self.statisticsHost = statisticsHost
-        for host in [insightsHost, replayHost, statisticsHost] {
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-                host.topAnchor.constraint(equalTo: navigation.bottomAnchor),
-                host.bottomAnchor.constraint(equalTo: content.bottomAnchor)
-            ])
-        }
+        self.discoveryHost = discoveryHost
 
+        // Overview vertical document flow (borderless, editorial rhythm)
         scrollDocument.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = scrollDocument
 
-        let headerSection = makeHeaderSection()
-        let kpiSection = makeKpiSection()
-        let chartCard = makeDailyChartCard()
-        let bottomSection = makeBottomSplitSection()
+        let heroBand = makeHeroBand()
+        let chartSection = makeChartSection()
+        let sectionDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
+        let breakdownSection = makeBreakdownSection()
 
         let mainStack = NSStackView(views: [
-            headerSection,
             navigation.previews,
             navigation.insight,
-            kpiSection,
-            chartCard,
-            bottomSection
+            heroBand,
+            chartSection,
+            sectionDivider,
+            breakdownSection
         ])
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
-        mainStack.spacing = 16
+        mainStack.spacing = 20
+        mainStack.setCustomSpacing(14, after: navigation.previews)
+        mainStack.setCustomSpacing(12, after: navigation.insight)
+        mainStack.setCustomSpacing(24, after: heroBand)
+        mainStack.setCustomSpacing(20, after: chartSection)
+        mainStack.setCustomSpacing(20, after: sectionDivider)
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         scrollDocument.addSubview(mainStack)
 
         NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            navigation.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            navigation.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            navigation.topAnchor.constraint(equalTo: content.topAnchor),
-            scrollView.topAnchor.constraint(equalTo: navigation.bottomAnchor),
-            navigation.insight.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            navigation.previews.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            utilityBar.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
+            utilityBar.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
+            utilityBar.topAnchor.constraint(equalTo: detailContainer.topAnchor),
+            utilityBar.heightAnchor.constraint(equalToConstant: 48),
+
+            scrollView.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: utilityBar.bottomAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
 
             scrollDocument.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
             scrollDocument.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
             scrollDocument.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             scrollDocument.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
 
-            mainStack.topAnchor.constraint(equalTo: scrollDocument.topAnchor, constant: 24),
-            mainStack.bottomAnchor.constraint(equalTo: scrollDocument.bottomAnchor, constant: -26),
+            mainStack.topAnchor.constraint(equalTo: scrollDocument.topAnchor, constant: 18),
+            mainStack.bottomAnchor.constraint(equalTo: scrollDocument.bottomAnchor, constant: -34),
             mainStack.centerXAnchor.constraint(equalTo: scrollDocument.centerXAnchor),
-            mainStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollDocument.leadingAnchor, constant: 28),
-            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollDocument.trailingAnchor, constant: -28),
-            mainStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1320),
+            mainStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollDocument.leadingAnchor, constant: 32),
+            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollDocument.trailingAnchor, constant: -32),
+            mainStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1120),
 
-            headerSection.leadingAnchor.constraint(equalTo: mainStack.leadingAnchor),
-            headerSection.trailingAnchor.constraint(equalTo: mainStack.trailingAnchor),
-            kpiSection.leadingAnchor.constraint(equalTo: mainStack.leadingAnchor),
-            kpiSection.trailingAnchor.constraint(equalTo: mainStack.trailingAnchor),
-            chartCard.leadingAnchor.constraint(equalTo: mainStack.leadingAnchor),
-            chartCard.trailingAnchor.constraint(equalTo: mainStack.trailingAnchor),
-            bottomSection.leadingAnchor.constraint(equalTo: mainStack.leadingAnchor),
-            bottomSection.trailingAnchor.constraint(equalTo: mainStack.trailingAnchor)
+            navigation.previews.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            navigation.insight.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            heroBand.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            chartSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            sectionDivider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            breakdownSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
         ])
 
-        // Keep horizontal margins tight up to max readable width.
-        let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -56)
+        let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -64)
         fillWidth.priority = .defaultHigh
         fillWidth.isActive = true
 
-        // Sync hover from Metal donut directly to reused genre legend rows.
         donutChartView.onHoverGenreChanged = { [weak self] key in
             guard let self else { return }
             for row in self.genreRowViews {
@@ -463,205 +513,243 @@ final class DashboardWindowController: NSWindowController {
         }
     }
 
-    private func makeHeaderSection() -> NSView {
-        heading.font = InsightType.system(28, .bold)
-        heading.textColor = InsightPalette.graphite
-        heading.lineBreakMode = .byTruncatingTail
-        heading.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        filterChip.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
-        filterChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        filterChip.cell?.lineBreakMode = .byTruncatingTail
+    private func buildUtilityBar() {
+        utilityBar.wantsLayer = true
+        utilityBar.layer?.backgroundColor = Theme.canvas.cgColor
 
-        spanLabel.font = InsightType.system(13, .medium)
-        spanLabel.textColor = InsightPalette.secondary
+        spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
+        spanLabel.textColor = Theme.textSecondary
+        spanLabel.lineBreakMode = .byTruncatingTail
 
-        subtitleSep.font = InsightType.system(13, .medium)
-        subtitleSep.textColor = InsightPalette.tertiary
-
-        subtitleTail.font = InsightType.system(13, .regular)
-        subtitleTail.textColor = InsightPalette.tertiary
+        subtitleTail.font = FontSupport.system(size: 12, weight: .regular)
+        subtitleTail.textColor = Theme.textTertiary
+        subtitleTail.lineBreakMode = .byTruncatingTail
 
         filterChip.target = self
         filterChip.action = #selector(clearArtistAction(_:))
         filterChip.isHidden = true
+        filterChip.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
+        filterChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        filterChip.cell?.lineBreakMode = .byTruncatingTail
 
-        let subtitleRow = NSStackView(views: [spanLabel, subtitleSep, subtitleTail, filterChip])
-        subtitleRow.orientation = .horizontal
-        subtitleRow.alignment = .centerY
-        subtitleRow.spacing = 6
+        let leftStack = NSStackView(views: [spanLabel, subtitleTail, filterChip])
+        leftStack.orientation = .horizontal
+        leftStack.alignment = .centerY
+        leftStack.spacing = 8
+        leftStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let leftTextStack = NSStackView(views: [heading, subtitleRow])
-        leftTextStack.orientation = .vertical
-        leftTextStack.alignment = .leading
-        leftTextStack.spacing = 5
-
-        let leftGroup = leftTextStack
-
-
-        // Native NSSegmentedControl for time range selection
         rangeControl.target = self
         rangeControl.action = #selector(rangeSegmentChanged(_:))
         rangeControl.segmentStyle = .rounded
-        rangeControl.controlSize = .regular
-        rangeControl.font = FontSupport.system(size: 12, weight: .medium)
-        rangeControl.selectedSegmentBezelColor = InsightPalette.violet
+        rangeControl.controlSize = .small
+        rangeControl.font = FontSupport.system(size: 11.5, weight: .medium)
+        rangeControl.selectedSegmentBezelColor = Theme.raspberry
         for i in 0..<TimeRange.allCases.count {
-            rangeControl.setWidth(68, forSegment: i)
+            rangeControl.setWidth(40, forSegment: i)
         }
-        rangeControl.selectedSegment = 1 // 30 Days default
+        rangeControl.selectedSegment = 1
         rangeControl.setAccessibilityLabel("Time range")
 
         resetButton.target = self
         resetButton.action = #selector(resetAction(_:))
         resetButton.toolTip = "Reset to 30 days and all artists (⌘0)"
 
-        let rightGroup = NSStackView(views: [rangeControl, resetButton])
-        rightGroup.orientation = .horizontal
-        rightGroup.alignment = .centerY
-        rightGroup.spacing = 10
+        let artistField = navigation.artist
+        artistField.controlSize = .small
+        artistField.font = FontSupport.system(size: 11.5, weight: .regular)
+        artistField.translatesAutoresizingMaskIntoConstraints = false
+        artistField.widthAnchor.constraint(equalToConstant: 170).isActive = true
 
-        let container = NSView()
-        leftGroup.translatesAutoresizingMaskIntoConstraints = false
-        rightGroup.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(leftGroup)
-        container.addSubview(rightGroup)
+        let rightStack = NSStackView(views: [artistField, rangeControl, resetButton])
+        rightStack.orientation = .horizontal
+        rightStack.alignment = .centerY
+        rightStack.spacing = 10
+        rightStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let bottomLine = HairlineView(axis: .horizontal, color: Theme.hairline)
+
+        utilityBar.addSubview(leftStack)
+        utilityBar.addSubview(rightStack)
+        utilityBar.addSubview(bottomLine)
 
         NSLayoutConstraint.activate([
-            leftGroup.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            leftGroup.topAnchor.constraint(equalTo: container.topAnchor),
-            leftGroup.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            leftStack.leadingAnchor.constraint(equalTo: utilityBar.leadingAnchor, constant: 32),
+            leftStack.centerYAnchor.constraint(equalTo: utilityBar.centerYAnchor),
+            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -14),
 
-            rightGroup.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            rightGroup.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            rightGroup.leadingAnchor.constraint(greaterThanOrEqualTo: leftGroup.trailingAnchor, constant: 16)
+            rightStack.trailingAnchor.constraint(equalTo: utilityBar.trailingAnchor, constant: -28),
+            rightStack.centerYAnchor.constraint(equalTo: utilityBar.centerYAnchor),
+
+            bottomLine.leadingAnchor.constraint(equalTo: utilityBar.leadingAnchor),
+            bottomLine.trailingAnchor.constraint(equalTo: utilityBar.trailingAnchor),
+            bottomLine.bottomAnchor.constraint(equalTo: utilityBar.bottomAnchor)
+        ])
+    }
+
+    private func makeHeroBand() -> NSView {
+        let band = NSView()
+        heroTotal.translatesAutoresizingMaskIntoConstraints = false
+
+        let div1 = HairlineView(axis: .vertical, color: Theme.hairline)
+        let div2 = HairlineView(axis: .vertical, color: Theme.hairline)
+
+        let supportRow = NSView()
+        supportRow.translatesAutoresizingMaskIntoConstraints = false
+        for sub in [metricArtists, div1, metricAverage, div2, metricPeak] as [NSView] {
+            sub.translatesAutoresizingMaskIntoConstraints = false
+            supportRow.addSubview(sub)
+        }
+        NSLayoutConstraint.activate([
+            metricArtists.leadingAnchor.constraint(equalTo: supportRow.leadingAnchor),
+            metricArtists.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
+            metricArtists.topAnchor.constraint(greaterThanOrEqualTo: supportRow.topAnchor),
+            metricArtists.bottomAnchor.constraint(lessThanOrEqualTo: supportRow.bottomAnchor),
+
+            div1.leadingAnchor.constraint(equalTo: metricArtists.trailingAnchor, constant: 22),
+            div1.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
+            div1.heightAnchor.constraint(equalToConstant: 32),
+
+            metricAverage.leadingAnchor.constraint(equalTo: div1.trailingAnchor, constant: 22),
+            metricAverage.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
+            metricAverage.topAnchor.constraint(greaterThanOrEqualTo: supportRow.topAnchor),
+            metricAverage.bottomAnchor.constraint(lessThanOrEqualTo: supportRow.bottomAnchor),
+
+            div2.leadingAnchor.constraint(equalTo: metricAverage.trailingAnchor, constant: 22),
+            div2.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
+            div2.heightAnchor.constraint(equalToConstant: 32),
+
+            metricPeak.leadingAnchor.constraint(equalTo: div2.trailingAnchor, constant: 22),
+            metricPeak.trailingAnchor.constraint(equalTo: supportRow.trailingAnchor),
+            metricPeak.centerYAnchor.constraint(equalTo: supportRow.centerYAnchor),
+            metricPeak.topAnchor.constraint(greaterThanOrEqualTo: supportRow.topAnchor),
+            metricPeak.bottomAnchor.constraint(lessThanOrEqualTo: supportRow.bottomAnchor)
         ])
 
-        return container
+        band.addSubview(heroTotal)
+        band.addSubview(supportRow)
+
+        NSLayoutConstraint.activate([
+            heroTotal.leadingAnchor.constraint(equalTo: band.leadingAnchor),
+            heroTotal.topAnchor.constraint(equalTo: band.topAnchor),
+            heroTotal.bottomAnchor.constraint(lessThanOrEqualTo: band.bottomAnchor),
+
+            supportRow.trailingAnchor.constraint(equalTo: band.trailingAnchor),
+            supportRow.bottomAnchor.constraint(equalTo: heroTotal.bottomAnchor, constant: -3),
+            supportRow.leadingAnchor.constraint(greaterThanOrEqualTo: heroTotal.trailingAnchor, constant: 24),
+            supportRow.bottomAnchor.constraint(lessThanOrEqualTo: band.bottomAnchor)
+        ])
+
+        return band
     }
 
-    private func makeKpiSection() -> NSView {
-        let row = NSStackView(views: [kpiTotal, kpiArtists, kpiAverage, kpiPeak])
-        row.orientation = .horizontal
-        row.distribution = .fillEqually
-        row.spacing = 14
-        return row
-    }
+    private func makeChartSection() -> NSView {
+        let section = NSView()
 
-    private func makeDailyChartCard() -> NSView {
-        let card = CardView()
-
-        chartTitleLabel.font = FontSupport.system(size: 15, weight: .semibold)
+        chartTitleLabel.font = FontSupport.system(size: 14, weight: .semibold)
         chartTitleLabel.textColor = Theme.textPrimary
 
         chartSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
-        chartSubtitleLabel.textColor = Theme.textSecondary
+        chartSubtitleLabel.textColor = Theme.textTertiary
 
-        let titleStack = NSStackView(views: [chartTitleLabel, chartSubtitleLabel])
-        titleStack.orientation = .vertical
-        titleStack.alignment = .leading
-        titleStack.spacing = 2
-
-        minutesAxisLabel.font = FontSupport.system(size: 11.5, weight: .medium)
-        minutesAxisLabel.textColor = Theme.textSecondary
+        let titleRow = NSStackView(views: [chartTitleLabel, chartSubtitleLabel])
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .firstBaseline
+        titleRow.spacing = 10
 
         avgLegendLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
-        avgLegendLabel.textColor = Theme.textSecondary
-
-        let minutesLegend = NSStackView(views: [LegendSwatchView(style: .solidBar), minutesAxisLabel])
-        minutesLegend.orientation = .horizontal
-        minutesLegend.alignment = .centerY
-        minutesLegend.spacing = 5
+        avgLegendLabel.textColor = Theme.textTertiary
 
         let avgLegend = NSStackView(views: [LegendSwatchView(style: .dashedLine), avgLegendLabel])
         avgLegend.orientation = .horizontal
         avgLegend.alignment = .centerY
-        avgLegend.spacing = 5
-
-        let legendGroup = NSStackView(views: [minutesLegend, avgLegend])
-        legendGroup.orientation = .horizontal
-        legendGroup.alignment = .centerY
-        legendGroup.spacing = 14
+        avgLegend.spacing = 6
 
         let headerRow = NSView()
-        titleStack.translatesAutoresizingMaskIntoConstraints = false
-        legendGroup.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(titleStack)
-        headerRow.addSubview(legendGroup)
+        titleRow.translatesAutoresizingMaskIntoConstraints = false
+        avgLegend.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(titleRow)
+        headerRow.addSubview(avgLegend)
 
         NSLayoutConstraint.activate([
-            titleStack.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            titleStack.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            titleStack.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
+            titleRow.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            titleRow.topAnchor.constraint(equalTo: headerRow.topAnchor),
+            titleRow.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
 
-            legendGroup.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            legendGroup.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            legendGroup.leadingAnchor.constraint(greaterThanOrEqualTo: titleStack.trailingAnchor, constant: 12)
+            avgLegend.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            avgLegend.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            avgLegend.leadingAnchor.constraint(greaterThanOrEqualTo: titleRow.trailingAnchor, constant: 12)
         ])
 
         barChartView.translatesAutoresizingMaskIntoConstraints = false
-        barChartView.heightAnchor.constraint(equalToConstant: 196).isActive = true
+        barChartView.heightAnchor.constraint(equalToConstant: 214).isActive = true
 
         headerRow.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(headerRow)
-        card.addSubview(barChartView)
+        section.addSubview(headerRow)
+        section.addSubview(barChartView)
 
         NSLayoutConstraint.activate([
-            headerRow.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            headerRow.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            headerRow.topAnchor.constraint(equalTo: card.topAnchor, constant: 15),
+            headerRow.leadingAnchor.constraint(equalTo: section.leadingAnchor),
+            headerRow.trailingAnchor.constraint(equalTo: section.trailingAnchor),
+            headerRow.topAnchor.constraint(equalTo: section.topAnchor),
 
-            barChartView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            barChartView.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            barChartView.leadingAnchor.constraint(equalTo: section.leadingAnchor, constant: -6),
+            barChartView.trailingAnchor.constraint(equalTo: section.trailingAnchor, constant: 4),
             barChartView.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
-            barChartView.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12)
+            barChartView.bottomAnchor.constraint(equalTo: section.bottomAnchor)
         ])
 
-        return card
+        return section
     }
 
-    private func makeBottomSplitSection() -> NSView {
-        let artistsCard = makeRankedArtistsCard()
-        let genreCard = makeGenreBreakdownCard()
+    private func makeBreakdownSection() -> NSView {
+        let artistsColumn = makeRankedArtistsColumn()
+        let genreColumn = makeGenreColumn()
+        let verticalRule = HairlineView(axis: .vertical, color: Theme.hairline)
 
         let split = NSView()
-        artistsCard.translatesAutoresizingMaskIntoConstraints = false
-        genreCard.translatesAutoresizingMaskIntoConstraints = false
-        split.addSubview(artistsCard)
-        split.addSubview(genreCard)
+        artistsColumn.translatesAutoresizingMaskIntoConstraints = false
+        genreColumn.translatesAutoresizingMaskIntoConstraints = false
+        split.addSubview(artistsColumn)
+        split.addSubview(verticalRule)
+        split.addSubview(genreColumn)
 
         NSLayoutConstraint.activate([
-            artistsCard.leadingAnchor.constraint(equalTo: split.leadingAnchor),
-            artistsCard.topAnchor.constraint(equalTo: split.topAnchor),
-            artistsCard.bottomAnchor.constraint(equalTo: split.bottomAnchor),
+            artistsColumn.leadingAnchor.constraint(equalTo: split.leadingAnchor),
+            artistsColumn.topAnchor.constraint(equalTo: split.topAnchor),
+            artistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: split.bottomAnchor),
 
-            genreCard.leadingAnchor.constraint(equalTo: artistsCard.trailingAnchor, constant: 16),
-            genreCard.trailingAnchor.constraint(equalTo: split.trailingAnchor),
-            genreCard.topAnchor.constraint(equalTo: split.topAnchor),
-            genreCard.bottomAnchor.constraint(equalTo: split.bottomAnchor),
+            verticalRule.leadingAnchor.constraint(equalTo: artistsColumn.trailingAnchor, constant: 24),
+            verticalRule.topAnchor.constraint(equalTo: split.topAnchor, constant: 4),
+            verticalRule.bottomAnchor.constraint(equalTo: split.bottomAnchor, constant: -4),
 
-            genreCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 310),
-            genreCard.widthAnchor.constraint(lessThanOrEqualToConstant: 390),
-            genreCard.widthAnchor.constraint(equalTo: artistsCard.widthAnchor, multiplier: 0.52).withPriority(.defaultLow)
+            genreColumn.leadingAnchor.constraint(equalTo: verticalRule.trailingAnchor, constant: 24),
+            genreColumn.trailingAnchor.constraint(equalTo: split.trailingAnchor),
+            genreColumn.topAnchor.constraint(equalTo: split.topAnchor),
+            genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: split.bottomAnchor),
+
+            genreColumn.widthAnchor.constraint(greaterThanOrEqualToConstant: 248),
+            genreColumn.widthAnchor.constraint(lessThanOrEqualToConstant: 330),
+            genreColumn.widthAnchor.constraint(equalTo: artistsColumn.widthAnchor, multiplier: 0.56).withPriority(.defaultLow)
         ])
 
         return split
     }
 
-    private func makeRankedArtistsCard() -> NSView {
-        let card = CardView()
+    private func makeRankedArtistsColumn() -> NSView {
+        let container = NSView()
 
-        let title = NSTextField(labelWithString: "Ranked Artists")
-        title.font = FontSupport.system(size: 15, weight: .semibold)
+        let title = NSTextField(labelWithString: "Top artists")
+        title.font = FontSupport.system(size: 14, weight: .semibold)
         title.textColor = Theme.textPrimary
 
         artistsSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
-        artistsSubtitleLabel.textColor = Theme.textSecondary
+        artistsSubtitleLabel.textColor = Theme.textTertiary
         artistsSubtitleLabel.lineBreakMode = .byTruncatingTail
 
         let titleStack = NSStackView(views: [title, artistsSubtitleLabel])
-        titleStack.orientation = .vertical
-        titleStack.alignment = .leading
-        titleStack.spacing = 2
+        titleStack.orientation = .horizontal
+        titleStack.alignment = .firstBaseline
+        titleStack.spacing = 8
 
         showAllButton.activeStyle = true
         showAllButton.target = self
@@ -686,56 +774,58 @@ final class DashboardWindowController: NSWindowController {
 
         artistsListStack.orientation = .vertical
         artistsListStack.alignment = .width
-        artistsListStack.spacing = 2
+        artistsListStack.spacing = 0
         artistsListStack.translatesAutoresizingMaskIntoConstraints = false
 
         unassignedNoteLabel.font = FontSupport.system(size: 10.5, weight: .regular)
-        unassignedNoteLabel.textColor = Theme.textSecondary
+        unassignedNoteLabel.textColor = Theme.textTertiary
         unassignedNoteLabel.lineBreakMode = .byWordWrapping
         unassignedNoteLabel.maximumNumberOfLines = 0
         unassignedNoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        let unassignedDivider = HairlineView(axis: .horizontal, color: Theme.borderSubtle)
         unassignedSection.orientation = .vertical
         unassignedSection.alignment = .width
         unassignedSection.spacing = 4
         unassignedSection.translatesAutoresizingMaskIntoConstraints = false
+        unassignedSection.addArrangedSubview(unassignedDivider)
         unassignedSection.addArrangedSubview(unassignedRow)
         unassignedSection.addArrangedSubview(unassignedNoteLabel)
         unassignedSection.isHidden = true
 
-        let artistsBodyStack = NSStackView(views: [artistsListStack, unassignedSection])
-        artistsBodyStack.orientation = .vertical
-        artistsBodyStack.alignment = .width
-        artistsBodyStack.spacing = 6
-        artistsBodyStack.translatesAutoresizingMaskIntoConstraints = false
+        let bodyStack = NSStackView(views: [artistsListStack, unassignedSection])
+        bodyStack.orientation = .vertical
+        bodyStack.alignment = .width
+        bodyStack.spacing = 10
+        bodyStack.translatesAutoresizingMaskIntoConstraints = false
 
         header.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(header)
-        card.addSubview(artistsBodyStack)
+        container.addSubview(header)
+        container.addSubview(bodyStack)
 
         NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            header.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            header.topAnchor.constraint(equalTo: card.topAnchor, constant: 15),
+            header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            header.topAnchor.constraint(equalTo: container.topAnchor),
 
-            artistsBodyStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            artistsBodyStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            artistsBodyStack.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
-            artistsBodyStack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -12)
+            bodyStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: -6),
+            bodyStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: 6),
+            bodyStack.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+            bodyStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
         ])
 
-        return card
+        return container
     }
 
-    private func makeGenreBreakdownCard() -> NSView {
-        let card = CardView()
+    private func makeGenreColumn() -> NSView {
+        let container = NSView()
 
-        let title = NSTextField(labelWithString: "Genre Breakdown")
-        title.font = FontSupport.system(size: 15, weight: .semibold)
+        let title = NSTextField(labelWithString: "Genres")
+        title.font = FontSupport.system(size: 14, weight: .semibold)
         title.textColor = Theme.textPrimary
 
         genreSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
-        genreSubtitleLabel.textColor = Theme.textSecondary
+        genreSubtitleLabel.textColor = Theme.textTertiary
         genreSubtitleLabel.lineBreakMode = .byTruncatingTail
 
         let titleStack = NSStackView(views: [title, genreSubtitleLabel])
@@ -745,110 +835,105 @@ final class DashboardWindowController: NSWindowController {
         titleStack.translatesAutoresizingMaskIntoConstraints = false
 
         donutChartView.translatesAutoresizingMaskIntoConstraints = false
-        donutChartView.heightAnchor.constraint(equalToConstant: 146).isActive = true
+        donutChartView.heightAnchor.constraint(equalToConstant: 158).isActive = true
 
         genreRowsStack.orientation = .vertical
         genreRowsStack.alignment = .width
-        genreRowsStack.spacing = 4
+        genreRowsStack.spacing = 2
         genreRowsStack.translatesAutoresizingMaskIntoConstraints = false
 
         genreNoteBox.wantsLayer = true
         genreNoteBox.layer?.backgroundColor = Theme.surfaceSubtle.withAlphaComponent(0.75).cgColor
-        genreNoteBox.layer?.cornerRadius = 9
+        genreNoteBox.layer?.cornerRadius = 8
         genreNoteBox.layer?.cornerCurve = .continuous
         genreNoteBox.isHidden = true
         genreNoteBox.translatesAutoresizingMaskIntoConstraints = false
 
-        genreNoteLabel.font = FontSupport.system(size: 11.5, weight: .regular)
+        genreNoteLabel.font = FontSupport.system(size: 11, weight: .regular)
         genreNoteLabel.textColor = Theme.textSecondary
         genreNoteLabel.translatesAutoresizingMaskIntoConstraints = false
         genreNoteBox.addSubview(genreNoteLabel)
 
-        card.addSubview(titleStack)
-        card.addSubview(donutChartView)
-        card.addSubview(genreRowsStack)
-        card.addSubview(genreNoteBox)
+        container.addSubview(titleStack)
+        container.addSubview(donutChartView)
+        container.addSubview(genreRowsStack)
+        container.addSubview(genreNoteBox)
 
         NSLayoutConstraint.activate([
-            titleStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            titleStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            titleStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            titleStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            titleStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            titleStack.topAnchor.constraint(equalTo: container.topAnchor),
 
-            donutChartView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
-            donutChartView.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
-            donutChartView.topAnchor.constraint(equalTo: titleStack.bottomAnchor, constant: 6),
+            donutChartView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            donutChartView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            donutChartView.topAnchor.constraint(equalTo: titleStack.bottomAnchor, constant: 8),
 
-            genreRowsStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            genreRowsStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-            genreRowsStack.topAnchor.constraint(equalTo: donutChartView.bottomAnchor, constant: 6),
+            genreRowsStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: -6),
+            genreRowsStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: 6),
+            genreRowsStack.topAnchor.constraint(equalTo: donutChartView.bottomAnchor, constant: 10),
 
-            genreNoteBox.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            genreNoteBox.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
-            genreNoteBox.topAnchor.constraint(equalTo: genreRowsStack.bottomAnchor, constant: 8),
-            genreNoteBox.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -12),
+            genreNoteBox.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            genreNoteBox.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            genreNoteBox.topAnchor.constraint(equalTo: genreRowsStack.bottomAnchor, constant: 10),
+            genreNoteBox.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor),
 
             genreNoteLabel.leadingAnchor.constraint(equalTo: genreNoteBox.leadingAnchor, constant: 10),
             genreNoteLabel.trailingAnchor.constraint(equalTo: genreNoteBox.trailingAnchor, constant: -10),
             genreNoteLabel.topAnchor.constraint(equalTo: genreNoteBox.topAnchor, constant: 8),
             genreNoteLabel.bottomAnchor.constraint(equalTo: genreNoteBox.bottomAnchor, constant: -8),
 
-            genreRowsStack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -12)
+            genreRowsStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
         ])
 
-        return card
+        return container
     }
 
     // MARK: - Sections
 
     private func show(section: HistorySection) {
         currentSection = section
-        if !section.isDashboard, let window {
+        if (section != .overview && section != .years), let window {
             window.makeFirstResponder(nil)
         }
+        let showDashboard = (section == .overview || section == .years)
+        utilityBar.isHidden = !showDashboard
+        scrollView.isHidden = !showDashboard
+        erasHost?.isHidden = (section != .eras)
+        insightsHost?.isHidden = (section != .insights)
+        replayHost?.isHidden = (section != .replay)
+        statisticsHost?.isHidden = (section != .statistics)
+        discoveryHost?.isHidden = (section != .discovery)
+
         switch section {
-        case .overview, .years, .eras:
-            insightsHost?.isHidden = true
-            replayHost?.isHidden = true
-            statisticsHost?.isHidden = true
-            if scrollView.isHidden {
-                scrollView.isHidden = false
-                reveal(scrollView)
-            } else {
-                scrollView.alphaValue = 1
-            }
+        case .overview, .years:
+            reveal(scrollView)
+        case .eras:
+            loadErasView()
+            reveal(erasHost)
         case .insights:
-            scrollView.isHidden = true
-            replayHost?.isHidden = true
-            statisticsHost?.isHidden = true
             loadInsightsView()
-            insightsHost?.isHidden = false
             reveal(insightsHost)
         case .replay:
-            scrollView.isHidden = true
-            insightsHost?.isHidden = true
-            statisticsHost?.isHidden = true
             loadReplayView()
-            replayHost?.isHidden = false
             reveal(replayHost)
         case .statistics:
-            scrollView.isHidden = true
-            insightsHost?.isHidden = true
-            replayHost?.isHidden = true
             loadStatisticsView()
-            statisticsHost?.isHidden = false
             reveal(statisticsHost)
+        case .discovery:
+            loadDiscoveryView()
+            reveal(discoveryHost)
         }
     }
 
     private func reveal(_ view: NSView?) {
         guard let view else { return }
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             view.alphaValue = 1
             return
         }
         view.alphaValue = 0
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
+            context.duration = 0.16
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             view.animator().alphaValue = 1
         }
@@ -863,6 +948,36 @@ final class DashboardWindowController: NSWindowController {
             child.topAnchor.constraint(equalTo: host.topAnchor),
             child.bottomAnchor.constraint(equalTo: host.bottomAnchor)
         ])
+    }
+
+    private func loadErasView() {
+        guard let host = erasHost else { return }
+        for view in host.subviews { view.removeFromSuperview() }
+        let expected = store.computeTotalMilliseconds(for: .allTime)
+        let loaded = store.sourcePath.flatMap {
+            ListeningErasReport.load(beside: $0, expectedRecordedMilliseconds: expected)
+        }
+        let report = loaded ?? ListeningErasReport(
+            eras: [], gaps: [], suppressedBlocks: [],
+            observedWeeks: nil, supportedWeeks: nil, unsupportedWeeks: nil
+        )
+        let view = ListeningErasView(report: report)
+        view.onSelectEra = { [weak self] era in
+            guard let self else { return }
+            let lo = max(self.store.allTimeStartDayNumber, era.start.dayNumber)
+            let hi = min(self.store.endDayNumber, era.end.dayNumber)
+            guard lo <= hi else { return }
+            let period = ListeningPeriod(
+                kind: .era,
+                title: era.title,
+                days: lo...hi,
+                note: era.confidenceTitle
+            )
+            self.store.selectPeriod(period)
+            self.render(self.store.snapshot)
+        }
+        pin(view, to: host)
+        erasView = view
     }
 
     private func loadInsightsView() {
@@ -914,28 +1029,35 @@ final class DashboardWindowController: NSWindowController {
         statisticsView = view
     }
 
+    private func loadDiscoveryView() {
+        guard let host = discoveryHost else { return }
+        for view in host.subviews { view.removeFromSuperview() }
+        let view = DiscoveryView(snapshotPath: store.sourcePath)
+        pin(view, to: host)
+        discoveryView = view
+    }
+
     // MARK: - State Rendering
 
     private func render(_ s: DashboardSnapshot) {
-        // Header
         navigation.update(s)
         rangeControl.isHidden = store.period != nil
-        heading.stringValue = store.period.map { $0.kind == .year ? "Your \($0.title)" : "\($0.title)   ·   \($0.span)" } ?? "Listening overview"
-        subtitleTail.stringValue = store.period?.note ?? "Recorded time"
+
+        // Utility strip context
         if let period = store.period {
-            spanLabel.stringValue = period.kind == .year ? period.span : "Exploratory"
-        } else if s.range.isAllTime {
-            spanLabel.stringValue = s.dateSpanLabel
+            spanLabel.stringValue = period.kind == .year ? "Your \(period.title) · \(period.span)" : "\(period.title) · \(period.span)"
+            subtitleTail.stringValue = period.note
         } else {
             spanLabel.stringValue = s.dateSpanLabel
+            subtitleTail.stringValue = s.selectedArtist == nil ? "Provisional recorded time" : ""
         }
-        subtitleSep.isHidden = s.selectedArtist != nil
+
         if let artist = s.selectedArtist {
             subtitleTail.isHidden = true
             filterChip.setArtist(artist)
             filterChip.isHidden = false
         } else {
-            subtitleTail.isHidden = false
+            subtitleTail.isHidden = subtitleTail.stringValue.isEmpty
             filterChip.isHidden = true
         }
 
@@ -946,63 +1068,69 @@ final class DashboardWindowController: NSWindowController {
         let isDefault = store.isDefaultState
         resetButton.isEnabled = !isDefault
         resetButton.activeStyle = !isDefault
+        resetButton.isHidden = isDefault
         resetMenuItem?.isEnabled = !isDefault
 
-        // KPI Cards — every displayed duration rounds aggregated milliseconds once.
+        // Editorial Hero Total
+        let heroEyebrow: String?
+        if let artist = s.selectedArtist {
+            heroEyebrow = s.selectedArtistIsUnknown ? "UNASSIGNED TIME" : artist.uppercased()
+        } else if let period = store.period {
+            heroEyebrow = period.kind == .year ? "YEAR \(period.title)" : "\(period.title.uppercased()) · EXPLORATORY"
+        } else {
+            heroEyebrow = nil
+        }
         let totalFootnote: String = s.selectedArtist != nil
-            ? "\(FormatSupport.formatMinutesShort(milliseconds: s.totalMilliseconds)) · \(FormatSupport.formatPercent(s.selectedArtistShareOfWindow)) of window"
+            ? "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) · \(FormatSupport.formatPercent(s.selectedArtistShareOfWindow)) of window"
             : (s.range.isAllTime
                 ? "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(s.dayCount) days · \(s.activeDaysCount) active"
                 : "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(s.dayCount) days")
-        kpiTotal.update(value: FormatSupport.formatDuration(milliseconds: s.totalMilliseconds), footnote: totalFootnote)
+        heroTotal.update(
+            eyebrow: heroEyebrow,
+            value: FormatSupport.formatDuration(milliseconds: s.totalMilliseconds),
+            footnote: totalFootnote
+        )
 
+        // Quiet inline supporting metrics
         let artistsFootnote: String = {
             if s.selectedArtistIsUnknown {
-                return "Unassigned bucket · not a unique artist"
+                return "Unassigned bucket"
             }
             if let genre = s.selectedArtistGenre, let rank = s.selectedArtistRank {
-                return "\(genre) · Rank #\(rank) of \(s.totalRankedArtistCount)"
+                return "\(genre) · #\(rank) of \(s.totalRankedArtistCount)"
             }
             return "Across \(s.windowGenreCount) genres"
         }()
-        let artistsSuffix: String? = s.selectedArtist != nil ? "of \(s.windowUniqueArtistsCount)" : nil
-        kpiArtists.update(
+        metricArtists.update(
             value: "\(s.uniqueArtistsCount)",
-            suffix: artistsSuffix,
+            suffix: s.selectedArtist != nil ? "of \(s.windowUniqueArtistsCount)" : nil,
             footnote: artistsFootnote
         )
 
         let activePct = s.dayCount > 0 ? Double(s.activeDaysCount) / Double(s.dayCount) : 0
-        let avgFootnote = "Active \(s.activeDaysCount) of \(s.dayCount) days (\(FormatSupport.formatWholePercent(activePct)))"
-        kpiAverage.update(
+        metricAverage.update(
             value: FormatSupport.formatDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded())),
             suffix: "/ day",
-            footnote: avgFootnote
+            footnote: "\(s.activeDaysCount)/\(s.dayCount) active (\(FormatSupport.formatWholePercent(activePct)))"
         )
 
         if let peak = s.peakDay, peak.milliseconds > 0 {
-            let peakLabel: String
-            if s.range.isAllTime {
-                peakLabel = "\(peak.shortLabel), \(String(peak.isoDay.prefix(4)))"
-            } else {
-                peakLabel = peak.shortLabel
-            }
-            kpiPeak.update(value: peakLabel, footnote: FormatSupport.formatMinutes(milliseconds: peak.milliseconds))
+            let peakLabel = s.range.isAllTime
+                ? "\(peak.shortLabel), \(String(peak.isoDay.prefix(4)))"
+                : peak.shortLabel
+            metricPeak.update(value: peakLabel, footnote: FormatSupport.formatMinutes(milliseconds: peak.milliseconds))
         } else {
-            kpiPeak.update(value: "—", footnote: "No recorded time in range")
+            metricPeak.update(value: "—", footnote: "No time in range")
         }
 
-        // Adaptive Metal Bar Chart (daily, monthly, or yearly buckets)
+        // Expressive Metal Bar Chart
         let chartBaseTitle = "\(s.chartGranularity.titleAdjective) listening"
         chartTitleLabel.stringValue = s.selectedArtist.map { "\(chartBaseTitle) · \($0)" } ?? chartBaseTitle
-        chartSubtitleLabel.stringValue = "Recorded time per \(s.chartGranularity.noun) — hover any \(s.chartGranularity.noun) for details"
-        minutesAxisLabel.stringValue = s.chartGranularity == .day ? "Minutes" : "Minutes / \(s.chartGranularity.noun)"
+        chartSubtitleLabel.stringValue = "Hover any \(s.chartGranularity.noun) for details"
         let avgRounded = FormatSupport.roundedMinutes(milliseconds: s.chartAverageMinutes * 60_000.0)
-        if s.chartGranularity == .day {
-            avgLegendLabel.stringValue = "Avg \(FormatSupport.formatDuration(minutes: avgRounded))"
-        } else {
-            avgLegendLabel.stringValue = "Avg \(FormatSupport.formatDuration(minutes: avgRounded)) / \(s.chartGranularity.noun)"
-        }
+        avgLegendLabel.stringValue = s.chartGranularity == .day
+            ? "Avg \(FormatSupport.formatDuration(minutes: avgRounded))"
+            : "Avg \(FormatSupport.formatDuration(minutes: avgRounded)) / \(s.chartGranularity.noun)"
         barChartView.update(
             series: s.chartBuckets,
             range: s.range,
@@ -1012,21 +1140,17 @@ final class DashboardWindowController: NSWindowController {
             yAxisUpperBound: s.yAxisUpperBound
         )
 
-        // Ranked Artists List — reuse row controls across renders.
+        // Ranked Artists
         if s.selectedArtistIsUnknown {
-            artistsSubtitleLabel.stringValue = "Filtered to unassigned time — click row again to clear"
+            artistsSubtitleLabel.stringValue = "Filtered to unassigned time"
         } else if s.selectedArtist != nil {
-            if s.pinnedSelectedArtist {
-                artistsSubtitleLabel.stringValue = "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) + selected — click again to clear"
-            } else {
-                artistsSubtitleLabel.stringValue = "Showing \(s.selectedArtist ?? "") — click again to clear"
-            }
+            artistsSubtitleLabel.stringValue = s.pinnedSelectedArtist
+                ? "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) + selected"
+                : "Filtered"
         } else if s.totalRankedArtistCount > s.maxVisibleArtists {
-            artistsSubtitleLabel.stringValue = "Showing top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) ranked artists"
-        } else if s.unassignedArtist != nil {
-            artistsSubtitleLabel.stringValue = "Click an artist or the unassigned bucket to filter"
+            artistsSubtitleLabel.stringValue = "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) · click to filter"
         } else {
-            artistsSubtitleLabel.stringValue = "Click any artist to filter chart and stats"
+            artistsSubtitleLabel.stringValue = "Click to filter"
         }
         showAllButton.isHidden = (s.selectedArtist == nil)
 
@@ -1054,12 +1178,11 @@ final class DashboardWindowController: NSWindowController {
             }
         }
 
-        // Unassigned artist bucket: distinct from ranked people, still filterable.
         if let unassigned = s.unassignedArtist {
             unassignedSection.isHidden = false
             let scale = Double(max(s.maxArtistMilliseconds, unassigned.milliseconds, 1))
             let isSelected = s.selectedArtistIndex == unassigned.index
-            unassignedNoteLabel.stringValue = "\(FormatSupport.formatDuration(milliseconds: unassigned.milliseconds)) (\(FormatSupport.formatPercent(unassigned.share)) of window time) · \(UnassignedArtistStat.explanation)"
+            unassignedNoteLabel.stringValue = "\(FormatSupport.formatDuration(milliseconds: unassigned.milliseconds)) (\(FormatSupport.formatPercent(unassigned.share))) · \(UnassignedArtistStat.explanation)"
             unassignedRow.configure(
                 stat: unassigned,
                 ratio: Double(unassigned.milliseconds) / scale,
@@ -1072,18 +1195,16 @@ final class DashboardWindowController: NSWindowController {
             unassignedSection.isHidden = true
         }
 
-        // Genre Breakdown (Metal Donut + Synced Reused Legend Rows)
+        // Genre Breakdown
         if let selected = s.selectedArtist {
-            if s.otherGenreMemberCount > 0 {
-                genreSubtitleLabel.stringValue = "Filtered to \(selected) · Other groups \(s.otherGenreMemberCount)"
-            } else {
-                genreSubtitleLabel.stringValue = "Filtered to \(selected)"
-            }
+            genreSubtitleLabel.stringValue = s.otherGenreMemberCount > 0
+                ? "Filtered to \(selected) · \(s.otherGenreMemberCount) in Other"
+                : "Filtered to \(selected)"
         } else if s.totalGenreCount > s.genreBreakdown.count {
             let namedCount = s.genreBreakdown.filter { !$0.isOther }.count
-            genreSubtitleLabel.stringValue = "Showing \(namedCount) of \(s.totalGenreCount) genres · \(s.otherGenreMemberCount) in Other"
+            genreSubtitleLabel.stringValue = "Top \(namedCount) of \(s.totalGenreCount) · \(s.otherGenreMemberCount) in Other"
         } else {
-            genreSubtitleLabel.stringValue = "Share of recorded time across genres"
+            genreSubtitleLabel.stringValue = "Share of recorded time"
         }
         donutChartView.update(genres: s.genreBreakdown, totalMilliseconds: s.totalMilliseconds)
 
@@ -1110,7 +1231,7 @@ final class DashboardWindowController: NSWindowController {
         if let artist = s.selectedArtist, let primary = s.genreBreakdown.first, !primary.isOther {
             let subject = s.selectedArtistIsUnknown ? "Unassigned time" : artist
             genreNoteLabel.stringValue =
-                "\(subject) accounts for \(FormatSupport.formatPercent(primary.shareOfWindowGenre)) of \(primary.name) recorded time (\(FormatSupport.formatMinutes(milliseconds: primary.milliseconds)) of \(FormatSupport.formatMinutes(milliseconds: primary.windowMilliseconds))) in this window."
+                "\(subject) accounts for \(FormatSupport.formatPercent(primary.shareOfWindowGenre)) of \(primary.name) time (\(FormatSupport.formatMinutes(milliseconds: primary.milliseconds)) of \(FormatSupport.formatMinutes(milliseconds: primary.windowMilliseconds))) in this window."
             genreNoteBox.isHidden = false
         } else {
             genreNoteBox.isHidden = true

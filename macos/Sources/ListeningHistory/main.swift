@@ -68,6 +68,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rangeMenuItem.submenu = rangeMenu
         mainMenu.addItem(rangeMenuItem)
 
+        // View menu
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        let sidebarItem = NSMenuItem(title: "Toggle Sidebar", action: #selector(toggleSidebar), keyEquivalent: "\\")
+        sidebarItem.target = self
+        viewMenu.addItem(sidebarItem)
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+
         // Window menu
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
@@ -84,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func select90Days() { windowController?.setRange(.days90) }
     @objc private func selectAllTime() { windowController?.setRange(.allTime) }
     @objc private func resetView() { windowController?.resetView() }
+    @objc private func toggleSidebar() { windowController?.toggleSidebar() }
 }
 
 // MARK: - CLI Flags & absolute snapshot path
@@ -184,6 +194,25 @@ if options.verify {
         print(str)
     }
     exit(ok ? 0 : 1)
+}
+
+if let captureDir = options.captureDir {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.prohibited)
+    NSApp.appearance = NSAppearance(named: .aqua)
+    let store = DashboardStore.load(path: options.snapshotPath ?? "")
+    if let err = store.loadError {
+        fputs("ERROR: \(err)\n", stderr)
+        exit(1)
+    }
+    let controller = DashboardWindowController(store: store)
+    do {
+        try SnapshotCapture.capture(controller: controller, outputDir: captureDir)
+        exit(0)
+    } catch {
+        fputs("ERROR: \(error)\n", stderr)
+        exit(1)
+    }
 }
 
 let app = NSApplication.shared

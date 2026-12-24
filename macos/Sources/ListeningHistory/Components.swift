@@ -1,18 +1,14 @@
 import AppKit
 import QuartzCore
 
-// MARK: - Header Brand Badge
+// MARK: - Compact Brand Mark (used in sidebar header)
 
 final class BrandBadgeView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 11
+        layer?.cornerRadius = 7
         layer?.cornerCurve = .continuous
-        layer?.shadowColor = Theme.raspberry.cgColor
-        layer?.shadowOpacity = 0.28
-        layer?.shadowRadius = 7
-        layer?.shadowOffset = CGSize(width: 0, height: -2.5)
     }
 
     required init?(coder: NSCoder) {
@@ -20,13 +16,13 @@ final class BrandBadgeView: NSView {
     }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: 40, height: 40)
+        NSSize(width: 24, height: 24)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let rect = bounds
-        let path = CGPath(roundedRect: rect, cornerWidth: 11, cornerHeight: 11, transform: nil)
+        let path = CGPath(roundedRect: rect, cornerWidth: 7, cornerHeight: 7, transform: nil)
         ctx.saveGState()
         ctx.addPath(path)
         ctx.clip()
@@ -45,13 +41,12 @@ final class BrandBadgeView: NSView {
             )
         }
 
-        // Crisp stylized waveform glyph
         ctx.setStrokeColor(NSColor.white.cgColor)
-        ctx.setLineWidth(2.4)
+        ctx.setLineWidth(1.8)
         ctx.setLineCap(.round)
 
-        let heights: [CGFloat] = [7, 15, 22, 12, 18, 8]
-        let spacing: CGFloat = 4.5
+        let heights: [CGFloat] = [5, 11, 14, 8, 12]
+        let spacing: CGFloat = 3.2
         let startX = rect.midX - (CGFloat(heights.count - 1) * spacing) * 0.5
         for (i, h) in heights.enumerated() {
             let x = startX + CGFloat(i) * spacing
@@ -72,21 +67,19 @@ final class PillBadgeView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = Theme.raspberryTint.cgColor
-        layer?.borderColor = Theme.raspberryBorder.withAlphaComponent(0.75).cgColor
-        layer?.borderWidth = 1.0
         layer?.cornerCurve = .continuous
 
         label.stringValue = text
-        label.font = FontSupport.system(size: 11, weight: .semibold)
+        label.font = FontSupport.system(size: 10.5, weight: .semibold)
         label.textColor = Theme.raspberryDeep
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8.5),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8.5),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 2.5),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2.5)
         ])
     }
 
@@ -110,8 +103,6 @@ final class FilterChipButton: NSButton {
         bezelStyle = .inline
         focusRingType = .default
         layer?.backgroundColor = Theme.raspberryTint.cgColor
-        layer?.borderColor = Theme.raspberryBorder.cgColor
-        layer?.borderWidth = 1.0
         layer?.cornerCurve = .continuous
         contentTintColor = Theme.raspberryDeep
         toolTip = "Clear artist filter (Esc)"
@@ -123,19 +114,20 @@ final class FilterChipButton: NSButton {
 
     func setArtist(_ artist: String) {
         let attr = NSMutableAttributedString(
-            string: "Filter: \(artist)  ×",
+            string: "\(artist)  ×",
             attributes: [
-                .font: FontSupport.system(size: 11, weight: .semibold),
+                .font: FontSupport.system(size: 11.5, weight: .semibold),
                 .foregroundColor: Theme.raspberryDeep
             ]
         )
         attributedTitle = attr
+        setAccessibilityLabel("Clear artist filter: \(artist)")
         invalidateIntrinsicContentSize()
     }
 
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
-        return NSSize(width: base.width + 16, height: max(20, base.height + 4))
+        return NSSize(width: base.width + 16, height: max(22, base.height + 5))
     }
 
     override func layout() {
@@ -148,7 +140,7 @@ final class FilterChipButton: NSButton {
     }
 }
 
-// MARK: - Reset / Action Pill Button
+// MARK: - Quiet Action Button
 
 final class AccentButton: NSButton {
     var activeStyle = false {
@@ -163,10 +155,10 @@ final class AccentButton: NSButton {
         super.init(frame: .zero)
         wantsLayer = true
         isBordered = false
+        focusRingType = .default
         self.title = title
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 7
         layer?.cornerCurve = .continuous
-        layer?.borderWidth = 1.0
         updateAppearance()
     }
 
@@ -176,28 +168,25 @@ final class AccentButton: NSButton {
 
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
-        return NSSize(width: max(62, base.width + 22), height: 28)
+        return NSSize(width: max(48, base.width + 16), height: 26)
     }
 
     private func updateAppearance() {
         let color: NSColor
         if isEnabled && activeStyle {
             layer?.backgroundColor = Theme.raspberryTint.cgColor
-            layer?.borderColor = Theme.raspberryBorder.cgColor
             color = Theme.raspberryDeep
         } else if isEnabled {
-            layer?.backgroundColor = Theme.surface.cgColor
-            layer?.borderColor = Theme.border.cgColor
+            layer?.backgroundColor = NSColor.clear.cgColor
             color = Theme.textSecondary
         } else {
-            layer?.backgroundColor = Theme.surfaceSubtle.withAlphaComponent(0.6).cgColor
-            layer?.borderColor = Theme.borderSubtle.cgColor
-            color = Theme.textTertiary
+            layer?.backgroundColor = NSColor.clear.cgColor
+            color = Theme.textTertiary.withAlphaComponent(0.55)
         }
         attributedTitle = NSAttributedString(
             string: title,
             attributes: [
-                .font: FontSupport.system(size: 12, weight: .semibold),
+                .font: FontSupport.system(size: 12, weight: activeStyle && isEnabled ? .semibold : .medium),
                 .foregroundColor: color
             ]
         )
@@ -231,8 +220,8 @@ final class LegendSwatchView: NSView {
 
     override var intrinsicContentSize: NSSize {
         switch style {
-        case .solidBar: return NSSize(width: 9, height: 9)
-        case .dashedLine: return NSSize(width: 16, height: 4)
+        case .solidBar: return NSSize(width: 8, height: 8)
+        case .dashedLine: return NSSize(width: 14, height: 4)
         }
     }
 
@@ -245,9 +234,9 @@ final class LegendSwatchView: NSView {
             ctx.addPath(path)
             ctx.fillPath()
         case .dashedLine:
-            ctx.setStrokeColor(Theme.raspberryDeep.withAlphaComponent(0.55).cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.setLineDash(phase: 0, lengths: [3.5, 2.5])
+            ctx.setStrokeColor(Theme.raspberryDeep.withAlphaComponent(0.5).cgColor)
+            ctx.setLineWidth(1.4)
+            ctx.setLineDash(phase: 0, lengths: [3, 2.5])
             ctx.move(to: CGPoint(x: 0, y: bounds.midY))
             ctx.addLine(to: CGPoint(x: bounds.width, y: bounds.midY))
             ctx.strokePath()
@@ -255,41 +244,107 @@ final class LegendSwatchView: NSView {
     }
 }
 
-// MARK: - KPI Card
+// MARK: - Borderless Editorial Hero Metric & Quiet Supporting Metrics
 
-final class KpiCardView: NSView {
-    private let card = CardView()
-    private let dotView = NSView()
+final class HeroTotalView: NSView {
+    private let eyebrowLabel = NSTextField(labelWithString: "")
+    private let valueLabel = NSTextField(labelWithString: "—")
+    private let footnoteLabel = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        eyebrowLabel.attributedStringValue = NSAttributedString(
+            string: "RECORDED TIME",
+            attributes: [
+                .font: FontSupport.system(size: 10.5, weight: .semibold),
+                .foregroundColor: Theme.textTertiary,
+                .kern: 0.9
+            ]
+        )
+
+        valueLabel.font = FontSupport.editorialHero(size: 52)
+        valueLabel.textColor = Theme.textPrimary
+        valueLabel.lineBreakMode = .byClipping
+
+        footnoteLabel.font = FontSupport.system(size: 12.5, weight: .regular)
+        footnoteLabel.textColor = Theme.textSecondary
+        footnoteLabel.lineBreakMode = .byTruncatingTail
+
+        let stack = NSStackView(views: [eyebrowLabel, valueLabel, footnoteLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(eyebrow: String? = nil, value: String, footnote: String) {
+        if let eyebrow {
+            eyebrowLabel.attributedStringValue = NSAttributedString(
+                string: eyebrow,
+                attributes: [
+                    .font: FontSupport.system(size: 10.5, weight: .semibold),
+                    .foregroundColor: Theme.raspberryDeep,
+                    .kern: 0.9
+                ]
+            )
+        } else {
+            eyebrowLabel.attributedStringValue = NSAttributedString(
+                string: "RECORDED TIME",
+                attributes: [
+                    .font: FontSupport.system(size: 10.5, weight: .semibold),
+                    .foregroundColor: Theme.textTertiary,
+                    .kern: 0.9
+                ]
+            )
+        }
+        if window?.isVisible == true, valueLabel.stringValue != value,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            valueLabel.wantsLayer = true
+            let reveal = CABasicAnimation(keyPath: "opacity")
+            reveal.fromValue = 0.55
+            reveal.toValue = 1
+            reveal.duration = 0.16
+            reveal.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            valueLabel.layer?.add(reveal, forKey: "heroChange")
+        }
+        valueLabel.stringValue = value
+        footnoteLabel.stringValue = footnote
+    }
+}
+
+final class QuietMetricView: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
-    private let valueLabel = NSTextField(labelWithString: "")
+    private let valueLabel = NSTextField(labelWithString: "—")
     private let suffixLabel = NSTextField(labelWithString: "")
     private let footnoteLabel = NSTextField(labelWithString: "")
 
-    init(title: String, accent: Bool) {
+    init(title: String) {
         super.init(frame: .zero)
-        card.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(card)
-
-        dotView.wantsLayer = true
-        dotView.layer?.backgroundColor = Theme.raspberry.cgColor
-        dotView.layer?.cornerRadius = 3
-        dotView.isHidden = !accent
-        dotView.translatesAutoresizingMaskIntoConstraints = false
-
-        let trackedTitle = NSAttributedString(
+        titleLabel.attributedStringValue = NSAttributedString(
             string: title,
             attributes: [
-                .font: FontSupport.system(size: 10.5, weight: .semibold),
-                .foregroundColor: accent ? Theme.raspberryDeep : Theme.textTertiary,
-                .kern: 0.65
+                .font: FontSupport.system(size: 10, weight: .semibold),
+                .foregroundColor: Theme.textTertiary,
+                .kern: 0.75
             ]
         )
-        titleLabel.attributedStringValue = trackedTitle
 
-        valueLabel.font = FontSupport.monospacedDigit(size: 26, weight: .semibold)
-        valueLabel.textColor = accent ? Theme.raspberry : Theme.textPrimary
+        valueLabel.font = FontSupport.monospacedDigit(size: 20, weight: .semibold)
+        valueLabel.textColor = Theme.textPrimary
 
-        suffixLabel.font = FontSupport.monospacedDigit(size: 13, weight: .medium)
+        suffixLabel.font = FontSupport.system(size: 12, weight: .regular)
         suffixLabel.textColor = Theme.textTertiary
         suffixLabel.isHidden = true
 
@@ -297,36 +352,23 @@ final class KpiCardView: NSView {
         footnoteLabel.textColor = Theme.textSecondary
         footnoteLabel.lineBreakMode = .byTruncatingTail
 
-        let headerRow = NSStackView(views: accent ? [dotView, titleLabel] : [titleLabel])
-        headerRow.orientation = .horizontal
-        headerRow.alignment = .centerY
-        headerRow.spacing = 6
-
         let valueRow = NSStackView(views: [valueLabel, suffixLabel])
         valueRow.orientation = .horizontal
         valueRow.alignment = .firstBaseline
-        valueRow.spacing = 5
+        valueRow.spacing = 4
 
-        let stack = NSStackView(views: [headerRow, valueRow, footnoteLabel])
+        let stack = NSStackView(views: [titleLabel, valueRow, footnoteLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 5
+        stack.spacing = 2
         stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
+        addSubview(stack)
 
         NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: trailingAnchor),
-            card.topAnchor.constraint(equalTo: topAnchor),
-            card.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            dotView.widthAnchor.constraint(equalToConstant: 6),
-            dotView.heightAnchor.constraint(equalToConstant: 6),
-
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 13),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -13)
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
     }
 
@@ -335,16 +377,6 @@ final class KpiCardView: NSView {
     }
 
     func update(value: String, suffix: String? = nil, footnote: String) {
-        if window?.isVisible == true, valueLabel.stringValue != value,
-           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            valueLabel.wantsLayer = true
-            let reveal = CABasicAnimation(keyPath: "transform.translation.y")
-            reveal.fromValue = -4
-            reveal.toValue = 0
-            reveal.duration = 0.18
-            reveal.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            valueLabel.layer?.add(reveal, forKey: "metricChange")
-        }
         valueLabel.stringValue = value
         if let suffix, !suffix.isEmpty {
             suffixLabel.stringValue = suffix
@@ -356,3 +388,23 @@ final class KpiCardView: NSView {
     }
 }
 
+/// Thin 1px horizontal or vertical hairline separator.
+final class HairlineView: NSView {
+    enum Axis { case horizontal, vertical }
+    private let axis: Axis
+
+    init(axis: Axis, color: NSColor = Theme.hairline) {
+        self.axis = axis
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = color.cgColor
+        translatesAutoresizingMaskIntoConstraints = false
+        if axis == .horizontal {
+            heightAnchor.constraint(equalToConstant: 1).isActive = true
+        } else {
+            widthAnchor.constraint(equalToConstant: 1).isActive = true
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}

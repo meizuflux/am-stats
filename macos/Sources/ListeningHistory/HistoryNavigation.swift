@@ -1,7 +1,8 @@
 import AppKit
 
-/// Sections kept in a persistent top-level navigation. Indices 0..2 are
-/// preserved for Overview, calendar Years and Listening eras.
+/// Top-level sections in the compact collapsible sidebar. Indices 0..5 are
+/// preserved for Overview, Years, Listening eras, Insights, Replay and Statistics;
+/// Discovery sits at index 6.
 enum HistorySection: Int, CaseIterable, Sendable {
     case overview = 0
     case years = 1
@@ -9,16 +10,53 @@ enum HistorySection: Int, CaseIterable, Sendable {
     case insights = 3
     case replay = 4
     case statistics = 5
+    case discovery = 6
 
     var isDashboard: Bool { self == .overview || self == .years || self == .eras }
+
+    var title: String {
+        switch self {
+        case .overview: return "Overview"
+        case .years: return "Years"
+        case .eras: return "Listening eras"
+        case .insights: return "Insights"
+        case .replay: return "Replay"
+        case .statistics: return "Statistics"
+        case .discovery: return "Discovery"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .overview: return "waveform"
+        case .years: return "calendar"
+        case .eras: return "clock.arrow.circlepath"
+        case .insights: return "sparkles"
+        case .replay: return "play.circle"
+        case .statistics: return "chart.bar"
+        case .discovery: return "sparkle.magnifyingglass"
+        }
+    }
+
+    var toolTipText: String {
+        switch self {
+        case .overview: return "Summary of recorded listening time"
+        case .years: return "Browse listening history by calendar year"
+        case .eras: return "Explore detected listening eras"
+        case .insights: return "Ranked signals and evidence from your Replay archive."
+        case .replay: return "Step through listening history as a visual story."
+        case .statistics: return "Historical plays, skips and ranked artists and songs."
+        case .discovery: return "Find similar songs from session co-listening history."
+        }
+    }
 }
 
-/// Compact previews show total activity in equal slices of each period.
+/// Compact editorial preview tiles for calendar Years and Listening eras.
 final class PeriodTile: NSButton {
     private var bars = [Int64](repeating: 0, count: 18)
     private let heading: String
     private let caption: String
-    private var totals: [Int:Int64] = [:]
+    private var totals: [Int: Int64] = [:]
     private var recorded: Int64 = 0
     private let detail: String
     var selected = false { didSet { needsDisplay = true } }
@@ -27,7 +65,7 @@ final class PeriodTile: NSButton {
         let first = CivilDate.fromDayNumber(period.days.lowerBound)
         let last = CivilDate.fromDayNumber(period.days.upperBound)
         func month(_ d: CivilDate) -> String {
-            "\(CivilDate.monthNames[d.month-1]) ’\(String(d.year).suffix(2))"
+            "\(CivilDate.monthNames[d.month - 1]) ’\(String(d.year).suffix(2))"
         }
         caption = period.kind == .era ? "\(month(first)) – \(month(last))" : period.note
         heading = period.title
@@ -48,7 +86,7 @@ final class PeriodTile: NSButton {
         super.init(frame: .zero)
         isBordered = false
         title = heading
-        toolTip = "\(period.span)\n\(period.note)\nTop artist   \(detail)\n\(FormatSupport.formatDuration(milliseconds: bars.reduce(0,+))) recorded"
+        toolTip = "\(period.span)\n\(period.note)\nTop artist   \(detail)\n\(FormatSupport.formatDuration(milliseconds: bars.reduce(0, +))) recorded"
         setAccessibilityLabel("\(heading), \(period.span), top artist \(detail)")
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
@@ -66,48 +104,220 @@ final class PeriodTile: NSButton {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var intrinsicContentSize: NSSize { NSSize(width: 80, height: 105) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 80, height: 100) }
 
     override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        (selected ? InsightPalette.violet : isHighlighted ? InsightPalette.violetSoft : InsightPalette.surface).setFill()
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 11, yRadius: 11)
+        (selected ? Theme.raspberry : isHighlighted ? Theme.surfaceHover : Theme.surfaceSubtle.withAlphaComponent(0.7)).setFill()
         shape.fill()
-        (selected ? InsightPalette.violetDeep : InsightPalette.border).setStroke()
-        shape.stroke()
+        if selected {
+            Theme.raspberryDeep.setStroke()
+            shape.lineWidth = 0.75
+            shape.stroke()
+        }
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         func text(_ value: String, _ y: CGFloat, _ size: CGFloat, _ color: NSColor) {
-            (value as NSString).draw(in: NSRect(x: 12, y: isFlipped ? y : bounds.height-y-18,
-                width: max(1,bounds.width-24), height: 18), withAttributes: [
+            (value as NSString).draw(
+                in: NSRect(
+                    x: 12,
+                    y: isFlipped ? y : bounds.height - y - 18,
+                    width: max(1, bounds.width - 24),
+                    height: 18
+                ),
+                withAttributes: [
                     .font: NSFont.systemFont(ofSize: size, weight: size > 12 ? .semibold : .regular),
-                    .foregroundColor: selected ? NSColor.white : color, .paragraphStyle: style])
+                    .foregroundColor: selected ? NSColor.white : color,
+                    .paragraphStyle: style
+                ]
+            )
         }
-        text(heading, 9, 14, InsightPalette.graphite)
-        text(caption, 27, 11, InsightPalette.secondary)
-        text(detail, 46, 12, InsightPalette.graphite)
+        text(heading, 9, 13.5, Theme.textPrimary)
+        text(caption, 27, 11, Theme.textSecondary)
+        text(detail, 45, 11.5, Theme.textPrimary)
         let peak = Double(max(bars.max() ?? 0, 1))
         let step = (bounds.width - 24) / CGFloat(bars.count)
         for (index, ms) in bars.enumerated() {
-            let height = max(2, 24 * sqrt(Double(ms) / peak))
-            let bar = NSRect(x: 12 + CGFloat(index)*step, y: isFlipped ? bounds.height-12-height : 12,
-                             width: max(1, step-1.5), height: height)
-            (selected ? NSColor.white : InsightPalette.violet).withAlphaComponent(ms == 0 ? 0.2 : 0.85).setFill()
+            let height = max(2, 22 * sqrt(Double(ms) / peak))
+            let bar = NSRect(
+                x: 12 + CGFloat(index) * step,
+                y: isFlipped ? bounds.height - 11 - height : 11,
+                width: max(1, step - 1.5),
+                height: height
+            )
+            (selected ? NSColor.white : Theme.raspberry).withAlphaComponent(ms == 0 ? 0.16 : 0.78).setFill()
             NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
         }
     }
 }
 
-final class HistoryNavigation: NSView {
-    static let sectionTitles = ["Overview", "Years", "Listening eras", "Insights", "Replay", "Statistics"]
+/// Borderless native sidebar destination button supporting expanded and icon-only states.
+final class SidebarItemButton: NSButton {
+    let section: HistorySection
+    private let iconView = NSImageView()
+    private let captionLabel = NSTextField(labelWithString: "")
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
 
-    let tabs = NSSegmentedControl(labels: sectionTitles, trackingMode: .selectOne,
-                                  target: nil, action: nil)
+    var isSelectedItem = false {
+        didSet { updateAppearance() }
+    }
+
+    var isCollapsed = false {
+        didSet { updateLayoutMode() }
+    }
+
+    private var iconLeadingConstraint: NSLayoutConstraint?
+
+    override var isEnabled: Bool {
+        didSet { updateAppearance() }
+    }
+
+    init(section: HistorySection) {
+        self.section = section
+        super.init(frame: .zero)
+        wantsLayer = true
+        isBordered = false
+        title = ""
+        focusRingType = .default
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(section.title)
+        toolTip = section.toolTipText
+
+        let symbol = NSImage(systemSymbolName: section.symbolName, accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "circle", accessibilityDescription: nil)
+        iconView.image = symbol
+        iconView.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        captionLabel.stringValue = section.title
+        captionLabel.font = FontSupport.system(size: 13, weight: .medium)
+        captionLabel.lineBreakMode = .byTruncatingTail
+        captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        captionLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconView)
+        addSubview(captionLabel)
+
+        let iconLeading = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10)
+        iconLeadingConstraint = iconLeading
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 32),
+
+            iconLeading,
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+
+            captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
+            captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            captionLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func updateLayoutMode() {
+        captionLabel.isHidden = isCollapsed
+        iconLeadingConstraint?.constant = isCollapsed ? 10 : 10
+        toolTip = isCollapsed ? section.title : (toolTip ?? section.toolTipText)
+    }
+
+    private func updateAppearance() {
+        if !isEnabled {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            iconView.contentTintColor = Theme.textTertiary.withAlphaComponent(0.45)
+            captionLabel.textColor = Theme.textTertiary.withAlphaComponent(0.55)
+            captionLabel.font = FontSupport.system(size: 13, weight: .regular)
+            setAccessibilitySelected(false)
+            return
+        }
+        setAccessibilitySelected(isSelectedItem)
+        if isSelectedItem {
+            layer?.backgroundColor = Theme.sidebarActive.cgColor
+            iconView.contentTintColor = Theme.raspberryDeep
+            captionLabel.textColor = Theme.raspberryDeep
+            captionLabel.font = FontSupport.system(size: 13, weight: .semibold)
+        } else if isHovered {
+            layer?.backgroundColor = Theme.sidebarHover.cgColor
+            iconView.contentTintColor = Theme.textPrimary
+            captionLabel.textColor = Theme.textPrimary
+            captionLabel.font = FontSupport.system(size: 13, weight: .medium)
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            iconView.contentTintColor = Theme.textSecondary
+            captionLabel.textColor = Theme.textSecondary
+            captionLabel.font = FontSupport.system(size: 13, weight: .medium)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard trackingArea == nil else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isEnabled else { return }
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func resetCursorRects() {
+        if isEnabled {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+}
+
+/// Compact collapsible native sidebar replacing the crowded top segmented bar.
+final class HistoryNavigation: NSView {
+    static let expandedWidth: CGFloat = 192
+    static let collapsedWidth: CGFloat = 56
+    static let sectionTitles = HistorySection.allCases.map(\.title)
+
+    private(set) var currentSection: HistorySection = .overview
+    private(set) var isSidebarCollapsed = false
+    private(set) var sectionButtons: [SidebarItemButton] = []
+    private var widthConstraint: NSLayoutConstraint?
+    private var collapseTrailingConstraint: NSLayoutConstraint?
+    private var collapseCenterXConstraint: NSLayoutConstraint?
+
+    let collapseButton = NSButton()
+    private let brandBadge = BrandBadgeView()
+    private let brandTitle = NSTextField(labelWithString: "Listening")
+    private let libraryHeader = NSTextField(labelWithString: "")
+    private let exploreHeader = NSTextField(labelWithString: "")
+    private let rightRule = HairlineView(axis: .vertical, color: Theme.hairline)
+
+    /// Artist filter lives in the detail utility strip on dashboard sections.
     let artist = NSComboBox()
     let previews = NSStackView()
     let insight = NSTextField(labelWithString: "")
+
     var onPeriod: ((ListeningPeriod?) -> Void)?
     var onArtist: ((Int) -> Void)?
     var onSection: ((HistorySection) -> Void)?
+    var onSidebarCollapsedChanged: ((Bool) -> Void)?
+
     private let store: DashboardStore
     private lazy var years = ListeningPeriod.years(in: store)
     private lazy var eras = ListeningPeriod.eras(in: store)
@@ -115,79 +325,217 @@ final class HistoryNavigation: NSView {
     private var tiles: [PeriodTile] = []
     private var artists: [ArtistStat] = []
 
-    var currentSection: HistorySection {
-        HistorySection(rawValue: tabs.selectedSegment) ?? .overview
-    }
-
     init(store: DashboardStore) {
         self.store = store
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = InsightPalette.surface.cgColor
-        tabs.selectedSegment = 0
-        tabs.segmentStyle = .rounded
-        tabs.selectedSegmentBezelColor = InsightPalette.violet
-        tabs.font = InsightType.system(12.5, .medium)
-        tabs.controlSize = .regular
-        tabs.target = self
-        tabs.action = #selector(switchSection)
-        tabs.setAccessibilityLabel("History view")
-        let widths: [CGFloat] = [82, 62, 112, 78, 70, 88]
-        for (index, width) in widths.enumerated() { tabs.setWidth(width, forSegment: index) }
-        tabs.setEnabled(!years.isEmpty, forSegment: HistorySection.years.rawValue)
-        tabs.setEnabled(!eras.isEmpty, forSegment: HistorySection.eras.rawValue)
-        if years.isEmpty { tabs.setToolTip("No dated records available yet.", forSegment: HistorySection.years.rawValue) }
-        if eras.isEmpty { tabs.setToolTip("Generate a matching eras.json beside dashboard.json to explore eras.", forSegment: HistorySection.eras.rawValue) }
-        tabs.setToolTip("Ranked signals and evidence from your Replay archive.", forSegment: HistorySection.insights.rawValue)
-        tabs.setToolTip("Step through listening history as a visual story.", forSegment: HistorySection.replay.rawValue)
-        tabs.setToolTip("Historical plays, skips and ranked artists and songs.", forSegment: HistorySection.statistics.rawValue)
+        layer?.backgroundColor = Theme.sidebar.cgColor
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Sidebar navigation")
 
-        artist.placeholderString = "Find artist in this period"
+        let wConstraint = widthAnchor.constraint(equalToConstant: Self.expandedWidth)
+        wConstraint.isActive = true
+        widthConstraint = wConstraint
+
+        // Header row: minimal brand mark + collapse toggle
+        brandBadge.translatesAutoresizingMaskIntoConstraints = false
+        brandTitle.font = FontSupport.system(size: 13.5, weight: .semibold)
+        brandTitle.textColor = Theme.textPrimary
+        brandTitle.lineBreakMode = .byTruncatingTail
+        brandTitle.translatesAutoresizingMaskIntoConstraints = false
+
+        collapseButton.isBordered = false
+        collapseButton.bezelStyle = .inline
+        collapseButton.wantsLayer = true
+        collapseButton.layer?.cornerRadius = 6
+        collapseButton.layer?.cornerCurve = .continuous
+        collapseButton.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Toggle sidebar")
+        collapseButton.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+        collapseButton.contentTintColor = Theme.textSecondary
+        collapseButton.toolTip = "Toggle sidebar (⌘\\)"
+        collapseButton.setAccessibilityLabel("Toggle sidebar")
+        collapseButton.target = self
+        collapseButton.action = #selector(toggleSidebarAction)
+        collapseButton.translatesAutoresizingMaskIntoConstraints = false
+
+        func makeHeader(_ text: String) -> NSAttributedString {
+            NSAttributedString(string: text, attributes: [
+                .font: FontSupport.system(size: 9.5, weight: .semibold),
+                .foregroundColor: Theme.textTertiary,
+                .kern: 0.85
+            ])
+        }
+        libraryHeader.attributedStringValue = makeHeader("LIBRARY")
+        exploreHeader.attributedStringValue = makeHeader("EXPLORE")
+
+        let libraryStack = NSStackView()
+        libraryStack.orientation = .vertical
+        libraryStack.alignment = .width
+        libraryStack.spacing = 2
+        libraryStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let exploreStack = NSStackView()
+        exploreStack.orientation = .vertical
+        exploreStack.alignment = .width
+        exploreStack.spacing = 2
+        exploreStack.translatesAutoresizingMaskIntoConstraints = false
+
+        for section in HistorySection.allCases {
+            let button = SidebarItemButton(section: section)
+            button.target = self
+            button.action = #selector(sectionButtonPressed(_:))
+            button.tag = section.rawValue
+            if section == .years && years.isEmpty {
+                button.isEnabled = false
+                button.toolTip = "No dated records available yet."
+            }
+            if section == .eras && eras.isEmpty {
+                button.isEnabled = false
+                button.toolTip = "Generate a matching eras.json beside dashboard.json to explore eras."
+            }
+            button.isSelectedItem = (section == .overview)
+            sectionButtons.append(button)
+            if section.isDashboard {
+                libraryStack.addArrangedSubview(button)
+                button.widthAnchor.constraint(equalTo: libraryStack.widthAnchor).isActive = true
+            } else {
+                exploreStack.addArrangedSubview(button)
+                button.widthAnchor.constraint(equalTo: exploreStack.widthAnchor).isActive = true
+            }
+        }
+
+        // Artist combobox configured here; placed into detail utility strip by controller.
+        artist.placeholderString = "Find artist…"
         artist.setAccessibilityLabel("Find artist in this period")
         artist.completes = true
         artist.numberOfVisibleItems = 12
-        artist.font = InsightType.system(12.5, .regular)
+        artist.font = FontSupport.system(size: 12, weight: .regular)
         artist.controlSize = .regular
         artist.target = self
         artist.action = #selector(filter)
+
         insight.isHidden = true
-        insight.textColor = InsightPalette.violetDeep
-        insight.font = InsightType.system(13, .medium)
+        insight.textColor = Theme.raspberryDeep
+        insight.font = FontSupport.system(size: 12.5, weight: .medium)
         insight.lineBreakMode = .byTruncatingTail
         insight.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         previews.distribution = .fillEqually
         previews.orientation = .horizontal
-        previews.spacing = 8
+        previews.spacing = 10
         previews.isHidden = true
-        let line = NSView()
-        line.wantsLayer = true
-        line.layer?.backgroundColor = InsightPalette.borderSubtle.cgColor
 
-        for view in [tabs, artist, line] as [NSView] {
-            addSubview(view)
-            view.translatesAutoresizingMaskIntoConstraints = false
-        }
+        libraryHeader.translatesAutoresizingMaskIntoConstraints = false
+        exploreHeader.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(brandBadge)
+        addSubview(brandTitle)
+        addSubview(collapseButton)
+        addSubview(libraryHeader)
+        addSubview(libraryStack)
+        addSubview(exploreHeader)
+        addSubview(exploreStack)
+        addSubview(rightRule)
+
+        let cTrailing = collapseButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10)
+        let cCenter = collapseButton.centerXAnchor.constraint(equalTo: centerXAnchor)
+        cCenter.isActive = false
+        collapseTrailingConstraint = cTrailing
+        collapseCenterXConstraint = cCenter
+
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 58),
-            tabs.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
-            tabs.centerYAnchor.constraint(equalTo: centerYAnchor),
-            artist.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28),
-            artist.centerYAnchor.constraint(equalTo: centerYAnchor),
-            artist.widthAnchor.constraint(equalToConstant: 216),
-            artist.leadingAnchor.constraint(greaterThanOrEqualTo: tabs.trailingAnchor, constant: 16),
-            line.leadingAnchor.constraint(equalTo: leadingAnchor),
-            line.trailingAnchor.constraint(equalTo: trailingAnchor),
-            line.bottomAnchor.constraint(equalTo: bottomAnchor),
-            line.heightAnchor.constraint(equalToConstant: 1)
+            brandBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
+            brandBadge.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+            brandBadge.widthAnchor.constraint(equalToConstant: 24),
+            brandBadge.heightAnchor.constraint(equalToConstant: 24),
+
+            brandTitle.leadingAnchor.constraint(equalTo: brandBadge.trailingAnchor, constant: 9),
+            brandTitle.centerYAnchor.constraint(equalTo: brandBadge.centerYAnchor),
+            brandTitle.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6),
+
+            cTrailing,
+            collapseButton.centerYAnchor.constraint(equalTo: brandBadge.centerYAnchor),
+            collapseButton.widthAnchor.constraint(equalToConstant: 26),
+            collapseButton.heightAnchor.constraint(equalToConstant: 26),
+
+            libraryHeader.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            libraryHeader.topAnchor.constraint(equalTo: brandBadge.bottomAnchor, constant: 24),
+
+            libraryStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            libraryStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            libraryStack.topAnchor.constraint(equalTo: libraryHeader.bottomAnchor, constant: 6),
+
+            exploreHeader.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            exploreHeader.topAnchor.constraint(equalTo: libraryStack.bottomAnchor, constant: 22),
+
+            exploreStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            exploreStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            exploreStack.topAnchor.constraint(equalTo: exploreHeader.bottomAnchor, constant: 6),
+
+            rightRule.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rightRule.topAnchor.constraint(equalTo: topAnchor),
+            rightRule.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Selects a section programmatically and runs the same transition path as a click.
+    func button(for section: HistorySection) -> SidebarItemButton? {
+        sectionButtons.first { $0.section == section }
+    }
+
     func select(_ section: HistorySection) {
-        tabs.selectedSegment = section.rawValue
+        currentSection = section
+        syncSelectionHighlight()
         switchSection()
+    }
+
+    @objc private func sectionButtonPressed(_ sender: SidebarItemButton) {
+        guard sender.isEnabled else { return }
+        select(sender.section)
+    }
+
+    @objc private func toggleSidebarAction() {
+        toggleSidebar()
+    }
+
+    func toggleSidebar(animated: Bool = true) {
+        setSidebarCollapsed(!isSidebarCollapsed, animated: animated)
+    }
+
+    func setSidebarCollapsed(_ collapsed: Bool, animated: Bool = true) {
+        guard collapsed != isSidebarCollapsed else { return }
+        isSidebarCollapsed = collapsed
+        let targetWidth = collapsed ? Self.collapsedWidth : Self.expandedWidth
+        brandBadge.isHidden = collapsed
+        brandTitle.isHidden = collapsed
+        collapseTrailingConstraint?.isActive = !collapsed
+        collapseCenterXConstraint?.isActive = collapsed
+        libraryHeader.alphaValue = collapsed ? 0 : 1
+        exploreHeader.alphaValue = collapsed ? 0 : 1
+        for button in sectionButtons {
+            button.isCollapsed = collapsed
+        }
+        let shouldAnimate = animated
+            && window?.isVisible == true
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if shouldAnimate {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                self.widthConstraint?.animator().constant = targetWidth
+            }
+        } else {
+            widthConstraint?.constant = targetWidth
+            superview?.layoutSubtreeIfNeeded()
+        }
+        onSidebarCollapsedChanged?(collapsed)
+    }
+
+    private func syncSelectionHighlight() {
+        for button in sectionButtons {
+            button.isSelectedItem = (button.section == currentSection)
+        }
     }
 
     @objc func switchSection() {
@@ -195,6 +543,7 @@ final class HistoryNavigation: NSView {
         artist.isHidden = !section.isDashboard
         artist.isEnabled = section.isDashboard
         insight.isHidden = true
+        syncSelectionHighlight()
         onSection?(section)
         switch section {
         case .overview:
@@ -209,7 +558,7 @@ final class HistoryNavigation: NSView {
             setPeriods(eras)
             previews.isHidden = periods.isEmpty
             onPeriod?(periods.last)
-        case .insights, .replay, .statistics:
+        case .insights, .replay, .statistics, .discovery:
             setPeriods([])
             previews.isHidden = true
         }
@@ -249,7 +598,8 @@ final class HistoryNavigation: NSView {
 
     func update(_ snapshot: DashboardSnapshot) {
         if currentSection.isDashboard && store.period == nil {
-            tabs.selectedSegment = HistorySection.overview.rawValue
+            currentSection = .overview
+            syncSelectionHighlight()
             previews.isHidden = true
         }
         for (tile, period) in zip(tiles, periods) {
@@ -258,9 +608,9 @@ final class HistoryNavigation: NSView {
         }
         insight.isHidden = true
         if let current = store.period, current.kind == .era, let i = periods.firstIndex(of: current), i > 0,
-           periods[i-1].days.upperBound + 1 == current.days.lowerBound,
+           periods[i - 1].days.upperBound + 1 == current.days.lowerBound,
            snapshot.selectedArtist == nil,
-           let gain = tiles[i].biggestGain(over: tiles[i-1], store: store) {
+           let gain = tiles[i].biggestGain(over: tiles[i - 1], store: store) {
             insight.stringValue = gain
             insight.toolTip = gain
             insight.isHidden = false

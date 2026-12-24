@@ -17,7 +17,7 @@ final class InsightNavigationTests: XCTestCase {
         let content = try XCTUnwrap(window.contentView)
         content.layoutSubtreeIfNeeded()
         let nav = try XCTUnwrap(content.subviews.compactMap { $0 as? HistoryNavigation }.first)
-        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        let scroll = try XCTUnwrap((window as? DashboardWindow)?.dashboardScrollView)
         return (controller, window, content, nav, scroll)
     }
 
@@ -40,22 +40,31 @@ final class InsightNavigationTests: XCTestCase {
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
-        XCTAssertEqual(nav.tabs.segmentCount, 6)
-        XCTAssertEqual(nav.tabs.label(forSegment: 0), "Overview")
-        XCTAssertEqual(nav.tabs.label(forSegment: 1), "Years")
-        XCTAssertEqual(nav.tabs.label(forSegment: 2), "Listening eras")
-        XCTAssertEqual(nav.tabs.label(forSegment: 3), "Insights")
-        XCTAssertEqual(nav.tabs.label(forSegment: 4), "Replay")
-        XCTAssertEqual(nav.tabs.label(forSegment: 5), "Statistics")
-        XCTAssertEqual(nav.tabs.selectedSegment, 0)
+        XCTAssertEqual(nav.sectionButtons.count, 7)
+        XCTAssertEqual(nav.sectionButtons.map(\.section), HistorySection.allCases)
+        XCTAssertEqual(nav.sectionButtons.map { $0.section.title }, [
+            "Overview", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Discovery"
+        ])
+        XCTAssertEqual(nav.currentSection, .overview)
         XCTAssertFalse(scroll.isHidden)
         XCTAssertFalse(nav.artist.isHidden)
         XCTAssertEqual(controller.currentSection, .overview)
 
+        // Collapsible sidebar toggles cleanly at minimum width and preserves state.
+        XCTAssertFalse(nav.isSidebarCollapsed)
+        nav.toggleSidebar(animated: false)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertTrue(nav.isSidebarCollapsed)
+        XCTAssertEqual(nav.frame.width, HistoryNavigation.collapsedWidth, accuracy: 1)
+        nav.toggleSidebar(animated: false)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertFalse(nav.isSidebarCollapsed)
+        XCTAssertEqual(nav.frame.width, HistoryNavigation.expandedWidth, accuracy: 1)
+
         nav.select(.insights)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .insights)
-        XCTAssertEqual(nav.tabs.selectedSegment, 3)
+        XCTAssertEqual(nav.currentSection, .insights)
         XCTAssertTrue(scroll.isHidden)
         XCTAssertTrue(nav.artist.isHidden)
         XCTAssertTrue(nav.previews.isHidden)
@@ -63,35 +72,34 @@ final class InsightNavigationTests: XCTestCase {
         XCTAssertNil(view.missingStateView)
         XCTAssertEqual(view.selectedPeriodKey, "2024-03")
         let host = try XCTUnwrap(view.superview)
-        XCTAssertEqual(host.frame.width, content.bounds.width, accuracy: 1)
-        XCTAssertEqual(host.frame.height, content.bounds.height - nav.frame.height, accuracy: 1)
-        XCTAssertEqual(host.frame.maxY, nav.frame.minY, accuracy: 1)
+        XCTAssertEqual(host.frame.width, content.bounds.width - nav.frame.width, accuracy: 1)
+        XCTAssertEqual(host.frame.height, content.bounds.height, accuracy: 1)
+        XCTAssertEqual(host.convert(host.bounds, to: content).minX, nav.frame.maxX, accuracy: 1)
         XCTAssertEqual(view.frame, host.bounds)
 
         // Tab and content persist through resize.
         window.setContentSize(NSSize(width: 900, height: 660))
         content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(nav.tabs.selectedSegment, 3)
+        XCTAssertEqual(nav.currentSection, .insights)
         XCTAssertEqual(controller.currentSection, .insights)
-        XCTAssertEqual(host.frame.height, content.bounds.height - nav.frame.height, accuracy: 1)
+        XCTAssertEqual(host.frame.width, content.bounds.width - nav.frame.width, accuracy: 1)
+        XCTAssertEqual(host.frame.height, content.bounds.height, accuracy: 1)
         XCTAssertEqual(view.frame, host.bounds)
         XCTAssertFalse(controller.insightsView!.hasAmbiguousLayout)
 
         nav.select(.overview)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .overview)
-        XCTAssertEqual(nav.tabs.selectedSegment, 0)
+        XCTAssertEqual(nav.currentSection, .overview)
         XCTAssertFalse(scroll.isHidden)
         XCTAssertFalse(nav.artist.isHidden)
         XCTAssertNotNil(controller.insightsView)
         XCTAssertTrue(controller.insightsView!.superview!.isHidden)
 
-        // Years and eras still behave as before.
-        nav.tabs.selectedSegment = 1
-        nav.switchSection()
+        // Years still behaves as before.
+        nav.select(.years)
         XCTAssertEqual(controller.store.period?.title, "2024")
-        nav.tabs.selectedSegment = 0
-        nav.switchSection()
+        nav.select(.overview)
         XCTAssertNil(controller.store.period)
     }
 
@@ -110,7 +118,7 @@ final class InsightNavigationTests: XCTestCase {
         content.layoutSubtreeIfNeeded()
 
         XCTAssertEqual(controller.currentSection, .replay)
-        XCTAssertEqual(nav.tabs.selectedSegment, 4)
+        XCTAssertEqual(nav.currentSection, .replay)
         XCTAssertTrue(scroll.isHidden)
         XCTAssertTrue(nav.artist.isHidden)
         let firstReplay = try XCTUnwrap(controller.replayView)
@@ -118,9 +126,9 @@ final class InsightNavigationTests: XCTestCase {
         XCTAssertEqual(controller.activeReplayInitialPeriod, "2024-02")
         let replayHost = try XCTUnwrap(firstReplay.superview)
         XCTAssertFalse(replayHost.isHidden)
-        XCTAssertEqual(replayHost.frame.width, content.bounds.width, accuracy: 1)
-        XCTAssertEqual(replayHost.frame.height, content.bounds.height - nav.frame.height, accuracy: 1)
-        XCTAssertEqual(replayHost.frame.maxY, nav.frame.minY, accuracy: 1)
+        XCTAssertEqual(replayHost.frame.width, content.bounds.width - nav.frame.width, accuracy: 1)
+        XCTAssertEqual(replayHost.frame.height, content.bounds.height, accuracy: 1)
+        XCTAssertEqual(replayHost.convert(replayHost.bounds, to: content).minX, nav.frame.maxX, accuracy: 1)
         XCTAssertEqual(firstReplay.frame, replayHost.bounds)
 
         // Entering again from an insight card rebuilds and replaces the instance.
@@ -165,11 +173,11 @@ final class InsightNavigationTests: XCTestCase {
         XCTAssertNil(controller.replayView)
         XCTAssertNil(controller.activeReplayInitialPeriod)
         let replayMissing = try XCTUnwrap(
-            content.subviews.compactMap { $0.subviews.compactMap { $0 as? InsightMissingStateView }.first }.first
+            content.subviews.flatMap(\.subviews).flatMap(\.subviews).compactMap { $0 as? InsightMissingStateView }.first
         )
         XCTAssertEqual(replayMissing.commandLabel.stringValue, "just replay")
         XCTAssertTrue(replayMissing.titleText.contains("Replay"))
-        XCTAssertGreaterThan(replayMissing.frame.width, 800)
+        XCTAssertGreaterThan(replayMissing.frame.width, 700)
         XCTAssertTrue(scroll.isHidden)
 
         nav.select(.overview)
@@ -230,7 +238,7 @@ final class InsightNavigationTests: XCTestCase {
         window.keyDown(with: escape)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .overview)
-        XCTAssertEqual(nav.tabs.selectedSegment, 0)
+        XCTAssertEqual(nav.currentSection, .overview)
         XCTAssertFalse(scroll.isHidden)
         XCTAssertFalse(nav.artist.isHidden)
         XCTAssertTrue(window.performKeyEquivalent(with: cmdF))
@@ -243,7 +251,7 @@ final class InsightNavigationTests: XCTestCase {
         XCTAssertTrue(window.performKeyEquivalent(with: cmd1))
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .overview)
-        XCTAssertEqual(nav.tabs.selectedSegment, 0)
+        XCTAssertEqual(nav.currentSection, .overview)
         XCTAssertFalse(scroll.isHidden)
         XCTAssertEqual(controller.store.snapshot.range, .days7)
 
@@ -265,20 +273,20 @@ final class InsightNavigationTests: XCTestCase {
             content.layoutSubtreeIfNeeded()
             XCTAssertEqual(content.bounds.size.width, size.width, accuracy: 1)
             XCTAssertEqual(content.bounds.size.height, size.height, accuracy: 1)
-            XCTAssertLessThanOrEqual(nav.frame.height, 60)
-            XCTAssertEqual(nav.frame.width, content.bounds.width, accuracy: 1)
+            XCTAssertEqual(nav.frame.width, HistoryNavigation.expandedWidth, accuracy: 1)
+            XCTAssertEqual(nav.frame.height, content.bounds.height, accuracy: 1)
 
             nav.select(.insights)
             content.layoutSubtreeIfNeeded()
             let insights = try XCTUnwrap(controller.insightsView)
             let insightHost = try XCTUnwrap(insights.superview)
-            XCTAssertEqual(insightHost.frame.maxY, nav.frame.minY, accuracy: 1)
-            XCTAssertEqual(insightHost.frame.minY, content.bounds.minY, accuracy: 1)
+            XCTAssertEqual(insightHost.convert(insightHost.bounds, to: content).minX, nav.frame.maxX, accuracy: 1)
+            XCTAssertEqual(insightHost.frame.height, content.bounds.height, accuracy: 1)
             XCTAssertEqual(insights.frame.size, insightHost.bounds.size)
             let clip = insights.scrollView.contentView
             let doc = try XCTUnwrap(insights.scrollView.documentView)
             XCTAssertEqual(doc.frame.width, clip.bounds.width, accuracy: 1)
-            XCTAssertGreaterThan(doc.frame.height, clip.bounds.height + 60)
+            XCTAssertGreaterThan(doc.frame.height, clip.bounds.height)
             for card in insights.cards {
                 XCTAssertGreaterThan(card.frame.width, 600)
                 XCTAssertLessThanOrEqual(card.frame.maxX, doc.frame.width + 0.5)
@@ -290,8 +298,8 @@ final class InsightNavigationTests: XCTestCase {
             content.layoutSubtreeIfNeeded()
             let replay = try XCTUnwrap(controller.replayView)
             let replayHost = try XCTUnwrap(replay.superview)
-            XCTAssertEqual(replayHost.frame.maxY, nav.frame.minY, accuracy: 1)
-            XCTAssertEqual(replayHost.frame.minY, content.bounds.minY, accuracy: 1)
+            XCTAssertEqual(replayHost.convert(replayHost.bounds, to: content).minX, nav.frame.maxX, accuracy: 1)
+            XCTAssertEqual(replayHost.frame.height, content.bounds.height, accuracy: 1)
             XCTAssertEqual(replay.frame.size, replayHost.bounds.size)
 
             nav.select(.overview)
@@ -299,7 +307,7 @@ final class InsightNavigationTests: XCTestCase {
             XCTAssertFalse(scroll.isHidden)
             let dashboardDoc = try XCTUnwrap(scroll.documentView)
             XCTAssertEqual(dashboardDoc.frame.width, scroll.contentView.bounds.width, accuracy: 1)
-            XCTAssertGreaterThan(dashboardDoc.frame.height, scroll.contentView.bounds.height + 60)
+            XCTAssertGreaterThan(dashboardDoc.frame.height, scroll.contentView.bounds.height)
         }
     }
 

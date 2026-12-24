@@ -13,7 +13,7 @@ final class ScrollingTests: XCTestCase {
         window.setContentSize(NSSize(width: 920, height: 660))
         let content = try XCTUnwrap(window.contentView)
         content.layoutSubtreeIfNeeded()
-        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        let scroll = try XCTUnwrap((window as? DashboardWindow)?.dashboardScrollView)
         let document = try XCTUnwrap(scroll.documentView)
         let clip = scroll.contentView
         XCTAssertEqual(scroll.horizontalScrollElasticity, .none)
@@ -41,7 +41,7 @@ final class ScrollingTests: XCTestCase {
         for (i, delta) in [-12, -12, -12, 12, 12, 12].enumerated() {
             let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
                 wheelCount: 1, wheel1: Int32(delta), wheel2: 0, wheel3: 0))
-            let point = [NSPoint(x: 140, y: 350), NSPoint(x: 650, y: 95), NSPoint(x: 220, y: 100)][i % 3]
+            let point = [NSPoint(x: 260, y: 350), NSPoint(x: 650, y: 95), NSPoint(x: 340, y: 100)][i % 3]
             cg.location = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
             let event = try XCTUnwrap(NSEvent(cgEvent: cg))
             let target = clip.bounds.minY - CGFloat(delta)

@@ -73,7 +73,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
     private func setup() {
         wantsLayer = true
-        layer?.backgroundColor = Theme.surface.cgColor
+        layer?.backgroundColor = Theme.canvas.cgColor
 
         mtkView.delegate = self
         mtkView.isPaused = true
@@ -83,9 +83,9 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         mtkView.sampleCount = 1
         mtkView.autoResizeDrawable = true
         mtkView.clearColor = MTLClearColor(
-            red: Double(0xFF) / 255.0,
-            green: Double(0xFF) / 255.0,
-            blue: Double(0xFF) / 255.0,
+            red: Double(0xFC) / 255.0,
+            green: Double(0xFC) / 255.0,
+            blue: Double(0xFA) / 255.0,
             alpha: 1.0
         )
         mtkView.layer?.isOpaque = true
@@ -332,7 +332,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             niceStep = 25
         } else if rawStep <= 40 {
             niceStep = 40
-        } else if rawStep <= 50 {
+        } else if rawStep <= 65 {
             niceStep = 50
         } else {
             niceStep = (rawStep / 50.0).rounded(.up) * 50.0
@@ -526,6 +526,43 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             return
         }
 
+        let barCount = encodeBars(into: encoder, engine: engine)
+        encoder.endEncoding()
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+
+        drawCount += 1
+        lastBarInstanceCount = barCount
+    }
+
+    func renderCaptureImage(scale: CGFloat = 2.0, clearColor: MTLClearColor? = nil) -> CGImage? {
+        guard let engine else { return nil }
+        let width = max(1, Int((bounds.width * scale).rounded()))
+        let height = max(1, Int((bounds.height * scale).rounded()))
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .shared
+        guard let texture = engine.device.makeTexture(descriptor: desc) else { return nil }
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = clearColor ?? mtkView.clearColor
+
+        guard let commandBuffer = engine.commandQueue.makeCommandBuffer(),
+              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        _ = encodeBars(into: encoder, engine: engine)
+        encoder.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+
+        return MetalCaptureHelper.cgImage(from: texture)
+    }
+
+    private func encodeBars(into encoder: MTLRenderCommandEncoder, engine: MetalChartEngine) -> Int {
         let vpW = Float(max(bounds.width, 1))
         let vpH = Float(max(bounds.height, 1))
         var uniforms = ChartUniforms(viewportSize: SIMD2<Float>(vpW, vpH))
@@ -538,14 +575,14 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         var rects: [RectInstance] = []
         rects.reserveCapacity(yTicks.count + 3)
 
-        let gridColor = Theme.simdColor(hex: 0xEEEEF2, alpha: 1.0)
-        let baseColor = Theme.simdColor(hex: 0xE5E4E9, alpha: 1.0)
+        let gridColor = Theme.simdColor(hex: 0xECEAE3, alpha: 1.0)
+        let baseColor = Theme.simdColor(hex: 0xD8D5CC, alpha: 1.0)
         for tick in yTicks {
             let frac = CGFloat(tick / yAxisUpperBound)
             let y = Float(rect.maxY - frac * rect.height)
             let isBase = tick <= 0.5
             rects.append(RectInstance(
-                rect: SIMD4<Float>(Float(rect.minX), y - 0.5, Float(rect.width), isBase ? 1.0 : 0.85),
+                rect: SIMD4<Float>(Float(rect.minX), y - 0.5, Float(rect.width), isBase ? 1.0 : 0.7),
                 color: isBase ? baseColor : gridColor,
                 params: SIMD4<Float>(0, 0, 0, 0)
             ))
@@ -557,7 +594,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let colX = rect.minX + CGFloat(hIdx) * slotW
             rects.append(RectInstance(
                 rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
-                color: Theme.simdColor(hex: 0xF0ECFF, alpha: 0.72),
+                color: Theme.simdColor(hex: 0xEFEBFF, alpha: 0.72),
                 params: SIMD4<Float>(0, 0, 4, 0)
             ))
         }
@@ -571,24 +608,27 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let slotW = rect.width / CGFloat(barCount)
             let ratio: CGFloat
             switch granularity {
-            case .month: ratio = 0.58
-            case .year: ratio = 0.42
+            case .month: ratio = 0.54
+            case .year: ratio = 0.40
             case .day:
                 switch range {
-                case .days7: ratio = 0.44
-                case .days30: ratio = 0.68
-                case .days90, .allTime: ratio = 0.76
+                case .days7: ratio = 0.40
+                case .days30: ratio = 0.62
+                case .days90, .allTime: ratio = 0.72
                 }
             }
-            let maxBarW: CGFloat = granularity == .day ? .greatestFiniteMagnitude : (granularity == .month ? 44 : 52)
+            let maxBarW: CGFloat = granularity == .day ? .greatestFiniteMagnitude : (granularity == .month ? 40 : 48)
             let barW = min(maxBarW, max(2.0, slotW * ratio))
-            let topRadius: Float = (granularity == .day && range == .days90) ? 2.5 : (granularity == .day ? 4.0 : 3.5)
+            let topRadius: Float = (granularity == .day && range == .days90) ? 2.5 : (granularity == .day ? 4.5 : 3.5)
             let hasHover = hoveredIndex != nil
 
-            let raspberryTop = Theme.simdColor(hex: 0x6945E5, alpha: 1.0)
-            let raspberryBottom = Theme.simdColor(hex: 0x9B85F6, alpha: 0.92)
-            let raspberryDeepTop = Theme.simdColor(hex: 0x5734C9, alpha: 1.0)
-            let raspberryDeepBottom = Theme.simdColor(hex: 0x6945E5, alpha: 1.0)
+            let peakMs = series.map(\.milliseconds).max() ?? 0
+            let barTop = Theme.simdColor(hex: 0x5B3FD9, alpha: 0.96)
+            let barBottom = Theme.simdColor(hex: 0x9B8CFA, alpha: 0.68)
+            let peakTop = Theme.simdColor(hex: 0x4528BF, alpha: 1.0)
+            let peakBottom = Theme.simdColor(hex: 0x7A62ED, alpha: 0.85)
+            let hoverTop = Theme.simdColor(hex: 0x4A2FC0, alpha: 1.0)
+            let hoverBottom = Theme.simdColor(hex: 0x6E56E6, alpha: 0.95)
 
             let axisMilliseconds = yAxisUpperBound * 60_000.0
             for (idx, pt) in series.enumerated() {
@@ -599,12 +639,13 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
                 let x = rect.minX + (CGFloat(idx) + 0.5) * slotW - barW * 0.5
                 let y = rect.maxY - h
                 let isHovered = (hoveredIndex == idx)
-                let alpha: Float = isHovered ? 1.0 : (hasHover ? 0.34 : 1.0)
+                let isPeak = peakMs > 0 && pt.milliseconds == peakMs && series.count > 1
+                let alpha: Float = isHovered ? 1.0 : (hasHover ? 0.32 : 1.0)
 
                 bars.append(BarInstance(
                     rect: SIMD4<Float>(Float(x), Float(y), Float(barW), Float(h)),
-                    topColor: isHovered ? raspberryDeepTop : raspberryTop,
-                    bottomColor: isHovered ? raspberryDeepBottom : raspberryBottom,
+                    topColor: isHovered ? hoverTop : (isPeak ? peakTop : barTop),
+                    bottomColor: isHovered ? hoverBottom : (isPeak ? peakBottom : barBottom),
                     params: SIMD4<Float>(topRadius, alpha, isHovered ? 1.0 : 0.0, 0.0)
                 ))
             }
@@ -642,9 +683,9 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let avgFrac = CGFloat(min(1.0, displayedAverage / yAxisUpperBound))
             let avgY = Float(rect.maxY - avgFrac * rect.height)
             var avgLine = RectInstance(
-                rect: SIMD4<Float>(Float(rect.minX), avgY - 0.65, Float(rect.width), 1.3),
-                color: Theme.simdColor(hex: 0x5734C9, alpha: 0.48),
-                params: SIMD4<Float>(8.0, 4.5, 0.0, 1.0)
+                rect: SIMD4<Float>(Float(rect.minX), avgY - 0.6, Float(rect.width), 1.2),
+                color: Theme.simdColor(hex: 0x4A2FC0, alpha: 0.36),
+                params: SIMD4<Float>(7.0, 4.0, 0.0, 1.0)
             )
             encoder.setRenderPipelineState(engine.rectPipeline)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<ChartUniforms>.stride, index: 0)
@@ -652,12 +693,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: 1)
         }
 
-        encoder.endEncoding()
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
-
-        drawCount += 1
-        lastBarInstanceCount = bars.count
+        return bars.count
     }
 }
 
