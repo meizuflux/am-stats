@@ -166,11 +166,13 @@ final class ArtistRowControl: NSControl {
         rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
 
         nameLabel.stringValue = artist.name
+        nameLabel.toolTip = artist.name
         nameLabel.font = FontSupport.system(size: 13.5, weight: isSelected ? .semibold : .medium)
         nameLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textSecondary : Theme.textPrimary
 
         genreDot.layer?.backgroundColor = Theme.genreColor(for: artist.genre).cgColor
         genreLabel.stringValue = "\(artist.genre) · \(artist.activeDays)d"
+        genreLabel.toolTip = genreLabel.stringValue
 
         checkLabel.isHidden = !isSelected
 
@@ -588,6 +590,7 @@ final class GenreRowView: NSView {
         let color = Theme.genreColor(forKey: genre.key, name: genre.name)
         dot.layer?.backgroundColor = color.cgColor
         nameLabel.stringValue = genre.name
+        nameLabel.toolTip = genre.name
         durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: genre.milliseconds)
         shareLabel.stringValue = FormatSupport.formatPercent(genre.share)
         fill.layer?.backgroundColor = color.withAlphaComponent(isHovered ? 1.0 : 0.80).cgColor

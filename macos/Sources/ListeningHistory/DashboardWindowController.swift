@@ -667,8 +667,8 @@ final class DashboardWindowController: NSWindowController {
             mainStack.topAnchor.constraint(equalTo: scrollDocument.topAnchor, constant: 18),
             mainStack.bottomAnchor.constraint(equalTo: scrollDocument.bottomAnchor, constant: -34),
             mainStack.centerXAnchor.constraint(equalTo: scrollDocument.centerXAnchor),
-            mainStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollDocument.leadingAnchor, constant: 32),
-            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollDocument.trailingAnchor, constant: -32),
+            mainStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollDocument.leadingAnchor, constant: 28),
+            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollDocument.trailingAnchor, constant: -28),
             mainStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1120),
 
             navigation.previews.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
@@ -694,7 +694,7 @@ final class DashboardWindowController: NSWindowController {
             self.updateDayDetail(for: s)
         }
 
-        let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -64)
+        let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -56)
         fillWidth.priority = .defaultHigh
         fillWidth.isActive = true
 
@@ -713,10 +713,12 @@ final class DashboardWindowController: NSWindowController {
         spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         spanLabel.textColor = Theme.textSecondary
         spanLabel.lineBreakMode = .byTruncatingTail
+        spanLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         subtitleTail.font = FontSupport.system(size: 12, weight: .regular)
         subtitleTail.textColor = Theme.textTertiary
         subtitleTail.lineBreakMode = .byTruncatingTail
+        subtitleTail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         filterChip.target = self
         filterChip.action = #selector(clearArtistAction(_:))
@@ -767,9 +769,9 @@ final class DashboardWindowController: NSWindowController {
         utilityBar.addSubview(bottomLine)
 
         NSLayoutConstraint.activate([
-            leftStack.leadingAnchor.constraint(equalTo: utilityBar.leadingAnchor, constant: 32),
+            leftStack.leadingAnchor.constraint(equalTo: utilityBar.leadingAnchor, constant: 28),
             leftStack.centerYAnchor.constraint(equalTo: utilityBar.centerYAnchor),
-            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -14),
+            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -12),
 
             rightStack.trailingAnchor.constraint(equalTo: utilityBar.trailingAnchor, constant: -28),
             rightStack.centerYAnchor.constraint(equalTo: utilityBar.centerYAnchor),
@@ -841,9 +843,12 @@ final class DashboardWindowController: NSWindowController {
 
         chartTitleLabel.font = FontSupport.system(size: 14, weight: .semibold)
         chartTitleLabel.textColor = Theme.textPrimary
+        chartTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         chartSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         chartSubtitleLabel.textColor = Theme.textTertiary
+        chartSubtitleLabel.lineBreakMode = .byTruncatingTail
+        chartSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let titleRow = NSStackView(views: [chartTitleLabel, chartSubtitleLabel])
         titleRow.orientation = .horizontal
@@ -852,6 +857,7 @@ final class DashboardWindowController: NSWindowController {
 
         avgLegendLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
         avgLegendLabel.textColor = Theme.textTertiary
+        avgLegendLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let avgLegend = NSStackView(views: [LegendSwatchView(style: .dashedLine), avgLegendLabel])
         avgLegend.orientation = .horizontal
@@ -935,10 +941,12 @@ final class DashboardWindowController: NSWindowController {
         let title = NSTextField(labelWithString: "Top artists")
         title.font = FontSupport.system(size: 14, weight: .semibold)
         title.textColor = Theme.textPrimary
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         artistsSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         artistsSubtitleLabel.textColor = Theme.textTertiary
         artistsSubtitleLabel.lineBreakMode = .byTruncatingTail
+        artistsSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let titleStack = NSStackView(views: [title, artistsSubtitleLabel])
         titleStack.orientation = .horizontal
@@ -1017,10 +1025,12 @@ final class DashboardWindowController: NSWindowController {
         let title = NSTextField(labelWithString: "Genres")
         title.font = FontSupport.system(size: 14, weight: .semibold)
         title.textColor = Theme.textPrimary
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         genreSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         genreSubtitleLabel.textColor = Theme.textTertiary
         genreSubtitleLabel.lineBreakMode = .byTruncatingTail
+        genreSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let titleStack = NSStackView(views: [title, genreSubtitleLabel])
         titleStack.orientation = .vertical

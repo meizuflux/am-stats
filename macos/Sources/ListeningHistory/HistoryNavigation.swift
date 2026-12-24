@@ -232,8 +232,8 @@ final class SidebarItemButton: NSButton {
     private func updateAppearance() {
         if !isEnabled {
             layer?.backgroundColor = NSColor.clear.cgColor
-            iconView.contentTintColor = Theme.textTertiary.withAlphaComponent(0.45)
-            captionLabel.textColor = Theme.textTertiary.withAlphaComponent(0.55)
+            iconView.contentTintColor = Theme.textTertiary
+            captionLabel.textColor = Theme.textTertiary
             captionLabel.font = FontSupport.system(size: 13, weight: .regular)
             setAccessibilitySelected(false)
             return
@@ -300,6 +300,8 @@ final class HistoryNavigation: NSView {
     private var widthConstraint: NSLayoutConstraint?
     private var collapseTrailingConstraint: NSLayoutConstraint?
     private var collapseCenterXConstraint: NSLayoutConstraint?
+    private var brandTitleLeadingConstraint: NSLayoutConstraint?
+    private var brandTitleTrailingConstraint: NSLayoutConstraint?
 
     let collapseButton = NSButton()
     private let brandBadge = BrandBadgeView()
@@ -443,15 +445,20 @@ final class HistoryNavigation: NSView {
         collapseTrailingConstraint = cTrailing
         collapseCenterXConstraint = cCenter
 
+        let titleLeading = brandTitle.leadingAnchor.constraint(equalTo: brandBadge.trailingAnchor, constant: 9)
+        let titleTrailing = brandTitle.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6)
+        brandTitleLeadingConstraint = titleLeading
+        brandTitleTrailingConstraint = titleTrailing
+
         NSLayoutConstraint.activate([
             brandBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
             brandBadge.topAnchor.constraint(equalTo: topAnchor, constant: 14),
             brandBadge.widthAnchor.constraint(equalToConstant: 24),
             brandBadge.heightAnchor.constraint(equalToConstant: 24),
 
-            brandTitle.leadingAnchor.constraint(equalTo: brandBadge.trailingAnchor, constant: 9),
             brandTitle.centerYAnchor.constraint(equalTo: brandBadge.centerYAnchor),
-            brandTitle.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6),
+            titleLeading,
+            titleTrailing,
 
             cTrailing,
             collapseButton.centerYAnchor.constraint(equalTo: brandBadge.centerYAnchor),
@@ -509,8 +516,12 @@ final class HistoryNavigation: NSView {
         let targetWidth = collapsed ? Self.collapsedWidth : Self.expandedWidth
         brandBadge.isHidden = collapsed
         brandTitle.isHidden = collapsed
+        brandTitleLeadingConstraint?.isActive = !collapsed
+        brandTitleTrailingConstraint?.isActive = !collapsed
         collapseTrailingConstraint?.isActive = !collapsed
         collapseCenterXConstraint?.isActive = collapsed
+        libraryHeader.isHidden = collapsed
+        exploreHeader.isHidden = collapsed
         libraryHeader.alphaValue = collapsed ? 0 : 1
         exploreHeader.alphaValue = collapsed ? 0 : 1
         for button in sectionButtons {

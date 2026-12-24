@@ -500,11 +500,60 @@ private final class InsightTimelineChip: NSButton {
     }
 }
 
+// MARK: - Horizontal chip strip
+
+final class InsightTimelineScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        guard let document = documentView,
+              document.frame.width > contentView.bounds.width + 1 else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        guard abs(dy) > abs(dx), abs(dy) > 0 else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let clip = contentView
+        let maxX = max(0, document.frame.width - clip.bounds.width)
+        let amount = event.hasPreciseScrollingDeltas ? dy : dy * 12
+        let next = min(max(0, clip.bounds.origin.x - amount), maxX)
+        clip.scroll(to: NSPoint(x: next, y: clip.bounds.origin.y))
+        reflectScrolledClipView(clip)
+    }
+}
+
 // MARK: - Thin coverage progress bar
 
 private final class InsightCoverageBarView: NSView {
-    var fraction: Double = 0 { didSet { needsDisplay = true } }
-    var isPartial: Bool = false { didSet { needsDisplay = true } }
+    var fraction: Double = 0 {
+        didSet {
+            needsDisplay = true
+            updateAccessibilityValue()
+        }
+    }
+    var isPartial: Bool = false {
+        didSet {
+            needsDisplay = true
+            updateAccessibilityValue()
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.progressIndicator)
+        setAccessibilityLabel("Coverage")
+        updateAccessibilityValue()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func updateAccessibilityValue() {
+        let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+        setAccessibilityValue("\(percent)%\(isPartial ? ", partial" : "")")
+    }
 
     override var intrinsicContentSize: NSSize { NSSize(width: 80, height: 4) }
 
@@ -743,7 +792,14 @@ final class InsightCardView: InsightSurfaceView {
         if let comparisonView {
             comparisonView.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
-        setAccessibilityLabel("Insight \(rank): \(insight.title)")
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        var spoken = "Insight \(rank): \(insight.title). \(insight.detail)"
+        if let comparison = comparisonLabel?.stringValue, !comparison.isEmpty {
+            spoken += " \(comparison)."
+        }
+        spoken += " Evidence: \(evidenceLabel.stringValue)."
+        setAccessibilityLabel(spoken)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -798,6 +854,7 @@ final class InsightMetricView: NSView {
             valueLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor)
         ])
         if let barView {
+            barView.setAccessibilityLabel("\(caption) coverage")
             NSLayoutConstraint.activate([
                 barView.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.72),
                 barView.heightAnchor.constraint(equalToConstant: 4)
@@ -816,6 +873,7 @@ final class InsightMetricView: NSView {
         ])
         valueLabel.stringValue = value
         if let barFraction, let barView {
+            barView.setAccessibilityLabel("\(caption) coverage")
             barView.fraction = barFraction
             barView.isPartial = isPartial
         }
@@ -1014,9 +1072,15 @@ final class InsightsView: NSView {
     private let emptyJumpButton = InsightReplayButton(title: "", style: .quiet)
     private var emptyJumpTargetKey: String?
 
-    private let timelineScroll = NSScrollView()
+    let timelineScroll = InsightTimelineScrollView()
+    let timelineBackButton = NSButton()
+    let timelineForwardButton = NSButton()
     private let timelineStack = NSStackView()
     private var timelineChips: [InsightTimelineChip] = []
+    private var timelineBackWidth: NSLayoutConstraint?
+    private var timelineForwardWidth: NSLayoutConstraint?
+    private var timelineBackGap: NSLayoutConstraint?
+    private var timelineBoundsObserver: NSObjectProtocol?
 
     private let filterRow = NSStackView()
     private var filterPills: [InsightFilterPill] = []
@@ -1244,6 +1308,28 @@ final class InsightsView: NSView {
         timelineScroll.horizontalScrollElasticity = .automatic
         timelineScroll.verticalScrollElasticity = .none
         timelineScroll.translatesAutoresizingMaskIntoConstraints = false
+        timelineScroll.contentView.postsBoundsChangedNotifications = true
+        timelineBoundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: timelineScroll.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.updateTimelineScrollAffordances() }
+        }
+        configureTimelineButton(
+            timelineBackButton,
+            symbol: "chevron.left",
+            label: "Scroll periods earlier",
+            toolTip: "Show earlier periods",
+            action: #selector(scrollTimelineEarlier)
+        )
+        configureTimelineButton(
+            timelineForwardButton,
+            symbol: "chevron.right",
+            label: "Scroll periods later",
+            toolTip: "Show later periods",
+            action: #selector(scrollTimelineLater)
+        )
 
         timelineStack.orientation = .horizontal
         timelineStack.alignment = .centerY
@@ -1272,7 +1358,9 @@ final class InsightsView: NSView {
 
         let stripRow = NSView()
         stripRow.translatesAutoresizingMaskIntoConstraints = false
+        stripRow.addSubview(timelineBackButton)
         stripRow.addSubview(timelineScroll)
+        stripRow.addSubview(timelineForwardButton)
         stripRow.addSubview(dotLegend)
 
         periodBar.addSubview(controlsRow)
@@ -1308,10 +1396,15 @@ final class InsightsView: NSView {
             stripRow.bottomAnchor.constraint(equalTo: periodBar.bottomAnchor, constant: -7),
             stripRow.heightAnchor.constraint(equalToConstant: 26),
 
-            timelineScroll.leadingAnchor.constraint(equalTo: stripRow.leadingAnchor),
+            timelineBackButton.leadingAnchor.constraint(equalTo: stripRow.leadingAnchor),
+            timelineBackButton.centerYAnchor.constraint(equalTo: stripRow.centerYAnchor),
+            timelineBackButton.heightAnchor.constraint(equalToConstant: 24),
             timelineScroll.topAnchor.constraint(equalTo: stripRow.topAnchor),
             timelineScroll.bottomAnchor.constraint(equalTo: stripRow.bottomAnchor),
-            timelineScroll.trailingAnchor.constraint(lessThanOrEqualTo: dotLegend.leadingAnchor, constant: -12),
+            timelineScroll.trailingAnchor.constraint(equalTo: timelineForwardButton.leadingAnchor, constant: -4),
+            timelineForwardButton.centerYAnchor.constraint(equalTo: stripRow.centerYAnchor),
+            timelineForwardButton.heightAnchor.constraint(equalToConstant: 24),
+            timelineForwardButton.trailingAnchor.constraint(equalTo: dotLegend.leadingAnchor, constant: -8),
             dotLegend.trailingAnchor.constraint(equalTo: stripRow.trailingAnchor),
             dotLegend.centerYAnchor.constraint(equalTo: stripRow.centerYAnchor),
 
@@ -1321,6 +1414,14 @@ final class InsightsView: NSView {
             timelineStack.bottomAnchor.constraint(equalTo: timelineDoc.bottomAnchor),
             timelineDoc.heightAnchor.constraint(equalTo: timelineScroll.contentView.heightAnchor)
         ])
+
+        let backWidth = timelineBackButton.widthAnchor.constraint(equalToConstant: 0)
+        let forwardWidth = timelineForwardButton.widthAnchor.constraint(equalToConstant: 0)
+        let backGap = timelineScroll.leadingAnchor.constraint(equalTo: timelineBackButton.trailingAnchor, constant: 0)
+        timelineBackWidth = backWidth
+        timelineForwardWidth = forwardWidth
+        timelineBackGap = backGap
+        NSLayoutConstraint.activate([backWidth, forwardWidth, backGap])
 
         coverageCard.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1468,9 +1569,83 @@ final class InsightsView: NSView {
         ])
     }
 
+    override func layout() {
+        super.layout()
+        updateTimelineScrollAffordances()
+    }
+
+    private func configureTimelineButton(
+        _ button: NSButton,
+        symbol: String,
+        label: String,
+        toolTip: String,
+        action: Selector
+    ) {
+        button.isBordered = false
+        button.bezelStyle = .inline
+        button.setButtonType(.momentaryChange)
+        button.focusRingType = .default
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleProportionallyDown
+        button.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        button.contentTintColor = InsightsTone.secondary
+        button.toolTip = toolTip
+        button.setAccessibilityLabel(label)
+        button.target = self
+        button.action = action
+        button.isHidden = true
+        button.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    private func updateTimelineScrollAffordances() {
+        guard timelineScroll.documentView != nil else { return }
+        let docWidth = timelineScroll.documentView?.frame.width ?? 0
+        let viewport = timelineScroll.contentView.bounds.width
+        let overflow = docWidth > viewport + 1 && viewport > 1
+        let x = timelineScroll.contentView.bounds.origin.x
+        let maxX = max(0, docWidth - viewport)
+        let canBack = overflow && x > 1
+        let canForward = overflow && x < maxX - 1
+        timelineBackButton.isHidden = !overflow
+        timelineForwardButton.isHidden = !overflow
+        timelineBackWidth?.constant = overflow ? 22 : 0
+        timelineForwardWidth?.constant = overflow ? 22 : 0
+        timelineBackGap?.constant = overflow ? 4 : 0
+        timelineBackButton.isEnabled = canBack
+        timelineForwardButton.isEnabled = canForward
+        timelineBackButton.contentTintColor = canBack ? InsightsTone.secondary : InsightsTone.tertiary
+        timelineForwardButton.contentTintColor = canForward ? InsightsTone.secondary : InsightsTone.tertiary
+    }
+
+    @objc private func scrollTimelineEarlier() {
+        scrollTimeline(by: -1)
+    }
+
+    @objc private func scrollTimelineLater() {
+        scrollTimeline(by: 1)
+    }
+
+    private func scrollTimeline(by direction: CGFloat) {
+        guard let document = timelineScroll.documentView else { return }
+        let clip = timelineScroll.contentView
+        let maxX = max(0, document.frame.width - clip.bounds.width)
+        let step = max(120, clip.bounds.width * 0.6)
+        let target = min(max(0, clip.bounds.origin.x + direction * step), maxX)
+        clip.scroll(to: NSPoint(x: target, y: clip.bounds.origin.y))
+        timelineScroll.reflectScrolledClipView(clip)
+        updateTimelineScrollAffordances()
+    }
+
     // MARK: Period & filter state
 
     var periodKeys: [String] { periods.map(\.key) }
+
+    var timelineChipViews: [NSView] { timelineChips }
+
+    func timelineChipView(for key: String) -> NSView? {
+        timelineChips.first { $0.periodKey == key }
+    }
 
     func selectPeriod(key: String) {
         guard periods.contains(where: { $0.key == key }) else { return }
@@ -1525,9 +1700,11 @@ final class InsightsView: NSView {
             chip.isCurrent = chip.periodKey == key
         }
         if let activeChip = timelineChips.first(where: { $0.periodKey == key }) {
+            timelineScroll.layoutSubtreeIfNeeded()
             timelineScroll.contentView.scrollToVisible(activeChip.frame.insetBy(dx: -16, dy: 0))
             timelineScroll.reflectScrolledClipView(timelineScroll.contentView)
         }
+        updateTimelineScrollAffordances()
 
         let sourceSummary = InsightPresentation.sourceSummary(
             sourcePath: sourcePath,

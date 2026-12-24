@@ -762,6 +762,8 @@ final class StatisticsRankRowView: NSView {
         wantsLayer = true
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
 
         rankLabel.font = InsightType.digits(11.5, .semibold)
         rankLabel.textColor = StatisticsTone.mutedInk

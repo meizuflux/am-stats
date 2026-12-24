@@ -97,7 +97,9 @@ final class DiscoveryMissingStateView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = InsightPalette.ivory.cgColor
-        setAccessibilityLabel("Discovery unavailable")
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("\(title). \(message)")
 
         card.translatesAutoresizingMaskIntoConstraints = false
         card.cornerRadius = 20
@@ -754,6 +756,8 @@ final class DiscoveryNeighborRowView: NSView {
         ])
 
         let scoreText = DiscoveryPresentation.scoreText(neighbor.score)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
         setAccessibilityLabel("Neighbor \(rank), \(neighbor.track.title), \(artistText), cosine similarity \(scoreText). Reflects shared listening patterns in this history, not audio or musical resemblance.")
     }
 
@@ -1477,6 +1481,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             seedTitleLabel.stringValue = seed.title
             seedTitleLabel.toolTip = seed.title
             seedArtistLabel.stringValue = DiscoveryPresentation.artistAlbumText(artist: seed.artist, album: seed.album)
+            seedArtistLabel.toolTip = seedArtistLabel.stringValue
             let count = DiscoveryPresentation.rankedNeighbors(for: seed, in: archive ?? DiscoveryArchive(schemaVersion: 1, tracks: [])).count
             let summary = count == 1 ? "1 ranked neighbor" : "\(count) ranked neighbors"
             seedSummaryLabel.stringValue = summary
@@ -1497,6 +1502,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             seedTitleLabel.stringValue = "No seed selected"
             seedTitleLabel.toolTip = nil
             seedArtistLabel.stringValue = "Search above and choose a song to explore its neighbors."
+            seedArtistLabel.toolTip = seedArtistLabel.stringValue
             seedSummaryLabel.stringValue = "Nothing selected"
             seedCard.setAccessibilityLabel("No seed song selected. Search above and choose a song to explore its neighbors.")
         }

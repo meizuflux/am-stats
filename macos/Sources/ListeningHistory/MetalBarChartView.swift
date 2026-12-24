@@ -139,6 +139,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         tooltipView.isHidden = true
         addSubview(tooltipView)
 
+        setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Listening chart")
         focusRingType = .default
@@ -296,6 +297,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
                 ? "Daily listening chart. Click a bar or use left and right arrow keys to open day details. Press Escape to clear."
                 : "Aggregated \(granularity.noun) listening chart. Switch to a daily range to inspect individual days."
         )
+        updateAccessibilityValue()
         window?.invalidateCursorRects(for: self)
         if inputsChanged || !hadAppliedUpdate {
             rebuildAxisLabels()
@@ -404,6 +406,23 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         super.viewWillMove(toWindow: newWindow)
     }
 
+    private func updateAccessibilityValue() {
+        guard !series.isEmpty else {
+            setAccessibilityValue("No data")
+            return
+        }
+        let total = series.reduce(Int64(0)) { $0 + max(0, $1.milliseconds) }
+        let totalText = FormatSupport.formatDuration(milliseconds: total)
+        let unit = granularity.noun
+        if let selectedIndex, series.indices.contains(selectedIndex) {
+            let bucket = series[selectedIndex]
+            let duration = FormatSupport.formatDuration(milliseconds: bucket.milliseconds)
+            setAccessibilityValue("Selected \(bucket.tooltipLabel), \(duration). Total \(totalText) across \(series.count) \(unit)s.")
+        } else {
+            setAccessibilityValue("\(series.count) \(unit)s, total \(totalText). Use left and right arrow keys to select a day.")
+        }
+    }
+
     /// Programmatic hover setter (used by automated verification & keyboard accessibility if needed).
     func setHoveredIndex(_ index: Int?) {
         let clamped: Int? = {
@@ -430,6 +449,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         guard resolved != selectedIndex || resolvedKey != selectedKey else { return }
         selectedIndex = resolved
         selectedKey = resolvedKey
+        updateAccessibilityValue()
         requestRedraw()
         if notify {
             onSelectBucket?(resolved)

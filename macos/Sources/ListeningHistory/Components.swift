@@ -185,7 +185,7 @@ final class AccentButton: NSButton {
             color = Theme.textSecondary
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
-            color = Theme.textTertiary.withAlphaComponent(0.55)
+            color = Theme.textTertiary
         }
         attributedTitle = NSAttributedString(
             string: title,
@@ -274,6 +274,7 @@ final class HeroTotalView: NSView {
         footnoteLabel.font = FontSupport.system(size: 12.5, weight: .regular)
         footnoteLabel.textColor = Theme.textSecondary
         footnoteLabel.lineBreakMode = .byTruncatingTail
+        footnoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let stack = NSStackView(views: [eyebrowLabel, valueLabel, footnoteLabel])
         stack.orientation = .vertical
@@ -348,14 +349,18 @@ final class QuietMetricView: NSView {
 
         valueLabel.font = FontSupport.monospacedDigit(size: 20, weight: .semibold)
         valueLabel.textColor = Theme.textPrimary
+        valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         suffixLabel.font = FontSupport.system(size: 12, weight: .regular)
         suffixLabel.textColor = Theme.textTertiary
         suffixLabel.isHidden = true
+        suffixLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         footnoteLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         footnoteLabel.textColor = Theme.textSecondary
         footnoteLabel.lineBreakMode = .byTruncatingTail
+        footnoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let valueRow = NSStackView(views: [valueLabel, suffixLabel])
         valueRow.orientation = .horizontal

@@ -875,6 +875,7 @@ private final class DaySongRowView: NSView {
             titleLabel.font = NSFontManager.shared.convert(FontSupport.system(size: 12.5, weight: .regular), toHaveTrait: .italicFontMask)
             titleLabel.textColor = Theme.textTertiary
         }
+        titleLabel.toolTip = titleLabel.stringValue
 
         var metaParts: [String] = []
         metaParts.append(item.artist ?? UnassignedArtistStat.displayName)
@@ -888,6 +889,7 @@ private final class DaySongRowView: NSView {
         metaLabel.textColor = item.isUnassignedArtist ? Theme.textTertiary : Theme.textSecondary
         metaLabel.lineBreakMode = .byTruncatingTail
         metaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        metaLabel.toolTip = metaLabel.stringValue
         metaLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let durationLabel = NSTextField(labelWithString: FormatSupport.formatDuration(milliseconds: item.milliseconds))
@@ -999,6 +1001,7 @@ private final class DayArtistRowControl: NSControl {
         nameLabel.textColor = isSelected ? Theme.raspberryDeep : (item.isUnassigned ? Theme.textSecondary : Theme.textPrimary)
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        nameLabel.toolTip = item.name
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let valueLabel = NSTextField(labelWithString: FormatSupport.formatDuration(milliseconds: item.milliseconds))
