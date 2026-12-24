@@ -102,3 +102,73 @@ overwrite behavior, and cleanup on failure.
 - Cloud download status is inferred from location metadata and file existence;
   uncertain cases are deliberately `null` rather than guessed.
 - The snapshot is a point-in-time copy and is not refreshed automatically.
+
+## Artwork export (`--export-artwork`)
+
+The bridge can also export album artwork thumbnails locally, offline, with an
+explicit flag:
+
+```sh
+macos/MusicLibraryBridge/.build/release/music-library-bridge --export-artwork
+```
+
+It reads artwork only from the local Music library through `ITLibrary` /
+`ITLibMediaItem.artwork` and falls back to embedded artwork in an item's local
+media file via AVFoundation metadata when the library item has no artwork.
+Each image is downscaled to fit 512 px on its longest side and encoded as a JPEG.
+Images are named by the SHA-256 hash of the encoded bytes under
+`analysis/local/artwork/images/<hash>.jpg`. No titles, artists, albums, or
+paths appear in file names.
+
+`analysis/local/artwork/manifest.json` is schema version 1, written atomically
+with `0600` permissions beside `0700` directories:
+
+```json
+{
+  "schemaVersion": 1,
+  "source": "local-music-library",
+  "entries": [
+    {
+      "id": "sha256-hex",
+      "file": "images/sha256-hex.jpg",
+      "contentHash": "sha256-hex",
+      "source": "music-library",
+      "sourceFormat": "jpeg",
+      "format": "jpeg",
+      "byteSize": 12345,
+      "width": 512,
+      "height": 512
+    }
+  ],
+  "index": {
+    "albumArtist": { "<hash-of-normalized-album-artist>": "sha256-hex" },
+    "titleArtist": { "<hash-of-normalized-title-artist>": "sha256-hex" },
+    "catalogId": {}
+  }
+}
+```
+
+Lookup keys are SHA-256 hashes of NFC-normalized, lowercased, whitespace-collapsed
+values with version prefix `artwork-key-v1` (see `ArtworkManifest.swift`). Raw
+names and identifiers are never stored in the manifest. The manifest stays in
+the ignored/private local tree and is never committed.
+
+Stdout prints aggregate counts only:
+
+```text
+Artwork export: itemsQueried=... hasArtwork=... exported=... imagesWritten=... keysIndexed=... failed=... skippedWithoutMetadata=...
+```
+
+### Permissions and limitations
+
+- `ITLibrary(apiVersion:)` may require the Music app helper and access under
+  System Settings > Privacy & Security > Media & Apple Music. On some machines
+  (including headless/CLI-only shells without the helper) it fails with a generic
+  error; the command then prints zero counts and an aggregate message and exits 1
+  without writing a partial manifest.
+- Reading embedded artwork from local media files assumes the process can read
+  those files; Full Disk Access or the user's normal Music folder permissions
+  may be required on hardened systems.
+- Artwork is exported only for local library items exposed by `iTunesLibrary`;
+  cloud-only or unavailable artwork is skipped. No network fallback is performed
+  here; see `analysis/artwork_fallback.py` for the separate opt-in fallback.
