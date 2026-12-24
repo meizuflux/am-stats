@@ -64,7 +64,7 @@ struct SettingsRootView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 560, idealWidth: 640, minHeight: 420, idealHeight: 500)
+        .frame(minWidth: 560, idealWidth: 640, minHeight: 280, idealHeight: 444)
         .accessibilityElement(children: .contain)
     }
 }
@@ -366,14 +366,15 @@ private struct SettingsPathRow: View {
 // MARK: - Window controller
 
 @MainActor
-final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
+final class SettingsWindowController: NSWindowController {
     let settings: AppSettings
     let store: DashboardStore
 
     private var hostingView: NSHostingView<SettingsRootView>!
+    private let shellView = NSView()
+    let tabBar = SettingsTabBarView()
+    private let contentContainer = NSView()
     private(set) var selectedSection: SettingsSection = .general
-
-    private static let toolbarIdentifier = NSToolbar.Identifier("ListeningHistory.SettingsToolbar")
 
     init(store: DashboardStore, settings: AppSettings = .shared) {
         self.store = store
@@ -386,31 +387,60 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
             defer: false
         )
         window.title = "Settings"
+        window.backgroundColor = Theme.canvas
         DarkAppearance.apply(to: window)
         window.contentMinSize = NSSize(width: 560, height: 420)
         window.isReleasedWhenClosed = false
-        window.toolbarStyle = .preference
         window.center()
 
         super.init(window: window)
 
-        let toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
-        toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
-        toolbar.allowsUserCustomization = false
-        toolbar.autosavesConfiguration = false
-        toolbar.selectedItemIdentifier = Self.itemIdentifier(for: .general)
-        window.toolbar = toolbar
-
+        buildShell()
         hostingView = NSHostingView(rootView: makeRootView())
-        hostingView.autoresizingMask = [.width, .height]
-        hostingView.frame = NSRect(origin: .zero, size: NSSize(width: 640, height: 500))
-        window.contentView = hostingView
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.addSubview(hostingView)
+        NSLayoutConstraint.activate([
+            hostingView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+            hostingView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
+        ])
+        window.contentView = shellView
         window.setContentSize(NSSize(width: 640, height: 500))
+
+        tabBar.onSelect = { [weak self] section in
+            self?.selectSection(section)
+        }
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    private func buildShell() {
+        shellView.wantsLayer = true
+        shellView.translatesAutoresizingMaskIntoConstraints = true
+        shellView.setLayerBackground(Theme.canvas)
+        shellView.frame = NSRect(x: 0, y: 0, width: 640, height: 500)
+        shellView.autoresizingMask = [.width, .height]
+
+        contentContainer.wantsLayer = true
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.setLayerBackground(Theme.canvas)
+
+        shellView.addSubview(tabBar)
+        shellView.addSubview(contentContainer)
+        NSLayoutConstraint.activate([
+            tabBar.topAnchor.constraint(equalTo: shellView.topAnchor),
+            tabBar.leadingAnchor.constraint(equalTo: shellView.leadingAnchor),
+            tabBar.trailingAnchor.constraint(equalTo: shellView.trailingAnchor),
+            tabBar.heightAnchor.constraint(equalToConstant: SettingsTabBarView.preferredHeight),
+
+            contentContainer.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            contentContainer.leadingAnchor.constraint(equalTo: shellView.leadingAnchor),
+            contentContainer.trailingAnchor.constraint(equalTo: shellView.trailingAnchor),
+            contentContainer.bottomAnchor.constraint(equalTo: shellView.bottomAnchor)
+        ])
     }
 
     private func makeRootView() -> SettingsRootView {
@@ -430,56 +460,11 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
 
     func selectSection(_ section: SettingsSection) {
         selectedSection = section
-        window?.toolbar?.selectedItemIdentifier = Self.itemIdentifier(for: section)
+        tabBar.setSelectedSection(section)
         hostingView?.rootView = makeRootView()
     }
 
-    private static func itemIdentifier(for section: SettingsSection) -> NSToolbarItem.Identifier {
-        NSToolbarItem.Identifier("ListeningHistory.Settings.\(section.rawValue)")
-    }
-
-    private func section(for identifier: NSToolbarItem.Identifier) -> SettingsSection? {
-        SettingsSection.allCases.first { Self.itemIdentifier(for: $0) == identifier }
-    }
-
-    @objc private func selectSectionFromToolbar(_ sender: NSToolbarItem) {
-        guard let section = section(for: sender.itemIdentifier) else { return }
-        selectSection(section)
-    }
-
-    // MARK: NSToolbarDelegate
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        SettingsSection.allCases.map(Self.itemIdentifier(for:))
-    }
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        SettingsSection.allCases.map(Self.itemIdentifier(for:))
-    }
-
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        SettingsSection.allCases.map(Self.itemIdentifier(for:))
-    }
-
-    func toolbar(
-        _ toolbar: NSToolbar,
-        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
-        willBeInsertedIntoToolbar flag: Bool
-    ) -> NSToolbarItem? {
-        guard let section = section(for: itemIdentifier) else { return nil }
-        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        item.label = section.title
-        item.paletteLabel = section.title
-        item.toolTip = "\(section.title) settings"
-        item.image = NSImage(systemSymbolName: section.systemImage, accessibilityDescription: section.title)
-        item.target = self
-        item.action = #selector(selectSectionFromToolbar(_:))
-        item.isBordered = true
-        return item
-    }
-
     // MARK: Actions
-
     func revealSnapshotInFinder() {
         guard let snapshotPath = store.sourcePath,
               SettingsDataInspector.snapshotExists(for: snapshotPath) else { return }

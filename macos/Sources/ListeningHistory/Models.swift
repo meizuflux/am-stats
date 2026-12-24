@@ -358,6 +358,16 @@ enum HandoffContract {
         return throughIsOnOrBeforeDashboardEnd(through, expected: expected)
     }
 
+    /// Compatibility aliases for callers that ask whether a sibling through
+    /// date matches the dashboard handoff window (on or before its end date).
+    static func throughMatchesDashboard(_ through: String, inDirectoryOf fileURL: URL) -> Bool {
+        throughCompatibleWithDashboard(through, inDirectoryOf: fileURL)
+    }
+
+    static func throughMatchesDashboard(_ through: String, besideDashboardPath path: String?) -> Bool {
+        throughCompatibleWithDashboard(through, besideDashboardPath: path)
+    }
+
     private static func throughIsOnOrBeforeDashboardEnd(_ through: String, expected: String) -> Bool {
         guard let throughDay = CivilDate.parseISO(through),
               CivilDate.isSupported(throughDay),

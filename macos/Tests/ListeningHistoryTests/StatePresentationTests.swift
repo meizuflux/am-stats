@@ -214,6 +214,35 @@ final class StatePresentationTests: XCTestCase {
             }
         }
 
+        // Settings window with custom dark tab bar across sections and sizes.
+        let settingsSuite = "StatePresentationTests.settings.\(UUID().uuidString)"
+        let settingsDefaults = UserDefaults(suiteName: settingsSuite)!
+        defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
+        let appSettings = AppSettings(defaults: settingsDefaults)
+        let settingsController = SettingsWindowController(store: store, settings: appSettings)
+        let settingsWindow = try XCTUnwrap(settingsController.window)
+        defer { settingsWindow.close() }
+        let settingsSizes: [(NSSize, String)] = [
+            (NSSize(width: 1140, height: 854), "1140x854"),
+            (NSSize(width: 900, height: 660), "900x660"),
+            (NSSize(width: 708, height: 660), "708x660"),
+            (NSSize(width: 560, height: 420), "560x420")
+        ]
+        for section in SettingsSection.allCases {
+            settingsController.selectSection(section)
+            for (size, suffix) in settingsSizes {
+                settingsWindow.setContentSize(size)
+                let content = try XCTUnwrap(settingsWindow.contentView)
+                content.layoutSubtreeIfNeeded()
+                content.displayIfNeeded()
+                let rep = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+                content.cacheDisplay(in: content.bounds, to: rep)
+                let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                let name = "settings-\(section.rawValue)-\(suffix).png"
+                try png.write(to: outURL.appendingPathComponent(name), options: .atomic)
+            }
+        }
+
         // Song Explorer missing handoff as a standalone surface.
         for (index, size) in sizes.enumerated() {
             let explorer = SongExplorerView(archive: nil, sourcePath: dir.path)
