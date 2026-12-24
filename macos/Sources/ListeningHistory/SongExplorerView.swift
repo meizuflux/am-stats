@@ -790,11 +790,11 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     let sourceLabel = NSTextField(labelWithString: "")
     let searchField = NSSearchField()
     private let clearSearchButton = InsightActionButton(title: "Clear", style: .quiet)
-    let sortControl = NSSegmentedControl(
+    let sortControl = UtilityRangeControl(
         labels: SongSort.allCases.map(\.title),
-        trackingMode: .selectOne,
-        target: nil,
-        action: nil
+        accessibilityLabels: SongSort.allCases.map { "Sort by \($0.title.lowercased())" },
+        segmentWidths: [CGFloat](repeating: 56, count: SongSort.allCases.count),
+        height: UtilityRangeControl.controlHeight
     )
     let listTable = SongExplorerTableView()
     let listScroll = NSScrollView()
@@ -1114,13 +1114,10 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
         sortControl.target = self
         sortControl.action = #selector(sortChanged(_:))
-        sortControl.segmentStyle = .rounded
-        sortControl.controlSize = .regular
-        sortControl.font = InsightType.system(11.5, .medium)
         sortControl.selectedSegment = sort.rawValue
         sortControl.setAccessibilityLabel("Sort all songs")
+        sortControl.setAccessibilityHelp("Sort matching songs by plays, time, skips, or title.")
         for (index, option) in SongSort.allCases.enumerated() {
-            sortControl.setWidth(56, forSegment: index)
             sortControl.setToolTip("Sort all matching songs by \(option.title.lowercased())", forSegment: index)
         }
         sortControl.setContentHuggingPriority(.required, for: .horizontal)
@@ -1141,6 +1138,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         emptyIconWell.setLayerBackground(InsightPalette.violetSoft)
         emptyPathBox.setLayerBackground(InsightPalette.violetSoft)
         emptyPathBox.setLayerBorder(InsightPalette.violetBorder)
+        sortControl.refreshAppearance()
     }
 
     private func configureList() {

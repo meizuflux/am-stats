@@ -997,7 +997,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
                 return uniqueIndices([0, 5, 11, 17, 23, series.count - 1])
             case .days90:
                 return uniqueIndices([0, 18, 36, 54, 72, series.count - 1])
-            case .allTime:
+            case .allTime, .custom:
                 return evenlySpacedIndices(target: 6)
             }
         }
@@ -1376,7 +1376,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
                 switch range {
                 case .days7: ratio = 0.40
                 case .days30: ratio = 0.62
-                case .days90, .allTime: ratio = 0.72
+                case .days90, .allTime, .custom: ratio = 0.72
                 }
             }
             let maxBarW: CGFloat = granularity == .day ? .greatestFiniteMagnitude : (granularity == .month ? 40 : 48)

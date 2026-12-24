@@ -1133,11 +1133,11 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     let periodButton = InsightPeriodMenuButton()
     let modeControl = StatisticsModeControl()
     private let modeHintLabel = NSTextField(labelWithString: "")
-    let sortControl = NSSegmentedControl(
+    let sortControl = UtilityRangeControl(
         labels: StatisticsSort.allCases.map(\.title),
-        trackingMode: .selectOne,
-        target: nil,
-        action: nil
+        accessibilityLabels: StatisticsSort.allCases.map { "Sort by \($0.title.lowercased())" },
+        segmentWidths: [CGFloat](repeating: 60, count: StatisticsSort.allCases.count),
+        height: UtilityRangeControl.controlHeight
     )
     let searchField = NSSearchField()
     private let clearSearchButton = InsightActionButton(title: "Clear", style: .quiet)
@@ -1220,6 +1220,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             periodControlGroup.setLayerBackground(InsightPalette.surface)
             periodControlGroup.setLayerBorder(StatisticsTone.hairline)
         }
+        sortControl.refreshAppearance()
         needsDisplay = true
     }
 
@@ -1388,13 +1389,10 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
 
         sortControl.target = self
         sortControl.action = #selector(sortChanged(_:))
-        sortControl.segmentStyle = .rounded
-        sortControl.controlSize = .regular
-        sortControl.font = InsightType.system(11.5, .medium)
         sortControl.selectedSegment = StatisticsSort.plays.rawValue
         sortControl.setAccessibilityLabel("Sort displayed rankings")
+        sortControl.setAccessibilityHelp("Sort displayed top artists and songs by plays, time, skips, or name.")
         for (index, option) in StatisticsSort.allCases.enumerated() {
-            sortControl.setWidth(60, forSegment: index)
             sortControl.setToolTip("Sort displayed top results by \(option.title.lowercased())", forSegment: index)
         }
         sortControl.translatesAutoresizingMaskIntoConstraints = false

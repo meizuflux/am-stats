@@ -33,8 +33,15 @@ enum TimeRange: Int, CaseIterable, Sendable {
     case days30 = 30
     case days90 = 90
     case allTime = 0
+    /// Custom relative range (last N days). The day count lives on the store/snapshot.
+    case custom = -1
+
+    /// Presets offered in settings and menu/shortcut mapping. Custom is selected
+    /// only through the Overview range editor.
+    static var allCases: [TimeRange] { [.days7, .days30, .days90, .allTime] }
 
     var isAllTime: Bool { self == .allTime }
+    var isCustom: Bool { self == .custom }
 
     var label: String {
         switch self {
@@ -42,6 +49,7 @@ enum TimeRange: Int, CaseIterable, Sendable {
         case .days30: return "30 Days"
         case .days90: return "90 Days"
         case .allTime: return "All Time"
+        case .custom: return "Custom"
         }
     }
 
@@ -51,6 +59,7 @@ enum TimeRange: Int, CaseIterable, Sendable {
         case .days30: return "30D"
         case .days90: return "90D"
         case .allTime: return "ALL"
+        case .custom: return "Custom"
         }
     }
 
@@ -60,26 +69,36 @@ enum TimeRange: Int, CaseIterable, Sendable {
         case .days7: return 7
         case .days30: return 30
         case .days90: return 90
-        case .allTime: return 0
+        case .allTime, .custom: return 0
         }
     }
 
-    func startDayNumber(endDayNumber: Int, earliestDayNumber: Int? = nil) -> Int {
+    func startDayNumber(endDayNumber: Int, earliestDayNumber: Int? = nil, customDayCount: Int? = nil) -> Int {
         if isAllTime {
             return min(endDayNumber, earliestDayNumber ?? endDayNumber)
+        }
+        if isCustom {
+            return endDayNumber - (max(1, customDayCount ?? 30) - 1)
         }
         return endDayNumber - (dayCount - 1)
     }
 
-    func dayCount(endDayNumber: Int, earliestDayNumber: Int? = nil) -> Int {
+    func dayCount(endDayNumber: Int, earliestDayNumber: Int? = nil, customDayCount: Int? = nil) -> Int {
         if isAllTime {
             return max(1, endDayNumber - startDayNumber(endDayNumber: endDayNumber, earliestDayNumber: earliestDayNumber) + 1)
+        }
+        if isCustom {
+            return max(1, customDayCount ?? 30)
         }
         return dayCount
     }
 
-    func displaySpan(endDayNumber: Int, earliestDayNumber: Int? = nil) -> String {
-        let start = CivilDate.fromDayNumber(startDayNumber(endDayNumber: endDayNumber, earliestDayNumber: earliestDayNumber))
+    func displaySpan(endDayNumber: Int, earliestDayNumber: Int? = nil, customDayCount: Int? = nil) -> String {
+        let start = CivilDate.fromDayNumber(startDayNumber(
+            endDayNumber: endDayNumber,
+            earliestDayNumber: earliestDayNumber,
+            customDayCount: customDayCount
+        ))
         let end = CivilDate.fromDayNumber(endDayNumber)
         return Self.rangeLabel(start: start, end: end)
     }

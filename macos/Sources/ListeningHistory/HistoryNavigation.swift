@@ -397,7 +397,8 @@ final class HistoryNavigation: NSView {
     ))
 
     /// Artist filter lives in the detail utility strip on dashboard sections.
-    let artist = NSComboBox()
+    let artist = ArtistSearchComboBox()
+    var onClearArtist: (() -> Void)?
     let previews = NSStackView()
     let insight = NSTextField(labelWithString: "")
 
@@ -511,14 +512,16 @@ final class HistoryNavigation: NSView {
         }
 
         // Artist combobox configured here; placed into detail utility strip by controller.
-        artist.placeholderString = "Find artist…"
+        artist.placeholderString = ""
+        artist.placeholderText = "Find artist…"
         artist.setAccessibilityLabel("Find artist in this period")
         artist.completes = true
         artist.numberOfVisibleItems = 12
-        artist.font = FontSupport.system(size: 12, weight: .regular)
-        artist.controlSize = .regular
+        artist.font = FontSupport.system(size: 11.5, weight: .regular)
+        artist.controlSize = .small
         artist.target = self
         artist.action = #selector(filter)
+        artist.onClear = { [weak self] in self?.onClearArtist?() }
 
         insight.isHidden = true
         insight.textColor = Theme.raspberryDeep
@@ -605,6 +608,7 @@ final class HistoryNavigation: NSView {
             .kern: 0.85
         ])
         for button in sectionButtons { button.refreshAppearance() }
+        artist.refreshAppearance()
     }
 
     func button(for section: HistorySection) -> SidebarItemButton? {
@@ -808,6 +812,7 @@ final class HistoryNavigation: NSView {
         }
         onArtist?(hit.index)
         artist.stringValue = hit.name
+        artist.refreshAppearance()
     }
 
     func update(_ snapshot: DashboardSnapshot) {
@@ -839,6 +844,9 @@ final class HistoryNavigation: NSView {
             artist.addItems(withObjectValues: artists.map(\.name))
         }
         let artistText = snapshot.selectedArtistIsUnknown ? "" : snapshot.selectedArtist ?? ""
-        if artist.stringValue != artistText { artist.stringValue = artistText }
+        if artist.stringValue != artistText {
+            artist.stringValue = artistText
+            artist.refreshAppearance()
+        }
     }
 }

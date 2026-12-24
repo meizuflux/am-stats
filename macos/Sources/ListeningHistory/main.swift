@@ -543,9 +543,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             return button.isEnabled
         }
+        if menuItem.action == #selector(resetView) {
+            return windowController?.isResetAvailable ?? false
+        }
         if menuItem.action == #selector(select7Days) || menuItem.action == #selector(select30Days)
             || menuItem.action == #selector(select90Days) || menuItem.action == #selector(selectAllTime)
-            || menuItem.action == #selector(resetView) || menuItem.action == #selector(toggleSidebar) {
+            || menuItem.action == #selector(toggleSidebar) {
             return windowController != nil
         }
         return true
