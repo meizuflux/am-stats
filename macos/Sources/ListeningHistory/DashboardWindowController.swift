@@ -16,6 +16,7 @@ enum DashboardShortcuts {
         case "1": return .range(.days7)
         case "2": return .range(.days30)
         case "3": return .range(.days90)
+        case "4": return .range(.allTime)
         case "0": return .reset
         default: return nil
         }
@@ -77,12 +78,17 @@ final class DashboardWindowController: NSWindowController {
 
     // Daily chart card header
     private let chartTitleLabel = NSTextField(labelWithString: "Daily Recorded Time")
+    private let chartSubtitleLabel = NSTextField(labelWithString: "Recorded time per day — hover any day for details")
+    private let minutesAxisLabel = NSTextField(labelWithString: "Minutes")
     private let avgLegendLabel = NSTextField(labelWithString: "Avg 0m")
 
     // Ranked artists card
     private let artistsSubtitleLabel = NSTextField(labelWithString: "Click any artist to filter chart and stats")
     private let showAllButton = AccentButton(title: "Show All")
     private let artistsListStack = NSStackView()
+    private let unassignedSection = NSStackView()
+    private let unassignedRow = UnassignedArtistRowControl()
+    private let unassignedNoteLabel = NSTextField(wrappingLabelWithString: "")
     private var artistRowViews: [ArtistRowControl] = []
 
     // Genre card
@@ -429,23 +435,21 @@ final class DashboardWindowController: NSWindowController {
         chartTitleLabel.font = FontSupport.system(size: 15, weight: .semibold)
         chartTitleLabel.textColor = Theme.textPrimary
 
-        let chartSubtitle = NSTextField(labelWithString: "Recorded time per day — hover any day for details")
-        chartSubtitle.font = FontSupport.system(size: 11.5, weight: .regular)
-        chartSubtitle.textColor = Theme.textSecondary
+        chartSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
+        chartSubtitleLabel.textColor = Theme.textSecondary
 
-        let titleStack = NSStackView(views: [chartTitleLabel, chartSubtitle])
+        let titleStack = NSStackView(views: [chartTitleLabel, chartSubtitleLabel])
         titleStack.orientation = .vertical
         titleStack.alignment = .leading
         titleStack.spacing = 2
 
-        let minutesLabel = NSTextField(labelWithString: "Minutes")
-        minutesLabel.font = FontSupport.system(size: 11.5, weight: .medium)
-        minutesLabel.textColor = Theme.textSecondary
+        minutesAxisLabel.font = FontSupport.system(size: 11.5, weight: .medium)
+        minutesAxisLabel.textColor = Theme.textSecondary
 
         avgLegendLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
         avgLegendLabel.textColor = Theme.textSecondary
 
-        let minutesLegend = NSStackView(views: [LegendSwatchView(style: .solidBar), minutesLabel])
+        let minutesLegend = NSStackView(views: [LegendSwatchView(style: .solidBar), minutesAxisLabel])
         minutesLegend.orientation = .horizontal
         minutesLegend.alignment = .centerY
         minutesLegend.spacing = 5
@@ -567,19 +571,39 @@ final class DashboardWindowController: NSWindowController {
         artistsListStack.spacing = 2
         artistsListStack.translatesAutoresizingMaskIntoConstraints = false
 
+        unassignedNoteLabel.font = FontSupport.system(size: 10.5, weight: .regular)
+        unassignedNoteLabel.textColor = Theme.textSecondary
+        unassignedNoteLabel.lineBreakMode = .byWordWrapping
+        unassignedNoteLabel.maximumNumberOfLines = 0
+        unassignedNoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        unassignedSection.orientation = .vertical
+        unassignedSection.alignment = .width
+        unassignedSection.spacing = 4
+        unassignedSection.translatesAutoresizingMaskIntoConstraints = false
+        unassignedSection.addArrangedSubview(unassignedRow)
+        unassignedSection.addArrangedSubview(unassignedNoteLabel)
+        unassignedSection.isHidden = true
+
+        let artistsBodyStack = NSStackView(views: [artistsListStack, unassignedSection])
+        artistsBodyStack.orientation = .vertical
+        artistsBodyStack.alignment = .width
+        artistsBodyStack.spacing = 6
+        artistsBodyStack.translatesAutoresizingMaskIntoConstraints = false
+
         header.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(header)
-        card.addSubview(artistsListStack)
+        card.addSubview(artistsBodyStack)
 
         NSLayoutConstraint.activate([
             header.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
             header.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
             header.topAnchor.constraint(equalTo: card.topAnchor, constant: 15),
 
-            artistsListStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            artistsListStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            artistsListStack.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
-            artistsListStack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -12)
+            artistsBodyStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            artistsBodyStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            artistsBodyStack.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+            artistsBodyStack.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -12)
         ])
 
         return card
@@ -660,7 +684,11 @@ final class DashboardWindowController: NSWindowController {
 
     private func render(_ s: DashboardSnapshot) {
         // Header
-        spanLabel.stringValue = "\(s.range.displaySpan(endDayNumber: s.endDayNumber)) · Last \(s.range.dayCount) days"
+        if s.range.isAllTime {
+            spanLabel.stringValue = "\(s.dateSpanLabel) · All time · \(s.dayCount) days"
+        } else {
+            spanLabel.stringValue = "\(s.dateSpanLabel) · Last \(s.dayCount) days"
+        }
         if let artist = s.selectedArtist {
             subtitleTail.isHidden = true
             filterChip.setArtist(artist)
@@ -682,12 +710,14 @@ final class DashboardWindowController: NSWindowController {
         // KPI Cards — every displayed duration rounds aggregated milliseconds once.
         let totalFootnote: String = s.selectedArtist != nil
             ? "\(FormatSupport.formatMinutesShort(milliseconds: s.totalMilliseconds)) · \(FormatSupport.formatPercent(s.selectedArtistShareOfWindow)) of window"
-            : "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(s.range.dayCount) days"
+            : (s.range.isAllTime
+                ? "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(s.dayCount) days · \(s.activeDaysCount) active"
+                : "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(s.dayCount) days")
         kpiTotal.update(value: FormatSupport.formatDuration(milliseconds: s.totalMilliseconds), footnote: totalFootnote)
 
         let artistsFootnote: String = {
             if s.selectedArtistIsUnknown {
-                return "Unknown artist · not a unique artist"
+                return "Unassigned bucket · not a unique artist"
             }
             if let genre = s.selectedArtistGenre, let rank = s.selectedArtistRank {
                 return "\(genre) · Rank #\(rank) of \(s.totalRankedArtistCount)"
@@ -701,10 +731,8 @@ final class DashboardWindowController: NSWindowController {
             footnote: artistsFootnote
         )
 
-        let activePct = s.range.dayCount > 0 ? Double(s.activeDaysCount) / Double(s.range.dayCount) : 0
-        let avgFootnote = s.selectedArtist != nil
-            ? "\(s.activeDaysCount) active days (\(FormatSupport.formatWholePercent(activePct)))"
-            : "Active \(s.activeDaysCount) of \(s.range.dayCount) days"
+        let activePct = s.dayCount > 0 ? Double(s.activeDaysCount) / Double(s.dayCount) : 0
+        let avgFootnote = "Active \(s.activeDaysCount) of \(s.dayCount) days (\(FormatSupport.formatWholePercent(activePct)))"
         kpiAverage.update(
             value: FormatSupport.formatDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded())),
             suffix: "/ day",
@@ -712,25 +740,41 @@ final class DashboardWindowController: NSWindowController {
         )
 
         if let peak = s.peakDay, peak.milliseconds > 0 {
-            kpiPeak.update(value: peak.shortLabel, footnote: FormatSupport.formatMinutes(milliseconds: peak.milliseconds))
+            let peakLabel: String
+            if s.range.isAllTime {
+                peakLabel = "\(peak.shortLabel), \(String(peak.isoDay.prefix(4)))"
+            } else {
+                peakLabel = peak.shortLabel
+            }
+            kpiPeak.update(value: peakLabel, footnote: FormatSupport.formatMinutes(milliseconds: peak.milliseconds))
         } else {
             kpiPeak.update(value: "—", footnote: "No recorded time in range")
         }
 
-        // Daily Metal Bar Chart
-        chartTitleLabel.stringValue = s.selectedArtist.map { "Daily Recorded Time · \($0)" } ?? "Daily Recorded Time"
-        let avgRounded = FormatSupport.roundedMinutes(milliseconds: s.dailyAverageMilliseconds.rounded())
-        avgLegendLabel.stringValue = "Avg \(FormatSupport.formatDuration(minutes: avgRounded))"
+        // Adaptive Metal Bar Chart (daily, monthly, or yearly buckets)
+        let chartBaseTitle = "\(s.chartGranularity.titleAdjective) Recorded Time"
+        chartTitleLabel.stringValue = s.selectedArtist.map { "\(chartBaseTitle) · \($0)" } ?? chartBaseTitle
+        chartSubtitleLabel.stringValue = "Recorded time per \(s.chartGranularity.noun) — hover any \(s.chartGranularity.noun) for details"
+        minutesAxisLabel.stringValue = s.chartGranularity == .day ? "Minutes" : "Minutes / \(s.chartGranularity.noun)"
+        let avgRounded = FormatSupport.roundedMinutes(milliseconds: s.chartAverageMinutes * 60_000.0)
+        if s.chartGranularity == .day {
+            avgLegendLabel.stringValue = "Avg \(FormatSupport.formatDuration(minutes: avgRounded))"
+        } else {
+            avgLegendLabel.stringValue = "Avg \(FormatSupport.formatDuration(minutes: avgRounded)) / \(s.chartGranularity.noun)"
+        }
         barChartView.update(
-            series: s.dailySeries,
+            series: s.chartBuckets,
             range: s.range,
+            granularity: s.chartGranularity,
             selectedArtist: s.selectedArtist,
-            dailyAverage: s.dailyAverageMinutes,
+            dailyAverage: s.chartAverageMinutes,
             yAxisUpperBound: s.yAxisUpperBound
         )
 
         // Ranked Artists List — reuse row controls across renders.
-        if s.selectedArtist != nil {
+        if s.selectedArtistIsUnknown {
+            artistsSubtitleLabel.stringValue = "Filtered to unassigned time — click row again to clear"
+        } else if s.selectedArtist != nil {
             if s.pinnedSelectedArtist {
                 artistsSubtitleLabel.stringValue = "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) + selected — click again to clear"
             } else {
@@ -738,6 +782,8 @@ final class DashboardWindowController: NSWindowController {
             }
         } else if s.totalRankedArtistCount > s.maxVisibleArtists {
             artistsSubtitleLabel.stringValue = "Showing top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) ranked artists"
+        } else if s.unassignedArtist != nil {
+            artistsSubtitleLabel.stringValue = "Click an artist or the unassigned bucket to filter"
         } else {
             artistsSubtitleLabel.stringValue = "Click any artist to filter chart and stats"
         }
@@ -765,6 +811,24 @@ final class DashboardWindowController: NSWindowController {
             } else {
                 row.isHidden = true
             }
+        }
+
+        // Unassigned artist bucket: distinct from ranked people, still filterable.
+        if let unassigned = s.unassignedArtist {
+            unassignedSection.isHidden = false
+            let scale = Double(max(s.maxArtistMilliseconds, unassigned.milliseconds, 1))
+            let isSelected = s.selectedArtistIndex == unassigned.index
+            unassignedNoteLabel.stringValue = "\(FormatSupport.formatDuration(milliseconds: unassigned.milliseconds)) (\(FormatSupport.formatPercent(unassigned.share)) of window time) · \(UnassignedArtistStat.explanation)"
+            unassignedRow.configure(
+                stat: unassigned,
+                ratio: Double(unassigned.milliseconds) / scale,
+                isSelected: isSelected,
+                hasAnySelection: s.selectedArtistIndex != nil
+            ) { [weak self] clickedIndex in
+                self?.toggleArtist(index: clickedIndex)
+            }
+        } else {
+            unassignedSection.isHidden = true
         }
 
         // Genre Breakdown (Metal Donut + Synced Reused Legend Rows)
@@ -803,8 +867,9 @@ final class DashboardWindowController: NSWindowController {
         }
 
         if let artist = s.selectedArtist, let primary = s.genreBreakdown.first, !primary.isOther {
+            let subject = s.selectedArtistIsUnknown ? "Unassigned time" : artist
             genreNoteLabel.stringValue =
-                "\(artist) accounts for \(FormatSupport.formatPercent(primary.shareOfWindowGenre)) of \(primary.name) recorded time (\(FormatSupport.formatMinutes(milliseconds: primary.milliseconds)) of \(FormatSupport.formatMinutes(milliseconds: primary.windowMilliseconds))) in this window."
+                "\(subject) accounts for \(FormatSupport.formatPercent(primary.shareOfWindowGenre)) of \(primary.name) recorded time (\(FormatSupport.formatMinutes(milliseconds: primary.milliseconds)) of \(FormatSupport.formatMinutes(milliseconds: primary.windowMilliseconds))) in this window."
             genreNoteBox.isHidden = false
         } else {
             genreNoteBox.isHidden = true

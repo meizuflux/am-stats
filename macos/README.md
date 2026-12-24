@@ -1,6 +1,6 @@
 # Listening History — macOS (Swift + AppKit + Metal)
 
-Native macOS desktop app built only under `macos/` with Swift 6, AppKit, MetalKit, and Metal. It is a separate production app derived from `prototypes/swift-metal/`; the prototype remains intact in its own directory. No web server is used and no private listening data is bundled.
+Native macOS desktop app built only under `macos/` with Swift 6, AppKit, MetalKit, and Metal. It is a separate production app derived from `.archive/prototypes/swift-metal/` (prototypes have been moved under `.archive/prototypes/`); the prototype remains intact there. No web server is used and no private listening data is bundled.
 
 ## Run
 
@@ -52,14 +52,15 @@ The loader rejects relative paths, missing files, unsupported schema versions, i
 
 ## What the dashboard shows
 
-- **7 / 30 / 90 days relative to the supplied `endDate`**, inclusive, with day slots computed from the snapshot date rather than a hardcoded date.
+- **7 / 30 / 90 days and All Time relative to the snapshot**, inclusive, with day slots computed from the snapshot date rather than a hardcoded date. Fixed ranges end at `endDate`; All Time spans the earliest recorded row through `endDate` (actual snapshot bounds), and its header shows that date span and day count instead of claiming a rolling window. Sparse coverage is labeled honestly with `Active X of Y days (Z%)` and the total footnote shows active days for All Time.
+- **Adaptive chart buckets**: 7 / 30 / 90-day charts keep one bar per day. All Time uses daily bars up to 120 days, calendar month buckets up to about three years, and calendar year buckets beyond that, including zero-time months/years so gaps stay visible. Bucket milliseconds sum to the exact window total, hover tooltips show the bucket's actual date range and total, and the KPI peak day remains the best real day from daily data (not a bucket peak).
 - **Provisional recorded time**: the total KPI is labeled `PROVISIONAL RECORDED TIME` because it sums recorded playback-end segment durations as handed off (no deduplication, track stitching, or caps are invented here).
 - **Aggregate milliseconds before rounding**: every total, day, artist, genre, and `Other` bucket sums integer milliseconds first, then converts/rounds to displayed minutes once. For example, two 40-second rows aggregate to 80 seconds and display as `1m`, not `0m + 0m` or `2m`.
-- **Unknown attribution**: `null` artist and genre become explicit `Unknown artist` / `Unknown genre` buckets. Their milliseconds count toward all recorded-time totals, charts, filters, and donut shares, but `Unknown artist` is never counted as a unique artist (filtering to it shows `0` unique artists).
+- **Unknown attribution**: `null` genre becomes an explicit `Unknown genre` bucket. `null` artist time becomes an `Unassigned artist` bucket shown separately below the ranked artists with its own time, window share, active days, visible explanation, tooltip/accessibility help, and click-to-filter row. It counts toward total recorded time, charts, filters, and genre shares, but is excluded from ranked artists and unique-artist counts (filtering to it shows `0` unique artists and no rank).
 - **Large collections**: ranked artists show at most the top 10 with an honest `Showing top 10 of N ranked artists` label; a selected artist outside the cap is pinned once and labeled as such. Genres show at most 8 segments: the top genres plus an explicit `Unknown genre` bucket when present, with the remaining lower-frequency genres folded into a single `Other` donut/legend slice whose tooltip/row reports how many genres it groups. The subtitle states how many genres are shown and how many are in `Other`.
-- **Filters**: click an artist row to filter the daily chart, KPIs, and genre donut to that artist (including the unknown-attribution bucket); click again, press `Esc`, or use `Show All`/`Reset` to clear. Switching range clears an artist filter if that artist has no recorded time in the new window. Row views for artists and genres are reused across re-renders rather than rebuilt.
-- **Keyboard**: `⌘1` / `⌘2` / `⌘3` select 7 / 30 / 90 days and `⌘0` resets. `DashboardWindow.performKeyEquivalent(with:)` handles these directly as window key equivalents (the main menu also advertises the same shortcuts).
-- **Metal rendering**: both charts (`MTKView`) are paused/on-demand with zero idle redraws; a single shared device, command queue, shader library, and render pipelines are used. Analytical SDF shaders draw rounded bars and donut segments.
+- **Filters**: click an artist row (or the distinct unassigned bucket row) to filter the chart, KPIs, and genre donut; click again, press `Esc`, or use `Show All`/`Reset` to clear. Switching range clears a filter if that artist/unassigned bucket has no recorded time in the new window. Row views for artists, unassigned time, and genres are reused across re-renders rather than rebuilt.
+- **Keyboard**: `⌘1` / `⌘2` / `⌘3` / `⌘4` select 7 / 30 / 90 days / All Time and `⌘0` resets. `DashboardWindow.performKeyEquivalent(with:)` handles these directly as window key equivalents; the Time Range menu advertises the same shortcuts, and the native segmented control includes All Time.
+- **Metal rendering**: both charts (`MTKView`) are paused/on-demand with zero idle redraws; a single shared device, command queue, shader library, and render pipelines are used. Analytical SDF shaders draw rounded bars and donut segments. Tooltips and axis labels adapt to the chart bucket granularity.
 
 ## Verify and test
 

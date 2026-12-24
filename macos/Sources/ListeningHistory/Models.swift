@@ -32,25 +32,112 @@ enum TimeRange: Int, CaseIterable, Sendable {
     case days7 = 7
     case days30 = 30
     case days90 = 90
+    case allTime = 0
 
-    static let maxDayCount = 90
+    var isAllTime: Bool { self == .allTime }
 
-    var label: String { "\(rawValue) Days" }
-    var shortLabel: String { "\(rawValue)D" }
-    var dayCount: Int { rawValue }
-
-    func startDayNumber(endDayNumber: Int) -> Int {
-        endDayNumber - (dayCount - 1)
+    var label: String {
+        switch self {
+        case .days7: return "7 Days"
+        case .days30: return "30 Days"
+        case .days90: return "90 Days"
+        case .allTime: return "All Time"
+        }
     }
 
-    func displaySpan(endDayNumber: Int) -> String {
-        let start = CivilDate.fromDayNumber(startDayNumber(endDayNumber: endDayNumber))
+    var shortLabel: String {
+        switch self {
+        case .days7: return "7D"
+        case .days30: return "30D"
+        case .days90: return "90D"
+        case .allTime: return "ALL"
+        }
+    }
+
+    /// Fixed day count for the relative ranges. All Time uses actual snapshot bounds instead.
+    var dayCount: Int {
+        switch self {
+        case .days7: return 7
+        case .days30: return 30
+        case .days90: return 90
+        case .allTime: return 0
+        }
+    }
+
+    func startDayNumber(endDayNumber: Int, earliestDayNumber: Int? = nil) -> Int {
+        if isAllTime {
+            return min(endDayNumber, earliestDayNumber ?? endDayNumber)
+        }
+        return endDayNumber - (dayCount - 1)
+    }
+
+    func dayCount(endDayNumber: Int, earliestDayNumber: Int? = nil) -> Int {
+        if isAllTime {
+            return max(1, endDayNumber - startDayNumber(endDayNumber: endDayNumber, earliestDayNumber: earliestDayNumber) + 1)
+        }
+        return dayCount
+    }
+
+    func displaySpan(endDayNumber: Int, earliestDayNumber: Int? = nil) -> String {
+        let start = CivilDate.fromDayNumber(startDayNumber(endDayNumber: endDayNumber, earliestDayNumber: earliestDayNumber))
         let end = CivilDate.fromDayNumber(endDayNumber)
+        return Self.rangeLabel(start: start, end: end)
+    }
+
+    static func rangeLabel(start: CivilDate, end: CivilDate) -> String {
+        if start == end {
+            return start.monthDayYear
+        }
         let startText = start.year == end.year
             ? start.shortMonthDay
             : start.monthDayYear
         return "\(startText) – \(end.monthDayYear)"
     }
+}
+
+enum ChartGranularity: String, Sendable {
+    case day
+    case month
+    case year
+
+    var noun: String { rawValue }
+    var pluralNoun: String { rawValue + "s" }
+    var titleAdjective: String {
+        switch self {
+        case .day: return "Daily"
+        case .month: return "Monthly"
+        case .year: return "Yearly"
+        }
+    }
+}
+
+/// One chart slot. Daily ranges have one bucket per day; long All Time spans
+/// aggregate calendar months or years while preserving exact milliseconds.
+struct ChartBucket: Sendable, Equatable {
+    let key: String
+    let isoStart: String
+    let isoEnd: String
+    let shortLabel: String
+    let weekdayLabel: String
+    let tooltipLabel: String
+    let milliseconds: Int64
+    let minutes: Int
+    let topArtist: String?
+    let topArtistMilliseconds: Int64
+    let topArtistMinutes: Int
+    let artistCount: Int
+    let hasUnknownArtist: Bool
+}
+
+struct UnassignedArtistStat: Sendable, Equatable {
+    static let displayName = "Unassigned artist"
+    static let explanation = "Recorded playback with no artist attribution. It counts toward total time and genre shares, but is not a ranked artist or unique artist. Click to filter; Esc or Show All clears."
+
+    let index: Int
+    let milliseconds: Int64
+    let minutes: Int
+    let share: Double
+    let activeDays: Int
 }
 
 struct DailyPoint: Sendable, Equatable {

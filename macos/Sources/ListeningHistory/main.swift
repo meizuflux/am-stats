@@ -42,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
-        // Time Range menu (window also handles Cmd+1/2/3 directly)
+        // Time Range menu (window also handles Cmd+1/2/3/4 directly)
         let rangeMenuItem = NSMenuItem()
         let rangeMenu = NSMenu(title: "Time Range")
 
@@ -52,6 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item30.target = self
         let item90 = NSMenuItem(title: "Last 90 Days", action: #selector(select90Days), keyEquivalent: "3")
         item90.target = self
+        let itemAll = NSMenuItem(title: "All Time", action: #selector(selectAllTime), keyEquivalent: "4")
+        itemAll.target = self
         let resetItem = NSMenuItem(title: "Reset View", action: #selector(resetView), keyEquivalent: "0")
         resetItem.target = self
         resetItem.isEnabled = false
@@ -60,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rangeMenu.addItem(item7)
         rangeMenu.addItem(item30)
         rangeMenu.addItem(item90)
+        rangeMenu.addItem(itemAll)
         rangeMenu.addItem(.separator())
         rangeMenu.addItem(resetItem)
         rangeMenuItem.submenu = rangeMenu
@@ -79,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func select7Days() { windowController?.setRange(.days7) }
     @objc private func select30Days() { windowController?.setRange(.days30) }
     @objc private func select90Days() { windowController?.setRange(.days90) }
+    @objc private func selectAllTime() { windowController?.setRange(.allTime) }
     @objc private func resetView() { windowController?.resetView() }
 }
 
@@ -134,7 +138,11 @@ if options.verify {
     let t7 = store.computeTotalMilliseconds(for: .days7)
     let t30 = store.computeTotalMilliseconds(for: .days30)
     let t90 = store.computeTotalMilliseconds(for: .days90)
+    let tAll = store.computeTotalMilliseconds(for: .allTime)
     let snapshot = store.snapshot
+    let thirtyDaySnapshot = snapshot
+    store.setRange(.allTime)
+    let allTimeSnapshot = store.snapshot
     let ok = (engine != nil)
     // Deliberately report only counts, durations, and capability flags — never
     // artist/genre names or other snapshot contents.
@@ -146,19 +154,28 @@ if options.verify {
         "totalsMilliseconds": [
             "days7": NSNumber(value: t7),
             "days30": NSNumber(value: t30),
-            "days90": NSNumber(value: t90)
+            "days90": NSNumber(value: t90),
+            "allTime": NSNumber(value: tAll)
         ],
         "totalsMinutes": [
             "days7": store.computeTotalMinutes(for: .days7),
             "days30": store.computeTotalMinutes(for: .days30),
-            "days90": store.computeTotalMinutes(for: .days90)
+            "days90": store.computeTotalMinutes(for: .days90),
+            "allTime": store.computeTotalMinutes(for: .allTime)
         ],
-        "uniqueArtists30d": snapshot.windowUniqueArtistsCount,
-        "rankedArtistRows30d": snapshot.totalRankedArtistCount,
-        "visibleArtistRows30d": snapshot.visibleArtists.count,
-        "genreBuckets30d": snapshot.totalGenreCount,
-        "visibleGenreRows30d": snapshot.genreBreakdown.count,
-        "hasOtherBucket30d": snapshot.genreBreakdown.contains(where: \.isOther),
+        "allTimeDays": allTimeSnapshot.dayCount,
+        "allTimeActiveDays": allTimeSnapshot.activeDaysCount,
+        "allTimeChartBuckets": allTimeSnapshot.chartBuckets.count,
+        "allTimeChartGranularity": allTimeSnapshot.chartGranularity.rawValue,
+        "uniqueArtists30d": thirtyDaySnapshot.windowUniqueArtistsCount,
+        "rankedArtistRows30d": thirtyDaySnapshot.totalRankedArtistCount,
+        "visibleArtistRows30d": thirtyDaySnapshot.visibleArtists.count,
+        "unassignedArtistMilliseconds30d": NSNumber(value: thirtyDaySnapshot.unassignedArtist?.milliseconds ?? 0),
+        "unassignedArtistMinutes30d": thirtyDaySnapshot.unassignedArtist?.minutes ?? 0,
+        "hasUnassignedArtist30d": thirtyDaySnapshot.unassignedArtist != nil,
+        "genreBuckets30d": thirtyDaySnapshot.totalGenreCount,
+        "visibleGenreRows30d": thirtyDaySnapshot.genreBreakdown.count,
+        "hasOtherBucket30d": thirtyDaySnapshot.genreBreakdown.contains(where: \.isOther),
         "metalDevice": engine?.device.name ?? "UNAVAILABLE",
         "shaderSource": engine?.librarySourceKind ?? "UNAVAILABLE"
     ]

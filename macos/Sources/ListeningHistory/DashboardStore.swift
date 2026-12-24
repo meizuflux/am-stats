@@ -163,6 +163,9 @@ enum ListeningDataLoader {
 struct DashboardSnapshot: Sendable {
     let endDateISO: String
     let endDayNumber: Int
+    let windowStartDayNumber: Int
+    let dayCount: Int
+    let dateSpanLabel: String
     let range: TimeRange
     let selectedArtist: String?
     let selectedArtistIndex: Int?
@@ -185,7 +188,11 @@ struct DashboardSnapshot: Sendable {
     let maxDailyMilliseconds: Int64
     let maxDailyMinutes: Int
     let yAxisUpperBound: Double
+    let chartBuckets: [ChartBucket]
+    let chartGranularity: ChartGranularity
+    let chartAverageMinutes: Double
     let rankedArtists: [ArtistStat]
+    let unassignedArtist: UnassignedArtistStat?
     let visibleArtists: [ArtistStat]
     let totalRankedArtistCount: Int
     let maxVisibleArtists: Int
@@ -212,6 +219,8 @@ final class DashboardStore {
     let artistPrimaryGenreIndex: [Int]
     let endDate: CivilDate
     let endDayNumber: Int
+    let allTimeStartDayNumber: Int
+    let allTimeDayCount: Int
     let sourcePath: String?
     let loadError: String?
 
@@ -271,7 +280,7 @@ final class DashboardStore {
             guard let name = normalizedAttribution(raw) else {
                 if let existing = unknownArtistIndex { return existing }
                 let idx = artists.count
-                artists.append("Unknown artist")
+                artists.append(UnassignedArtistStat.displayName)
                 artistUnknown.append(true)
                 artistGenreTotals.append([:])
                 unknownArtistIndex = idx
@@ -320,6 +329,16 @@ final class DashboardStore {
             return best?.key ?? 0
         }
 
+        let maxDaysAgo = indexed.reduce(0) { partial, entry in
+            entry.daysAgo >= 0 ? max(partial, entry.daysAgo) : partial
+        }
+        let allTimeStart = endDay - maxDaysAgo
+        let allTimeCount = maxDaysAgo + 1
+        let cacheCount = max(allTimeCount, 90)
+        let metadataCache = (0..<cacheCount).map {
+            CivilDate.fromDayNumber(endDay - $0)
+        }
+
         self.entries = indexed
         self.artistNames = artists
         self.artistIsUnknown = artistUnknown
@@ -327,9 +346,9 @@ final class DashboardStore {
         self.genreIsUnknown = genreUnknown
         self.artistPrimaryGenreIndex = primaryGenres
         self.artistIndexByName = artistMap
-        self.dayMetadataCache = (0..<TimeRange.maxDayCount).map {
-            CivilDate.fromDayNumber(endDay - $0)
-        }
+        self.allTimeStartDayNumber = allTimeStart
+        self.allTimeDayCount = allTimeCount
+        self.dayMetadataCache = metadataCache
 
         let initialSnapshot = Self.buildSnapshot(
             entries: indexed,
@@ -341,7 +360,9 @@ final class DashboardStore {
             artistIndexByName: artistMap,
             endDate: endDate,
             endDayNumber: endDay,
-            dayMetadataCache: (0..<TimeRange.maxDayCount).map { CivilDate.fromDayNumber(endDay - $0) },
+            allTimeStartDayNumber: allTimeStart,
+            allTimeDayCount: allTimeCount,
+            dayMetadataCache: metadataCache,
             range: .days30,
             selectedArtistIndex: nil
         )
@@ -381,8 +402,9 @@ final class DashboardStore {
 
         // Clear the selected artist if they have zero recorded time in the new window.
         if let artist = selectedArtistIndex {
+            let count = windowDayCount(for: range)
             let present = entries.contains {
-                $0.daysAgo >= 0 && $0.daysAgo < range.dayCount && $0.artistIndex == artist
+                $0.daysAgo >= 0 && $0.daysAgo < count && $0.artistIndex == artist
             }
             if !present {
                 selectedArtistIndex = nil
@@ -423,8 +445,12 @@ final class DashboardStore {
         return true
     }
 
+    func windowDayCount(for range: TimeRange) -> Int {
+        range.isAllTime ? allTimeDayCount : range.dayCount
+    }
+
     func computeTotalMilliseconds(for range: TimeRange) -> Int64 {
-        let count = range.dayCount
+        let count = windowDayCount(for: range)
         var total: Int64 = 0
         for entry in entries where entry.daysAgo >= 0 && entry.daysAgo < count {
             total += entry.milliseconds
@@ -447,6 +473,8 @@ final class DashboardStore {
             artistIndexByName: artistIndexByName,
             endDate: endDate,
             endDayNumber: endDayNumber,
+            allTimeStartDayNumber: allTimeStartDayNumber,
+            allTimeDayCount: allTimeDayCount,
             dayMetadataCache: dayMetadataCache,
             range: selectedRange,
             selectedArtistIndex: selectedArtistIndex
@@ -463,11 +491,14 @@ final class DashboardStore {
         artistIndexByName: [String: Int],
         endDate: CivilDate,
         endDayNumber: Int,
+        allTimeStartDayNumber: Int,
+        allTimeDayCount: Int,
         dayMetadataCache: [CivilDate],
         range: TimeRange,
         selectedArtistIndex: Int?
     ) -> DashboardSnapshot {
-        let dayCount = range.dayCount
+        let dayCount = range.isAllTime ? allTimeDayCount : range.dayCount
+        let startDayNumber = range.startDayNumber(endDayNumber: endDayNumber, earliestDayNumber: allTimeStartDayNumber)
         let artistCount = artistNames.count
         let genreCount = genreNames.count
         let activeSelectedIndex = selectedArtistIndex.flatMap { $0 >= 0 && $0 < artistCount ? $0 : nil }
@@ -563,12 +594,12 @@ final class DashboardStore {
             }
         }
 
-        // Ranked artists: full window, including the unknown-attribution bucket so its
-        // time is filterable. Unknown is never counted as a unique artist.
+        // Ranked artists: known artists only. The unassigned bucket is reported
+        // separately and is never ranked as a person or counted as a unique artist.
         let windowDenom = Double(max(windowTotalMilliseconds, 1))
         var artistOrder: [Int] = []
         artistOrder.reserveCapacity(artistCount)
-        for idx in 0..<artistCount where windowArtistMilliseconds[idx] > 0 {
+        for idx in 0..<artistCount where windowArtistMilliseconds[idx] > 0 && !artistIsUnknown[idx] {
             artistOrder.append(idx)
         }
         artistOrder.sort { lhs, rhs in
@@ -581,15 +612,13 @@ final class DashboardStore {
         var ranked: [ArtistStat] = []
         ranked.reserveCapacity(artistOrder.count)
         var selectedRank: Int?
-        var selectedGenre: String?
-        var selectedIsUnknown = false
+        let selectedGenre: String? = activeSelectedIndex.map { genreNames[artistPrimaryGenreIndex[$0]] }
+        let selectedIsUnknown = activeSelectedIndex.map { artistIsUnknown[$0] } ?? false
         for (pos, idx) in artistOrder.enumerated() {
             let rank = pos + 1
             let genreName = genreNames[artistPrimaryGenreIndex[idx]]
             if activeSelectedIndex == idx {
                 selectedRank = rank
-                selectedGenre = genreName
-                selectedIsUnknown = artistIsUnknown[idx]
             }
             let ms = windowArtistMilliseconds[idx]
             ranked.append(ArtistStat(
@@ -604,6 +633,19 @@ final class DashboardStore {
                 isUnknown: artistIsUnknown[idx]
             ))
         }
+
+        let unassignedArtist: UnassignedArtistStat? = {
+            guard let unknownIndex = artistIsUnknown.firstIndex(of: true),
+                  windowArtistMilliseconds[unknownIndex] > 0 else { return nil }
+            let ms = windowArtistMilliseconds[unknownIndex]
+            return UnassignedArtistStat(
+                index: unknownIndex,
+                milliseconds: ms,
+                minutes: FormatSupport.roundedMinutes(milliseconds: ms),
+                share: Double(ms) / (windowTotalMilliseconds > 0 ? Double(windowTotalMilliseconds) : 1),
+                activeDays: windowArtistActiveDays[unknownIndex]
+            )
+        }()
 
         let windowUniqueArtists = ranked.reduce(0) { $0 + ($1.isUnknown ? 0 : 1) }
         let windowGenreCount = (0..<genreCount).reduce(0) { partial, idx in
@@ -714,9 +756,132 @@ final class DashboardStore {
         let maxDailyMinutes = FormatSupport.roundedMinutes(milliseconds: maxDailyMilliseconds)
         let maxArtistMilliseconds = ranked.first?.milliseconds ?? 0
 
+        // Adaptive chart buckets: daily up to 120 days, calendar months up to
+        // about three years, calendar years beyond that. Daily peaks above stay
+        // computed from real daily data regardless of chart granularity.
+        let chartGranularity: ChartGranularity
+        if !range.isAllTime || dayCount <= 120 {
+            chartGranularity = .day
+        } else if dayCount <= 3 * 366 {
+            chartGranularity = .month
+        } else {
+            chartGranularity = .year
+        }
+
+        let chartBuckets: [ChartBucket]
+        if chartGranularity == .day {
+            chartBuckets = series.map { point in
+                ChartBucket(
+                    key: point.isoDay,
+                    isoStart: point.isoDay,
+                    isoEnd: point.isoDay,
+                    shortLabel: point.shortLabel,
+                    weekdayLabel: point.weekdayLabel,
+                    tooltipLabel: point.tooltipLabel,
+                    milliseconds: point.milliseconds,
+                    minutes: point.minutes,
+                    topArtist: point.topArtist,
+                    topArtistMilliseconds: point.topArtistMilliseconds,
+                    topArtistMinutes: point.topArtistMinutes,
+                    artistCount: point.artistCount,
+                    hasUnknownArtist: point.hasUnknownArtist
+                )
+            }
+        } else {
+            struct BucketAccumulator {
+                let key: String
+                let startCivil: CivilDate
+                var endCivil: CivilDate
+                var milliseconds: Int64 = 0
+                var perArtist: [Int: Int64] = [:]
+            }
+            var accumulators: [BucketAccumulator] = []
+            accumulators.reserveCapacity(chartGranularity == .month ? dayCount / 28 + 2 : dayCount / 365 + 2)
+            for slot in 0..<dayCount {
+                let daysAgo = (dayCount - 1) - slot
+                let civil = dayMetadataCache[daysAgo]
+                let key = chartGranularity == .month
+                    ? String(format: "%04d-%02d", civil.year, civil.month)
+                    : String(format: "%04d", civil.year)
+                if var last = accumulators.last, last.key == key {
+                    last.endCivil = civil
+                    last.milliseconds += dailyMilliseconds[slot]
+                    for (aIdx, ms) in dailyPerArtist[slot] {
+                        last.perArtist[aIdx, default: 0] += ms
+                    }
+                    accumulators[accumulators.count - 1] = last
+                } else {
+                    var acc = BucketAccumulator(key: key, startCivil: civil, endCivil: civil)
+                    acc.milliseconds = dailyMilliseconds[slot]
+                    acc.perArtist = dailyPerArtist[slot]
+                    accumulators.append(acc)
+                }
+            }
+            let spansMultipleYears = accumulators.first?.startCivil.year != accumulators.last?.endCivil.year
+            chartBuckets = accumulators.map { acc in
+                var topIdx = -1
+                var topMs: Int64 = 0
+                var attributedCount = 0
+                var hasUnknown = false
+                for (aIdx, ms) in acc.perArtist where ms > 0 {
+                    if artistIsUnknown[aIdx] {
+                        hasUnknown = true
+                    } else {
+                        attributedCount += 1
+                    }
+                    if ms > topMs || (ms == topMs && topIdx >= 0 && artistNames[aIdx] < artistNames[topIdx]) {
+                        topMs = ms
+                        topIdx = aIdx
+                    }
+                }
+                let shortLabel: String
+                switch chartGranularity {
+                case .day:
+                    shortLabel = ""
+                case .month:
+                    let monthName = CivilDate.monthNames[acc.startCivil.month - 1]
+                    shortLabel = spansMultipleYears
+                        ? "\(monthName) ’\(String(format: "%02d", acc.startCivil.year % 100))"
+                        : monthName
+                case .year:
+                    shortLabel = acc.key
+                }
+                return ChartBucket(
+                    key: acc.key,
+                    isoStart: acc.startCivil.isoString,
+                    isoEnd: acc.endCivil.isoString,
+                    shortLabel: shortLabel,
+                    weekdayLabel: shortLabel,
+                    tooltipLabel: TimeRange.rangeLabel(start: acc.startCivil, end: acc.endCivil),
+                    milliseconds: acc.milliseconds,
+                    minutes: FormatSupport.roundedMinutes(milliseconds: acc.milliseconds),
+                    topArtist: topIdx >= 0 ? artistNames[topIdx] : nil,
+                    topArtistMilliseconds: topMs,
+                    topArtistMinutes: FormatSupport.roundedMinutes(milliseconds: topMs),
+                    artistCount: attributedCount,
+                    hasUnknownArtist: hasUnknown
+                )
+            }
+        }
+
+        let chartAverageMinutes: Double
+        if chartGranularity == .day {
+            chartAverageMinutes = dailyAverageMinutes
+        } else {
+            chartAverageMinutes = chartBuckets.isEmpty
+                ? 0
+                : (Double(filteredTotalMilliseconds) / 60_000.0) / Double(chartBuckets.count)
+        }
+        let maxChartMilliseconds = chartBuckets.map(\.milliseconds).max() ?? 0
+        let maxChartMinutes = FormatSupport.roundedMinutes(milliseconds: maxChartMilliseconds)
+        let yAxisUpperBound = niceYAxisUpperBound(max(Double(maxChartMinutes), chartAverageMinutes))
+
         return DashboardSnapshot(
             endDateISO: endDate.isoString,
             endDayNumber: endDayNumber,
+            windowStartDayNumber: startDayNumber,
+            dayCount: dayCount,
+            dateSpanLabel: range.displaySpan(endDayNumber: endDayNumber, earliestDayNumber: allTimeStartDayNumber),
             range: range,
             selectedArtist: activeSelectedIndex.map { artistNames[$0] },
             selectedArtistIndex: activeSelectedIndex,
@@ -740,8 +905,12 @@ final class DashboardStore {
             dailySeries: series,
             maxDailyMilliseconds: maxDailyMilliseconds,
             maxDailyMinutes: maxDailyMinutes,
-            yAxisUpperBound: niceYAxisUpperBound(max(Double(maxDailyMinutes), dailyAverageMinutes)),
+            yAxisUpperBound: yAxisUpperBound,
+            chartBuckets: chartBuckets,
+            chartGranularity: chartGranularity,
+            chartAverageMinutes: chartAverageMinutes,
             rankedArtists: ranked,
+            unassignedArtist: unassignedArtist,
             visibleArtists: visibleArtists,
             totalRankedArtistCount: ranked.count,
             maxVisibleArtists: maxVisibleArtists,

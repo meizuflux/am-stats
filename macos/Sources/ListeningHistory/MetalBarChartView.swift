@@ -13,8 +13,9 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     private var barBuffer: MTLBuffer?
     private var barCapacity = 0
 
-    private var series: [DailyPoint] = []
+    private var series: [ChartBucket] = []
     private var range: TimeRange = .days30
+    private var granularity: ChartGranularity = .day
     private var selectedArtist: String?
     private var dailyAverage: Double = 0
     private var yAxisUpperBound: Double = 100
@@ -111,14 +112,16 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     }
 
     func update(
-        series: [DailyPoint],
+        series: [ChartBucket],
         range: TimeRange,
+        granularity: ChartGranularity,
         selectedArtist: String?,
         dailyAverage: Double,
         yAxisUpperBound: Double
     ) {
         self.series = series
         self.range = range
+        self.granularity = granularity
         self.selectedArtist = selectedArtist
         self.dailyAverage = dailyAverage
         self.yAxisUpperBound = max(yAxisUpperBound, 10)
@@ -170,9 +173,20 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
               point.y <= rect.maxY else {
             return nil
         }
-        let step = rect.width / CGFloat(series.count)
-        let idx = Int((point.x - rect.minX) / step)
-        return max(0, min(series.count - 1, idx))
+        return Self.bucketIndex(
+            atX: point.x,
+            minX: rect.minX,
+            width: rect.width,
+            count: series.count
+        )
+    }
+
+    /// Maps a horizontal plot coordinate to the hovered bucket slot.
+    static func bucketIndex(atX x: CGFloat, minX: CGFloat, width: CGFloat, count: Int) -> Int? {
+        guard count > 0, width > 0, x >= minX, x <= minX + width else { return nil }
+        let step = width / CGFloat(count)
+        let idx = Int((x - minX) / step)
+        return max(0, min(count - 1, idx))
     }
 
     // MARK: - Native Crisp Axis Labels
@@ -206,14 +220,31 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
     private func xTickIndices() -> [Int] {
         guard !series.isEmpty else { return [] }
-        switch range {
-        case .days7:
-            return Array(0..<series.count)
-        case .days30:
-            return uniqueIndices([0, 5, 11, 17, 23, series.count - 1])
-        case .days90:
-            return uniqueIndices([0, 18, 36, 54, 72, series.count - 1])
+        if granularity == .day {
+            switch range {
+            case .days7:
+                return Array(0..<series.count)
+            case .days30:
+                return uniqueIndices([0, 5, 11, 17, 23, series.count - 1])
+            case .days90:
+                return uniqueIndices([0, 18, 36, 54, 72, series.count - 1])
+            case .allTime:
+                return evenlySpacedIndices(target: 6)
+            }
         }
+        return evenlySpacedIndices(target: 6)
+    }
+
+    private func evenlySpacedIndices(target: Int) -> [Int] {
+        let count = series.count
+        guard count > 0 else { return [] }
+        guard count > target, target > 1 else { return Array(0..<count) }
+        var result: [Int] = []
+        for step in 0..<target {
+            let idx = Int((Double(step) * Double(count - 1) / Double(target - 1)).rounded())
+            result.append(idx)
+        }
+        return uniqueIndices(result)
     }
 
     private func uniqueIndices(_ indices: [Int]) -> [Int] {
@@ -239,7 +270,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         xTickLabels.removeAll(keepingCapacity: true)
         for idx in xTickIndices() {
             let pt = series[idx]
-            let text = (range == .days7) ? pt.weekdayLabel : pt.shortLabel
+            let text = (granularity == .day && range == .days7) ? pt.weekdayLabel : pt.shortLabel
             let label = NSTextField(labelWithString: text)
             label.font = FontSupport.system(size: 10.5, weight: .medium)
             label.textColor = Theme.textTertiary
@@ -273,10 +304,10 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let centerX = rect.minX + (CGFloat(dataIdx) + 0.5) * slotWidth
             let size = label.frame.size
             let x: CGFloat
-            if range != .days7 && i == 0 {
+            if !(granularity == .day && range == .days7) && i == 0 {
                 x = rect.minX
                 label.alignment = .left
-            } else if range != .days7 && i == xIndices.count - 1 {
+            } else if !(granularity == .day && range == .days7) && i == xIndices.count - 1 {
                 x = rect.maxX - size.width
                 label.alignment = .right
             } else {
@@ -409,15 +440,20 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
         if barCount > 0 && rect.width > 0 && rect.height > 0 {
             let slotW = rect.width / CGFloat(barCount)
-            let ratio: CGFloat = {
+            let ratio: CGFloat
+            switch granularity {
+            case .month: ratio = 0.58
+            case .year: ratio = 0.42
+            case .day:
                 switch range {
-                case .days7: return 0.44
-                case .days30: return 0.68
-                case .days90: return 0.76
+                case .days7: ratio = 0.44
+                case .days30: ratio = 0.68
+                case .days90, .allTime: ratio = 0.76
                 }
-            }()
-            let barW = max(2.0, slotW * ratio)
-            let topRadius: Float = range == .days90 ? 2.5 : 4.0
+            }
+            let maxBarW: CGFloat = granularity == .day ? .greatestFiniteMagnitude : (granularity == .month ? 44 : 52)
+            let barW = min(maxBarW, max(2.0, slotW * ratio))
+            let topRadius: Float = (granularity == .day && range == .days90) ? 2.5 : (granularity == .day ? 4.0 : 3.5)
             let hasHover = hoveredIndex != nil
 
             let raspberryTop = Theme.simdColor(hex: 0xC81E56, alpha: 1.0)
@@ -542,7 +578,7 @@ private final class BarTooltipView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(point: DailyPoint, selectedArtist: String?) {
+    func configure(point: ChartBucket, selectedArtist: String?) {
         dateLabel.stringValue = point.tooltipLabel
 
         if point.milliseconds == 0 {
@@ -569,12 +605,14 @@ private final class BarTooltipView: NSView {
             topArtistLabel.stringValue = "Top: \(topName) · \(FormatSupport.formatMinutesShort(milliseconds: point.topArtistMilliseconds))"
             detailLabel.isHidden = false
             let attributed = "\(point.artistCount) artist\(point.artistCount == 1 ? "" : "s")"
+            let activity = point.isoStart == point.isoEnd ? "played" : "active"
             if point.hasUnknownArtist {
-                detailLabel.stringValue = point.artistCount > 0 ? "\(attributed) + unknown" : "Unknown attribution only"
+                detailLabel.stringValue = point.artistCount > 0 ? "\(attributed) + unassigned" : "Unassigned attribution only"
             } else {
-                detailLabel.stringValue = "\(attributed) played"
+                detailLabel.stringValue = "\(attributed) \(activity)"
             }
-            preferredSize = CGSize(width: 210, height: 92)
+            let measured = (point.tooltipLabel as NSString).size(withAttributes: [.font: dateLabel.font as Any]).width
+            preferredSize = CGSize(width: max(210, min(286, ceil(measured) + 26)), height: 92)
         }
 
         layoutChildren()

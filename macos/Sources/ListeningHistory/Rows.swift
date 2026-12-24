@@ -253,6 +253,237 @@ final class ArtistRowControl: NSControl {
     }
 }
 
+// MARK: - Unassigned Artist Bucket Row (distinct from ranked people, still filterable)
+
+final class UnassignedArtistRowControl: NSControl {
+    private var stat: UnassignedArtistStat?
+    private var ratio: Double = 0
+    private var isSelected = false
+    private var hasAnySelection = false
+    private var onClick: ((Int) -> Void)?
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
+
+    private let rankLabel = NSTextField(labelWithString: "—")
+    private let nameLabel = NSTextField(labelWithString: UnassignedArtistStat.displayName)
+    private let tagLabel = NSTextField(labelWithString: "No artist attribution")
+    private let activeDaysLabel = NSTextField(labelWithString: "")
+    private let checkLabel = NSTextField(labelWithString: "✓")
+    private let durationLabel = NSTextField(labelWithString: "")
+    private let shareLabel = NSTextField(labelWithString: "")
+    private let barTrack = NSView()
+    private let barFill = NSView()
+    private var barFillWidthConstraint: NSLayoutConstraint?
+
+    init() {
+        super.init(frame: .zero)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1.0
+        setAccessibilityRole(.button)
+        toolTip = UnassignedArtistStat.explanation
+
+        rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .semibold)
+        rankLabel.alignment = .right
+        rankLabel.textColor = Theme.textTertiary
+        rankLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        nameLabel.font = FontSupport.system(size: 12.5, weight: .semibold)
+        nameLabel.textColor = Theme.textSecondary
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        tagLabel.font = FontSupport.system(size: 10.5, weight: .medium)
+        tagLabel.textColor = Theme.textTertiary
+        tagLabel.lineBreakMode = .byTruncatingTail
+        tagLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        checkLabel.font = FontSupport.system(size: 11, weight: .bold)
+        checkLabel.textColor = Theme.raspberry
+        checkLabel.isHidden = true
+        checkLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        activeDaysLabel.font = FontSupport.monospacedDigit(size: 10.5, weight: .regular)
+        activeDaysLabel.textColor = Theme.textTertiary
+        activeDaysLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        barTrack.wantsLayer = true
+        barTrack.layer?.cornerRadius = 2.75
+        barTrack.translatesAutoresizingMaskIntoConstraints = false
+
+        barFill.wantsLayer = true
+        barFill.layer?.cornerRadius = 2.75
+        barFill.layer?.backgroundColor = NSColor(hex: 0x8E878F).cgColor
+        barFill.translatesAutoresizingMaskIntoConstraints = false
+        barTrack.addSubview(barFill)
+
+        durationLabel.font = FontSupport.monospacedDigit(size: 12, weight: .semibold)
+        durationLabel.alignment = .right
+        durationLabel.textColor = Theme.textSecondary
+        durationLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        shareLabel.font = FontSupport.monospacedDigit(size: 10.5, weight: .regular)
+        shareLabel.alignment = .right
+        shareLabel.textColor = Theme.textTertiary
+        shareLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        [rankLabel, nameLabel, tagLabel, checkLabel, activeDaysLabel, barTrack, durationLabel, shareLabel].forEach {
+            addSubview($0)
+        }
+
+        let fillWidth = barFill.widthAnchor.constraint(equalToConstant: 8)
+        barFillWidthConstraint = fillWidth
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 39),
+
+            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            rankLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+            rankLabel.widthAnchor.constraint(equalToConstant: 18),
+
+            nameLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 10),
+            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+
+            tagLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 7),
+            tagLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+            tagLabel.trailingAnchor.constraint(lessThanOrEqualTo: activeDaysLabel.leadingAnchor, constant: -6),
+
+            checkLabel.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 6),
+            checkLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+
+            activeDaysLabel.trailingAnchor.constraint(equalTo: barTrack.trailingAnchor),
+            activeDaysLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+
+            barTrack.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+            barTrack.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -12),
+            barTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            barTrack.heightAnchor.constraint(equalToConstant: 5.5),
+
+            barFill.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),
+            barFill.topAnchor.constraint(equalTo: barTrack.topAnchor),
+            barFill.bottomAnchor.constraint(equalTo: barTrack.bottomAnchor),
+            fillWidth,
+
+            durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            durationLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            durationLabel.widthAnchor.constraint(equalToConstant: 62),
+
+            shareLabel.trailingAnchor.constraint(equalTo: durationLabel.trailingAnchor),
+            shareLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            shareLabel.widthAnchor.constraint(equalToConstant: 50)
+        ])
+    }
+
+    func configure(
+        stat: UnassignedArtistStat,
+        ratio: Double,
+        isSelected: Bool,
+        hasAnySelection: Bool,
+        onClick: @escaping (Int) -> Void
+    ) {
+        self.stat = stat
+        self.ratio = max(0, min(1, ratio))
+        self.isSelected = isSelected
+        self.hasAnySelection = hasAnySelection
+        self.onClick = onClick
+
+        setAccessibilityLabel(
+            "\(UnassignedArtistStat.displayName) bucket, \(FormatSupport.formatMinutes(milliseconds: stat.milliseconds)), \(FormatSupport.formatWholePercent(stat.share)) of recorded time"
+        )
+        setAccessibilityHelp(UnassignedArtistStat.explanation)
+
+        tagLabel.isHidden = isSelected
+        checkLabel.isHidden = !isSelected
+        activeDaysLabel.stringValue = "\(stat.activeDays)d"
+        durationLabel.stringValue = FormatSupport.formatDuration(milliseconds: stat.milliseconds)
+        shareLabel.stringValue = FormatSupport.formatPercent(stat.share)
+        durationLabel.textColor = (hasAnySelection && !isSelected) ? Theme.textTertiary : Theme.textPrimary
+        nameLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textSecondary
+        rankLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textTertiary
+        barTrack.layer?.backgroundColor = (
+            isSelected ? Theme.raspberryBorder.withAlphaComponent(0.35) : Theme.surfaceSubtle
+        ).cgColor
+        barFill.layer?.backgroundColor = (
+            isSelected ? Theme.raspberry : NSColor(hex: 0x8E878F).withAlphaComponent(hasAnySelection ? 0.35 : 0.72)
+        ).cgColor
+        toolTip = isSelected
+            ? "Click to clear the unassigned artist filter. \(UnassignedArtistStat.explanation)"
+            : UnassignedArtistStat.explanation
+        updateBackground()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let trackW = barTrack.bounds.width
+        if trackW > 0 {
+            barFillWidthConstraint?.constant = max(6, trackW * CGFloat(ratio))
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateBackground()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateBackground()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let stat else { return }
+        onClick?(stat.index)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let stat else { return false }
+        onClick?(stat.index)
+        return true
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    private func updateBackground() {
+        if isSelected {
+            layer?.backgroundColor = Theme.raspberryTint.cgColor
+            layer?.borderColor = Theme.raspberryBorder.cgColor
+        } else if isHovered {
+            layer?.backgroundColor = Theme.surfaceHover.cgColor
+            layer?.borderColor = Theme.border.cgColor
+        } else {
+            layer?.backgroundColor = Theme.surfaceSubtle.withAlphaComponent(0.55).cgColor
+            layer?.borderColor = Theme.borderSubtle.cgColor
+        }
+    }
+}
+
 // MARK: - Genre Legend Row (reusable, bidirectional hover with Metal donut)
 
 final class GenreRowView: NSView {

@@ -37,6 +37,8 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(store.computeTotalMinutes(for: .days7), 90)
         XCTAssertEqual(store.computeTotalMinutes(for: .days30), 96)
         XCTAssertEqual(store.computeTotalMinutes(for: .days90), 107)
+        XCTAssertEqual(store.computeTotalMilliseconds(for: .allTime), 7_409_000)
+        XCTAssertEqual(store.computeTotalMinutes(for: .allTime), 123)
 
         let s = store.snapshot
         XCTAssertEqual(s.range, .days30)
@@ -107,21 +109,25 @@ final class DashboardStoreTests: XCTestCase {
         let s = store.snapshot
         XCTAssertEqual(s.windowUniqueArtistsCount, 14)
         XCTAssertEqual(s.uniqueArtistsCount, 14)
-        XCTAssertEqual(s.totalRankedArtistCount, 15) // 14 artists + unknown bucket
+        XCTAssertEqual(s.totalRankedArtistCount, 14) // unassigned bucket is not ranked as a person
+        XCTAssertEqual(s.rankedArtists.count, 14)
+        XCTAssertFalse(s.rankedArtists.contains { $0.isUnknown })
         XCTAssertEqual(s.windowGenreCount, 11) // unknown genre excluded from genre count
         XCTAssertEqual(s.totalGenreCount, 12) // 11 known genres + unknown genre
 
-        let unknownArtist = s.rankedArtists.first { $0.isUnknown }
-        XCTAssertEqual(unknownArtist?.name, "Unknown artist")
-        XCTAssertEqual(unknownArtist?.milliseconds, 1_800_000)
-        XCTAssertEqual(unknownArtist?.minutes, 30)
-        XCTAssertEqual(unknownArtist?.rank, 1)
-        // Unknown artist time is part of the window total.
-        XCTAssertTrue(s.totalMilliseconds > (s.rankedArtists.first?.milliseconds ?? 0))
-        XCTAssertEqual(s.rankedArtists.first?.name, "Unknown artist")
-        XCTAssertEqual(s.rankedArtists.first?.milliseconds, 1_800_000)
-        XCTAssertEqual(s.rankedArtists[1].name, "Artist 03")
-        XCTAssertEqual(s.rankedArtists[1].milliseconds, 1_200_000)
+        let unassigned = s.unassignedArtist
+        XCTAssertEqual(unassigned?.milliseconds, 1_800_000)
+        XCTAssertEqual(unassigned?.minutes, 30)
+        XCTAssertEqual(unassigned?.share ?? 0, 1_800_000.0 / 5_750_000.0, accuracy: 1e-12)
+        XCTAssertEqual(unassigned?.activeDays, 1)
+        // Unassigned time stays in the window total but is excluded from ranked artists.
+        XCTAssertEqual(s.totalMilliseconds, 5_750_000)
+        XCTAssertEqual(s.rankedArtists.reduce(Int64(0)) { $0 + $1.milliseconds }, 3_950_000)
+        XCTAssertEqual(s.rankedArtists.first?.name, "Artist 03")
+        XCTAssertEqual(s.rankedArtists.first?.milliseconds, 1_200_000)
+        XCTAssertEqual(s.rankedArtists.first?.rank, 1)
+        XCTAssertEqual(s.rankedArtists[1].name, "Artist 06")
+        XCTAssertEqual(s.rankedArtists[1].milliseconds, 480_000)
 
         // Unknown genre is retained explicitly with its time even when >8 genres.
         let unknownGenre = s.genreBreakdown.first { $0.isUnknown }
@@ -130,19 +136,21 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(unknownGenre?.minutes, 20)
         XCTAssertFalse(s.genreBreakdown.contains { $0.isOther && $0.isUnknown })
 
-        // Filter by unknown artist in 7d: time counts, unique artist count is zero.
+        // Filter by unassigned bucket in 7d: time counts, unique artist count is zero.
         store.setRange(.days7)
         let s7 = store.snapshot
-        XCTAssertEqual(s7.rankedArtists.first?.name, "Unknown artist")
+        XCTAssertEqual(s7.rankedArtists.first?.name, "Artist 03")
         XCTAssertEqual(s7.rankedArtists.first?.rank, 1)
         XCTAssertEqual(s7.windowUniqueArtistsCount, 13)
-        guard let unknownArtistIndex = s7.rankedArtists.first?.index else {
-            return XCTFail("Missing unknown artist bucket")
+        XCTAssertEqual(s7.unassignedArtist?.milliseconds, 1_800_000)
+        guard let unassignedIndex = s7.unassignedArtist?.index else {
+            return XCTFail("Missing unassigned artist bucket")
         }
-        store.toggleArtist(index: unknownArtistIndex)
+        store.toggleArtist(index: unassignedIndex)
         let filtered = store.snapshot
         XCTAssertTrue(filtered.selectedArtistIsUnknown)
-        XCTAssertEqual(filtered.selectedArtist, "Unknown artist")
+        XCTAssertEqual(filtered.selectedArtist, "Unassigned artist")
+        XCTAssertNil(filtered.selectedArtistRank)
         XCTAssertEqual(filtered.totalMilliseconds, 1_800_000)
         XCTAssertEqual(filtered.totalMinutes, 30)
         XCTAssertEqual(filtered.uniqueArtistsCount, 0)
@@ -158,12 +166,13 @@ final class DashboardStoreTests: XCTestCase {
 
         XCTAssertEqual(s.visibleArtists.count, 10)
         XCTAssertEqual(s.maxVisibleArtists, 10)
-        XCTAssertEqual(s.totalRankedArtistCount, 15)
+        XCTAssertEqual(s.totalRankedArtistCount, 14)
         XCTAssertEqual(s.visibleArtists.map(\.rank), Array(1...10))
         XCTAssertFalse(s.pinnedSelectedArtist)
-        XCTAssertEqual(s.visibleArtists[0].name, "Unknown artist")
-        XCTAssertEqual(s.visibleArtists[1].name, "Artist 03")
-        XCTAssertFalse(s.visibleArtists.contains { $0.name == "Artist 12" }) // rank 11 hidden
+        XCTAssertEqual(s.visibleArtists[0].name, "Artist 03")
+        XCTAssertEqual(s.visibleArtists[1].name, "Artist 06")
+        XCTAssertEqual(s.visibleArtists[9].name, "Artist 12")
+        XCTAssertFalse(s.visibleArtists.contains { $0.name == "Artist 02" }) // rank 11 hidden
 
         XCTAssertEqual(s.genreBreakdown.count, 8)
         XCTAssertEqual(s.totalGenreCount, 12)
@@ -180,14 +189,14 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(s.genreBreakdown.reduce(0.0) { $0 + $1.share }, 1.0, accuracy: 1e-9)
 
         // Selecting an artist beyond the top-10 cap pins it in the visible list.
-        guard let artist12Index = store.artistNames.firstIndex(of: "Artist 12") else {
+        guard let artist02Index = store.artistNames.firstIndex(of: "Artist 02") else {
             return XCTFail("Missing fixture artist")
         }
-        store.toggleArtist(index: artist12Index)
+        store.toggleArtist(index: artist02Index)
         let pinned = store.snapshot
         XCTAssertTrue(pinned.pinnedSelectedArtist)
         XCTAssertEqual(pinned.visibleArtists.count, 11)
-        XCTAssertEqual(pinned.visibleArtists.last?.name, "Artist 12")
+        XCTAssertEqual(pinned.visibleArtists.last?.name, "Artist 02")
         XCTAssertEqual(pinned.visibleArtists.last?.rank, 11)
     }
 
@@ -204,7 +213,7 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(s.totalMilliseconds, 1_200_000)
         XCTAssertEqual(s.uniqueArtistsCount, 1)
         XCTAssertEqual(s.windowUniqueArtistsCount, 14)
-        XCTAssertEqual(s.selectedArtistRank, 2)
+        XCTAssertEqual(s.selectedArtistRank, 1)
         XCTAssertEqual(s.selectedArtistShareOfWindow, 1_200_000.0 / 5_750_000.0, accuracy: 1e-12)
         XCTAssertEqual(s.genreBreakdown.count, 1)
         XCTAssertEqual(s.genreBreakdown.first?.name, "Unknown genre")
@@ -267,11 +276,15 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(DashboardShortcuts.resolve(keyEquivalent: "1", modifiers: [.command]), .range(.days7))
         XCTAssertEqual(DashboardShortcuts.resolve(keyEquivalent: "2", modifiers: [.command]), .range(.days30))
         XCTAssertEqual(DashboardShortcuts.resolve(keyEquivalent: "3", modifiers: [.command]), .range(.days90))
+        XCTAssertEqual(DashboardShortcuts.resolve(keyEquivalent: "4", modifiers: [.command]), .range(.allTime))
         XCTAssertEqual(DashboardShortcuts.resolve(keyEquivalent: "0", modifiers: [.command]), .reset)
         XCTAssertNil(DashboardShortcuts.resolve(keyEquivalent: "1", modifiers: []))
         XCTAssertNil(DashboardShortcuts.resolve(keyEquivalent: "1", modifiers: [.command, .shift]))
         XCTAssertNil(DashboardShortcuts.resolve(keyEquivalent: "1", modifiers: [.option]))
-        XCTAssertNil(DashboardShortcuts.resolve(keyEquivalent: "4", modifiers: [.command]))
+        XCTAssertNil(DashboardShortcuts.resolve(keyEquivalent: "4", modifiers: [.command, .shift]))
+        XCTAssertEqual(TimeRange.allCases.map(\.label), ["7 Days", "30 Days", "90 Days", "All Time"])
+        XCTAssertEqual(TimeRange.allTime.shortLabel, "ALL")
+        XCTAssertTrue(TimeRange.allTime.isAllTime)
     }
 
     // MARK: - Loader failure modes & missing-data instructions
@@ -352,6 +365,227 @@ final class DashboardStoreTests: XCTestCase {
             XCTAssertEqual(s.peakDay?.milliseconds, 0)
             XCTAssertEqual(s.dailySeries.count, 30)
             XCTAssertEqual(s.selectedArtistShareOfWindow, 0)
+
+            store.setRange(.allTime)
+            let allTime = store.snapshot
+            XCTAssertEqual(allTime.dayCount, 1)
+            XCTAssertEqual(allTime.dateSpanLabel, "Mar 15, 2024")
+            XCTAssertEqual(allTime.chartGranularity, .day)
+            XCTAssertEqual(allTime.chartBuckets.count, 1)
+            XCTAssertEqual(allTime.chartBuckets.first?.milliseconds, 0)
+            XCTAssertNil(allTime.unassignedArtist)
         }
+    }
+
+    // MARK: - All Time bounds, adaptive chart buckets, unassigned bucket
+
+    func testAllTimeUsesActualSnapshotBoundsAndPreservesDailyPeaks() {
+        let store = fixtureStore()
+        XCTAssertEqual(TimeRange.allCases.firstIndex(of: .allTime), 3)
+
+        XCTAssertEqual(
+            TimeRange.allTime.displaySpan(
+                endDayNumber: store.endDayNumber,
+                earliestDayNumber: store.allTimeStartDayNumber
+            ),
+            "Dec 16, 2023 – Mar 15, 2024"
+        )
+        XCTAssertEqual(
+            TimeRange.allTime.dayCount(
+                endDayNumber: store.endDayNumber,
+                earliestDayNumber: store.allTimeStartDayNumber
+            ),
+            91
+        )
+        // The fixed relative ranges are unchanged by All Time bounds.
+        XCTAssertEqual(TimeRange.days90.displaySpan(endDayNumber: store.endDayNumber), "Dec 17, 2023 – Mar 15, 2024")
+
+        XCTAssertTrue(store.setRange(.allTime))
+        let s = store.snapshot
+        XCTAssertEqual(s.range, .allTime)
+        XCTAssertEqual(s.dayCount, 91)
+        XCTAssertEqual(s.dateSpanLabel, "Dec 16, 2023 – Mar 15, 2024")
+        XCTAssertEqual(s.totalMilliseconds, 7_409_000)
+        XCTAssertEqual(s.totalMinutes, 123)
+        XCTAssertEqual(s.dailySeries.count, 91)
+        XCTAssertEqual(s.dailySeries.first?.isoDay, "2023-12-16")
+        XCTAssertEqual(s.dailySeries.last?.isoDay, "2024-03-15")
+        XCTAssertEqual(s.activeDaysCount, 8)
+        // Peak stays the best real day, even for long All Time spans.
+        XCTAssertEqual(s.peakDay?.isoDay, "2024-03-15")
+        XCTAssertEqual(s.peakDay?.milliseconds, 3_080_000)
+        XCTAssertEqual(s.dailyAverageMilliseconds, 7_409_000.0 / 91.0, accuracy: 1e-6)
+
+        // 91 days is still readable as daily bars, one bucket per actual day.
+        XCTAssertEqual(s.chartGranularity, .day)
+        XCTAssertEqual(s.chartBuckets.count, 91)
+        XCTAssertEqual(s.chartBuckets.map(\.milliseconds).reduce(Int64(0), +), s.totalMilliseconds)
+        XCTAssertEqual(s.chartBuckets.first?.tooltipLabel, "Sat, Dec 16, 2023")
+        XCTAssertEqual(s.chartBuckets.last?.tooltipLabel, "Fri, Mar 15, 2024")
+        XCTAssertEqual(s.chartBuckets.last?.milliseconds, 3_080_000)
+        XCTAssertEqual(s.chartBuckets.last?.minutes, 51)
+        XCTAssertEqual(s.chartBuckets.last?.topArtist, "Unassigned artist")
+        XCTAssertEqual(s.chartBuckets.last?.artistCount, 3)
+        XCTAssertEqual(s.chartBuckets.last?.hasUnknownArtist, true)
+        XCTAssertEqual(s.chartAverageMinutes, (7_409_000.0 / 60_000.0) / 91.0, accuracy: 1e-12)
+
+        // Unknown belongs to unassigned, not the ranked people.
+        XCTAssertEqual(s.totalRankedArtistCount, 14)
+        XCTAssertEqual(s.rankedArtists.first?.name, "Artist 03")
+        XCTAssertEqual(s.rankedArtists.first?.milliseconds, 1_800_000)
+        XCTAssertEqual(s.rankedArtists.first?.rank, 1)
+        XCTAssertEqual(s.rankedArtists[1].name, "Artist 01")
+        XCTAssertEqual(s.rankedArtists[1].milliseconds, 1_099_000)
+        XCTAssertFalse(s.rankedArtists.contains { $0.isUnknown })
+        XCTAssertEqual(s.unassignedArtist?.milliseconds, 1_800_000)
+        XCTAssertEqual(s.unassignedArtist?.minutes, 30)
+        XCTAssertEqual(s.unassignedArtist?.share ?? 0, 1_800_000.0 / 7_409_000.0, accuracy: 1e-12)
+
+        // Filtering unassigned time across all history keeps totals honest.
+        guard let unassignedIndex = s.unassignedArtist?.index else {
+            return XCTFail("Missing unassigned bucket")
+        }
+        store.toggleArtist(index: unassignedIndex)
+        let filtered = store.snapshot
+        XCTAssertTrue(filtered.selectedArtistIsUnknown)
+        XCTAssertEqual(filtered.selectedArtist, "Unassigned artist")
+        XCTAssertNil(filtered.selectedArtistRank)
+        XCTAssertEqual(filtered.totalMilliseconds, 1_800_000)
+        XCTAssertEqual(filtered.uniqueArtistsCount, 0)
+        XCTAssertEqual(filtered.dayCount, 91)
+        XCTAssertEqual(filtered.activeDaysCount, 1)
+        XCTAssertEqual(filtered.peakDay?.isoDay, "2024-03-15")
+        XCTAssertEqual(filtered.peakDay?.milliseconds, 1_800_000)
+        XCTAssertEqual(filtered.chartBuckets.map(\.milliseconds).reduce(Int64(0), +), 1_800_000)
+
+        // Reset returns to the unchanged 30-day default.
+        XCTAssertTrue(store.reset())
+        XCTAssertEqual(store.snapshot.range, .days30)
+        XCTAssertEqual(store.snapshot.totalMilliseconds, 5_750_000)
+    }
+
+    func testAllTimeAdaptiveMonthAndYearBucketsKeepTotalsAndHoverLabels() throws {
+        let monthJSON = """
+        {
+          "schemaVersion": 1,
+          "endDate": "2024-03-15",
+          "rows": [
+            {"date": "2023-01-10", "artist": "A", "genre": "G", "milliseconds": 60000},
+            {"date": "2023-01-20", "artist": "B", "genre": "G", "milliseconds": 120000},
+            {"date": "2023-02-05", "artist": null, "genre": "G", "milliseconds": 60000},
+            {"date": "2024-03-15", "artist": "A", "genre": "G", "milliseconds": 180000}
+          ]
+        }
+        """
+        try withTemporaryJSON(monthJSON) { path in
+            let store = DashboardStore.load(path: path)
+            XCTAssertNil(store.loadError)
+            store.setRange(.allTime)
+            let s = store.snapshot
+            let expectedDays = CivilDate.parseISO("2024-03-15")!.dayNumber
+                - CivilDate.parseISO("2023-01-10")!.dayNumber + 1
+            XCTAssertEqual(s.dayCount, expectedDays)
+            XCTAssertGreaterThan(s.dayCount, 120)
+            XCTAssertEqual(s.dailySeries.count, expectedDays)
+            XCTAssertEqual(s.totalMilliseconds, 420_000)
+
+            XCTAssertEqual(s.chartGranularity, .month)
+            XCTAssertEqual(s.chartBuckets.count, 15) // Jan 2023 ... Mar 2024
+            XCTAssertEqual(s.chartBuckets.first?.key, "2023-01")
+            XCTAssertEqual(s.chartBuckets.last?.key, "2024-03")
+            XCTAssertEqual(s.chartBuckets.map(\.milliseconds).reduce(Int64(0), +), s.totalMilliseconds)
+
+            let jan = s.chartBuckets[0]
+            XCTAssertEqual(jan.isoStart, "2023-01-10")
+            XCTAssertEqual(jan.isoEnd, "2023-01-31")
+            XCTAssertEqual(jan.tooltipLabel, "Jan 10 – Jan 31, 2023")
+            XCTAssertEqual(jan.milliseconds, 180_000)
+            XCTAssertEqual(jan.minutes, 3)
+            XCTAssertEqual(jan.topArtist, "B")
+            XCTAssertEqual(jan.artistCount, 2)
+            XCTAssertEqual(jan.hasUnknownArtist, false)
+            XCTAssertTrue(jan.shortLabel.contains("Jan"))
+
+            let feb = s.chartBuckets[1]
+            XCTAssertEqual(feb.tooltipLabel, "Feb 1 – Feb 28, 2023")
+            XCTAssertEqual(feb.milliseconds, 60_000)
+            XCTAssertEqual(feb.minutes, 1)
+            XCTAssertEqual(feb.topArtist, "Unassigned artist")
+            XCTAssertEqual(feb.artistCount, 0)
+            XCTAssertEqual(feb.hasUnknownArtist, true)
+            XCTAssertEqual(s.chartBuckets[2].milliseconds, 0) // sparse empty month still shown
+
+            let mar = s.chartBuckets.last!
+            XCTAssertEqual(mar.isoStart, "2024-03-01")
+            XCTAssertEqual(mar.isoEnd, "2024-03-15")
+            XCTAssertEqual(mar.tooltipLabel, "Mar 1 – Mar 15, 2024")
+            XCTAssertEqual(mar.milliseconds, 180_000)
+            XCTAssertEqual(mar.topArtist, "A")
+            XCTAssertEqual(mar.artistCount, 1)
+            XCTAssertEqual(s.peakDay?.isoDay, "2024-03-15")
+            XCTAssertEqual(s.activeDaysCount, 4)
+            XCTAssertEqual(s.chartAverageMinutes, 7.0 / 15.0, accuracy: 1e-12)
+        }
+
+        let yearJSON = """
+        {
+          "schemaVersion": 1,
+          "endDate": "2024-03-15",
+          "rows": [
+            {"date": "2018-06-01", "artist": "A", "genre": "G", "milliseconds": 60000},
+            {"date": "2020-01-01", "artist": "A", "genre": "G", "milliseconds": 120000},
+            {"date": "2023-05-05", "artist": "B", "genre": "G", "milliseconds": 180000},
+            {"date": "2024-03-15", "artist": null, "genre": "G", "milliseconds": 60000}
+          ]
+        }
+        """
+        try withTemporaryJSON(yearJSON) { path in
+            let store = DashboardStore.load(path: path)
+            XCTAssertNil(store.loadError)
+            store.setRange(.allTime)
+            let s = store.snapshot
+            XCTAssertEqual(s.chartGranularity, .year)
+            XCTAssertEqual(s.chartBuckets.map(\.key), ["2018", "2019", "2020", "2021", "2022", "2023", "2024"])
+            XCTAssertEqual(s.chartBuckets.map(\.shortLabel), ["2018", "2019", "2020", "2021", "2022", "2023", "2024"])
+            XCTAssertEqual(s.chartBuckets.map(\.milliseconds).reduce(Int64(0), +), s.totalMilliseconds)
+            XCTAssertEqual(s.totalMilliseconds, 420_000)
+
+            let first = s.chartBuckets[0]
+            XCTAssertEqual(first.isoStart, "2018-06-01")
+            XCTAssertEqual(first.isoEnd, "2018-12-31")
+            XCTAssertEqual(first.tooltipLabel, "Jun 1 – Dec 31, 2018")
+            XCTAssertEqual(first.milliseconds, 60_000)
+
+            let emptyYear = s.chartBuckets[1]
+            XCTAssertEqual(emptyYear.tooltipLabel, "Jan 1 – Dec 31, 2019")
+            XCTAssertEqual(emptyYear.milliseconds, 0)
+            XCTAssertEqual(emptyYear.minutes, 0)
+            XCTAssertNil(emptyYear.topArtist)
+            XCTAssertEqual(emptyYear.artistCount, 0)
+
+            let last = s.chartBuckets.last!
+            XCTAssertEqual(last.isoStart, "2024-01-01")
+            XCTAssertEqual(last.isoEnd, "2024-03-15")
+            XCTAssertEqual(last.tooltipLabel, "Jan 1 – Mar 15, 2024")
+            XCTAssertEqual(last.topArtist, "Unassigned artist")
+            XCTAssertEqual(last.hasUnknownArtist, true)
+            XCTAssertEqual(last.artistCount, 0)
+            XCTAssertEqual(s.peakDay?.isoDay, "2023-05-05")
+            XCTAssertEqual(s.chartAverageMinutes, 1.0, accuracy: 1e-12)
+        }
+    }
+
+    @MainActor
+    func testChartBucketHitTestingMapsHoverToBuckets() {
+        // 7 buckets across x = 100...380 (40 px per bucket).
+        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 100, minX: 100, width: 280, count: 7), 0)
+        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 139.9, minX: 100, width: 280, count: 7), 0)
+        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 140, minX: 100, width: 280, count: 7), 1)
+        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 300, minX: 100, width: 280, count: 7), 5)
+        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 380, minX: 100, width: 280, count: 7), 6)
+        XCTAssertNil(MetalBarChartView.bucketIndex(atX: 99.9, minX: 100, width: 280, count: 7))
+        XCTAssertNil(MetalBarChartView.bucketIndex(atX: 380.1, minX: 100, width: 280, count: 7))
+        XCTAssertNil(MetalBarChartView.bucketIndex(atX: 120, minX: 100, width: 280, count: 0))
+        XCTAssertNil(MetalBarChartView.bucketIndex(atX: 120, minX: 100, width: 0, count: 7))
     }
 }
