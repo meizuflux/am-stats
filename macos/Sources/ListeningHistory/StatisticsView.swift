@@ -491,6 +491,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     let summaryCard = StatisticsSummaryCard()
     let artistsCard = StatisticsRankCardView()
     let songsCard = StatisticsRankCardView()
+    let songExplorer: SongExplorerView
     let periodPositionLabel = NSTextField(labelWithString: "")
     let rankingCountLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(labelWithString: "Statistics")
@@ -498,11 +499,15 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     let cardsRow = NSView()
     private let contentStack = NSStackView()
 
-    init(archive: StatisticsArchive?, sourcePath: String?) {
+    init(archive: StatisticsArchive?, sourcePath: String?, songsArchive: SongsArchive? = nil) {
         let normalized = archive.flatMap { StatisticsArchive.normalized($0) }
         self.archive = normalized
         self.sourcePath = sourcePath
         let ordered = normalized?.periods ?? []
+        self.songExplorer = SongExplorerView(
+            archive: songsArchive ?? SongsArchive.load(beside: sourcePath),
+            sourcePath: sourcePath
+        )
 
         if ordered.isEmpty {
             let title: String
@@ -763,7 +768,8 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         contentStack.alignment = .leading
         contentStack.spacing = 18
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        for view in [headerRow, periodBar, summaryCard, rankingsRow, cardsRow] as [NSView] {
+        songExplorer.translatesAutoresizingMaskIntoConstraints = false
+        for view in [headerRow, periodBar, summaryCard, rankingsRow, cardsRow, songExplorer] as [NSView] {
             contentStack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
