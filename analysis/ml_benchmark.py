@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Deterministic next-track evaluation harness for local ml models.
+
+Only aggregate metrics are written. Personal listening rows, track keys, and
+session identifiers never appear in stdout or the JSON report.
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import json
+import math
+import os
+import tempfile
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Protocol
+
+from ml_contract import Listen
+
+TRAIN_FRACTION = 0.70
+VALIDATION_FRACTION = 0.15
+CUTOFF = 10
+SCHEMA_VERSION = 1
+DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent / "local"
+
+
+class Model(Protocol):
+    def fit(self, train: list[Listen]) -> None: ...
+
+    def recommend(self, prefix: list[Listen], *, k: int) -> list[str]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SplitResult:
+    train: tuple[Listen, ...]
+    validation: tuple[Listen, ...]
+    test: tuple[Listen, ...]
+    input_events: int
+    purged_crossing_sessions: int
+    purged_crossing_events: int
+    purged_training_overlap_events: int
+    purged_validation_overlap_events: int
+
+
+@dataclass(frozen=True, slots=True)
+class Query:
+    session: int
+    prefix: tuple[Listen, ...]
+    target: Listen
+
+
+def _chrono_key(item: Listen) -> tuple[Any, ...]:
+    return (
+        item.start_ms,
+        item.end_ms,
+        item.session,
+        item.track,
+        item.duration_ms,
+        bool(item.autoplay),
+        bool(item.shuffle),
+    )
+
+
+def _overlap_starts(intervals: Iterable[Listen]) -> tuple[list[int], list[int]]:
+    positive = sorted(
+        (item for item in intervals if item.end_ms > item.start_ms),
+        key=lambda item: item.start_ms,
+    )
+    starts: list[int] = []
+    prefix_max_end: list[int] = []
+    running: int | None = None
+    for item in positive:
+        starts.append(item.start_ms)
+        running = item.end_ms if running is None else max(running, item.end_ms)
+        prefix_max_end.append(running)
+    return starts, prefix_max_end
+
+
+def _overlaps(index: tuple[list[int], list[int]], item: Listen) -> bool:
+    if item.end_ms <= item.start_ms:
+        return False
+    starts, prefix_max_end = index
+    if not starts:
+        return False
+    upto = bisect.bisect_left(starts, item.end_ms)
+    return upto > 0 and prefix_max_end[upto - 1] > item.start_ms
+
+
+def split_listens(listens: Iterable[Listen]) -> SplitResult:
+    """Chronological 70/15/15 quantile split with leakage purges."""
+    items = list(listens)
+    indexed = sorted(
+        enumerate(items),
+        key=lambda pair: (_chrono_key(pair[1]), pair[0]),
+    )
+    total = len(indexed)
+    cut_train = int(total * TRAIN_FRACTION)
+    cut_validation = int(total * (TRAIN_FRACTION + VALIDATION_FRACTION))
+
+    initial: dict[str, list[Listen]] = {"train": [], "validation": [], "test": []}
+    session_labels: dict[int, set[str]] = defaultdict(set)
+    for position, (_, item) in enumerate(indexed):
+        if position < cut_train:
+            label = "train"
+        elif position < cut_validation:
+            label = "validation"
+        else:
+            label = "test"
+        initial[label].append(item)
+        session_labels[item.session].add(label)
+
+    crossing = {
+        session for session, labels in session_labels.items() if len(labels) > 1
+    }
+    crossing_events = sum(
+        1 for item in items if item.session in crossing
+    )
+    train = [item for item in initial["train"] if item.session not in crossing]
+    validation = [
+        item for item in initial["validation"] if item.session not in crossing
+    ]
+    test = [item for item in initial["test"] if item.session not in crossing]
+
+    heldout_index = _overlap_starts(validation + test)
+    purged_train = [item for item in train if not _overlaps(heldout_index, item)]
+    purged_training_overlap_events = len(train) - len(purged_train)
+    train = purged_train
+
+    test_index = _overlap_starts(test)
+    kept_validation = [
+        item for item in validation if not _overlaps(test_index, item)
+    ]
+    purged_validation_overlap_events = len(validation) - len(kept_validation)
+    validation = kept_validation
+
+    train.sort(key=_chrono_key)
+    validation.sort(key=_chrono_key)
+    test.sort(key=_chrono_key)
+    return SplitResult(
+        train=tuple(train),
+        validation=tuple(validation),
+        test=tuple(test),
+        input_events=total,
+        purged_crossing_sessions=len(crossing),
+        purged_crossing_events=crossing_events,
+        purged_training_overlap_events=purged_training_overlap_events,
+        purged_validation_overlap_events=purged_validation_overlap_events,
+    )
+
+
+def build_queries(heldout: Iterable[Listen]) -> list[Query]:
+    """One query per eligible session: prefix is first play, target second."""
+    by_session: dict[int, list[Listen]] = defaultdict(list)
+    for item in heldout:
+        by_session[item.session].append(item)
+    queries: list[Query] = []
+    for session in sorted(by_session):
+        events = sorted(by_session[session], key=_chrono_key)
+        if len(events) < 2:
+            continue
+        queries.append(
+            Query(
+                session=session,
+                prefix=(events[0],),
+                target=events[1],
+            )
+        )
+    queries.sort(key=lambda query: (_chrono_key(query.target), query.session))
+    return queries
+
+
+def _clean_recommendations(
+    raw: Iterable[str] | None,
+    train_tracks: set[str],
+    cutoff: int,
+) -> list[str]:
+    if raw is None:
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for track in raw:
+        if track in seen or track not in train_tracks:
+            continue
+        seen.add(track)
+        cleaned.append(track)
+        if len(cleaned) >= cutoff:
+            break
+    return cleaned
+
+
+def _mean(values: list[float]) -> float:
+    return round(sum(values) / len(values), 6) if values else 0.0
+
+
+def _query_metrics(records: list[tuple[float, float, bool, bool]]) -> dict[str, Any]:
+    return {
+        "support": len(records),
+        "recall_at_10": _mean([record[0] for record in records]),
+        "ndcg_at_10": _mean([record[1] for record in records]),
+    }
+
+
+def _evaluate_ranker(
+    ranker: Model,
+    train: list[Listen],
+    train_tracks: set[str],
+    train_counts: Counter[str],
+    queries: list[Query],
+    cutoff: int,
+) -> dict[str, Any]:
+    ranker.fit(list(train))
+    total_train_plays = sum(train_counts.values())
+    records: list[tuple[float, float, bool, bool]] = []
+    recommended_union: set[str] = set()
+    novelty_values: list[float] = []
+    recommendation_count = 0
+
+    for query in queries:
+        recommendations = _clean_recommendations(
+            ranker.recommend(list(query.prefix), k=cutoff),
+            train_tracks,
+            cutoff,
+        )
+        recommendation_count += len(recommendations)
+        recommended_union.update(recommendations)
+        if total_train_plays > 0:
+            for track in recommendations:
+                probability = train_counts[track] / total_train_plays
+                value = -math.log2(probability)
+                novelty_values.append(0.0 if value == 0 else value)
+
+        target_track = query.target.track
+        rank = (
+            recommendations.index(target_track) + 1
+            if target_track in recommendations
+            else None
+        )
+        recall = 1.0 if rank is not None else 0.0
+        ndcg = 1.0 / math.log2(rank + 1) if rank is not None else 0.0
+        is_warm = target_track in train_tracks
+        autoplay_off = query.target.autoplay is False
+        records.append((recall, ndcg, is_warm, autoplay_off))
+
+    coverage = (
+        len(recommended_union) / len(train_tracks) if train_tracks else 0.0
+    )
+    result = _query_metrics(records)
+    result.update(
+        {
+            "cutoff": cutoff,
+            "catalog_coverage": round(coverage, 6),
+            "novelty": _mean(novelty_values),
+            "recommendation_count": recommendation_count,
+            "breakdowns": {
+                "warm": _query_metrics(
+                    [record for record in records if record[2]]
+                ),
+                "cold": _query_metrics(
+                    [record for record in records if not record[2]]
+                ),
+                "autoplay_off": _query_metrics(
+                    [record for record in records if record[3]]
+                ),
+            },
+        }
+    )
+    return result
+
+
+def evaluate(
+    rankers: dict[str, Model],
+    split: SplitResult,
+    *,
+    split_name: str,
+    cutoff: int = CUTOFF,
+) -> dict[str, Any]:
+    if split_name not in {"validation", "test"}:
+        raise ValueError("split must be 'validation' or 'test'")
+    train = list(split.train)
+    heldout = (
+        list(split.validation)
+        if split_name == "validation"
+        else list(split.test)
+    )
+    queries = build_queries(heldout)
+    train_tracks = {item.track for item in train}
+    train_counts = Counter(item.track for item in train)
+    warm_targets = sum(1 for q in queries if q.target.track in train_tracks)
+    autoplay_off_queries = sum(
+        1 for q in queries if q.target.autoplay is False
+    )
+
+    model_results: dict[str, Any] = {}
+    for name in sorted(rankers):
+        model_results[name] = _evaluate_ranker(
+            rankers[name],
+            train,
+            train_tracks,
+            train_counts,
+            queries,
+            cutoff,
+        )
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "split": split_name,
+        "cutoff": cutoff,
+        "counts": {
+            "input_events": split.input_events,
+            "train_events": len(split.train),
+            "validation_events": len(split.validation),
+            "test_events": len(split.test),
+            "purged_crossing_sessions": split.purged_crossing_sessions,
+            "purged_crossing_events": split.purged_crossing_events,
+            "purged_training_overlap_events": (
+                split.purged_training_overlap_events
+            ),
+            "purged_validation_overlap_events": (
+                split.purged_validation_overlap_events
+            ),
+            "train_catalog": len(train_tracks),
+            "train_sessions": len({item.session for item in train}),
+            "validation_sessions": len(
+                {item.session for item in split.validation}
+            ),
+            "test_sessions": len({item.session for item in split.test}),
+            "eligible_queries": len(queries),
+            "warm_targets": warm_targets,
+            "cold_targets": len(queries) - warm_targets,
+            "autoplay_off_queries": autoplay_off_queries,
+        },
+        "models": model_results,
+    }
+
+
+def _load_listens(root: Path) -> list[Listen]:
+    import ml_data
+
+    return list(ml_data.load(root))
+
+
+def load_rankers() -> dict[str, Model]:
+    import ml_baselines
+    import ml_vectors
+
+    return {
+        "Popularity": ml_baselines.Popularity(),
+        "Recency": ml_baselines.Recency(),
+        "SessionKNN": ml_baselines.SessionKNN(),
+        "PPMISVD": ml_vectors.PPMISVD(),
+        "EASE": ml_vectors.EASE(),
+    }
+
+
+def run_benchmark(
+    listens: Iterable[Listen],
+    *,
+    split: str = "validation",
+    rankers: dict[str, Model] | None = None,
+    cutoff: int = CUTOFF,
+) -> dict[str, Any]:
+    split_result = split_listens(listens)
+    return evaluate(
+        load_rankers() if rankers is None else rankers,
+        split_result,
+        split_name=split,
+        cutoff=cutoff,
+    )
+
+
+def default_output_path(split: str) -> Path:
+    return DEFAULT_OUTPUT_DIR / f"ml_benchmark_{split}.json"
+
+
+def write_report(report: dict[str, Any], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(report, sort_keys=True, indent=2) + "\n"
+    handle = tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    )
+    temp_path = Path(handle.name)
+    try:
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    except BaseException:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run deterministic next-track benchmark on local history."
+    )
+    parser.add_argument("--input", required=True, type=Path)
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="evaluate explicit final untouched test split instead of validation",
+    )
+    parser.add_argument("--output", type=Path, default=None)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    split_name = "test" if args.test else "validation"
+    listens = _load_listens(args.input)
+    report = run_benchmark(listens, split=split_name)
+    output = args.output or default_output_path(split_name)
+    write_report(report, output)
+
+    counts = report["counts"]
+    print(
+        f"split={split_name} cutoff={report['cutoff']} "
+        f"queries={counts['eligible_queries']} "
+        f"warm={counts['warm_targets']} cold={counts['cold_targets']} "
+        f"autoplay_off={counts['autoplay_off_queries']}"
+    )
+    print(
+        f"train_events={counts['train_events']} "
+        f"catalog={counts['train_catalog']} "
+        f"purged_crossing_sessions={counts['purged_crossing_sessions']} "
+        f"purged_overlaps={counts['purged_training_overlap_events'] + counts['purged_validation_overlap_events']}"
+    )
+    for name in sorted(report["models"]):
+        metrics = report["models"][name]
+        print(
+            f"{name}: recall@10={metrics['recall_at_10']:.6f} "
+            f"ndcg@10={metrics['ndcg_at_10']:.6f} "
+            f"coverage={metrics['catalog_coverage']:.6f} "
+            f"novelty={metrics['novelty']:.6f} support={metrics['support']}"
+        )
+    print(f"wrote {output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
