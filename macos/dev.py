@@ -1,0 +1,75 @@
+"""Watch app inputs and relaunch only our SwiftPM debug process."""
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parent
+DEFAULT = ROOT.parent / "analysis/local/dashboard.json"
+
+
+def inputs():
+    paths = [ROOT / "Package.swift", *sorted((ROOT / "Sources").rglob("*"))]
+    result = {}
+    for path in paths:
+        if path.name.startswith(".") or not path.is_file():
+            continue
+        try:
+            stat = path.stat()
+        except FileNotFoundError:  # editor replaced the file during a scan
+            continue
+        result[path] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+    return result
+
+
+def stop(app):
+    if app is not None and app.poll() is None:
+        app.terminate()
+        try:
+            app.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            app.kill()
+            app.wait()
+
+
+def watch(snapshot):
+    developer = Path("/Applications/Xcode.app/Contents/Developer")
+    if developer.is_dir():
+        os.environ.setdefault("DEVELOPER_DIR", str(developer))
+    app = previous = None
+    try:
+        while True:
+            current = inputs()
+            if current == previous:
+                time.sleep(0.35)
+                continue
+            time.sleep(0.2)
+            if current != inputs():
+                continue
+            previous = current
+            print("Building debug…", flush=True)
+            result = subprocess.run(["swift", "build", "-c", "debug"], cwd=ROOT)
+            if result.returncode:
+                print("Build failed. Waiting for edits.", flush=True)
+                continue
+            if current != inputs():
+                continue
+            stop(app)
+            app = subprocess.Popen([ROOT / ".build/debug/ListeningHistory", snapshot],
+                                   cwd=ROOT, start_new_session=True)
+            print(f"Running debug PID {app.pid}. Watching Sources and Package.swift. Ctrl-C stops.", flush=True)
+    finally:
+        stop(app)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    snapshot = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and sys.argv[1] else DEFAULT
+    if snapshot == DEFAULT and not snapshot.exists():
+        subprocess.run([sys.executable, "analysis/dashboard.py"], cwd=ROOT.parent, check=True)
+    try:
+        watch(snapshot)
+    except KeyboardInterrupt:
+        pass

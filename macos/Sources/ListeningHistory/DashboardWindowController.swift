@@ -253,12 +253,24 @@ final class DashboardWindowController: NSWindowController {
         ])
     }
 
+    @objc private func clearChartHover() {
+        barChartView.setHoveredIndex(nil)
+        donutChartView.setHoveredGenre(nil, notify: true)
+    }
+
     private func buildDashboardUI() {
         guard let content = window?.contentView else { return }
         content.wantsLayer = true
         content.layer?.backgroundColor = Theme.canvas.cgColor
 
+        scrollView.hasHorizontalScroller = false
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.verticalScrollElasticity = .automatic
         scrollView.hasVerticalScroller = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(clearChartHover),
+            name: NSScrollView.willStartLiveScrollNotification, object: scrollView
+        )
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder

@@ -91,9 +91,8 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = trackingArea {
-            removeTrackingArea(existing)
-        }
+        // AppKit keeps .inVisibleRect in sync while scrolling.
+        guard trackingArea == nil else { return }
         let area = NSTrackingArea(
             rect: bounds,
             options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],

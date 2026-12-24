@@ -8,6 +8,11 @@ set shell := ["fish", "-c"]
 default:
     @just --list
 
+# Watch Swift and Metal sources and restart the debug app on successful builds.
+[positional-arguments]
+dev snapshot="":
+    uv run --project analysis python macos/dev.py $argv
+
 # Launch the macOS app (builds the shared snapshot from temp/ first if missing).
 run *args:
     @if test -z '{{args}}'; and not test -e analysis/local/dashboard.json; uv run --project analysis python analysis/dashboard.py; end

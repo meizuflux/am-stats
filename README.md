@@ -20,6 +20,8 @@ just analyze               # regenerate history, library, and dashboard reports
 just dashboard             # regenerate analysis/local/dashboard.json only
 just history               # regenerate analysis/local/history.{json,md}
 just library               # regenerate analysis/local/library.{json,md}
+just dev                   # watch Swift, Metal, resources and Package.swift in debug mode
+just dev "/abs/path.json"  # use an existing snapshot instead
 just run                   # build/launch macos/run.command; generates dashboard if missing
 just run /abs/path.json    # launch with an explicit snapshot
 just verify                # run the real app --verify against analysis/local/dashboard.json

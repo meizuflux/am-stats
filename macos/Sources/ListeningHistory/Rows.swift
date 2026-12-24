@@ -201,9 +201,8 @@ final class ArtistRowControl: NSControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = trackingArea {
-            removeTrackingArea(existing)
-        }
+        // AppKit keeps .inVisibleRect in sync while scrolling.
+        guard trackingArea == nil else { return }
         let area = NSTrackingArea(
             rect: bounds,
             options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
@@ -432,9 +431,8 @@ final class UnassignedArtistRowControl: NSControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = trackingArea {
-            removeTrackingArea(existing)
-        }
+        // AppKit keeps .inVisibleRect in sync while scrolling.
+        guard trackingArea == nil else { return }
         let area = NSTrackingArea(
             rect: bounds,
             options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
@@ -614,9 +612,8 @@ final class GenreRowView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = trackingArea {
-            removeTrackingArea(existing)
-        }
+        // AppKit keeps .inVisibleRect in sync while scrolling.
+        guard trackingArea == nil else { return }
         let area = NSTrackingArea(
             rect: bounds,
             options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
