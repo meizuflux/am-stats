@@ -1,0 +1,17 @@
+# Swift Package Manager build products and caches
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+
+# Local app bundles and screenshots
+*.app
+smoke_artifacts/
+
+# Local/private snapshots (never commit personal listening data)
+*.local.json
+dashboard.local.json
+
+# macOS metadata
+.DS_Store

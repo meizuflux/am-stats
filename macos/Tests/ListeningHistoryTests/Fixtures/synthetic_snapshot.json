@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "endDate": "2024-03-15",
+  "rows": [
+    {
+      "date": "2023-12-16",
+      "artist": "Artist 01",
+      "genre": "Genre 01",
+      "milliseconds": 999000
+    },
+    {
+      "date": "2023-12-17",
+      "artist": "Artist 01",
+      "genre": "Genre 01",
+      "milliseconds": 60000
+    },
+    {
+      "date": "2024-02-14",
+      "artist": "Artist 03",
+      "genre": null,
+      "milliseconds": 600000
+    },
+    {
+      "date": "2024-02-15",
+      "artist": "Artist 02",
+      "genre": "Genre 02",
+      "milliseconds": 60000
+    },
+    {
+      "date": "2024-03-08",
+      "artist": "Artist 05",
+      "genre": "Genre 05",
+      "milliseconds": 300000
+    },
+    {
+      "date": "2024-03-09",
+      "artist": "Artist 04",
+      "genre": "Genre 04",
+      "milliseconds": 120000
+    },
+    {
+      "date": "2024-03-11",
+      "artist": "Artist 06",
+      "genre": "Genre 06",
+      "milliseconds": 480000
+    },
+    {
+      "date": "2024-03-11",
+      "artist": "Artist 07",
+      "genre": "Genre 07",
+      "milliseconds": 420000
+    },
+    {
+      "date": "2024-03-11",
+      "artist": "Artist 08",
+      "genre": "Genre 08",
+      "milliseconds": 360000
+    },
+    {
+      "date": "2024-03-11",
+      "artist": "Artist 09",
+      "genre": "Genre 09",
+      "milliseconds": 300000
+    },
+    {
+      "date": "2024-03-11",
+      "artist": "Artist 10",
+      "genre": "Genre 10",
+      "milliseconds": 240000
+    },
+    {
+      "date": "2024-03-11",
+      "artist": "Artist 11",
+      "genre": "Genre 11",
+      "milliseconds": 180000
+    },
+    {
+      "date": "2024-03-11",
+      "artist": "Artist 12",
+      "genre": "Genre 12",
+      "milliseconds": 120000
+    },
+    {
+      "date": "2024-03-11",
+      "artist": "Artist 13",
+      "genre": "Genre 06",
+      "milliseconds": 60000
+    },
+    {
+      "date": "2024-03-11",
+      "artist": "Artist 14",
+      "genre": "Genre 07",
+      "milliseconds": 30000
+    },
+    {
+      "date": "2024-03-15",
+      "artist": "Artist 01",
+      "genre": "Genre 01",
+      "milliseconds": 40000
+    },
+    {
+      "date": "2024-03-15",
+      "artist": "Artist 02",
+      "genre": "Genre 02",
+      "milliseconds": 40000
+    },
+    {
+      "date": "2024-03-15",
+      "artist": null,
+      "genre": "Genre 01",
+      "milliseconds": 1800000
+    },
+    {
+      "date": "2024-03-15",
+      "artist": "Artist 03",
+      "genre": null,
+      "milliseconds": 1200000
+    }
+  ]
+}

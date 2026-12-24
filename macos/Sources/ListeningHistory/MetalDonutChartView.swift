@@ -1,0 +1,253 @@
+import AppKit
+import Metal
+import MetalKit
+import simd
+
+/// On-demand Metal GPU analytical SDF donut chart with native crisp center readout.
+final class MetalDonutChartView: NSView, MTKViewDelegate {
+    let mtkView: MTKView
+    private let engine: MetalChartEngine?
+
+    private struct SegmentRange {
+        let key: String
+        let name: String
+        let start: Float
+        let end: Float
+    }
+
+    private var genres: [GenreStat] = []
+    private var totalMilliseconds: Int64 = 0
+    private(set) var hoveredGenreKey: String?
+
+    private var segmentRanges: [SegmentRange] = []
+    private var segmentBuffer: MTLBuffer?
+
+    private let centerTitleLabel = NSTextField(labelWithString: "TOTAL")
+    private let centerValueLabel = NSTextField(labelWithString: "0m")
+    private let centerSubLabel = NSTextField(labelWithString: "0 genres")
+    private var trackingArea: NSTrackingArea?
+
+    private(set) var drawCount = 0
+    var onHoverGenreChanged: ((String?) -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        self.engine = MetalChartEngine.shared
+        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        self.engine = MetalChartEngine.shared
+        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        wantsLayer = true
+        layer?.backgroundColor = Theme.surface.cgColor
+
+        mtkView.delegate = self
+        mtkView.isPaused = true
+        mtkView.enableSetNeedsDisplay = true
+        mtkView.colorPixelFormat = .bgra8Unorm
+        mtkView.framebufferOnly = true
+        mtkView.sampleCount = 1
+        mtkView.autoResizeDrawable = true
+        mtkView.clearColor = MTLClearColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+        mtkView.layer?.isOpaque = true
+        addSubview(mtkView)
+
+        centerTitleLabel.font = FontSupport.system(size: 10, weight: .semibold)
+        centerTitleLabel.textColor = Theme.textTertiary
+        centerTitleLabel.alignment = .center
+
+        centerValueLabel.font = FontSupport.monospacedDigit(size: 17.5, weight: .bold)
+        centerValueLabel.textColor = Theme.textPrimary
+        centerValueLabel.alignment = .center
+        centerValueLabel.lineBreakMode = .byClipping
+
+        centerSubLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        centerSubLabel.textColor = Theme.textSecondary
+        centerSubLabel.alignment = .center
+
+        [centerTitleLabel, centerValueLabel, centerSubLabel].forEach { addSubview($0) }
+    }
+
+    override func layout() {
+        super.layout()
+        mtkView.frame = bounds
+        let cx = bounds.midX
+        let cy = bounds.midY
+        let innerW = max(92, min(bounds.width, bounds.height) * 0.64)
+        centerTitleLabel.frame = CGRect(x: cx - innerW * 0.5, y: cy - 26, width: innerW, height: 14)
+        centerValueLabel.frame = CGRect(x: cx - innerW * 0.5, y: cy - 11, width: innerW, height: 22)
+        centerSubLabel.frame = CGRect(x: cx - innerW * 0.5, y: cy + 12, width: innerW, height: 15)
+        mtkView.setNeedsDisplay(mtkView.bounds)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    func update(genres: [GenreStat], totalMilliseconds: Int64) {
+        self.genres = genres
+        self.totalMilliseconds = totalMilliseconds
+        if let hoveredGenreKey, !genres.contains(where: { $0.key == hoveredGenreKey }) {
+            self.hoveredGenreKey = nil
+        }
+
+        var cursor: Float = 0
+        let twoPi: Float = .pi * 2
+        let sum = Float(max(genres.reduce(Int64(0)) { $0 + $1.milliseconds }, 1))
+        segmentRanges = genres.map { g in
+            let span = Float(g.milliseconds) / sum * twoPi
+            let start = cursor
+            let end = cursor + span
+            cursor = end
+            return SegmentRange(key: g.key, name: g.name, start: start, end: end)
+        }
+
+        updateCenterReadout()
+        mtkView.setNeedsDisplay(mtkView.bounds)
+    }
+
+    func setHoveredGenre(_ key: String?, notify: Bool = false) {
+        guard key != hoveredGenreKey else { return }
+        hoveredGenreKey = key
+        updateCenterReadout()
+        mtkView.setNeedsDisplay(mtkView.bounds)
+        if notify {
+            onHoverGenreChanged?(key)
+        }
+    }
+
+    func setHoveredGenreKey(_ key: String?, notify: Bool = false) {
+        setHoveredGenre(key, notify: notify)
+    }
+
+    func redrawNow() {
+        mtkView.draw()
+    }
+
+    private func updateCenterReadout() {
+        if let key = hoveredGenreKey, let g = genres.first(where: { $0.key == key }) {
+            centerTitleLabel.stringValue = g.name.uppercased()
+            centerTitleLabel.textColor = Theme.genreColor(forKey: g.key, name: g.name)
+            centerValueLabel.stringValue = FormatSupport.formatDuration(milliseconds: g.milliseconds)
+            centerSubLabel.stringValue = FormatSupport.formatPercent(g.share)
+        } else {
+            centerTitleLabel.stringValue = "TOTAL"
+            centerTitleLabel.textColor = Theme.textTertiary
+            centerValueLabel.stringValue = FormatSupport.formatDuration(milliseconds: totalMilliseconds)
+            centerSubLabel.stringValue = "\(genres.count) slice\(genres.count == 1 ? "" : "s")"
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let dx = Float(pt.x - bounds.midX)
+        let dy = Float(pt.y - bounds.midY)
+        let dist = sqrt(dx * dx + dy * dy)
+        let outerR = Float(min(bounds.width, bounds.height) * 0.45)
+        let innerR = outerR * 0.65
+
+        guard dist >= innerR - 4 && dist <= outerR + 4 else {
+            setHoveredGenre(nil, notify: true)
+            return
+        }
+
+        // Match shader angle convention: clockwise from 12 o'clock.
+        var angle = atan2(dx, -dy)
+        if angle < 0 { angle += Float.pi * 2 }
+
+        let hit = segmentRanges.first { angle >= $0.start && angle <= $0.end }?.key
+        setHoveredGenre(hit, notify: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        setHoveredGenre(nil, notify: true)
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        view.setNeedsDisplay(view.bounds)
+    }
+
+    func draw(in view: MTKView) {
+        guard let engine,
+              let descriptor = view.currentRenderPassDescriptor,
+              let drawable = view.currentDrawable,
+              let commandBuffer = engine.commandQueue.makeCommandBuffer(),
+              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else {
+            return
+        }
+
+        let vpW = Float(max(bounds.width, 1))
+        let vpH = Float(max(bounds.height, 1))
+        let outerR = min(vpW, vpH) * 0.45
+        let innerR = outerR * 0.65
+
+        var segments: [DonutSegment] = []
+        segments.reserveCapacity(segmentRanges.count)
+
+        let activeHover = hoveredGenreKey
+        for item in segmentRanges {
+            let dimmed = activeHover != nil && activeHover != item.key
+            segments.append(DonutSegment(
+                color: Theme.genreSIMD(forKey: item.key, name: item.name, alpha: dimmed ? 0.25 : 1.0),
+                angles: SIMD4<Float>(item.start, item.end, segmentRanges.count > 1 ? 3.5 : 0.0, 0.0)
+            ))
+        }
+
+        if !segments.isEmpty {
+            let byteCount = segments.count * MemoryLayout<DonutSegment>.stride
+            if segmentBuffer == nil || segmentBuffer!.length < byteCount {
+                segmentBuffer = engine.device.makeBuffer(
+                    length: max(byteCount, 16 * MemoryLayout<DonutSegment>.stride),
+                    options: .storageModeShared
+                )
+            }
+            if let sBuf = segmentBuffer {
+                segments.withUnsafeBytes { ptr in
+                    if let base = ptr.baseAddress {
+                        memcpy(sBuf.contents(), base, ptr.count)
+                    }
+                }
+                var uniforms = DonutUniforms(
+                    viewportSize: SIMD2<Float>(vpW, vpH),
+                    center: SIMD2<Float>(vpW * 0.5, vpH * 0.5),
+                    innerRadius: innerR,
+                    outerRadius: outerR,
+                    segmentCount: UInt32(segments.count),
+                    gapPixels: segments.count > 1 ? 3.0 : 0.0
+                )
+
+                encoder.setRenderPipelineState(engine.donutPipeline)
+                encoder.setVertexBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
+                encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
+                encoder.setFragmentBuffer(sBuf, offset: 0, index: 1)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+        }
+
+        encoder.endEncoding()
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+
+        drawCount += 1
+    }
+}

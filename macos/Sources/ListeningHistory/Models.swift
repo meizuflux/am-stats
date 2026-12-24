@@ -1,0 +1,250 @@
+import Foundation
+
+// MARK: - Snapshot JSON handoff
+
+/// Shared handoff at `analysis/local/dashboard.json`:
+/// schemaVersion == 1, endDate is the latest included local day (YYYY-MM-DD),
+/// rows are positive-millisecond aggregates grouped by (date, artist, genre).
+struct DashboardDocument: Codable, Sendable, Equatable {
+    let schemaVersion: Int
+    let endDate: String
+    let rows: [DashboardRow]
+}
+
+struct DashboardRow: Codable, Sendable, Equatable {
+    let date: String
+    let artist: String?
+    let genre: String?
+    let milliseconds: Int64
+}
+
+/// Pre-indexed compact record for fast day-window filtering.
+/// `milliseconds` is always kept as a positive integer so rounding happens only
+/// after aggregation (never per row).
+struct IndexedEntry: Sendable, Equatable {
+    let daysAgo: Int // relative to the snapshot's endDate; 0 = endDate
+    let artistIndex: Int
+    let genreIndex: Int
+    let milliseconds: Int64
+}
+
+enum TimeRange: Int, CaseIterable, Sendable {
+    case days7 = 7
+    case days30 = 30
+    case days90 = 90
+
+    static let maxDayCount = 90
+
+    var label: String { "\(rawValue) Days" }
+    var shortLabel: String { "\(rawValue)D" }
+    var dayCount: Int { rawValue }
+
+    func startDayNumber(endDayNumber: Int) -> Int {
+        endDayNumber - (dayCount - 1)
+    }
+
+    func displaySpan(endDayNumber: Int) -> String {
+        let start = CivilDate.fromDayNumber(startDayNumber(endDayNumber: endDayNumber))
+        let end = CivilDate.fromDayNumber(endDayNumber)
+        let startText = start.year == end.year
+            ? start.shortMonthDay
+            : start.monthDayYear
+        return "\(startText) – \(end.monthDayYear)"
+    }
+}
+
+struct DailyPoint: Sendable, Equatable {
+    let isoDay: String
+    let shortLabel: String
+    let weekdayLabel: String
+    let tooltipLabel: String
+    let milliseconds: Int64
+    let minutes: Int // rounded once from the day's aggregated milliseconds
+    let topArtist: String?
+    let topArtistMilliseconds: Int64
+    let topArtistMinutes: Int
+    let artistCount: Int // distinct attributed artists on this day (unknown excluded)
+    let hasUnknownArtist: Bool
+}
+
+struct ArtistStat: Sendable, Equatable {
+    let rank: Int
+    let index: Int
+    let name: String
+    let genre: String
+    let milliseconds: Int64
+    let minutes: Int // rounded once from the artist's aggregated milliseconds
+    let share: Double
+    let activeDays: Int
+    let isUnknown: Bool
+}
+
+struct GenreStat: Sendable, Equatable {
+    let index: Int
+    let key: String // stable hover/filter identity (never collides with "Other")
+    let name: String
+    let milliseconds: Int64
+    let minutes: Int // rounded once from the genre bucket's aggregated milliseconds
+    let share: Double
+    let windowMilliseconds: Int64
+    let windowMinutes: Int
+    let shareOfWindowGenre: Double
+    let isOther: Bool
+    let isUnknown: Bool
+    let memberCount: Int // 1 for ordinary genres; >1 for the aggregated Other bucket
+}
+
+struct CivilDate: Sendable, Equatable, Hashable {
+    let year: Int
+    let month: Int // 1...12
+    let day: Int   // 1...31
+
+    static let monthNames = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    ]
+    // Days since 1970-01-01 (Thursday = 4).
+    static let weekdayNames = [
+        "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"
+    ]
+
+    /// Howard Hinnant's proleptic Gregorian days-since-Unix-epoch algorithm.
+    /// Zero allocations, timezone-independent.
+    var dayNumber: Int {
+        let y = year - (month <= 2 ? 1 : 0)
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let m = month
+        let mp = m > 2 ? m - 3 : m + 9
+        let doy = (153 * mp + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
+    }
+
+    var isoString: String {
+        String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+    var shortMonthDay: String {
+        "\(Self.monthNames[month - 1]) \(day)"
+    }
+
+    var monthDayYear: String {
+        "\(Self.monthNames[month - 1]) \(day), \(year)"
+    }
+
+    var weekdayIndex: Int {
+        ((dayNumber % 7) + 7) % 7
+    }
+
+    var axisWeekdayLabel: String {
+        "\(Self.weekdayNames[weekdayIndex]) \(day)"
+    }
+
+    var tooltipLabel: String {
+        "\(Self.weekdayNames[weekdayIndex]), \(Self.monthNames[month - 1]) \(day), \(year)"
+    }
+
+    static func parseISO(_ string: String) -> CivilDate? {
+        let bytes = string.utf8
+        guard bytes.count == 10 else { return nil }
+        let arr = Array(bytes)
+        guard arr[4] == 45, arr[7] == 45 else { return nil }
+        func digit(_ b: UInt8) -> Int? {
+            b >= 48 && b <= 57 ? Int(b - 48) : nil
+        }
+        guard let y0 = digit(arr[0]), let y1 = digit(arr[1]),
+              let y2 = digit(arr[2]), let y3 = digit(arr[3]),
+              let m0 = digit(arr[5]), let m1 = digit(arr[6]),
+              let d0 = digit(arr[8]), let d1 = digit(arr[9]) else {
+            return nil
+        }
+        let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+        let month = m0 * 10 + m1
+        let day = d0 * 10 + d1
+        guard (1...12).contains(month), (1...31).contains(day) else { return nil }
+        let candidate = CivilDate(year: year, month: month, day: day)
+        // Round-trip rejects impossible civil dates such as 2024-02-30.
+        guard CivilDate.fromDayNumber(candidate.dayNumber) == candidate else { return nil }
+        return candidate
+    }
+
+    static func fromDayNumber(_ z: Int) -> CivilDate {
+        let shifted = z + 719_468
+        let era = (shifted >= 0 ? shifted : shifted - 146_096) / 146_097
+        let doe = shifted - era * 146_097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365
+        let y = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = mp < 10 ? mp + 3 : mp - 9
+        let year = y + (m <= 2 ? 1 : 0)
+        return CivilDate(year: year, month: m, day: d)
+    }
+}
+
+enum FormatSupport {
+    private static let integerFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = true
+        formatter.groupingSize = 3
+        formatter.locale = Locale(identifier: "en_US")
+        return formatter
+    }()
+
+    /// Rounds aggregated milliseconds to whole minutes exactly once.
+    static func roundedMinutes(milliseconds: Int64) -> Int {
+        guard milliseconds > 0 else { return 0 }
+        return Int((Double(milliseconds) / 60_000.0).rounded())
+    }
+
+    static func roundedMinutes(milliseconds: Double) -> Int {
+        guard milliseconds > 0 else { return 0 }
+        return Int((milliseconds / 60_000.0).rounded())
+    }
+
+    static func formatDuration(minutes: Int) -> String {
+        let safe = max(0, minutes)
+        let hours = safe / 60
+        let mins = safe % 60
+        if hours == 0 { return "\(mins)m" }
+        if mins == 0 { return "\(hours)h" }
+        return "\(hours)h \(mins)m"
+    }
+
+    static func formatDuration(milliseconds: Int64) -> String {
+        let mins = roundedMinutes(milliseconds: milliseconds)
+        if milliseconds > 0 && mins == 0 { return "<1m" }
+        return formatDuration(minutes: mins)
+    }
+
+    static func formatMinutes(_ minutes: Int) -> String {
+        let num = integerFormatter.string(from: NSNumber(value: minutes)) ?? "\(minutes)"
+        return "\(num) minutes"
+    }
+
+    static func formatMinutes(milliseconds: Int64) -> String {
+        formatMinutes(roundedMinutes(milliseconds: milliseconds))
+    }
+
+    static func formatMinutesShort(_ minutes: Int) -> String {
+        let num = integerFormatter.string(from: NSNumber(value: minutes)) ?? "\(minutes)"
+        return "\(num) min"
+    }
+
+    static func formatMinutesShort(milliseconds: Int64) -> String {
+        let mins = roundedMinutes(milliseconds: milliseconds)
+        if milliseconds > 0 && mins == 0 { return "<1 min" }
+        return formatMinutesShort(mins)
+    }
+
+    static func formatPercent(_ share: Double) -> String {
+        String(format: "%.1f%%", share * 100.0)
+    }
+
+    static func formatWholePercent(_ share: Double) -> String {
+        "\(Int((share * 100.0).rounded()))%"
+    }
+}

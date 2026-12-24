@@ -1,0 +1,775 @@
+import Foundation
+
+// MARK: - Loader (absolute path, schemaVersion 1, no bundled data)
+
+enum ListeningDataLoader {
+    enum LoadError: LocalizedError, Equatable {
+        case pathMissing
+        case pathNotAbsolute(String)
+        case fileMissing(String)
+        case unreadable(path: String, reason: String)
+        case invalidJSON(path: String, reason: String)
+        case unsupportedSchema(path: String, found: Int)
+        case invalidEndDate(path: String, raw: String)
+        case invalidRow(path: String, index: Int, reason: String)
+
+        var errorDescription: String? {
+            switch self {
+            case .pathMissing:
+                return """
+                No dashboard snapshot path was supplied.
+
+                This app bundles no listening data. Pass the absolute path of the shared handoff snapshot:
+                  run.command /absolute/path/to/analysis/local/dashboard.json
+                """
+            case .pathNotAbsolute(let path):
+                return """
+                The snapshot path must be absolute: "\(path)"
+
+                Example:
+                  run.command /absolute/path/to/analysis/local/dashboard.json
+                """
+            case .fileMissing(let path):
+                return """
+                Missing dashboard snapshot at:
+                \(path)
+
+                This app bundles no listening data. Generate the shared handoff at analysis/local/dashboard.json from your local Apple Music export (schemaVersion 1: endDate plus rows of date, artist, genre, milliseconds), or launch with another snapshot:
+                  macos/run.command /absolute/path/to/dashboard.json
+                """
+            case .unreadable(let path, let reason):
+                return """
+                Could not read the dashboard snapshot at:
+                \(path)
+
+                \(reason)
+                """
+            case .invalidJSON(let path, let reason):
+                return """
+                The dashboard snapshot at:
+                \(path)
+                is not valid schemaVersion 1 JSON.
+
+                \(reason)
+
+                Expected a UTF-8 JSON object with integer schemaVersion = 1, endDate (ISO YYYY-MM-DD), and rows containing date, nullable artist, nullable genre, and positive integer milliseconds.
+                """
+            case .unsupportedSchema(let path, let found):
+                return """
+                Unsupported dashboard snapshot schemaVersion \(found) at:
+                \(path)
+
+                This app supports schemaVersion 1 only. Regenerate the shared handoff at analysis/local/dashboard.json with schemaVersion 1.
+                """
+            case .invalidEndDate(let path, let raw):
+                return """
+                The dashboard snapshot at:
+                \(path)
+                has an invalid endDate: "\(raw)".
+
+                Expected endDate to be an ISO civil date in YYYY-MM-DD form representing the latest included local day.
+                """
+            case .invalidRow(let path, let index, let reason):
+                return """
+                The dashboard snapshot at:
+                \(path)
+                has an invalid row \(index + 1): \(reason)
+
+                Each row needs a valid ISO YYYY-MM-DD date, nullable string artist and genre, and a positive integer milliseconds value.
+                """
+            }
+        }
+    }
+
+    private struct Header: Decodable {
+        let schemaVersion: Int
+        let endDate: String
+    }
+
+    struct LoadedSnapshot: Sendable {
+        let document: DashboardDocument
+        let endDate: CivilDate
+        let url: URL
+    }
+
+    static func validateAbsolutePath(_ path: String) throws -> URL {
+        let trimmed = path
+        guard !trimmed.isEmpty else { throw LoadError.pathMissing }
+        guard (trimmed as NSString).isAbsolutePath else {
+            throw LoadError.pathNotAbsolute(trimmed)
+        }
+        return URL(fileURLWithPath: trimmed)
+    }
+
+    static func load(atPath path: String) throws -> LoadedSnapshot {
+        let url = try validateAbsolutePath(path)
+        let displayPath = url.path
+
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: displayPath, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            throw LoadError.fileMissing(displayPath)
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: url, options: .mappedIfSafe)
+        } catch {
+            throw LoadError.unreadable(path: displayPath, reason: error.localizedDescription)
+        }
+
+        let decoder = JSONDecoder()
+        let header: Header
+        do {
+            header = try decoder.decode(Header.self, from: data)
+        } catch {
+            throw LoadError.invalidJSON(path: displayPath, reason: error.localizedDescription)
+        }
+
+        guard header.schemaVersion == 1 else {
+            throw LoadError.unsupportedSchema(path: displayPath, found: header.schemaVersion)
+        }
+        guard let endDate = CivilDate.parseISO(header.endDate) else {
+            throw LoadError.invalidEndDate(path: displayPath, raw: header.endDate)
+        }
+
+        let document: DashboardDocument
+        do {
+            document = try decoder.decode(DashboardDocument.self, from: data)
+        } catch {
+            throw LoadError.invalidJSON(path: displayPath, reason: error.localizedDescription)
+        }
+
+        for (index, row) in document.rows.enumerated() {
+            guard CivilDate.parseISO(row.date) != nil else {
+                throw LoadError.invalidRow(path: displayPath, index: index, reason: "date is not a valid ISO YYYY-MM-DD civil date")
+            }
+            guard row.milliseconds > 0 else {
+                throw LoadError.invalidRow(path: displayPath, index: index, reason: "milliseconds must be a positive integer")
+            }
+            if let artist = row.artist, artist.contains(where: { $0.isNewline || $0 == "\u{0}" }) {
+                throw LoadError.invalidRow(path: displayPath, index: index, reason: "artist contains control characters")
+            }
+            if let genre = row.genre, genre.contains(where: { $0.isNewline || $0 == "\u{0}" }) {
+                throw LoadError.invalidRow(path: displayPath, index: index, reason: "genre contains control characters")
+            }
+        }
+
+        return LoadedSnapshot(document: document, endDate: endDate, url: url)
+    }
+}
+
+// MARK: - Snapshot value types
+
+struct DashboardSnapshot: Sendable {
+    let endDateISO: String
+    let endDayNumber: Int
+    let range: TimeRange
+    let selectedArtist: String?
+    let selectedArtistIndex: Int?
+    let selectedArtistIsUnknown: Bool
+    let windowTotalMilliseconds: Int64
+    let windowTotalMinutes: Int
+    let totalMilliseconds: Int64
+    let totalMinutes: Int
+    let windowUniqueArtistsCount: Int
+    let uniqueArtistsCount: Int
+    let windowGenreCount: Int
+    let selectedArtistShareOfWindow: Double
+    let selectedArtistRank: Int?
+    let selectedArtistGenre: String?
+    let dailyAverageMilliseconds: Double
+    let dailyAverageMinutes: Double
+    let activeDaysCount: Int
+    let peakDay: DailyPoint?
+    let dailySeries: [DailyPoint]
+    let maxDailyMilliseconds: Int64
+    let maxDailyMinutes: Int
+    let yAxisUpperBound: Double
+    let rankedArtists: [ArtistStat]
+    let visibleArtists: [ArtistStat]
+    let totalRankedArtistCount: Int
+    let maxVisibleArtists: Int
+    let pinnedSelectedArtist: Bool
+    let maxArtistMilliseconds: Int64
+    let maxArtistMinutes: Int
+    let genreBreakdown: [GenreStat]
+    let totalGenreCount: Int
+    let otherGenreMemberCount: Int
+    let topGenreName: String
+}
+
+// MARK: - Store
+
+final class DashboardStore {
+    static let maxVisibleArtists = 10
+    static let maxGenreSegments = 8
+
+    let entries: [IndexedEntry]
+    let artistNames: [String]
+    let artistIsUnknown: [Bool]
+    let genreNames: [String]
+    let genreIsUnknown: [Bool]
+    let artistPrimaryGenreIndex: [Int]
+    let endDate: CivilDate
+    let endDayNumber: Int
+    let sourcePath: String?
+    let loadError: String?
+
+    private let artistIndexByName: [String: Int]
+    private let dayMetadataCache: [CivilDate]
+
+    private(set) var selectedRange: TimeRange = .days30
+    private(set) var selectedArtistIndex: Int?
+    private(set) var snapshot: DashboardSnapshot
+
+    init(
+        rawRows: [DashboardRow],
+        endDate: CivilDate,
+        sourcePath: String? = nil,
+        loadError: String? = nil
+    ) {
+        self.sourcePath = sourcePath
+        self.loadError = loadError
+        self.endDate = endDate
+        self.endDayNumber = endDate.dayNumber
+
+        var artistMap: [String: Int] = [:]
+        var artists: [String] = []
+        var artistUnknown: [Bool] = []
+        var artistGenreTotals: [[Int: Int64]] = []
+        var unknownArtistIndex: Int?
+
+        var genreMap: [String: Int] = [:]
+        var genres: [String] = []
+        var genreUnknown: [Bool] = []
+        var unknownGenreIndex: Int?
+
+        func normalizedAttribution(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
+        func genreIndex(for raw: String?) -> Int {
+            guard let name = normalizedAttribution(raw) else {
+                if let existing = unknownGenreIndex { return existing }
+                let idx = genres.count
+                genres.append("Unknown genre")
+                genreUnknown.append(true)
+                unknownGenreIndex = idx
+                return idx
+            }
+            if let existing = genreMap[name] { return existing }
+            let idx = genres.count
+            genreMap[name] = idx
+            genres.append(name)
+            genreUnknown.append(false)
+            return idx
+        }
+
+        func artistIndex(for raw: String?) -> Int {
+            guard let name = normalizedAttribution(raw) else {
+                if let existing = unknownArtistIndex { return existing }
+                let idx = artists.count
+                artists.append("Unknown artist")
+                artistUnknown.append(true)
+                artistGenreTotals.append([:])
+                unknownArtistIndex = idx
+                return idx
+            }
+            if let existing = artistMap[name] { return existing }
+            let idx = artists.count
+            artistMap[name] = idx
+            artists.append(name)
+            artistUnknown.append(false)
+            artistGenreTotals.append([:])
+            return idx
+        }
+
+        let endDay = endDate.dayNumber
+        var indexed: [IndexedEntry] = []
+        indexed.reserveCapacity(rawRows.count)
+
+        for row in rawRows {
+            guard let parsed = CivilDate.parseISO(row.date) else { continue }
+            let daysAgo = endDay - parsed.dayNumber
+            let gIdx = genreIndex(for: row.genre)
+            let aIdx = artistIndex(for: row.artist)
+            artistGenreTotals[aIdx][gIdx, default: 0] += row.milliseconds
+            indexed.append(IndexedEntry(
+                daysAgo: daysAgo,
+                artistIndex: aIdx,
+                genreIndex: gIdx,
+                milliseconds: row.milliseconds
+            ))
+        }
+
+        // Sort oldest -> newest so days are contiguous for active-day tracking.
+        indexed.sort { $0.daysAgo > $1.daysAgo }
+
+        // Primary genre per artist = largest total milliseconds; ties by genre display name.
+        let primaryGenres: [Int] = artistGenreTotals.enumerated().map { (aIdx, totals) in
+            guard !totals.isEmpty else { return 0 }
+            let best = totals.max { lhs, rhs in
+                if lhs.value != rhs.value { return lhs.value < rhs.value }
+                let ln = genres[lhs.key]
+                let rn = genres[rhs.key]
+                return ln > rn
+            }
+            _ = aIdx
+            return best?.key ?? 0
+        }
+
+        self.entries = indexed
+        self.artistNames = artists
+        self.artistIsUnknown = artistUnknown
+        self.genreNames = genres
+        self.genreIsUnknown = genreUnknown
+        self.artistPrimaryGenreIndex = primaryGenres
+        self.artistIndexByName = artistMap
+        self.dayMetadataCache = (0..<TimeRange.maxDayCount).map {
+            CivilDate.fromDayNumber(endDay - $0)
+        }
+
+        let initialSnapshot = Self.buildSnapshot(
+            entries: indexed,
+            artistNames: artists,
+            artistIsUnknown: artistUnknown,
+            genreNames: genres,
+            genreIsUnknown: genreUnknown,
+            artistPrimaryGenreIndex: primaryGenres,
+            artistIndexByName: artistMap,
+            endDate: endDate,
+            endDayNumber: endDay,
+            dayMetadataCache: (0..<TimeRange.maxDayCount).map { CivilDate.fromDayNumber(endDay - $0) },
+            range: .days30,
+            selectedArtistIndex: nil
+        )
+        self.snapshot = initialSnapshot
+    }
+
+    static func failed(loadError: String, sourcePath: String?) -> DashboardStore {
+        let placeholder = CivilDate(year: 1970, month: 1, day: 1)
+        return DashboardStore(rawRows: [], endDate: placeholder, sourcePath: sourcePath, loadError: loadError)
+    }
+
+    /// Loads the shared handoff snapshot from an absolute path. Errors are captured
+    /// in `loadError` so the window can present missing-data instructions.
+    static func load(path: String) -> DashboardStore {
+        do {
+            let loaded = try ListeningDataLoader.load(atPath: path)
+            return DashboardStore(
+                rawRows: loaded.document.rows,
+                endDate: loaded.endDate,
+                sourcePath: loaded.url.path,
+                loadError: nil
+            )
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            return failed(loadError: message, sourcePath: path.isEmpty ? nil : path)
+        }
+    }
+
+    var isDefaultState: Bool {
+        selectedRange == .days30 && selectedArtistIndex == nil
+    }
+
+    @discardableResult
+    func setRange(_ range: TimeRange) -> Bool {
+        guard range != selectedRange else { return false }
+        selectedRange = range
+
+        // Clear the selected artist if they have zero recorded time in the new window.
+        if let artist = selectedArtistIndex {
+            let present = entries.contains {
+                $0.daysAgo >= 0 && $0.daysAgo < range.dayCount && $0.artistIndex == artist
+            }
+            if !present {
+                selectedArtistIndex = nil
+            }
+        }
+        recompute()
+        return true
+    }
+
+    @discardableResult
+    func toggleArtist(index: Int) -> Bool {
+        guard index >= 0, index < artistNames.count else { return false }
+        selectedArtistIndex = (selectedArtistIndex == index) ? nil : index
+        recompute()
+        return true
+    }
+
+    @discardableResult
+    func toggleArtist(named name: String) -> Bool {
+        guard let idx = artistIndexByName[name] else { return false }
+        return toggleArtist(index: idx)
+    }
+
+    @discardableResult
+    func clearArtistFilter() -> Bool {
+        guard selectedArtistIndex != nil else { return false }
+        selectedArtistIndex = nil
+        recompute()
+        return true
+    }
+
+    @discardableResult
+    func reset() -> Bool {
+        guard !isDefaultState else { return false }
+        selectedRange = .days30
+        selectedArtistIndex = nil
+        recompute()
+        return true
+    }
+
+    func computeTotalMilliseconds(for range: TimeRange) -> Int64 {
+        let count = range.dayCount
+        var total: Int64 = 0
+        for entry in entries where entry.daysAgo >= 0 && entry.daysAgo < count {
+            total += entry.milliseconds
+        }
+        return total
+    }
+
+    func computeTotalMinutes(for range: TimeRange) -> Int {
+        FormatSupport.roundedMinutes(milliseconds: computeTotalMilliseconds(for: range))
+    }
+
+    private func recompute() {
+        snapshot = Self.buildSnapshot(
+            entries: entries,
+            artistNames: artistNames,
+            artistIsUnknown: artistIsUnknown,
+            genreNames: genreNames,
+            genreIsUnknown: genreIsUnknown,
+            artistPrimaryGenreIndex: artistPrimaryGenreIndex,
+            artistIndexByName: artistIndexByName,
+            endDate: endDate,
+            endDayNumber: endDayNumber,
+            dayMetadataCache: dayMetadataCache,
+            range: selectedRange,
+            selectedArtistIndex: selectedArtistIndex
+        )
+    }
+
+    private static func buildSnapshot(
+        entries: [IndexedEntry],
+        artistNames: [String],
+        artistIsUnknown: [Bool],
+        genreNames: [String],
+        genreIsUnknown: [Bool],
+        artistPrimaryGenreIndex: [Int],
+        artistIndexByName: [String: Int],
+        endDate: CivilDate,
+        endDayNumber: Int,
+        dayMetadataCache: [CivilDate],
+        range: TimeRange,
+        selectedArtistIndex: Int?
+    ) -> DashboardSnapshot {
+        let dayCount = range.dayCount
+        let artistCount = artistNames.count
+        let genreCount = genreNames.count
+        let activeSelectedIndex = selectedArtistIndex.flatMap { $0 >= 0 && $0 < artistCount ? $0 : nil }
+
+        var windowArtistMilliseconds = [Int64](repeating: 0, count: artistCount)
+        var windowArtistActiveDays = [Int](repeating: 0, count: artistCount)
+        var windowGenreMilliseconds = [Int64](repeating: 0, count: genreCount)
+        var windowTotalMilliseconds: Int64 = 0
+
+        var filteredTotalMilliseconds: Int64 = 0
+        var filteredGenreMilliseconds = [Int64](repeating: 0, count: genreCount)
+        var dailyMilliseconds = [Int64](repeating: 0, count: dayCount)
+        var dailyPerArtist = [[Int: Int64]](repeating: [:], count: dayCount)
+        var lastActiveSlot = [Int](repeating: -1, count: artistCount)
+
+        // Entries are sorted oldest -> newest, so each day's rows are contiguous.
+        for entry in entries {
+            let daysAgo = entry.daysAgo
+            guard daysAgo >= 0 && daysAgo < dayCount else { continue }
+            let daySlot = (dayCount - 1) - daysAgo // 0 = oldest, dayCount-1 = endDate
+
+            let ms = entry.milliseconds
+            let aIdx = entry.artistIndex
+            let gIdx = entry.genreIndex
+
+            windowTotalMilliseconds += ms
+            windowArtistMilliseconds[aIdx] += ms
+            windowGenreMilliseconds[gIdx] += ms
+            if lastActiveSlot[aIdx] != daySlot {
+                lastActiveSlot[aIdx] = daySlot
+                windowArtistActiveDays[aIdx] += 1
+            }
+
+            if activeSelectedIndex == nil || activeSelectedIndex == aIdx {
+                filteredTotalMilliseconds += ms
+                filteredGenreMilliseconds[gIdx] += ms
+                dailyMilliseconds[daySlot] += ms
+                dailyPerArtist[daySlot][aIdx, default: 0] += ms
+            }
+        }
+
+        var series: [DailyPoint] = []
+        series.reserveCapacity(dayCount)
+        var peak: DailyPoint?
+        var activeDays = 0
+        var maxDailyMilliseconds: Int64 = 0
+
+        for slot in 0..<dayCount {
+            let daysAgo = (dayCount - 1) - slot
+            let civil = dayMetadataCache[daysAgo]
+            let totalMs = dailyMilliseconds[slot]
+            if totalMs > 0 { activeDays += 1 }
+            if totalMs > maxDailyMilliseconds { maxDailyMilliseconds = totalMs }
+
+            var topIdx = -1
+            var topMs: Int64 = 0
+            var attributedCount = 0
+            var hasUnknown = false
+            for (aIdx, ms) in dailyPerArtist[slot] where ms > 0 {
+                if artistIsUnknown[aIdx] {
+                    hasUnknown = true
+                } else {
+                    attributedCount += 1
+                }
+                if ms > topMs || (ms == topMs && topIdx >= 0 && artistNames[aIdx] < artistNames[topIdx]) {
+                    topMs = ms
+                    topIdx = aIdx
+                }
+            }
+
+            let point = DailyPoint(
+                isoDay: civil.isoString,
+                shortLabel: civil.shortMonthDay,
+                weekdayLabel: civil.axisWeekdayLabel,
+                tooltipLabel: civil.tooltipLabel,
+                milliseconds: totalMs,
+                minutes: FormatSupport.roundedMinutes(milliseconds: totalMs),
+                topArtist: topIdx >= 0 ? artistNames[topIdx] : nil,
+                topArtistMilliseconds: topMs,
+                topArtistMinutes: FormatSupport.roundedMinutes(milliseconds: topMs),
+                artistCount: attributedCount,
+                hasUnknownArtist: hasUnknown
+            )
+            series.append(point)
+
+            if let currentPeak = peak {
+                if point.milliseconds > currentPeak.milliseconds ||
+                    (point.milliseconds == currentPeak.milliseconds && point.isoDay > currentPeak.isoDay) {
+                    peak = point
+                }
+            } else {
+                peak = point
+            }
+        }
+
+        // Ranked artists: full window, including the unknown-attribution bucket so its
+        // time is filterable. Unknown is never counted as a unique artist.
+        let windowDenom = Double(max(windowTotalMilliseconds, 1))
+        var artistOrder: [Int] = []
+        artistOrder.reserveCapacity(artistCount)
+        for idx in 0..<artistCount where windowArtistMilliseconds[idx] > 0 {
+            artistOrder.append(idx)
+        }
+        artistOrder.sort { lhs, rhs in
+            let lv = windowArtistMilliseconds[lhs]
+            let rv = windowArtistMilliseconds[rhs]
+            if lv != rv { return lv > rv }
+            return artistNames[lhs] < artistNames[rhs]
+        }
+
+        var ranked: [ArtistStat] = []
+        ranked.reserveCapacity(artistOrder.count)
+        var selectedRank: Int?
+        var selectedGenre: String?
+        var selectedIsUnknown = false
+        for (pos, idx) in artistOrder.enumerated() {
+            let rank = pos + 1
+            let genreName = genreNames[artistPrimaryGenreIndex[idx]]
+            if activeSelectedIndex == idx {
+                selectedRank = rank
+                selectedGenre = genreName
+                selectedIsUnknown = artistIsUnknown[idx]
+            }
+            let ms = windowArtistMilliseconds[idx]
+            ranked.append(ArtistStat(
+                rank: rank,
+                index: idx,
+                name: artistNames[idx],
+                genre: genreName,
+                milliseconds: ms,
+                minutes: FormatSupport.roundedMinutes(milliseconds: ms),
+                share: Double(ms) / windowDenom,
+                activeDays: windowArtistActiveDays[idx],
+                isUnknown: artistIsUnknown[idx]
+            ))
+        }
+
+        let windowUniqueArtists = ranked.reduce(0) { $0 + ($1.isUnknown ? 0 : 1) }
+        let windowGenreCount = (0..<genreCount).reduce(0) { partial, idx in
+            partial + ((!genreIsUnknown[idx] && windowGenreMilliseconds[idx] > 0) ? 1 : 0)
+        }
+        let uniqueArtistsCount: Int = {
+            if let activeSelectedIndex {
+                if artistIsUnknown[activeSelectedIndex] { return 0 }
+                return filteredTotalMilliseconds > 0 ? 1 : 0
+            }
+            return windowUniqueArtists
+        }()
+
+        // Genre breakdown (reflects current artist filter), before visibility grouping.
+        let filteredDenom = Double(max(filteredTotalMilliseconds, 1))
+        var genreOrder: [Int] = []
+        genreOrder.reserveCapacity(genreCount)
+        for idx in 0..<genreCount where filteredGenreMilliseconds[idx] > 0 {
+            genreOrder.append(idx)
+        }
+        genreOrder.sort { lhs, rhs in
+            let lv = filteredGenreMilliseconds[lhs]
+            let rv = filteredGenreMilliseconds[rhs]
+            if lv != rv { return lv > rv }
+            return genreNames[lhs] < genreNames[rhs]
+        }
+        let fullGenres: [GenreStat] = genreOrder.map { idx in
+            let ms = filteredGenreMilliseconds[idx]
+            let winMs = windowGenreMilliseconds[idx]
+            let unknown = genreIsUnknown[idx]
+            return GenreStat(
+                index: idx,
+                key: unknown ? "genre:unknown" : "genre:\(idx)",
+                name: unknown ? "Unknown genre" : genreNames[idx],
+                milliseconds: ms,
+                minutes: FormatSupport.roundedMinutes(milliseconds: ms),
+                share: Double(ms) / filteredDenom,
+                windowMilliseconds: winMs,
+                windowMinutes: FormatSupport.roundedMinutes(milliseconds: winMs),
+                shareOfWindowGenre: winMs > 0 ? Double(ms) / Double(winMs) : 0,
+                isOther: false,
+                isUnknown: unknown,
+                memberCount: 1
+            )
+        }
+
+        // Limit visible genre segments for large collections: keep Unknown genre explicit
+        // when present, and fold the long tail into a single honest "Other" bucket.
+        let visibleGenres: [GenreStat]
+        var otherMemberCount = 0
+        if fullGenres.count <= maxGenreSegments {
+            visibleGenres = fullGenres
+        } else {
+            let unknownGenres = fullGenres.filter(\.isUnknown)
+            let knownGenres = fullGenres.filter { !$0.isUnknown }
+            let knownLimit = unknownGenres.isEmpty ? maxGenreSegments - 1 : maxGenreSegments - 2
+            let pickedKnown = Array(knownGenres.prefix(knownLimit))
+            let picked = (pickedKnown + unknownGenres).sorted { lhs, rhs in
+                if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds > rhs.milliseconds }
+                return lhs.name < rhs.name
+            }
+            let pickedKeys = Set(picked.map(\.key))
+            let rest = fullGenres.filter { !pickedKeys.contains($0.key) }
+            let restMs = rest.reduce(Int64(0)) { $0 + $1.milliseconds }
+            let restWindowMs = rest.reduce(Int64(0)) { $0 + $1.windowMilliseconds }
+            otherMemberCount = rest.count
+            if rest.isEmpty {
+                visibleGenres = picked
+            } else {
+                let other = GenreStat(
+                    index: -1,
+                    key: "genre:other",
+                    name: "Other",
+                    milliseconds: restMs,
+                    minutes: FormatSupport.roundedMinutes(milliseconds: restMs),
+                    share: Double(restMs) / filteredDenom,
+                    windowMilliseconds: restWindowMs,
+                    windowMinutes: FormatSupport.roundedMinutes(milliseconds: restWindowMs),
+                    shareOfWindowGenre: restWindowMs > 0 ? Double(restMs) / Double(restWindowMs) : 0,
+                    isOther: true,
+                    isUnknown: false,
+                    memberCount: rest.count
+                )
+                visibleGenres = picked + [other]
+            }
+        }
+
+        // Limit visible ranked artists, pinning the active selection if it falls past the cap.
+        let visibleArtists: [ArtistStat]
+        var pinnedSelected = false
+        if ranked.count <= maxVisibleArtists {
+            visibleArtists = ranked
+        } else {
+            var candidate = Array(ranked.prefix(maxVisibleArtists))
+            if let activeSelectedIndex,
+               let selected = ranked.first(where: { $0.index == activeSelectedIndex }),
+               !candidate.contains(where: { $0.index == activeSelectedIndex }) {
+                candidate.append(selected)
+                pinnedSelected = true
+            }
+            visibleArtists = candidate
+        }
+
+        let dailyAverageMilliseconds = dayCount > 0
+            ? Double(filteredTotalMilliseconds) / Double(dayCount)
+            : 0
+        let dailyAverageMinutes = dailyAverageMilliseconds / 60_000.0
+        let maxDailyMinutes = FormatSupport.roundedMinutes(milliseconds: maxDailyMilliseconds)
+        let maxArtistMilliseconds = ranked.first?.milliseconds ?? 0
+
+        return DashboardSnapshot(
+            endDateISO: endDate.isoString,
+            endDayNumber: endDayNumber,
+            range: range,
+            selectedArtist: activeSelectedIndex.map { artistNames[$0] },
+            selectedArtistIndex: activeSelectedIndex,
+            selectedArtistIsUnknown: selectedIsUnknown,
+            windowTotalMilliseconds: windowTotalMilliseconds,
+            windowTotalMinutes: FormatSupport.roundedMinutes(milliseconds: windowTotalMilliseconds),
+            totalMilliseconds: filteredTotalMilliseconds,
+            totalMinutes: FormatSupport.roundedMinutes(milliseconds: filteredTotalMilliseconds),
+            windowUniqueArtistsCount: windowUniqueArtists,
+            uniqueArtistsCount: uniqueArtistsCount,
+            windowGenreCount: windowGenreCount,
+            selectedArtistShareOfWindow: windowTotalMilliseconds > 0
+                ? Double(filteredTotalMilliseconds) / Double(windowTotalMilliseconds)
+                : 0,
+            selectedArtistRank: selectedRank,
+            selectedArtistGenre: selectedGenre,
+            dailyAverageMilliseconds: dailyAverageMilliseconds,
+            dailyAverageMinutes: dailyAverageMinutes,
+            activeDaysCount: activeDays,
+            peakDay: peak,
+            dailySeries: series,
+            maxDailyMilliseconds: maxDailyMilliseconds,
+            maxDailyMinutes: maxDailyMinutes,
+            yAxisUpperBound: niceYAxisUpperBound(max(Double(maxDailyMinutes), dailyAverageMinutes)),
+            rankedArtists: ranked,
+            visibleArtists: visibleArtists,
+            totalRankedArtistCount: ranked.count,
+            maxVisibleArtists: maxVisibleArtists,
+            pinnedSelectedArtist: pinnedSelected,
+            maxArtistMilliseconds: maxArtistMilliseconds,
+            maxArtistMinutes: FormatSupport.roundedMinutes(milliseconds: maxArtistMilliseconds),
+            genreBreakdown: visibleGenres,
+            totalGenreCount: fullGenres.count,
+            otherGenreMemberCount: otherMemberCount,
+            topGenreName: visibleGenres.first?.name ?? "—"
+        )
+    }
+
+    static func niceYAxisUpperBound(_ maxValue: Double) -> Double {
+        let safe = max(maxValue, 10.0)
+        let padded = safe * 1.15
+        let step: Double
+        if padded <= 30 {
+            step = 10
+        } else if padded <= 80 {
+            step = 20
+        } else if padded <= 160 {
+            step = 40
+        } else if padded <= 240 {
+            step = 50
+        } else {
+            step = 50
+        }
+        return (padded / step).rounded(.up) * step
+    }
+}
