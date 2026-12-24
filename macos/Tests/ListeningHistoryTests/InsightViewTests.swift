@@ -197,4 +197,115 @@ final class InsightViewTests: XCTestCase {
             }
         }
     }
+
+    // Writes synthetic preview PNGs when INSIGHTS_WRITE_PREVIEWS=1.
+    @MainActor
+    func testRenderSyntheticPreviewsWhenRequested() throws {
+        guard ProcessInfo.processInfo.environment["INSIGHTS_WRITE_PREVIEWS"] == "1" else {
+            throw XCTSkip("Set INSIGHTS_WRITE_PREVIEWS=1 to render layout previews.")
+        }
+        let envDir = ProcessInfo.processInfo.environment["INSIGHTS_PREVIEW_DIR"]
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let directory = envDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? root.appendingPathComponent("analysis/local/insights-previews")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let archive = try XCTUnwrap(ReplayArchive.load(beside: dashboard))
+        let insights = archive.insights(beside: dashboard)
+
+        func snapshot(_ view: NSView, size: NSSize, name: String) throws {
+            let (window, _) = InsightTestSupport.host(view, size: size)
+            defer { window.close() }
+            window.appearance = NSAppearance(named: .aqua)
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let data = rep.representation(using: .png, properties: [:]) else { return }
+            try data.write(to: directory.appendingPathComponent(name))
+        }
+
+        for size in [NSSize(width: 708, height: 660), NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
+            let tag = "\(Int(size.width))x\(Int(size.height))"
+            let main = InsightsView(archive: archive, insights: insights, sourcePath: dashboard)
+            try snapshot(main, size: size, name: "insights-\(tag)-latest.png")
+
+            let emptyPeriod = InsightsView(archive: archive, insights: insights, sourcePath: dashboard)
+            emptyPeriod.selectPeriod(key: "2023-12")
+            try snapshot(emptyPeriod, size: size, name: "insights-\(tag)-empty-period.png")
+
+            if size.width == 900 || size.width == 708 {
+                let missing = InsightsView(archive: nil, insights: [], sourcePath: dashboard)
+                try snapshot(missing, size: size, name: "insights-\(tag)-missing.png")
+            }
+        }
+        print("Synthetic Insights previews written to \(directory.path)")
+    }
+
+    @MainActor
+    func testInsightsSidebarConstrainedWidthFiltersAndShortcuts() throws {
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let archive = try XCTUnwrap(ReplayArchive.load(beside: dashboard))
+        let insights = archive.insights(beside: dashboard)
+
+        // Expanded sidebar width at 900x660 (900 - 192 = 708) and 1140x854 (948).
+        for size in [NSSize(width: 708, height: 660), NSSize(width: 844, height: 660), NSSize(width: 948, height: 854)] {
+            let view = InsightsView(archive: archive, insights: insights, sourcePath: dashboard)
+            let (window, _) = InsightTestSupport.host(view, size: size)
+            defer { window.close() }
+            view.layoutSubtreeIfNeeded()
+            XCTAssertTrue(view.clipsToBounds)
+            XCTAssertEqual(view.layer?.masksToBounds, true)
+            XCTAssertFalse(view.hasAmbiguousLayout)
+            let doc = try XCTUnwrap(view.scrollView.documentView)
+            XCTAssertLessThanOrEqual(doc.frame.width, size.width + 0.5)
+            XCTAssertGreaterThan(view.openReplayButton.frame.width, 90)
+            XCTAssertGreaterThan(view.periodButton.frame.width, 100)
+            for card in view.cards {
+                XCTAssertLessThanOrEqual(card.frame.maxX, doc.frame.width + 0.5)
+                XCTAssertGreaterThan(card.openButton.frame.width, 90)
+            }
+        }
+
+        // Reversible kind filter + Latest button + keyboard arrows.
+        let view = InsightsView(archive: archive, insights: insights, sourcePath: dashboard)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
+        defer { window.close() }
+        XCTAssertTrue(view.latestButton.isHidden)
+        XCTAssertEqual(view.cards.count, 2)
+
+        view.setKindFilter("daily_rhythm")
+        XCTAssertEqual(view.cards.map(\.insight.id), ["c"])
+        // Clicking same filter again reverses it.
+        view.setKindFilter("daily_rhythm")
+        XCTAssertNil(view.selectedKindFilter)
+        XCTAssertEqual(view.cards.count, 2)
+
+        // Keyboard left/right arrows step periods cleanly.
+        let left = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                    windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                    isARepeat: false, keyCode: 123)!
+        let right = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                     windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                     isARepeat: false, keyCode: 124)!
+        view.keyDown(with: left)
+        XCTAssertEqual(view.selectedPeriodKey, "2024-02")
+        XCTAssertFalse(view.latestButton.isHidden)
+        view.keyDown(with: right)
+        XCTAssertEqual(view.selectedPeriodKey, "2024-03")
+        XCTAssertTrue(view.latestButton.isHidden)
+
+        // Coverage note & active fraction helpers.
+        let march = try XCTUnwrap(archive.periods.first { $0.key == "2024-03" })
+        XCTAssertEqual(InsightCoverage(period: march).activeFraction, 6.0 / 15.0, accuracy: 0.001)
+        XCTAssertTrue(InsightCoverage(period: march).coverageNote.contains("Partial"))
+        XCTAssertTrue(InsightCoverage(period: march).coverageNote.contains("9 days"))
+    }
 }
