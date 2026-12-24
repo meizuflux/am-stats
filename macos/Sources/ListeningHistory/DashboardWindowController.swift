@@ -127,8 +127,10 @@ final class DashboardWindowController: NSWindowController {
     private(set) var insightsView: InsightsView?
     private(set) var replayView: NSView?
     private(set) var activeReplayInitialPeriod: String?
+    private(set) var statisticsView: StatisticsView?
     private var insightsHost: NSView?
     private var replayHost: NSView?
+    private var statisticsHost: NSView?
     private var pendingReplayPeriod: String?
 
     private lazy var navigation = HistoryNavigation(store: store)
@@ -368,17 +370,22 @@ final class DashboardWindowController: NSWindowController {
 
         let insightsHost = NSView()
         let replayHost = NSView()
+        let statisticsHost = NSView()
         insightsHost.translatesAutoresizingMaskIntoConstraints = false
         replayHost.translatesAutoresizingMaskIntoConstraints = false
+        statisticsHost.translatesAutoresizingMaskIntoConstraints = false
         replayHost.wantsLayer = true
         replayHost.layer?.backgroundColor = InsightPalette.ink.cgColor
         insightsHost.isHidden = true
         replayHost.isHidden = true
+        statisticsHost.isHidden = true
         content.addSubview(insightsHost)
         content.addSubview(replayHost)
+        content.addSubview(statisticsHost)
         self.insightsHost = insightsHost
         self.replayHost = replayHost
-        for host in [insightsHost, replayHost] {
+        self.statisticsHost = statisticsHost
+        for host in [insightsHost, replayHost, statisticsHost] {
             NSLayoutConstraint.activate([
                 host.leadingAnchor.constraint(equalTo: content.leadingAnchor),
                 host.trailingAnchor.constraint(equalTo: content.trailingAnchor),
@@ -802,6 +809,7 @@ final class DashboardWindowController: NSWindowController {
         case .overview, .years, .eras:
             insightsHost?.isHidden = true
             replayHost?.isHidden = true
+            statisticsHost?.isHidden = true
             if scrollView.isHidden {
                 scrollView.isHidden = false
                 reveal(scrollView)
@@ -811,15 +819,24 @@ final class DashboardWindowController: NSWindowController {
         case .insights:
             scrollView.isHidden = true
             replayHost?.isHidden = true
+            statisticsHost?.isHidden = true
             loadInsightsView()
             insightsHost?.isHidden = false
             reveal(insightsHost)
         case .replay:
             scrollView.isHidden = true
             insightsHost?.isHidden = true
+            statisticsHost?.isHidden = true
             loadReplayView()
             replayHost?.isHidden = false
             reveal(replayHost)
+        case .statistics:
+            scrollView.isHidden = true
+            insightsHost?.isHidden = true
+            replayHost?.isHidden = true
+            loadStatisticsView()
+            statisticsHost?.isHidden = false
+            reveal(statisticsHost)
         }
     }
 
@@ -886,6 +903,15 @@ final class DashboardWindowController: NSWindowController {
         pin(view, to: host)
         replayView = view
         activeReplayInitialPeriod = initial
+    }
+
+    private func loadStatisticsView() {
+        guard let host = statisticsHost else { return }
+        for view in host.subviews { view.removeFromSuperview() }
+        let archive = StatisticsArchive.load(beside: store.sourcePath)
+        let view = StatisticsView(archive: archive, sourcePath: store.sourcePath)
+        pin(view, to: host)
+        statisticsView = view
     }
 
     // MARK: - State Rendering
