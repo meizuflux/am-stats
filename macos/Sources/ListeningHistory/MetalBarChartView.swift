@@ -1,6 +1,7 @@
 import AppKit
 import Metal
 import MetalKit
+import QuartzCore
 import simd
 
 /// On-demand Metal GPU daily bar chart with native AppKit axis labels and crisp hover tooltip.
@@ -35,6 +36,15 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     private(set) var drawCount = 0
     private(set) var lastBarInstanceCount = 0
     var onHoverChanged: ((Int?) -> Void)?
+
+    // On-demand display-link driven transition state. Never active at rest.
+    private(set) var activeTransition: MetalBarTransition?
+    private var transitionLink: CADisplayLink?
+    private var hasAppliedUpdate = false
+    var reduceMotionProvider: () -> Bool = {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+    var animationsEnabledForTesting: Bool?
 
     private var plotRect: CGRect {
         CGRect(
@@ -118,6 +128,22 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         dailyAverage: Double,
         yAxisUpperBound: Double
     ) {
+        let now = CACurrentMediaTime()
+        var presentedByKey: [String: Double] = [:]
+        var presentedAverageMilliseconds: Double
+        if let activeTransition {
+            let sample = activeTransition.sample(at: now)
+            for (key, value) in zip(activeTransition.keys, sample.milliseconds) {
+                presentedByKey[key] = value
+            }
+            presentedAverageMilliseconds = sample.averageMilliseconds
+        } else {
+            for point in self.series {
+                presentedByKey[point.key] = Double(point.milliseconds)
+            }
+            presentedAverageMilliseconds = dailyAverage * 60_000
+        }
+
         self.series = series
         self.range = range
         self.granularity = granularity
@@ -128,8 +154,107 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         tooltipView.isHidden = true
         rebuildAxisLabels()
         layoutAxisLabels()
+
+        let keys = series.map(\.key)
+        let targetMilliseconds = series.map { Double($0.milliseconds) }
+        let fromMilliseconds = keys.map { presentedByKey[$0] ?? 0 }
+        let targetAverageMilliseconds = max(0, dailyAverage) * 60_000
+        let unchanged = fromMilliseconds == targetMilliseconds
+            && presentedAverageMilliseconds == targetAverageMilliseconds
+        let canAnimate = shouldAnimateTransitions && hasAppliedUpdate && !unchanged
+        hasAppliedUpdate = true
+
+        if canAnimate {
+            transitionLink?.invalidate()
+            transitionLink = nil
+            activeTransition = MetalBarTransition(
+                keys: keys,
+                fromMilliseconds: fromMilliseconds,
+                toMilliseconds: targetMilliseconds,
+                fromAverageMilliseconds: presentedAverageMilliseconds,
+                toAverageMilliseconds: targetAverageMilliseconds,
+                startTime: now
+            )
+            startTransitionLinkIfNeeded()
+        } else {
+            settleTransition()
+        }
+
         mtkView.revealChartUpdate()
         mtkView.setNeedsDisplay(mtkView.bounds)
+    }
+
+    /// Whether a transient transition is currently running.
+    var hasActiveTransition: Bool { activeTransition != nil }
+
+    /// Whether the transient frame driver is scheduled. Must be false at rest.
+    var isTransitionLinkActive: Bool { transitionLink != nil }
+
+    /// Displayed bar values (milliseconds) at a given media time, aligned to `series`.
+    func displayedBarMilliseconds(at time: TimeInterval) -> [Double] {
+        if let activeTransition {
+            return activeTransition.sample(at: time).milliseconds
+        }
+        return series.map { Double($0.milliseconds) }
+    }
+
+    /// Displayed average reference line in milliseconds at a given media time.
+    func displayedAverageMilliseconds(at time: TimeInterval) -> Double {
+        if let activeTransition {
+            return activeTransition.sample(at: time).averageMilliseconds
+        }
+        return dailyAverage * 60_000
+    }
+
+    /// Advances the active transition for a frame timestamp. Ends exactly at the endpoint.
+    func advanceTransition(to time: TimeInterval) {
+        guard let activeTransition else { return }
+        if reduceMotionProvider() || activeTransition.isFinished(at: time) {
+            settleTransition()
+            mtkView.setNeedsDisplay(mtkView.bounds)
+        } else {
+            mtkView.setNeedsDisplay(mtkView.bounds)
+        }
+    }
+
+    /// Ends any in-flight transition immediately and shows exact destination data.
+    func settleTransition() {
+        transitionLink?.invalidate()
+        transitionLink = nil
+        activeTransition = nil
+    }
+
+    private var shouldAnimateTransitions: Bool {
+        guard !reduceMotionProvider() else { return false }
+        if let animationsEnabledForTesting { return animationsEnabledForTesting }
+        guard window != nil, !isHiddenOrHasHiddenAncestor else { return false }
+        return true
+    }
+
+    private func startTransitionLinkIfNeeded() {
+        guard transitionLink == nil else { return }
+        let link = mtkView.displayLink(target: self, selector: #selector(transitionTick(_:)))
+        link.add(to: .main, forMode: .common)
+        transitionLink = link
+    }
+
+    @objc private func transitionTick(_ link: CADisplayLink) {
+        advanceTransition(to: CACurrentMediaTime())
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        if activeTransition != nil {
+            settleTransition()
+            mtkView.setNeedsDisplay(mtkView.bounds)
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, activeTransition != nil {
+            settleTransition()
+        }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     /// Programmatic hover setter (used by automated verification & keyboard accessibility if needed).
@@ -407,6 +532,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
         let rect = plotRect
         let yTicks = yTickValues()
+        let transitionSample = activeTransition?.sample(at: CACurrentMediaTime())
 
         // Build rect instances: gridlines, baseline, hover column band, dashed average line.
         var rects: [RectInstance] = []
@@ -465,8 +591,10 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let raspberryDeepBottom = Theme.simdColor(hex: 0x6945E5, alpha: 1.0)
 
             let axisMilliseconds = yAxisUpperBound * 60_000.0
-            for (idx, pt) in series.enumerated() where pt.milliseconds > 0 {
-                let frac = CGFloat(Double(pt.milliseconds) / axisMilliseconds)
+            for (idx, pt) in series.enumerated() {
+                let displayedMilliseconds = transitionSample?.milliseconds[idx] ?? Double(pt.milliseconds)
+                guard displayedMilliseconds > 0 else { continue }
+                let frac = CGFloat(displayedMilliseconds / axisMilliseconds)
                 let h = max(2.0, frac * rect.height)
                 let x = rect.minX + (CGFloat(idx) + 0.5) * slotW - barW * 0.5
                 let y = rect.maxY - h
@@ -509,8 +637,9 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         }
 
         // 3. Draw dashed average reference line on top so it stays readable across bars.
-        if dailyAverage > 0 && rect.width > 0 && rect.height > 0 {
-            let avgFrac = CGFloat(min(1.0, dailyAverage / yAxisUpperBound))
+        let displayedAverage = transitionSample.map { $0.averageMilliseconds / 60_000.0 } ?? dailyAverage
+        if displayedAverage > 0 && rect.width > 0 && rect.height > 0 {
+            let avgFrac = CGFloat(min(1.0, displayedAverage / yAxisUpperBound))
             let avgY = Float(rect.maxY - avgFrac * rect.height)
             var avgLine = RectInstance(
                 rect: SIMD4<Float>(Float(rect.minX), avgY - 0.65, Float(rect.width), 1.3),
