@@ -891,6 +891,287 @@ class ArtistRecoveryTests(unittest.TestCase):
                     self.assertNotIn(sensitive, stderr.getvalue())
 
 
+class MetadataRecoveryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmp.name)
+        root = self.tmp_path / "metadata export"
+        activity_dir = root / "Apple Music Activity"
+        activity_dir.mkdir(parents=True)
+        self.activity_dir = activity_dir
+        self.export_root = root
+        tracks = [
+            {
+                "Title": "Both Known",
+                "Album": "Album K",
+                "Artist": "Lib Artist",
+                "Genre": "Known Genre",
+            },
+            {
+                "Title": "Genre Conflict",
+                "Album": "Album G",
+                "Artist": "",
+                "Genre": "Rock",
+            },
+        ]
+        write_json_zip(activity_dir / library.TRACKS_ZIP, tracks)
+        write_json_zip(activity_dir / library.PLAYLISTS_ZIP, [])
+        with open(
+            activity_dir / library.DAILY_TRACKS_CSV,
+            "w",
+            encoding="utf-8",
+            newline="",
+        ) as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["Track Description", "Date Played"])
+            writer.writerows(
+                [
+                    ("Daily Artist - Daily Wins", "20240102"),
+                    ("Daily Different - Artist Conflict", "20240102"),
+                    ("Daily X - Catalog Conflict", "20240102"),
+                    ("Daily Y - Catalog Genre", "20240102"),
+                ]
+            )
+        rows = [
+            make_row(start="2024-01-02T12:00:00Z", duration="1000", song="Local Only", album="Album L", media_duration=""),
+            make_row(start="2024-01-02T12:00:00Z", duration="2000", song="Daily Wins", album="Album D"),
+            make_row(start="2024-01-02T12:00:00Z", duration="1000", song="Duration Mismatch", album="Album M", media_duration="2000"),
+            make_row(start="2024-01-02T12:00:00Z", duration="1000", song="Media Match", album="Album M2", media_duration="1500"),
+            make_row(start="2024-01-02T12:00:00Z", duration="3000", song="Artist Conflict", album="Album A"),
+            make_row(start="2024-01-02T12:00:00Z", duration="4000", song="Collision Key", album="Album C"),
+            make_row(start="2024-01-02T12:00:00Z", duration="5000", song="Catalog Only", album="Album Cat"),
+            make_row(start="2024-01-02T12:00:00Z", duration="6000", song="Both Known", album="Album K"),
+            make_row(start="2024-01-02T12:00:00Z", duration="7000", song="Genre Conflict", album="Album G"),
+            make_row(start="2024-01-02T12:00:00Z", duration="8000", song="Catalog Conflict", album="Album CC"),
+            make_row(start="2024-01-02T12:00:00Z", duration="9000", song="Catalog Genre", album="Album CG"),
+        ]
+        write_rows(activity_dir / library.PLAY_ACTIVITY_CSV, rows)
+        snapshot = {
+            "schemaVersion": 1,
+            "tracks": [
+                {
+                    "title": "Local Only", "album": "Album L", "artist": "Local Artist",
+                    "genre": "Shoegaze", "durationMs": 1000, "isCloud": True,
+                    "hasLocalFile": False,
+                },
+                {
+                    "title": "daily wins", "album": "album d", "artist": "Daily Artist",
+                    "genre": "Dream Pop", "durationMs": None, "isCloud": None,
+                    "hasLocalFile": None,
+                },
+                {
+                    "title": "Duration Mismatch", "album": "Album M", "artist": "Local Artist",
+                    "genre": "Pop", "durationMs": 1500, "isCloud": None,
+                    "hasLocalFile": None,
+                },
+                {
+                    "title": "Media Match", "album": "Album M2", "artist": "Media Artist",
+                    "genre": "Pop", "durationMs": 1500, "isCloud": None,
+                    "hasLocalFile": None,
+                },
+                {
+                    "title": "Artist Conflict", "album": "Album A", "artist": "Snap Artist",
+                    "genre": "Rock", "durationMs": None, "isCloud": None,
+                    "hasLocalFile": None,
+                },
+                {
+                    "title": "Collision Key", "album": "Album C", "artist": "One",
+                    "genre": "Rock", "durationMs": None, "isCloud": None,
+                    "hasLocalFile": None,
+                },
+                {
+                    "title": "Collision Key", "album": "Album C", "artist": "Two",
+                    "genre": "Jazz", "durationMs": None, "isCloud": None,
+                    "hasLocalFile": None,
+                },
+                {
+                    "title": "Both Known", "album": "Album K", "artist": "Wrong",
+                    "genre": "Wrong Genre", "durationMs": None, "isCloud": None,
+                    "hasLocalFile": None,
+                },
+                {
+                    "title": "Genre Conflict", "album": "Album G", "artist": "Snap Artist",
+                    "genre": "Metal", "durationMs": None, "isCloud": None,
+                    "hasLocalFile": None,
+                },
+                {
+                    "title": "Catalog Conflict", "album": "Album CC", "artist": "Wrong",
+                    "genre": "Jazz", "durationMs": None, "isCloud": None,
+                    "hasLocalFile": None,
+                },
+            ],
+        }
+        self.snapshot_path = self.tmp_path / "music-library.json"
+        self.snapshot_path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_local_then_catalog_recovery_and_coverage(self) -> None:
+        import types
+
+        calls: list[tuple[str, str, str, str | None]] = []
+        responses = {
+            "Catalog Only": ("Catalog Artist", "Catalog Genre"),
+            "Catalog Conflict": ("Other Artist", "Jazz"),
+            "Catalog Genre": ("Daily Y", "Jazz"),
+        }
+
+        class FakeCatalog:
+            def lookup(self, utc_date, title, album, artist):
+                calls.append((utc_date, title, album, artist))
+                return responses.get(title, (None, None))
+
+        fake_module = types.ModuleType("catalog_metadata")
+        fake_module.load = lambda path: FakeCatalog()
+        old_module = sys.modules.get("catalog_metadata")
+        sys.modules["catalog_metadata"] = fake_module
+        try:
+            payload, report = dashboard.analyze_export(
+                self.export_root,
+                music_library_path=self.snapshot_path,
+                catalog_metadata_path=self.tmp_path / "catalog.json",
+            )
+        finally:
+            if old_module is None:
+                sys.modules.pop("catalog_metadata", None)
+            else:
+                sys.modules["catalog_metadata"] = old_module
+
+        self.assertEqual(sum(row["milliseconds"] for row in payload["rows"]), 47000)
+        self.assertEqual(report["includedMs"], 47000)
+        by_key = {
+            (row["date"], row["artist"], row["genre"]): row["milliseconds"]
+            for row in payload["rows"]
+        }
+        self.assertEqual(by_key[("2024-01-02", "Local Artist", "Shoegaze")], 1000)
+        self.assertEqual(by_key[("2024-01-02", "Daily Artist", "Dream Pop")], 2000)
+        self.assertEqual(by_key[("2024-01-02", "Media Artist", "Pop")], 1000)
+        self.assertEqual(by_key[("2024-01-02", "Daily Different", None)], 3000)
+        self.assertEqual(by_key[("2024-01-02", "Catalog Artist", "Catalog Genre")], 5000)
+        self.assertEqual(by_key[("2024-01-02", "Lib Artist", "Known Genre")], 6000)
+        self.assertEqual(by_key[("2024-01-02", None, "Rock")], 7000)
+        self.assertEqual(by_key[("2024-01-02", "Daily X", None)], 8000)
+        self.assertEqual(by_key[("2024-01-02", "Daily Y", "Jazz")], 9000)
+        self.assertEqual(by_key[("2024-01-02", None, None)], 5000)
+
+        all_time = report["attributionStats"]["allTime"]
+        self.assertEqual(all_time["total"], {"events": 11, "ms": 47000})
+        self.assertEqual(
+            all_time["provenance"]["artist"]["music_library_snapshot"],
+            {"events": 2, "ms": 2000},
+        )
+        self.assertEqual(
+            all_time["provenance"]["genre"]["music_library_snapshot"],
+            {"events": 3, "ms": 4000},
+        )
+        self.assertEqual(
+            all_time["provenance"]["artist"]["catalog_metadata"],
+            {"events": 1, "ms": 5000},
+        )
+        self.assertEqual(
+            all_time["provenance"]["genre"]["catalog_metadata"],
+            {"events": 2, "ms": 14000},
+        )
+        self.assertEqual(
+            all_time["provenance"]["artist"]["daily_tracks_utc_date_title"],
+            {"events": 4, "ms": 22000},
+        )
+        self.assertEqual(
+            all_time["provenance"]["artist"]["library_exact"],
+            {"events": 1, "ms": 6000},
+        )
+        self.assertEqual(
+            all_time["provenance"]["genre"]["library_exact"],
+            {"events": 2, "ms": 13000},
+        )
+
+        recovery = report["metadataRecovery"]
+        local = recovery["musicLibrary"]
+        self.assertTrue(local["provided"])
+        self.assertTrue(local["available"])
+        self.assertEqual(local["index"]["collisionKeys"], 1)
+        self.assertEqual(local["index"]["isCloudTrue"], 1)
+        self.assertEqual(local["index"]["hasLocalFileFalse"], 1)
+        self.assertEqual(local["coverage"]["matched"], {"events": 3, "ms": 4000})
+        self.assertEqual(local["coverage"]["duration_conflict"], {"events": 1, "ms": 1000})
+        self.assertEqual(local["coverage"]["artist_conflict"], {"events": 2, "ms": 11000})
+        self.assertEqual(local["coverage"]["genre_conflict"], {"events": 1, "ms": 7000})
+        self.assertEqual(local["coverage"]["collision"], {"events": 1, "ms": 4000})
+        self.assertEqual(local["coverage"]["no_match"], {"events": 2, "ms": 14000})
+        self.assertEqual(local["recovered"]["artist"], {"events": 2, "ms": 2000})
+        self.assertEqual(local["recovered"]["genre"], {"events": 3, "ms": 4000})
+        catalog = recovery["catalogMetadata"]
+        self.assertTrue(catalog["provided"])
+        self.assertEqual(catalog["coverage"]["matched"], {"events": 2, "ms": 14000})
+        self.assertEqual(catalog["coverage"]["artist_conflict"], {"events": 1, "ms": 8000})
+        self.assertEqual(catalog["coverage"]["no_match"], {"events": 4, "ms": 15000})
+        self.assertEqual(catalog["recovered"]["artist"], {"events": 1, "ms": 5000})
+        self.assertEqual(catalog["recovered"]["genre"], {"events": 2, "ms": 14000})
+        self.assertEqual(
+            all_time["metadataFallback"]["music_library"]["matched"],
+            {"events": 3, "ms": 4000},
+        )
+
+        call_titles = {call[1]: call for call in calls}
+        self.assertNotIn("Both Known", call_titles)
+        self.assertNotIn("Daily Wins", call_titles)
+        self.assertEqual(
+            call_titles["Catalog Only"],
+            ("2024-01-02", "Catalog Only", "Album Cat", None),
+        )
+        self.assertEqual(call_titles["Catalog Genre"][3], "Daily Y")
+        self.assertEqual(call_titles["Catalog Conflict"][3], "Daily X")
+
+    def test_defaults_do_not_load_optional_modules_or_snapshot(self) -> None:
+        import types
+
+        class Bomb:
+            def load(self, path):
+                raise AssertionError("catalog_metadata must not load by default")
+
+        old_module = sys.modules.get("catalog_metadata")
+        sys.modules["catalog_metadata"] = types.ModuleType("catalog_metadata")
+        sys.modules["catalog_metadata"].load = Bomb().load
+        try:
+            _payload, report = dashboard.analyze_export(self.export_root)
+        finally:
+            if old_module is None:
+                sys.modules.pop("catalog_metadata", None)
+            else:
+                sys.modules["catalog_metadata"] = old_module
+        self.assertFalse(report["metadataRecovery"]["musicLibrary"]["provided"])
+        self.assertFalse(report["metadataRecovery"]["musicLibrary"]["available"])
+        self.assertFalse(report["metadataRecovery"]["catalogMetadata"]["provided"])
+        self.assertEqual(
+            report["metadataRecovery"]["musicLibrary"]["recovered"]["any"],
+            {"events": 0, "ms": 0},
+        )
+        args = dashboard.build_parser().parse_args([])
+        self.assertIsNone(args.music_library)
+        self.assertIsNone(args.catalog_metadata)
+        with self.assertRaises(dashboard.DashboardError):
+            dashboard.analyze_export(
+                self.export_root,
+                music_library_path=self.tmp_path / "missing.json",
+            )
+
+    def test_baseline_ignores_metadata_recovery(self) -> None:
+        payload, report = dashboard.analyze_export(
+            self.export_root,
+            baseline=True,
+            music_library_path=self.snapshot_path,
+        )
+        self.assertEqual(sum(row["milliseconds"] for row in payload["rows"]), 47000)
+        self.assertFalse(report["metadataRecovery"]["musicLibrary"]["provided"])
+        self.assertEqual(
+            report["attributionStats"]["allTime"]["provenance"]["artist"][
+                "music_library_snapshot"
+            ],
+            {"events": 0, "ms": 0},
+        )
+
+
 class AtomicWriteAndDefaultsTests(unittest.TestCase):
     def test_atomic_write_replaces_file_and_cleans_up_on_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
