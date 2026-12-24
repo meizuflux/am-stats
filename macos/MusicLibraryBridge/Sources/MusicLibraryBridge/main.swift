@@ -84,12 +84,17 @@ private func artworkSourceItem(from item: ITLibMediaItem) -> ArtworkSourceItem? 
     )
 }
 
-private func printArtworkSummary(_ stats: ArtworkExportStats) {
-    print("Artwork export: itemsQueried=\(stats.itemsQueried) hasArtwork=\(stats.itemsWithArtwork) exported=\(stats.itemsExported) imagesWritten=\(stats.imagesWritten) keysIndexed=\(stats.keysIndexed) failed=\(stats.failed) skippedWithoutMetadata=\(stats.skippedWithoutMetadata).")
+private func artworkSummaryLine(_ stats: ArtworkExportStats, local: LocalMediaScanStats, mediaScanned: Bool) -> String {
+    let corrupt = stats.existingManifestCorrupt ? "true" : "false"
+    return "Artwork export: itemsQueried=\(stats.itemsQueried) hasArtwork=\(stats.itemsWithArtwork) exported=\(stats.itemsExported) imagesWritten=\(stats.imagesWritten) keysIndexed=\(stats.keysIndexed) failed=\(stats.failed) skippedWithoutMetadata=\(stats.skippedWithoutMetadata) mediaScanned=\(mediaScanned) filesScanned=\(local.filesScanned) withArtwork=\(local.withArtwork) unsupportedFiles=\(local.unsupportedFiles) symlinksSkipped=\(local.symlinksSkipped) skippedZeroByte=\(local.skippedZeroByte) skippedTooLarge=\(local.skippedTooLarge) skippedNoArtwork=\(local.skippedNoArtwork) unreadableFiles=\(local.unreadableFiles) permissionErrors=\(local.permissionErrors) mergedEntries=\(stats.mergedEntries) mergedKeys=\(stats.mergedKeys) existingEntriesKept=\(stats.existingEntriesKept) existingManifestCorrupt=\(corrupt)."
 }
 
-private func printUnavailableArtworkSummary() {
-    print("Artwork export: itemsQueried=0 hasArtwork=0 exported=0 imagesWritten=0 keysIndexed=0 failed=0 skippedWithoutMetadata=0 (local Music library unavailable).")
+private func printUnavailableArtworkSummary(local: LocalMediaScanStats = LocalMediaScanStats(), mediaScanned: Bool = false) {
+    var empty = ArtworkExportStats()
+    empty.mergedEntries = 0
+    empty.mergedKeys = 0
+    let suffix = mediaScanned ? "" : " (local Music library and local media unavailable)"
+    print(artworkSummaryLine(empty, local: local, mediaScanned: mediaScanned) + suffix)
 }
 
 private func printAggregateSummary(_ snapshot: MusicLibrarySnapshot) {
@@ -123,36 +128,88 @@ private func runExport() -> Int32 {
     return 0
 }
 
-private func runExportArtwork() -> Int32 {
+private func runExportArtwork(mediaDirectory explicitMediaDirectory: String?) -> Int32 {
     // Reading the library and its artwork is read-only; no download is requested.
-    let library: ITLibrary
+    var libraryAvailable = true
+    var sources: [ArtworkSourceItem] = []
+    var libraryItemCount = 0
     do {
-        library = try ITLibrary(apiVersion: "1.0")
+        let library = try ITLibrary(apiVersion: "1.0")
+        let items = library.allMediaItems
+        libraryItemCount = items.count
+        sources.reserveCapacity(items.count)
+        for item in items {
+            if let source = artworkSourceItem(from: item) {
+                sources.append(source)
+            }
+        }
     } catch {
+        // Do not print the underlying error: it can contain local database paths.
+        libraryAvailable = false
+    }
+
+    // Local media embedded-artwork fallback. Explicit --media-dir must exist;
+    // the default directory is used only when present.
+    var localStats = LocalMediaScanStats()
+    var mediaScanned = false
+    let fileManager = FileManager.default
+    let mediaURL: URL?
+    if let explicitMediaDirectory {
+        let expanded = (explicitMediaDirectory as NSString).expandingTildeInPath
+        mediaURL = URL(fileURLWithPath: expanded, isDirectory: true)
+        var isDirectory: ObjCBool = false
+        if !fileManager.fileExists(atPath: mediaURL!.path, isDirectory: &isDirectory) || !isDirectory.boolValue {
+            printUnavailableArtworkSummary(local: localStats, mediaScanned: false)
+            FileHandle.standardError.write(Data("Local media directory is missing or not a directory. Nothing was written.\n".utf8))
+            return 1
+        }
+    } else {
+        let defaultPath = (ExportArguments.defaultMediaDirectoryRelativeToHome as NSString)
+            .expandingTildeInPath
+        var isDirectory: ObjCBool = false
+        if fileManager.fileExists(atPath: defaultPath, isDirectory: &isDirectory), isDirectory.boolValue {
+            mediaURL = URL(fileURLWithPath: defaultPath, isDirectory: true)
+        } else {
+            mediaURL = nil
+        }
+    }
+
+    if let mediaURL {
+        mediaScanned = true
+        let result = LocalMediaScanner.scan(directory: mediaURL)
+        localStats = result.stats
+        sources.append(contentsOf: result.items)
+        if localStats.directoriesVisited == 0 {
+            printUnavailableArtworkSummary(local: localStats, mediaScanned: true)
+            FileHandle.standardError.write(Data("Unable to read the local media directory. Check permissions. Nothing was written.\n".utf8))
+            return 1
+        }
+    } else if !libraryAvailable {
         printUnavailableArtworkSummary()
         FileHandle.standardError.write(Data("Unable to read artwork from the local Music library. Check Media & Apple Music permission or iTunesLibrary helper availability. Nothing was written.\n".utf8))
         return 1
     }
 
-    let items = library.allMediaItems
-    var sources: [ArtworkSourceItem] = []
-    sources.reserveCapacity(items.count)
-    for item in items {
-        if let source = artworkSourceItem(from: item) {
-            sources.append(source)
-        }
-    }
-
-    let destination = URL(fileURLWithPath: ExportArguments.defaultArtworkOutputRelativePath, isDirectory: true)
+    let destination = URL(
+        fileURLWithPath: ExportArguments.defaultArtworkOutputRelativePath,
+        isDirectory: true
+    )
     do {
-        let stats = try ArtworkExporter.export(items: sources, to: destination)
+        let stats = try ArtworkExporter.export(
+            items: sources,
+            to: destination,
+            mergeExistingManifest: true
+        )
         var summary = stats
-        summary.itemsQueried = items.count
-        summary.skippedWithoutMetadata = max(0, items.count - sources.count)
-        printArtworkSummary(summary)
+        summary.itemsQueried = libraryItemCount + localStats.filesScanned
+        summary.skippedWithoutMetadata = max(0, summary.itemsQueried - summary.itemsWithArtwork)
+        print(artworkSummaryLine(summary, local: localStats, mediaScanned: mediaScanned))
+        if !libraryAvailable {
+            FileHandle.standardError.write(Data("Local Music library unavailable; used local media fallback.\n".utf8))
+        }
         return 0
     } catch {
-        printUnavailableArtworkSummary()
+        printUnavailableArtworkSummary(local: localStats, mediaScanned: mediaScanned)
         FileHandle.standardError.write(Data("Unable to write the artwork export atomically. No partial manifest was kept.\n".utf8))
         return 1
     }
@@ -168,6 +225,6 @@ case .usageError(let message):
     exit(2)
 case .export:
     exit(runExport())
-case .exportArtwork:
-    exit(runExportArtwork())
+case .exportArtwork(let mediaDirectory):
+    exit(runExportArtwork(mediaDirectory: mediaDirectory))
 }

@@ -75,11 +75,14 @@ given. The app displays the shared snapshot path if the file is missing or inval
   only under `macos/`.
 - Python scripts and `--verify` print aggregate counts/diagnostics only. Test recipes use
   synthetic fixtures and never require or write the real snapshot.
-- `just artwork` is offline and reads only the local Music library (`iTunesLibrary`).
-  Thumbnails are ~512px JPEGs with SHA-256 content-hash names and a private hashed
-  manifest under `analysis/local/artwork/`; no raw metadata appears in filenames or the
-  manifest. It never touches the network and may need Media & Apple Music access (on
-  some machines the helper is unavailable and it exits with zero counts and a message).
+- `just artwork` is offline and reads the local Music library (`iTunesLibrary`) plus
+  embedded artwork from `~/Music/Music/Media.localized` when present (or pass
+  `--media-dir <path>` to the bridge binary). Thumbnails are ~512px JPEGs with
+  SHA-256 content-hash names and a private hashed manifest under
+  `analysis/local/artwork/`, deterministically merged with any existing manifest; no
+  raw metadata appears in filenames or the manifest. It never touches the network and
+  may need Media & Apple Music access; when the library helper is unavailable it uses
+  the local media fallback.
 - `just artwork-fetch` is a separate, explicit opt-in fallback that sends numeric catalog
   IDs to Apple's iTunes Lookup service and downloads artwork. It can reveal listening
   interests; only use it if you accept that tradeoff and local artwork is insufficient.

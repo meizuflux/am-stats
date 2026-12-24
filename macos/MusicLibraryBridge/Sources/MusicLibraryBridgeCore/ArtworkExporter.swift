@@ -43,6 +43,20 @@ public struct ArtworkExportStats: Equatable, Sendable {
     public var keysIndexed = 0
     public var failed = 0
     public var skippedWithoutMetadata = 0
+    public var existingEntriesKept = 0
+    public var mergedEntries = 0
+    public var mergedKeys = 0
+    public var existingManifestCorrupt = false
+
+    public init() {}
+}
+
+public struct ArtworkMergeStats: Equatable, Sendable {
+    public var existingEntriesKept = 0
+    public var newEntriesAdded = 0
+    public var existingKeysPreserved = 0
+    public var newKeysAdded = 0
+    public var keyConflictsKeptExisting = 0
 
     public init() {}
 }
@@ -56,6 +70,64 @@ public struct ArtworkThumbnail: Equatable, Sendable {
 public enum ArtworkExportError: Error, Equatable {
     case directoryCreationFailed
     case writeFailed
+}
+
+public enum ArtworkManifestMerger {
+    /// Deterministic manifest merge: existing entries and keys win on conflict,
+    /// new entries fill missing IDs, and new keys only fill missing lookup keys.
+    public static func merge(
+        existing: ArtworkManifest?,
+        incoming: ArtworkManifest
+    ) -> (manifest: ArtworkManifest, stats: ArtworkMergeStats) {
+        var stats = ArtworkMergeStats()
+        guard let existing else {
+            stats.newEntriesAdded = incoming.entries.count
+            stats.newKeysAdded = incoming.index.albumArtist.count
+                + incoming.index.titleArtist.count + incoming.index.catalogId.count
+            return (incoming, stats)
+        }
+
+        var entriesByID: [String: ArtworkEntry] = [:]
+        for entry in existing.entries where entriesByID[entry.id] == nil {
+            entriesByID[entry.id] = entry
+            stats.existingEntriesKept += 1
+        }
+        for entry in incoming.entries where entriesByID[entry.id] == nil {
+            entriesByID[entry.id] = entry
+            stats.newEntriesAdded += 1
+        }
+
+        func mergeIndex(
+            _ old: [String: String],
+            _ new: [String: String]
+        ) -> [String: String] {
+            var merged = old
+            stats.existingKeysPreserved += old.count
+            for (key, value) in new {
+                if let current = merged[key] {
+                    if current != value { stats.keyConflictsKeptExisting += 1 }
+                } else {
+                    merged[key] = value
+                    stats.newKeysAdded += 1
+                }
+            }
+            return merged
+        }
+
+        let albumArtist = mergeIndex(existing.index.albumArtist, incoming.index.albumArtist)
+        let titleArtist = mergeIndex(existing.index.titleArtist, incoming.index.titleArtist)
+        let catalogId = mergeIndex(existing.index.catalogId, incoming.index.catalogId)
+        let merged = ArtworkManifest(
+            source: existing.source.isEmpty ? incoming.source : existing.source,
+            entries: entriesByID.values.sorted { $0.id < $1.id },
+            index: ArtworkIndex(
+                albumArtist: albumArtist,
+                titleArtist: titleArtist,
+                catalogId: catalogId
+            )
+        )
+        return (merged, stats)
+    }
 }
 
 public enum ArtworkExporter {
@@ -161,7 +233,8 @@ public enum ArtworkExporter {
         to outputDirectory: URL,
         maxPixel: Int = defaultMaxPixel,
         quality: Double = defaultJPEGQuality,
-        sourceLabel: String = "local-music-library"
+        sourceLabel: String = "local-music-library",
+        mergeExistingManifest: Bool = false
     ) throws -> ArtworkExportStats {
         var stats = ArtworkExportStats()
         stats.itemsQueried = items.count
@@ -224,11 +297,52 @@ public enum ArtworkExporter {
         try ensurePrivateDirectory(outputDirectory)
         try ensurePrivateDirectory(imagesDirectory)
 
-        let sortedEntries = pendingByHash.values.map(\.entry).sorted { $0.id < $1.id }
+        let incoming = ArtworkManifest(
+            source: sourceLabel,
+            entries: pendingByHash.values.map(\.entry).sorted { $0.id < $1.id },
+            index: ArtworkIndex(
+                albumArtist: albumArtistIndex,
+                titleArtist: titleArtistIndex,
+                catalogId: catalogIndex
+            )
+        )
+
+        let manifestURL = outputDirectory.appendingPathComponent("manifest.json")
+        var existingManifest: ArtworkManifest?
+        if mergeExistingManifest, FileManager.default.fileExists(atPath: manifestURL.path) {
+            do {
+                let existingData = try Data(contentsOf: manifestURL)
+                existingManifest = try JSONDecoder().decode(ArtworkManifest.self, from: existingData)
+            } catch {
+                // Keep a private backup of a corrupt/incompatible manifest, then rebuild.
+                if let corruptData = try? Data(contentsOf: manifestURL) {
+                    let backupURL = outputDirectory.appendingPathComponent("manifest.json.corrupt")
+                    do {
+                        try SnapshotWriter.writeAtomically(corruptData, to: backupURL)
+                        _ = chmod(backupURL.path, 0o600)
+                    } catch {
+                        throw ArtworkExportError.writeFailed
+                    }
+                }
+                stats.existingManifestCorrupt = true
+                existingManifest = nil
+            }
+        }
+
+        let merged: ArtworkManifest
+        if mergeExistingManifest {
+            let result = ArtworkManifestMerger.merge(existing: existingManifest, incoming: incoming)
+            merged = result.manifest
+            stats.existingEntriesKept = result.stats.existingEntriesKept
+        } else {
+            merged = incoming
+        }
+
+        let sortedPending = pendingByHash.values.sorted { $0.entry.id < $1.entry.id }
         do {
-            for entry in sortedEntries {
-                guard entry.file.hasPrefix("images/"), !entry.file.contains(".."),
-                      let pending = pendingByHash[entry.id] else {
+            for pending in sortedPending {
+                let entry = pending.entry
+                guard entry.file.hasPrefix("images/"), !entry.file.contains("..") else {
                     throw ArtworkExportError.writeFailed
                 }
                 let fileURL = outputDirectory.appendingPathComponent(entry.file)
@@ -241,24 +355,14 @@ public enum ArtworkExporter {
             throw ArtworkExportError.writeFailed
         }
 
-        let manifest = ArtworkManifest(
-            source: sourceLabel,
-            entries: sortedEntries,
-            index: ArtworkIndex(
-                albumArtist: albumArtistIndex,
-                titleArtist: titleArtistIndex,
-                catalogId: catalogIndex
-            )
-        )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let manifestData: Data
         do {
-            manifestData = try encoder.encode(manifest)
+            manifestData = try encoder.encode(merged)
         } catch {
             throw ArtworkExportError.writeFailed
         }
-        let manifestURL = outputDirectory.appendingPathComponent("manifest.json")
         do {
             try SnapshotWriter.writeAtomically(manifestData, to: manifestURL)
             _ = chmod(manifestURL.path, 0o600)
@@ -266,8 +370,11 @@ public enum ArtworkExporter {
             throw ArtworkExportError.writeFailed
         }
 
-        stats.imagesWritten = sortedEntries.count
+        stats.imagesWritten = sortedPending.count
         stats.keysIndexed = albumArtistIndex.count + titleArtistIndex.count + catalogIndex.count
+        stats.mergedEntries = merged.entries.count
+        stats.mergedKeys = merged.index.albumArtist.count
+            + merged.index.titleArtist.count + merged.index.catalogId.count
         return stats
     }
 }

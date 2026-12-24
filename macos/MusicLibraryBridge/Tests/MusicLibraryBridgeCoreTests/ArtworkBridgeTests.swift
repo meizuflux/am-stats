@@ -53,7 +53,7 @@ private func temporaryDirectory() -> URL {
 }
 
 @Test func argumentsAcceptExplicitArtworkExport() {
-    #expect(ExportArguments.parse(["--export-artwork"]) == .exportArtwork)
+    #expect(ExportArguments.parse(["--export-artwork"]) == .exportArtwork(mediaDirectory: nil))
     #expect(ExportArguments.parse(["--export"]) == .export)
     #expect(ExportArguments.defaultArtworkOutputRelativePath == "analysis/local/artwork")
     guard case .usageError = ExportArguments.parse([]) else {
