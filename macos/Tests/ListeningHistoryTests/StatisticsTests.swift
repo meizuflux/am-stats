@@ -1,0 +1,362 @@
+import AppKit
+import XCTest
+@testable import ListeningHistory
+
+enum StatisticsTestSupport {
+    static let through = "2024-03-15"
+
+    static func rank(_ name: String, plays: Int, skips: Int = 0, ms: Int64) -> StatisticsRank {
+        StatisticsRank(name: name, plays: plays, skips: skips, milliseconds: ms)
+    }
+
+    static func archive() -> StatisticsArchive {
+        let allArtists = [
+            rank("Artist 01", plays: 50, skips: 3, ms: 4_000_000),
+            rank("Artist 02", plays: 40, skips: 2, ms: 3_000_000),
+            rank("Artist 03", plays: 30, skips: 8, ms: 2_000_000)
+        ]
+        let allSongs = [
+            rank("Song 01", plays: 22, skips: 2, ms: 1_800_000),
+            rank("Song 02", plays: 18, skips: 1, ms: 1_500_000)
+        ]
+        return StatisticsArchive(
+            schemaVersion: 1,
+            through: through,
+            periods: [
+                StatisticsPeriod(key: "2024-03", firstDay: "2024-03-01", lastDay: "2024-03-15",
+                                 plays: 45, skips: 4, milliseconds: 3_500_000, activeDays: 6,
+                                 artists: Array(allArtists.prefix(2)), songs: Array(allSongs.prefix(1))),
+                StatisticsPeriod(key: "all", firstDay: "2023-12-16", lastDay: "2024-03-15",
+                                 plays: 150, skips: 12, milliseconds: 12_000_000, activeDays: 20,
+                                 artists: allArtists, songs: allSongs),
+                StatisticsPeriod(key: "2024", firstDay: "2024-01-01", lastDay: "2024-03-15",
+                                 plays: 105, skips: 8, milliseconds: 8_500_000, activeDays: 14,
+                                 artists: allArtists, songs: allSongs)
+            ]
+        )
+    }
+
+    static func write(_ archive: StatisticsArchive = archive(), to dir: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(archive).write(to: dir.appendingPathComponent("statistics.json"))
+    }
+
+    static func makeDirectory(includeStatistics: Bool = true) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("statistics-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: InsightTestSupport.dashboardFixtureURL,
+            to: dir.appendingPathComponent("dashboard.json")
+        )
+        if includeStatistics { try write(to: dir) }
+        return dir
+    }
+}
+
+final class StatisticsModelTests: XCTestCase {
+    func testLoadsSiblingV1AndNormalizesOrdering() throws {
+        let dir = try StatisticsTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json").path
+        let archive = try XCTUnwrap(StatisticsArchive.load(beside: dashboard))
+        XCTAssertEqual(archive.through, "2024-03-15")
+        XCTAssertEqual(archive.periods.map(\.key), ["all", "2024", "2024-03"])
+        XCTAssertEqual(archive.periods[0].plays, 150)
+        XCTAssertEqual(archive.periods[0].skips, 12)
+        XCTAssertEqual(archive.periods[0].milliseconds, 12_000_000)
+        XCTAssertEqual(archive.periods[0].activeDays, 20)
+        XCTAssertEqual(StatisticsPresentation.periodTitle(for: "all"), "All time")
+        XCTAssertEqual(StatisticsPresentation.periodTitle(for: "2024"), "2024")
+        XCTAssertEqual(StatisticsPresentation.periodTitle(for: "2024-03"), "Mar 2024")
+        XCTAssertEqual(StatisticsPresentation.rangeLabel(for: archive.periods[0]), "Dec 16, 2023 – Mar 15, 2024")
+
+        XCTAssertNil(StatisticsArchive.load(beside: nil))
+        XCTAssertNil(StatisticsArchive.load(beside: dir.appendingPathComponent("other.json").path))
+    }
+
+    func testTop100DropsExtraRanksAndTieBreaksByMillisecondsThenName() throws {
+        var ranks = [
+            StatisticsTestSupport.rank("Zeta", plays: 10, ms: 500),
+            StatisticsTestSupport.rank("Alpha", plays: 10, ms: 500),
+            StatisticsTestSupport.rank("Long", plays: 10, ms: 900),
+            StatisticsTestSupport.rank("Lower", plays: 9, ms: 9999)
+        ]
+        for i in 0..<105 {
+            ranks.append(StatisticsTestSupport.rank(String(format: "Fill %03d", i), plays: 1, ms: Int64(i)))
+        }
+        let period = StatisticsPeriod(
+            key: "all", firstDay: "2024-01-01", lastDay: "2024-03-15",
+            plays: 200, skips: 2, milliseconds: 1_000_000, activeDays: 3,
+            artists: ranks, songs: ranks
+        )
+        let archive = StatisticsArchive(schemaVersion: 1, through: "2024-03-15", periods: [period])
+        let normalized = try XCTUnwrap(StatisticsArchive.normalized(archive))
+        let artists = normalized.periods[0].artists
+        XCTAssertEqual(artists.count, 100)
+        XCTAssertEqual(Array(artists.prefix(4)).map(\.name), ["Long", "Alpha", "Zeta", "Lower"])
+        XCTAssertFalse(artists.contains { $0.name == "Fill 000" })
+        XCTAssertEqual(normalized.periods[0].songs.count, 100)
+    }
+
+    func testRejectsInvalidContracts() {
+        let base = StatisticsTestSupport.archive()
+        XCTAssertNil(StatisticsArchive.normalized(StatisticsArchive(schemaVersion: 2, through: base.through, periods: base.periods)))
+        XCTAssertNil(StatisticsArchive.normalized(StatisticsArchive(schemaVersion: 1, through: base.through, periods: [])))
+        XCTAssertNil(StatisticsArchive.normalized(StatisticsArchive(schemaVersion: 1, through: "2024-02-30", periods: base.periods)))
+
+        func mutate(_ key: String, first: String, last: String, plays: Int = 1, milliseconds: Int64 = 1,
+                    artists: [StatisticsRank] = [], through: String = StatisticsTestSupport.through) -> StatisticsArchive? {
+            let period = StatisticsPeriod(key: key, firstDay: first, lastDay: last, plays: plays, skips: 0,
+                                          milliseconds: milliseconds, activeDays: 1, artists: artists, songs: [])
+            return StatisticsArchive.normalized(StatisticsArchive(schemaVersion: 1, through: through, periods: [period]))
+        }
+        XCTAssertNil(mutate("2024", first: "2023-01-01", last: "2023-12-31"))
+        XCTAssertNil(mutate("2024-13", first: "2024-01-01", last: "2024-01-31"))
+        XCTAssertNil(mutate("all", first: "2024-03-10", last: "2024-03-01"))
+        XCTAssertNil(mutate("all", first: "2024-03-01", last: "2024-03-20"))
+        XCTAssertNil(mutate("all", first: "2024-03-01", last: "2024-03-10", plays: -1))
+        XCTAssertNil(mutate("all", first: "2024-03-01", last: "2024-03-10", milliseconds: -1))
+        XCTAssertNil(mutate("all", first: "2024-03-01", last: "2024-03-10",
+                            artists: [StatisticsRank(name: "  ", plays: 1, skips: 0, milliseconds: 1)]))
+        // Duplicate period keys are rejected.
+        let duplicate = StatisticsArchive(schemaVersion: 1, through: base.through, periods: [base.periods[0], base.periods[0]])
+        XCTAssertNil(StatisticsArchive.normalized(duplicate))
+    }
+
+    func testSortWithinDisplayedResults() {
+        let ranks = [
+            StatisticsTestSupport.rank("Beta", plays: 5, skips: 1, ms: 300),
+            StatisticsTestSupport.rank("Alpha", plays: 3, skips: 4, ms: 100),
+            StatisticsTestSupport.rank("Gamma", plays: 8, skips: 2, ms: 200)
+        ]
+        XCTAssertEqual(StatisticsPresentation.sort(ranks, by: .plays).map(\.name), ["Gamma", "Beta", "Alpha"])
+        XCTAssertEqual(StatisticsPresentation.sort(ranks, by: .time).map(\.name), ["Beta", "Gamma", "Alpha"])
+        XCTAssertEqual(StatisticsPresentation.sort(ranks, by: .skips).map(\.name), ["Alpha", "Gamma", "Beta"])
+        XCTAssertEqual(StatisticsPresentation.sort(ranks, by: .name).map(\.name), ["Alpha", "Beta", "Gamma"])
+    }
+}
+
+final class StatisticsViewTests: XCTestCase {
+    @MainActor
+    func testViewRendersPeriodsSummaryAndSortsDisplayedResults() throws {
+        let view = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertNil(view.missingStateView)
+        XCTAssertEqual(view.periodKeys, ["all", "2024", "2024-03"])
+        XCTAssertEqual(view.selectedPeriodKey, "all")
+        XCTAssertEqual(view.summaryCard.periodLabel.stringValue, "All time")
+        XCTAssertEqual(view.summaryCard.rangeLabel.stringValue, "Dec 16, 2023 – Mar 15, 2024")
+        XCTAssertEqual(view.summaryCard.timeMetric.valueLabel.stringValue, "3h 20m")
+        XCTAssertEqual(view.summaryCard.playsMetric.valueLabel.stringValue, "150")
+        XCTAssertEqual(view.summaryCard.skipsMetric.valueLabel.stringValue, "12")
+        XCTAssertEqual(view.summaryCard.activeMetric.valueLabel.stringValue, "20")
+        XCTAssertTrue(view.summaryCard.sourceLabel.stringValue.contains("statistics.json"))
+        XCTAssertTrue(view.summaryCard.sourceLabel.stringValue.contains("dashboard.json"))
+        XCTAssertTrue(view.summaryCard.sourceLabel.stringValue.contains("Mar 15, 2024"))
+        XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 01", "Artist 02", "Artist 03"])
+        XCTAssertEqual(view.artistsCard.rows.count, 3)
+        XCTAssertEqual(view.artistsCard.rows[0].nameLabel.stringValue, "Artist 01")
+        XCTAssertEqual(view.artistsCard.rows[0].rankLabel.stringValue, "1")
+        XCTAssertTrue(view.artistsCard.rows[0].metricsLabel.stringValue.contains("50 plays"))
+        XCTAssertEqual(view.songsCard.rows.count, 2)
+        XCTAssertFalse(view.previousButton.isEnabled)
+        XCTAssertTrue(view.nextButton.isEnabled)
+        XCTAssertEqual(view.periodPositionLabel.stringValue, "Period 1 of 3")
+
+        // Period browsing: all -> 2024 -> 2024-03 and back.
+        XCTAssertTrue(view.stepPeriod(1))
+        XCTAssertEqual(view.selectedPeriodKey, "2024")
+        XCTAssertEqual(view.summaryCard.periodLabel.stringValue, "2024")
+        XCTAssertEqual(view.summaryCard.playsMetric.valueLabel.stringValue, "105")
+        XCTAssertTrue(view.previousButton.isEnabled)
+        XCTAssertTrue(view.nextButton.isEnabled)
+        XCTAssertTrue(view.stepPeriod(1))
+        XCTAssertEqual(view.selectedPeriodKey, "2024-03")
+        XCTAssertEqual(view.summaryCard.periodLabel.stringValue, "Mar 2024")
+        XCTAssertEqual(view.songsCard.rows.count, 1)
+        XCTAssertFalse(view.nextButton.isEnabled)
+        XCTAssertFalse(view.stepPeriod(1))
+        XCTAssertEqual(view.selectedPeriodKey, "2024-03")
+        XCTAssertTrue(view.stepPeriod(-1))
+        view.selectPeriod(key: "all")
+        XCTAssertEqual(view.selectedPeriodKey, "all")
+        view.selectPeriod(key: "nope")
+        XCTAssertEqual(view.selectedPeriodKey, "all")
+        XCTAssertFalse(view.stepPeriod(-1))
+
+        // Sort only within the displayed top results.
+        view.setSort(.time)
+        XCTAssertEqual(view.sort, .time)
+        XCTAssertEqual(view.sortControl.selectedSegment, StatisticsSort.time.rawValue)
+        XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 01", "Artist 02", "Artist 03"])
+        view.setSort(.skips)
+        XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 03", "Artist 01", "Artist 02"])
+        view.setSort(.name)
+        XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 01", "Artist 02", "Artist 03"])
+        view.sortControl.selectedSegment = StatisticsSort.time.rawValue
+        view.sortControl.sendAction(view.sortControl.action, to: view.sortControl.target)
+        XCTAssertEqual(view.sort, .time)
+
+        view.selectPeriod(key: "2024-03")
+        view.setSort(.time)
+        XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 01", "Artist 02"])
+        XCTAssertEqual(view.songsCard.rows.count, 1)
+    }
+
+    @MainActor
+    func testViewLayoutAtMinimumAndDefaultSizesAndReduceMotionNavigation() throws {
+        for size in [NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
+            let view = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
+            let (window, _) = InsightTestSupport.host(view, size: size)
+            defer { window.close() }
+            view.layoutSubtreeIfNeeded()
+            let clip = view.scrollView.contentView
+            let doc = try XCTUnwrap(view.scrollView.documentView)
+            XCTAssertEqual(doc.frame.width, clip.bounds.width, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(doc.frame.height, clip.bounds.height)
+            XCTAssertGreaterThanOrEqual(view.summaryCard.frame.width, 800)
+            XCTAssertGreaterThan(view.summaryCard.frame.height, 110)
+            XCTAssertEqual(view.artistsCard.frame.width, view.songsCard.frame.width, accuracy: 1)
+            XCTAssertGreaterThan(view.artistsCard.frame.height, 150)
+            XCTAssertGreaterThan(view.songsCard.frame.height, 100)
+            XCTAssertGreaterThan(view.sortControl.frame.width, 180)
+            XCTAssertGreaterThan(view.periodButton.frame.width, 80)
+            XCTAssertLessThanOrEqual(view.cardsRow.frame.maxX, doc.frame.width + 0.5)
+            for row in view.artistsCard.rows {
+                XCTAssertGreaterThan(row.frame.width, 300)
+                XCTAssertLessThanOrEqual(row.frame.maxX, view.artistsCard.bounds.width + 0.5)
+                XCTAssertLessThanOrEqual(row.timeLabel.frame.maxX, row.bounds.width + 0.5)
+            }
+            XCTAssertFalse(view.hasAmbiguousLayout)
+            XCTAssertFalse(view.artistsCard.hasAmbiguousLayout)
+            XCTAssertFalse(view.songsCard.hasAmbiguousLayout)
+        }
+    }
+
+    @MainActor
+    func testMissingStateOffersGuidance() throws {
+        let view = StatisticsView(archive: nil, sourcePath: "/tmp/dashboard.json")
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+        let state = try XCTUnwrap(view.missingStateView)
+        XCTAssertEqual(state.titleText, "Statistics not found")
+        XCTAssertTrue(state.messageText.contains("statistics.json"))
+        XCTAssertTrue(state.messageText.contains("Daily Tracks audio"))
+        XCTAssertTrue(state.messageText.contains("explicit Apple radio stations"))
+        XCTAssertEqual(state.pathLabel.stringValue, "analysis/local/statistics.json")
+        XCTAssertTrue(state.pathLabel.isSelectable)
+        XCTAssertTrue(view.scrollView.superview == nil)
+        XCTAssertGreaterThan(state.bounds.width, 800)
+        XCTAssertGreaterThan(state.bounds.height, 500)
+
+        let invalid = StatisticsView(archive: StatisticsArchive(schemaVersion: 9, through: "2024-03-15", periods: []), sourcePath: nil)
+        XCTAssertTrue(try XCTUnwrap(invalid.missingStateView).titleText.contains("unavailable"))
+    }
+
+    @MainActor
+    private func makeController(
+        size: NSSize = NSSize(width: 1140, height: 854), directory: URL
+    ) throws -> (DashboardWindowController, NSWindow, NSView, HistoryNavigation, NSScrollView) {
+        _ = NSApplication.shared
+        let store = DashboardStore.load(path: directory.appendingPathComponent("dashboard.json").path)
+        XCTAssertNil(store.loadError)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(size)
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let nav = try XCTUnwrap(content.subviews.compactMap { $0 as? HistoryNavigation }.first)
+        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        return (controller, window, content, nav, scroll)
+    }
+
+    @MainActor
+    func testNavigationIntegrationPreservesIndicesAndShowsStatistics() throws {
+        let dir = try StatisticsTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (controller, window, content, nav, scroll) = try makeController(directory: dir)
+        defer { window.close() }
+
+        XCTAssertEqual(nav.tabs.segmentCount, 6)
+        XCTAssertEqual(nav.tabs.label(forSegment: 0), "Overview")
+        XCTAssertEqual(nav.tabs.label(forSegment: 3), "Insights")
+        XCTAssertEqual(nav.tabs.label(forSegment: 4), "Replay")
+        XCTAssertEqual(nav.tabs.label(forSegment: 5), "Statistics")
+
+        nav.select(.statistics)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .statistics)
+        XCTAssertEqual(nav.tabs.selectedSegment, 5)
+        XCTAssertTrue(scroll.isHidden)
+        XCTAssertTrue(nav.artist.isHidden)
+        XCTAssertTrue(nav.previews.isHidden)
+        let view = try XCTUnwrap(controller.statisticsView)
+        XCTAssertNil(view.missingStateView)
+        XCTAssertEqual(view.selectedPeriodKey, "all")
+
+        for size in [NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
+            window.setContentSize(size)
+            content.layoutSubtreeIfNeeded()
+            let host = try XCTUnwrap(view.superview)
+            XCTAssertFalse(host.isHidden)
+            XCTAssertEqual(host.frame.width, content.bounds.width, accuracy: 1)
+            XCTAssertEqual(host.frame.height, content.bounds.height - nav.frame.height, accuracy: 1)
+            XCTAssertEqual(host.frame.maxY, nav.frame.minY, accuracy: 1)
+            XCTAssertEqual(view.frame, host.bounds)
+            XCTAssertEqual(nav.tabs.selectedSegment, 5)
+            XCTAssertEqual(controller.currentSection, .statistics)
+            XCTAssertFalse(view.hasAmbiguousLayout)
+        }
+
+        // Other sections keep working and hide statistics again.
+        nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .insights)
+        XCTAssertTrue(view.superview?.isHidden ?? true)
+
+        // Escape returns to Overview from Statistics.
+        nav.select(.statistics)
+        content.layoutSubtreeIfNeeded()
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        window.keyDown(with: escape)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertEqual(nav.tabs.selectedSegment, 0)
+        XCTAssertFalse(scroll.isHidden)
+        XCTAssertFalse(nav.artist.isHidden)
+
+        // Range shortcuts from Statistics restore the dashboard.
+        nav.select(.statistics)
+        content.layoutSubtreeIfNeeded()
+        let cmd1 = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "1",
+            charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18)!
+        XCTAssertTrue(window.performKeyEquivalent(with: cmd1))
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertEqual(controller.store.snapshot.range, .days7)
+    }
+
+    @MainActor
+    func testNavigationShowsMissingStatisticsGuidance() throws {
+        let dir = try StatisticsTestSupport.makeDirectory(includeStatistics: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (controller, window, content, nav, _) = try makeController(directory: dir)
+        defer { window.close() }
+        nav.select(.statistics)
+        content.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(controller.statisticsView)
+        let state = try XCTUnwrap(view.missingStateView)
+        XCTAssertEqual(state.titleText, "Statistics not found")
+        XCTAssertTrue(state.messageText.contains("statistics.json"))
+        XCTAssertTrue(view.frame.width > 800)
+    }
+}

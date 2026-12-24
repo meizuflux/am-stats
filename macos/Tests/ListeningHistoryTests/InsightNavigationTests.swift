@@ -40,12 +40,13 @@ final class InsightNavigationTests: XCTestCase {
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
-        XCTAssertEqual(nav.tabs.segmentCount, 5)
+        XCTAssertEqual(nav.tabs.segmentCount, 6)
         XCTAssertEqual(nav.tabs.label(forSegment: 0), "Overview")
         XCTAssertEqual(nav.tabs.label(forSegment: 1), "Years")
         XCTAssertEqual(nav.tabs.label(forSegment: 2), "Listening eras")
         XCTAssertEqual(nav.tabs.label(forSegment: 3), "Insights")
         XCTAssertEqual(nav.tabs.label(forSegment: 4), "Replay")
+        XCTAssertEqual(nav.tabs.label(forSegment: 5), "Statistics")
         XCTAssertEqual(nav.tabs.selectedSegment, 0)
         XCTAssertFalse(scroll.isHidden)
         XCTAssertFalse(nav.artist.isHidden)

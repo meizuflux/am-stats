@@ -8,6 +8,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
     case eras = 2
     case insights = 3
     case replay = 4
+    case statistics = 5
 
     var isDashboard: Bool { self == .overview || self == .years || self == .eras }
 }
@@ -97,7 +98,7 @@ final class PeriodTile: NSButton {
 }
 
 final class HistoryNavigation: NSView {
-    static let sectionTitles = ["Overview", "Years", "Listening eras", "Insights", "Replay"]
+    static let sectionTitles = ["Overview", "Years", "Listening eras", "Insights", "Replay", "Statistics"]
 
     let tabs = NSSegmentedControl(labels: sectionTitles, trackingMode: .selectOne,
                                   target: nil, action: nil)
@@ -131,7 +132,7 @@ final class HistoryNavigation: NSView {
         tabs.target = self
         tabs.action = #selector(switchSection)
         tabs.setAccessibilityLabel("History view")
-        let widths: [CGFloat] = [82, 62, 112, 78, 70]
+        let widths: [CGFloat] = [82, 62, 112, 78, 70, 88]
         for (index, width) in widths.enumerated() { tabs.setWidth(width, forSegment: index) }
         tabs.setEnabled(!years.isEmpty, forSegment: HistorySection.years.rawValue)
         tabs.setEnabled(!eras.isEmpty, forSegment: HistorySection.eras.rawValue)
@@ -139,6 +140,7 @@ final class HistoryNavigation: NSView {
         if eras.isEmpty { tabs.setToolTip("Generate a matching eras.json beside dashboard.json to explore eras.", forSegment: HistorySection.eras.rawValue) }
         tabs.setToolTip("Ranked signals and evidence from your Replay archive.", forSegment: HistorySection.insights.rawValue)
         tabs.setToolTip("Step through listening history as a visual story.", forSegment: HistorySection.replay.rawValue)
+        tabs.setToolTip("Historical plays, skips and ranked artists and songs.", forSegment: HistorySection.statistics.rawValue)
 
         artist.placeholderString = "Find artist in this period"
         artist.setAccessibilityLabel("Find artist in this period")
@@ -207,7 +209,7 @@ final class HistoryNavigation: NSView {
             setPeriods(eras)
             previews.isHidden = periods.isEmpty
             onPeriod?(periods.last)
-        case .insights, .replay:
+        case .insights, .replay, .statistics:
             setPeriods([])
             previews.isHidden = true
         }
