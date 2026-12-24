@@ -717,6 +717,321 @@ class MissingArtistInferenceTests(unittest.TestCase):
         self.assertEqual(isrc_query["status"], "unresolved")
         self.assertIsNone(isrc_query["recording_key"])
 
+    def test_album_metadata_tier_is_probable_and_rejects_conflicts(self):
+        metadata = [
+            {
+                "album": "Album One",
+                "artist": "Album Artist",
+                "artists": "Album Artist",
+                "source": "container_details_album",
+            }
+        ]
+        resolver = Resolver([], infer_missing_artist=True, album_metadata=metadata)
+        result = resolver.resolve(
+            missing_artist_query(title="Unknown Title", duration_ms=None)
+        )
+        self.assertEqual(result["status"], "probable")
+        self.assertEqual(result["artist"], "Album Artist")
+        self.assertIsNone(result["recording_key"])
+        self.assertEqual(result["reason"], "inferred_album_metadata")
+        self.assertIn("album:container_details_exact", result["evidence"])
+
+        # Multi-artist list or conflicting album records are rejected.
+        for bad_metadata in (
+            [
+                {
+                    "album": "Album One",
+                    "artist": "Album Artist",
+                    "artists": "Album Artist, Featured Artist",
+                    "source": "container_details_album",
+                }
+            ],
+            [
+                {
+                    "album": "Album One",
+                    "artist": "Album Artist",
+                    "artists": "Album Artist",
+                    "source": "container_details_album",
+                },
+                {
+                    "album": "Album One",
+                    "artist": "Other Album Artist",
+                    "artists": "Other Album Artist",
+                    "source": "container_details_album",
+                },
+            ],
+            [
+                {
+                    "album": "Album One",
+                    "artist": "Various Artists",
+                    "artists": "Various Artists",
+                    "source": "container_details_album",
+                }
+            ],
+        ):
+            with self.subTest(bad_metadata=bad_metadata):
+                rejected = Resolver(
+                    [], infer_missing_artist=True, album_metadata=bad_metadata
+                ).resolve(
+                    missing_artist_query(title="Unknown Title", duration_ms=None)
+                )
+                self.assertEqual(rejected["status"], "unresolved")
+                self.assertIsNone(rejected["artist"])
+
+        # Known exact-album candidate artist conflict blocks metadata.
+        conflict_candidates = [
+            candidate(
+                title="Other Song",
+                artist="Other Artist",
+                album="Album One",
+                catalog_id="1",
+            )
+        ]
+        conflict = Resolver(
+            conflict_candidates,
+            infer_missing_artist=True,
+            album_metadata=metadata,
+        ).resolve(missing_artist_query(title="Unknown Title"))
+        self.assertEqual(conflict["status"], "unresolved")
+        self.assertIsNone(conflict["artist"])
+
+    def test_album_consensus_requires_two_tracks_and_single_artist(self):
+        candidates = [
+            candidate(
+                title="Track One",
+                artist="Artist A",
+                album="Album One",
+                catalog_id="1",
+            ),
+            candidate(
+                title="Track Two",
+                artist="Artist A",
+                album="Album One",
+                catalog_id="2",
+            ),
+        ]
+        resolver = self.inferred_resolver(candidates)
+        result = resolver.resolve(
+            missing_artist_query(title="Unknown Title", album="Album One")
+        )
+        self.assertEqual(result["status"], "probable")
+        self.assertEqual(result["artist"], "Artist A")
+        self.assertIsNone(result["recording_key"])
+        self.assertEqual(result["reason"], "inferred_album_artist_consensus")
+        self.assertIn("album:consensus_exact", result["evidence"])
+        self.assertIn("album_consensus_tracks:2", result["evidence"])
+
+        one_track = self.inferred_resolver([candidates[0]]).resolve(
+            missing_artist_query(title="Unknown Title", album="Album One")
+        )
+        self.assertEqual(one_track["status"], "unresolved")
+        self.assertIsNone(one_track["artist"])
+
+        multi_artist = self.inferred_resolver(
+            [
+                candidates[0],
+                candidate(
+                    title="Track Two",
+                    artist="Artist B",
+                    album="Album One",
+                    catalog_id="2",
+                ),
+            ]
+        ).resolve(missing_artist_query(title="Unknown Title", album="Album One"))
+        self.assertEqual(multi_artist["status"], "unresolved")
+        self.assertIsNone(multi_artist["artist"])
+
+        edition = self.inferred_resolver(candidates).resolve(
+            missing_artist_query(
+                title="Unknown Title", album="Album One (Deluxe Edition)"
+            )
+        )
+        self.assertEqual(edition["status"], "unresolved")
+        self.assertIsNone(edition["artist"])
+
+        missing_album = self.inferred_resolver(candidates).resolve(
+            missing_artist_query(title="Unknown Title", album=None)
+        )
+        self.assertEqual(missing_album["status"], "unresolved")
+        self.assertIsNone(missing_album["artist"])
+        self.assertNotEqual(missing_album["reason"], "inferred_album_artist_consensus")
+
+    def test_history_title_artist_requires_corroboration_and_is_conflict_safe(self):
+        history = [
+            candidate(
+                title="Song One",
+                artist="History Artist",
+                album=None,
+                duration_ms=None,
+                isrc=None,
+                catalog_id=None,
+                source="track_play_history",
+            ),
+            candidate(
+                title="Song One",
+                artist="History Artist",
+                album=None,
+                duration_ms=None,
+                isrc=None,
+                catalog_id=None,
+                source="daily_tracks_history",
+            ),
+        ]
+        resolver = self.inferred_resolver(history)
+        result = resolver.resolve(
+            missing_artist_query(album="Any Album", duration_ms=210000)
+        )
+        self.assertEqual(result["status"], "probable")
+        self.assertEqual(result["artist"], "History Artist")
+        self.assertEqual(result["reason"], "inferred_title_history_artist")
+        self.assertIsNone(result["recording_key"])
+
+        single_source = self.inferred_resolver([history[0]]).resolve(
+            missing_artist_query(album="Any Album", duration_ms=210000)
+        )
+        self.assertEqual(single_source["status"], "unresolved")
+        self.assertIsNone(single_source["artist"])
+
+        conflicting = self.inferred_resolver(
+            [
+                history[0],
+                candidate(
+                    title="Song One",
+                    artist="Other History Artist",
+                    album=None,
+                    duration_ms=None,
+                    isrc=None,
+                    catalog_id=None,
+                    source="favorites_history",
+                ),
+            ]
+        ).resolve(missing_artist_query(album="Any Album", duration_ms=210000))
+        self.assertEqual(conflicting["status"], "unresolved")
+        self.assertIsNone(conflicting["artist"])
+
+        for overrides in ({"album": None}, {"duration_ms": None}):
+            with self.subTest(overrides=overrides):
+                missing_context = resolver.resolve(
+                    missing_artist_query(**overrides)
+                )
+                self.assertEqual(missing_context["status"], "unresolved")
+                self.assertIsNone(missing_context["artist"])
+
+        metadata = [
+            {
+                "album": "Any Album",
+                "artist": "Album Artist",
+                "artists": "Album Artist",
+                "source": "container_details_album",
+            }
+        ]
+        cross_conflict = Resolver(
+            history, infer_missing_artist=True, album_metadata=metadata
+        ).resolve(missing_artist_query(album="Any Album", duration_ms=210000))
+        self.assertEqual(cross_conflict["status"], "ambiguous")
+        self.assertEqual(cross_conflict["reason"], "ambiguous_inferred_sources")
+        self.assertIsNone(cross_conflict["artist"])
+
+        # History-only candidates never affect the strict resolver or known artist path.
+        strict = Resolver(history)
+        self.assertEqual(
+            strict.resolve(
+                missing_artist_query(album="Any Album", duration_ms=210000)
+            )["reason"],
+            "missing_artist",
+        )
+        self.assertEqual(
+            strict.resolve(
+                missing_artist_query(
+                    artist="Other Artist", album="Any Album", duration_ms=210000
+                )
+            )["status"],
+            "unresolved",
+        )
+
+    def test_new_tiers_do_not_override_duration_conflict_ambiguity_or_noncatalog(self):
+        metadata = [
+            {
+                "album": "Album One",
+                "artist": "Album Artist",
+                "artists": "Album Artist",
+                "source": "container_details_album",
+            }
+        ]
+        duration_conflict = Resolver(
+            [candidate(duration_ms=240000)],
+            infer_missing_artist=True,
+            album_metadata=metadata,
+        ).resolve(missing_artist_query())
+        self.assertEqual(duration_conflict["status"], "unresolved")
+        self.assertEqual(duration_conflict["reason"], "duration_conflict")
+        self.assertIsNone(duration_conflict["artist"])
+
+        ambiguous = Resolver(
+            [
+                candidate(artist="Artist A", catalog_id="1"),
+                candidate(artist="Artist B", catalog_id="2"),
+            ],
+            infer_missing_artist=True,
+            album_metadata=metadata,
+        ).resolve(missing_artist_query())
+        self.assertEqual(ambiguous["status"], "ambiguous")
+        self.assertEqual(ambiguous["reason"], "ambiguous_artist")
+        self.assertIsNone(ambiguous["artist"])
+
+        noncatalog_types = (
+            "STREAM",
+            "AGGREGATE_NON_CATALOG_PLAY_TIME",
+            "TIMED_METADATA_PING",
+            "noncatalog",
+        )
+        consensus = [
+            candidate(title="Track One", artist="Artist A", album="Album One", catalog_id="1"),
+            candidate(title="Track Two", artist="Artist A", album="Album One", catalog_id="2"),
+        ]
+        for item_type in noncatalog_types:
+            with self.subTest(item_type=item_type):
+                result = Resolver(
+                    consensus,
+                    infer_missing_artist=True,
+                    album_metadata=metadata,
+                ).resolve(
+                    missing_artist_query(
+                        title="Unknown Title", item_type=item_type
+                    )
+                )
+                self.assertEqual(result["status"], "unresolved")
+                self.assertEqual(result["reason"], "noncatalog")
+                self.assertIsNone(result["artist"])
+
+    def test_new_tier_idempotent_and_order_independent(self):
+        metadata = [
+            {
+                "album": "Album One",
+                "artist": "Artist A",
+                "artists": "Artist A",
+                "source": "container_details_album",
+            }
+        ]
+        candidates = [
+            candidate(title="Track One", artist="Artist A", album="Album One", catalog_id="1"),
+            candidate(title="Track Two", artist="Artist A", album="Album One", catalog_id="2"),
+        ]
+        resolver = Resolver(
+            candidates, infer_missing_artist=True, album_metadata=metadata
+        )
+        query_row = missing_artist_query(title="Unknown Title")
+        first = resolver.resolve(query_row)
+        second = resolver.resolve(query_row)
+        self.assertEqual(first, second)
+        self.assertEqual(first["reason"], "inferred_album_metadata")
+        reverse = Resolver(
+            list(reversed(candidates)),
+            infer_missing_artist=True,
+            album_metadata=list(reversed(metadata)),
+        ).resolve(query_row)
+        self.assertEqual(first, reverse)
+
     def test_order_independence_and_display_choice_are_deterministic(self):
         candidates = [
             candidate(artist="Artist A", catalog_id="1"),

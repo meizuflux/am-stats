@@ -110,6 +110,24 @@ uv run --project analysis python analysis/reconcile.py \
 - Evidence records the basis (`title:exact`, `album:exact`/`album:edition_diff`/`album:missing`, `duration:within_1000ms`/`duration:unavailable`, `artist:unique_normalized`) and reason (`inferred_title_exact_album_duration`, `inferred_title_exact_album_unique_artist`, `inferred_title_edition_album_duration`, `inferred_title_missing_album_duration`). Aggregate coverage/report fields include `inferredArtist` (probable/ambiguous/unresolved and exact/edition/missing album basis) plus `ambiguousReasons` and `unresolvedReasons`; no private values are emitted.
 - Non-catalog item types (`STREAM`, `AGGREGATE_NON_CATALOG_PLAY_TIME`, `TIMED_METADATA_PING`, etc.) stay unresolved.
 
+#### Additional stored metadata extraction (offline, conservative)
+
+`recording_sources.py` also reads optional additional Apple export files when present; missing, malformed, or ambiguous duplicates degrade to no rows without failing reconciliation:
+
+- `Apple Music - Track Play History.csv`, `Apple Music - Play History Daily Tracks.csv`, `Apple Music - Recently Played Tracks.csv`, and `Apple Music - Favorites.csv` are parsed only when their description contains exactly one `' - '` separator, yielding `Artist - Title` title+artist-only candidates with `album`/`duration_ms`/`genre`/`isrc`/`catalog_id` equal to `None`. Sources are recorded as `track_play_history`, `daily_tracks_history`, `recently_played_tracks`, and `favorites_history`. These history-only candidates are routed out of the strict catalog indexes and never change `Resolver(candidates)` strict behavior or known-artist resolution.
+- `Apple Music - Container Details.csv` `ALBUM` containers are parsed with the first `' - '` delimiter as `Artist - Album`; the raw `Artists` field is retained and exposed separately via `recording_sources.load_album_metadata(root)` (source `container_details_album`), never as a fake title candidate. Multi-artist list mismatches, placeholder album artists (`Various Artists`, unknown), conflicting records for the same album, and containers whose artist conflicts with known exact-album candidates are rejected.
+- Album-container `Genres` are multi-valued per album and are deliberately not used to synthesize a single track genre; no network or fuzzy matching is used.
+
+#### Additional conservative missing-artist tiers
+
+These tiers are evaluated only after the legacy missing-artist tier returns `unresolved` with reason `inferred_no_artist_candidate` or `noncatalog`, so existing duration conflicts, ambiguities, confirmed semantics, and non-catalog item types are never overridden. All applied results are `probable` with `recording_key: null`:
+
+- **Stored album metadata** (`reason: inferred_album_metadata`, token `album:container_details_exact`): exact normalized query album must map to one unambiguous container album artist with no conflicting known exact-album candidate artist. High-confidence stored metadata only; multi-artist/compilation-shaped records stay unresolved.
+- **Album artist consensus** (`reason: inferred_album_artist_consensus`, token `album:consensus_exact`): exact normalized query album must have at least two distinct normalized track titles from known catalog/supplement candidates, all sharing exactly one normalized artist with zero conflicting artists and no conflicted album-container metadata. Edition variants, missing albums, single-track albums, and multi-artist albums are rejected (no fuzzy/edition collapse).
+- **Corroborated history title+artist** (`reason: inferred_title_history_artist`, token `title:history_exact`): exact normalized title, query album and media duration present, and one unique normalized artist across all history-only sources; requires at least two distinct history sources (or agreement with stronger album evidence). A single un-corroborated history source is ignored, conflicting history artists stay unresolved, and a strong history claim conflicting with album evidence returns `ambiguous` (`ambiguous_inferred_sources`, token `conflict:cross_source_artist`) without filling.
+
+Aggregate reports extend `inferredArtist.byBasis` with `album_metadata`, `album_consensus`, and `title_history`; `provenance` adds `albumMetadataCount`, `albumMetadataDistinctAlbums`, and `albumMetadataSources`, and `candidateSources` includes any discovered history-only sources. `reconcile_dashboard` mirrors `inferredArtistBasis` in its private sidecar and CLI summary prints the new tier counts; no private values are emitted. Limitations: rows with missing/conflicting album metadata, edition mismatch, multi-artist/compilation albums, non-catalog item types, explicit duration conflicts, or titles without corroborated stored artist evidence remain unassigned.
+
 Reconciled dashboard rules:
 
 - Only resolver results with status `confirmed` or `probable` fill fields missing from the observed dashboard row. Known observed artist/genre values are never overwritten.
@@ -117,6 +135,7 @@ Reconciled dashboard rules:
 - Rows are grouped and sorted deterministically exactly like `dashboard.py` (date, then artist, then genre, with nulls last). Total milliseconds and per-date totals are conserved exactly and checked before writing.
 - The private overlay remains at `--output`; provenance and conservation summaries appear only in aggregate form in stdout and the sidecar report, never names, titles, or identifiers.
 - The reconciled dashboard is written only to the ignored `analysis/local/reconciliation/` path; it does not overwrite `analysis/local/dashboard.json`.
+- Opt-in app preview: launch the app directly with the reconciled snapshot, for example `macos/run.command "$PWD/analysis/local/reconciliation/dashboard.json"` (or `just dev "$PWD/analysis/local/reconciliation/dashboard.json"`). The app reads whichever `dashboard.json` path it is given; `just reconcile` deliberately leaves the default `analysis/local/dashboard.json` untouched. To make reconciled attribution the default without an explicit path, either select/launch the preview snapshot as the persistent snapshot path in the app or replace the default snapshot with the reconciled one only after backing it up; full app auto-switching remains a separate follow-up.
 
 Run the synthetic tests with `uv run --project analysis python analysis/test_recording_identity.py`, `uv run --project analysis python analysis/test_reconcile.py`, and `uv run --project analysis python analysis/test_reconcile_dashboard.py`.
 

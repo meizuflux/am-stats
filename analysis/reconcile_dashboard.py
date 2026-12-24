@@ -176,6 +176,7 @@ def build_provenance_summary(
         "overlay": {
             "totalQueries": document["inferred"]["totalQueries"],
             "inferredArtist": all_time_inferred["inferredArtist"],
+            "inferredArtistBasis": all_time_inferred["inferredArtist"]["byBasis"],
             "ambiguousReasons": all_time_inferred["ambiguousReasons"],
             "unresolvedReasons": all_time_inferred["unresolvedReasons"],
             "filledArtist": all_time_inferred["filledArtist"],

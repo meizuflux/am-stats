@@ -968,6 +968,56 @@ class MissingArtistInferencePipelineTest(unittest.TestCase):
         ][0]
         self.assertEqual(entry["inferred"]["reason"], "missing_artist")
 
+    def test_container_details_album_metadata_wired_into_reports(self):
+        activity_dir = (
+            self.fixture / "synthetic export" / "Apple Music Activity"
+        )
+        with (activity_dir / "Apple Music - Container Details.csv").open(
+            "w", encoding="utf-8", newline=""
+        ) as handle:
+            writer = csv.DictWriter(
+                handle,
+                fieldnames=[
+                    "Container Description",
+                    "Container Type",
+                    "Artists",
+                ],
+            )
+            writer.writeheader()
+            writer.writerow(
+                {
+                    "Container Description": "Album Artist - Album M",
+                    "Container Type": "ALBUM",
+                    "Artists": "Album Artist",
+                }
+            )
+        result = reconcile.run_reconciliation(self.fixture, self.output)
+        document = result["document"]
+        inferred_artist = document["inferred"]["allTime"]["inferredArtist"]
+        self.assertEqual(inferred_artist["probable"], {"events": 1, "ms": 15000})
+        self.assertEqual(
+            inferred_artist["byBasis"]["album_metadata"],
+            {"events": 1, "ms": 15000},
+        )
+        self.assertEqual(
+            document["provenance"]["albumMetadataCount"], 1
+        )
+        self.assertEqual(
+            document["provenance"]["albumMetadataDistinctAlbums"], 1
+        )
+        self.assertEqual(
+            document["provenance"]["albumMetadataSources"],
+            {"container_details_album": 1},
+        )
+        entry = [
+            value
+            for value in document["overlay"]["rows"].values()
+            if value["observed"]["title"] == "Missing Both"
+        ][0]
+        self.assertEqual(entry["inferred"]["status"], "probable")
+        self.assertEqual(entry["inferred"]["reason"], "inferred_album_metadata")
+        self.assertEqual(entry["inferred"]["filledArtist"], "Album Artist")
+
     def test_make_resolver_defaults_inference_on_and_can_disable(self):
         cands = [
             {
