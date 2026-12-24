@@ -320,9 +320,12 @@ enum SafeMath {
 }
 
 /// Cross-sibling handoff validation shared by replay, statistics, songs and
-/// insight loaders. Siblings committed in the same handoff must share the
-/// dashboard's `endDate` as their `through` date when a readable dashboard
-/// header is beside them.
+/// insight loaders. Sibling `through` dates come from independent source
+/// cutoffs: Daily Tracks aggregates (Replay, Statistics, Songs, Insights) can
+/// end earlier than the dashboard's Play Activity `endDate`. When a readable
+/// dashboard header is beside them, a sibling is compatible if its `through`
+/// is a supported ISO date on or before the dashboard `endDate`; future,
+/// malformed, or wrong-schema dates are rejected.
 enum HandoffContract {
     private struct DashboardHeader: Decodable {
         let schemaVersion: Int
@@ -345,14 +348,22 @@ enum HandoffContract {
         return dashboardEndDate(inDirectoryOf: URL(fileURLWithPath: path))
     }
 
-    static func throughMatchesDashboard(_ through: String, inDirectoryOf fileURL: URL) -> Bool {
+    static func throughCompatibleWithDashboard(_ through: String, inDirectoryOf fileURL: URL) -> Bool {
         guard let expected = dashboardEndDate(inDirectoryOf: fileURL) else { return true }
-        return through == expected
+        return throughIsOnOrBeforeDashboardEnd(through, expected: expected)
     }
 
-    static func throughMatchesDashboard(_ through: String, besideDashboardPath path: String?) -> Bool {
+    static func throughCompatibleWithDashboard(_ through: String, besideDashboardPath path: String?) -> Bool {
         guard let expected = dashboardEndDate(besideDashboardPath: path) else { return true }
-        return through == expected
+        return throughIsOnOrBeforeDashboardEnd(through, expected: expected)
+    }
+
+    private static func throughIsOnOrBeforeDashboardEnd(_ through: String, expected: String) -> Bool {
+        guard let throughDay = CivilDate.parseISO(through),
+              CivilDate.isSupported(throughDay),
+              let expectedDay = CivilDate.parseISO(expected),
+              CivilDate.isSupported(expectedDay) else { return false }
+        return throughDay.dayNumber <= expectedDay.dayNumber
     }
 
     /// Rejects NUL and other ASCII control characters in user-facing text fields.

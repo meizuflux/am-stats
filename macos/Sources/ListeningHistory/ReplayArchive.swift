@@ -50,7 +50,7 @@ extension ReplayArchive {
         let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("replay.json")
         guard let data = try? Data(contentsOf: file),
               let archive = try? JSONDecoder().decode(Self.self, from: data),
-              HandoffContract.throughMatchesDashboard(archive.through, besideDashboardPath: path) else { return nil }
+              HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path) else { return nil }
         return validated(archive)
     }
 
@@ -118,7 +118,7 @@ extension ReplayArchive {
         guard let data = try? Data(contentsOf: file),
               let archive = try? JSONDecoder().decode(InsightArchive.self, from: data),
               archive.schemaVersion == 1, archive.through == through,
-              HandoffContract.throughMatchesDashboard(archive.through, besideDashboardPath: path) else { return [] }
+              HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path) else { return [] }
         let keys = Set(periods.map(\.key))
         return archive.insights.filter { item in
             keys.contains(item.period) &&

@@ -55,7 +55,7 @@ struct SongsArchive: Codable, Sendable, Equatable {
         guard let file = siblingURL(beside: path),
               let data = try? Data(contentsOf: file) else { return nil }
         guard let archive = decode(data),
-              HandoffContract.throughMatchesDashboard(archive.through, besideDashboardPath: path) else { return nil }
+              HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path) else { return nil }
         return archive
     }
 
@@ -70,7 +70,8 @@ struct SongsArchive: Codable, Sendable, Equatable {
     static func normalized(_ archive: Self, checkCancellation: Bool = false) -> Self? {
         if archive.isNormalized { return archive }
         guard archive.schemaVersion == 1,
-              CivilDate.parseISO(archive.through) != nil else { return nil }
+              let throughDay = CivilDate.parseISO(archive.through),
+              CivilDate.isSupported(throughDay) else { return nil }
         let throughMonth = String(archive.through.prefix(7))
         var ids = Set<String>()
         ids.reserveCapacity(archive.songs.count)
@@ -234,7 +235,7 @@ actor SongExplorerLoadCache {
             guard let data = try? Data(contentsOf: fileURL) else { return .missing }
             if Task.isCancelled { return .cancelled }
             guard let raw = try? JSONDecoder().decode(SongsArchive.self, from: data) else { return .invalid }
-            guard HandoffContract.throughMatchesDashboard(raw.through, inDirectoryOf: fileURL) else { return .invalid }
+            guard HandoffContract.throughCompatibleWithDashboard(raw.through, inDirectoryOf: fileURL) else { return .invalid }
             if Task.isCancelled { return .cancelled }
             guard let prepared = SongExplorerPreparedData.build(from: raw, checkCancellation: true) else {
                 return Task.isCancelled ? .cancelled : .invalid

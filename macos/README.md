@@ -130,6 +130,8 @@ The loader rejects relative paths, missing files, unsupported schema versions, i
 
 Siblings are discovered only beside a snapshot literally named `dashboard.json`; for any other snapshot filename they are treated as absent. All are read-only and optional; a missing or invalid file never crashes the app.
 
+Sibling handoffs carry a `through` date from their own source coverage. The dashboard `endDate` reflects Play Activity, while Daily Tracks aggregates (`replay.json`, `statistics.json`, `songs.json`) can end earlier. A sibling is accepted when its `through` is a supported ISO `YYYY-MM-DD` date on or before the dashboard `endDate` (and `insights.json` shares `replay.json`'s `through`). Future dates, malformed dates, or unsupported schema versions are treated as invalid/missing; stale siblings may keep their own earlier cutoff.
+
 | File | Produced by | Used by / fallback |
 | --- | --- | --- |
 | `days.json` | `just dashboard` / `analysis/dashboard.py --days-output` | Overview day drilldown (`schemaVersion` 1: `days` keyed by ISO day with title, album, artist, genre, reason, milliseconds). Missing/invalid → honest legacy fallback to `dashboard.json` aggregates only (artists/unassigned; no song titles or reason codes). Loaded off-main when present; a loading state is shown while decoding. |

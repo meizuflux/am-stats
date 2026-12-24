@@ -51,7 +51,7 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
         let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
         guard let data = try? Data(contentsOf: file),
               let archive = decode(data),
-              HandoffContract.throughMatchesDashboard(archive.through, besideDashboardPath: path) else { return nil }
+              HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path) else { return nil }
         return archive
     }
 
@@ -297,7 +297,7 @@ actor StatisticsLoadCache {
             guard let data = try? Data(contentsOf: fileURL) else { return nil }
             if Task.isCancelled { return nil }
             guard let decoded = StatisticsArchive.decode(data),
-                  HandoffContract.throughMatchesDashboard(decoded.through, inDirectoryOf: fileURL) else { return nil }
+                  HandoffContract.throughCompatibleWithDashboard(decoded.through, inDirectoryOf: fileURL) else { return nil }
             return decoded
         }
         let decoded = await withTaskCancellationHandler {
