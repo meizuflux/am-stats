@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 /// Top-level sections in the compact collapsible sidebar. Indices 0..5 are
 /// preserved for Overview, Years, Listening eras, Insights, Replay and Statistics;
@@ -231,7 +232,7 @@ final class SidebarItemButton: NSButton {
 
     private func updateAppearance() {
         if !isEnabled {
-            layer?.backgroundColor = NSColor.clear.cgColor
+            applyBackground(NSColor.clear)
             iconView.contentTintColor = Theme.textTertiary.withAlphaComponent(0.45)
             captionLabel.textColor = Theme.textTertiary.withAlphaComponent(0.55)
             captionLabel.font = FontSupport.system(size: 13, weight: .regular)
@@ -240,21 +241,42 @@ final class SidebarItemButton: NSButton {
         }
         setAccessibilitySelected(isSelectedItem)
         if isSelectedItem {
-            layer?.backgroundColor = Theme.sidebarActive.cgColor
+            applyBackground(Theme.sidebarActive)
             iconView.contentTintColor = Theme.raspberryDeep
             captionLabel.textColor = Theme.raspberryDeep
             captionLabel.font = FontSupport.system(size: 13, weight: .semibold)
         } else if isHovered {
-            layer?.backgroundColor = Theme.sidebarHover.cgColor
+            applyBackground(Theme.sidebarHover)
             iconView.contentTintColor = Theme.textPrimary
             captionLabel.textColor = Theme.textPrimary
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
+            applyBackground(NSColor.clear)
             iconView.contentTintColor = Theme.textSecondary
             captionLabel.textColor = Theme.textSecondary
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         }
+    }
+
+    private func applyBackground(_ color: NSColor) {
+        guard let layer else { return }
+        guard window?.isVisible == true, !Motion.systemReduceMotion else {
+            layer.removeAnimation(forKey: "motion.sidebarBackground")
+            layer.backgroundColor = color.cgColor
+            return
+        }
+        let from = layer.presentation()?.backgroundColor ?? layer.backgroundColor ?? NSColor.clear.cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.backgroundColor = color.cgColor
+        let animation = CABasicAnimation(keyPath: "backgroundColor")
+        animation.fromValue = from
+        animation.toValue = color.cgColor
+        animation.duration = Motion.micro
+        animation.timingFunction = Motion.timingFunction(.enter)
+        layer.removeAnimation(forKey: "motion.sidebarBackground")
+        layer.add(animation, forKey: "motion.sidebarBackground")
+        CATransaction.commit()
     }
 
     override func updateTrackingAreas() {
@@ -317,6 +339,9 @@ final class HistoryNavigation: NSView {
     var onArtist: ((Int) -> Void)?
     var onSection: ((HistorySection) -> Void)?
     var onSidebarCollapsedChanged: ((Bool) -> Void)?
+    /// Test hook: production follows the system Reduce Motion setting.
+    var reduceMotionOverride: Bool?
+    private let sidebarSettler = MotionSettler()
 
     private let store: DashboardStore
     private lazy var years = ListeningPeriod.years(in: store)
@@ -507,25 +532,37 @@ final class HistoryNavigation: NSView {
         guard collapsed != isSidebarCollapsed else { return }
         isSidebarCollapsed = collapsed
         let targetWidth = collapsed ? Self.collapsedWidth : Self.expandedWidth
-        brandBadge.isHidden = collapsed
-        brandTitle.isHidden = collapsed
-        collapseTrailingConstraint?.isActive = !collapsed
-        collapseCenterXConstraint?.isActive = collapsed
-        libraryHeader.alphaValue = collapsed ? 0 : 1
-        exploreHeader.alphaValue = collapsed ? 0 : 1
-        for button in sectionButtons {
-            button.isCollapsed = collapsed
-        }
         let shouldAnimate = animated
             && window?.isVisible == true
-            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if shouldAnimate {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.18
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                self.widthConstraint?.animator().constant = targetWidth
+            && !Motion.reducedMotion(reduceMotionOverride)
+        let applyFinalState = {
+            self.brandBadge.isHidden = collapsed
+            self.brandTitle.isHidden = collapsed
+            self.collapseTrailingConstraint?.isActive = !collapsed
+            self.collapseCenterXConstraint?.isActive = collapsed
+            self.libraryHeader.alphaValue = collapsed ? 0 : 1
+            self.exploreHeader.alphaValue = collapsed ? 0 : 1
+            for button in self.sectionButtons {
+                button.isCollapsed = collapsed
             }
+        }
+        if shouldAnimate {
+            sidebarSettler.animate(
+                duration: Motion.standard,
+                curve: .standard,
+                changes: {
+                    applyFinalState()
+                    self.widthConstraint?.animator().constant = targetWidth
+                },
+                settle: {
+                    applyFinalState()
+                    self.widthConstraint?.constant = targetWidth
+                    self.superview?.layoutSubtreeIfNeeded()
+                }
+            )
         } else {
+            sidebarSettler.settle()
+            applyFinalState()
             widthConstraint?.constant = targetWidth
             superview?.layoutSubtreeIfNeeded()
         }

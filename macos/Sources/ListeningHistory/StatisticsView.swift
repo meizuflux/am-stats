@@ -913,12 +913,12 @@ final class StatisticsRankRowView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        layer?.backgroundColor = StatisticsTone.rowHover.cgColor
+        Motion.animateBackground(self, color: StatisticsTone.rowHover, key: "motion.rowHover")
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
-        layer?.backgroundColor = NSColor.clear.cgColor
+        Motion.animateBackground(self, color: .clear, key: "motion.rowHover")
     }
 
     private static func integer(_ value: Int) -> String {
@@ -1656,6 +1656,15 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         modeControl.setSelectedMode(newMode)
         if changed || modeContentContainer.subviews.isEmpty {
             installModeContent(newMode, scrollToTop: scrollToTop)
+            if changed {
+                Motion.pulse(
+                    modeContentContainer,
+                    from: 0.8,
+                    duration: Motion.quick,
+                    curve: .enter,
+                    key: "motion.mode"
+                )
+            }
         } else if scrollToTop {
             document.scroll(.zero)
             scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -1734,6 +1743,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         sort = newSort
         sortControl.selectedSegment = newSort.rawValue
         refreshRankings()
+        Motion.pulse(cardsRow, from: 0.88, duration: Motion.micro, curve: .enter, key: "motion.sort")
     }
 
     private func applyPeriod(key: String, scrollToTop: Bool, animated: Bool) {
@@ -1787,19 +1797,13 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
 
-        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            summaryCard.alphaValue = 1
-            cardsRow.alphaValue = 1
+        guard animated, !Motion.systemReduceMotion else {
+            Motion.settle(summaryCard)
+            Motion.settle(cardsRow)
             return
         }
-        summaryCard.alphaValue = 0
-        cardsRow.alphaValue = 0
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.16
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            summaryCard.animator().alphaValue = 1
-            cardsRow.animator().alphaValue = 1
-        }
+        Motion.pulse(summaryCard, from: 0.78, duration: Motion.quick, curve: .enter)
+        Motion.pulse(cardsRow, from: 0.78, duration: Motion.quick, curve: .enter)
     }
 
     private func rankings(for period: StatisticsPeriod) -> [StatisticsSort: PeriodRankings] {

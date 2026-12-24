@@ -112,6 +112,11 @@ final class InsightReplayButton: NSButton {
         trackingArea = area
     }
 
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        Motion.pressFeedback(self, pressed: flag)
+    }
+
     override func mouseEntered(with event: NSEvent) {
         hovering = true
         needsDisplay = true
@@ -253,6 +258,11 @@ final class InsightPeriodPickerButton: NSButton {
         trackingArea = area
     }
 
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        Motion.pressFeedback(self, pressed: flag)
+    }
+
     override func mouseEntered(with event: NSEvent) {
         hovering = true
         needsDisplay = true
@@ -372,6 +382,11 @@ private final class InsightFilterPill: NSButton {
         trackingArea = area
     }
 
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        Motion.pressFeedback(self, pressed: flag)
+    }
+
     override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
     override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
@@ -454,6 +469,11 @@ private final class InsightTimelineChip: NSButton {
         let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(area)
         trackingArea = area
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        Motion.pressFeedback(self, pressed: flag)
     }
 
     override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
@@ -1612,19 +1632,13 @@ final class InsightsView: NSView {
             }
         }
 
-        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            cardsStack.alphaValue = 1
-            emptyPeriodCard.alphaValue = 1
+        guard animated, !Motion.systemReduceMotion else {
+            Motion.settle(cardsStack)
+            Motion.settle(emptyPeriodCard)
             return
         }
-        cardsStack.alphaValue = 0
-        emptyPeriodCard.alphaValue = 0
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.16
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            cardsStack.animator().alphaValue = 1
-            emptyPeriodCard.animator().alphaValue = 1
-        }
+        Motion.pulse(cardsStack, from: 0.72, duration: Motion.quick, curve: .enter)
+        Motion.pulse(emptyPeriodCard, from: 0.72, duration: Motion.quick, curve: .enter)
     }
 
     private func rebuildFilterBar(kinds: [String], totalCount: Int) {

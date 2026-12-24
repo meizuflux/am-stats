@@ -22,7 +22,7 @@ struct MetalDonutTransitionSample: Equatable {
 /// collapse to zero span. Sampling at or after `duration` returns the
 /// destination slices verbatim, so endpoints stay truthful.
 struct MetalDonutTransition: Equatable {
-    static let duration: TimeInterval = 0.32
+    static let duration: TimeInterval = Motion.chartDuration
 
     let keys: [String]
     let names: [String]
@@ -91,7 +91,7 @@ struct MetalDonutTransition: Equatable {
             return MetalDonutTransitionSample(segments: toSegments, isFinished: false)
         }
 
-        let progress = Float(Self.easeOutCubic(min(max(elapsed / duration, 0), 1)))
+        let progress = Float(Motion.easeOutCubic(Motion.progress(elapsed: elapsed, duration: duration)))
         var interpolated: [MetalDonutSegmentRange] = []
         interpolated.reserveCapacity(toSegments.count)
         for index in toSegments.indices {
@@ -120,7 +120,7 @@ struct MetalDonutTransition: Equatable {
         if elapsed <= 0 {
             return Self.firstSegment(in: fromSegments, atAngle: angle)
         }
-        let progress = Float(Self.easeOutCubic(min(max(elapsed / duration, 0), 1)))
+        let progress = Float(Motion.easeOutCubic(Motion.progress(elapsed: elapsed, duration: duration)))
         for index in toSegments.indices {
             let target = toSegments[index]
             let source = fromSegments[index]
@@ -149,8 +149,4 @@ struct MetalDonutTransition: Equatable {
         return nil
     }
 
-    private static func easeOutCubic(_ value: Double) -> Double {
-        let inverse = 1 - value
-        return 1 - inverse * inverse * inverse
-    }
 }

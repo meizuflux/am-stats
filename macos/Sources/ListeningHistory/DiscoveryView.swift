@@ -300,13 +300,20 @@ final class DiscoverySeedResultButton: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     private func applyBackground() {
+        let color: NSColor
         if isCurrentSeed {
-            layer?.backgroundColor = InsightPalette.violetSoft.cgColor
+            color = InsightPalette.violetSoft
         } else if isHovered {
-            layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+            color = InsightPalette.surfaceHover
         } else {
-            layer?.backgroundColor = DiscoveryTone.rowTint.withAlphaComponent(0.75).cgColor
+            color = DiscoveryTone.rowTint.withAlphaComponent(0.75)
         }
+        Motion.animateBackground(self, color: color, key: "motion.seedRow")
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        Motion.pressFeedback(self, pressed: flag)
     }
 
     override func updateTrackingAreas() {
@@ -418,13 +425,20 @@ final class DiscoverySeedGroupButton: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     private func applyBackground(containsSelectedSeed: Bool) {
+        let color: NSColor
         if containsSelectedSeed {
-            layer?.backgroundColor = InsightPalette.violetSoft.withAlphaComponent(0.7).cgColor
+            color = InsightPalette.violetSoft.withAlphaComponent(0.7)
         } else if isHovered {
-            layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+            color = InsightPalette.surfaceHover
         } else {
-            layer?.backgroundColor = DiscoveryTone.rowTint.withAlphaComponent(0.85).cgColor
+            color = DiscoveryTone.rowTint.withAlphaComponent(0.85)
         }
+        Motion.animateBackground(self, color: color, key: "motion.seedGroupRow")
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        Motion.pressFeedback(self, pressed: flag)
     }
 
     override func updateTrackingAreas() {
@@ -442,12 +456,12 @@ final class DiscoverySeedGroupButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+        Motion.animateBackground(self, color: InsightPalette.surfaceHover, key: "motion.seedGroupHover")
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
-        layer?.backgroundColor = DiscoveryTone.rowTint.withAlphaComponent(0.85).cgColor
+        Motion.animateBackground(self, color: DiscoveryTone.rowTint.withAlphaComponent(0.85), key: "motion.seedGroupHover")
     }
 
     override func resetCursorRects() {
@@ -460,6 +474,11 @@ final class DiscoverySeedGroupButton: NSButton {
 @MainActor
 private final class DiscoveryStarterPillButton: NSButton {
     let track: DiscoveryTrack
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        Motion.pressFeedback(self, pressed: flag)
+    }
 
     init(track: DiscoveryTrack) {
         self.track = track
@@ -685,12 +704,12 @@ final class DiscoveryNeighborRowView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        layer?.backgroundColor = InsightPalette.surfaceHover.cgColor
+        Motion.animateBackground(self, color: InsightPalette.surfaceHover, key: "motion.neighborHover")
         pivotButton.contentTintColor = InsightPalette.violetDeep
     }
 
     override func mouseExited(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.clear.cgColor
+        Motion.animateBackground(self, color: .clear, key: "motion.neighborHover")
         pivotButton.contentTintColor = DiscoveryTone.mutedInk
     }
 
@@ -1196,6 +1215,11 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         searchQuery = trimmed
         refreshQuickSeeds()
         refreshSeedResults()
+        if seedResultsStack.isHidden {
+            Motion.settle(seedResultsStack)
+        } else {
+            Motion.pulse(seedResultsStack, from: 0.88, duration: Motion.micro, curve: .enter, key: "motion.searchResults")
+        }
     }
 
     @objc private func clearSearchPressed() {
@@ -1230,13 +1254,12 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         document.scroll(.zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
 
-        if window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.72
-            fade.toValue = 1
-            fade.duration = 0.16
-            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            neighborsCard.layer?.add(fade, forKey: "seedSwitch")
+        if window?.isVisible == true, !Motion.systemReduceMotion {
+            Motion.pulse(neighborsCard, from: 0.74, duration: Motion.quick, curve: .enter, key: "seedSwitch")
+            Motion.pulse(seedCard, from: 0.86, duration: Motion.quick, curve: .enter, key: "seedCardSwitch")
+        } else {
+            Motion.settle(neighborsCard)
+            Motion.settle(seedCard)
         }
     }
 

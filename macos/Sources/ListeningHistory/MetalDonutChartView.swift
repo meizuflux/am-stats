@@ -232,7 +232,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
             updateCenterReadout()
         }
         if inputsChanged || !hadAppliedUpdate {
-            mtkView.revealChartUpdate()
+            Motion.pulse(mtkView, from: Motion.contentFadeFrom, duration: Motion.quick, key: "chartRefresh", reduceMotion: reduceMotionProvider())
         }
         if inputsChanged || hoverCleared || !hadAppliedUpdate || canAnimate || hadActiveTransition {
             requestRedraw()

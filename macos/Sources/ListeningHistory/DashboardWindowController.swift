@@ -1060,6 +1060,7 @@ final class DashboardWindowController: NSWindowController {
 
     private func show(section: HistorySection) {
         let previousSection = currentSection
+        let sectionChanged = previousSection != section
         currentSection = section
         if previousSection == .statistics && section != .statistics {
             statisticsView?.cancelPendingLoads()
@@ -1069,6 +1070,11 @@ final class DashboardWindowController: NSWindowController {
         }
         let showDashboard = (section == .overview || section == .years)
         utilityBar.isHidden = !showDashboard
+        // Settle every host before changing visibility so old animations never
+        // keep running against hidden views or leave alpha below 1.
+        for host in [scrollView, erasHost, insightsHost, replayHost, statisticsHost, discoveryHost] {
+            Motion.settle(host)
+        }
         scrollView.isHidden = !showDashboard
         erasHost?.isHidden = (section != .eras)
         insightsHost?.isHidden = (section != .insights)
@@ -1078,37 +1084,34 @@ final class DashboardWindowController: NSWindowController {
 
         switch section {
         case .overview, .years:
-            reveal(scrollView)
+            if sectionChanged { reveal(scrollView) } else { Motion.settle(scrollView) }
         case .eras:
             loadErasView()
-            reveal(erasHost)
+            if sectionChanged { reveal(erasHost) } else { Motion.settle(erasHost) }
         case .insights:
             loadInsightsView()
-            reveal(insightsHost)
+            if sectionChanged { reveal(insightsHost) } else { Motion.settle(insightsHost) }
         case .replay:
             loadReplayView()
-            reveal(replayHost)
+            if sectionChanged { reveal(replayHost) } else { Motion.settle(replayHost) }
         case .statistics:
             loadStatisticsView()
-            reveal(statisticsHost)
+            if sectionChanged { reveal(statisticsHost) } else { Motion.settle(statisticsHost) }
         case .discovery:
             loadDiscoveryView()
-            reveal(discoveryHost)
+            if sectionChanged { reveal(discoveryHost) } else { Motion.settle(discoveryHost) }
         }
     }
 
     private func reveal(_ view: NSView?) {
         guard let view else { return }
-        guard window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            view.alphaValue = 1
-            return
-        }
-        view.alphaValue = 0
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.16
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            view.animator().alphaValue = 1
-        }
+        Motion.settle(view)
+        Motion.pulse(
+            view,
+            from: Motion.softFadeFrom,
+            duration: Motion.quick,
+            curve: .enter
+        )
     }
 
     private func pin(_ child: NSView, to host: NSView) {
@@ -1465,15 +1468,15 @@ final class DashboardWindowController: NSWindowController {
             canStepNext: bucketIdx < s.chartBuckets.count - 1
         )
         dayDetailView.isHidden = false
-        if wasHidden && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            dayDetailView.alphaValue = 0
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.16
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                dayDetailView.animator().alphaValue = 1
-            }
+        if wasHidden && window?.isVisible == true && !Motion.systemReduceMotion {
+            Motion.pulse(
+                dayDetailView,
+                from: 0.72,
+                duration: Motion.standard,
+                curve: .emphasis
+            )
         } else {
-            dayDetailView.alphaValue = 1
+            Motion.settle(dayDetailView)
         }
     }
 }

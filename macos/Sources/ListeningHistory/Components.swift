@@ -135,6 +135,11 @@ final class FilterChipButton: NSButton {
         layer?.cornerRadius = bounds.height * 0.5
     }
 
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        Motion.pressFeedback(self, pressed: flag)
+    }
+
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .pointingHand)
     }
@@ -190,6 +195,11 @@ final class AccentButton: NSButton {
                 .foregroundColor: color
             ]
         )
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        Motion.pressFeedback(self, pressed: flag)
     }
 
     override func resetCursorRects() {
@@ -309,15 +319,12 @@ final class HeroTotalView: NSView {
                 ]
             )
         }
-        if window?.isVisible == true, valueLabel.stringValue != value,
-           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            valueLabel.wantsLayer = true
-            let reveal = CABasicAnimation(keyPath: "opacity")
-            reveal.fromValue = 0.55
-            reveal.toValue = 1
-            reveal.duration = 0.16
-            reveal.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            valueLabel.layer?.add(reveal, forKey: "heroChange")
+        if valueLabel.stringValue != value {
+            if window?.isVisible == true, !Motion.systemReduceMotion {
+                Motion.pulse(valueLabel, from: 0.62, duration: Motion.quick, curve: .enter, key: "heroChange")
+            } else {
+                Motion.settle(valueLabel)
+            }
         }
         valueLabel.stringValue = value
         footnoteLabel.stringValue = footnote
