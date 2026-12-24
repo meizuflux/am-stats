@@ -1,0 +1,715 @@
+#!/usr/bin/env python3
+"""Build the private historical Replay archive from an Apple Music export.
+
+The export is read locally and read-only. Daily AUDIO rows from
+``Apple Music - Play History Daily Tracks.csv`` (excluding explicitly named
+Apple radio stations) drive durations, reported plays/skips, artist credits,
+song labels, observed streaks/gaps, and exact catalog genre coverage. Album
+rankings are kept independent and use positive-duration catalog AUDIO
+PLAY_END segments from ``Apple Music Play Activity.csv`` by local date.
+
+Only aggregate, non-personal counts are printed to stdout. The full private
+archive is written atomically to an ignored path (analysis/local/replay.json
+by default). No network access is used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import calendar
+import csv
+import datetime as dt
+import json
+import os
+import re
+import sys
+import tempfile
+import unicodedata
+import zipfile
+from collections import Counter, defaultdict
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = 1
+DAILY_TRACKS_CSV = "Apple Music - Play History Daily Tracks.csv"
+PLAY_ACTIVITY_CSV = "Apple Music Play Activity.csv"
+TRACKS_ZIP = "Apple Music Library Tracks.json.zip"
+
+LIBRARY_ID_FIELDS = (
+    "Apple Music Track Identifier",
+    "Tag Matched Track Identifier",
+    "Purchased Track Identifier",
+    "Track Identifier",
+)
+
+MAX_ABS_OFFSET_SECONDS = 14 * 3600
+TOP_N = 50
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_INPUT = REPO_ROOT / "temp"
+DEFAULT_OUTPUT = REPO_ROOT / "analysis" / "local" / "replay.json"
+
+DAILY_REQUIRED_COLUMNS = (
+    "Track Identifier",
+    "Media type",
+    "Date Played",
+    "Play Duration Milliseconds",
+    "Play Count",
+    "Skip Count",
+    "Track Description",
+)
+
+PLAY_ACTIVITY_REQUIRED_COLUMNS = (
+    "Event Type",
+    "Media Type",
+    "Item Type",
+    "Event Start Timestamp",
+    "UTC Offset In Seconds",
+    "Play Duration Milliseconds",
+    "Album Name",
+)
+
+
+class ReplayError(Exception):
+    """Expected, user-facing Replay error without raw personal values."""
+
+
+def clean_display(value: Any) -> str:
+    """Collapse whitespace and trim without changing wording."""
+    if value is None:
+        return ""
+    return re.sub(r"\s+", " ", str(value)).strip()
+
+
+def normalize_key(value: Any) -> str:
+    """NFC + casefold normalized metadata key for exact comparisons."""
+    return unicodedata.normalize("NFC", clean_display(value)).casefold()
+
+
+def fold_sort(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def clean_identifier(value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        return ""
+    text = str(value).strip()
+    if not text or text.casefold() == "n/a":
+        return ""
+    return text
+
+
+def parse_daily_date(raw: Any) -> str | None:
+    """Parse Daily Tracks Date Played (YYYYMMDD or ISO) to ISO date."""
+    text = clean_display(raw)
+    if not text:
+        return None
+    try:
+        if len(text) == 8 and text.isdigit():
+            parsed = dt.date(int(text[:4]), int(text[4:6]), int(text[6:8]))
+        elif (
+            len(text) == 10
+            and text[4] == "-"
+            and text[7] == "-"
+            and text[:4].isdigit()
+            and text[5:7].isdigit()
+            and text[8:].isdigit()
+        ):
+            parsed = dt.date(int(text[:4]), int(text[5:7]), int(text[8:]))
+        else:
+            return None
+    except ValueError:
+        return None
+    return parsed.isoformat()
+
+
+def parse_nonnegative_int(raw: Any) -> int | None:
+    """Return an integer >= 0, rejecting blanks, fractions, and non-finite text."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        number = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+    if not number.is_finite() or number != number.to_integral_value():
+        return None
+    if number < 0:
+        return None
+    # Decimal outside integer conversion limits is not a usable duration.
+    try:
+        return int(number)
+    except (OverflowError, ValueError):
+        return None
+
+
+def parse_positive_int(raw: Any) -> int | None:
+    value = parse_nonnegative_int(raw)
+    if value is None or value <= 0:
+        return None
+    return value
+
+
+def parse_offset_seconds(raw: Any) -> int | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        number = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+    if not number.is_finite() or number != number.to_integral_value():
+        return None
+    value = int(number)
+    if abs(value) > MAX_ABS_OFFSET_SECONDS:
+        return None
+    return value
+
+
+def local_date_from_event(timestamp_raw: Any, offset_raw: Any) -> str | None:
+    """Convert Event Start Timestamp (UTC/offset) plus offset to local ISO date."""
+    timestamp_text = "" if timestamp_raw is None else str(timestamp_raw).strip()
+    if not timestamp_text:
+        return None
+    offset = parse_offset_seconds(offset_raw)
+    if offset is None:
+        return None
+    normalized = (
+        timestamp_text[:-1] + "+00:00"
+        if timestamp_text.endswith(("Z", "z"))
+        else timestamp_text
+    )
+    try:
+        parsed = dt.datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    local = parsed.astimezone(dt.timezone.utc).replace(tzinfo=None) + dt.timedelta(
+        seconds=offset
+    )
+    return local.date().isoformat()
+
+
+def is_explicit_radio_station(description: Any) -> bool:
+    """Explicitly named Apple radio station labels, never normal track rows."""
+    text = clean_display(description)
+    folded = text.casefold()
+    if not folded:
+        return False
+    if " - " in text:
+        return False
+    return (
+        folded == "beats 1"
+        or folded == "apple music"
+        or folded.startswith("apple music ")
+    )
+
+
+def locate_activity_dir(input_path: str | os.PathLike[str]) -> Path:
+    """Locate the extracted Apple Music Activity folder recursively."""
+    root = Path(input_path)
+    if not root.exists():
+        raise ReplayError("Input path does not exist")
+    if root.is_file():
+        root = root.parent
+
+    def has_required(path: Path) -> bool:
+        return (
+            (path / DAILY_TRACKS_CSV).is_file()
+            and (path / PLAY_ACTIVITY_CSV).is_file()
+            and (path / TRACKS_ZIP).is_file()
+        )
+
+    if has_required(root):
+        return root
+
+    matches: list[Path] = []
+    for current, dirs, _files in os.walk(root):
+        dirs.sort()
+        candidate = Path(current)
+        if has_required(candidate):
+            matches.append(candidate)
+            dirs[:] = []
+    if not matches:
+        raise ReplayError(
+            "Could not locate an Apple Music Activity folder containing the "
+            "library tracks zip, daily tracks CSV, and play activity CSV"
+        )
+    matches.sort(key=lambda path: str(path))
+    named = [path for path in matches if path.name == "Apple Music Activity"]
+    if len(named) == 1:
+        return named[0]
+    return matches[0]
+
+
+def load_json_zip(path: Path) -> list[dict[str, Any]]:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = [
+                item
+                for item in archive.infolist()
+                if not item.is_dir() and item.filename.lower().endswith(".json")
+            ]
+            if not members:
+                raise ReplayError("Library tracks zip contains no JSON member")
+            members.sort(key=lambda item: (item.filename.startswith("__MACOSX"), -item.file_size))
+            with archive.open(members[0]) as handle:
+                data = json.load(handle)
+    except (zipfile.BadZipFile, OSError, json.JSONDecodeError) as exc:
+        raise ReplayError("Could not read Library Tracks JSON archive") from exc
+    if not isinstance(data, list):
+        raise ReplayError("Library Tracks JSON must be an array")
+    rows: list[dict[str, Any]] = []
+    for item in data:
+        if isinstance(item, dict):
+            rows.append(item)
+    return rows
+
+
+def build_library_index(
+    tracks: list[dict[str, Any]],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return unambiguous catalog-ID artist and genre display maps.
+
+    Catalog IDs include Apple Music, tag-matched, purchased, and library
+    identifiers. Multiple candidates resolve only when all non-empty
+    normalized values agree; conflicting or missing metadata stays unresolved.
+    """
+    by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for track in tracks:
+        ids: set[str] = set()
+        for field in LIBRARY_ID_FIELDS:
+            identifier = clean_identifier(track.get(field))
+            if identifier:
+                ids.add(identifier)
+        for identifier in ids:
+            by_id[identifier].append(track)
+
+    artist_map: dict[str, str] = {}
+    genre_map: dict[str, str] = {}
+    for identifier, candidates in by_id.items():
+        artist_keys = {
+            normalize_key(candidate.get("Artist"))
+            for candidate in candidates
+            if normalize_key(candidate.get("Artist"))
+        }
+        if len(artist_keys) == 1:
+            displays = Counter(
+                clean_display(candidate.get("Artist"))
+                for candidate in candidates
+                if clean_display(candidate.get("Artist"))
+            )
+            artist_map[identifier] = sorted(
+                displays.items(), key=lambda item: (-item[1], fold_sort(item[0]), item[0])
+            )[0][0]
+
+        genre_keys = {
+            normalize_key(candidate.get("Genre"))
+            for candidate in candidates
+            if normalize_key(candidate.get("Genre"))
+        }
+        if len(genre_keys) == 1:
+            displays = Counter(
+                clean_display(candidate.get("Genre"))
+                for candidate in candidates
+                if clean_display(candidate.get("Genre"))
+            )
+            genre_map[identifier] = sorted(
+                displays.items(), key=lambda item: (-item[1], fold_sort(item[0]), item[0])
+            )[0][0]
+
+    return artist_map, genre_map
+
+
+def new_period_bucket() -> dict[str, Any]:
+    return {
+        "milliseconds": 0,
+        "plays": 0,
+        "skips": 0,
+        "days": {},
+        "artist_ms": Counter(),
+        "artist_plays": Counter(),
+        "song_ms": Counter(),
+        "song_plays": Counter(),
+        "genre_ms": Counter(),
+        "genre_plays": Counter(),
+        "genre_milliseconds": 0,
+    }
+
+
+def add_daily_row(
+    bucket: dict[str, Any],
+    date_iso: str,
+    milliseconds: int,
+    plays: int,
+    skips: int,
+    artist: str | None,
+    song_label: str,
+    genre: str | None,
+) -> None:
+    bucket["milliseconds"] += milliseconds
+    bucket["plays"] += plays
+    bucket["skips"] += skips
+    day = bucket["days"].get(date_iso)
+    if day is None:
+        day = [0, 0]
+        bucket["days"][date_iso] = day
+    day[0] += milliseconds
+    day[1] += plays
+
+    if artist:
+        bucket["artist_ms"][artist] += milliseconds
+        bucket["artist_plays"][artist] += plays
+    bucket["song_ms"][song_label] += milliseconds
+    bucket["song_plays"][song_label] += plays
+    if genre:
+        bucket["genre_ms"][genre] += milliseconds
+        bucket["genre_plays"][genre] += plays
+        bucket["genre_milliseconds"] += milliseconds
+
+
+def load_daily_period_buckets(
+    csv_path: Path, artist_map: dict[str, str], genre_map: dict[str, str]
+) -> dict[str, dict[str, Any]]:
+    buckets: dict[str, dict[str, Any]] = {}
+    with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        fields = set(reader.fieldnames or [])
+        missing = [name for name in DAILY_REQUIRED_COLUMNS if name not in fields]
+        if missing:
+            raise ReplayError("Daily Tracks CSV is missing required columns")
+        for row in reader:
+            media_type = clean_display(row.get("Media type")).upper()
+            if media_type != "AUDIO":
+                continue
+            description_raw = row.get("Track Description")
+            description = "" if description_raw is None else str(description_raw)
+            if is_explicit_radio_station(description):
+                continue
+            date_iso = parse_daily_date(row.get("Date Played"))
+            if date_iso is None:
+                continue
+            milliseconds = parse_nonnegative_int(row.get("Play Duration Milliseconds"))
+            if milliseconds is None:
+                continue
+            plays = parse_nonnegative_int(row.get("Play Count"))
+            skips = parse_nonnegative_int(row.get("Skip Count"))
+            if plays is None:
+                plays = 0
+            if skips is None:
+                skips = 0
+
+            identifier = clean_identifier(row.get("Track Identifier"))
+            artist: str | None = None
+            if " - " in description:
+                candidate = clean_display(description.split(" - ", 1)[0])
+                if candidate:
+                    artist = candidate
+            if artist is None and identifier:
+                artist = artist_map.get(identifier)
+            genre = genre_map.get(identifier) if identifier else None
+            song_label = description
+
+            year_key = date_iso[:4]
+            month_key = date_iso[:7]
+            for key in (year_key, month_key):
+                bucket = buckets.get(key)
+                if bucket is None:
+                    bucket = new_period_bucket()
+                    buckets[key] = bucket
+                add_daily_row(
+                    bucket,
+                    date_iso,
+                    milliseconds,
+                    plays,
+                    skips,
+                    artist,
+                    song_label,
+                    genre,
+                )
+    return buckets
+
+
+def load_album_totals(play_activity_path: Path) -> dict[str, Counter[str]]:
+    """Aggregate catalog AUDIO PLAY_END positive durations by local year/month."""
+    albums_by_period: dict[str, Counter[str]] = defaultdict(Counter)
+    with open(play_activity_path, "r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.reader(handle)
+        try:
+            header = next(reader)
+        except StopIteration:
+            return albums_by_period
+        column_index = {name: index for index, name in enumerate(header)}
+        if any(name not in column_index for name in PLAY_ACTIVITY_REQUIRED_COLUMNS):
+            raise ReplayError("Play Activity CSV is missing required columns")
+
+        def cell(row: list[str], name: str) -> str:
+            index = column_index[name]
+            if index >= len(row):
+                return ""
+            return row[index]
+
+        for row in reader:
+            if clean_display(cell(row, "Event Type")).upper() != "PLAY_END":
+                continue
+            if clean_display(cell(row, "Media Type")).upper() != "AUDIO":
+                continue
+            if clean_display(cell(row, "Item Type")).upper() != "ITUNES_STORE_CONTENT":
+                continue
+            milliseconds = parse_positive_int(cell(row, "Play Duration Milliseconds"))
+            if milliseconds is None:
+                continue
+            album = clean_display(cell(row, "Album Name"))
+            if not album:
+                continue
+            local_date = local_date_from_event(
+                cell(row, "Event Start Timestamp"), cell(row, "UTC Offset In Seconds")
+            )
+            if local_date is None:
+                continue
+            albums_by_period[local_date[:4]][album] += milliseconds
+            albums_by_period[local_date[:7]][album] += milliseconds
+    return albums_by_period
+
+
+def longest_active_streak(days: dict[str, list[int]]) -> tuple[int, str | None, str | None]:
+    """Longest consecutive run of positive-playback observed days."""
+    active_dates = sorted(date for date, values in days.items() if values[0] > 0)
+    if not active_dates:
+        return 0, None, None
+    best_days = 0
+    best_start: str | None = None
+    best_end: str | None = None
+    current_days = 0
+    current_start: str | None = None
+    previous: dt.date | None = None
+    for date_iso in active_dates:
+        current = dt.date.fromisoformat(date_iso)
+        if previous is not None and current == previous + dt.timedelta(days=1):
+            current_days += 1
+        else:
+            current_days = 1
+            current_start = date_iso
+        if current_days > best_days:
+            best_days = current_days
+            best_start = current_start
+            best_end = date_iso
+        previous = current
+    return best_days, best_start, best_end
+
+
+def rank_records(
+    milliseconds_map: Counter[str], plays_map: Counter[str], *, include_plays: bool
+) -> list[dict[str, Any]]:
+    """Union top 50 by milliseconds and by reported plays, sorted by time."""
+    if include_plays:
+        by_ms = sorted(
+            milliseconds_map,
+            key=lambda name: (-milliseconds_map[name], fold_sort(name), name),
+        )[:TOP_N]
+        by_plays = sorted(
+            plays_map,
+            key=lambda name: (-plays_map[name], fold_sort(name), name),
+        )[:TOP_N]
+        selected = set(by_ms) | set(by_plays)
+        ordered = sorted(
+            selected,
+            key=lambda name: (-milliseconds_map[name], fold_sort(name), name),
+        )
+        records = []
+        for name in ordered:
+            records.append(
+                {
+                    "name": name,
+                    "milliseconds": int(milliseconds_map[name]),
+                    "plays": int(plays_map[name]),
+                }
+            )
+        return records
+    ordered = sorted(
+        milliseconds_map,
+        key=lambda name: (-milliseconds_map[name], fold_sort(name), name),
+    )[:TOP_N]
+    return [
+        {
+            "name": name,
+            "milliseconds": int(milliseconds_map[name]),
+            "plays": None,
+        }
+        for name in ordered
+    ]
+
+
+def period_bounds(key: str) -> tuple[dt.date, dt.date]:
+    if len(key) == 4:
+        year = int(key)
+        return dt.date(year, 1, 1), dt.date(year, 12, 31)
+    year = int(key[:4])
+    month = int(key[5:7])
+    last_day = calendar.monthrange(year, month)[1]
+    return dt.date(year, month, 1), dt.date(year, month, last_day)
+
+
+def build_archive(input_path: str | os.PathLike[str]) -> dict[str, Any]:
+    activity_dir = locate_activity_dir(input_path)
+    tracks = load_json_zip(activity_dir / TRACKS_ZIP)
+    artist_map, genre_map = build_library_index(tracks)
+    buckets = load_daily_period_buckets(
+        activity_dir / DAILY_TRACKS_CSV, artist_map, genre_map
+    )
+    if not buckets:
+        raise ReplayError("No retained daily AUDIO rows were found")
+    albums_by_period = load_album_totals(activity_dir / PLAY_ACTIVITY_CSV)
+
+    all_dates = [
+        date for bucket in buckets.values() for date in bucket["days"].keys()
+    ]
+    earliest_date = min(all_dates)
+    latest_date = max(all_dates)
+    first_year_key = earliest_date[:4]
+    first_month_key = earliest_date[:7]
+    last_year_key = latest_date[:4]
+    last_month_key = latest_date[:7]
+
+    periods: list[dict[str, Any]] = []
+    for key in sorted(buckets):
+        bucket = buckets[key]
+        days: dict[str, list[int]] = bucket["days"]
+        first_day = min(days)
+        last_day = max(days)
+        calendar_start, calendar_end = period_bounds(key)
+        partial = False
+        if key in (first_year_key, first_month_key):
+            if dt.date.fromisoformat(first_day) > calendar_start:
+                partial = True
+        if key in (last_year_key, last_month_key):
+            if dt.date.fromisoformat(last_day) < calendar_end:
+                partial = True
+
+        active_days = sum(1 for values in days.values() if values[0] > 0)
+        streak_days, streak_start, streak_end = longest_active_streak(days)
+        daily = [
+            {
+                "date": date_iso,
+                "milliseconds": int(days[date_iso][0]),
+                "plays": int(days[date_iso][1]),
+            }
+            for date_iso in sorted(days)
+        ]
+        albums = rank_records(
+            albums_by_period.get(key, Counter()), Counter(), include_plays=False
+        )
+        periods.append(
+            {
+                "key": key,
+                "firstDay": first_day,
+                "lastDay": last_day,
+                "partial": partial,
+                "milliseconds": int(bucket["milliseconds"]),
+                "plays": int(bucket["plays"]),
+                "skips": int(bucket["skips"]),
+                "activeDays": int(active_days),
+                "artistCount": len(bucket["artist_ms"]),
+                "songCount": len(bucket["song_ms"]),
+                "streakDays": int(streak_days),
+                "streakStart": streak_start,
+                "streakEnd": streak_end,
+                "artists": rank_records(
+                    bucket["artist_ms"], bucket["artist_plays"], include_plays=True
+                ),
+                "songs": rank_records(
+                    bucket["song_ms"], bucket["song_plays"], include_plays=True
+                ),
+                "albums": albums,
+                "genres": rank_records(
+                    bucket["genre_ms"], bucket["genre_plays"], include_plays=True
+                ),
+                "daily": daily,
+                "genreMilliseconds": int(bucket["genre_milliseconds"]),
+            }
+        )
+
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "through": latest_date,
+        "periods": periods,
+    }
+
+
+def write_json_atomic(
+    path: str | os.PathLike[str], payload: dict[str, Any]
+) -> Path:
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temp_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, destination)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+        raise
+    return destination
+
+
+def format_summary(
+    archive: dict[str, Any], output_path: str | os.PathLike[str] | None = None
+) -> str:
+    periods = archive["periods"]
+    years = [period for period in periods if len(period["key"]) == 4]
+    months = [period for period in periods if len(period["key"]) == 7]
+    total_ms = sum(period["milliseconds"] for period in years)
+    total_plays = sum(period["plays"] for period in years)
+    total_skips = sum(period["skips"] for period in years)
+    lines = [
+        "Replay archive summary (aggregate only)",
+        f"schemaVersion: {archive['schemaVersion']}",
+        f"through: {archive['through']}",
+        f"periods: {len(periods)} ({len(years)} years, {len(months)} months)",
+        f"milliseconds: {total_ms}",
+        f"plays: {total_plays}",
+        f"skips: {total_skips}",
+    ]
+    if output_path is not None:
+        lines.append(f"output: {output_path}")
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Build the private historical Replay archive from an Apple Music export."
+    )
+    parser.add_argument("--input", default=str(DEFAULT_INPUT), help="Export root or activity folder")
+    parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="Output replay.json path")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        archive = build_archive(args.input)
+        destination = write_json_atomic(args.output, archive)
+    except (ReplayError, OSError, ValueError, csv.Error, zipfile.BadZipFile) as exc:
+        print(f"replay.py: error: {exc}", file=sys.stderr)
+        return 1
+    print(format_summary(archive, destination))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
