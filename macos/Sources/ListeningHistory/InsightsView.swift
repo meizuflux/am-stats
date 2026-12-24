@@ -1,15 +1,539 @@
 import AppKit
+import QuartzCore
+
+// MARK: - Local high-contrast tokens (keeps shared InsightStyle untouched)
+
+private enum InsightsTone {
+    static let canvas = InsightPalette.ivory
+    static let surface = InsightPalette.surface
+    static let cardBorder = NSColor(hex: 0xE6E5DF)
+    static let hairline = NSColor(hex: 0xECEBE5)
+    static let evidenceFill = NSColor(hex: 0xF4F3EF)
+    static let comparisonFill = NSColor(hex: 0xF2EEFF)
+
+    static let ink = InsightPalette.graphite
+    static let secondary = NSColor(hex: 0x565560)
+    static let tertiary = NSColor(hex: 0x676670) // >= 5.2:1 on ivory & white
+
+    static let accent = InsightPalette.violet
+    static let accentDeep = InsightPalette.violetDeep
+    static let accentSoft = InsightPalette.violetSoft
+    static let accentBorder = InsightPalette.violetBorder
+
+    static let partialBg = NSColor(hex: 0xFFF3E2)
+    static let partialText = NSColor(hex: 0x8A4E04)
+    static let partialBar = NSColor(hex: 0xC47C1A)
+    static let completeBar = InsightPalette.violet
+}
+
+// MARK: - Crisp pill action button (properly padded icon + title)
+
+final class InsightReplayButton: NSButton {
+    enum Style {
+        case primary
+        case secondary
+        case quiet
+    }
+
+    let style: Style
+    private let symbolName: String?
+    private var hovering = false
+    private var trackingArea: NSTrackingArea?
+
+    override var isEnabled: Bool {
+        didSet { needsDisplay = true }
+    }
+
+    init(title: String, symbolName: String? = nil, style: Style = .primary) {
+        self.style = style
+        self.symbolName = symbolName
+        super.init(frame: .zero)
+        self.title = title
+        isBordered = false
+        bezelStyle = .inline
+        focusRingType = .default
+        setButtonType(.momentaryChange)
+        font = InsightType.system(style == .quiet ? 12 : 12.5, .semibold)
+        if let symbolName {
+            image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+            symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
+        }
+        setAccessibilityLabel(title)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var hPad: CGFloat {
+        switch style {
+        case .primary: return 15
+        case .secondary: return 13
+        case .quiet: return 9
+        }
+    }
+
+    private var buttonHeight: CGFloat {
+        switch style {
+        case .primary: return 34
+        case .secondary: return 30
+        case .quiet: return 26
+        }
+    }
+
+    private var iconGap: CGFloat { 6 }
+
+    private func measuredIconSize() -> NSSize {
+        guard let image else { return .zero }
+        let s = image.size
+        guard s.width > 0, s.height > 0 else { return NSSize(width: 11, height: 11) }
+        let target: CGFloat = 11.5
+        let scale = min(target / s.width, target / s.height)
+        return NSSize(width: ceil(s.width * scale), height: ceil(s.height * scale))
+    }
+
+    private func measuredTitleSize() -> NSSize {
+        let f = font ?? InsightType.system(12.5, .semibold)
+        let attr = NSAttributedString(string: title, attributes: [.font: f])
+        let size = attr.size()
+        return NSSize(width: ceil(size.width), height: ceil(f.ascender - f.descender))
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let titleSize = measuredTitleSize()
+        let iconSize = measuredIconSize()
+        let inner = titleSize.width + (iconSize.width > 0 ? iconSize.width + iconGap : 0)
+        return NSSize(width: max(style == .quiet ? 52 : 76, inner + hPad * 2), height: buttonHeight)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        needsDisplay = true
+    }
+
+    override func resetCursorRects() {
+        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: style == .quiet ? 7 : 9, yRadius: style == .quiet ? 7 : 9).fill()
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let pressed = cell?.isHighlighted ?? false
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let radius: CGFloat = style == .quiet ? 7 : 9
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+
+        let fg: NSColor
+        switch style {
+        case .primary:
+            let bg: NSColor
+            if !isEnabled {
+                bg = InsightsTone.accent.withAlphaComponent(0.38)
+                fg = NSColor.white.withAlphaComponent(0.85)
+            } else if pressed {
+                bg = NSColor(hex: 0x4A29B5)
+                fg = .white
+            } else if hovering {
+                bg = InsightsTone.accentDeep
+                fg = .white
+            } else {
+                bg = InsightsTone.accent
+                fg = .white
+            }
+            bg.setFill()
+            path.fill()
+        case .secondary:
+            let bg: NSColor = !isEnabled ? InsightsTone.evidenceFill : (pressed ? InsightsTone.accentSoft : (hovering ? InsightsTone.accentSoft.withAlphaComponent(0.65) : InsightsTone.surface))
+            let stroke: NSColor = hovering && isEnabled ? InsightsTone.accentBorder : InsightsTone.cardBorder
+            bg.setFill()
+            path.fill()
+            stroke.setStroke()
+            path.lineWidth = 0.75
+            path.stroke()
+            fg = isEnabled ? InsightsTone.accentDeep : InsightsTone.tertiary
+        case .quiet:
+            if pressed || (hovering && isEnabled) {
+                (pressed ? InsightsTone.accentSoft : InsightsTone.accentSoft.withAlphaComponent(0.55)).setFill()
+                path.fill()
+            }
+            fg = isEnabled ? InsightsTone.accentDeep : InsightsTone.tertiary
+        }
+
+        let iconSize = measuredIconSize()
+        let titleSize = measuredTitleSize()
+        let contentW = titleSize.width + (iconSize.width > 0 ? iconSize.width + iconGap : 0)
+        var x = rect.midX - contentW * 0.5
+
+        if let image, iconSize.width > 0 {
+            let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            let configured = image.withSymbolConfiguration(config) ?? image
+            let tinted = configured.copy() as? NSImage ?? configured
+            tinted.isTemplate = true
+            let iconRect = NSRect(x: x, y: rect.midY - iconSize.height * 0.5, width: iconSize.width, height: iconSize.height)
+            NSGraphicsContext.saveGraphicsState()
+            fg.set()
+            tinted.draw(in: iconRect)
+            if let ctx = NSGraphicsContext.current?.cgContext, let cg = tinted.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                ctx.clip(to: iconRect, mask: cg)
+                ctx.setFillColor(fg.cgColor)
+                ctx.fill(iconRect)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            x += iconSize.width + iconGap
+        }
+
+        let f = font ?? InsightType.system(12.5, .semibold)
+        let attr = NSAttributedString(string: title, attributes: [.font: f, .foregroundColor: fg])
+        let textY = rect.midY - (f.ascender + f.descender) * 0.5
+        let drawY = isFlipped ? rect.midY - titleSize.height * 0.5 - 0.5 : textY - titleSize.height * 0.5
+        attr.draw(at: NSPoint(x: x, y: drawY))
+    }
+}
+
+// MARK: - Period menu button (properly padded chevron)
+
+final class InsightPeriodPickerButton: NSButton {
+    struct InsightPeriodMenuItem {
+        let key: String
+        let title: String
+        let selected: Bool
+    }
+
+    var onSelect: ((String) -> Void)?
+    var menuItems: [InsightPeriodMenuItem] = []
+    private var hovering = false
+    private var trackingArea: NSTrackingArea?
+    private let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        bezelStyle = .inline
+        focusRingType = .default
+        setButtonType(.momentaryChange)
+        font = InsightType.system(13.5, .semibold)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setTitle(_ title: String) {
+        self.title = title
+        setAccessibilityLabel("Period, \(title)")
+        toolTip = "Choose historical period (← older, → newer)"
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let f = font ?? InsightType.system(13.5, .semibold)
+        let textW = ceil(NSAttributedString(string: title, attributes: [.font: f]).size().width)
+        return NSSize(width: max(124, textW + 42), height: 30)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        needsDisplay = true
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
+        showMenu()
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        showMenu()
+    }
+
+    @objc private func showMenu() {
+        guard onSelect != nil, !menuItems.isEmpty else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in menuItems {
+            let menuItem = NSMenuItem(title: item.title, action: #selector(choose(_:)), keyEquivalent: "")
+            menuItem.target = self
+            menuItem.representedObject = item.key
+            menuItem.state = item.selected ? .on : .off
+            menu.addItem(menuItem)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 4), in: self)
+    }
+
+    @objc private func choose(_ item: NSMenuItem) {
+        guard let key = item.representedObject as? String else { return }
+        onSelect?(key)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+        (hovering ? InsightsTone.accentSoft.withAlphaComponent(0.55) : InsightsTone.evidenceFill).setFill()
+        path.fill()
+        (hovering ? InsightsTone.accentBorder : InsightsTone.cardBorder).setStroke()
+        path.lineWidth = 0.75
+        path.stroke()
+
+        let f = font ?? InsightType.system(13.5, .semibold)
+        let attr = NSAttributedString(string: title, attributes: [.font: f, .foregroundColor: InsightsTone.ink])
+        let size = attr.size()
+        let textY = isFlipped ? rect.midY - size.height * 0.5 - 0.5 : rect.midY - size.height * 0.5
+        attr.draw(in: NSRect(x: 12, y: textY, width: max(10, rect.width - 34), height: ceil(size.height) + 2))
+
+        if let chevron, let configured = chevron.withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold)) {
+            let cw: CGFloat = 10
+            let ch: CGFloat = 6.5
+            let cr = NSRect(x: rect.maxX - 11 - cw, y: rect.midY - ch * 0.5, width: cw, height: ch)
+            NSGraphicsContext.saveGraphicsState()
+            if let ctx = NSGraphicsContext.current?.cgContext,
+               let cg = configured.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                if isFlipped {
+                    ctx.translateBy(x: 0, y: cr.minY + cr.maxY)
+                    ctx.scaleBy(x: 1, y: -1)
+                }
+                ctx.clip(to: cr, mask: cg)
+                ctx.setFillColor(InsightsTone.secondary.cgColor)
+                ctx.fill(cr)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+}
+
+// MARK: - Filter pill button (reversible signal kind filter)
+
+private final class InsightFilterPill: NSButton {
+    let filterKey: String?
+    var isSelectedPill = false { didSet { needsDisplay = true } }
+    private var hovering = false
+    private var trackingArea: NSTrackingArea?
+
+    init(title: String, filterKey: String?) {
+        self.filterKey = filterKey
+        super.init(frame: .zero)
+        self.title = title
+        isBordered = false
+        bezelStyle = .inline
+        focusRingType = .default
+        setButtonType(.momentaryChange)
+        font = InsightType.system(11.5, .semibold)
+        setAccessibilityLabel(filterKey == nil ? "Show all signal types" : "Filter by \(title)")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        let f = font ?? InsightType.system(11.5, .semibold)
+        let w = ceil(NSAttributedString(string: title, attributes: [.font: f]).size().width)
+        return NSSize(width: w + 20, height: 24)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: bounds.height * 0.5, yRadius: bounds.height * 0.5).fill()
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: rect.height * 0.5, yRadius: rect.height * 0.5)
+        let fg: NSColor
+        if isSelectedPill {
+            InsightsTone.accent.setFill()
+            path.fill()
+            fg = .white
+        } else {
+            (hovering ? InsightsTone.accentSoft.withAlphaComponent(0.7) : InsightsTone.evidenceFill).setFill()
+            path.fill()
+            fg = InsightsTone.secondary
+        }
+        let f = font ?? InsightType.system(11.5, .semibold)
+        let attr = NSAttributedString(string: title, attributes: [.font: f, .foregroundColor: fg])
+        let size = attr.size()
+        attr.draw(at: NSPoint(x: rect.midX - size.width * 0.5, y: rect.midY - size.height * 0.5 - 0.5))
+    }
+}
+
+// MARK: - Compact historical period timeline chip
+
+private final class InsightTimelineChip: NSButton {
+    let periodKey: String
+    let hasSignals: Bool
+    let isPartial: Bool
+    let isYear: Bool
+    var isCurrent = false { didSet { needsDisplay = true; setAccessibilitySelected(isCurrent) } }
+    private var hovering = false
+    private var trackingArea: NSTrackingArea?
+
+    init(period: ReplayPeriod, signalCount: Int) {
+        self.periodKey = period.key
+        self.hasSignals = signalCount > 0
+        self.isPartial = period.partial
+        self.isYear = InsightPresentation.isYearKey(period.key)
+        super.init(frame: .zero)
+        isBordered = false
+        bezelStyle = .inline
+        focusRingType = .default
+        setButtonType(.momentaryChange)
+        let shortTitle: String = {
+            if isYear { return period.key }
+            let parts = period.key.split(separator: "-")
+            if parts.count == 2, let m = Int(parts[1]), (1...12).contains(m) {
+                return "\(CivilDate.monthNames[m - 1]) ’\(parts[0].suffix(2))"
+            }
+            return InsightPresentation.periodTitle(for: period.key)
+        }()
+        self.title = shortTitle
+        font = InsightType.system(11, isYear ? .bold : .medium)
+        let partialNote = period.partial ? ", partial" : ""
+        let countNote = signalCount == 0 ? "no insights" : "\(signalCount) \(signalCount == 1 ? "insight" : "insights")"
+        let span = InsightPresentation.rangeLabel(for: period)
+        toolTip = "\(InsightPresentation.periodTitle(for: period.key)) (\(span))\(partialNote) · \(countNote)"
+        setAccessibilityLabel("\(InsightPresentation.periodTitle(for: period.key))\(partialNote), \(countNote)")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        let f = font ?? InsightType.system(11, .medium)
+        let w = ceil(NSAttributedString(string: title, attributes: [.font: f]).size().width)
+        return NSSize(width: w + (hasSignals ? 24 : 16), height: 24)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7).fill()
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+        let fg: NSColor
+        if isCurrent {
+            InsightsTone.accentSoft.setFill()
+            path.fill()
+            InsightsTone.accentBorder.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+            fg = InsightsTone.accentDeep
+        } else {
+            let bg: NSColor = hovering ? InsightsTone.accentSoft.withAlphaComponent(0.5) : (isYear ? InsightsTone.evidenceFill : NSColor.clear)
+            bg.setFill()
+            path.fill()
+            fg = hasSignals ? InsightsTone.secondary : InsightsTone.tertiary
+        }
+
+        let f = InsightType.system(11, isCurrent || isYear ? .semibold : .medium)
+        let attr = NSAttributedString(string: title, attributes: [.font: f, .foregroundColor: fg])
+        let size = attr.size()
+        let dotSpace: CGFloat = hasSignals ? 9 : 0
+        let startX = rect.midX - (size.width + dotSpace) * 0.5
+        attr.draw(at: NSPoint(x: startX, y: rect.midY - size.height * 0.5 - 0.5))
+
+        if hasSignals {
+            let dotColor: NSColor = isPartial ? InsightsTone.partialBar : (isCurrent ? InsightsTone.accent : InsightsTone.accent.withAlphaComponent(0.75))
+            let dotRect = NSRect(x: startX + size.width + 4, y: rect.midY - 2.5, width: 5, height: 5)
+            dotColor.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+        }
+    }
+}
+
+// MARK: - Thin coverage progress bar
+
+private final class InsightCoverageBarView: NSView {
+    var fraction: Double = 0 { didSet { needsDisplay = true } }
+    var isPartial: Bool = false { didSet { needsDisplay = true } }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 80, height: 4) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSBezierPath(roundedRect: bounds, xRadius: bounds.height * 0.5, yRadius: bounds.height * 0.5)
+        InsightsTone.hairline.setFill()
+        track.fill()
+
+        let clamped = min(1, max(0, CGFloat(fraction)))
+        guard clamped > 0.005 else { return }
+        let fillW = max(bounds.height, bounds.width * clamped)
+        let fillRect = NSRect(x: 0, y: 0, width: min(bounds.width, fillW), height: bounds.height)
+        let fillColor: NSColor = (isPartial || clamped < 0.5) ? InsightsTone.partialBar : InsightsTone.completeBar
+        fillColor.setFill()
+        NSBezierPath(roundedRect: fillRect, xRadius: bounds.height * 0.5, yRadius: bounds.height * 0.5).fill()
+    }
+}
 
 // MARK: - Insight card
 
 final class InsightCardView: InsightSurfaceView {
     let insight: ListeningInsight
     let rank: Int
-    let openButton = InsightActionButton(title: "Open Replay", symbolName: "play.fill", style: .secondary)
+    let openButton = InsightReplayButton(title: "Open Replay", symbolName: "play.fill", style: .secondary)
     var onOpenReplay: ((ListeningInsight) -> Void)?
 
     private let rankBadge: InsightBadgeLabel
     private let kindBadge: InsightBadgeLabel
+    private let accentBar = NSView()
     let titleLabel: NSTextField
     let detailLabel: NSTextField
     let comparisonView: NSView?
@@ -22,40 +546,53 @@ final class InsightCardView: InsightSurfaceView {
         self.rank = rank
         rankBadge = InsightBadgeLabel(
             text: "#\(rank)",
-            textColor: .white,
-            background: InsightPalette.violet,
+            textColor: rank == 1 ? .white : InsightsTone.accentDeep,
+            background: rank == 1 ? InsightsTone.accent : InsightsTone.accentSoft,
             font: InsightType.digits(10.5, .bold),
             horizontalInset: 8, verticalInset: 3.5
         )
         kindBadge = InsightBadgeLabel(
             text: InsightPresentation.kindLabel(insight.kind),
-            textColor: InsightPalette.violetDeep,
-            background: InsightPalette.violetSoft,
-            border: InsightPalette.violetBorder.withAlphaComponent(0.65)
+            textColor: InsightsTone.accentDeep,
+            background: InsightsTone.accentSoft.withAlphaComponent(0.75)
         )
         titleLabel = NSTextField(labelWithString: insight.title)
         detailLabel = NSTextField(wrappingLabelWithString: insight.detail)
         evidenceLabel = NSTextField(wrappingLabelWithString: insight.evidence)
 
         if let comparison = insight.comparison, !comparison.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let box = InsightSurfaceView()
-            box.cornerRadius = 10
-            box.fillColor = InsightPalette.violetSoft.withAlphaComponent(0.7)
-            box.borderColor = InsightPalette.violetBorder.withAlphaComponent(0.55)
-            box.shadowOpacity = 0
+            // Borderless soft lavender pill with a crisp left accent bar (no double-nested box border).
+            let box = NSView()
+            box.wantsLayer = true
+            box.layer?.cornerRadius = 9
+            box.layer?.cornerCurve = .continuous
+            box.layer?.backgroundColor = InsightsTone.comparisonFill.cgColor
             box.translatesAutoresizingMaskIntoConstraints = false
+
+            let bar = NSView()
+            bar.wantsLayer = true
+            bar.layer?.cornerRadius = 1.5
+            bar.layer?.backgroundColor = InsightsTone.accent.withAlphaComponent(0.72).cgColor
+            bar.translatesAutoresizingMaskIntoConstraints = false
+
             let label = NSTextField(wrappingLabelWithString: comparison)
             label.font = InsightType.system(12, .medium)
-            label.textColor = InsightPalette.violetDeep
+            label.textColor = InsightsTone.accentDeep
             label.maximumNumberOfLines = 0
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.translatesAutoresizingMaskIntoConstraints = false
+
+            box.addSubview(bar)
             box.addSubview(label)
             NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 11),
-                label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -11),
-                label.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
-                label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8)
+                bar.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 9),
+                bar.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+                bar.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7),
+                bar.widthAnchor.constraint(equalToConstant: 3),
+                label.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 9),
+                label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
+                label.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+                label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7)
             ])
             comparisonView = box
             comparisonLabel = label
@@ -67,18 +604,33 @@ final class InsightCardView: InsightSurfaceView {
         scoreLabel = NSTextField(labelWithString: "")
         super.init(frame: .zero)
         cornerRadius = 16
-        borderColor = InsightPalette.border
-        fillColor = InsightPalette.surface
-        shadowOpacity = 0.03
+        borderColor = InsightsTone.cardBorder
+        borderWidth = 0.5
+        fillColor = InsightsTone.surface
+        shadowOpacity = rank == 1 ? 0.05 : 0.03
+
+        if rank == 1 {
+            accentBar.wantsLayer = true
+            accentBar.layer?.cornerRadius = 1.5
+            accentBar.layer?.backgroundColor = InsightsTone.accent.cgColor
+            accentBar.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(accentBar)
+            NSLayoutConstraint.activate([
+                accentBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+                accentBar.topAnchor.constraint(equalTo: topAnchor, constant: 18),
+                accentBar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18),
+                accentBar.widthAnchor.constraint(equalToConstant: 3)
+            ])
+        }
 
         rankBadge.translatesAutoresizingMaskIntoConstraints = false
         kindBadge.translatesAutoresizingMaskIntoConstraints = false
         kindBadge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        scoreLabel.font = InsightType.digits(10.5, .medium)
-        scoreLabel.textColor = InsightPalette.tertiary
-        scoreLabel.stringValue = String(format: "Score %.2f", insight.score)
-        scoreLabel.toolTip = "Insights are ranked by score, highest first."
+        scoreLabel.font = InsightType.digits(11, .medium)
+        scoreLabel.textColor = InsightsTone.tertiary
+        scoreLabel.stringValue = String(format: "Derived · Score %.2f", insight.score)
+        scoreLabel.toolTip = "Inferred pattern ranked from recorded listening data. Higher scores indicate stronger relative signals."
         scoreLabel.setContentHuggingPriority(.required, for: .horizontal)
         scoreLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         scoreLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -90,39 +642,45 @@ final class InsightCardView: InsightSurfaceView {
         topRow.addSubview(scoreLabel)
 
         titleLabel.font = InsightType.system(17.5, .semibold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.textColor = InsightsTone.ink
         titleLabel.lineBreakMode = .byWordWrapping
         titleLabel.maximumNumberOfLines = 0
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         detailLabel.font = InsightType.system(13, .regular)
-        detailLabel.textColor = InsightPalette.secondary
+        detailLabel.textColor = InsightsTone.secondary
         detailLabel.maximumNumberOfLines = 0
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let evidenceBox = InsightSurfaceView()
+        // Borderless soft evidence surface keeps card hierarchy calm and border-light.
+        let evidenceBox = NSView()
+        evidenceBox.wantsLayer = true
+        evidenceBox.layer?.cornerRadius = 11
+        evidenceBox.layer?.cornerCurve = .continuous
+        evidenceBox.layer?.backgroundColor = InsightsTone.evidenceFill.cgColor
         evidenceBox.translatesAutoresizingMaskIntoConstraints = false
-        evidenceBox.cornerRadius = 11
-        evidenceBox.fillColor = InsightPalette.surfaceMuted.withAlphaComponent(0.75)
-        evidenceBox.borderColor = InsightPalette.borderSubtle
-        evidenceBox.shadowOpacity = 0
 
-        let evidenceTitle = NSTextField(labelWithString: "EVIDENCE")
-        evidenceTitle.attributedStringValue = NSAttributedString(string: "EVIDENCE", attributes: [
+        let evidenceTitle = NSTextField(labelWithString: "RECORDED EVIDENCE")
+        evidenceTitle.attributedStringValue = NSAttributedString(string: "RECORDED EVIDENCE", attributes: [
             .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
-            .kern: 0.9
+            .foregroundColor: InsightsTone.tertiary,
+            .kern: 0.85
         ])
         evidenceTitle.translatesAutoresizingMaskIntoConstraints = false
 
         evidenceLabel.font = InsightType.system(12.5, .regular)
-        evidenceLabel.textColor = InsightPalette.graphite
+        evidenceLabel.textColor = InsightsTone.ink
         evidenceLabel.maximumNumberOfLines = 0
         evidenceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         evidenceLabel.translatesAutoresizingMaskIntoConstraints = false
 
         evidenceBox.addSubview(evidenceTitle)
         evidenceBox.addSubview(evidenceLabel)
+
+        let footerNote = NSTextField(labelWithString: "Inferred from local Replay history")
+        footerNote.font = InsightType.system(11, .regular)
+        footerNote.textColor = InsightsTone.tertiary
+        footerNote.translatesAutoresizingMaskIntoConstraints = false
 
         let footerRow = NSView()
         footerRow.translatesAutoresizingMaskIntoConstraints = false
@@ -131,6 +689,7 @@ final class InsightCardView: InsightSurfaceView {
         openButton.translatesAutoresizingMaskIntoConstraints = false
         openButton.setAccessibilityLabel("Open Replay for \(InsightPresentation.periodTitle(for: insight.period))")
         openButton.toolTip = "Open Replay at \(InsightPresentation.periodTitle(for: insight.period))"
+        footerRow.addSubview(footerNote)
         footerRow.addSubview(openButton)
 
         let stack = NSStackView(views: [topRow, titleLabel, detailLabel])
@@ -143,11 +702,12 @@ final class InsightCardView: InsightSurfaceView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
+        let leadInset: CGFloat = rank == 1 ? 24 : 22
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: leadInset),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
 
             topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -172,10 +732,12 @@ final class InsightCardView: InsightSurfaceView {
             evidenceLabel.topAnchor.constraint(equalTo: evidenceTitle.bottomAnchor, constant: 4),
             evidenceLabel.bottomAnchor.constraint(equalTo: evidenceBox.bottomAnchor, constant: -11),
 
+            footerNote.leadingAnchor.constraint(equalTo: footerRow.leadingAnchor),
+            footerNote.centerYAnchor.constraint(equalTo: openButton.centerYAnchor),
+            footerNote.trailingAnchor.constraint(lessThanOrEqualTo: openButton.leadingAnchor, constant: -12),
             openButton.trailingAnchor.constraint(equalTo: footerRow.trailingAnchor),
             openButton.topAnchor.constraint(equalTo: footerRow.topAnchor),
-            openButton.bottomAnchor.constraint(equalTo: footerRow.bottomAnchor),
-            openButton.leadingAnchor.constraint(greaterThanOrEqualTo: footerRow.leadingAnchor)
+            openButton.bottomAnchor.constraint(equalTo: footerRow.bottomAnchor)
         ])
 
         if let comparisonView {
@@ -196,24 +758,31 @@ final class InsightCardView: InsightSurfaceView {
 final class InsightMetricView: NSView {
     private let captionLabel = NSTextField(labelWithString: "")
     private let valueLabel = NSTextField(labelWithString: "")
+    private let barView: InsightCoverageBarView?
 
-    init(caption: String, value: String) {
+    init(caption: String, value: String, showBar: Bool = false) {
+        self.barView = showBar ? InsightCoverageBarView() : nil
         super.init(frame: .zero)
         captionLabel.attributedStringValue = NSAttributedString(string: caption.uppercased(), attributes: [
             .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
+            .foregroundColor: InsightsTone.tertiary,
             .kern: 0.75
         ])
         captionLabel.lineBreakMode = .byTruncatingTail
         captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         valueLabel.font = InsightType.digits(19, .semibold)
-        valueLabel.textColor = InsightPalette.graphite
+        valueLabel.textColor = InsightsTone.ink
         valueLabel.stringValue = value
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let stack = NSStackView(views: [captionLabel, valueLabel])
+        var views: [NSView] = [captionLabel, valueLabel]
+        if let barView {
+            barView.translatesAutoresizingMaskIntoConstraints = false
+            views.append(barView)
+        }
+        let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 4
@@ -228,18 +797,28 @@ final class InsightMetricView: NSView {
             captionLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
             valueLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor)
         ])
+        if let barView {
+            NSLayoutConstraint.activate([
+                barView.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.72),
+                barView.heightAnchor.constraint(equalToConstant: 4)
+            ])
+        }
         setAccessibilityLabel("\(caption), \(value)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(caption: String, value: String) {
+    func update(caption: String, value: String, barFraction: Double? = nil, isPartial: Bool = false) {
         captionLabel.attributedStringValue = NSAttributedString(string: caption.uppercased(), attributes: [
             .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
+            .foregroundColor: InsightsTone.tertiary,
             .kern: 0.75
         ])
         valueLabel.stringValue = value
+        if let barFraction, let barView {
+            barView.fraction = barFraction
+            barView.isPartial = isPartial
+        }
         setAccessibilityLabel("\(caption), \(value)")
     }
 }
@@ -247,29 +826,37 @@ final class InsightMetricView: NSView {
 final class InsightCoverageCard: InsightSurfaceView {
     let periodLabel = NSTextField(labelWithString: "")
     let rangeLabel = NSTextField(labelWithString: "")
+    private let eyebrowLabel = NSTextField(labelWithString: "")
     private let partialBadge = InsightBadgeLabel(
         text: "Partial",
-        textColor: InsightPalette.violetDeep,
-        background: InsightPalette.violetSoft,
-        border: InsightPalette.violetBorder.withAlphaComponent(0.7)
+        textColor: InsightsTone.partialText,
+        background: InsightsTone.partialBg
     )
     private let recordedMetric = InsightMetricView(caption: "Recorded", value: "0m")
-    private let activeMetric = InsightMetricView(caption: "Active days", value: "0 / 0")
+    private let activeMetric = InsightMetricView(caption: "Active days", value: "0 / 0", showBar: true)
     private let playsMetric = InsightMetricView(caption: "Plays", value: "0")
     private let artistsMetric = InsightMetricView(caption: "Artists", value: "0")
     private let songsMetric = InsightMetricView(caption: "Songs", value: "0")
+    private let gapNoteLabel = NSTextField(labelWithString: "")
     let sourceLabel = NSTextField(labelWithString: "")
     private(set) var coverage: InsightCoverage?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         cornerRadius = 16
-        fillColor = InsightPalette.surface
-        borderColor = InsightPalette.border
+        fillColor = InsightsTone.surface
+        borderColor = InsightsTone.cardBorder
+        borderWidth = 0.5
         shadowOpacity = 0.03
 
-        periodLabel.font = InsightType.system(17, .semibold)
-        periodLabel.textColor = InsightPalette.graphite
+        eyebrowLabel.attributedStringValue = NSAttributedString(string: "RECORDED COVERAGE · DAILY TRACKS", attributes: [
+            .font: InsightType.system(9.5, .semibold),
+            .foregroundColor: InsightsTone.tertiary,
+            .kern: 0.85
+        ])
+
+        periodLabel.font = InsightType.system(18, .semibold)
+        periodLabel.textColor = InsightsTone.ink
         periodLabel.setContentHuggingPriority(.required, for: .horizontal)
         periodLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -278,7 +865,7 @@ final class InsightCoverageCard: InsightSurfaceView {
         partialBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         rangeLabel.font = InsightType.system(12.5, .medium)
-        rangeLabel.textColor = InsightPalette.secondary
+        rangeLabel.textColor = InsightsTone.secondary
         rangeLabel.alignment = .right
         rangeLabel.lineBreakMode = .byTruncatingTail
         rangeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -299,18 +886,23 @@ final class InsightCoverageCard: InsightSurfaceView {
         metricsRow.spacing = 14
         metricsRow.translatesAutoresizingMaskIntoConstraints = false
 
+        gapNoteLabel.font = InsightType.system(11.5, .medium)
+        gapNoteLabel.textColor = InsightsTone.secondary
+        gapNoteLabel.lineBreakMode = .byTruncatingTail
+        gapNoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         let divider = NSView()
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = InsightPalette.borderSubtle.cgColor
+        divider.layer?.backgroundColor = InsightsTone.hairline.cgColor
         divider.translatesAutoresizingMaskIntoConstraints = false
 
-        let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)!)
-        sourceIcon.contentTintColor = InsightPalette.tertiary
+        let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "lock.doc", accessibilityDescription: nil) ?? NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)!)
+        sourceIcon.contentTintColor = InsightsTone.tertiary
         sourceIcon.symbolConfiguration = .init(pointSize: 10.5, weight: .medium)
         sourceIcon.translatesAutoresizingMaskIntoConstraints = false
 
         sourceLabel.font = InsightType.system(11.5, .regular)
-        sourceLabel.textColor = InsightPalette.secondary
+        sourceLabel.textColor = InsightsTone.tertiary
         sourceLabel.lineBreakMode = .byTruncatingMiddle
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -320,21 +912,31 @@ final class InsightCoverageCard: InsightSurfaceView {
         sourceRow.addSubview(sourceIcon)
         sourceRow.addSubview(sourceLabel)
 
-        let stack = NSStackView(views: [topRow, metricsRow, divider, sourceRow])
+        let headGroup = NSStackView(views: [eyebrowLabel, topRow])
+        headGroup.orientation = .vertical
+        headGroup.alignment = .leading
+        headGroup.spacing = 3
+        headGroup.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [headGroup, metricsRow, gapNoteLabel, divider, sourceRow])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 13
+        stack.spacing = 11
+        stack.setCustomSpacing(13, after: headGroup)
+        stack.setCustomSpacing(9, after: metricsRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 17),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -15),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 15),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
 
-            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            headGroup.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            topRow.widthAnchor.constraint(equalTo: headGroup.widthAnchor),
             metricsRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            gapNoteLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
             divider.widthAnchor.constraint(equalTo: stack.widthAnchor),
             divider.heightAnchor.constraint(equalToConstant: 1),
             sourceRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -368,13 +970,15 @@ final class InsightCoverageCard: InsightSurfaceView {
         rangeLabel.stringValue = coverage.rangeText
         partialBadge.isHidden = !coverage.isPartial
         recordedMetric.update(caption: "Recorded", value: coverage.recordedText)
-        activeMetric.update(caption: coverage.activeDaysCaption, value: coverage.activeDaysText)
+        activeMetric.update(caption: "Active days", value: coverage.activeDaysText, barFraction: coverage.activeFraction, isPartial: coverage.isPartial)
         playsMetric.update(caption: "Plays", value: coverage.playsText)
         artistsMetric.update(caption: "Artists", value: coverage.artistsText)
         songsMetric.update(caption: "Songs", value: coverage.songsText)
+        gapNoteLabel.stringValue = coverage.coverageNote
+        gapNoteLabel.textColor = (coverage.isPartial || coverage.activeFraction < 0.5) ? InsightsTone.partialText : InsightsTone.secondary
         sourceLabel.stringValue = sourceSummary
         sourceLabel.toolTip = sourceToolTip
-        setAccessibilityLabel("Coverage for \(coverage.periodTitle): \(coverage.rangeText), \(coverage.recordedText) recorded, \(coverage.activeDaysText) active days, \(coverage.playsText) plays.")
+        setAccessibilityLabel("Recorded coverage for \(coverage.periodTitle): \(coverage.rangeText), \(coverage.recordedText) recorded, \(coverage.activeDaysText) active days, \(coverage.coverageNote), \(coverage.playsText) plays.")
     }
 }
 
@@ -388,23 +992,37 @@ final class InsightsView: NSView {
 
     private(set) var periods: [ReplayPeriod] = []
     private(set) var selectedPeriodKey: String?
+    private(set) var selectedKindFilter: String?
     private(set) var displayedInsights: [ListeningInsight] = []
     private(set) var cards: [InsightCardView] = []
     let missingStateView: InsightMissingStateView?
 
     let scrollView = NSScrollView()
     let document = FlippedView()
-    let openReplayButton = InsightActionButton(title: "Open Replay", symbolName: "play.fill", style: .primary)
-    let previousButton = InsightIconButton(symbolName: "chevron.left", accessibilityLabel: "Older period", toolTip: "Older period")
-    let nextButton = InsightIconButton(symbolName: "chevron.right", accessibilityLabel: "Newer period", toolTip: "Newer period")
-    let periodButton = InsightPeriodMenuButton()
+    let openReplayButton = InsightReplayButton(title: "Open Replay", symbolName: "play.fill", style: .primary)
+    let previousButton = InsightIconButton(symbolName: "chevron.left", accessibilityLabel: "Older period", toolTip: "Older period (←)")
+    let nextButton = InsightIconButton(symbolName: "chevron.right", accessibilityLabel: "Newer period", toolTip: "Newer period (→)")
+    let periodButton = InsightPeriodPickerButton()
+    let latestButton = InsightReplayButton(title: "Latest", style: .quiet)
     let coverageCard = InsightCoverageCard()
     let cardsStack = NSStackView()
     let emptyPeriodCard = InsightSurfaceView()
     let emptyPeriodTitle = NSTextField(labelWithString: "")
     let emptyPeriodDetail = NSTextField(wrappingLabelWithString: "")
+    private let emptyOpenReplayButton = InsightReplayButton(title: "Open Replay", symbolName: "play.fill", style: .secondary)
+    private let emptyJumpButton = InsightReplayButton(title: "", style: .quiet)
+    private var emptyJumpTargetKey: String?
+
+    private let timelineScroll = NSScrollView()
+    private let timelineStack = NSStackView()
+    private var timelineChips: [InsightTimelineChip] = []
+
+    private let filterRow = NSStackView()
+    private var filterPills: [InsightFilterPill] = []
+    private let clearFilterButton = InsightReplayButton(title: "Clear filter", style: .quiet)
+
     private let titleLabel = NSTextField(labelWithString: "Listening insights")
-    private let subtitleLabel = NSTextField(labelWithString: "Patterns, shifts and standouts ranked from your Replay archive.")
+    private let subtitleLabel = NSTextField(labelWithString: "Patterns, shifts and standouts inferred from your local Replay archive.")
     private let periodPositionLabel = NSTextField(labelWithString: "")
     private let sectionCountLabel = NSTextField(labelWithString: "")
     private let rankHintLabel = NSTextField(labelWithString: "Strongest signals first")
@@ -430,24 +1048,41 @@ final class InsightsView: NSView {
             missingStateView = InsightMissingStateView(title: title, message: message, symbolName: "sparkles")
             super.init(frame: .zero)
             wantsLayer = true
-            layer?.backgroundColor = InsightPalette.ivory.cgColor
+            layer?.backgroundColor = InsightsTone.canvas.cgColor
             setAccessibilityLabel("Insights unavailable")
             let missing = missingStateView!
             missing.translatesAutoresizingMaskIntoConstraints = false
             addSubview(missing)
+
+            let privacyNote = NSTextField(labelWithString: "Private by default · stays offline on this Mac")
+            privacyNote.font = InsightType.system(11.5, .medium)
+            privacyNote.textColor = InsightsTone.tertiary
+            privacyNote.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(privacyNote)
+
             NSLayoutConstraint.activate([
                 missing.leadingAnchor.constraint(equalTo: leadingAnchor),
                 missing.trailingAnchor.constraint(equalTo: trailingAnchor),
                 missing.topAnchor.constraint(equalTo: topAnchor),
-                missing.bottomAnchor.constraint(equalTo: bottomAnchor)
+                missing.bottomAnchor.constraint(equalTo: bottomAnchor),
+                privacyNote.centerXAnchor.constraint(equalTo: centerXAnchor),
+                privacyNote.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24)
             ])
+            clipsToBounds = true
+            layer?.masksToBounds = true
+            setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            setContentCompressionResistancePriority(.defaultLow, for: .vertical)
             return
         }
 
         missingStateView = nil
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = InsightPalette.ivory.cgColor
+        clipsToBounds = true
+        layer?.masksToBounds = true
+        layer?.backgroundColor = InsightsTone.canvas.cgColor
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         setAccessibilityLabel("Insights")
         periods = orderedPeriods
         selectedPeriodKey = orderedPeriods.last?.key
@@ -458,6 +1093,34 @@ final class InsightsView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        let blocked: NSEvent.ModifierFlags = [.command, .option, .control]
+        if event.modifierFlags.intersection(blocked).isEmpty, missingStateView == nil {
+            switch event.keyCode {
+            case 123: // Left arrow
+                if stepPeriod(-1) { return }
+            case 124: // Right arrow
+                if stepPeriod(1) { return }
+            case 33: // [
+                if stepPeriod(-1) { return }
+            case 30: // ]
+                if stepPeriod(1) { return }
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    private func refocus() {
+        if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
+    }
 
     // MARK: Construction
 
@@ -474,18 +1137,32 @@ final class InsightsView: NSView {
         document.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = document
 
-        // Header: editorial scale with a single primary action.
+        // Header: editorial scale with a quiet privacy pill and single primary action.
         titleLabel.font = InsightType.system(30, .bold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.textColor = InsightsTone.ink
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        let privateBadge = InsightBadgeLabel(
+            text: "Local · Private",
+            textColor: InsightsTone.tertiary,
+            background: InsightsTone.evidenceFill,
+            font: InsightType.system(10.5, .medium),
+            horizontalInset: 8, verticalInset: 3
+        )
+        privateBadge.toolTip = "All Replay and Insight files remain local on this Mac."
+
+        let titleRow = NSStackView(views: [titleLabel, privateBadge])
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 10
+
         subtitleLabel.font = InsightType.system(13, .regular)
-        subtitleLabel.textColor = InsightPalette.secondary
+        subtitleLabel.textColor = InsightsTone.secondary
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let titleStack = NSStackView(views: [titleLabel, subtitleLabel])
+        let titleStack = NSStackView(views: [titleRow, subtitleLabel])
         titleStack.orientation = .vertical
         titleStack.alignment = .leading
         titleStack.spacing = 5
@@ -510,11 +1187,12 @@ final class InsightsView: NSView {
             openReplayButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor)
         ])
 
-        // Period browser.
+        // Period browser with stepper, menu picker, Latest shortcut, and compact timeline strip.
         let periodBar = InsightSurfaceView()
-        periodBar.cornerRadius = 14
-        periodBar.fillColor = InsightPalette.surface
-        periodBar.borderColor = InsightPalette.border
+        periodBar.cornerRadius = 15
+        periodBar.fillColor = InsightsTone.surface
+        periodBar.borderColor = InsightsTone.cardBorder
+        periodBar.borderWidth = 0.5
         periodBar.shadowOpacity = 0.025
         periodBar.translatesAutoresizingMaskIntoConstraints = false
 
@@ -525,49 +1203,138 @@ final class InsightsView: NSView {
         periodButton.translatesAutoresizingMaskIntoConstraints = false
         periodButton.onSelect = { [weak self] key in
             self?.selectPeriod(key: key)
+            self?.refocus()
         }
 
         nextButton.target = self
         nextButton.action = #selector(showNewerPeriod)
         nextButton.translatesAutoresizingMaskIntoConstraints = false
 
+        latestButton.target = self
+        latestButton.action = #selector(jumpToLatest)
+        latestButton.toolTip = "Return to the most recent period"
+        latestButton.setAccessibilityLabel("Jump to latest period")
+        latestButton.isHidden = true
+        latestButton.translatesAutoresizingMaskIntoConstraints = false
+
         periodPositionLabel.font = InsightType.digits(11.5, .medium)
-        periodPositionLabel.textColor = InsightPalette.tertiary
+        periodPositionLabel.textColor = InsightsTone.tertiary
         periodPositionLabel.alignment = .right
         periodPositionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         periodPositionLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        periodBar.addSubview(previousButton)
-        periodBar.addSubview(periodButton)
-        periodBar.addSubview(nextButton)
-        periodBar.addSubview(periodPositionLabel)
+        let controlsRow = NSView()
+        controlsRow.translatesAutoresizingMaskIntoConstraints = false
+        controlsRow.addSubview(previousButton)
+        controlsRow.addSubview(periodButton)
+        controlsRow.addSubview(nextButton)
+        controlsRow.addSubview(latestButton)
+        controlsRow.addSubview(periodPositionLabel)
+
+        let stripDivider = NSView()
+        stripDivider.wantsLayer = true
+        stripDivider.layer?.backgroundColor = InsightsTone.hairline.cgColor
+        stripDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        timelineScroll.hasHorizontalScroller = false
+        timelineScroll.hasVerticalScroller = false
+        timelineScroll.drawsBackground = false
+        timelineScroll.borderType = .noBorder
+        timelineScroll.horizontalScrollElasticity = .automatic
+        timelineScroll.verticalScrollElasticity = .none
+        timelineScroll.translatesAutoresizingMaskIntoConstraints = false
+
+        timelineStack.orientation = .horizontal
+        timelineStack.alignment = .centerY
+        timelineStack.spacing = 4
+        timelineStack.translatesAutoresizingMaskIntoConstraints = false
+        let timelineDoc = FlippedView()
+        timelineDoc.translatesAutoresizingMaskIntoConstraints = false
+        timelineDoc.addSubview(timelineStack)
+        timelineScroll.documentView = timelineDoc
+
+        timelineChips = periods.map { period in
+            let count = InsightPresentation.rankedInsights(allInsights, periodKey: period.key).count
+            let chip = InsightTimelineChip(period: period, signalCount: count)
+            chip.target = self
+            chip.action = #selector(selectTimelineChip(_:))
+            timelineStack.addArrangedSubview(chip)
+            return chip
+        }
+
+        let dotLegend = NSTextField(labelWithString: "Dot = has insights · amber = partial")
+        dotLegend.font = InsightType.system(10.5, .regular)
+        dotLegend.textColor = InsightsTone.tertiary
+        dotLegend.setContentHuggingPriority(.required, for: .horizontal)
+        dotLegend.setContentCompressionResistancePriority(.required, for: .horizontal)
+        dotLegend.translatesAutoresizingMaskIntoConstraints = false
+
+        let stripRow = NSView()
+        stripRow.translatesAutoresizingMaskIntoConstraints = false
+        stripRow.addSubview(timelineScroll)
+        stripRow.addSubview(dotLegend)
+
+        periodBar.addSubview(controlsRow)
+        periodBar.addSubview(stripDivider)
+        periodBar.addSubview(stripRow)
+
         NSLayoutConstraint.activate([
-            periodBar.heightAnchor.constraint(equalToConstant: 54),
-            previousButton.leadingAnchor.constraint(equalTo: periodBar.leadingAnchor, constant: 12),
-            previousButton.centerYAnchor.constraint(equalTo: periodBar.centerYAnchor),
+            controlsRow.leadingAnchor.constraint(equalTo: periodBar.leadingAnchor, constant: 12),
+            controlsRow.trailingAnchor.constraint(equalTo: periodBar.trailingAnchor, constant: -14),
+            controlsRow.topAnchor.constraint(equalTo: periodBar.topAnchor, constant: 10),
+            controlsRow.heightAnchor.constraint(equalToConstant: 32),
+
+            previousButton.leadingAnchor.constraint(equalTo: controlsRow.leadingAnchor),
+            previousButton.centerYAnchor.constraint(equalTo: controlsRow.centerYAnchor),
             periodButton.leadingAnchor.constraint(equalTo: previousButton.trailingAnchor, constant: 8),
-            periodButton.centerYAnchor.constraint(equalTo: periodBar.centerYAnchor),
+            periodButton.centerYAnchor.constraint(equalTo: controlsRow.centerYAnchor),
             nextButton.leadingAnchor.constraint(equalTo: periodButton.trailingAnchor, constant: 8),
-            nextButton.centerYAnchor.constraint(equalTo: periodBar.centerYAnchor),
-            periodPositionLabel.leadingAnchor.constraint(greaterThanOrEqualTo: nextButton.trailingAnchor, constant: 12),
-            periodPositionLabel.trailingAnchor.constraint(equalTo: periodBar.trailingAnchor, constant: -16),
-            periodPositionLabel.centerYAnchor.constraint(equalTo: periodBar.centerYAnchor)
+            nextButton.centerYAnchor.constraint(equalTo: controlsRow.centerYAnchor),
+            latestButton.leadingAnchor.constraint(greaterThanOrEqualTo: nextButton.trailingAnchor, constant: 10),
+            latestButton.trailingAnchor.constraint(equalTo: periodPositionLabel.leadingAnchor, constant: -10),
+            latestButton.centerYAnchor.constraint(equalTo: controlsRow.centerYAnchor),
+            periodPositionLabel.trailingAnchor.constraint(equalTo: controlsRow.trailingAnchor),
+            periodPositionLabel.centerYAnchor.constraint(equalTo: controlsRow.centerYAnchor),
+
+            stripDivider.leadingAnchor.constraint(equalTo: periodBar.leadingAnchor, constant: 12),
+            stripDivider.trailingAnchor.constraint(equalTo: periodBar.trailingAnchor, constant: -12),
+            stripDivider.topAnchor.constraint(equalTo: controlsRow.bottomAnchor, constant: 8),
+            stripDivider.heightAnchor.constraint(equalToConstant: 1),
+
+            stripRow.leadingAnchor.constraint(equalTo: periodBar.leadingAnchor, constant: 12),
+            stripRow.trailingAnchor.constraint(equalTo: periodBar.trailingAnchor, constant: -14),
+            stripRow.topAnchor.constraint(equalTo: stripDivider.bottomAnchor, constant: 6),
+            stripRow.bottomAnchor.constraint(equalTo: periodBar.bottomAnchor, constant: -7),
+            stripRow.heightAnchor.constraint(equalToConstant: 26),
+
+            timelineScroll.leadingAnchor.constraint(equalTo: stripRow.leadingAnchor),
+            timelineScroll.topAnchor.constraint(equalTo: stripRow.topAnchor),
+            timelineScroll.bottomAnchor.constraint(equalTo: stripRow.bottomAnchor),
+            timelineScroll.trailingAnchor.constraint(lessThanOrEqualTo: dotLegend.leadingAnchor, constant: -12),
+            dotLegend.trailingAnchor.constraint(equalTo: stripRow.trailingAnchor),
+            dotLegend.centerYAnchor.constraint(equalTo: stripRow.centerYAnchor),
+
+            timelineStack.leadingAnchor.constraint(equalTo: timelineDoc.leadingAnchor),
+            timelineStack.trailingAnchor.constraint(equalTo: timelineDoc.trailingAnchor),
+            timelineStack.topAnchor.constraint(equalTo: timelineDoc.topAnchor),
+            timelineStack.bottomAnchor.constraint(equalTo: timelineDoc.bottomAnchor),
+            timelineDoc.heightAnchor.constraint(equalTo: timelineScroll.contentView.heightAnchor)
         ])
 
         coverageCard.translatesAutoresizingMaskIntoConstraints = false
 
-        // Section heading.
+        // Section heading + reversible kind filter row.
         let sectionTitle = NSTextField(labelWithString: "Ranked insights")
         sectionTitle.font = InsightType.system(16, .semibold)
-        sectionTitle.textColor = InsightPalette.graphite
+        sectionTitle.textColor = InsightsTone.ink
 
         sectionCountLabel.font = InsightType.system(12.5, .regular)
-        sectionCountLabel.textColor = InsightPalette.secondary
+        sectionCountLabel.textColor = InsightsTone.secondary
         sectionCountLabel.lineBreakMode = .byTruncatingTail
         sectionCountLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         rankHintLabel.font = InsightType.system(11.5, .medium)
-        rankHintLabel.textColor = InsightPalette.tertiary
+        rankHintLabel.textColor = InsightsTone.tertiary
         rankHintLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let sectionRow = NSView()
@@ -589,6 +1356,21 @@ final class InsightsView: NSView {
             rankHintLabel.centerYAnchor.constraint(equalTo: sectionRow.centerYAnchor)
         ])
 
+        filterRow.orientation = .horizontal
+        filterRow.alignment = .centerY
+        filterRow.spacing = 6
+        filterRow.translatesAutoresizingMaskIntoConstraints = false
+        clearFilterButton.target = self
+        clearFilterButton.action = #selector(clearFilter)
+        clearFilterButton.isHidden = true
+
+        let sectionGroup = NSStackView(views: [sectionRow, filterRow])
+        sectionGroup.orientation = .vertical
+        sectionGroup.alignment = .leading
+        sectionGroup.spacing = 9
+        sectionGroup.translatesAutoresizingMaskIntoConstraints = false
+        sectionRow.widthAnchor.constraint(equalTo: sectionGroup.widthAnchor).isActive = true
+
         cardsStack.orientation = .vertical
         cardsStack.alignment = .leading
         cardsStack.spacing = 14
@@ -598,9 +1380,9 @@ final class InsightsView: NSView {
 
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
-        contentStack.spacing = 20
+        contentStack.spacing = 15
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        let arranged: [NSView] = [headerRow, periodBar, coverageCard, sectionRow, cardsStack, emptyPeriodCard]
+        let arranged: [NSView] = [headerRow, periodBar, coverageCard, sectionGroup, cardsStack, emptyPeriodCard]
         for view in arranged {
             contentStack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
@@ -618,13 +1400,12 @@ final class InsightsView: NSView {
             document.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 26),
-            contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -30),
+            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 18),
+            contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
             contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
             contentStack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
-            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 960),
-            sectionRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
+            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 960)
         ])
         let fill = contentStack.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -56)
         fill.priority = .defaultHigh
@@ -633,54 +1414,78 @@ final class InsightsView: NSView {
 
     private func buildEmptyPeriodCard() {
         emptyPeriodCard.cornerRadius = 16
-        emptyPeriodCard.fillColor = InsightPalette.surface
-        emptyPeriodCard.borderColor = InsightPalette.border
+        emptyPeriodCard.fillColor = InsightsTone.surface
+        emptyPeriodCard.borderColor = InsightsTone.cardBorder
+        emptyPeriodCard.borderWidth = 0.5
         emptyPeriodCard.shadowOpacity = 0.02
         emptyPeriodCard.translatesAutoresizingMaskIntoConstraints = false
         emptyPeriodCard.isHidden = true
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "chart.line.uptrend.xyaxis", accessibilityDescription: nil)!)
-        icon.contentTintColor = InsightPalette.violet
-        icon.symbolConfiguration = .init(pointSize: 16, weight: .medium)
+        icon.contentTintColor = InsightsTone.accent
+        icon.symbolConfiguration = .init(pointSize: 18, weight: .medium)
 
-        emptyPeriodTitle.font = InsightType.system(14.5, .semibold)
-        emptyPeriodTitle.textColor = InsightPalette.graphite
+        emptyPeriodTitle.font = InsightType.system(15, .semibold)
+        emptyPeriodTitle.textColor = InsightsTone.ink
         emptyPeriodTitle.lineBreakMode = .byWordWrapping
         emptyPeriodTitle.maximumNumberOfLines = 0
 
         emptyPeriodDetail.font = InsightType.system(12.5, .regular)
-        emptyPeriodDetail.textColor = InsightPalette.secondary
+        emptyPeriodDetail.textColor = InsightsTone.secondary
         emptyPeriodDetail.maximumNumberOfLines = 0
         emptyPeriodDetail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let textStack = NSStackView(views: [emptyPeriodTitle, emptyPeriodDetail])
+        emptyOpenReplayButton.target = self
+        emptyOpenReplayButton.action = #selector(openCurrentReplay)
+        emptyJumpButton.target = self
+        emptyJumpButton.action = #selector(performEmptyJump)
+
+        let actions = NSStackView(views: [emptyOpenReplayButton, emptyJumpButton])
+        actions.orientation = .horizontal
+        actions.alignment = .centerY
+        actions.spacing = 10
+
+        let textStack = NSStackView(views: [emptyPeriodTitle, emptyPeriodDetail, actions])
         textStack.orientation = .vertical
         textStack.alignment = .leading
-        textStack.spacing = 4
+        textStack.spacing = 6
+        textStack.setCustomSpacing(12, after: emptyPeriodDetail)
 
         let row = NSStackView(views: [icon, textStack])
         row.orientation = .horizontal
         row.alignment = .top
-        row.spacing = 12
+        row.spacing = 14
         row.translatesAutoresizingMaskIntoConstraints = false
         emptyPeriodCard.addSubview(row)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: emptyPeriodCard.leadingAnchor, constant: 20),
-            row.trailingAnchor.constraint(equalTo: emptyPeriodCard.trailingAnchor, constant: -20),
-            row.topAnchor.constraint(equalTo: emptyPeriodCard.topAnchor, constant: 18),
-            row.bottomAnchor.constraint(equalTo: emptyPeriodCard.bottomAnchor, constant: -18),
+            row.leadingAnchor.constraint(equalTo: emptyPeriodCard.leadingAnchor, constant: 22),
+            row.trailingAnchor.constraint(equalTo: emptyPeriodCard.trailingAnchor, constant: -22),
+            row.topAnchor.constraint(equalTo: emptyPeriodCard.topAnchor, constant: 20),
+            row.bottomAnchor.constraint(equalTo: emptyPeriodCard.bottomAnchor, constant: -20),
             emptyPeriodTitle.widthAnchor.constraint(lessThanOrEqualTo: textStack.widthAnchor),
             emptyPeriodDetail.widthAnchor.constraint(equalTo: textStack.widthAnchor)
         ])
     }
 
-    // MARK: Period state
+    // MARK: Period & filter state
 
     var periodKeys: [String] { periods.map(\.key) }
 
     func selectPeriod(key: String) {
         guard periods.contains(where: { $0.key == key }) else { return }
         applyPeriod(key: key, scrollToTop: true, animated: true)
+    }
+
+    func setKindFilter(_ kind: String?) {
+        let normalized = kind?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = (normalized?.isEmpty == true) ? nil : normalized
+        guard target != selectedKindFilter else {
+            selectedKindFilter = nil
+            renderCurrentPeriodInsights(animated: true)
+            return
+        }
+        selectedKindFilter = target
+        renderCurrentPeriodInsights(animated: true)
     }
 
     /// Negative step moves to an older period; positive moves newer.
@@ -701,26 +1506,65 @@ final class InsightsView: NSView {
         periodButton.setTitle(title)
         periodButton.menuItems = periods.reversed().map { item in
             let count = InsightPresentation.rankedInsights(allInsights, periodKey: item.key).count
-            let suffix = "\(count) \(count == 1 ? "insight" : "insights")"
-            return InsightPeriodMenuButton.InsightPeriodMenuItem(
+            let suffix = count == 0 ? "no insights" : "\(count) \(count == 1 ? "insight" : "insights")"
+            let kindTag = InsightPresentation.isYearKey(item.key) ? " · Year" : ""
+            let partialTag = item.partial ? " · Partial" : ""
+            return InsightPeriodPickerButton.InsightPeriodMenuItem(
                 key: item.key,
-                title: "\(InsightPresentation.periodTitle(for: item.key)) · \(suffix)",
+                title: "\(InsightPresentation.periodTitle(for: item.key))\(kindTag)\(partialTag) · \(suffix)",
                 selected: item.key == key
             )
         }
         previousButton.isEnabled = index > 0
         nextButton.isEnabled = index < periods.count - 1
+        latestButton.isHidden = index == periods.count - 1
         periodPositionLabel.stringValue = "Period \(index + 1) of \(periods.count)"
+
+        for chip in timelineChips {
+            chip.isCurrent = chip.periodKey == key
+        }
+        if let activeChip = timelineChips.first(where: { $0.periodKey == key }) {
+            timelineScroll.contentView.scrollToVisible(activeChip.frame.insetBy(dx: -16, dy: 0))
+            timelineScroll.reflectScrolledClipView(timelineScroll.contentView)
+        }
 
         let sourceSummary = InsightPresentation.sourceSummary(
             sourcePath: sourcePath,
             through: archive?.through ?? "",
             insightCount: allInsights.count
         )
-        let tooltip: String? = sourcePath.map { "\($0)\nreplay.json + insights.json in the same folder" }
+        let tooltip: String? = sourcePath.map { "\($0)\nreplay.json (recorded totals) + insights.json (derived signals)" }
         coverageCard.update(period: period, sourceSummary: sourceSummary, sourceToolTip: tooltip)
 
-        displayedInsights = InsightPresentation.rankedInsights(allInsights, periodKey: key)
+        // Reset filter only if switching periods leaves the active filter with zero results across this period.
+        let ranked = InsightPresentation.rankedInsights(allInsights, periodKey: key)
+        if let activeFilter = selectedKindFilter,
+           InsightPresentation.filterInsights(ranked, kind: activeFilter).isEmpty {
+            selectedKindFilter = nil
+        }
+
+        openReplayButton.setAccessibilityLabel("Open Replay for \(title)")
+        openReplayButton.toolTip = "Open Replay at \(title)"
+        emptyOpenReplayButton.title = "Open \(title) Replay"
+        emptyOpenReplayButton.setAccessibilityLabel("Open Replay for \(title)")
+        emptyOpenReplayButton.invalidateIntrinsicContentSize()
+
+        renderCurrentPeriodInsights(animated: animated)
+
+        if scrollToTop {
+            document.scroll(.zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+
+    private func renderCurrentPeriodInsights(animated: Bool) {
+        guard let key = selectedPeriodKey else { return }
+        let title = InsightPresentation.periodTitle(for: key)
+        let ranked = InsightPresentation.rankedInsights(allInsights, periodKey: key)
+        let kinds = InsightPresentation.availableKinds(in: ranked)
+        rebuildFilterBar(kinds: kinds, totalCount: ranked.count)
+
+        displayedInsights = InsightPresentation.filterInsights(ranked, kind: selectedKindFilter)
         for view in cardsStack.arrangedSubviews {
             cardsStack.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -734,18 +1578,36 @@ final class InsightsView: NSView {
             card.widthAnchor.constraint(equalTo: cardsStack.widthAnchor).isActive = true
             return card
         }
+
         let count = displayedInsights.count
-        sectionCountLabel.stringValue = "\(count) \(count == 1 ? "signal" : "signals") for \(title)"
+        if let filter = selectedKindFilter {
+            let filterName = InsightPresentation.kindLabel(filter)
+            sectionCountLabel.stringValue = "\(count) of \(ranked.count) \(filterName.lowercased()) \(count == 1 ? "signal" : "signals") for \(title)"
+        } else {
+            sectionCountLabel.stringValue = "\(count) \(count == 1 ? "signal" : "signals") for \(title)"
+        }
+
         cardsStack.isHidden = count == 0
         emptyPeriodCard.isHidden = count > 0
-        emptyPeriodTitle.stringValue = "No ranked insights for \(title)"
-        emptyPeriodDetail.stringValue = "Browse another period or open Replay for this period to explore its history."
-        openReplayButton.setAccessibilityLabel("Open Replay for \(title)")
-        openReplayButton.toolTip = "Open Replay at \(title)"
 
-        if scrollToTop {
-            document.scroll(.zero)
-            scrollView.reflectScrolledClipView(scrollView.contentView)
+        if let filter = selectedKindFilter, ranked.count > 0 {
+            emptyPeriodTitle.stringValue = "No \(InsightPresentation.kindLabel(filter)) insights for \(title)"
+            emptyPeriodDetail.stringValue = "Clear the active filter to view all \(ranked.count) ranked insights for this period."
+            emptyJumpTargetKey = nil
+            emptyJumpButton.title = "Show all signals"
+            emptyJumpButton.isHidden = false
+        } else {
+            emptyPeriodTitle.stringValue = "No ranked insights for \(title)"
+            emptyPeriodDetail.stringValue = "Browse another period or open Replay for this period to explore its recorded listening history."
+            if let nearest = InsightPresentation.nearestPeriodWithInsights(from: key, in: periods, insights: allInsights) {
+                emptyJumpTargetKey = nearest.key
+                emptyJumpButton.title = "Jump to \(InsightPresentation.periodTitle(for: nearest.key)) →"
+                emptyJumpButton.isHidden = false
+                emptyJumpButton.invalidateIntrinsicContentSize()
+            } else {
+                emptyJumpTargetKey = nil
+                emptyJumpButton.isHidden = true
+            }
         }
 
         guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
@@ -763,14 +1625,80 @@ final class InsightsView: NSView {
         }
     }
 
+    private func rebuildFilterBar(kinds: [String], totalCount: Int) {
+        for view in filterRow.arrangedSubviews {
+            filterRow.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        filterPills = []
+        guard kinds.count > 1, totalCount > 1 else {
+            filterRow.isHidden = true
+            return
+        }
+        filterRow.isHidden = false
+        let allPill = InsightFilterPill(title: "All (\(totalCount))", filterKey: nil)
+        allPill.isSelectedPill = selectedKindFilter == nil
+        allPill.target = self
+        allPill.action = #selector(selectFilterPill(_:))
+        filterRow.addArrangedSubview(allPill)
+        filterPills.append(allPill)
+
+        for kind in kinds {
+            let pill = InsightFilterPill(title: InsightPresentation.kindLabel(kind), filterKey: kind)
+            pill.isSelectedPill = selectedKindFilter == kind
+            pill.target = self
+            pill.action = #selector(selectFilterPill(_:))
+            filterRow.addArrangedSubview(pill)
+            filterPills.append(pill)
+        }
+        if selectedKindFilter != nil {
+            clearFilterButton.isHidden = false
+            filterRow.addArrangedSubview(clearFilterButton)
+        } else {
+            clearFilterButton.isHidden = true
+        }
+    }
+
     // MARK: Actions
 
     @objc private func showOlderPeriod() {
         _ = stepPeriod(-1)
+        refocus()
     }
 
     @objc private func showNewerPeriod() {
         _ = stepPeriod(1)
+        refocus()
+    }
+
+    @objc private func jumpToLatest() {
+        guard let latest = periods.last?.key else { return }
+        selectPeriod(key: latest)
+        refocus()
+    }
+
+    @objc private func selectTimelineChip(_ sender: InsightTimelineChip) {
+        selectPeriod(key: sender.periodKey)
+        refocus()
+    }
+
+    @objc private func selectFilterPill(_ sender: InsightFilterPill) {
+        setKindFilter(sender.filterKey)
+        refocus()
+    }
+
+    @objc private func clearFilter() {
+        setKindFilter(nil)
+        refocus()
+    }
+
+    @objc private func performEmptyJump() {
+        if let target = emptyJumpTargetKey {
+            selectPeriod(key: target)
+        } else {
+            setKindFilter(nil)
+        }
+        refocus()
     }
 
     @objc private func openCurrentReplay() {
