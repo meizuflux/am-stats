@@ -69,6 +69,8 @@ if __name__ == "__main__":
     snapshot = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and sys.argv[1] else DEFAULT
     if snapshot == DEFAULT and not snapshot.exists():
         subprocess.run([sys.executable, "analysis/dashboard.py"], cwd=ROOT.parent, check=True)
+    if not snapshot.is_file():
+        sys.exit(f"Missing snapshot: {snapshot}")
     try:
         watch(snapshot)
     except KeyboardInterrupt:

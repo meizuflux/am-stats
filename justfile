@@ -11,7 +11,8 @@ default:
 # Watch Swift and Metal sources and restart the debug app on successful builds.
 [positional-arguments]
 dev snapshot="":
-    uv run --project analysis python macos/dev.py $argv
+    # fish includes the recipe name in $argv[1].
+    uv run --project analysis python macos/dev.py "$argv[2]"
 
 # Launch the macOS app (builds the shared snapshot from temp/ first if missing).
 run *args:
