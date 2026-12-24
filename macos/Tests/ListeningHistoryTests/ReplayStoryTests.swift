@@ -205,7 +205,7 @@ final class ReplayStoryTests: XCTestCase {
         XCTAssertEqual(overview.activeDays, period.activeDays)
         XCTAssertEqual(overview.dailyValues.count, period.daily.count)
         XCTAssertEqual(overview.facts.count, 4)
-        XCTAssertEqual(story.chapters[0].title, "Your year in sound.")
+        XCTAssertEqual(story.chapters[0].title, "Listening in 2024")
 
         // Rhythm: 12 real month buckets, peak flagged once, facts derived from the daily rows.
         guard case .rhythm(let rhythm) = story.chapters[1].body else { return XCTFail("rhythm missing") }
@@ -230,7 +230,7 @@ final class ReplayStoryTests: XCTestCase {
         XCTAssertEqual(artists.metric?.value, .duration(milliseconds: period.artists[0].milliseconds))
         guard case .tracks(let tracks) = story.chapters[3].body else { return XCTFail("tracks missing") }
         XCTAssertEqual(tracks.spotlightName, period.songs[0].name)
-        XCTAssertEqual(story.chapters[3].title, "Songs that returned.")
+        XCTAssertEqual(story.chapters[3].title, "Most-played tracks")
 
         // Albums keep detailed minutes only; no plays are invented.
         guard case .albums(let albums) = story.chapters[4].body else { return XCTFail("albums missing") }
@@ -283,13 +283,13 @@ final class ReplayStoryTests: XCTestCase {
         let story = ReplayStoryBuilder.build(period: period, insights: SyntheticReplay.insights())
         XCTAssertEqual(story.label, "March 2024")
         XCTAssertEqual(story.statusText, "Complete month")
-        XCTAssertEqual(story.chapters.first?.title, "March 2024, in sound.")
-        XCTAssertEqual(story.chapters.last?.title, "March at a glance.")
+        XCTAssertEqual(story.chapters.first?.title, "Listening in March 2024")
+        XCTAssertEqual(story.chapters.last?.title, "March 2024 in summary")
         guard case .rhythm(let rhythm) = story.chapters[1].body else { return XCTFail("rhythm missing") }
         XCTAssertFalse(rhythm.isYear)
         XCTAssertEqual(rhythm.buckets.map(\.label), ["1–7", "8–14", "15–21", "22–28", "29–31"])
         XCTAssertEqual(rhythm.buckets.map(\.milliseconds).reduce(0, +), period.milliseconds)
-        XCTAssertEqual(story.chapters[1].lede, "How your listening moved, week by week.")
+        XCTAssertEqual(story.chapters[1].lede, "Listening time for each week of March 2024.")
         guard case .insights(let insightBody) = story.chapters[7].body else { return XCTFail("insights missing") }
         XCTAssertEqual(insightBody.top.id, "ins-2024-03")
         XCTAssertTrue(insightBody.others.isEmpty)
@@ -569,7 +569,7 @@ final class ReplayViewInteractionTests: XCTestCase {
 
         let chapter = try XCTUnwrap(view.chapterView)
         let chapterValues = chapter.subviews.compactMap { ($0 as? ReplayTextView)?.accessibilityValue() as? String }
-        XCTAssertTrue(chapterValues.contains("March 2024, in sound."))
+        XCTAssertTrue(chapterValues.contains("Listening in March 2024"))
         let factValues = chapter.subviews.compactMap { ($0 as? ReplayFactView)?.accessibilityValue() as? String }
         XCTAssertFalse(factValues.isEmpty)
 
@@ -836,10 +836,12 @@ final class ReplayViewInteractionTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let configs: [(String, String, [Int])] = [
-            ("708x660", "2024", [0, 1, 2, 3, 5, 6, 7, 8]),
+            ("708x660", "2024", Array(0..<9)),
             ("900x660", "2024", Array(0..<9)),
-            ("1140x854", "2024", [0, 1, 2, 3, 4, 5, 6, 7, 8]),
-            ("900x660-month", "2024-11", [0, 1, 5, 6, 8])
+            ("1140x854", "2024", Array(0..<9)),
+            ("708x660-month", "2024-11", Array(0..<8)),
+            ("900x660-month", "2024-11", Array(0..<8)),
+            ("1140x854-month", "2024-11", Array(0..<8))
         ]
         for (label, periodKey, chapters) in configs {
             let size: NSSize

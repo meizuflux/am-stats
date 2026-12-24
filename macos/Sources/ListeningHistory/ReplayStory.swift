@@ -375,7 +375,7 @@ enum ReplayStoryBuilder {
 
         var chapters: [ReplayChapter] = []
         chapters.append(overviewChapter(period: period, isYear: isYear, label: label, days: alive))
-        chapters.append(rhythmChapter(period: period, isYear: isYear, days: alive))
+        chapters.append(rhythmChapter(period: period, isYear: isYear, label: label, days: alive))
         chapters.append(rankingChapter(period: period, kind: .artists, days: alive))
         chapters.append(rankingChapter(period: period, kind: .tracks, days: alive))
         chapters.append(rankingChapter(period: period, kind: .albums, days: alive))
@@ -391,7 +391,7 @@ enum ReplayStoryBuilder {
                 body: .insights(ReplayInsightsBody(top: top, others: others, totalCount: periodInsights.count))
             ))
         }
-        chapters.append(recapChapter(period: period, isYear: isYear, parsed: parsed, days: alive))
+        chapters.append(recapChapter(period: period, isYear: isYear, label: label, parsed: parsed, days: alive))
         return ReplayStory(period: period, label: label, spanText: span, statusText: status, chapters: chapters)
     }
 
@@ -474,7 +474,7 @@ enum ReplayStoryBuilder {
         let plays = max(0, period.plays)
         let metric = ReplayMetric(
             value: .duration(milliseconds: totalMillis),
-            caption: "listening time · \(ReplayStoryFormat.integer(plays)) \(plays == 1 ? "play" : "plays")"
+            caption: "\(ReplayStoryFormat.integer(plays)) \(plays == 1 ? "play" : "plays")"
         )
         let facts = [
             ReplayFact(label: "Active days", value: ReplayStoryFormat.integer(max(0, period.activeDays))),
@@ -493,20 +493,20 @@ enum ReplayStoryBuilder {
             albumCount: period.albums.count,
             genreCount: period.genres.count
         )
-        let title = isYear ? "Your year in sound." : "\(label), in sound."
-        let lede = "A portrait of \(label): the hours, the voices and the days that filled it."
+        let title = "Listening in \(label)"
+        let lede = "Total listening time, plays and catalog size for \(label)."
         return ReplayChapter(kind: .overview, kicker: "Overview", title: title, lede: lede, body: .overview(overview))
     }
 
     // MARK: Rhythm
 
-    private static func rhythmChapter(period: ReplayPeriod, isYear: Bool, days: [ReplayDay]) -> ReplayChapter {
+    private static func rhythmChapter(period: ReplayPeriod, isYear: Bool, label: String, days: [ReplayDay]) -> ReplayChapter {
         let totalMillis = totalFor(period: period, days: days)
         let peak = peakDay(days)
         let metric = peak.map {
             ReplayMetric(
                 value: .duration(milliseconds: max(0, $0.day.milliseconds)),
-                caption: "peak day · \(ReplayStoryFormat.dayLabel($0.day.date, includeYear: false))"
+                caption: "Peak day, \(ReplayStoryFormat.dayLabel($0.day.date, includeYear: false))"
             )
         }
         var facts: [ReplayFact] = []
@@ -556,13 +556,14 @@ enum ReplayStoryBuilder {
                     let to = min(span, (index + 1) * 7)
                     let isPeak = !peakUsed && peakValue > 0 && totals[index] == peakValue
                     if isPeak { peakUsed = true }
-                    buckets.append(ReplayBucket(label: "\(from)–\(to)", milliseconds: totals[index], isPeak: isPeak))
+                    buckets.append(ReplayBucket(label: from == to ? "\(from)" : "\(from)–\(to)", milliseconds: totals[index], isPeak: isPeak))
                 }
             }
         }
         let rhythm = ReplayRhythm(metric: metric, facts: facts, buckets: buckets, isYear: isYear)
-        let lede = isYear ? "How your listening moved, month by month." : "How your listening moved, week by week."
-        return ReplayChapter(kind: .rhythm, kicker: "Rhythm", title: "Time, in motion.", lede: lede, body: .rhythm(rhythm))
+        let title = isYear ? "Month by month" : "Week by week"
+        let lede = isYear ? "Listening time for each month of \(label)." : "Listening time for each week of \(label)."
+        return ReplayChapter(kind: .rhythm, kicker: "Rhythm", title: title, lede: lede, body: .rhythm(rhythm))
     }
 
     // MARK: Rankings
@@ -579,9 +580,9 @@ enum ReplayStoryBuilder {
         switch kind {
         case .artists:
             raw = period.artists
-            spotlightLabel = "Most played artist"
+            spotlightLabel = "Most-played artist"
             kicker = "Artists"
-            title = "Voices on repeat."
+            title = "Most-played artists"
             lede = period.artistCount > 0
                 ? "Ranked by listening time across \(ReplayStoryFormat.integer(period.artistCount)) artists."
                 : "Ranked by listening time."
@@ -589,9 +590,9 @@ enum ReplayStoryBuilder {
             measureLabel = nil
         case .tracks:
             raw = period.songs
-            spotlightLabel = "Most played track"
+            spotlightLabel = "Most-played track"
             kicker = "Tracks"
-            title = "Songs that returned."
+            title = "Most-played tracks"
             lede = period.songCount > 0
                 ? "Ranked by listening time across \(ReplayStoryFormat.integer(period.songCount)) tracks."
                 : "Ranked by listening time."
@@ -601,7 +602,7 @@ enum ReplayStoryBuilder {
             raw = period.albums
             spotlightLabel = "Top album"
             kicker = "Albums"
-            title = "Albums, start to finish."
+            title = "Most-played albums"
             lede = "Ranked by detailed album minutes."
             emptyMessage = "No album detail was recorded for this period."
             measureLabel = "Minutes only"
@@ -680,8 +681,8 @@ enum ReplayStoryBuilder {
                 listingCount: sorted.count,
                 emptyMessage: "Genre tags are not available for this period."
             )
-            return ReplayChapter(kind: .genres, kicker: "Genres", title: "A wider palette.",
-                                 lede: "Genre coverage could not be measured for this period.", body: .genres(empty))
+            return ReplayChapter(kind: .genres, kicker: "Genres", title: "Genres you played",
+                                 lede: "Genre tags are not available for this period.", body: .genres(empty))
         }
         let genres = sorted.prefix(genreLegendCount).map { item in
             ReplayGenreShare(
@@ -712,8 +713,8 @@ enum ReplayStoryBuilder {
             listingCount: sorted.count,
             emptyMessage: ""
         )
-        let lede = "A map of tagged listening time across \(ReplayStoryFormat.integer(sorted.count)) \(sorted.count == 1 ? "genre" : "genres")."
-        return ReplayChapter(kind: .genres, kicker: "Genres", title: "A wider palette.", lede: lede, body: .genres(body))
+        let lede = "Tagged listening time across \(ReplayStoryFormat.integer(sorted.count)) \(sorted.count == 1 ? "genre" : "genres")."
+        return ReplayChapter(kind: .genres, kicker: "Genres", title: "Genres you played", lede: lede, body: .genres(body))
     }
 
     // MARK: Calendar
@@ -729,11 +730,11 @@ enum ReplayStoryBuilder {
         let streakStart = period.streakStart.flatMap { CivilDate.parseISO($0) == nil ? nil : $0 }
         let streakEnd = period.streakEnd.flatMap { CivilDate.parseISO($0) == nil ? nil : $0 }
         let streakDays = max(0, period.streakDays)
-        var caption = "longest active streak"
+        var caption = "Longest active streak"
         if streakDays > 0, let streakStart, let streakEnd {
-            caption = "consecutive days · \(ReplayStoryFormat.shortRange(firstISO: streakStart, lastISO: streakEnd))"
+            caption = "Longest run, \(ReplayStoryFormat.shortRange(firstISO: streakStart, lastISO: streakEnd))"
         } else if streakDays == 0 {
-            caption = "longest active streak · none recorded"
+            caption = "No active streak recorded"
         }
         let metric = ReplayMetric(value: .count(streakDays), caption: caption)
         let peak = peakDay(days)
@@ -742,7 +743,7 @@ enum ReplayStoryBuilder {
             ReplayFact(label: "Active days", value: ReplayStoryFormat.integer(activeDays)),
             ReplayFact(label: "Days with data", value: ReplayStoryFormat.integer(calendarDays.count)),
             ReplayFact(label: "Best day", value: peak.map {
-                "\(ReplayStoryFormat.shortDate($0.day.date)) · \(ReplayStoryFormat.duration(milliseconds: $0.day.milliseconds))"
+                "\(ReplayStoryFormat.shortDate($0.day.date)), \(ReplayStoryFormat.duration(milliseconds: $0.day.milliseconds))"
             } ?? "—")
         ]
         let data: ReplayCalendarData? = {
@@ -761,14 +762,14 @@ enum ReplayStoryBuilder {
             calendar: data,
             emptyMessage: "No calendar detail for this period."
         )
-        return ReplayChapter(kind: .calendar, kicker: "Calendar", title: "Days that counted.",
-                             lede: calendarDays.isEmpty ? "Daily listening was not recorded for this period." : "The days you showed up, and the longest run that held.",
+        return ReplayChapter(kind: .calendar, kicker: "Calendar", title: "Listening days",
+                             lede: calendarDays.isEmpty ? "Daily listening was not recorded for this period." : "Daily listening time for each day of the period.",
                              body: .calendar(body))
     }
 
     // MARK: Recap
 
-    private static func recapChapter(period: ReplayPeriod, isYear: Bool, parsed: (year: Int, month: Int?)?, days: [ReplayDay]) -> ReplayChapter {
+    private static func recapChapter(period: ReplayPeriod, isYear: Bool, label: String, parsed: (year: Int, month: Int?)?, days: [ReplayDay]) -> ReplayChapter {
         let totalMillis = totalFor(period: period, days: days)
         let plays = max(0, period.plays)
         let artists = sortedRanks(period.artists).filter { $0.milliseconds > 0 }
@@ -827,12 +828,7 @@ enum ReplayStoryBuilder {
         }
         tiles.append(ReplayRecapTile(label: "Longest streak", value: streakDays > 0 ? "\(streakDays) \(streakDays == 1 ? "day" : "days")" : "—", detail: streakDetail))
 
-        let title: String
-        if isYear {
-            title = "The shape of \(parsed?.year ?? 0)."
-        } else {
-            title = "\(parsed.map { ReplayStoryFormat.fullMonthName($0.month ?? 0) } ?? "This period") at a glance."
-        }
+        let title = "\(label) in summary"
         return ReplayChapter(kind: .recap, kicker: "Recap", title: title, lede: summary, body: .recap(summary: summary, tiles: Array(tiles.prefix(6))))
     }
 }
