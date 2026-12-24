@@ -1,2218 +1,76 @@
 import AppKit
+import QuartzCore
 
-// MARK: - Local accessible tokens (>= 4.5:1 contrast on #FFFFFF, #FCFCFA, #F3F2EE)
+// MARK: - Small layout aids
 
-private enum EraTone {
-    static let secondaryInk = NSColor(hex: 0xC0BEC9)
-    static let mutedInk = NSColor(hex: 0xA9A7B4)
-    static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.75) }
-    static let hairlineSoft = InsightPalette.borderSubtle
-    static let meterTrack = NSColor(hex: 0x30303A)
-    static let meterStrong = NSColor(hex: 0x55555F)
-    static let tileFill = NSColor(hex: 0x22222A)
-    static var rowHover: NSColor { InsightPalette.surfaceHover }
+/// Flat metric readout: a figure, a caption, and an optional quiet note.
+final class EraReadoutView: NSView {
+    let captionLabel: NSTextField
+    let valueLabel: NSTextField
+    let noteLabel: NSTextField
+    private let captionText: String
 
-    // Semantic confidence tones (all text >= 4.5:1 on fill)
-    static let highText = InsightPalette.violetDeep
-    static let highFill = InsightPalette.violetSoft
-    static let highBorder = InsightPalette.violetBorder
-    static let highStripe = InsightPalette.violet
-
-    static let mediumText = NSColor(hex: 0xC0BEC9)
-    static let mediumFill = NSColor(hex: 0x28282F)
-    static let mediumBorder = NSColor(hex: 0x3C3C46)
-    static let mediumStripe = NSColor(hex: 0xA6A4B2)
-
-    static let lowText = NSColor(hex: 0xF0B25E)
-    static let lowFill = NSColor(hex: 0x3A2B18)
-    static let lowBorder = NSColor(hex: 0x5A4326)
-    static let lowStripe = NSColor(hex: 0xE0A24A)
-
-    static let unknownText = NSColor(hex: 0xA9A7B4)
-    static let unknownFill = NSColor(hex: 0x24242B)
-    static let unknownBorder = NSColor(hex: 0x383842)
-    static let unknownBar = NSColor(hex: 0xA5A3AF)
-
-    // Semantic driver tones (all text >= 4.5:1 on fill and white)
-    static let risingText = NSColor(hex: 0x7BD69F)
-    static let risingFill = NSColor(hex: 0x1C3226)
-    static let risingBorder = NSColor(hex: 0x2F5A40)
-    static let risingBar = NSColor(hex: 0x4EBE7C)
-
-    static let fallingText = NSColor(hex: 0xFF9A8F)
-    static let fallingFill = NSColor(hex: 0x3A2220)
-    static let fallingBorder = NSColor(hex: 0x5E3632)
-    static let fallingBar = NSColor(hex: 0xE5766B)
-
-    static let genreBar = NSColor(hex: 0x6C8FE8)
-    static let tealBar = NSColor(hex: 0x4FB3AE)
-    static let hatchStroke = NSColor(hex: 0x6A6877, alpha: 0.55)
-    static let gapFill = NSColor(hex: 0x24242B)
-
-    static func confidenceStyle(for confidence: String?) -> (text: NSColor, fill: NSColor, border: NSColor, stripe: NSColor) {
-        switch confidence?.lowercased() {
-        case "high":
-            return (highText, highFill, highBorder, highStripe)
-        case "medium":
-            return (mediumText, mediumFill, mediumBorder, mediumStripe)
-        case "low":
-            return (lowText, lowFill, lowBorder, lowStripe)
-        default:
-            return (unknownText, unknownFill, unknownBorder, mediumStripe)
-        }
-    }
-}
-
-// MARK: - Formatting from reported fields only
-
-enum ListeningErasPresentation {
-    private static let integerFormatter: NumberFormatter = {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.groupingSize = 3
-        formatter.locale = Locale(identifier: "en_US")
-        return formatter
-    }()
-
-    static func groupedInteger(_ value: Int) -> String {
-        integerFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
-    }
-
-    static func percent(_ value: Double) -> String {
-        String(format: "%.1f%%", value * 100)
-    }
-
-    static func decimal(_ value: Double, places: Int = 2) -> String {
-        String(format: "%.\(places)f", value)
-    }
-
-    static func signedPoints(_ value: Double) -> String {
-        String(format: "%+.2f pp", value)
-    }
-
-    static func intervalRange(_ interval: ListeningErasReport.DisplayInterval) -> String {
-        if interval.isPercent {
-            return "\(percent(interval.low))–\(percent(interval.high))"
-        }
-        return "\(decimal(interval.low, places: interval.places))–\(decimal(interval.high, places: interval.places))"
-    }
-
-    static func summary(for era: ListeningErasReport.Era) -> String {
-        var parts: [String] = []
-        if let weeks = era.supportedWeeks { parts.append("\(weeks) supported weeks") }
-        if let duration = era.durationMs {
-            parts.append("\(FormatSupport.formatDuration(milliseconds: duration)) recorded")
-        }
-        if let plays = era.plays { parts.append("\(plays) plays") }
-        return parts.isEmpty ? "Summary not reported in this file." : parts.joined(separator: " · ")
-    }
-
-    static func attribution(for era: ListeningErasReport.Era) -> String {
-        var parts: [String] = []
-        if let artist = era.topArtist {
-            parts.append("Top known artist: \(artist.name) (\(percent(artist.fraction)) of exposure)")
-        }
-        if let genre = era.topGenre {
-            parts.append("Top known genre: \(genre.name) (\(percent(genre.fraction)) of exposure)")
-        }
-        if let unknown = era.unknownArtistShare {
-            parts.append("Unknown artist share: \(percent(unknown))")
-        }
-        if let unknown = era.unknownGenreShare {
-            parts.append("Unknown genre share: \(percent(unknown))")
-        }
-        if let effective = era.effectiveArtists {
-            parts.append("Effective known artists: \(decimal(effective, places: 1))")
-        }
-        if let hhi = era.artistHHI {
-            parts.append("Artist HHI (known): \(decimal(hhi, places: 3))")
-        }
-        return parts.isEmpty
-            ? "Attribution and concentration details are not included in this report."
-            : parts.joined(separator: "\n")
-    }
-
-    static func uncertainty(for era: ListeningErasReport.Era) -> String {
-        var lines: [String] = []
-        if !era.confidenceReasons.isEmpty {
-            lines.append("Confidence basis: " + era.confidenceReasons.joined(separator: " · "))
-        }
-        let intervals = ListeningErasReport.orderedIntervals(for: era).map {
-            "\($0.label) \(intervalRange($0))"
-        }
-        if !intervals.isEmpty {
-            lines.append("95% week-block bootstrap intervals: " + intervals.joined(separator: "; "))
-        }
-        if lines.isEmpty {
-            lines.append("No confidence basis or bootstrap intervals reported in this file.")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    static func boundary(for era: ListeningErasReport.Era) -> String {
-        if !era.isDetailed {
-            return "Boundary evidence requires the full eras.json report."
-        }
-        if era.isFirstInBlock {
-            return "First era in its coverage block; the block edge is a coverage edge, not a detected break."
-        }
-        guard let boundary = era.boundary else {
-            return "Boundary evidence not reported for this era."
-        }
-        var parts: [String] = []
-        if let artist = boundary.hellingerArtist {
-            parts.append("Hellinger artist \(decimal(artist, places: 4))")
-        }
-        if let genre = boundary.hellingerGenre {
-            parts.append("Hellinger genre \(decimal(genre, places: 4))")
-        }
-        if let exact = boundary.recoveryExact {
-            parts.append("exact bootstrap recovery \(percent(exact))")
-        }
-        if let near = boundary.recoveryNear {
-            parts.append("within 1 week \(percent(near))")
-        }
-        return parts.isEmpty
-            ? "Boundary evidence not reported for this era."
-            : parts.joined(separator: " · ")
-    }
-
-    static func drivers(_ family: ListeningErasReport.DriverFamily?, category: String) -> String {
-        guard let family else {
-            return "\(category) drivers not reported in this file."
-        }
-        var lines: [String] = []
-        for (label, rows) in [("Rising", family.rising), ("Falling", family.falling)] {
-            for row in rows {
-                var details: [String] = [signedPoints(row.deltaPP)]
-                if let low = row.lowPP, let high = row.highPP {
-                    details.append("95% CI \(signedPoints(low)) to \(signedPoints(high))")
-                }
-                if let q = row.qValue {
-                    details.append("q=\(decimal(q, places: 3))")
-                }
-                if let previous = row.previousPlays, let current = row.currentPlays {
-                    details.append("plays \(previous) → \(current)")
-                }
-                if let consistent = row.chronologicalSignConsistent {
-                    details.append("chronological sign check \(consistent ? "consistent" : "inconsistent")")
-                }
-                lines.append("\(label): \(row.name) \(details.joined(separator: ", "))")
-            }
-        }
-        if lines.isEmpty {
-            lines.append("No \(category.lowercased()) changes above the materiality threshold reported.")
-        }
-        if let unknown = family.unknownShareDeltaPP {
-            lines.append("Unknown share change: \(signedPoints(unknown))")
-        }
-        if let tested = family.candidatesTested, let significant = family.significantCount {
-            lines.append("Candidates tested: \(tested) · q ≤ 0.1: \(significant)")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    static func tracks(for era: ListeningErasReport.Era) -> String {
-        if !era.isDetailed {
-            return "Representative tracks require the full eras.json report."
-        }
-        guard !era.tracks.isEmpty else {
-            return "No safely artist-linked representative tracks reported for this era."
-        }
-        return era.tracks.map { track in
-            var details: [String] = []
-            if let artist = track.linkedArtist { details.append(artist) }
-            if let plays = track.plays { details.append("\(plays) plays") }
-            if let duration = track.durationMs {
-                details.append(FormatSupport.formatDuration(milliseconds: duration))
-            }
-            return details.isEmpty
-                ? track.reference
-                : "\(track.reference) (\(details.joined(separator: ", ")))"
-        }.joined(separator: "\n")
-    }
-
-    static func coverage(report: ListeningErasReport) -> String {
-        guard !report.eras.isEmpty else { return "" }
-        var lines: [String] = []
-        if report.gaps.isEmpty {
-            lines.append("Coverage gaps: none between modeled eras.")
-        } else {
-            let descriptions = report.gaps.map { "\($0.span) (\($0.dayCount) days unobserved)" }
-            lines.append("Coverage gaps: " + descriptions.joined(separator: " · "))
-        }
-        if !report.suppressedBlocks.isEmpty {
-            let blocks = report.suppressedBlocks.map { block -> String in
-                var detail = block.span
-                if let weeks = block.supportedWeeks { detail += ", \(weeks) supported weeks" }
-                if let plays = block.plays { detail += ", \(plays) plays" }
-                if let duration = block.durationMs {
-                    detail += ", \(FormatSupport.formatDuration(milliseconds: duration))"
-                }
-                return detail
-            }
-            lines.append("Suppressed sparse blocks (not modeled, not bridged): " + blocks.joined(separator: " · "))
-        }
-        if let observed = report.observedWeeks, let supported = report.supportedWeeks {
-            lines.append("Coverage: \(supported) supported of \(observed) observed weeks.")
-        }
-        return lines.joined(separator: "\n")
-    }
-}
-
-// MARK: - Small shared UI building blocks
-
-@MainActor
-private func makeEyebrowLabel(_ text: String, color: NSColor = EraTone.mutedInk) -> NSTextField {
-    let label = NSTextField(labelWithString: "")
-    label.attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [
-        .font: InsightType.system(9.5, .semibold),
-        .foregroundColor: color,
-        .kern: 0.7
-    ])
-    label.translatesAutoresizingMaskIntoConstraints = false
-    label.lineBreakMode = .byTruncatingTail
-    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    return label
-}
-
-@MainActor
-private func makeHairline(axis: HairlineView.Axis = .horizontal, color: NSColor = EraTone.hairlineSoft) -> HairlineView {
-    let line = HairlineView(axis: axis, color: color)
-    line.translatesAutoresizingMaskIntoConstraints = false
-    return line
-}
-
-private final class EraCardView: InsightSurfaceView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        cornerRadius = 16
-        fillColor = InsightPalette.surface
-        borderColor = EraTone.hairline
-        borderWidth = 0.75
-        shadowOpacity = 0.032
-        translatesAutoresizingMaskIntoConstraints = false
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-final class EraPillView: NSView {
-    private let label = NSTextField(labelWithString: "")
-    private let dotView = NSView()
-    private var lastTextColor: NSColor = EraTone.secondaryInk
-    private var lastBackgroundColor: NSColor = EraTone.unknownFill
-    private var lastBorderColor: NSColor? = EraTone.unknownBorder
-    private var lastDotColor: NSColor?
-    private let horizontalInset: CGFloat
-    private let verticalInset: CGFloat
-    private var dotNoDotConstraints: (noDot: NSLayoutConstraint, withDot: NSLayoutConstraint)?
-
-    var text: String {
-        get { label.stringValue }
-        set {
-            label.stringValue = newValue
-            invalidateIntrinsicContentSize()
-        }
-    }
-
-    init(
-        text: String = "",
-        textColor: NSColor = EraTone.secondaryInk,
-        backgroundColor: NSColor = EraTone.unknownFill,
-        borderColor: NSColor? = EraTone.unknownBorder,
-        dotColor: NSColor? = nil,
-        font: NSFont = InsightType.system(10.5, .semibold),
-        horizontalInset: CGFloat = 9,
-        verticalInset: CGFloat = 3.5
-    ) {
-        self.horizontalInset = horizontalInset
-        self.verticalInset = verticalInset
+    init(caption: String, value: String = "—", note: String = "") {
+        self.captionText = caption
+        captionLabel = eraLabel(caption, font: EraType.text(11.5, .regular), color: EraPalette.ash)
+        valueLabel = eraLabel(value, font: EraType.figures(19, .semibold), color: EraPalette.paper)
+        noteLabel = eraLabel(note, font: EraType.text(11, .regular), color: EraPalette.ashDim)
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerCurve = .continuous
-        translatesAutoresizingMaskIntoConstraints = false
-
-        dotView.wantsLayer = true
-        dotView.layer?.cornerRadius = 3
-        dotView.translatesAutoresizingMaskIntoConstraints = false
-
-        label.font = font
-        label.lineBreakMode = .byTruncatingTail
-        label.maximumNumberOfLines = 1
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        label.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(dotView)
-        addSubview(label)
-
-        let noDot = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalInset)
-        let withDot = label.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 6)
-        noDot.priority = .required
-        withDot.priority = .required
-
-        NSLayoutConstraint.activate([
-            dotView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalInset),
-            dotView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dotView.widthAnchor.constraint(equalToConstant: 6),
-            dotView.heightAnchor.constraint(equalToConstant: 6),
-
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -horizontalInset),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: verticalInset),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -verticalInset)
-        ])
-
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        dotNoDotConstraints = (noDot, withDot)
-        configure(text: text, textColor: textColor, backgroundColor: backgroundColor,
-                  borderColor: borderColor, dotColor: dotColor, font: font)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(
-        text: String,
-        textColor: NSColor,
-        backgroundColor: NSColor,
-        borderColor: NSColor? = nil,
-        dotColor: NSColor? = nil,
-        font: NSFont? = nil
-    ) {
-        label.stringValue = text
-        lastTextColor = textColor
-        lastBackgroundColor = backgroundColor
-        lastBorderColor = borderColor
-        lastDotColor = dotColor
-        if let font { label.font = font }
-        applyPalette()
-        invalidateIntrinsicContentSize()
-    }
-
-    private func applyPalette() {
-        label.textColor = lastTextColor
-        setLayerBackground(lastBackgroundColor)
-        if let border = lastBorderColor {
-            setLayerBorder(border)
-            layer?.borderWidth = 0.75
-        } else {
-            layer?.borderWidth = 0
-        }
-        let hasDot = lastDotColor != nil
-        dotView.isHidden = !hasDot
-        if let dot = lastDotColor {
-            dotView.layer?.backgroundColor = resolvedCGColor(dot)
-        }
-        if let pair = dotNoDotConstraints {
-            pair.noDot.isActive = !hasDot
-            pair.withDot.isActive = hasDot
-        }
-    }
-
-    func refreshAppearance() {
-        applyPalette()
-    }
-
-    override func layout() {
-        super.layout()
-        layer?.cornerRadius = bounds.height / 2
-    }
-}
-
-/// Wrapping horizontal layout container that never overflows its parent width.
-private final class EraFlowView: NSView {
-    var horizontalSpacing: CGFloat = 6
-    var verticalSpacing: CGFloat = 6
-    private var cachedHeight: CGFloat = 0
-    private var items: [NSView] = []
-    private var placements: [(leading: NSLayoutConstraint, top: NSLayoutConstraint, maxWidth: NSLayoutConstraint)] = []
-
-    override var isFlipped: Bool { true }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func setItems(_ views: [NSView]) {
-        if views.count == items.count, zip(views, items).allSatisfy({ $0 === $1 }) { return }
-        for existing in items { existing.removeFromSuperview() }
-        items = views
-        placements = []
-        for view in views {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(view)
-            let leading = view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 0)
-            let top = view.topAnchor.constraint(equalTo: topAnchor, constant: 0)
-            let maxWidth = view.widthAnchor.constraint(lessThanOrEqualToConstant: 600)
-            NSLayoutConstraint.activate([leading, top, maxWidth])
-            placements.append((leading, top, maxWidth))
-        }
-        needsLayout = true
-        let width = bounds.width > 0 ? bounds.width : 600
-        layoutItems(forWidth: width)
-    }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: cachedHeight)
-    }
-
-    override func layout() {
-        super.layout()
-        if bounds.width > 0 {
-            layoutItems(forWidth: bounds.width)
-        }
-    }
-
-    func layoutItems(forWidth maxWidth: CGFloat) {
-        let usableWidth = max(40, maxWidth)
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        for (index, item) in items.enumerated() where !item.isHidden && index < placements.count {
-            let placement = placements[index]
-            placement.maxWidth.constant = usableWidth
-            var size = item.fittingSize
-            if size.width <= 0 || size.height <= 0 {
-                size = item.intrinsicContentSize
-            }
-            let itemWidth = min(max(0, ceil(size.width)), usableWidth)
-            let itemHeight = max(20, ceil(size.height))
-            if x > 0 && x + itemWidth > usableWidth {
-                x = 0
-                y += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            placement.leading.constant = x
-            placement.top.constant = y
-            x += itemWidth + horizontalSpacing
-            rowHeight = max(rowHeight, itemHeight)
-        }
-        let totalHeight = items.contains(where: { !$0.isHidden }) ? (y + rowHeight) : 0
-        if abs(totalHeight - cachedHeight) > 0.5 {
-            cachedHeight = totalHeight
-            invalidateIntrinsicContentSize()
-        }
-    }
-}
-
-/// Sleek horizontal pill progress bar for exposure, unknown shares, and boundary metrics.
-final class EraProgressBarView: NSView {
-    var fraction: Double = 0 {
-        didSet {
-            needsDisplay = true
-            updateAccessibilityValue()
-        }
-    }
-    var fillColor: NSColor = InsightPalette.violet { didSet { needsDisplay = true } }
-    var trackColor: NSColor = EraTone.meterTrack { didSet { needsDisplay = true } }
-    private let barHeight: CGFloat
-
-    init(height: CGFloat = 6, fillColor: NSColor = InsightPalette.violet, trackColor: NSColor = EraTone.meterTrack) {
-        self.barHeight = height
-        self.fillColor = fillColor
-        self.trackColor = trackColor
-        super.init(frame: .zero)
-        wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: height).isActive = true
-        setAccessibilityElement(true)
-        setAccessibilityRole(.progressIndicator)
-        setAccessibilityLabel("Progress")
-        updateAccessibilityValue()
-    }
-
-    private func updateAccessibilityValue() {
-        setAccessibilityValue(ListeningErasPresentation.percent(min(max(fraction, 0), 1)))
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: barHeight)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let radius = bounds.height / 2
-        let trackPath = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-        trackColor.setFill()
-        trackPath.fill()
-
-        let clamped = min(max(fraction, 0), 1)
-        guard clamped > 0 else { return }
-        let width = max(bounds.height, bounds.width * CGFloat(clamped))
-        let fillRect = NSRect(x: 0, y: 0, width: min(bounds.width, width), height: bounds.height)
-        let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius)
-        fillColor.setFill()
-        fillPath.fill()
-    }
-}
-
-/// Centered-zero diverging horizontal bar scaled to the driver group's largest magnitude.
-final class EraDivergingBarView: NSView {
-    var delta: Double = 0 {
-        didSet {
-            needsDisplay = true
-            updateAccessibilityValue()
-        }
-    }
-    var maxMagnitude: Double = 1 { didSet { needsDisplay = true } }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityElement(true)
-        setAccessibilityRole(.image)
-        setAccessibilityLabel("Listening share change")
-        updateAccessibilityValue()
-    }
-
-    private func updateAccessibilityValue() {
-        setAccessibilityValue(ListeningErasPresentation.signedPoints(delta))
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: 120, height: 14)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let barHeight: CGFloat = 7
-        let y = (bounds.height - barHeight) / 2
-        let trackRect = NSRect(x: 0, y: y, width: bounds.width, height: barHeight)
-        let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: barHeight / 2, yRadius: barHeight / 2)
-        EraTone.meterTrack.setFill()
-        trackPath.fill()
-
-        let midX = bounds.midX
-        let halfWidth = max(1, bounds.width / 2 - 1)
-        let norm = maxMagnitude > 0 ? min(abs(delta) / maxMagnitude, 1) : 0
-
-        if norm > 0.001 {
-            let length = max(4, halfWidth * CGFloat(norm))
-            let barRect: NSRect
-            let color: NSColor
-            if delta >= 0 {
-                barRect = NSRect(x: midX, y: y, width: length, height: barHeight)
-                color = EraTone.risingBar
-            } else {
-                barRect = NSRect(x: midX - length, y: y, width: length, height: barHeight)
-                color = EraTone.fallingBar
-            }
-            let path = NSBezierPath(roundedRect: barRect, xRadius: barHeight / 2, yRadius: barHeight / 2)
-            color.setFill()
-            path.fill()
-        }
-
-        // Crisp center zero line
-        EraTone.meterStrong.setFill()
-        NSRect(x: midX - 0.5, y: y - 2, width: 1, height: barHeight + 4).fill()
-    }
-}
-
-// MARK: - Interactive timeline
-
-final class EraTimelineAccessibilityElement: NSAccessibilityElement {
-    weak var owner: EraTimelineView?
-    let eraIndex: Int
-
-    init(owner: EraTimelineView, eraIndex: Int) {
-        self.owner = owner
-        self.eraIndex = eraIndex
-        super.init()
-        setAccessibilityRole(.radioButton)
-        setAccessibilityElement(true)
-        setAccessibilityParent(owner)
-    }
-
-    override func accessibilityFrame() -> NSRect {
-        guard let owner, let window = owner.window else { return .zero }
-        let rects = owner.eraRects(in: owner.bounds)
-        guard rects.indices.contains(eraIndex) else { return .zero }
-        let rectInWindow = owner.convert(rects[eraIndex], to: nil)
-        return window.convertToScreen(rectInWindow)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        guard let owner, owner.eras.indices.contains(eraIndex) else { return false }
-        owner.window?.makeFirstResponder(owner)
-        owner.onSelect?(eraIndex)
-        return true
-    }
-
-    func update(era: ListeningErasReport.Era, isSelected: Bool) {
-        setAccessibilityLabel("\(era.title), \(era.span), \(era.confidenceTitle)")
-        setAccessibilityValue(NSNumber(value: isSelected))
-        setAccessibilitySelected(isSelected)
-        setAccessibilityEnabled(true)
-    }
-}
-
-final class EraTimelineView: NSView {
-    let eras: [ListeningErasReport.Era]
-    let gaps: [ListeningErasReport.Gap]
-    var onSelect: ((Int) -> Void)?
-    var selectedIndex: Int? {
-        didSet {
-            needsDisplay = true
-            updateAccessibility()
-        }
-    }
-    private var hoveredIndex: Int?
-    private var tracking: NSTrackingArea?
-    private var eraAccessibilityElements: [EraTimelineAccessibilityElement] = []
-
-    static let preferredHeight: CGFloat = 96
-
-    init(report: ListeningErasReport) {
-        eras = report.eras
-        gaps = report.gaps
-        super.init(frame: .zero)
-        wantsLayer = true
-        focusRingType = .default
-        setAccessibilityElement(true)
-        setAccessibilityRole(.radioGroup)
-        setAccessibilityLabel("Listening eras timeline")
-        eraAccessibilityElements = eras.indices.map { EraTimelineAccessibilityElement(owner: self, eraIndex: $0) }
-        updateAccessibility()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
-    override func becomeFirstResponder() -> Bool { true }
-
-    override var focusRingMaskBounds: NSRect { trackRect }
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: trackRect, xRadius: 10, yRadius: 10).fill()
-    }
-
-    override func accessibilityChildren() -> [Any]? {
-        eraAccessibilityElements
-    }
-
-    override func accessibilitySelectedChildren() -> [Any]? {
-        guard let selectedIndex, eraAccessibilityElements.indices.contains(selectedIndex) else { return [] }
-        return [eraAccessibilityElements[selectedIndex]]
-    }
-
-    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        guard let window else { return super.accessibilityHitTest(point) }
-        let windowPoint = window.convertPoint(fromScreen: point)
-        let localPoint = convert(windowPoint, from: nil)
-        if let index = eraIndex(at: localPoint), eraAccessibilityElements.indices.contains(index) {
-            return eraAccessibilityElements[index]
-        }
-        return super.accessibilityHitTest(point)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        for rect in eraRects(in: bounds) {
-            addCursorRect(rect, cursor: .pointingHand)
-        }
-    }
-
-    private var dayBounds: (first: Int, count: Int)? {
-        guard let first = eras.map({ $0.start.dayNumber }).min(),
-              let last = eras.map({ $0.end.dayNumber }).max(), last >= first else { return nil }
-        return (first, last - first + 1)
-    }
-
-    private var trackRect: NSRect {
-        NSRect(x: 4, y: 8, width: max(1, bounds.width - 8), height: 56)
-    }
-
-    private func x(forDay day: Int, first: Int, count: Int, track: NSRect) -> CGFloat {
-        track.minX + CGFloat(day - first) / CGFloat(count) * track.width
-    }
-
-    func eraRects(in bounds: NSRect) -> [NSRect] {
-        guard let dayBounds else { return [] }
-        let track = trackRect
-        _ = bounds
-        return eras.map { era in
-            let x1 = x(forDay: era.start.dayNumber, first: dayBounds.first, count: dayBounds.count, track: track)
-            let x2 = x(forDay: era.end.dayNumber + 1, first: dayBounds.first, count: dayBounds.count, track: track)
-            return NSRect(x: x1 + 1.5, y: track.minY + 1.5, width: max(6, x2 - x1 - 3), height: track.height - 3)
-        }
-    }
-
-    func gapRects(in bounds: NSRect) -> [NSRect] {
-        guard let dayBounds else { return [] }
-        let track = trackRect
-        _ = bounds
-        return gaps.map { gap in
-            let x1 = x(forDay: gap.start.dayNumber, first: dayBounds.first, count: dayBounds.count, track: track)
-            let x2 = x(forDay: gap.end.dayNumber + 1, first: dayBounds.first, count: dayBounds.count, track: track)
-            return NSRect(x: x1, y: track.minY, width: max(2, x2 - x1), height: track.height)
-        }
-    }
-
-    func eraIndex(at point: NSPoint) -> Int? {
-        guard trackRect.contains(point) else { return nil }
-        let rects = eraRects(in: bounds)
-        for (index, rect) in rects.enumerated() where rect.contains(point) {
-            return index
-        }
-        var closest: (index: Int, distance: CGFloat)?
-        for (index, rect) in rects.enumerated() {
-            let distance = abs(point.x - rect.midX)
-            if distance <= 4, distance < (closest?.distance ?? .greatestFiniteMagnitude) {
-                closest = (index, distance)
-            }
-        }
-        return closest?.index
-    }
-
-    func selectFromPointer(_ point: NSPoint) {
-        if let index = eraIndex(at: point) {
-            onSelect?(index)
-        }
-    }
-
-    func handleKey(code: UInt16) -> Bool {
-        guard !eras.isEmpty else { return false }
-        switch code {
-        case 123, 124: // left, right
-            let delta = code == 123 ? -1 : 1
-            let base = selectedIndex ?? (delta > 0 ? -1 : eras.count)
-            let next = min(max(base + delta, 0), eras.count - 1)
-            guard next != selectedIndex else { return false }
-            onSelect?(next)
-            return true
-        case 115: // home
-            guard selectedIndex != 0 else { return false }
-            onSelect?(0)
-            return true
-        case 119: // end
-            guard selectedIndex != eras.count - 1 else { return false }
-            onSelect?(eras.count - 1)
-            return true
-        case 36 where selectedIndex == nil:
-            onSelect?(0)
-            return true
-        default:
-            return false
-        }
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-        selectFromPointer(convert(event.locationInWindow, from: nil))
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        let hit = eraIndex(at: point)
-        if hit != hoveredIndex {
-            hoveredIndex = hit
-            needsDisplay = true
-        }
-        if let hit, eras.indices.contains(hit) {
-            let era = eras[hit]
-            toolTip = "\(era.title) · \(era.span) · \(era.confidenceTitle)"
-        } else if let gapIdx = gapRects(in: bounds).firstIndex(where: { $0.contains(point) }),
-                  gaps.indices.contains(gapIdx) {
-            let gap = gaps[gapIdx]
-            toolTip = "Coverage gap · \(gap.span) (\(gap.dayCount) days unobserved)"
-        } else {
-            toolTip = nil
-        }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        if hoveredIndex != nil {
-            hoveredIndex = nil
-            needsDisplay = true
-        }
-        toolTip = nil
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if !handleKey(code: event.keyCode) {
-            super.keyDown(with: event)
-        }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard dayBounds != nil else { return }
-        let track = trackRect
-        let clip = NSBezierPath(roundedRect: track, xRadius: 10, yRadius: 10)
-        EraTone.gapFill.setFill()
-        clip.fill()
-        EraTone.hairlineSoft.setStroke()
-        clip.lineWidth = 1
-        clip.stroke()
-
-        // Gaps are hatched so they read as unobserved time, never as an era.
-        NSGraphicsContext.saveGraphicsState()
-        clip.addClip()
-        let gapRects = gapRects(in: bounds)
-        for (index, rect) in gapRects.enumerated() {
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(rect: rect).addClip()
-            EraTone.gapFill.setFill()
-            rect.fill()
-            EraTone.hatchStroke.setStroke()
-            let hatch = NSBezierPath()
-            hatch.lineWidth = 1
-            var x = rect.minX - rect.height
-            while x < rect.maxX + rect.height {
-                hatch.move(to: NSPoint(x: x, y: rect.maxY))
-                hatch.line(to: NSPoint(x: x + rect.height, y: rect.minY))
-                x += 7
-            }
-            hatch.stroke()
-            NSGraphicsContext.restoreGraphicsState()
-            if rect.width >= 60, gaps.indices.contains(index) {
-                let label = "Gap · \(gaps[index].dayCount)d"
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: InsightType.system(10, .semibold),
-                    .foregroundColor: EraTone.secondaryInk
-                ]
-                let textSize = (label as NSString).size(withAttributes: attrs)
-                let pillRect = NSRect(
-                    x: rect.midX - textSize.width / 2 - 6,
-                    y: rect.midY - 9,
-                    width: textSize.width + 12,
-                    height: 18
-                )
-                let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 9, yRadius: 9)
-                InsightPalette.surface.withAlphaComponent(0.92).setFill()
-                pillPath.fill()
-                EraTone.hairline.setStroke()
-                pillPath.lineWidth = 0.75
-                pillPath.stroke()
-                (label as NSString).draw(
-                    at: NSPoint(x: rect.midX - textSize.width / 2, y: rect.midY - textSize.height / 2),
-                    withAttributes: attrs
-                )
-            }
-        }
-        NSGraphicsContext.restoreGraphicsState()
-
-        // Modeled era blocks
-        let rects = eraRects(in: bounds)
-        for (index, rect) in rects.enumerated() where eras.indices.contains(index) {
-            let era = eras[index]
-            let selected = selectedIndex == index
-            let hovered = hoveredIndex == index
-            let confStyle = EraTone.confidenceStyle(for: era.confidence)
-
-            let fill: NSColor = selected
-                ? InsightPalette.violet
-                : (hovered ? InsightPalette.violet.withAlphaComponent(0.22) : InsightPalette.violet.withAlphaComponent(0.11))
-            let stroke: NSColor = selected
-                ? InsightPalette.violetDeep
-                : (hovered ? InsightPalette.violet : InsightPalette.violetBorder)
-            let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-            fill.setFill()
-            path.fill()
-
-            // Subtle bottom confidence indicator stripe for unselected eras
-            if !selected && rect.width >= 20 {
-                NSGraphicsContext.saveGraphicsState()
-                path.addClip()
-                confStyle.stripe.withAlphaComponent(0.85).setFill()
-                NSRect(x: rect.minX, y: rect.maxY - 3, width: rect.width, height: 3).fill()
-                NSGraphicsContext.restoreGraphicsState()
-            }
-
-            stroke.setStroke()
-            path.lineWidth = selected ? 1.5 : 1
-            path.stroke()
-
-            if rect.width >= 38 {
-                let style = NSMutableParagraphStyle()
-                style.alignment = .center
-                style.lineBreakMode = .byTruncatingTail
-                let titleAttrs: [NSAttributedString.Key: Any] = [
-                    .font: InsightType.system(11.5, selected ? .semibold : .medium),
-                    .foregroundColor: selected ? NSColor.white : InsightPalette.violetDeep,
-                    .paragraphStyle: style
-                ]
-                let showSub = rect.width >= 82 && era.supportedWeeks != nil
-                if showSub, let weeks = era.supportedWeeks {
-                    (era.title as NSString).draw(
-                        in: NSRect(x: rect.minX + 4, y: rect.minY + 12, width: rect.width - 8, height: 16),
-                        withAttributes: titleAttrs
-                    )
-                    let subAttrs: [NSAttributedString.Key: Any] = [
-                        .font: InsightType.digits(10, .medium),
-                        .foregroundColor: selected
-                            ? NSColor.white.withAlphaComponent(0.85)
-                            : EraTone.secondaryInk,
-                        .paragraphStyle: style
-                    ]
-                    ("\(weeks) wk" as NSString).draw(
-                        in: NSRect(x: rect.minX + 4, y: rect.minY + 29, width: rect.width - 8, height: 14),
-                        withAttributes: subAttrs
-                    )
-                } else {
-                    (era.title as NSString).draw(
-                        in: NSRect(x: rect.minX + 3, y: rect.midY - 8, width: rect.width - 6, height: 16),
-                        withAttributes: titleAttrs
-                    )
-                }
-            }
-        }
-
-        // Readable date ticks anchored to reported era edges (never inferred dates).
-        drawDateTicks(track: track, eraRects: rects)
-    }
-
-    private func drawDateTicks(track: NSRect, eraRects: [NSRect]) {
-        guard let first = eras.first, let last = eras.last else { return }
-        let tickY = track.maxY + 2
-        let labelY = track.maxY + 9
-        let spansYears = first.start.year != last.end.year
-
-        let leftAttrs: [NSAttributedString.Key: Any] = [
-            .font: InsightType.digits(10.5, .medium),
-            .foregroundColor: EraTone.mutedInk
-        ]
-        let rightStyle = NSMutableParagraphStyle()
-        rightStyle.alignment = .right
-        let rightAttrs: [NSAttributedString.Key: Any] = [
-            .font: InsightType.digits(10.5, .medium),
-            .foregroundColor: EraTone.mutedInk,
-            .paragraphStyle: rightStyle
-        ]
-        let midStyle = NSMutableParagraphStyle()
-        midStyle.alignment = .center
-        let midAttrs: [NSAttributedString.Key: Any] = [
-            .font: InsightType.digits(10, .regular),
-            .foregroundColor: EraTone.mutedInk,
-            .paragraphStyle: midStyle
-        ]
-
-        let leftText = first.start.monthDayYear
-        let rightText = last.end.monthDayYear
-        let leftWidth = (leftText as NSString).size(withAttributes: leftAttrs).width
-        let rightWidth = (rightText as NSString).size(withAttributes: rightAttrs).width
-
-        // Subtle edge tick marks
-        EraTone.hairline.setFill()
-        NSRect(x: track.minX + 1, y: tickY, width: 1, height: 5).fill()
-        NSRect(x: track.maxX - 2, y: tickY, width: 1, height: 5).fill()
-
-        (leftText as NSString).draw(
-            in: NSRect(x: track.minX, y: labelY, width: leftWidth + 4, height: 15),
-            withAttributes: leftAttrs
-        )
-        (rightText as NSString).draw(
-            in: NSRect(x: track.maxX - rightWidth - 4, y: labelY, width: rightWidth + 4, height: 15),
-            withAttributes: rightAttrs
-        )
-
-        // Intermediate era boundary ticks when space allows without overlapping
-        var lastOccupiedRight = track.minX + leftWidth + 14
-        let rightLimit = track.maxX - rightWidth - 14
-        for (index, rect) in eraRects.enumerated() where index > 0 && eras.indices.contains(index) {
-            let era = eras[index]
-            let label = spansYears
-                ? "\(CivilDate.monthNames[era.start.month - 1]) '\(era.start.year % 100)"
-                : era.start.shortMonthDay
-            let width = (label as NSString).size(withAttributes: midAttrs).width
-            let centerX = rect.minX
-            let labelLeft = centerX - width / 2
-            let labelRight = centerX + width / 2
-            if labelLeft >= lastOccupiedRight && labelRight <= rightLimit {
-                EraTone.hairline.setFill()
-                NSRect(x: centerX - 0.5, y: tickY, width: 1, height: 4).fill()
-                (label as NSString).draw(
-                    in: NSRect(x: labelLeft - 2, y: labelY, width: width + 4, height: 15),
-                    withAttributes: midAttrs
-                )
-                lastOccupiedRight = labelRight + 14
-            }
-        }
-    }
-
-    private func updateAccessibility() {
-        if let selectedIndex, eras.indices.contains(selectedIndex) {
-            let era = eras[selectedIndex]
-            setAccessibilityValue("\(era.title), \(era.span)")
-        } else if eras.isEmpty {
-            setAccessibilityValue("No modeled eras")
-        } else {
-            setAccessibilityValue("No era selected")
-        }
-        for (index, element) in eraAccessibilityElements.enumerated() where eras.indices.contains(index) {
-            element.update(era: eras[index], isSelected: selectedIndex == index)
-        }
-    }
-}
-
-// MARK: - Coverage summary pill bar
-
-final class EraCoveragePillRow: NSView {
-    private let flow = EraFlowView()
-    private(set) var pills: [EraPillView] = []
-    private(set) var summaryText: String = ""
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        addSubview(flow)
-        NSLayoutConstraint.activate([
-            flow.leadingAnchor.constraint(equalTo: leadingAnchor),
-            flow.trailingAnchor.constraint(equalTo: trailingAnchor),
-            flow.topAnchor.constraint(equalTo: topAnchor),
-            flow.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(report: ListeningErasReport) {
-        guard !report.eras.isEmpty else {
-            pills = []
-            summaryText = ""
-            flow.setItems([])
-            return
-        }
-        var built: [EraPillView] = []
-
-        if let observed = report.observedWeeks, let supported = report.supportedWeeks {
-            let pill = EraPillView(
-                text: "\(supported) of \(observed) weeks supported",
-                textColor: EraTone.secondaryInk,
-                backgroundColor: InsightPalette.surfaceMuted,
-                borderColor: EraTone.unknownBorder,
-                dotColor: InsightPalette.violet,
-                font: InsightType.digits(11, .medium),
-                horizontalInset: 9,
-                verticalInset: 3.5
-            )
-            pill.toolTip = "Modeled coverage: \(supported) supported of \(observed) observed weeks."
-            built.append(pill)
-        }
-
-        if report.gaps.isEmpty {
-            let pill = EraPillView(
-                text: "No coverage gaps",
-                textColor: EraTone.risingText,
-                backgroundColor: EraTone.risingFill,
-                borderColor: EraTone.risingBorder,
-                font: InsightType.system(11, .medium),
-                horizontalInset: 9,
-                verticalInset: 3.5
-            )
-            pill.toolTip = "Coverage gaps: none between modeled eras."
-            built.append(pill)
-        } else if report.gaps.count <= 2 {
-            for gap in report.gaps {
-                let pill = EraPillView(
-                    text: "Gap · \(gap.span) (\(gap.dayCount)d)",
-                    textColor: EraTone.secondaryInk,
-                    backgroundColor: EraTone.gapFill,
-                    borderColor: EraTone.mediumBorder,
-                    dotColor: EraTone.unknownBar,
-                    font: InsightType.digits(11, .medium),
-                    horizontalInset: 9,
-                    verticalInset: 3.5
-                )
-                pill.toolTip = "Coverage gap: \(gap.span) (\(gap.dayCount) days unobserved)"
-                built.append(pill)
-            }
-        } else {
-            let totalDays = report.gaps.reduce(0) { $0 + $1.dayCount }
-            let pill = EraPillView(
-                text: "\(report.gaps.count) coverage gaps · \(totalDays)d unobserved",
-                textColor: EraTone.secondaryInk,
-                backgroundColor: EraTone.gapFill,
-                borderColor: EraTone.mediumBorder,
-                dotColor: EraTone.unknownBar,
-                font: InsightType.digits(11, .medium),
-                horizontalInset: 9,
-                verticalInset: 3.5
-            )
-            pill.toolTip = report.gaps.map { "\($0.span) (\($0.dayCount) days)" }.joined(separator: "\n")
-            built.append(pill)
-        }
-
-        if !report.suppressedBlocks.isEmpty {
-            if report.suppressedBlocks.count == 1, let block = report.suppressedBlocks.first {
-                var detail = "Suppressed · \(block.span)"
-                var meta: [String] = []
-                if let weeks = block.supportedWeeks { meta.append("\(weeks) wk") }
-                if let plays = block.plays { meta.append("\(ListeningErasPresentation.groupedInteger(plays)) plays") }
-                if let duration = block.durationMs {
-                    meta.append(FormatSupport.formatDuration(milliseconds: duration))
-                }
-                if !meta.isEmpty { detail += " · " + meta.joined(separator: ", ") }
-                let pill = EraPillView(
-                    text: detail,
-                    textColor: EraTone.lowText,
-                    backgroundColor: EraTone.lowFill,
-                    borderColor: EraTone.lowBorder,
-                    font: InsightType.digits(11, .medium),
-                    horizontalInset: 9,
-                    verticalInset: 3.5
-                )
-                pill.toolTip = "Suppressed sparse block (not modeled, not bridged): \(block.span)"
-                built.append(pill)
-            } else {
-                let pill = EraPillView(
-                    text: "\(report.suppressedBlocks.count) suppressed sparse blocks",
-                    textColor: EraTone.lowText,
-                    backgroundColor: EraTone.lowFill,
-                    borderColor: EraTone.lowBorder,
-                    font: InsightType.system(11, .medium),
-                    horizontalInset: 9,
-                    verticalInset: 3.5
-                )
-                pill.toolTip = "Suppressed sparse blocks (not modeled, not bridged):\n" + report.suppressedBlocks.map(\.span).joined(separator: "\n")
-                built.append(pill)
-            }
-        }
-
-        pills = built
-        summaryText = ListeningErasPresentation.coverage(report: report)
-        flow.setItems(built)
-    }
-}
-
-// MARK: - Selected Era Hero Card
-
-final class EraStatCellView: NSView {
-    private let dotView = NSView()
-    private let captionLabel: NSTextField
-    let valueLabel = NSTextField(labelWithString: "—")
-    let footnoteLabel = NSTextField(labelWithString: "")
-    private let caption: String
-    private let lastCaptionAccent: Bool
-
-    init(caption: String, accent: Bool = false) {
-        self.caption = caption
-        self.lastCaptionAccent = accent
-        self.captionLabel = makeEyebrowLabel(caption, color: accent ? InsightPalette.violetDeep : EraTone.mutedInk)
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        dotView.wantsLayer = true
-        dotView.layer?.cornerRadius = 3
-        dotView.isHidden = !accent
-        dotView.translatesAutoresizingMaskIntoConstraints = false
-        dotView.layer?.backgroundColor = resolvedCGColor(InsightPalette.violet)
-
-        let headerRow = NSStackView(views: accent ? [dotView, captionLabel] : [captionLabel])
-        headerRow.orientation = .horizontal
-        headerRow.alignment = .centerY
-        headerRow.spacing = 6
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-
-        valueLabel.font = InsightType.digits(accent ? 23 : 20, .semibold)
-        valueLabel.textColor = accent ? InsightPalette.violetDeep : InsightPalette.graphite
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        footnoteLabel.font = InsightType.system(11, .regular)
-        footnoteLabel.textColor = EraTone.mutedInk
-        footnoteLabel.lineBreakMode = .byTruncatingTail
-        footnoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        footnoteLabel.translatesAutoresizingMaskIntoConstraints = false
-        footnoteLabel.isHidden = true
-
-        let stack = NSStackView(views: [headerRow, valueLabel, footnoteLabel])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 3
-        stack.setCustomSpacing(2, after: valueLabel)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            dotView.widthAnchor.constraint(equalToConstant: 6),
-            dotView.heightAnchor.constraint(equalToConstant: 6),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            captionLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
-            valueLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
-            footnoteLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(value: String, footnote: String? = nil) {
-        valueLabel.stringValue = value
-        if let footnote, !footnote.isEmpty {
-            footnoteLabel.stringValue = footnote
-            footnoteLabel.isHidden = false
-            setAccessibilityLabel("\(caption), \(value), \(footnote)")
-        } else {
-            footnoteLabel.stringValue = ""
-            footnoteLabel.isHidden = true
-            setAccessibilityLabel("\(caption), \(value)")
-        }
-    }
-    func refreshAppearance() {
-        dotView.layer?.backgroundColor = resolvedCGColor(InsightPalette.violet)
-        captionLabel.textColor = lastCaptionAccent ? InsightPalette.violetDeep : EraTone.mutedInk
-        valueLabel.textColor = lastCaptionAccent ? InsightPalette.violetDeep : InsightPalette.graphite
-        footnoteLabel.textColor = EraTone.mutedInk
-    }
-
-}
-
-final class EraHeroCardView: NSView {
-    private let card = EraCardView()
-    let titleLabel = NSTextField(labelWithString: "")
-    let confidenceLabel = EraPillView(text: "Confidence not reported")
-    let spanLabel = NSTextField(labelWithString: "")
-    let weeksMetric = EraStatCellView(caption: "Supported weeks", accent: true)
-    let durationMetric = EraStatCellView(caption: "Recorded time")
-    let playsMetric = EraStatCellView(caption: "Plays")
-    let fourthMetric = EraStatCellView(caption: "Span coverage")
-
-    init() {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        addSubview(card)
-
-        titleLabel.font = InsightType.system(23, .bold)
-        titleLabel.textColor = InsightPalette.graphite
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        confidenceLabel.setContentHuggingPriority(.required, for: .horizontal)
-        confidenceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        spanLabel.font = InsightType.digits(12.5, .medium)
-        spanLabel.textColor = EraTone.secondaryInk
-        spanLabel.alignment = .right
-        spanLabel.lineBreakMode = .byTruncatingTail
-        spanLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        spanLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let topRow = NSView()
-        topRow.translatesAutoresizingMaskIntoConstraints = false
-        topRow.addSubview(titleLabel)
-        topRow.addSubview(confidenceLabel)
-        topRow.addSubview(spanLabel)
-
-        let divider = makeHairline()
-
-        let statsGrid = EraUniformRowView(
-            items: [weeksMetric, durationMetric, playsMetric, fourthMetric],
-            dividerColor: EraTone.hairlineSoft
-        )
-
-        let stack = NSStackView(views: [topRow, divider, statsGrid])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 15
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: trailingAnchor),
-            card.topAnchor.constraint(equalTo: topAnchor),
-            card.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -22),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
-
-            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            divider.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            statsGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-
-            titleLabel.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
-            titleLabel.topAnchor.constraint(equalTo: topRow.topAnchor),
-            titleLabel.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
-
-            confidenceLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 10),
-            confidenceLabel.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-
-            spanLabel.leadingAnchor.constraint(greaterThanOrEqualTo: confidenceLabel.trailingAnchor, constant: 12),
-            spanLabel.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
-            spanLabel.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(era: ListeningErasReport.Era) {
-        titleLabel.stringValue = era.title
-        let style = EraTone.confidenceStyle(for: era.confidence)
-        confidenceLabel.configure(
-            text: era.confidenceTitle,
-            textColor: style.text,
-            backgroundColor: style.fill,
-            borderColor: style.border,
-            dotColor: style.stripe
-        )
-        spanLabel.stringValue = "\(era.span) · \(era.dayCount) days"
-        spanLabel.toolTip = "\(era.span) (\(era.dayCount) calendar days)"
-
-        if let weeks = era.supportedWeeks {
-            let weekNote = era.calendarWeeks.map { "of \($0) calendar wk" }
-            weeksMetric.update(value: "\(weeks)", footnote: weekNote)
-        } else {
-            weeksMetric.update(value: "—", footnote: "Not reported")
-        }
-
-        if let duration = era.durationMs {
-            durationMetric.update(value: FormatSupport.formatDuration(milliseconds: duration), footnote: "Recorded audio")
-        } else {
-            durationMetric.update(value: "—", footnote: "Not reported")
-        }
-
-        if let plays = era.plays {
-            playsMetric.update(value: ListeningErasPresentation.groupedInteger(plays), footnote: "Total plays")
-        } else {
-            playsMetric.update(value: "—", footnote: "Not reported")
-        }
-
-        if let fraction = era.weekCoverageFraction, let weeks = era.supportedWeeks, let calWeeks = era.calendarWeeks {
-            fourthMetric.update(
-                value: String(format: "%.0f%%", fraction * 100),
-                footnote: "\(weeks) / \(calWeeks) weeks"
-            )
-        } else {
-            fourthMetric.update(
-                value: "\(era.dayCount)d",
-                footnote: "Calendar span"
-            )
-        }
-    }
-}
-
-/// Evenly spaced 4-column stat strip with subtle vertical dividers, switching to 2x2 when narrow.
-private final class EraUniformRowView: NSView {
-    private let items: [NSView]
-    private let dividers: [NSView]
-    private let dividerColor: NSColor
-    private var cachedHeight: CGFloat = 52
-
-    override var isFlipped: Bool { true }
-
-    init(items: [NSView], dividerColor: NSColor) {
-        self.items = items
-        self.dividerColor = dividerColor
-        self.dividers = (0..<max(0, items.count - 1)).map { _ in
-            let v = NSView()
-            v.wantsLayer = true
-            return v
-        }
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        for divider in dividers { addSubview(divider) }
-        for item in items {
-            item.translatesAutoresizingMaskIntoConstraints = true
-            addSubview(item)
-        }
-        refreshAppearance()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func refreshAppearance() {
-        for divider in dividers {
-            divider.layer?.backgroundColor = resolvedCGColor(dividerColor)
-        }
-    }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: cachedHeight)
-    }
-
-    override func layout() {
-        super.layout()
-        guard bounds.width > 0 else { return }
-        let useTwoRows = bounds.width < 460 && items.count == 4
-        let cols = useTwoRows ? 2 : items.count
-        let rows = (items.count + cols - 1) / cols
-        let hGap: CGFloat = 24
-        let vGap: CGFloat = 14
-        let colWidth = max(60, (bounds.width - CGFloat(cols - 1) * hGap) / CGFloat(cols))
-
-        var rowHeights = [CGFloat](repeating: 44, count: rows)
-        for (i, item) in items.enumerated() {
-            let row = i / cols
-            let fit = item.fittingSize
-            rowHeights[row] = max(rowHeights[row], fit.height)
-        }
-
-        var y: CGFloat = 0
-        for row in 0..<rows {
-            let rh = rowHeights[row]
-            for col in 0..<cols {
-                let idx = row * cols + col
-                guard idx < items.count else { continue }
-                let x = CGFloat(col) * (colWidth + hGap)
-                items[idx].frame = NSRect(x: x, y: y, width: colWidth, height: rh)
-                if idx < dividers.count {
-                    let showDivider = col < cols - 1
-                    dividers[idx].isHidden = !showDivider
-                    if showDivider {
-                        dividers[idx].frame = NSRect(x: x + colWidth + hGap / 2, y: y + 4, width: 1, height: max(12, rh - 8))
-                    }
-                }
-            }
-            y += rh + (row < rows - 1 ? vGap : 0)
-        }
-
-        if abs(y - cachedHeight) > 0.5 {
-            cachedHeight = y
-            invalidateIntrinsicContentSize()
-        }
-    }
-}
-
-// MARK: - Attribution & Exposure Card
-
-final class EraExposureBarRow: NSView {
-    let captionLabel: NSTextField
-    let valueLabel = NSTextField(labelWithString: "")
-    let detailLabel = NSTextField(labelWithString: "")
-    let bar: EraProgressBarView
-
-    init(caption: String, barColor: NSColor, showEntityName: Bool) {
-        captionLabel = NSTextField(labelWithString: caption)
-        bar = EraProgressBarView(height: 7, fillColor: barColor)
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        captionLabel.font = InsightType.system(11.5, .medium)
-        captionLabel.textColor = EraTone.mutedInk
         captionLabel.lineBreakMode = .byTruncatingTail
-        captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        captionLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        valueLabel.font = InsightType.digits(12.5, .semibold)
-        valueLabel.textColor = InsightPalette.graphite
-        valueLabel.alignment = .right
-        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        detailLabel.font = InsightType.system(13.5, .semibold)
-        detailLabel.textColor = InsightPalette.graphite
-        detailLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.maximumNumberOfLines = 1
-        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        detailLabel.translatesAutoresizingMaskIntoConstraints = false
-        detailLabel.isHidden = !showEntityName
-
-        let topLine = NSView()
-        topLine.translatesAutoresizingMaskIntoConstraints = false
-        topLine.addSubview(captionLabel)
-        topLine.addSubview(valueLabel)
-        NSLayoutConstraint.activate([
-            captionLabel.leadingAnchor.constraint(equalTo: topLine.leadingAnchor),
-            captionLabel.topAnchor.constraint(equalTo: topLine.topAnchor),
-            captionLabel.bottomAnchor.constraint(equalTo: topLine.bottomAnchor),
-            captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -8),
-            valueLabel.trailingAnchor.constraint(equalTo: topLine.trailingAnchor),
-            valueLabel.firstBaselineAnchor.constraint(equalTo: captionLabel.firstBaselineAnchor)
-        ])
-
-        var arranged: [NSView] = [topLine]
-        if showEntityName { arranged.append(detailLabel) }
-        arranged.append(bar)
-
-        let stack = NSStackView(views: arranged)
+        captionLabel.toolTip = caption
+        noteLabel.isHidden = note.isEmpty
+        let stack = NSStackView(views: [valueLabel, captionLabel, noteLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = showEntityName ? 4 : 6
+        stack.spacing = 2
+        stack.setCustomSpacing(3, after: valueLabel)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-
-        var constraints: [NSLayoutConstraint] = [
+        NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            topLine.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            bar.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ]
-        if showEntityName {
-            constraints.append(detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor))
-        }
-        NSLayoutConstraint.activate(constraints)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(name: String? = nil, fraction: Double, barColor: NSColor? = nil) {
-        if let name {
-            detailLabel.stringValue = name
-            detailLabel.toolTip = name
-            detailLabel.isHidden = false
-        }
-        valueLabel.stringValue = ListeningErasPresentation.percent(fraction)
-        bar.fraction = fraction
-        if let barColor { bar.fillColor = barColor }
-        let label = name.map { "\($0), \(valueLabel.stringValue)" } ?? valueLabel.stringValue
-        bar.setAccessibilityLabel("\(captionLabel.stringValue), \(label)")
-    }
-}
-
-private final class EraTwoColumnView: NSView {
-    private let left: NSView
-    private let right: NSView
-    private let divider = makeHairline(axis: .vertical, color: EraTone.hairlineSoft)
-    private let threshold: CGFloat
-    private var cachedHeight: CGFloat = 110
-
-    override var isFlipped: Bool { true }
-
-    init(left: NSView, right: NSView, threshold: CGFloat = 520) {
-        self.left = left
-        self.right = right
-        self.threshold = threshold
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        left.translatesAutoresizingMaskIntoConstraints = true
-        right.translatesAutoresizingMaskIntoConstraints = true
-        divider.translatesAutoresizingMaskIntoConstraints = true
-        addSubview(left)
-        addSubview(divider)
-        addSubview(right)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: cachedHeight)
-    }
-
-    override func layout() {
-        super.layout()
-        guard bounds.width > 0 else { return }
-        let showLeft = !left.isHidden
-        let showRight = !right.isHidden
-        guard showLeft || showRight else {
-            if cachedHeight != 0 {
-                cachedHeight = 0
-                invalidateIntrinsicContentSize()
-            }
-            return
-        }
-
-        let newHeight: CGFloat
-        if showLeft && showRight && bounds.width >= threshold {
-            let gap: CGFloat = 32
-            let colW = (bounds.width - gap) / 2
-            left.frame = NSRect(x: 0, y: 0, width: colW, height: max(left.frame.height, 200))
-            let lh = left.fittingSize.height
-            right.frame = NSRect(x: colW + gap, y: 0, width: colW, height: max(right.frame.height, 200))
-            let rh = right.fittingSize.height
-            let maxH = max(lh, rh)
-            left.frame = NSRect(x: 0, y: 0, width: colW, height: lh)
-            right.frame = NSRect(x: colW + gap, y: 0, width: colW, height: rh)
-            divider.isHidden = false
-            divider.frame = NSRect(x: colW + gap / 2, y: 2, width: 1, height: max(12, maxH - 4))
-            newHeight = maxH
-        } else {
-            divider.isHidden = true
-            var y: CGFloat = 0
-            if showLeft {
-                let lh = left.fittingSize.height
-                left.frame = NSRect(x: 0, y: y, width: bounds.width, height: lh)
-                y += lh
-                if showRight { y += 16 }
-            }
-            if showRight {
-                let rh = right.fittingSize.height
-                right.frame = NSRect(x: 0, y: y, width: bounds.width, height: rh)
-                y += rh
-            }
-            newHeight = y
-        }
-
-        if abs(newHeight - cachedHeight) > 0.5 {
-            cachedHeight = newHeight
-            invalidateIntrinsicContentSize()
-        }
-    }
-}
-
-final class EraAttributionCardView: NSView {
-    private let card = EraCardView()
-    private let heading = makeEyebrowLabel("Attribution & exposure")
-    let topArtistRow = EraExposureBarRow(caption: "Top known artist", barColor: InsightPalette.violet, showEntityName: true)
-    let topGenreRow = EraExposureBarRow(caption: "Top known genre", barColor: EraTone.genreBar, showEntityName: true)
-    let unknownArtistRow = EraExposureBarRow(caption: "Unknown artist share", barColor: EraTone.unknownBar, showEntityName: false)
-    let unknownGenreRow = EraExposureBarRow(caption: "Unknown genre share", barColor: EraTone.unknownBar, showEntityName: false)
-    private let leftColumn = NSStackView()
-    private let rightColumn = NSStackView()
-    private let twoColumn: EraTwoColumnView
-    private let metricsDivider = makeHairline()
-    private let metricsFlow = EraFlowView()
-    private(set) var metricPills: [EraPillView] = []
-    private var metricPillsCache: [Int: [EraPillView]] = [:]
-    let emptyLabel = NSTextField(wrappingLabelWithString: "")
-
-    init() {
-        twoColumn = EraTwoColumnView(left: leftColumn, right: rightColumn, threshold: 500)
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        addSubview(card)
-
-        let leftEyebrow = makeEyebrowLabel("Leading exposure")
-        leftColumn.orientation = .vertical
-        leftColumn.alignment = .leading
-        leftColumn.spacing = 12
-        leftColumn.addArrangedSubview(leftEyebrow)
-        leftColumn.addArrangedSubview(topArtistRow)
-        leftColumn.addArrangedSubview(topGenreRow)
-        leftColumn.setCustomSpacing(8, after: leftEyebrow)
-        for v in leftColumn.arrangedSubviews {
-            v.widthAnchor.constraint(equalTo: leftColumn.widthAnchor).isActive = true
-        }
-
-        let rightEyebrow = makeEyebrowLabel("Unattributed share")
-        rightColumn.orientation = .vertical
-        rightColumn.alignment = .leading
-        rightColumn.spacing = 14
-        rightColumn.addArrangedSubview(rightEyebrow)
-        rightColumn.addArrangedSubview(unknownArtistRow)
-        rightColumn.addArrangedSubview(unknownGenreRow)
-        rightColumn.setCustomSpacing(10, after: rightEyebrow)
-        for v in rightColumn.arrangedSubviews {
-            v.widthAnchor.constraint(equalTo: rightColumn.widthAnchor).isActive = true
-        }
-
-        emptyLabel.font = InsightType.system(12.5, .regular)
-        emptyLabel.textColor = EraTone.secondaryInk
-        emptyLabel.maximumNumberOfLines = 0
-        emptyLabel.stringValue = "Attribution and concentration details are not included in this report."
-        emptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        emptyLabel.isHidden = true
-
-        metricsFlow.horizontalSpacing = 8
-        metricsFlow.verticalSpacing = 6
-
-        let stack = NSStackView(views: [heading, twoColumn, emptyLabel, metricsDivider, metricsFlow])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: trailingAnchor),
-            card.topAnchor.constraint(equalTo: topAnchor),
-            card.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -22),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
-
-            heading.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            twoColumn.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            emptyLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            metricsDivider.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            metricsFlow.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(era: ListeningErasReport.Era) {
-        let hasLeft = era.topArtist != nil || era.topGenre != nil
-        let hasRight = era.unknownArtistShare != nil || era.unknownGenreShare != nil
-
-        leftColumn.isHidden = !hasLeft
-        if let artist = era.topArtist {
-            topArtistRow.isHidden = false
-            topArtistRow.update(name: artist.name, fraction: artist.fraction)
-        } else {
-            topArtistRow.isHidden = true
-        }
-        if let genre = era.topGenre {
-            topGenreRow.isHidden = false
-            topGenreRow.update(name: genre.name, fraction: genre.fraction)
-        } else {
-            topGenreRow.isHidden = true
-        }
-
-        rightColumn.isHidden = !hasRight
-        if let unknownArtist = era.unknownArtistShare {
-            unknownArtistRow.isHidden = false
-            unknownArtistRow.update(fraction: unknownArtist)
-        } else {
-            unknownArtistRow.isHidden = true
-        }
-        if let unknownGenre = era.unknownGenreShare {
-            unknownGenreRow.isHidden = false
-            unknownGenreRow.update(fraction: unknownGenre)
-        } else {
-            unknownGenreRow.isHidden = true
-        }
-
-        twoColumn.isHidden = !hasLeft && !hasRight
-        twoColumn.needsLayout = true
-
-        let pills: [EraPillView]
-        if let cached = metricPillsCache[era.index] {
-            pills = cached
-        } else {
-            var built: [EraPillView] = []
-            if let effective = era.effectiveArtists {
-                built.append(makeMetricPill(label: "Effective known artists", value: ListeningErasPresentation.decimal(effective, places: 1)))
-            }
-            if let hhi = era.artistHHI {
-                built.append(makeMetricPill(label: "Artist HHI (known)", value: ListeningErasPresentation.decimal(hhi, places: 3)))
-            }
-            if let top1 = era.topOneArtistShare, era.topArtist == nil || abs(top1 - (era.topArtist?.fraction ?? -1)) > 0.0005 {
-                built.append(makeMetricPill(label: "Top-1 known share", value: ListeningErasPresentation.percent(top1)))
-            }
-            pills = built
-            metricPillsCache[era.index] = built
-        }
-        metricPills = pills
-        metricsFlow.setItems(pills)
-        metricsDivider.isHidden = pills.isEmpty || (!hasLeft && !hasRight)
-        metricsFlow.isHidden = pills.isEmpty
-
-        let hasAny = hasLeft || hasRight || !pills.isEmpty
-        emptyLabel.isHidden = hasAny
-    }
-
-    private func makeMetricPill(label: String, value: String) -> EraPillView {
-        EraPillView(
-            text: "\(label): \(value)",
-            textColor: EraTone.secondaryInk,
-            backgroundColor: EraTone.tileFill,
-            borderColor: EraTone.hairlineSoft,
-            font: InsightType.digits(11.5, .medium),
-            horizontalInset: 10,
-            verticalInset: 4
-        )
-    }
-}
-
-// MARK: - Driver Rows & Card
-
-final class EraDriverRowView: NSView {
-    let directionBadge = EraPillView()
-    let nameLabel = NSTextField(labelWithString: "")
-    let barView = EraDivergingBarView()
-    let deltaLabel = NSTextField(labelWithString: "")
-    let detailLabel = NSTextField(wrappingLabelWithString: "")
-    let isRising: Bool
-    let driverName: String
-    let deltaPP: Double
-
-    init(driver: ListeningErasReport.Driver, isRising: Bool, maxMagnitude: Double) {
-        self.isRising = isRising
-        self.driverName = driver.name
-        self.deltaPP = driver.deltaPP
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        directionBadge.configure(
-            text: isRising ? "Rising" : "Falling",
-            textColor: isRising ? EraTone.risingText : EraTone.fallingText,
-            backgroundColor: isRising ? EraTone.risingFill : EraTone.fallingFill,
-            borderColor: isRising ? EraTone.risingBorder : EraTone.fallingBorder,
-            font: InsightType.system(10, .semibold)
-        )
-        directionBadge.setContentHuggingPriority(.required, for: .horizontal)
-        directionBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        nameLabel.stringValue = driver.name
-        nameLabel.toolTip = driver.name
-        nameLabel.font = InsightType.system(13.5, .semibold)
-        nameLabel.textColor = InsightPalette.graphite
-        nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.maximumNumberOfLines = 1
-        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        barView.delta = driver.deltaPP
-        barView.maxMagnitude = maxMagnitude
-        barView.setAccessibilityLabel("\(driver.name) \(ListeningErasPresentation.signedPoints(driver.deltaPP))")
-        barView.setContentHuggingPriority(.required, for: .horizontal)
-        barView.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        deltaLabel.stringValue = ListeningErasPresentation.signedPoints(driver.deltaPP)
-        deltaLabel.font = InsightType.digits(13, .semibold)
-        deltaLabel.textColor = isRising ? EraTone.risingText : EraTone.fallingText
-        deltaLabel.alignment = .right
-        deltaLabel.setContentHuggingPriority(.required, for: .horizontal)
-        deltaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        deltaLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let topRow = NSView()
-        topRow.translatesAutoresizingMaskIntoConstraints = false
-        topRow.addSubview(directionBadge)
-        topRow.addSubview(nameLabel)
-        topRow.addSubview(barView)
-        topRow.addSubview(deltaLabel)
-
-        detailLabel.attributedStringValue = Self.buildDetailAttributedString(for: driver)
-        detailLabel.maximumNumberOfLines = 0
-        detailLabel.lineBreakMode = .byWordWrapping
-        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        detailLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(topRow)
-        addSubview(detailLabel)
-
-        NSLayoutConstraint.activate([
-            topRow.leadingAnchor.constraint(equalTo: leadingAnchor),
-            topRow.trailingAnchor.constraint(equalTo: trailingAnchor),
-            topRow.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-
-            directionBadge.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
-            directionBadge.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-            directionBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 54),
-            directionBadge.topAnchor.constraint(greaterThanOrEqualTo: topRow.topAnchor),
-            directionBadge.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
-
-            nameLabel.leadingAnchor.constraint(equalTo: directionBadge.trailingAnchor, constant: 10),
-            nameLabel.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: barView.leadingAnchor, constant: -12),
-
-            barView.trailingAnchor.constraint(equalTo: deltaLabel.leadingAnchor, constant: -10),
-            barView.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-            barView.widthAnchor.constraint(equalToConstant: 120),
-            barView.heightAnchor.constraint(equalToConstant: 14),
-
-            deltaLabel.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
-            deltaLabel.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-            deltaLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 74),
-
-            detailLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            detailLabel.topAnchor.constraint(equalTo: topRow.bottomAnchor, constant: 4),
-            detailLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    private static func buildDetailAttributedString(for driver: ListeningErasReport.Driver) -> NSAttributedString {
-        let baseAttrs: [NSAttributedString.Key: Any] = [
-            .font: InsightType.digits(11.5, .regular),
-            .foregroundColor: EraTone.secondaryInk
-        ]
-        let sepAttrs: [NSAttributedString.Key: Any] = [
-            .font: InsightType.system(11.5, .regular),
-            .foregroundColor: EraTone.mutedInk
-        ]
-        let result = NSMutableAttributedString()
-
-        func appendPart(_ text: String, attrs: [NSAttributedString.Key: Any] = baseAttrs) {
-            if result.length > 0 {
-                result.append(NSAttributedString(string: "  ·  ", attributes: sepAttrs))
-            }
-            result.append(NSAttributedString(string: text, attributes: attrs))
-        }
-
-        if let previous = driver.previousPlays, let current = driver.currentPlays {
-            appendPart("plays \(ListeningErasPresentation.groupedInteger(previous)) → \(ListeningErasPresentation.groupedInteger(current))")
-        }
-        if let low = driver.lowPP, let high = driver.highPP {
-            appendPart("95% CI \(ListeningErasPresentation.signedPoints(low)) to \(ListeningErasPresentation.signedPoints(high))")
-        }
-        if let q = driver.qValue {
-            appendPart("q=\(ListeningErasPresentation.decimal(q, places: 3))")
-        }
-        if let consistent = driver.chronologicalSignConsistent {
-            let text = consistent ? "sign check consistent" : "sign check inconsistent"
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: InsightType.system(11.5, consistent ? .regular : .semibold),
-                .foregroundColor: consistent ? EraTone.secondaryInk : EraTone.lowText
-            ]
-            appendPart(text, attrs: attrs)
-        }
-        return result
-    }
-}
-
-final class EraDriversCardView: NSView {
-    private let card = EraCardView()
-    private let heading: NSTextField
-    private let countBadge = EraPillView()
-    private let rowsStack = NSStackView()
-    let emptyLabel = NSTextField(wrappingLabelWithString: "")
-    private let footerDivider = makeHairline()
-    let footerLabel = NSTextField(wrappingLabelWithString: "")
-    private(set) var driverRows: [EraDriverRowView] = []
-    private var driverRowsCache: [Int: [EraDriverRowView]] = [:]
-    private let category: String
-
-    init(title: String, category: String) {
-        self.category = category
-        self.heading = makeEyebrowLabel(title)
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        addSubview(card)
-
-        let headerRow = NSStackView(views: [heading, NSView(), countBadge])
-        headerRow.orientation = .horizontal
-        headerRow.alignment = .centerY
-        headerRow.spacing = 8
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        countBadge.isHidden = true
-
-        rowsStack.orientation = .vertical
-        rowsStack.alignment = .leading
-        rowsStack.spacing = 0
-        rowsStack.translatesAutoresizingMaskIntoConstraints = false
-
-        emptyLabel.font = InsightType.system(12.5, .regular)
-        emptyLabel.textColor = EraTone.secondaryInk
-        emptyLabel.maximumNumberOfLines = 0
-        emptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        footerLabel.font = InsightType.digits(11.5, .medium)
-        footerLabel.textColor = EraTone.mutedInk
-        footerLabel.maximumNumberOfLines = 0
-        footerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        footerLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView(views: [headerRow, rowsStack, emptyLabel, footerDivider, footerLabel])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.setCustomSpacing(4, after: headerRow)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: trailingAnchor),
-            card.topAnchor.constraint(equalTo: topAnchor),
-            card.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -22),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-
-            headerRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            rowsStack.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            emptyLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            footerDivider.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            footerLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(era: ListeningErasReport.Era, family: ListeningErasReport.DriverFamily?) {
-        for view in rowsStack.arrangedSubviews {
-            rowsStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        driverRows = []
-
-        if !era.isDetailed {
-            countBadge.isHidden = true
-            rowsStack.isHidden = true
-            emptyLabel.isHidden = false
-            emptyLabel.stringValue = "Drivers require the full eras.json report."
-            footerDivider.isHidden = true
-            footerLabel.isHidden = true
-            footerLabel.stringValue = ""
-            return
-        }
-
-        if era.isFirstInBlock && era.artists == nil && era.genres == nil {
-            countBadge.isHidden = true
-            rowsStack.isHidden = true
-            emptyLabel.isHidden = false
-            emptyLabel.stringValue = "First era in its coverage block; no prior era to compare."
-            footerDivider.isHidden = true
-            footerLabel.isHidden = true
-            footerLabel.stringValue = ""
-            return
-        }
-
-        guard let family else {
-            countBadge.isHidden = true
-            rowsStack.isHidden = true
-            emptyLabel.isHidden = false
-            emptyLabel.stringValue = "\(category) drivers not reported in this file."
-            footerDivider.isHidden = true
-            footerLabel.isHidden = true
-            footerLabel.stringValue = ""
-            return
-        }
-
-        let built: [EraDriverRowView]
-        if let cached = driverRowsCache[era.index] {
-            built = cached
-        } else {
-            let maxMag = max(family.maxAbsDeltaPP, 0.01)
-            var rows: [EraDriverRowView] = []
-            for row in family.rising {
-                rows.append(EraDriverRowView(driver: row, isRising: true, maxMagnitude: maxMag))
-            }
-            for row in family.falling {
-                rows.append(EraDriverRowView(driver: row, isRising: false, maxMagnitude: maxMag))
-            }
-            built = rows
-            driverRowsCache[era.index] = rows
-        }
-        driverRows = built
-
-        if built.isEmpty {
-            countBadge.isHidden = true
-            rowsStack.isHidden = true
-            emptyLabel.isHidden = false
-            emptyLabel.stringValue = "No \(category.lowercased()) changes above the materiality threshold reported."
-        } else {
-            var countParts: [String] = []
-            if !family.rising.isEmpty { countParts.append("\(family.rising.count) rising") }
-            if !family.falling.isEmpty { countParts.append("\(family.falling.count) falling") }
-            countBadge.configure(
-                text: countParts.joined(separator: " · "),
-                textColor: EraTone.secondaryInk,
-                backgroundColor: EraTone.tileFill,
-                borderColor: EraTone.hairlineSoft,
-                font: InsightType.digits(10.5, .medium)
-            )
-            countBadge.isHidden = false
-
-            emptyLabel.isHidden = true
-            rowsStack.isHidden = false
-            for (index, rowView) in built.enumerated() {
-                rowsStack.addArrangedSubview(rowView)
-                rowView.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
-                if index < built.count - 1 {
-                    let sep = makeHairline(color: EraTone.hairlineSoft)
-                    rowsStack.addArrangedSubview(sep)
-                    sep.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
-                }
-            }
-        }
-
-        var footerParts: [String] = []
-        if let unknown = family.unknownShareDeltaPP {
-            footerParts.append("Unknown share change: \(ListeningErasPresentation.signedPoints(unknown))")
-        }
-        if let tested = family.candidatesTested, let significant = family.significantCount {
-            footerParts.append("Candidates tested: \(tested) · q ≤ 0.1: \(significant)")
-        } else if let tested = family.candidatesTested {
-            footerParts.append("Candidates tested: \(tested)")
-        }
-        if let minDelta = family.minAbsoluteDeltaPP {
-            footerParts.append("Threshold: ≥ \(ListeningErasPresentation.decimal(minDelta, places: 1)) pp")
-        }
-        if footerParts.isEmpty {
-            footerDivider.isHidden = true
-            footerLabel.isHidden = true
-            footerLabel.stringValue = ""
-        } else {
-            footerDivider.isHidden = false
-            footerLabel.isHidden = false
-            footerLabel.stringValue = footerParts.joined(separator: "  ·  ")
-        }
-    }
-
-}
-
-// MARK: - Boundary Evidence & Uncertainty Card
-
-final class EraMetricTileView: NSView {
-    let caption: String
-    let valueLabel = NSTextField(labelWithString: "")
-    let bar: EraProgressBarView
-
-    init(caption: String, valueText: String, fraction: Double, barColor: NSColor) {
-        self.caption = caption
-        self.bar = EraProgressBarView(height: 5, fillColor: barColor, trackColor: EraTone.meterTrack)
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.borderWidth = 0.75
-        layer?.cornerRadius = 11
-        layer?.cornerCurve = .continuous
-        translatesAutoresizingMaskIntoConstraints = false
-        refreshAppearance()
-
-        let captionLabel = makeEyebrowLabel(caption)
-        valueLabel.stringValue = valueText
-        valueLabel.font = InsightType.digits(18, .semibold)
-        valueLabel.textColor = InsightPalette.graphite
-        valueLabel.lineBreakMode = .byTruncatingTail
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        bar.fraction = fraction
-        bar.setAccessibilityLabel("\(caption), \(valueText)")
-
-        let stack = NSStackView(views: [captionLabel, valueLabel, bar])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        stack.setCustomSpacing(7, after: valueLabel)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 13),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -13),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 11),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -11),
+            valueLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
             captionLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
-            bar.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            noteLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor)
         ])
-        setAccessibilityLabel("\(caption), \(valueText)")
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        updateAccessibility(caption: caption, value: value, note: note)
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    func refreshAppearance() {
-        setLayerBackground(EraTone.tileFill)
-        setLayerBorder(EraTone.hairlineSoft)
-        valueLabel.textColor = InsightPalette.graphite
+
+    func update(value: String, note: String = "", caption: String? = nil) {
+        let resolvedCaption = caption ?? captionText
+        valueLabel.stringValue = value
+        captionLabel.stringValue = resolvedCaption
+        noteLabel.stringValue = note
+        noteLabel.isHidden = note.isEmpty
+        updateAccessibility(caption: resolvedCaption, value: value, note: note)
     }
 
+    private func updateAccessibility(caption: String, value: String, note: String) {
+        let base = "\(caption): \(value)"
+        setAccessibilityLabel(note.isEmpty ? base : "\(base), \(note)")
+    }
 }
 
-private final class EraResponsiveGridView: NSView {
+/// Responsive flat grid for readouts or key/value rows. No boxes, just spacing.
+final class EraResponsiveGridView: NSView {
     private var items: [NSView] = []
-    private var maxColumns: Int
-    private var minColumnWidth: CGFloat
-    private var hSpacing: CGFloat
-    private var vSpacing: CGFloat
+    private let maxColumns: Int
+    private let minColumnWidth: CGFloat
+    private let hSpacing: CGFloat
+    private let vSpacing: CGFloat
     private var cachedHeight: CGFloat = 0
 
     override var isFlipped: Bool { true }
 
-    init(maxColumns: Int, minColumnWidth: CGFloat, hSpacing: CGFloat = 10, vSpacing: CGFloat = 10) {
+    init(maxColumns: Int, minColumnWidth: CGFloat, hSpacing: CGFloat = 22, vSpacing: CGFloat = 16) {
         self.maxColumns = maxColumns
         self.minColumnWidth = minColumnWidth
         self.hSpacing = hSpacing
@@ -2241,9 +99,7 @@ private final class EraResponsiveGridView: NSView {
 
     override func layout() {
         super.layout()
-        if bounds.width > 0 {
-            layoutItems(forWidth: bounds.width)
-        }
+        if bounds.width > 0 { layoutItems(forWidth: bounds.width) }
     }
 
     private func layoutItems(forWidth width: CGFloat) {
@@ -2259,14 +115,13 @@ private final class EraResponsiveGridView: NSView {
         if possibleCols >= maxColumns {
             cols = maxColumns
         } else if possibleCols >= 2 {
-            cols = 2
+            cols = possibleCols == 3 && maxColumns >= 4 ? 2 : possibleCols
         } else {
             cols = 1
         }
         let effectiveCols = min(cols, items.count)
-        let colW = max(60, (width - CGFloat(effectiveCols - 1) * hSpacing) / CGFloat(effectiveCols))
+        let colW = max(40, (width - CGFloat(effectiveCols - 1) * hSpacing) / CGFloat(effectiveCols))
         let rows = (items.count + effectiveCols - 1) / effectiveCols
-
         var y: CGFloat = 0
         for row in 0..<rows {
             var rowH: CGFloat = 0
@@ -2274,8 +129,10 @@ private final class EraResponsiveGridView: NSView {
                 let idx = row * effectiveCols + col
                 guard idx < items.count else { continue }
                 let item = items[idx]
-                rowH = max(rowH, item.fittingSize.height)
+                item.frame = NSRect(x: CGFloat(col) * (colW + hSpacing), y: y, width: colW, height: 24)
+                rowH = max(rowH, ceil(item.fittingSize.height))
             }
+            rowH = max(rowH, 20)
             for col in 0..<effectiveCols {
                 let idx = row * effectiveCols + col
                 guard idx < items.count else { continue }
@@ -2283,7 +140,6 @@ private final class EraResponsiveGridView: NSView {
             }
             y += rowH + (row < rows - 1 ? vSpacing : 0)
         }
-
         if abs(y - cachedHeight) > 0.5 {
             cachedHeight = y
             invalidateIntrinsicContentSize()
@@ -2291,586 +147,1256 @@ private final class EraResponsiveGridView: NSView {
     }
 }
 
-final class EraIntervalRowView: NSView {
-    let nameLabel = NSTextField(labelWithString: "")
-    let rangeLabel = NSTextField(labelWithString: "")
-    let metricKey: String
+/// Wrapping row of quiet inline facts, used in the masthead.
+final class EraFlowView: NSView {
+    var horizontalSpacing: CGFloat = 22
+    var verticalSpacing: CGFloat = 7
+    private var cachedHeight: CGFloat = 0
+    private var items: [NSView] = []
+    private var placements: [(leading: NSLayoutConstraint, top: NSLayoutConstraint, maxWidth: NSLayoutConstraint)] = []
 
-    init(interval: ListeningErasReport.DisplayInterval) {
-        self.metricKey = interval.key
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.borderWidth = 0.75
-        layer?.cornerRadius = 8
-        layer?.cornerCurve = .continuous
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
-        refreshAppearance()
-
-        nameLabel.stringValue = interval.label
-        nameLabel.font = InsightType.system(11.5, .medium)
-        nameLabel.textColor = EraTone.secondaryInk
-        nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        rangeLabel.stringValue = ListeningErasPresentation.intervalRange(interval)
-        rangeLabel.font = InsightType.digits(11.5, .semibold)
-        rangeLabel.textColor = InsightPalette.graphite
-        rangeLabel.alignment = .right
-        rangeLabel.setContentHuggingPriority(.required, for: .horizontal)
-        rangeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        rangeLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(nameLabel)
-        addSubview(rangeLabel)
-        NSLayoutConstraint.activate([
-            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            nameLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            nameLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: rangeLabel.leadingAnchor, constant: -10),
-            rangeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            rangeLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    func refreshAppearance() {
-        setLayerBackground(EraTone.tileFill)
-        setLayerBorder(EraTone.hairlineSoft)
-        nameLabel.textColor = EraTone.secondaryInk
-        rangeLabel.textColor = InsightPalette.graphite
+
+    func setItems(_ views: [NSView]) {
+        if views.count == items.count, zip(views, items).allSatisfy({ $0 === $1 }) { return }
+        for existing in items { existing.removeFromSuperview() }
+        items = views
+        placements = []
+        for view in views {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            let leading = view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 0)
+            let top = view.topAnchor.constraint(equalTo: topAnchor, constant: 0)
+            let maxWidth = view.widthAnchor.constraint(lessThanOrEqualToConstant: 600)
+            NSLayoutConstraint.activate([leading, top, maxWidth])
+            placements.append((leading, top, maxWidth))
+        }
+        needsLayout = true
+        layoutItems(forWidth: bounds.width > 0 ? bounds.width : 600)
     }
 
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: cachedHeight)
+    }
+
+    override func layout() {
+        super.layout()
+        if bounds.width > 0 { layoutItems(forWidth: bounds.width) }
+    }
+
+    private func layoutItems(forWidth maxWidth: CGFloat) {
+        let usable = max(40, maxWidth)
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for (index, item) in items.enumerated() where index < placements.count {
+            let placement = placements[index]
+            placement.maxWidth.constant = usable
+            var size = item.fittingSize
+            if size.width <= 0 || size.height <= 0 { size = item.intrinsicContentSize }
+            let itemWidth = min(max(0, ceil(size.width)), usable)
+            let itemHeight = max(16, ceil(size.height))
+            if x > 0 && x + itemWidth > usable {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            placement.leading.constant = x
+            placement.top.constant = y
+            x += itemWidth + horizontalSpacing
+            rowHeight = max(rowHeight, itemHeight)
+        }
+        let total = items.isEmpty ? 0 : y + rowHeight
+        if abs(total - cachedHeight) > 0.5 {
+            cachedHeight = total
+            invalidateIntrinsicContentSize()
+        }
+    }
 }
 
-final class EraBoundaryUncertaintyCardView: NSView {
-    private let card = EraCardView()
-    private let boundaryHeading = makeEyebrowLabel("Boundary evidence")
-    private let tilesGrid = EraResponsiveGridView(maxColumns: 4, minColumnWidth: 128, hSpacing: 10, vSpacing: 10)
-    private let calloutBox = NSView()
-    let calloutLabel = NSTextField(wrappingLabelWithString: "")
-    private let sectionDivider = makeHairline()
-    private let uncertaintyHeading = makeEyebrowLabel("Uncertainty & confidence basis")
-    private let basisCaption = NSTextField(labelWithString: "Confidence basis")
-    private let basisFlow = EraFlowView()
-    private let intervalsCaption = NSTextField(labelWithString: "95% week-block bootstrap intervals")
-    private let intervalsGrid = EraResponsiveGridView(maxColumns: 2, minColumnWidth: 230, hSpacing: 10, vSpacing: 8)
-    let uncertaintyEmptyLabel = NSTextField(wrappingLabelWithString: "")
+/// Two columns at wide widths, stacked at narrow widths, with an optional
+/// hairline divider. Uses fitting heights so wrapping text never clips.
+final class EraColumnsView: NSView {
+    private let left: NSView
+    private let right: NSView
+    private let rule = HairlineView(axis: .vertical, color: EraPalette.hairline)
+    private let threshold: CGFloat
+    private let gap: CGFloat
+    private let showsDivider: Bool
+    private var cachedHeight: CGFloat = 0
 
-    private(set) var metricTiles: [EraMetricTileView] = []
-    private(set) var basisChips: [EraPillView] = []
-    private(set) var intervalRows: [EraIntervalRowView] = []
-    private struct CachedEraContent {
-        let tiles: [EraMetricTileView]
-        let chips: [EraPillView]
-        let rows: [EraIntervalRowView]
-    }
-    private var contentCache: [Int: CachedEraContent] = [:]
+    override var isFlipped: Bool { true }
 
-    init() {
+    init(left: NSView, right: NSView, threshold: CGFloat = 560, gap: CGFloat = 36, showsDivider: Bool = false) {
+        self.left = left
+        self.right = right
+        self.threshold = threshold
+        self.gap = gap
+        self.showsDivider = showsDivider
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        addSubview(card)
+        // Columns are frame-managed by this container; disable Auto Layout ownership.
+        left.translatesAutoresizingMaskIntoConstraints = true
+        right.translatesAutoresizingMaskIntoConstraints = true
+        rule.translatesAutoresizingMaskIntoConstraints = true
+        addSubview(left)
+        addSubview(rule)
+        addSubview(right)
+    }
 
-        calloutBox.wantsLayer = true
-        calloutBox.layer?.borderWidth = 0.75
-        calloutBox.layer?.cornerRadius = 10
-        calloutBox.layer?.cornerCurve = .continuous
-        calloutBox.translatesAutoresizingMaskIntoConstraints = false
-        calloutBox.setLayerBackground(EraTone.tileFill)
-        calloutBox.setLayerBorder(EraTone.hairlineSoft)
+    required init?(coder: NSCoder) { fatalError() }
 
-        let infoIcon = NSImageView()
-        infoIcon.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
-        infoIcon.contentTintColor = EraTone.mutedInk
-        infoIcon.symbolConfiguration = .init(pointSize: 12, weight: .medium)
-        infoIcon.translatesAutoresizingMaskIntoConstraints = false
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: cachedHeight)
+    }
 
-        calloutLabel.font = InsightType.system(12, .regular)
-        calloutLabel.textColor = EraTone.secondaryInk
-        calloutLabel.maximumNumberOfLines = 0
-        calloutLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        calloutLabel.translatesAutoresizingMaskIntoConstraints = false
+    /// Resolves a wrapping stack's real height at a fixed column width.
+    private func measuredHeight(of view: NSView, width: CGFloat) -> CGFloat {
+        view.frame = NSRect(x: 0, y: 0, width: width, height: max(view.frame.height, 20))
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        let fitted = view.fittingSize.height
+        if let grid = view as? EraResponsiveGridView {
+            return ceil(max(fitted, grid.fittingSize.height, 18))
+        }
+        return ceil(max(fitted, 18))
+    }
 
-        calloutBox.addSubview(infoIcon)
-        calloutBox.addSubview(calloutLabel)
-        NSLayoutConstraint.activate([
-            infoIcon.leadingAnchor.constraint(equalTo: calloutBox.leadingAnchor, constant: 12),
-            infoIcon.topAnchor.constraint(equalTo: calloutBox.topAnchor, constant: 11),
-            infoIcon.widthAnchor.constraint(equalToConstant: 14),
-            infoIcon.heightAnchor.constraint(equalToConstant: 14),
-            calloutLabel.leadingAnchor.constraint(equalTo: infoIcon.trailingAnchor, constant: 8),
-            calloutLabel.trailingAnchor.constraint(equalTo: calloutBox.trailingAnchor, constant: -12),
-            calloutLabel.topAnchor.constraint(equalTo: calloutBox.topAnchor, constant: 10),
-            calloutLabel.bottomAnchor.constraint(equalTo: calloutBox.bottomAnchor, constant: -10)
-        ])
+    override func layout() {
+        super.layout()
+        guard bounds.width > 0 else { return }
+        let showLeft = !left.isHidden
+        let showRight = !right.isHidden
+        guard showLeft || showRight else {
+            if cachedHeight != 0 {
+                cachedHeight = 0
+                invalidateIntrinsicContentSize()
+            }
+            return
+        }
+        rule.isHidden = true
+        let newHeight: CGFloat
+        if showLeft && showRight && bounds.width >= threshold {
+            let colW = (bounds.width - gap) / 2
+            let lh = measuredHeight(of: left, width: colW)
+            let rh = measuredHeight(of: right, width: colW)
+            left.frame = NSRect(x: 0, y: 0, width: colW, height: lh)
+            right.frame = NSRect(x: colW + gap, y: 0, width: colW, height: rh)
+            left.layoutSubtreeIfNeeded()
+            right.layoutSubtreeIfNeeded()
+            if showsDivider {
+                rule.isHidden = false
+                rule.frame = NSRect(x: colW + gap / 2, y: 2, width: 1, height: max(12, max(lh, rh) - 4))
+            }
+            newHeight = max(lh, rh)
+        } else {
+            var y: CGFloat = 0
+            if showLeft {
+                let lh = measuredHeight(of: left, width: bounds.width)
+                left.frame = NSRect(x: 0, y: y, width: bounds.width, height: lh)
+                left.layoutSubtreeIfNeeded()
+                y += lh
+                if showRight { y += gap * 0.72 }
+            }
+            if showRight {
+                let rh = measuredHeight(of: right, width: bounds.width)
+                right.frame = NSRect(x: 0, y: y, width: bounds.width, height: rh)
+                right.layoutSubtreeIfNeeded()
+                y += rh
+            }
+            newHeight = y
+        }
+        if abs(newHeight - cachedHeight) > 0.5 {
+            cachedHeight = newHeight
+            invalidateIntrinsicContentSize()
+        }
+    }
+}
 
-        basisCaption.font = InsightType.system(11.5, .medium)
-        basisCaption.textColor = EraTone.mutedInk
-        basisCaption.translatesAutoresizingMaskIntoConstraints = false
+// MARK: - Masthead
 
-        basisFlow.horizontalSpacing = 6
-        basisFlow.verticalSpacing = 6
+final class EraMastheadView: NSView {
+    let titleLabel = eraLabel("Listening eras", font: EraType.display(40, .semibold), color: EraPalette.paper)
+    let subtitleLabel: NSTextField
+    let factsFlow = EraFlowView()
+    let bottomRule = eraRule()
 
-        intervalsCaption.font = InsightType.system(11.5, .medium)
-        intervalsCaption.textColor = EraTone.mutedInk
-        intervalsCaption.translatesAutoresizingMaskIntoConstraints = false
+    init(report: ListeningErasReport) {
+        subtitleLabel = eraLabel(Self.subtitle(for: report), font: EraType.text(15, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.lineBreakStrategy = .standard
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        uncertaintyEmptyLabel.font = InsightType.system(12.5, .regular)
-        uncertaintyEmptyLabel.textColor = EraTone.secondaryInk
-        uncertaintyEmptyLabel.maximumNumberOfLines = 0
-        uncertaintyEmptyLabel.stringValue = "No confidence basis or bootstrap intervals reported in this file."
-        uncertaintyEmptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        uncertaintyEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        factsFlow.setItems(Self.factLabels(for: report))
 
-        let stack = NSStackView(views: [
-            boundaryHeading,
-            tilesGrid,
-            calloutBox,
-            sectionDivider,
-            uncertaintyHeading,
-            basisCaption,
-            basisFlow,
-            intervalsCaption,
-            intervalsGrid,
-            uncertaintyEmptyLabel
-        ])
+        let stack = NSStackView(views: [titleLabel, subtitleLabel, factsFlow, bottomRule])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
-        stack.setCustomSpacing(16, after: tilesGrid)
-        stack.setCustomSpacing(16, after: calloutBox)
-        stack.setCustomSpacing(14, after: sectionDivider)
-        stack.setCustomSpacing(6, after: basisCaption)
-        stack.setCustomSpacing(14, after: basisFlow)
-        stack.setCustomSpacing(6, after: intervalsCaption)
+        stack.setCustomSpacing(2, after: titleLabel)
+        stack.setCustomSpacing(18, after: subtitleLabel)
+        stack.setCustomSpacing(20, after: factsFlow)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            titleLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+            subtitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 640),
+            subtitleLabel.leadingAnchor.constraint(equalTo: stack.leadingAnchor),
+            factsFlow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            bottomRule.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Listening eras overview")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    static func subtitle(for report: ListeningErasReport) -> String {
+        guard !report.eras.isEmpty else {
+            return "A reading of where your artist mix shifted over time, written from the eras report beside your dashboard."
+        }
+        let eras = report.eras.count
+        let eraText = eras == 1 ? "one era" : "\(eras) eras"
+        if let observed = report.observedWeeks, observed > 0 {
+            let weeks = ListeningErasPresentation.weekCount(observed)
+            return "How your listening changed across \(weeks), cut into \(eraText) where the artist mix shifted."
+        }
+        return "How your listening changed over time, cut into \(eraText) where the artist mix shifted."
+    }
+
+    static func factLabels(for report: ListeningErasReport) -> [NSTextField] {
+        var texts: [String] = []
+        if !report.eras.isEmpty {
+            let count = report.eras.count
+            texts.append(count == 1 ? "1 era" : "\(count) eras")
+        }
+        if let observed = report.observedWeeks, let supported = report.supportedWeeks, observed > 0 {
+            texts.append("\(supported) of \(observed) weeks supported")
+        }
+        if !report.eras.isEmpty {
+            if report.gaps.isEmpty {
+                texts.append("No gaps between eras")
+            } else {
+                let days = report.gaps.reduce(0) { $0 + $1.dayCount }
+                let count = report.gaps.count
+                texts.append("\(count) \(count == 1 ? "gap" : "gaps"), \(ListeningErasPresentation.dayCount(days)) unobserved")
+            }
+        }
+        if !report.suppressedBlocks.isEmpty {
+            let count = report.suppressedBlocks.count
+            texts.append(count == 1 ? "1 sparse block left unmodeled" : "\(count) sparse blocks left unmodeled")
+        }
+        return texts.map { text in
+            let label = eraLabel(text, font: EraType.text(13, .medium), color: EraPalette.ash)
+            label.lineBreakMode = .byClipping
+            return label
+        }
+    }
+
+    func refreshAppearance() {
+        titleLabel.textColor = EraPalette.paper
+        subtitleLabel.textColor = EraPalette.ash
+    }
+}
+
+// MARK: - Charts & rows
+
+/// Flat key/value row for bootstrap ranges.
+final class EraIntervalRowView: NSView {
+    let nameLabel = eraLabel("", font: EraType.text(12.5, .regular), color: EraPalette.ash)
+    let rangeLabel = eraLabel("", font: EraType.figures(12.5, .semibold), color: EraPalette.paper)
+    let metricKey: String
+
+    init(interval: ListeningErasReport.DisplayInterval) {
+        metricKey = interval.key
+        super.init(frame: .zero)
+        nameLabel.stringValue = interval.label
+        rangeLabel.stringValue = ListeningErasPresentation.intervalRange(interval)
+        rangeLabel.alignment = .right
+        rangeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rangeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addSubview(nameLabel)
+        addSubview(rangeLabel)
+        NSLayoutConstraint.activate([
+            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            nameLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: rangeLabel.leadingAnchor, constant: -10),
+            rangeLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rangeLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor)
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("\(interval.label): \(rangeLabel.stringValue)")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        nameLabel.textColor = EraPalette.ash
+        rangeLabel.textColor = EraPalette.paper
+    }
+}
+
+/// One driver row: name + point change, centered diverging bar with 95%
+/// confidence whisker, then a quiet plain-language detail line.
+final class EraDriverRowView: NSView {
+    let nameLabel = eraLabel("", font: EraType.text(13.5, .semibold), color: EraPalette.paper)
+    let deltaLabel = eraLabel("", font: EraType.figures(13, .semibold), color: EraPalette.mint)
+    let plotView = EraDriverPlotView()
+    let detailLabel: NSTextField
+    let isRising: Bool
+    let driverName: String
+    let deltaPP: Double
+
+    init(driver: ListeningErasReport.Driver, isRising: Bool, maxMagnitude: Double) {
+        self.isRising = isRising
+        self.driverName = driver.name
+        self.deltaPP = driver.deltaPP
+        detailLabel = eraLabel(Self.detailText(for: driver), font: EraType.text(12, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        nameLabel.stringValue = driver.name
+        nameLabel.toolTip = driver.name
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        deltaLabel.stringValue = String(format: "%+.1f points", driver.deltaPP)
+        deltaLabel.textColor = isRising ? EraPalette.mint : EraPalette.coral
+        deltaLabel.alignment = .right
+        deltaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        deltaLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        plotView.delta = driver.deltaPP
+        plotView.low = driver.lowPP
+        plotView.high = driver.highPP
+        plotView.maxMagnitude = max(maxMagnitude, 0.01)
+        var plotLabel = "\(driver.name): \(isRising ? "rose" : "fell") \(String(format: "%.1f", abs(driver.deltaPP))) points"
+        if let low = driver.lowPP, let high = driver.highPP {
+            plotLabel += ", 95% interval \(ListeningErasPresentation.signedNumber(low)) to \(ListeningErasPresentation.signedNumber(high)) points"
+        }
+        plotView.setAccessibilityLabel(plotLabel)
+        plotView.setAccessibilityValue(ListeningErasPresentation.signedPoints(driver.deltaPP))
+
+        let topRow = NSView()
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+        topRow.addSubview(nameLabel)
+        topRow.addSubview(deltaLabel)
+        addSubview(topRow)
+        addSubview(plotView)
+        addSubview(detailLabel)
 
         NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: trailingAnchor),
-            card.topAnchor.constraint(equalTo: topAnchor),
-            card.bottomAnchor.constraint(equalTo: bottomAnchor),
+            nameLabel.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
+            nameLabel.topAnchor.constraint(equalTo: topRow.topAnchor),
+            nameLabel.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: deltaLabel.leadingAnchor, constant: -12),
+            deltaLabel.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            deltaLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
 
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -22),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
+            topRow.leadingAnchor.constraint(equalTo: leadingAnchor),
+            topRow.trailingAnchor.constraint(equalTo: trailingAnchor),
+            topRow.topAnchor.constraint(equalTo: topAnchor),
 
-            boundaryHeading.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            tilesGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            calloutBox.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            sectionDivider.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            uncertaintyHeading.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            basisFlow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            intervalsGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            uncertaintyEmptyLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            plotView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            plotView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            plotView.topAnchor.constraint(equalTo: topRow.bottomAnchor, constant: 5),
+            plotView.heightAnchor.constraint(equalToConstant: 20),
+
+            detailLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            detailLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            detailLabel.topAnchor.constraint(equalTo: plotView.bottomAnchor, constant: 4),
+            detailLabel.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(era: ListeningErasReport.Era) {
-        // Boundary evidence section
-        let tiles: [EraMetricTileView]
-        let chips: [EraPillView]
-        let rows: [EraIntervalRowView]
-        if let cached = contentCache[era.index] {
-            tiles = cached.tiles
-            chips = cached.chips
-            rows = cached.rows
-        } else {
-            var builtTiles: [EraMetricTileView] = []
-            if era.isDetailed && !era.isFirstInBlock, let boundary = era.boundary {
-                if let artist = boundary.hellingerArtist {
-                    builtTiles.append(EraMetricTileView(
-                        caption: "Hellinger artist",
-                        valueText: ListeningErasPresentation.decimal(artist, places: 4),
-                        fraction: artist,
-                        barColor: InsightPalette.violet
-                    ))
-                }
-                if let genre = boundary.hellingerGenre {
-                    builtTiles.append(EraMetricTileView(
-                        caption: "Hellinger genre",
-                        valueText: ListeningErasPresentation.decimal(genre, places: 4),
-                        fraction: genre,
-                        barColor: EraTone.genreBar
-                    ))
-                }
-                if let exact = boundary.recoveryExact {
-                    builtTiles.append(EraMetricTileView(
-                        caption: "Exact recovery",
-                        valueText: ListeningErasPresentation.percent(exact),
-                        fraction: exact,
-                        barColor: EraTone.tealBar
-                    ))
-                }
-                if let near = boundary.recoveryNear {
-                    builtTiles.append(EraMetricTileView(
-                        caption: "Within 1 week",
-                        valueText: ListeningErasPresentation.percent(near),
-                        fraction: near,
-                        barColor: EraTone.risingBar
-                    ))
-                }
-            }
-            tiles = builtTiles
-            chips = era.confidenceReasons.map { reason -> EraPillView in
-                let lower = reason.lowercased()
-                let (text, bg, border, dot): (NSColor, NSColor, NSColor, NSColor?)
-                if lower.hasSuffix("=yes") || lower.hasSuffix("=true") || lower.hasSuffix("=pass") {
-                    (text, bg, border, dot) = (EraTone.risingText, EraTone.risingFill, EraTone.risingBorder, EraTone.risingBar)
-                } else if lower.hasSuffix("=no") || lower.hasSuffix("=false") || lower.hasSuffix("=fail") {
-                    (text, bg, border, dot) = (EraTone.lowText, EraTone.lowFill, EraTone.lowBorder, EraTone.lowStripe)
-                } else {
-                    (text, bg, border, dot) = (EraTone.secondaryInk, EraTone.tileFill, EraTone.hairlineSoft, nil)
-                }
-                return EraPillView(
-                    text: reason,
-                    textColor: text,
-                    backgroundColor: bg,
-                    borderColor: border,
-                    dotColor: dot,
-                    font: InsightType.digits(11, .medium),
-                    horizontalInset: 9,
-                    verticalInset: 3.5
-                )
-            }
-            rows = ListeningErasReport.orderedIntervals(for: era).map { EraIntervalRowView(interval: $0) }
-            contentCache[era.index] = CachedEraContent(tiles: tiles, chips: chips, rows: rows)
+    static func detailText(for driver: ListeningErasReport.Driver) -> String {
+        var parts: [String] = []
+        if let previous = driver.previousPlays, let current = driver.currentPlays {
+            parts.append("Plays \(ListeningErasPresentation.groupedInteger(previous)) → \(ListeningErasPresentation.groupedInteger(current)).")
         }
-        metricTiles = tiles
-        tilesGrid.setItems(tiles)
-        if tiles.isEmpty {
-            tilesGrid.isHidden = true
-            calloutBox.isHidden = false
-            calloutLabel.stringValue = ListeningErasPresentation.boundary(for: era)
-        } else {
-            tilesGrid.isHidden = false
-            calloutBox.isHidden = true
-            if !calloutLabel.stringValue.isEmpty { calloutLabel.stringValue = "" }
+        if let low = driver.lowPP, let high = driver.highPP {
+            parts.append("95% interval \(ListeningErasPresentation.signedNumber(low)) to \(ListeningErasPresentation.signedNumber(high)) points.")
         }
-
-        basisChips = chips
-        basisFlow.setItems(chips)
-        let hasBasis = !chips.isEmpty
-        basisCaption.isHidden = !hasBasis
-        basisFlow.isHidden = !hasBasis
-
-        // Bootstrap intervals
-        intervalRows = rows
-        intervalsGrid.setItems(rows)
-        let hasIntervals = !rows.isEmpty
-        intervalsCaption.isHidden = !hasIntervals
-        intervalsGrid.isHidden = !hasIntervals
-
-        uncertaintyEmptyLabel.isHidden = hasBasis || hasIntervals
+        if let q = driver.qValue {
+            parts.append("q \(ListeningErasPresentation.decimal(q, places: 3)).")
+        }
+        if let consistent = driver.chronologicalSignConsistent, !consistent {
+            parts.append("The weekly sign check disagreed with this direction.")
+        }
+        return parts.joined(separator: " ")
     }
+
     func refreshAppearance() {
-        calloutBox.setLayerBackground(EraTone.tileFill)
-        calloutBox.setLayerBorder(EraTone.hairlineSoft)
+        nameLabel.textColor = EraPalette.paper
+        deltaLabel.textColor = isRising ? EraPalette.mint : EraPalette.coral
+        detailLabel.textColor = EraPalette.ash
     }
-
 }
 
-// MARK: - Representative Tracks Card
+final class EraDriverColumnView: NSView {
+    private let heading: String
+    let countLabel: NSTextField
+    let rowsStack = NSStackView()
+    let footerLabel: NSTextField
+    let emptyLabel: NSTextField
+    private(set) var driverRows: [EraDriverRowView] = []
+    private var cachedRows: [Int: [EraDriverRowView]] = [:]
 
-final class EraTrackRowView: NSView {
-    let referenceLabel = NSTextField(labelWithString: "")
-    let artistLabel = NSTextField(labelWithString: "")
-    let statsLabel = NSTextField(labelWithString: "")
-
-    init(index: Int, track: ListeningErasReport.Track) {
+    init(title: String) {
+        self.heading = title
+        countLabel = eraLabel("", font: EraType.text(12.5, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        footerLabel = eraLabel("", font: EraType.text(12, .regular), color: EraPalette.ashDim, lines: 0, breakMode: .byWordWrapping)
+        emptyLabel = eraLabel("", font: EraType.text(13, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
         super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
+        translatesAutoresizingMaskIntoConstraints = true
 
-        let rankLabel = NSTextField(labelWithString: "\(index + 1)")
-        rankLabel.font = InsightType.digits(11.5, .medium)
-        rankLabel.textColor = EraTone.mutedInk
-        rankLabel.alignment = .right
-        rankLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        referenceLabel.stringValue = track.reference
-        referenceLabel.toolTip = track.reference
-        referenceLabel.font = InsightType.system(12.5, .semibold)
-        referenceLabel.textColor = InsightPalette.graphite
-        referenceLabel.lineBreakMode = .byTruncatingMiddle
-        referenceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        referenceLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        artistLabel.stringValue = track.linkedArtist ?? ""
-        artistLabel.toolTip = track.linkedArtist
-        artistLabel.font = InsightType.system(11.5, .regular)
-        artistLabel.textColor = EraTone.secondaryInk
-        artistLabel.lineBreakMode = .byTruncatingTail
-        artistLabel.isHidden = track.linkedArtist == nil
-        artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        artistLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        var metaParts: [String] = []
-        if let plays = track.plays { metaParts.append("\(ListeningErasPresentation.groupedInteger(plays)) plays") }
-        if let duration = track.durationMs {
-            metaParts.append(FormatSupport.formatDuration(milliseconds: duration))
-        }
-        statsLabel.stringValue = metaParts.joined(separator: " · ")
-        statsLabel.font = InsightType.digits(11.5, .medium)
-        statsLabel.textColor = EraTone.secondaryInk
-        statsLabel.alignment = .right
-        statsLabel.setContentHuggingPriority(.required, for: .horizontal)
-        statsLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        statsLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let textStack = NSStackView(views: artistLabel.isHidden ? [referenceLabel] : [referenceLabel, artistLabel])
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 1
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(rankLabel)
-        addSubview(textStack)
-        addSubview(statsLabel)
-
-        var constraints: [NSLayoutConstraint] = [
-            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            rankLabel.widthAnchor.constraint(equalToConstant: 20),
-            rankLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            textStack.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 10),
-            textStack.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            textStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: statsLabel.leadingAnchor, constant: -12),
-            referenceLabel.widthAnchor.constraint(lessThanOrEqualTo: textStack.widthAnchor),
-
-            statsLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            statsLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ]
-        if !artistLabel.isHidden {
-            constraints.append(artistLabel.widthAnchor.constraint(lessThanOrEqualTo: textStack.widthAnchor))
-        }
-        NSLayoutConstraint.activate(constraints)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-final class EraTracksCardView: NSView {
-    private let card = EraCardView()
-    private let heading = makeEyebrowLabel("Representative tracks")
-    private let rowsStack = NSStackView()
-    let emptyLabel = NSTextField(wrappingLabelWithString: "")
-    private(set) var trackRows: [EraTrackRowView] = []
-    private var trackRowsCache: [Int: [EraTrackRowView]] = [:]
-
-    init() {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        addSubview(card)
-
+        let titleLabel = eraLabel(title, font: EraType.text(14, .semibold), color: EraPalette.paper)
         rowsStack.orientation = .vertical
         rowsStack.alignment = .leading
-        rowsStack.spacing = 0
+        rowsStack.spacing = 16
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        emptyLabel.font = InsightType.system(12.5, .regular)
-        emptyLabel.textColor = EraTone.secondaryInk
-        emptyLabel.maximumNumberOfLines = 0
-        emptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView(views: [heading, rowsStack, emptyLabel])
+        let stack = NSStackView(views: [titleLabel, countLabel, rowsStack, footerLabel, emptyLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
+        stack.spacing = 10
+        stack.setCustomSpacing(4, after: titleLabel)
+        stack.setCustomSpacing(6, after: countLabel)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
+        addSubview(stack)
         NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: trailingAnchor),
-            card.topAnchor.constraint(equalTo: topAnchor),
-            card.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -22),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-
-            heading.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            titleLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+            countLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             rowsStack.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            footerLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             emptyLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(era: ListeningErasReport.Era) {
+    func update(era: ListeningErasReport.Era, family: ListeningErasReport.DriverFamily?, category: String) {
         for view in rowsStack.arrangedSubviews {
             rowsStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        trackRows = []
+        driverRows = []
 
-        if !era.isDetailed || era.tracks.isEmpty {
+        if !era.isDetailed {
+            countLabel.stringValue = ""
+            countLabel.isHidden = true
             rowsStack.isHidden = true
+            footerLabel.isHidden = true
             emptyLabel.isHidden = false
-            emptyLabel.stringValue = ListeningErasPresentation.tracks(for: era)
+            emptyLabel.stringValue = "\(category) changes aren't included in this compact report."
+            return
+        }
+        if era.isFirstInBlock && family == nil {
+            countLabel.isHidden = true
+            rowsStack.isHidden = true
+            footerLabel.isHidden = true
+            emptyLabel.isHidden = false
+            emptyLabel.stringValue = "First era in its coverage block, so there's no earlier era to compare."
+            return
+        }
+        guard let family else {
+            countLabel.isHidden = true
+            rowsStack.isHidden = true
+            footerLabel.isHidden = true
+            emptyLabel.isHidden = false
+            emptyLabel.stringValue = "\(category) changes weren't reported in this file."
             return
         }
 
-        emptyLabel.isHidden = true
-        rowsStack.isHidden = false
-        let built: [EraTrackRowView]
-        if let cached = trackRowsCache[era.index] {
+        let built: [EraDriverRowView]
+        if let cached = cachedRows[era.index] {
             built = cached
         } else {
-            var rows: [EraTrackRowView] = []
-            for (index, track) in era.tracks.enumerated() {
-                rows.append(EraTrackRowView(index: index, track: track))
-            }
-            built = rows
-            trackRowsCache[era.index] = rows
+            let maxMag = max(family.maxAbsDeltaPP, 0.01)
+            let rising = family.rising.map { EraDriverRowView(driver: $0, isRising: true, maxMagnitude: maxMag) }
+            let falling = family.falling.map { EraDriverRowView(driver: $0, isRising: false, maxMagnitude: maxMag) }
+            built = rising + falling
+            cachedRows[era.index] = built
         }
-        for (index, row) in built.enumerated() {
-            rowsStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
-            if index < built.count - 1 {
-                let sep = makeHairline(color: EraTone.hairlineSoft)
-                rowsStack.addArrangedSubview(sep)
-                sep.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+        driverRows = built
+
+        let countText = ListeningErasPresentation.driverCountSentence(family, category: category)
+        countLabel.stringValue = countText
+        countLabel.isHidden = false
+
+        if built.isEmpty {
+            rowsStack.isHidden = true
+            emptyLabel.isHidden = false
+            emptyLabel.stringValue = era.isFirstInBlock
+                ? "First era in its coverage block, so there's no earlier era to compare."
+                : "No \(category.lowercased()) changes cleared the materiality threshold."
+        } else {
+            rowsStack.isHidden = false
+            emptyLabel.isHidden = true
+            for row in built {
+                rowsStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
             }
         }
-        trackRows = built
+
+        let footerText = ListeningErasPresentation.driverFooter(family, category: category)
+        footerLabel.stringValue = footerText
+        footerLabel.isHidden = footerText.isEmpty
     }
 
+    func refreshAppearance() {
+        countLabel.textColor = EraPalette.ash
+        footerLabel.textColor = EraPalette.ashDim
+        emptyLabel.textColor = EraPalette.ash
+        for row in driverRows { row.refreshAppearance() }
+    }
 }
 
-// MARK: - Era detail container
+/// Share row: caption, entity name, percentage, and a flat share meter.
+final class EraShareRowView: NSView {
+    let captionLabel: NSTextField
+    let nameLabel = eraLabel("", font: EraType.text(14, .semibold), color: EraPalette.paper)
+    let valueLabel = eraLabel("", font: EraType.figures(13, .semibold), color: EraPalette.paper)
+    let meter: EraProgressBarView
+    private let caption: String
+    private let fillColor: NSColor
 
-final class EraDetailView: NSView {
-    let heroCard = EraHeroCardView()
-    let attributionCard = EraAttributionCardView()
-    let artistDriversCard = EraDriversCardView(title: "Artist drivers vs prior era", category: "Artist")
-    let genreDriversCard = EraDriversCardView(title: "Genre drivers vs prior era", category: "Genre")
-    let boundaryCard = EraBoundaryUncertaintyCardView()
-    let tracksCard = EraTracksCardView()
-    let exploratoryLabel = NSTextField(wrappingLabelWithString: "")
-    private let noteBox = NSView()
-
-    var titleLabel: NSTextField { heroCard.titleLabel }
-    var confidenceLabel: EraPillView { heroCard.confidenceLabel }
-    var spanLabel: NSTextField { heroCard.spanLabel }
-
-    init() {
+    init(caption: String, fillColor: NSColor) {
+        self.caption = caption
+        self.fillColor = fillColor
+        captionLabel = eraLabel(caption, font: EraType.text(11.5, .regular), color: EraPalette.ash)
+        meter = EraProgressBarView(height: 5, fillColor: fillColor, trackColor: EraPalette.meterTrack)
         super.init(frame: .zero)
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
 
-        noteBox.wantsLayer = true
-        noteBox.layer?.borderWidth = 0.75
-        noteBox.layer?.cornerRadius = 11
-        noteBox.layer?.cornerCurve = .continuous
-        noteBox.translatesAutoresizingMaskIntoConstraints = false
-        noteBox.setLayerBackground(EraTone.tileFill)
-        noteBox.setLayerBorder(EraTone.hairlineSoft)
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        valueLabel.alignment = .right
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let noteIcon = NSImageView()
-        noteIcon.image = NSImage(systemSymbolName: "sparkles.rectangle.stack", accessibilityDescription: nil)
-            ?? NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
-        noteIcon.contentTintColor = EraTone.mutedInk
-        noteIcon.symbolConfiguration = .init(pointSize: 12, weight: .medium)
-        noteIcon.translatesAutoresizingMaskIntoConstraints = false
+        let nameRow = NSView()
+        nameRow.translatesAutoresizingMaskIntoConstraints = false
+        nameRow.addSubview(nameLabel)
+        nameRow.addSubview(valueLabel)
+        addSubview(captionLabel)
+        addSubview(nameRow)
+        addSubview(meter)
 
-        exploratoryLabel.font = InsightType.system(11.5, .regular)
-        exploratoryLabel.textColor = EraTone.secondaryInk
-        exploratoryLabel.maximumNumberOfLines = 0
-        exploratoryLabel.lineBreakMode = .byWordWrapping
-        exploratoryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        exploratoryLabel.stringValue = "Exploratory segmentation · boundaries depend on analysis settings and sampling; treat periods as descriptive hypotheses about recorded exposure, not causes or preferences."
-        exploratoryLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        noteBox.addSubview(noteIcon)
-        noteBox.addSubview(exploratoryLabel)
         NSLayoutConstraint.activate([
-            noteIcon.leadingAnchor.constraint(equalTo: noteBox.leadingAnchor, constant: 14),
-            noteIcon.topAnchor.constraint(equalTo: noteBox.topAnchor, constant: 12),
-            noteIcon.widthAnchor.constraint(equalToConstant: 14),
-            noteIcon.heightAnchor.constraint(equalToConstant: 14),
-            exploratoryLabel.leadingAnchor.constraint(equalTo: noteIcon.trailingAnchor, constant: 9),
-            exploratoryLabel.trailingAnchor.constraint(equalTo: noteBox.trailingAnchor, constant: -14),
-            exploratoryLabel.topAnchor.constraint(equalTo: noteBox.topAnchor, constant: 11),
-            exploratoryLabel.bottomAnchor.constraint(equalTo: noteBox.bottomAnchor, constant: -11)
-        ])
+            captionLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            captionLabel.topAnchor.constraint(equalTo: topAnchor),
 
-        let stack = NSStackView(views: [
-            heroCard,
-            attributionCard,
-            artistDriversCard,
-            genreDriversCard,
-            boundaryCard,
-            tracksCard,
-            noteBox
-        ])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        for view in stack.arrangedSubviews {
-            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor)
+            nameRow.leadingAnchor.constraint(equalTo: leadingAnchor),
+            nameRow.trailingAnchor.constraint(equalTo: trailingAnchor),
+            nameRow.topAnchor.constraint(equalTo: captionLabel.bottomAnchor, constant: 4),
+
+            nameLabel.leadingAnchor.constraint(equalTo: nameRow.leadingAnchor),
+            nameLabel.centerYAnchor.constraint(equalTo: nameRow.centerYAnchor),
+            nameLabel.topAnchor.constraint(greaterThanOrEqualTo: nameRow.topAnchor),
+            nameLabel.bottomAnchor.constraint(lessThanOrEqualTo: nameRow.bottomAnchor),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -10),
+            valueLabel.trailingAnchor.constraint(equalTo: nameRow.trailingAnchor),
+            valueLabel.centerYAnchor.constraint(equalTo: nameRow.centerYAnchor),
+
+            meter.leadingAnchor.constraint(equalTo: leadingAnchor),
+            meter.trailingAnchor.constraint(equalTo: trailingAnchor),
+            meter.topAnchor.constraint(equalTo: nameRow.bottomAnchor, constant: 8),
+            meter.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(era: ListeningErasReport.Era) {
-        heroCard.update(era: era)
-        attributionCard.update(era: era)
-        artistDriversCard.update(era: era, family: era.artists)
-        genreDriversCard.update(era: era, family: era.genres)
-        boundaryCard.update(era: era)
-        tracksCard.update(era: era)
-    }
-    func refreshAppearance() {
-        noteBox.setLayerBackground(EraTone.tileFill)
-        noteBox.setLayerBorder(EraTone.hairlineSoft)
+    func update(name: String, fraction: Double) {
+        nameLabel.stringValue = name
+        nameLabel.toolTip = name
+        valueLabel.stringValue = ListeningErasPresentation.percent(fraction)
+        meter.fraction = fraction
+        meter.setAccessibilityLabel("\(caption): \(name), \(valueLabel.stringValue)")
     }
 
+    func updateUnattributed(fraction: Double, name: String) {
+        nameLabel.stringValue = name
+        nameLabel.toolTip = name
+        valueLabel.stringValue = ListeningErasPresentation.percent(fraction)
+        meter.fraction = fraction
+        meter.setAccessibilityLabel("\(caption): \(name), \(valueLabel.stringValue)")
+    }
+
+    func refreshAppearance() {
+        nameLabel.textColor = EraPalette.paper
+        valueLabel.textColor = EraPalette.paper
+        meter.fillColor = fillColor
+    }
 }
 
-// MARK: - Listening eras surface
+final class EraTrackRowView: NSView {
+    let titleLabel = eraLabel("", font: EraType.text(13.5, .medium), color: EraPalette.paper)
+    let detailLabel = eraLabel("", font: EraType.text(11.5, .regular), color: EraPalette.ashDim)
+    let statsLabel = eraLabel("", font: EraType.figures(12, .regular), color: EraPalette.ash)
+    let reference: String
+
+    init(track: ListeningErasReport.Track) {
+        reference = track.reference
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let title = track.linkedArtist ?? track.reference
+        titleLabel.stringValue = title
+        titleLabel.toolTip = title
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        var detailParts: [String] = []
+        if track.linkedArtist != nil { detailParts.append(track.reference) }
+        detailLabel.stringValue = detailParts.joined(separator: " ")
+        detailLabel.isHidden = detailParts.isEmpty
+        detailLabel.lineBreakMode = .byTruncatingTail
+
+        var stats: [String] = []
+        if let plays = track.plays {
+            stats.append("\(ListeningErasPresentation.groupedInteger(plays)) \(plays == 1 ? "play" : "plays")")
+        }
+        if let duration = track.durationMs {
+            stats.append(FormatSupport.formatDuration(milliseconds: duration))
+        }
+        statsLabel.stringValue = stats.joined(separator: ", ")
+        statsLabel.alignment = .right
+        statsLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        statsLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let leftStack = NSStackView(views: [titleLabel, detailLabel])
+        leftStack.orientation = .vertical
+        leftStack.alignment = .leading
+        leftStack.spacing = 2
+        leftStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(leftStack)
+        addSubview(statsLabel)
+
+        NSLayoutConstraint.activate([
+            leftStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            leftStack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            leftStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: statsLabel.leadingAnchor, constant: -14),
+            statsLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            statsLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor)
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("\(title), \(detailLabel.stringValue.isEmpty ? "" : detailLabel.stringValue + ", ")\(statsLabel.stringValue)")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        titleLabel.textColor = EraPalette.paper
+        detailLabel.textColor = EraPalette.ashDim
+        statsLabel.textColor = EraPalette.ash
+    }
+}
+
+// MARK: - Detail sheet
+
+final class EraDetailView: NSView {
+    let sheet = NSView()
+    private let contentStack = NSStackView()
+
+    // Header
+    let titleLabel = eraLabel("", font: EraType.display(32, .semibold), color: EraPalette.paper)
+    let spanLabel = eraLabel("", font: EraType.text(13.5, .regular), color: EraPalette.ash)
+    let confidenceLabel = eraLabel("", font: EraType.text(13.5, .semibold), color: EraPalette.ash)
+    let storyLabel: NSTextField
+    let weeksReadout = EraReadoutView(caption: "Supported weeks")
+    let listenedReadout = EraReadoutView(caption: "Time recorded")
+    let playsReadout = EraReadoutView(caption: "Plays")
+    let spanReadout = EraReadoutView(caption: "Calendar span")
+    private let headerRule = eraRule()
+
+    // What changed
+    private let driversSection = NSView()
+    let artistDriversColumn = EraDriverColumnView(title: "Artists")
+    let genreDriversColumn = EraDriverColumnView(title: "Genres")
+    let driversColumns: EraColumnsView
+    let driversIntroLabel: NSTextField
+
+    // Who you played
+    let mixSection = NSView()
+    let artistMixRow = EraShareRowView(caption: "Most played artist", fillColor: EraPalette.iris)
+    let genreMixRow = EraShareRowView(caption: "Most played genre", fillColor: EraPalette.teal)
+    let unknownArtistRow = EraShareRowView(caption: "Unknown artist share", fillColor: EraPalette.ashDim)
+    let unknownGenreRow = EraShareRowView(caption: "Unknown genre share", fillColor: EraPalette.ashDim)
+    let mixNotesLabel: NSTextField
+    let mixEmptyLabel: NSTextField
+    private let mixLeftStack = NSStackView()
+    private let mixRightStack = NSStackView()
+    private let mixColumns: EraColumnsView
+
+    // Why the break
+    let boundarySection = NSView()
+    let summaryLabel: NSTextField
+    let boundaryReadoutGrid = EraResponsiveGridView(maxColumns: 4, minColumnWidth: 122, hSpacing: 26, vSpacing: 16)
+    let intervalsTitleLabel = eraLabel("95% bootstrap ranges", font: EraType.text(12.5, .semibold), color: EraPalette.ash)
+    let intervalGrid = EraResponsiveGridView(maxColumns: 2, minColumnWidth: 240, hSpacing: 36, vSpacing: 4)
+    let technicalLabel: NSTextField
+    private(set) var boundaryReadouts: [EraReadoutView] = []
+    private(set) var intervalRows: [EraIntervalRowView] = []
+
+    // Tracks
+    let tracksSection = NSView()
+    let tracksStack = NSStackView()
+    let tracksEmptyLabel: NSTextField
+    private(set) var trackRows: [EraTrackRowView] = []
+
+    private let midRuleA = eraRule()
+    private let midRuleB = eraRule()
+    private let midRuleC = eraRule()
+
+    init() {
+        storyLabel = eraLabel("", font: EraType.text(14.5, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        driversIntroLabel = eraLabel("", font: EraType.text(13, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        driversColumns = EraColumnsView(left: artistDriversColumn, right: genreDriversColumn, threshold: 540, gap: 44)
+        mixNotesLabel = eraLabel("", font: EraType.text(12.5, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        mixEmptyLabel = eraLabel("", font: EraType.text(13, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        mixColumns = EraColumnsView(left: mixLeftStack, right: mixRightStack, threshold: 560, gap: 52)
+        summaryLabel = eraLabel("", font: EraType.text(13.5, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        technicalLabel = eraLabel("", font: EraType.text(11.5, .regular), color: EraPalette.ashDim, lines: 0, breakMode: .byWordWrapping)
+        tracksEmptyLabel = eraLabel("", font: EraType.text(13, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        sheet.wantsLayer = true
+        sheet.setLayerBackground(EraPalette.sheet)
+        sheet.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(sheet)
+        NSLayoutConstraint.activate([
+            sheet.leadingAnchor.constraint(equalTo: leadingAnchor),
+            sheet.trailingAnchor.constraint(equalTo: trailingAnchor),
+            sheet.topAnchor.constraint(equalTo: topAnchor),
+            sheet.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        buildHeader()
+        buildDriversSection()
+        buildMixSection()
+        buildBoundarySection()
+        buildTracksSection()
+        assemble()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func sectionTitle(_ text: String) -> NSTextField {
+        let label = eraLabel(text, font: EraType.display(22, .semibold), color: EraPalette.paper)
+        label.lineBreakMode = .byClipping
+        return label
+    }
+
+    private func buildHeader() {
+        titleLabel.toolTip = "Selected era"
+        spanLabel.lineBreakMode = .byTruncatingTail
+        confidenceLabel.lineBreakMode = .byTruncatingTail
+        confidenceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let metaRow = NSStackView(views: [spanLabel, confidenceLabel])
+        metaRow.orientation = .horizontal
+        metaRow.alignment = .firstBaseline
+        metaRow.spacing = 14
+        metaRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let left = NSStackView(views: [titleLabel, metaRow, storyLabel])
+        left.orientation = .vertical
+        left.alignment = .leading
+        left.spacing = 8
+        left.setCustomSpacing(4, after: titleLabel)
+        left.setCustomSpacing(12, after: metaRow)
+        left.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.widthAnchor.constraint(lessThanOrEqualTo: left.widthAnchor).isActive = true
+        metaRow.widthAnchor.constraint(lessThanOrEqualTo: left.widthAnchor).isActive = true
+        storyLabel.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
+
+        let grid = EraResponsiveGridView(maxColumns: 4, minColumnWidth: 92, hSpacing: 20, vSpacing: 12)
+        grid.setItems([weeksReadout, listenedReadout, playsReadout, spanReadout])
+        headerReadoutGrid = grid
+
+        let columns = EraColumnsView(left: left, right: grid, threshold: 680, gap: 40)
+        headerColumns = columns
+    }
+
+    private var headerReadoutGrid: EraResponsiveGridView?
+    private var headerColumns: EraColumnsView?
+
+    private func buildDriversSection() {
+        let title = sectionTitle("What changed")
+        let wrap = NSStackView(views: [title, driversIntroLabel, driversColumns])
+        wrap.orientation = .vertical
+        wrap.alignment = .leading
+        wrap.spacing = 8
+        wrap.setCustomSpacing(4, after: title)
+        wrap.setCustomSpacing(20, after: driversIntroLabel)
+        wrap.translatesAutoresizingMaskIntoConstraints = false
+        driversSection.translatesAutoresizingMaskIntoConstraints = false
+        driversSection.addSubview(wrap)
+        NSLayoutConstraint.activate([
+            wrap.leadingAnchor.constraint(equalTo: driversSection.leadingAnchor),
+            wrap.trailingAnchor.constraint(equalTo: driversSection.trailingAnchor),
+            wrap.topAnchor.constraint(equalTo: driversSection.topAnchor),
+            wrap.bottomAnchor.constraint(equalTo: driversSection.bottomAnchor),
+            title.widthAnchor.constraint(lessThanOrEqualTo: wrap.widthAnchor),
+            driversIntroLabel.widthAnchor.constraint(equalTo: wrap.widthAnchor),
+            driversColumns.widthAnchor.constraint(equalTo: wrap.widthAnchor)
+        ])
+    }
+
+    private func buildMixSection() {
+        let title = sectionTitle("Who you played")
+
+        mixLeftStack.orientation = .vertical
+        mixLeftStack.alignment = .leading
+        mixLeftStack.spacing = 20
+        mixLeftStack.translatesAutoresizingMaskIntoConstraints = true
+        mixLeftStack.addArrangedSubview(artistMixRow)
+        mixLeftStack.addArrangedSubview(genreMixRow)
+        artistMixRow.widthAnchor.constraint(equalTo: mixLeftStack.widthAnchor).isActive = true
+        genreMixRow.widthAnchor.constraint(equalTo: mixLeftStack.widthAnchor).isActive = true
+
+        mixRightStack.orientation = .vertical
+        mixRightStack.alignment = .leading
+        mixRightStack.spacing = 20
+        mixRightStack.translatesAutoresizingMaskIntoConstraints = true
+        mixRightStack.addArrangedSubview(unknownArtistRow)
+        mixRightStack.addArrangedSubview(unknownGenreRow)
+        mixRightStack.addArrangedSubview(mixNotesLabel)
+        mixRightStack.setCustomSpacing(16, after: unknownGenreRow)
+        unknownArtistRow.widthAnchor.constraint(equalTo: mixRightStack.widthAnchor).isActive = true
+        unknownGenreRow.widthAnchor.constraint(equalTo: mixRightStack.widthAnchor).isActive = true
+        mixNotesLabel.widthAnchor.constraint(equalTo: mixRightStack.widthAnchor).isActive = true
+
+        mixEmptyLabel.isHidden = true
+        let wrap = NSStackView(views: [title, mixColumns, mixEmptyLabel])
+        wrap.orientation = .vertical
+        wrap.alignment = .leading
+        wrap.spacing = 8
+        wrap.setCustomSpacing(20, after: title)
+        wrap.setCustomSpacing(10, after: mixColumns)
+        wrap.translatesAutoresizingMaskIntoConstraints = false
+        mixSection.translatesAutoresizingMaskIntoConstraints = false
+        mixSection.addSubview(wrap)
+        NSLayoutConstraint.activate([
+            wrap.leadingAnchor.constraint(equalTo: mixSection.leadingAnchor),
+            wrap.trailingAnchor.constraint(equalTo: mixSection.trailingAnchor),
+            wrap.topAnchor.constraint(equalTo: mixSection.topAnchor),
+            wrap.bottomAnchor.constraint(equalTo: mixSection.bottomAnchor),
+            title.widthAnchor.constraint(lessThanOrEqualTo: wrap.widthAnchor),
+            mixColumns.widthAnchor.constraint(equalTo: wrap.widthAnchor),
+            mixEmptyLabel.widthAnchor.constraint(equalTo: wrap.widthAnchor)
+        ])
+    }
+
+    private func buildBoundarySection() {
+        let title = sectionTitle("Why the break sits here")
+        let wrap = NSStackView(views: [title, summaryLabel, boundaryReadoutGrid, intervalsTitleLabel, intervalGrid, technicalLabel])
+        wrap.orientation = .vertical
+        wrap.alignment = .leading
+        wrap.spacing = 10
+        wrap.setCustomSpacing(6, after: title)
+        wrap.setCustomSpacing(20, after: summaryLabel)
+        wrap.setCustomSpacing(20, after: boundaryReadoutGrid)
+        wrap.setCustomSpacing(10, after: intervalsTitleLabel)
+        wrap.setCustomSpacing(18, after: intervalGrid)
+        wrap.translatesAutoresizingMaskIntoConstraints = false
+        boundarySection.translatesAutoresizingMaskIntoConstraints = false
+        boundarySection.addSubview(wrap)
+        NSLayoutConstraint.activate([
+            wrap.leadingAnchor.constraint(equalTo: boundarySection.leadingAnchor),
+            wrap.trailingAnchor.constraint(equalTo: boundarySection.trailingAnchor),
+            wrap.topAnchor.constraint(equalTo: boundarySection.topAnchor),
+            wrap.bottomAnchor.constraint(equalTo: boundarySection.bottomAnchor),
+            title.widthAnchor.constraint(lessThanOrEqualTo: wrap.widthAnchor),
+            summaryLabel.widthAnchor.constraint(equalTo: wrap.widthAnchor),
+            boundaryReadoutGrid.widthAnchor.constraint(equalTo: wrap.widthAnchor),
+            intervalsTitleLabel.widthAnchor.constraint(lessThanOrEqualTo: wrap.widthAnchor),
+            intervalGrid.widthAnchor.constraint(equalTo: wrap.widthAnchor),
+            technicalLabel.widthAnchor.constraint(equalTo: wrap.widthAnchor)
+        ])
+    }
+
+    private func buildTracksSection() {
+        let title = sectionTitle("Tracks that anchor this era")
+        tracksStack.orientation = .vertical
+        tracksStack.alignment = .leading
+        tracksStack.spacing = 12
+        tracksStack.translatesAutoresizingMaskIntoConstraints = false
+        let wrap = NSStackView(views: [title, tracksStack, tracksEmptyLabel])
+        wrap.orientation = .vertical
+        wrap.alignment = .leading
+        wrap.spacing = 8
+        wrap.setCustomSpacing(16, after: title)
+        wrap.setCustomSpacing(10, after: tracksStack)
+        wrap.translatesAutoresizingMaskIntoConstraints = false
+        tracksSection.translatesAutoresizingMaskIntoConstraints = false
+        tracksSection.addSubview(wrap)
+        NSLayoutConstraint.activate([
+            wrap.leadingAnchor.constraint(equalTo: tracksSection.leadingAnchor),
+            wrap.trailingAnchor.constraint(equalTo: tracksSection.trailingAnchor),
+            wrap.topAnchor.constraint(equalTo: tracksSection.topAnchor),
+            wrap.bottomAnchor.constraint(equalTo: tracksSection.bottomAnchor),
+            title.widthAnchor.constraint(lessThanOrEqualTo: wrap.widthAnchor),
+            tracksStack.widthAnchor.constraint(equalTo: wrap.widthAnchor),
+            tracksEmptyLabel.widthAnchor.constraint(equalTo: wrap.widthAnchor)
+        ])
+    }
+
+    private func assemble() {
+        let headerContainer = NSView()
+        headerContainer.translatesAutoresizingMaskIntoConstraints = false
+        if let headerColumns {
+            headerContainer.addSubview(headerColumns)
+            NSLayoutConstraint.activate([
+                headerColumns.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
+                headerColumns.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
+                headerColumns.topAnchor.constraint(equalTo: headerContainer.topAnchor),
+                headerColumns.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor)
+            ])
+        }
+
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 26
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        for view in [headerContainer, headerRule, driversSection, midRuleA, mixSection, midRuleB, boundarySection, midRuleC, tracksSection] {
+            contentStack.addArrangedSubview(view)
+        }
+        contentStack.setCustomSpacing(24, after: headerContainer)
+        contentStack.setCustomSpacing(26, after: headerRule)
+        contentStack.setCustomSpacing(26, after: driversSection)
+        contentStack.setCustomSpacing(26, after: midRuleA)
+        contentStack.setCustomSpacing(26, after: mixSection)
+        contentStack.setCustomSpacing(26, after: midRuleB)
+        contentStack.setCustomSpacing(26, after: boundarySection)
+        contentStack.setCustomSpacing(26, after: midRuleC)
+        sheet.addSubview(contentStack)
+
+        NSLayoutConstraint.activate([
+            contentStack.leadingAnchor.constraint(equalTo: sheet.leadingAnchor, constant: 30),
+            contentStack.trailingAnchor.constraint(equalTo: sheet.trailingAnchor, constant: -30),
+            contentStack.topAnchor.constraint(equalTo: sheet.topAnchor, constant: 30),
+            contentStack.bottomAnchor.constraint(equalTo: sheet.bottomAnchor, constant: -32)
+        ])
+        for view in contentStack.arrangedSubviews {
+            view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        }
+        headerRule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+    }
+
+    func update(era: ListeningErasReport.Era, previousTitle: String?) {
+        titleLabel.stringValue = era.title
+        titleLabel.toolTip = "\(era.title), \(era.span)"
+        spanLabel.stringValue = "\(era.span)"
+        spanLabel.toolTip = "\(era.span), \(ListeningErasPresentation.dayCount(era.dayCount))"
+        confidenceLabel.stringValue = era.confidenceTitle
+        confidenceLabel.textColor = EraPalette.confidenceInk(for: era.confidence)
+
+        storyLabel.stringValue = Self.storyLine(for: era, previousTitle: previousTitle)
+
+        weeksReadout.update(
+            value: ListeningErasPresentation.supportedWeeksText(era),
+            note: era.weekCoverageFraction.map { "\(String(format: "%.0f%%", $0 * 100)) of the span" } ?? "",
+            caption: "Supported weeks"
+        )
+        listenedReadout.update(
+            value: era.durationMs.map { FormatSupport.formatDuration(milliseconds: $0) } ?? "—",
+            note: era.durationMs == nil ? "Not reported" : "",
+            caption: "Time recorded"
+        )
+        playsReadout.update(
+            value: era.plays.map { ListeningErasPresentation.groupedInteger($0) } ?? "—",
+            note: era.plays == nil ? "Not reported" : "",
+            caption: "Plays"
+        )
+        spanReadout.update(value: ListeningErasPresentation.dayCount(era.dayCount), note: "", caption: "Calendar span")
+
+        // What changed
+        artistDriversColumn.update(era: era, family: era.artists, category: "Artist")
+        genreDriversColumn.update(era: era, family: era.genres, category: "Genre")
+        if !era.isDetailed {
+            driversIntroLabel.stringValue = "A compact report only carries dates, coverage and confidence."
+        } else if era.isFirstInBlock && era.artists == nil && era.genres == nil {
+            driversIntroLabel.stringValue = "There's no earlier era in this coverage block to compare against."
+        } else {
+            driversIntroLabel.stringValue = "Artist and genre share compared with the era before this one. Bars point to the change; the thin whisker is the 95% range."
+        }
+
+        // Who you played
+        let hasLeft = era.topArtist != nil || era.topGenre != nil
+        let hasRight = era.unknownArtistShare != nil || era.unknownGenreShare != nil
+        artistMixRow.isHidden = era.topArtist == nil
+        genreMixRow.isHidden = era.topGenre == nil
+        if let artist = era.topArtist { artistMixRow.update(name: artist.name, fraction: artist.fraction) }
+        if let genre = era.topGenre { genreMixRow.update(name: genre.name, fraction: genre.fraction) }
+        unknownArtistRow.isHidden = era.unknownArtistShare == nil
+        unknownGenreRow.isHidden = era.unknownGenreShare == nil
+        if let share = era.unknownArtistShare {
+            unknownArtistRow.updateUnattributed(fraction: share, name: "Not linked to a known artist")
+        }
+        if let share = era.unknownGenreShare {
+            unknownGenreRow.updateUnattributed(fraction: share, name: "Not linked to a known genre")
+        }
+        let notes = ListeningErasPresentation.mixNotes(for: era)
+        mixNotesLabel.stringValue = notes
+        mixNotesLabel.isHidden = notes.isEmpty
+        mixLeftStack.isHidden = !hasLeft
+        mixRightStack.isHidden = !hasRight && notes.isEmpty
+        mixColumns.isHidden = !hasLeft && !hasRight && notes.isEmpty
+        let hasMix = hasLeft || hasRight || !notes.isEmpty
+        mixEmptyLabel.isHidden = hasMix
+        mixEmptyLabel.stringValue = "Artist and genre mix isn't included in this report."
+        mixColumns.needsLayout = true
+
+        // Why the break
+        let confidenceText = ListeningErasPresentation.confidenceSentence(for: era)
+        let boundaryText = ListeningErasPresentation.boundarySentence(for: era, previousTitle: previousTitle)
+        let combined = NSMutableAttributedString()
+        combined.append(NSAttributedString(string: confidenceText + "\n\n", attributes: [
+            .font: EraType.text(14, .medium), .foregroundColor: EraPalette.paper
+        ]))
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4
+        paragraph.lineBreakMode = .byWordWrapping
+        combined.append(NSAttributedString(string: boundaryText, attributes: [
+            .font: EraType.text(13.5, .regular), .foregroundColor: EraPalette.ash, .paragraphStyle: paragraph
+        ]))
+        summaryLabel.attributedStringValue = combined
+
+        var readouts: [EraReadoutView] = []
+        if era.isDetailed, !era.isFirstInBlock, let boundary = era.boundary {
+            if let exact = boundary.recoveryExact {
+                readouts.append(EraReadoutView(caption: "Break in exact week", value: ListeningErasPresentation.percent(exact)))
+            }
+            if let near = boundary.recoveryNear {
+                readouts.append(EraReadoutView(caption: "Within one week", value: ListeningErasPresentation.percent(near)))
+            }
+            if let artist = boundary.hellingerArtist {
+                readouts.append(EraReadoutView(caption: "Artist mix distance", value: ListeningErasPresentation.decimal(artist, places: 4), note: "0 identical, 1 nothing shared"))
+            }
+            if let genre = boundary.hellingerGenre {
+                readouts.append(EraReadoutView(caption: "Genre mix distance", value: ListeningErasPresentation.decimal(genre, places: 4)))
+            }
+        }
+        boundaryReadouts = readouts
+        boundaryReadoutGrid.setItems(readouts)
+        boundaryReadoutGrid.isHidden = readouts.isEmpty
+
+        let intervals = ListeningErasReport.orderedIntervals(for: era)
+        intervalRows = intervals.map { EraIntervalRowView(interval: $0) }
+        intervalGrid.setItems(intervalRows)
+        intervalsTitleLabel.isHidden = intervals.isEmpty
+        intervalGrid.isHidden = intervals.isEmpty
+
+        let technical = ListeningErasPresentation.technicalBoundaryNote(for: era)
+        technicalLabel.stringValue = technical
+        technicalLabel.isHidden = technical.isEmpty
+
+        // Tracks
+        for view in tracksStack.arrangedSubviews {
+            tracksStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        let builtTracks = era.tracks.map { EraTrackRowView(track: $0) }
+        trackRows = builtTracks
+        tracksStack.isHidden = builtTracks.isEmpty
+        if builtTracks.isEmpty {
+            tracksEmptyLabel.isHidden = false
+            if !era.isDetailed {
+                tracksEmptyLabel.stringValue = "Representative tracks aren't included in this compact report."
+            } else {
+                tracksEmptyLabel.stringValue = "No safely artist-linked tracks were reported for this era."
+            }
+        } else {
+            tracksEmptyLabel.isHidden = true
+            for (index, row) in builtTracks.enumerated() {
+                tracksStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: tracksStack.widthAnchor).isActive = true
+                if index < builtTracks.count - 1 {
+                    let rule = eraRule(color: EraPalette.hairlineSoft)
+                    rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+                    tracksStack.addArrangedSubview(rule)
+                    rule.widthAnchor.constraint(equalTo: tracksStack.widthAnchor).isActive = true
+                }
+            }
+        }
+
+        midRuleA.isHidden = !hasMix
+        midRuleB.isHidden = !hasMix
+        midRuleC.isHidden = false
+        headerRule.isHidden = false
+    }
+
+    static func storyLine(for era: ListeningErasReport.Era, previousTitle: String?) -> String {
+        let previous = previousTitle ?? "the previous era"
+        let rising = (era.artists?.rising ?? []).max(by: { abs($0.deltaPP) < abs($1.deltaPP) })
+        let falling = (era.artists?.falling ?? []).max(by: { abs($0.deltaPP) < abs($1.deltaPP) })
+        let bigMove: (name: String, delta: Double)? = {
+            if let rising, abs(rising.deltaPP) >= abs(falling?.deltaPP ?? 0) {
+                return (rising.name, rising.deltaPP)
+            }
+            if let falling { return (falling.name, falling.deltaPP) }
+            return nil
+        }()
+
+        var sentence = ""
+        if let artist = era.topArtist {
+            sentence = "\(artist.name) led known exposure at \(ListeningErasPresentation.percent(artist.fraction))"
+            if let move = bigMove, move.name == artist.name {
+                sentence += ", \(move.delta >= 0 ? "up" : "down") \(String(format: "%.1f", abs(move.delta))) points from \(previous)"
+            } else if let move = bigMove {
+                sentence += ", while \(move.name) \(move.delta >= 0 ? "rose" : "fell") \(String(format: "%.1f", abs(move.delta))) points from \(previous)"
+            } else if let genre = era.topGenre {
+                sentence += ", and \(genre.name) was the most played genre at \(ListeningErasPresentation.percent(genre.fraction))"
+            }
+            sentence += "."
+        } else if let genre = era.topGenre {
+            sentence = "\(genre.name) was the most played genre at \(ListeningErasPresentation.percent(genre.fraction))."
+        } else if let move = bigMove {
+            sentence = "\(move.name) \(move.delta >= 0 ? "rose" : "fell") \(String(format: "%.1f", abs(move.delta))) points from \(previous)."
+        }
+        if !sentence.isEmpty { return sentence }
+        if !era.isDetailed {
+            return "This compact report gives the span, coverage and confidence for this era."
+        }
+        if era.isFirstInBlock {
+            return "The first modeled era in this coverage block."
+        }
+        return "No artist mix details were reported for this era."
+    }
+
+    func refreshAppearance() {
+        sheet.setLayerBackground(EraPalette.sheet)
+        titleLabel.textColor = EraPalette.paper
+        spanLabel.textColor = EraPalette.ash
+        storyLabel.textColor = EraPalette.ash
+        driversIntroLabel.textColor = EraPalette.ash
+        mixNotesLabel.textColor = EraPalette.ash
+        mixEmptyLabel.textColor = EraPalette.ash
+        summaryLabel.textColor = EraPalette.paper
+        technicalLabel.textColor = EraPalette.ashDim
+        tracksEmptyLabel.textColor = EraPalette.ash
+        artistDriversColumn.refreshAppearance()
+        genreDriversColumn.refreshAppearance()
+        artistMixRow.refreshAppearance()
+        genreMixRow.refreshAppearance()
+        unknownArtistRow.refreshAppearance()
+        unknownGenreRow.refreshAppearance()
+        for row in intervalRows { row.refreshAppearance() }
+        for row in trackRows { row.refreshAppearance() }
+        needsLayout = true
+    }
+}
+
+// MARK: - Coverage footer
+
+final class EraCoverageSectionView: NSView {
+    let titleLabel = eraLabel("Coverage", font: EraType.display(22, .semibold), color: EraPalette.paper)
+    let sentencesLabel: NSTextField
+    let keyboardHintLabel: NSTextField
+    let exploratoryLabel: NSTextField
+
+    init(report: ListeningErasReport) {
+        sentencesLabel = eraLabel("", font: EraType.text(14, .regular), color: EraPalette.paper, lines: 0, breakMode: .byWordWrapping)
+        keyboardHintLabel = eraLabel(ListeningErasPresentation.keyboardHint(hasEras: !report.eras.isEmpty), font: EraType.text(12.5, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
+        exploratoryLabel = eraLabel(ListeningErasPresentation.exploratoryNote, font: EraType.text(12.5, .regular), color: EraPalette.ashDim, lines: 0, breakMode: .byWordWrapping)
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let sentenceStyle = NSMutableParagraphStyle()
+        sentenceStyle.lineSpacing = 4
+        sentenceStyle.lineBreakMode = .byWordWrapping
+        sentencesLabel.attributedStringValue = NSAttributedString(
+            string: ListeningErasPresentation.coverageSentences(for: report).joined(separator: " "),
+            attributes: [.font: EraType.text(14, .regular), .foregroundColor: EraPalette.paper, .paragraphStyle: sentenceStyle]
+        )
+        keyboardHintLabel.isHidden = report.eras.isEmpty
+
+        let stack = NSStackView(views: [titleLabel, sentencesLabel, keyboardHintLabel, exploratoryLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.setCustomSpacing(10, after: titleLabel)
+        stack.setCustomSpacing(22, after: sentencesLabel)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 760),
+            titleLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+            sentencesLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            keyboardHintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            exploratoryLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+        let fill = stack.widthAnchor.constraint(equalTo: widthAnchor)
+        fill.priority = .defaultHigh
+        fill.isActive = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Coverage summary")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        titleLabel.textColor = EraPalette.paper
+        sentencesLabel.textColor = EraPalette.paper
+        keyboardHintLabel.textColor = EraPalette.ash
+        exploratoryLabel.textColor = EraPalette.ashDim
+    }
+}
+
+// MARK: - Page surface
 
 final class ListeningErasView: NSView {
     let report: ListeningErasReport
     let scrollView = NSScrollView()
     let document = FlippedView()
     let timeline: EraTimelineView
+    let mastheadView: EraMastheadView
     let detailView = EraDetailView()
-    let coverageRow = EraCoveragePillRow()
-    let emptyStateCard = InsightSurfaceView()
-    let emptyTitleLabel = NSTextField(labelWithString: "No modeled listening eras")
-    let emptyDetailLabel = NSTextField(wrappingLabelWithString: "")
+    let coverageSection: EraCoverageSectionView
+    let emptyStateCard = NSView()
+    let emptyTitleLabel = eraLabel("", font: EraType.display(28, .semibold), color: EraPalette.paper)
+    let emptyDetailLabel: NSTextField
 
     var onSelectEra: ((ListeningErasReport.Era) -> Void)?
     private(set) var selectedIndex: Int?
     private(set) var lastTransitionAnimated = false
-    private var detailContainer: NSView?
-    private var timelineCard: EraCardView?
-    private var detailCard: NSView?
-    private let emptyIconWell = NSView()
     private var reduceMotionOverride: Bool?
     let siblingUnreadable: Bool
-    private let detailSettler = MotionSettler()
 
-    static let transitionSeconds: TimeInterval = Motion.quick
+    static let transitionSeconds: TimeInterval = 0.16
 
     static func transitionDuration(reduceMotion: Bool) -> TimeInterval {
         reduceMotion ? 0 : transitionSeconds
@@ -2884,9 +1410,12 @@ final class ListeningErasView: NSView {
         self.report = report
         self.siblingUnreadable = siblingUnreadable
         self.timeline = EraTimelineView(report: report)
+        self.mastheadView = EraMastheadView(report: report)
+        self.coverageSection = EraCoverageSectionView(report: report)
+        self.emptyDetailLabel = eraLabel("", font: EraType.text(14, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
         super.init(frame: .zero)
         wantsLayer = true
-        setLayerBackground(InsightPalette.ivory)
+        setLayerBackground(EraPalette.night)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Listening eras")
         build()
@@ -2913,44 +1442,33 @@ final class ListeningErasView: NSView {
         document.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = document
 
-        let title = NSTextField(labelWithString: "Listening eras")
-        title.font = InsightType.system(29, .bold)
-        title.textColor = InsightPalette.graphite
-        title.translatesAutoresizingMaskIntoConstraints = false
-
-        let subtitle = NSTextField(wrappingLabelWithString: "Exploratory time segments inferred from changing artist composition. Select an era on the timeline or use the arrow keys to inspect its exposure, drivers, boundary evidence and uncertainty.")
-        subtitle.font = InsightType.system(13, .regular)
-        subtitle.textColor = EraTone.secondaryInk
-        subtitle.maximumNumberOfLines = 0
-        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        subtitle.translatesAutoresizingMaskIntoConstraints = false
-
-        let header = NSStackView(views: [title, subtitle])
-        header.orientation = .vertical
-        header.alignment = .leading
-        header.spacing = 6
-        header.translatesAutoresizingMaskIntoConstraints = false
-        subtitle.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
-
         let contentStack = NSStackView()
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
-        contentStack.spacing = 16
+        contentStack.spacing = 20
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.addArrangedSubview(header)
+        contentStack.addArrangedSubview(mastheadView)
 
         if report.eras.isEmpty {
             buildEmptyState()
             contentStack.addArrangedSubview(emptyStateCard)
+            contentStack.setCustomSpacing(8, after: mastheadView)
         } else {
-            buildTimelineCard()
-            buildDetailSection()
-            if let timelineCard { contentStack.addArrangedSubview(timelineCard) }
-            if let detailCard { contentStack.addArrangedSubview(detailCard) }
+            timeline.translatesAutoresizingMaskIntoConstraints = false
+            timeline.setAccessibilityHelp("Use the left and right arrow keys to move between eras.")
+            contentStack.addArrangedSubview(timeline)
+            contentStack.setCustomSpacing(4, after: mastheadView)
+            contentStack.addArrangedSubview(detailView)
+            contentStack.setCustomSpacing(0, after: timeline)
+            contentStack.addArrangedSubview(coverageSection)
+            contentStack.setCustomSpacing(36, after: detailView)
         }
 
         for view in contentStack.arrangedSubviews {
             view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        }
+        if !report.eras.isEmpty {
+            timeline.heightAnchor.constraint(equalToConstant: EraTimelineView.preferredHeight).isActive = true
         }
         document.addSubview(contentStack)
 
@@ -2965,150 +1483,55 @@ final class ListeningErasView: NSView {
             document.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
-            contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28),
+            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 26),
+            contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -34),
             contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
             contentStack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
             contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1020)
         ])
         let fill = contentStack.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -56)
-        fill.priority = .defaultHigh
+        fill.priority = NSLayoutConstraint.Priority(999)
         fill.isActive = true
     }
 
     private func buildEmptyState() {
-        emptyStateCard.cornerRadius = StatePresentation.cardRadius
-        emptyStateCard.fillColor = StatePresentation.surface
-        emptyStateCard.borderColor = StatePresentation.border
-        emptyStateCard.borderWidth = StatePresentation.cardBorderWidth
-        emptyStateCard.shadowOpacity = StatePresentation.cardShadowOpacity
+        emptyStateCard.wantsLayer = true
         emptyStateCard.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateCard.setAccessibilityElement(true)
+        emptyStateCard.setAccessibilityRole(.group)
 
-        let iconWell = emptyIconWell
-        iconWell.wantsLayer = true
-        iconWell.layer?.cornerRadius = 12
-        iconWell.layer?.cornerCurve = .continuous
-        iconWell.setLayerBackground(InsightPalette.violetSoft)
-        iconWell.translatesAutoresizingMaskIntoConstraints = false
-
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: "timeline.selection", accessibilityDescription: nil)
-            ?? NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: nil)
-        icon.contentTintColor = InsightPalette.violetDeep
-        icon.symbolConfiguration = .init(pointSize: 20, weight: .semibold)
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        iconWell.addSubview(icon)
-
-        emptyTitleLabel.font = InsightType.system(21, .bold)
-        emptyTitleLabel.textColor = StatePresentation.ink
-        emptyTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        emptyDetailLabel.font = InsightType.system(13, .regular)
-        emptyDetailLabel.textColor = StatePresentation.secondary
-        emptyDetailLabel.maximumNumberOfLines = 0
+        let missing = report.observedWeeks == nil
         if siblingUnreadable {
             emptyTitleLabel.stringValue = "Listening eras unavailable"
-            emptyDetailLabel.stringValue = "eras.json beside dashboard.json could not be read as schema version 1. Rebuild it with a matching recorded-time validation total, then reopen the app. This view never invents periods or fills gaps with synthetic data."
+            emptyDetailLabel.stringValue = "eras.json beside dashboard.json could not be read as schema version 1. Rebuild it with a matching recorded-time validation total, then reopen the app. Nothing here is estimated or filled in for you."
         } else {
-            emptyDetailLabel.stringValue = "Generate a matching eras.json beside dashboard.json with the local eras analysis, then reopen the app. This view never invents periods or fills gaps with synthetic data."
+            emptyTitleLabel.stringValue = missing ? "No eras report yet" : "No modeled listening eras"
+            emptyDetailLabel.stringValue = missing
+                ? "This dashboard doesn't have an eras.json beside it yet. Run the local eras analysis to write one, then reopen the window. Nothing here is estimated or filled in for you."
+                : "The eras report has no modeled periods yet. Eras appear once the analysis finds a stretch with enough supported weeks and a clear shift in artist mix. Nothing here is filled in by guesswork."
         }
-        emptyDetailLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView(views: [iconWell, emptyTitleLabel, emptyDetailLabel])
+        emptyDetailLabel.maximumNumberOfLines = 0
+        emptyDetailLabel.lineBreakMode = .byWordWrapping
+        emptyDetailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let rule = eraRule()
+        let stack = NSStackView(views: [emptyTitleLabel, emptyDetailLabel, rule])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
+        stack.setCustomSpacing(22, after: emptyDetailLabel)
         stack.translatesAutoresizingMaskIntoConstraints = false
         emptyStateCard.addSubview(stack)
         NSLayoutConstraint.activate([
-            iconWell.widthAnchor.constraint(equalToConstant: 44),
-            iconWell.heightAnchor.constraint(equalToConstant: 44),
-            icon.centerXAnchor.constraint(equalTo: iconWell.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
-
-            stack.leadingAnchor.constraint(equalTo: emptyStateCard.leadingAnchor, constant: StatePresentation.cardPadding),
-            stack.trailingAnchor.constraint(equalTo: emptyStateCard.trailingAnchor, constant: -StatePresentation.cardPadding),
-            stack.topAnchor.constraint(equalTo: emptyStateCard.topAnchor, constant: StatePresentation.cardPadding),
-            stack.bottomAnchor.constraint(equalTo: emptyStateCard.bottomAnchor, constant: -StatePresentation.cardPadding),
-            emptyDetailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            stack.leadingAnchor.constraint(equalTo: emptyStateCard.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: emptyStateCard.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: emptyStateCard.topAnchor, constant: 30),
+            stack.bottomAnchor.constraint(equalTo: emptyStateCard.bottomAnchor, constant: -10),
+            emptyTitleLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+            emptyDetailLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 560),
+            emptyDetailLabel.leadingAnchor.constraint(equalTo: stack.leadingAnchor),
+            rule.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
-    }
-
-    private func buildTimelineCard() {
-        let card = EraCardView()
-
-        let caption = makeEyebrowLabel("Timeline · select an era")
-        let keyHint = EraPillView(
-            text: "← → keys to step",
-            textColor: EraTone.mutedInk,
-            backgroundColor: EraTone.tileFill,
-            borderColor: EraTone.hairlineSoft,
-            font: InsightType.system(10, .medium),
-            horizontalInset: 8,
-            verticalInset: 2.5
-        )
-        let headerRow = NSStackView(views: [caption, NSView(), keyHint])
-        headerRow.orientation = .horizontal
-        headerRow.alignment = .centerY
-        headerRow.spacing = 8
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-
-        timeline.translatesAutoresizingMaskIntoConstraints = false
-        let divider = makeHairline(color: EraTone.hairlineSoft)
-        coverageRow.update(report: report)
-
-        let stack = NSStackView(views: [headerRow, timeline, divider, coverageRow])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.setCustomSpacing(8, after: timeline)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
-
-            headerRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            timeline.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            timeline.heightAnchor.constraint(equalToConstant: EraTimelineView.preferredHeight),
-            divider.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            coverageRow.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ])
-        timelineCard = card
-    }
-
-    private func buildDetailSection() {
-        let wrapper = NSView()
-        wrapper.translatesAutoresizingMaskIntoConstraints = false
-
-        let heading = makeEyebrowLabel("Selected era")
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(detailView)
-
-        wrapper.addSubview(heading)
-        wrapper.addSubview(container)
-        NSLayoutConstraint.activate([
-            heading.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 4),
-            heading.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -4),
-            heading.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 4),
-
-            container.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
-            container.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
-            container.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 8),
-            container.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-
-            detailView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            detailView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            detailView.topAnchor.constraint(equalTo: container.topAnchor),
-            detailView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
-        detailContainer = container
-        detailCard = wrapper
     }
 
     func selectEra(at index: Int, animated: Bool = true, notify: Bool = true) {
@@ -3117,35 +1540,26 @@ final class ListeningErasView: NSView {
         selectedIndex = index
         timeline.selectedIndex = index
         let era = report.eras[index]
-        detailView.update(era: era)
-        let shouldAnimate = animated && !reduceMotion && changeDuration(for: changed) > 0
+        let previous = index > 0 ? report.eras[index - 1].title : nil
+        detailView.update(era: era, previousTitle: previous)
+
+        let shouldAnimate = animated && changed && Self.transitionDuration(reduceMotion: reduceMotion) > 0
         lastTransitionAnimated = shouldAnimate
-        guard let detailContainer else { return }
-        if shouldAnimate {
-            let duration = Self.transitionDuration(reduceMotion: false)
-            detailSettler.animate(
-                duration: duration,
-                curve: .enter,
-                changes: {
-                    detailContainer.alphaValue = 1
-                    Motion.pulse(detailContainer, from: 0.72, duration: duration, curve: .enter)
-                },
-                settle: {
-                    Motion.settle(detailContainer)
-                }
-            )
-        } else {
-            detailSettler.settle()
-            detailContainer.layer?.removeAllAnimations()
-            detailContainer.alphaValue = 1
+        detailView.layer?.removeAnimation(forKey: "eraSelectionFade")
+        detailView.alphaValue = 1
+        if shouldAnimate, window != nil {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.55
+            fade.toValue = 1
+            fade.duration = Self.transitionSeconds
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            detailView.layer?.add(fade, forKey: "eraSelectionFade")
         }
+        detailView.needsLayout = true
+        needsLayout = true
         if changed && notify {
             onSelectEra?(era)
         }
-    }
-
-    private func changeDuration(for changed: Bool) -> TimeInterval {
-        changed ? Self.transitionDuration(reduceMotion: reduceMotion) : 0
     }
 
     /// Test hook: production follows the system Reduce Motion setting.
@@ -3166,10 +1580,13 @@ final class ListeningErasView: NSView {
 
 extension ListeningErasView {
     func refreshAppearance() {
-        setLayerBackground(InsightPalette.ivory)
-        emptyIconWell.setLayerBackground(InsightPalette.violetSoft)
-        emptyTitleLabel.textColor = InsightPalette.graphite
-        emptyDetailLabel.textColor = EraTone.secondaryInk
+        setLayerBackground(EraPalette.night)
+        mastheadView.refreshAppearance()
+        detailView.refreshAppearance()
+        coverageSection.refreshAppearance()
+        emptyTitleLabel.textColor = EraPalette.paper
+        emptyDetailLabel.textColor = EraPalette.ash
+        timeline.needsDisplay = true
         needsDisplay = true
     }
 }
