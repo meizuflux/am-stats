@@ -103,6 +103,13 @@ private enum MusicBrowseFormat {
     static func normalized(_ value: String) -> String {
         MusicIdentity.normalized(value) ?? value.lowercased()
     }
+
+    static func nameOrder(_ lhs: String, _ rhs: String) -> Bool {
+        let left = normalized(lhs)
+        let right = normalized(rhs)
+        if left != right { return left < right }
+        return lhs < rhs
+    }
 }
 
 // MARK: - Browse header (title, count, search, sort)
