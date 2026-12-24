@@ -63,7 +63,7 @@ The app deliberately does not bundle a dataset. On launch with no usable snapsho
 - **Welcome** explains the local-only, private listening observatory, notes that no data is bundled, and offers "Import Apple Music Export Folder…", "Open Dashboard Snapshot…", and (when present) "Use existing analysis/local". Recent sources are stored in `UserDefaults` and can be reopened with one click or from File → Open Recent.
 - Drag an export folder or `.json` snapshot onto the Welcome window. Invalid types, missing folders, wrong export layout, and invalid snapshots show clear inline errors without ever rendering partial data.
 - **Import** lists every pipeline step (Dashboard + days, Replay, Insights, Statistics, Songs, Listening eras, optional Discovery), streams aggregate-only script output, and provides Cancel, Retry, error details, and "Open Data Folder" / "Open Dashboard" on success. Cancel terminates the active child process. Every pipeline process is forced offline (`UV_OFFLINE=1`); nothing is sent over the network.
-- The File menu exposes Import Export Folder… (`⌘I`), Open Snapshot… (`⌘O`), Open Recent, and Reveal Data Folder. `Esc`, range shortcuts, and the rest of the dashboard menus work unchanged once the dashboard opens.
+- The File menu exposes Import Export Folder… (`⌘I`), Open Snapshot… (`⌘O`), Open Recent, Close Window (`⌘W`), and Reveal Data Folder. The standard Edit menu (Undo/Redo, Cut/Copy/Paste, Paste and Match Style, Delete, Select All) works in every text field, search field, and the Settings window. `Esc`, range shortcuts, and the rest of the dashboard menus work unchanged once the dashboard opens.
 
 ### CLI flags
 
@@ -152,7 +152,13 @@ The compact native sidebar has two groups:
 
 It collapses from 192 pt (labels) to 56 pt (icons only) with the header button, View → Toggle Sidebar, `⌘\`, or `Ctrl-⌘-S`, respecting Reduce Motion. Years and Listening eras are disabled when no dated records or valid `eras.json` are available.
 
-Global window shortcuts (dashboard sections): `⌘1` / `⌘2` / `⌘3` / `⌘4` select 7 / 30 / 90 days / All Time, `⌘0` resets range/filter/day (or returns from another section to Overview), `⌘F` focuses the artist finder, and `⌘\` / `Ctrl-⌘-S` toggles the sidebar. The Time Range and View menus advertise the same shortcuts. `Esc` on Explore sections returns to Overview; on dashboard sections it clears the selected day first, then the artist filter.
+Global window shortcuts (dashboard sections): `⌘1` / `⌘2` / `⌘3` / `⌘4` select 7 / 30 / 90 days / All Time, `⌘0` resets range/filter/day (or returns from another section to Overview), `⌘F` focuses the artist finder, and `⌘\` / `Ctrl-⌘-S` toggles the sidebar. View also lists section navigation shortcuts: `⇧⌘1` Overview, `⇧⌘2` Years, `⇧⌘3` Listening eras, `⇧⌘4` Insights, `⇧⌘5` Replay, `⇧⌘6` Statistics, `⇧⌘7` Discovery, and `⇧⌘8` Library; these no-op/disable when no dashboard is open or a section is unavailable. The Time Range and View menus advertise the same shortcuts. `Esc` on Explore sections returns to Overview; on dashboard sections it clears the selected day first, then the artist filter.
+
+The app menu includes About (custom credits with the local-only privacy line), Settings… (`⌘,`), Services, Hide/Hide Others/Show All, and Quit. Window includes Minimize (`⌘M`), Zoom, Bring All to Front, and the standard window list; View includes Enter Full Screen (`Ctrl-⌘-F`). The Help menu is fully local and offers Listening History Help (Quick Start), Privacy & Data, and Reveal README — no external URLs or network calls.
+
+### App bundle and icon
+
+`run.command` copies `macos/Resources/AppIcon.icns` into `Contents/Resources/AppIcon.icns` and sets `CFBundleIconFile` = `AppIcon`, `LSApplicationCategoryType` = `public.app-category.music`, and `NSHumanReadableCopyright` in `Info.plist` alongside the existing version fields and bundle identifier. `macos/Resources/AppIcon-512.png` is the optional source preview used for About/documentation. No `NSRequiresAquaSystemAppearance` key is set.
 
 ## Sections
 

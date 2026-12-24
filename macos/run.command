@@ -35,8 +35,11 @@ if [ -d "$RESOURCE_BUNDLE" ]; then
     cp -R "$RESOURCE_BUNDLE" "$APP_RESOURCES/"
 fi
 
-# Only shaders are bundled. No listening snapshot or other private data is copied into the app.
+# Only shaders and the app icon are bundled. No listening snapshot or other private data is copied into the app.
 cp "$SHADER_SRC" "$APP_RESOURCES/ChartShaders.metal"
+if [ -f "$SCRIPT_DIR/Resources/AppIcon.icns" ]; then
+    cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$APP_RESOURCES/AppIcon.icns"
+fi
 
 # Precompile Metal shaders to default.metallib when the Metal Toolchain is installed.
 # Otherwise keep the bundled ChartShaders.metal for runtime Metal compilation.
@@ -71,10 +74,16 @@ cat > "$APP_CONTENTS/Info.plist" <<'PLIST'
     <string>Listening History</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.music</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>© 2026 Listening History. Local-only listening observatory.</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

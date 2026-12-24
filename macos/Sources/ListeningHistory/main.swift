@@ -3,7 +3,7 @@ import Foundation
 import UniformTypeIdentifiers
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let options: LaunchOptions
     private let recentStore = RecentSourcesStore()
     private var windowController: DashboardWindowController?
@@ -503,21 +503,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recentMenu.addItem(clear)
     }
 
-    @objc private func openRecentMenuItem(_ sender: NSMenuItem) {
+    @objc func openRecentMenuItem(_ sender: NSMenuItem) {
         guard sender.tag >= 0, sender.tag < recentMenuSources.count else { return }
         openRecentSource(recentMenuSources[sender.tag])
     }
 
-    @objc private func clearRecentSources(_ sender: Any?) {
+    @objc func clearRecentSources(_ sender: Any?) {
         recentStore.clear()
         refreshRecentMenu()
         welcomeView?.setRecentSources([])
     }
 
-    @objc private func importExportFolder(_ sender: Any?) { chooseExportFolder() }
-    @objc private func openSnapshot(_ sender: Any?) { chooseSnapshot() }
+    @objc func importExportFolder(_ sender: Any?) { chooseExportFolder() }
+    @objc func openSnapshot(_ sender: Any?) { chooseSnapshot() }
 
-    @objc private func revealDataFolder(_ sender: Any?) {
+    @objc func revealDataFolder(_ sender: Any?) {
         let fm = FileManager.default
         let candidate = currentDataDir
             ?? (try? SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd))
@@ -535,90 +535,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Main menu
 
     private func buildMainMenu() {
-        let appName = "Listening History"
-        let mainMenu = NSMenu()
-
-        // App menu
-        let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About \(appName)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        appMenu.addItem(.separator())
-        let settingsItem = appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: ",")
-        settingsItem.target = self
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide \(appName)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appMenuItem.submenu = appMenu
-        mainMenu.addItem(appMenuItem)
-
-        // File menu
-        let fileMenuItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "File")
-        let importItem = NSMenuItem(title: "Import Export Folder…", action: #selector(importExportFolder(_:)), keyEquivalent: "i")
-        importItem.target = self
-        fileMenu.addItem(importItem)
-        let openSnapshotItem = NSMenuItem(title: "Open Snapshot…", action: #selector(openSnapshot(_:)), keyEquivalent: "o")
-        openSnapshotItem.target = self
-        fileMenu.addItem(openSnapshotItem)
-        fileMenu.addItem(.separator())
-        let recentItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
-        recentItem.submenu = recentMenu
-        fileMenu.addItem(recentItem)
-        fileMenu.addItem(.separator())
-        let revealItem = NSMenuItem(title: "Reveal Data Folder", action: #selector(revealDataFolder(_:)), keyEquivalent: "")
-        revealItem.target = self
-        fileMenu.addItem(revealItem)
-        fileMenuItem.submenu = fileMenu
-        mainMenu.addItem(fileMenuItem)
-
-        // Time Range menu (window also handles Cmd+1/2/3/4 directly)
-        let rangeMenuItem = NSMenuItem()
-        let rangeMenu = NSMenu(title: "Time Range")
-
-        let item7 = NSMenuItem(title: "Last 7 Days", action: #selector(select7Days), keyEquivalent: "1")
-        item7.target = self
-        let item30 = NSMenuItem(title: "Last 30 Days", action: #selector(select30Days), keyEquivalent: "2")
-        item30.target = self
-        let item90 = NSMenuItem(title: "Last 90 Days", action: #selector(select90Days), keyEquivalent: "3")
-        item90.target = self
-        let itemAll = NSMenuItem(title: "All Time", action: #selector(selectAllTime), keyEquivalent: "4")
-        itemAll.target = self
-        let resetItem = NSMenuItem(title: "Reset View", action: #selector(resetView), keyEquivalent: "0")
-        resetItem.target = self
-        resetItem.isEnabled = false
-        resetMenuItem = resetItem
-
-        rangeMenu.addItem(item7)
-        rangeMenu.addItem(item30)
-        rangeMenu.addItem(item90)
-        rangeMenu.addItem(itemAll)
-        rangeMenu.addItem(.separator())
-        rangeMenu.addItem(resetItem)
-        rangeMenuItem.submenu = rangeMenu
-        mainMenu.addItem(rangeMenuItem)
-
-        // View menu
-        let viewMenuItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "View")
-        let sidebarItem = NSMenuItem(title: "Toggle Sidebar", action: #selector(toggleSidebar), keyEquivalent: "\\")
-        sidebarItem.target = self
-        viewMenu.addItem(sidebarItem)
-        viewMenuItem.submenu = viewMenu
-        mainMenu.addItem(viewMenuItem)
-
-        // Window menu
-        let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        windowMenuItem.submenu = windowMenu
-        mainMenu.addItem(windowMenuItem)
-
-        NSApp.mainMenu = mainMenu
+        let built = MainMenuBuilder.build(recentMenu: recentMenu, target: self)
+        resetMenuItem = built.resetMenuItem
+        NSApp.mainMenu = built.mainMenu
+        NSApp.windowsMenu = built.windowMenu
+        NSApp.servicesMenu = built.servicesMenu
+        NSApp.helpMenu = built.helpMenu
     }
 
-    @objc private func showSettings(_ sender: Any?) {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(navigateToSection(_:)) {
+            guard let controller = windowController,
+                  let section = HistorySection(rawValue: menuItem.tag),
+                  let button = controller.navigation.button(for: section) else {
+                return false
+            }
+            return button.isEnabled
+        }
+        if menuItem.action == #selector(select7Days) || menuItem.action == #selector(select30Days)
+            || menuItem.action == #selector(select90Days) || menuItem.action == #selector(selectAllTime)
+            || menuItem.action == #selector(resetView) || menuItem.action == #selector(toggleSidebar) {
+            return windowController != nil
+        }
+        return true
+    }
+
+    @objc func showAbout(_ sender: Any?) {
+        let info = Bundle.main.infoDictionary
+        let version = (info?["CFBundleShortVersionString"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? MenuContent.appVersionFallback
+        let build = (info?["CFBundleVersion"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? MenuContent.appBuildFallback
+        let icon = NSImage(named: "AppIcon") ?? NSApp.applicationIconImage
+        NSApp.orderFrontStandardAboutPanel(options: AboutPanelContent.options(version: version, build: build, icon: icon))
+    }
+
+    @objc func showQuickStart(_ sender: Any?) {
+        presentHelpAlert(title: MenuContent.quickStartTitle, body: MenuContent.quickStartBody)
+    }
+
+    @objc func showPrivacy(_ sender: Any?) {
+        presentHelpAlert(title: MenuContent.privacyTitle, body: MenuContent.privacyBody)
+    }
+
+    private func presentHelpAlert(title: String, body: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = body
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    @objc func revealReadme(_ sender: Any?) {
+        let fm = FileManager.default
+        let candidates: [URL] = [
+            repoRoot?.appendingPathComponent("macos/README.md"),
+            repoRoot?.appendingPathComponent("README.md"),
+            Bundle.main.resourceURL?.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("README.md")
+        ].compactMap { $0 }
+        if let url = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
+            NSWorkspace.shared.open(url)
+        } else {
+            presentHelpAlert(title: "README", body: "The README could not be located next to the app bundle. Open macos/README.md in the repository.")
+        }
+    }
+
+    @objc func navigateToSection(_ sender: NSMenuItem) {
+        guard let controller = windowController,
+              let section = HistorySection(rawValue: sender.tag),
+              let button = controller.navigation.button(for: section),
+              button.isEnabled else { return }
+        controller.navigation.select(section)
+    }
+
+    @objc func showSettings(_ sender: Any?) {
         guard let store = windowController?.store else { return }
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(store: store, settings: .shared)
@@ -627,12 +616,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindowController?.window?.makeKeyAndOrderFront(nil)
     }
 
-    @objc private func select7Days() { windowController?.setRange(.days7) }
-    @objc private func select30Days() { windowController?.setRange(.days30) }
-    @objc private func select90Days() { windowController?.setRange(.days90) }
-    @objc private func selectAllTime() { windowController?.setRange(.allTime) }
-    @objc private func resetView() { windowController?.resetView() }
-    @objc private func toggleSidebar() { windowController?.toggleSidebar() }
+    @objc func select7Days() { windowController?.setRange(.days7) }
+    @objc func select30Days() { windowController?.setRange(.days30) }
+    @objc func select90Days() { windowController?.setRange(.days90) }
+    @objc func selectAllTime() { windowController?.setRange(.allTime) }
+    @objc func resetView() { windowController?.resetView() }
+    @objc func toggleSidebar() { windowController?.toggleSidebar() }
 }
 
 // MARK: - Headless CLI helpers
