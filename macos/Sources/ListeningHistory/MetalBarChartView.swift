@@ -9,10 +9,16 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     let mtkView: MTKView
     private let engine: MetalChartEngine?
 
-    private var rectBuffer: MTLBuffer?
-    private var rectCapacity = 0
-    private var barBuffer: MTLBuffer?
-    private var barCapacity = 0
+    private let rectRing: MetalChartBufferRing?
+    private let barRing: MetalChartBufferRing?
+    private var reusableRects: [RectInstance] = []
+    private var reusableBars: [BarInstance] = []
+
+    private var cachedYTicks: [Double] = []
+    private var cachedXIndices: [Int] = []
+    private var cachedLayoutSize: CGSize = .zero
+    private var needsDrawWhenVisible = false
+    private var redrawScheduled = false
 
     private var series: [ChartBucket] = []
     private var range: TimeRange = .days30
@@ -21,6 +27,8 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     private var dailyAverage: Double = 0
     private var yAxisUpperBound: Double = 100
     private(set) var hoveredIndex: Int?
+    private(set) var selectedIndex: Int?
+    private(set) var selectedKey: String?
 
     // Plot insets inside the chart view (reserves clean margins for native crisp axis labels).
     private let leftInset: CGFloat = 42
@@ -30,12 +38,38 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
     private var yTickLabels: [NSTextField] = []
     private var xTickLabels: [NSTextField] = []
+    private let yTickFont = FontSupport.monospacedDigit(size: 10.5, weight: .medium)
+    private let xTickFont = FontSupport.system(size: 10.5, weight: .medium)
     private let tooltipView = BarTooltipView()
     private var trackingArea: NSTrackingArea?
 
+    private static let gridColor = Theme.simdColor(hex: 0xECEAE3, alpha: 1.0)
+    private static let baseColor = Theme.simdColor(hex: 0xD8D5CC, alpha: 1.0)
+    private static let hoverBandColor = Theme.simdColor(hex: 0xEFEBFF, alpha: 0.72)
+    private static let selectedBandColor = Theme.simdColor(hex: 0xE4DCFF, alpha: 0.88)
+    private static let selectedIndicatorColor = Theme.simdColor(hex: 0x5B3FD9, alpha: 1.0)
+    private static let averageColor = Theme.simdColor(hex: 0x4A2FC0, alpha: 0.36)
+    private static let barTop = Theme.simdColor(hex: 0x5B3FD9, alpha: 0.96)
+    private static let barBottom = Theme.simdColor(hex: 0x9B8CFA, alpha: 0.68)
+    private static let peakTop = Theme.simdColor(hex: 0x4528BF, alpha: 1.0)
+    private static let peakBottom = Theme.simdColor(hex: 0x7A62ED, alpha: 0.85)
+    private static let hoverTop = Theme.simdColor(hex: 0x4A2FC0, alpha: 1.0)
+    private static let hoverBottom = Theme.simdColor(hex: 0x6E56E6, alpha: 0.95)
+    private static let selectedTop = Theme.simdColor(hex: 0x3D1FB8, alpha: 1.0)
+    private static let selectedBottom = Theme.simdColor(hex: 0x5B3FD9, alpha: 1.0)
+
     private(set) var drawCount = 0
     private(set) var lastBarInstanceCount = 0
+    private(set) var redrawRequestCount = 0
+    private(set) var skippedBusyFrameCount = 0
+    private var pendingBusyRetry = false
+    var hasPendingRedraw: Bool { needsDrawWhenVisible || pendingBusyRetry }
+    var hasPendingBusyRetry: Bool { pendingBusyRetry }
+    /// Test seam to deterministically simulate all ring slots being GPU-owned.
+    var forceBusyFrameForTesting: (() -> Bool)?
     var onHoverChanged: ((Int?) -> Void)?
+    var onSelectBucket: ((Int?) -> Void)?
+    var selectionEnabled: Bool { granularity == .day && !series.isEmpty }
 
     // On-demand display-link driven transition state. Never active at rest.
     private(set) var activeTransition: MetalBarTransition?
@@ -58,15 +92,23 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
-        self.engine = MetalChartEngine.shared
-        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        let engine = MetalChartEngine.shared
+        let device = engine?.device
+        self.engine = engine
+        self.mtkView = MTKView(frame: .zero, device: device)
+        self.rectRing = device.flatMap { MetalChartBufferRing(device: $0) }
+        self.barRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(frame: frameRect)
         setup()
     }
 
     required init?(coder: NSCoder) {
-        self.engine = MetalChartEngine.shared
-        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        let engine = MetalChartEngine.shared
+        let device = engine?.device
+        self.engine = engine
+        self.mtkView = MTKView(frame: .zero, device: device)
+        self.rectRing = device.flatMap { MetalChartBufferRing(device: $0) }
+        self.barRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(coder: coder)
         setup()
     }
@@ -96,14 +138,68 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
         tooltipView.isHidden = true
         addSubview(tooltipView)
+
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Listening chart")
+        focusRingType = .default
     }
+
+    override var acceptsFirstResponder: Bool { true }
 
     override func layout() {
         super.layout()
-        mtkView.frame = bounds
+        if mtkView.frame != bounds {
+            mtkView.frame = bounds
+        }
+        let size = bounds.size
+        guard size != cachedLayoutSize else { return }
+        cachedLayoutSize = size
         layoutAxisLabels()
         positionTooltip()
+        if size.width > 0, size.height > 0 {
+            requestRedraw()
+        }
+    }
+
+    private func requestRedraw() {
+        guard window != nil, !isHiddenOrHasHiddenAncestor else {
+            needsDrawWhenVisible = true
+            redrawScheduled = false
+            return
+        }
+        needsDrawWhenVisible = false
+        guard !redrawScheduled else { return }
+        redrawScheduled = true
+        redrawRequestCount += 1
         mtkView.setNeedsDisplay(mtkView.bounds)
+    }
+
+    private func scheduleBusyRetry() {
+        skippedBusyFrameCount += 1
+        pendingBusyRetry = true
+        guard window != nil, !isHiddenOrHasHiddenAncestor else {
+            needsDrawWhenVisible = true
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pendingBusyRetry else { return }
+            self.pendingBusyRetry = false
+            self.requestRedraw()
+        }
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if needsDrawWhenVisible {
+            requestRedraw()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, needsDrawWhenVisible {
+            requestRedraw()
+        }
     }
 
     override func updateTrackingAreas() {
@@ -129,19 +225,49 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         yAxisUpperBound: Double
     ) {
         let now = CACurrentMediaTime()
-        var presentedByKey: [String: Double] = [:]
+        let previousSeries = self.series
+        let previousBound = self.yAxisUpperBound
+        let bound = max(yAxisUpperBound, 10)
+        let inputsChanged = previousSeries != series
+            || self.range != range
+            || self.granularity != granularity
+            || self.selectedArtist != selectedArtist
+            || self.dailyAverage != dailyAverage
+            || previousBound != bound
+        let hadAppliedUpdate = hasAppliedUpdate
+        let hadActiveTransition = activeTransition != nil
+        let hoverWasActive = hoveredIndex != nil || !tooltipView.isHidden
+
+        let keys = series.map(\.key)
+        let targetMilliseconds = series.map { Double($0.milliseconds) }
         var presentedAverageMilliseconds: Double
+        var fromMilliseconds: [Double]
         if let activeTransition {
             let sample = activeTransition.sample(at: now)
-            for (key, value) in zip(activeTransition.keys, sample.milliseconds) {
-                presentedByKey[key] = value
-            }
             presentedAverageMilliseconds = sample.averageMilliseconds
-        } else {
-            for point in self.series {
-                presentedByKey[point.key] = Double(point.milliseconds)
+            if activeTransition.keys == keys {
+                fromMilliseconds = sample.milliseconds
+            } else {
+                var presentedByKey: [String: Double] = [:]
+                presentedByKey.reserveCapacity(activeTransition.keys.count)
+                for (key, value) in zip(activeTransition.keys, sample.milliseconds) {
+                    presentedByKey[key] = value
+                }
+                fromMilliseconds = keys.map { presentedByKey[$0] ?? 0 }
             }
-            presentedAverageMilliseconds = dailyAverage * 60_000
+        } else {
+            presentedAverageMilliseconds = self.dailyAverage * 60_000
+            if previousSeries.count == series.count,
+               zip(previousSeries, series).allSatisfy({ $0.key == $1.key }) {
+                fromMilliseconds = previousSeries.map { Double($0.milliseconds) }
+            } else {
+                var presentedByKey: [String: Double] = [:]
+                presentedByKey.reserveCapacity(previousSeries.count)
+                for point in previousSeries {
+                    presentedByKey[point.key] = Double(point.milliseconds)
+                }
+                fromMilliseconds = keys.map { presentedByKey[$0] ?? 0 }
+            }
         }
 
         self.series = series
@@ -149,24 +275,36 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         self.granularity = granularity
         self.selectedArtist = selectedArtist
         self.dailyAverage = dailyAverage
-        self.yAxisUpperBound = max(yAxisUpperBound, 10)
+        self.yAxisUpperBound = bound
         self.hoveredIndex = nil
         tooltipView.isHidden = true
-        rebuildAxisLabels()
-        layoutAxisLabels()
+        // Preserve day selection by key when still in a daily series; clear on
+        // monthly/yearly granularity so no false day mapping ever exists.
+        if granularity == .day, let existingKey = selectedKey,
+           let matched = series.firstIndex(where: { $0.key == existingKey }) {
+            selectedIndex = matched
+        } else {
+            selectedIndex = nil
+            selectedKey = nil
+        }
+        setAccessibilityHelp(
+            granularity == .day
+                ? "Daily listening chart. Click a bar or use left and right arrow keys to open day details. Press Escape to clear."
+                : "Aggregated \(granularity.noun) listening chart. Switch to a daily range to inspect individual days."
+        )
+        window?.invalidateCursorRects(for: self)
+        if inputsChanged || !hadAppliedUpdate {
+            rebuildAxisLabels()
+            layoutAxisLabels()
+        }
 
-        let keys = series.map(\.key)
-        let targetMilliseconds = series.map { Double($0.milliseconds) }
-        let fromMilliseconds = keys.map { presentedByKey[$0] ?? 0 }
         let targetAverageMilliseconds = max(0, dailyAverage) * 60_000
         let unchanged = fromMilliseconds == targetMilliseconds
             && presentedAverageMilliseconds == targetAverageMilliseconds
-        let canAnimate = shouldAnimateTransitions && hasAppliedUpdate && !unchanged
+        let canAnimate = shouldAnimateTransitions && hadAppliedUpdate && !unchanged
         hasAppliedUpdate = true
 
         if canAnimate {
-            transitionLink?.invalidate()
-            transitionLink = nil
             activeTransition = MetalBarTransition(
                 keys: keys,
                 fromMilliseconds: fromMilliseconds,
@@ -180,8 +318,12 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             settleTransition()
         }
 
-        mtkView.revealChartUpdate()
-        mtkView.setNeedsDisplay(mtkView.bounds)
+        if inputsChanged || !hadAppliedUpdate {
+            mtkView.revealChartUpdate()
+        }
+        if inputsChanged || hoverWasActive || !hadAppliedUpdate || canAnimate || hadActiveTransition {
+            requestRedraw()
+        }
     }
 
     /// Whether a transient transition is currently running.
@@ -211,10 +353,8 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         guard let activeTransition else { return }
         if reduceMotionProvider() || activeTransition.isFinished(at: time) {
             settleTransition()
-            mtkView.setNeedsDisplay(mtkView.bounds)
-        } else {
-            mtkView.setNeedsDisplay(mtkView.bounds)
         }
+        requestRedraw()
     }
 
     /// Ends any in-flight transition immediately and shows exact destination data.
@@ -246,13 +386,14 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         super.viewDidHide()
         if activeTransition != nil {
             settleTransition()
-            mtkView.setNeedsDisplay(mtkView.bounds)
+            requestRedraw()
         }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil, activeTransition != nil {
             settleTransition()
+            requestRedraw()
         }
         super.viewWillMove(toWindow: newWindow)
     }
@@ -267,16 +408,46 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         hoveredIndex = clamped
         updateTooltipContent()
         positionTooltip()
-        mtkView.setNeedsDisplay(mtkView.bounds)
+        requestRedraw()
         onHoverChanged?(clamped)
+    }
+
+    /// Programmatic selection setter for daily bars only. Independent from hover.
+    func setSelectedIndex(_ index: Int?, notify: Bool = true) {
+        let resolved: Int?
+        if granularity == .day, let index, index >= 0, index < series.count {
+            resolved = index
+        } else {
+            resolved = nil
+        }
+        let resolvedKey = resolved.map { series[$0].key }
+        guard resolved != selectedIndex || resolvedKey != selectedKey else { return }
+        selectedIndex = resolved
+        selectedKey = resolvedKey
+        requestRedraw()
+        if notify {
+            onSelectBucket?(resolved)
+        }
+    }
+
+    func setSelectedKey(_ key: String?, notify: Bool = true) {
+        guard granularity == .day, let key,
+              let idx = series.firstIndex(where: { $0.key == key }) else {
+            setSelectedIndex(nil, notify: notify)
+            return
+        }
+        setSelectedIndex(idx, notify: notify)
     }
 
     /// Forces one synchronous Metal draw frame if needed during verification.
     func redrawNow() {
+        needsDrawWhenVisible = false
+        redrawScheduled = false
+        pendingBusyRetry = false
         mtkView.draw()
     }
 
-    // MARK: - Pointer Hit Testing
+    // MARK: - Pointer Hit Testing & Keyboard Navigation
 
     var suspendHover = false
 
@@ -289,6 +460,63 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
     override func mouseExited(with event: NSEvent) {
         setHoveredIndex(nil)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        guard granularity == .day else {
+            // Never map monthly or yearly bars to a fake day.
+            return
+        }
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let hit = hitTestBarIndex(at: pt) else { return }
+        if selectedIndex == hit {
+            setSelectedIndex(nil, notify: true)
+        } else {
+            setSelectedIndex(hit, notify: true)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard granularity == .day, !series.isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        let blocked: NSEvent.ModifierFlags = [.command, .option, .control]
+        guard event.modifierFlags.intersection(blocked).isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.keyCode {
+        case 123: // Left arrow
+            let next = selectedIndex.map { max(0, $0 - 1) } ?? (series.count - 1)
+            setSelectedIndex(next, notify: true)
+        case 124: // Right arrow
+            let next = selectedIndex.map { min(series.count - 1, $0 + 1) } ?? (series.count - 1)
+            setSelectedIndex(next, notify: true)
+        case 36, 49: // Return / Space
+            if selectedIndex == nil {
+                if let hoveredIndex {
+                    setSelectedIndex(hoveredIndex, notify: true)
+                } else {
+                    setSelectedIndex(series.count - 1, notify: true)
+                }
+            }
+        case 53: // Escape clears selected day first
+            if selectedIndex != nil {
+                setSelectedIndex(nil, notify: true)
+            } else {
+                super.keyDown(with: event)
+            }
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func resetCursorRects() {
+        if granularity == .day && !series.isEmpty {
+            addCursorRect(plotRect, cursor: .pointingHand)
+        }
     }
 
     private func hitTestBarIndex(at point: CGPoint) -> Int? {
@@ -381,73 +609,96 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     }
 
     private func rebuildAxisLabels() {
-        yTickLabels.forEach { $0.removeFromSuperview() }
-        yTickLabels.removeAll(keepingCapacity: true)
-        for tick in yTickValues() {
-            let text = tick <= 0.5 ? "0" : "\(Int(tick.rounded()))m"
-            let label = NSTextField(labelWithString: text)
-            label.font = FontSupport.monospacedDigit(size: 10.5, weight: .medium)
-            label.textColor = Theme.textTertiary
-            label.alignment = .right
-            label.sizeToFit()
-            addSubview(label, positioned: .below, relativeTo: tooltipView)
-            yTickLabels.append(label)
+        cachedYTicks = yTickValues()
+        cachedXIndices = xTickIndices()
+        let yTexts = cachedYTicks.map { tick in
+            tick <= 0.5 ? "0" : "\(Int(tick.rounded()))m"
         }
-
-        xTickLabels.forEach { $0.removeFromSuperview() }
-        xTickLabels.removeAll(keepingCapacity: true)
-        for idx in xTickIndices() {
+        let weekdays = granularity == .day && range == .days7
+        let xTexts = cachedXIndices.map { idx in
             let pt = series[idx]
-            let text = (granularity == .day && range == .days7) ? pt.weekdayLabel : pt.shortLabel
-            let label = NSTextField(labelWithString: text)
-            label.font = FontSupport.system(size: 10.5, weight: .medium)
+            return weekdays ? pt.weekdayLabel : pt.shortLabel
+        }
+        syncTickLabels(&yTickLabels, texts: yTexts, font: yTickFont, alignment: .right)
+        syncTickLabels(&xTickLabels, texts: xTexts, font: xTickFont, alignment: .center)
+    }
+
+    private func syncTickLabels(
+        _ labels: inout [NSTextField],
+        texts: [String],
+        font: NSFont,
+        alignment: NSTextAlignment
+    ) {
+        while labels.count > texts.count {
+            labels.removeLast().removeFromSuperview()
+        }
+        while labels.count < texts.count {
+            let label = NSTextField(labelWithString: "")
+            label.font = font
             label.textColor = Theme.textTertiary
-            label.alignment = .center
-            label.sizeToFit()
+            label.alignment = alignment
             addSubview(label, positioned: .below, relativeTo: tooltipView)
-            xTickLabels.append(label)
+            labels.append(label)
+        }
+        for (index, text) in texts.enumerated() {
+            let label = labels[index]
+            if label.stringValue != text {
+                label.stringValue = text
+                label.sizeToFit()
+            }
         }
     }
 
     private func layoutAxisLabels() {
         let rect = plotRect
-        let yTicks = yTickValues()
+        let yTicks = cachedYTicks
         for (idx, label) in yTickLabels.enumerated() where idx < yTicks.count {
             let frac = CGFloat(yTicks[idx] / yAxisUpperBound)
             let y = rect.maxY - frac * rect.height
             let size = label.frame.size
-            label.frame = CGRect(
+            let frame = CGRect(
                 x: max(0, leftInset - size.width - 8),
                 y: y - size.height * 0.5,
                 width: size.width,
                 height: size.height
             )
+            if label.frame != frame {
+                label.frame = frame
+            }
         }
 
-        let xIndices = xTickIndices()
+        let xIndices = cachedXIndices
         guard !series.isEmpty else { return }
+        let weekdays = granularity == .day && range == .days7
         let slotWidth = rect.width / CGFloat(series.count)
         for (i, label) in xTickLabels.enumerated() where i < xIndices.count {
             let dataIdx = xIndices[i]
             let centerX = rect.minX + (CGFloat(dataIdx) + 0.5) * slotWidth
             let size = label.frame.size
             let x: CGFloat
-            if !(granularity == .day && range == .days7) && i == 0 {
+            let alignment: NSTextAlignment
+            if !weekdays && i == 0 {
                 x = rect.minX
-                label.alignment = .left
-            } else if !(granularity == .day && range == .days7) && i == xIndices.count - 1 {
+                alignment = .left
+            } else if !weekdays && i == xIndices.count - 1 {
                 x = rect.maxX - size.width
-                label.alignment = .right
+                alignment = .right
             } else {
                 x = centerX - size.width * 0.5
-                label.alignment = .center
+                alignment = .center
             }
-            label.frame = CGRect(
+            if label.alignment != alignment {
+                label.alignment = alignment
+            }
+            let frame = CGRect(
                 x: x,
                 y: rect.maxY + 7,
                 width: size.width,
                 height: size.height
             )
+            if label.frame != frame {
+                label.frame = frame
+            }
         }
     }
 
@@ -480,44 +731,26 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             ? max(leftInset + 4, barCenterX - margin - tipSize.width)
             : min(bounds.width - tipSize.width - 4, barCenterX + margin)
         let originY = max(4, rect.minY + 4)
-        tooltipView.frame = CGRect(x: originX, y: originY, width: tipSize.width, height: tipSize.height)
-    }
-
-    // MARK: - Buffer Reuse
-
-    private func ensureRectBuffer(count: Int, device: MTLDevice) -> MTLBuffer? {
-        guard count > 0 else { return nil }
-        if count > rectCapacity || rectBuffer == nil {
-            let newCap = max(count, 32)
-            rectBuffer = device.makeBuffer(
-                length: newCap * MemoryLayout<RectInstance>.stride,
-                options: .storageModeShared
-            )
-            rectCapacity = newCap
+        let frame = CGRect(x: originX, y: originY, width: tipSize.width, height: tipSize.height)
+        if tooltipView.frame != frame {
+            tooltipView.frame = frame
         }
-        return rectBuffer
-    }
-
-    private func ensureBarBuffer(count: Int, device: MTLDevice) -> MTLBuffer? {
-        guard count > 0 else { return nil }
-        if count > barCapacity || barBuffer == nil {
-            let newCap = max(count, 96)
-            barBuffer = device.makeBuffer(
-                length: newCap * MemoryLayout<BarInstance>.stride,
-                options: .storageModeShared
-            )
-            barCapacity = newCap
-        }
-        return barBuffer
     }
 
     // MARK: - MTKViewDelegate (Actual GPU Rendering)
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        view.setNeedsDisplay(view.bounds)
+        requestRedraw()
+    }
+
+    private enum EncodeResult {
+        case encoded(barCount: Int, rectSlot: Int?, barSlot: Int?)
+        case busy
     }
 
     func draw(in view: MTKView) {
+        redrawScheduled = false
+        needsDrawWhenVisible = false
         guard let engine,
               let descriptor = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
@@ -526,13 +759,31 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             return
         }
 
-        let barCount = encodeBars(into: encoder, engine: engine)
+        let result = encodeBars(into: encoder, engine: engine, respectBusyTestHook: true)
         encoder.endEncoding()
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
-
-        drawCount += 1
-        lastBarInstanceCount = barCount
+        switch result {
+        case .busy:
+            scheduleBusyRetry()
+            return
+        case .encoded(let barCount, let rectSlot, let barSlot):
+            pendingBusyRetry = false
+            if let rectSlot {
+                guard let ring = rectRing, ring.bindCompletion(to: commandBuffer, slot: rectSlot) else {
+                    scheduleBusyRetry()
+                    return
+                }
+            }
+            if let barSlot {
+                guard let ring = barRing, ring.bindCompletion(to: commandBuffer, slot: barSlot) else {
+                    scheduleBusyRetry()
+                    return
+                }
+            }
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+            drawCount += 1
+            lastBarInstanceCount = barCount
+        }
     }
 
     func renderCaptureImage(scale: CGFloat = 2.0, clearColor: MTLClearColor? = nil) -> CGImage? {
@@ -554,55 +805,87 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
         guard let commandBuffer = engine.commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        _ = encodeBars(into: encoder, engine: engine)
+        let result = encodeBars(into: encoder, engine: engine, respectBusyTestHook: false)
         encoder.endEncoding()
+        if case .encoded(_, let rectSlot, let barSlot) = result {
+            if let rectSlot {
+                _ = rectRing?.bindCompletion(to: commandBuffer, slot: rectSlot)
+            }
+            if let barSlot {
+                _ = barRing?.bindCompletion(to: commandBuffer, slot: barSlot)
+            }
+        }
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
 
         return MetalCaptureHelper.cgImage(from: texture)
     }
 
-    private func encodeBars(into encoder: MTLRenderCommandEncoder, engine: MetalChartEngine) -> Int {
+    private func encodeBars(
+        into encoder: MTLRenderCommandEncoder,
+        engine: MetalChartEngine,
+        respectBusyTestHook: Bool
+    ) -> EncodeResult {
         let vpW = Float(max(bounds.width, 1))
         let vpH = Float(max(bounds.height, 1))
         var uniforms = ChartUniforms(viewportSize: SIMD2<Float>(vpW, vpH))
 
         let rect = plotRect
-        let yTicks = yTickValues()
+        let yTicks = cachedYTicks.isEmpty ? yTickValues() : cachedYTicks
         let transitionSample = activeTransition?.sample(at: CACurrentMediaTime())
 
-        // Build rect instances: gridlines, baseline, hover column band, dashed average line.
-        var rects: [RectInstance] = []
-        rects.reserveCapacity(yTicks.count + 3)
+        // Build rect instances: gridlines, baseline, selection/hover column bands, dashed average line.
+        reusableRects.removeAll(keepingCapacity: true)
+        if reusableRects.capacity < yTicks.count + 5 {
+            reusableRects.reserveCapacity(yTicks.count + 5)
+        }
 
-        let gridColor = Theme.simdColor(hex: 0xECEAE3, alpha: 1.0)
-        let baseColor = Theme.simdColor(hex: 0xD8D5CC, alpha: 1.0)
         for tick in yTicks {
             let frac = CGFloat(tick / yAxisUpperBound)
             let y = Float(rect.maxY - frac * rect.height)
             let isBase = tick <= 0.5
-            rects.append(RectInstance(
+            reusableRects.append(RectInstance(
                 rect: SIMD4<Float>(Float(rect.minX), y - 0.5, Float(rect.width), isBase ? 1.0 : 0.7),
-                color: isBase ? baseColor : gridColor,
+                color: isBase ? Self.baseColor : Self.gridColor,
                 params: SIMD4<Float>(0, 0, 0, 0)
             ))
         }
 
-        // Hover vertical soft band behind the hovered bar.
-        if let hIdx = hoveredIndex, hIdx >= 0, hIdx < series.count, rect.width > 0 {
+        let activeSelected = (granularity == .day) ? selectedIndex : nil
+
+        // Persistent selection column band + baseline accent underline (independent from hover).
+        if let sIdx = activeSelected, sIdx >= 0, sIdx < series.count, rect.width > 0 {
+            let slotW = rect.width / CGFloat(series.count)
+            let colX = rect.minX + CGFloat(sIdx) * slotW
+            reusableRects.append(RectInstance(
+                rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
+                color: Self.selectedBandColor,
+                params: SIMD4<Float>(0, 0, 4, 0)
+            ))
+            reusableRects.append(RectInstance(
+                rect: SIMD4<Float>(Float(colX + 1), Float(rect.maxY - 1.5), Float(max(2, slotW - 2)), 2.5),
+                color: Self.selectedIndicatorColor,
+                params: SIMD4<Float>(0, 0, 1.25, 0)
+            ))
+        }
+
+        // Hover vertical soft band behind the hovered bar (skipped only if same slot as selected).
+        if let hIdx = hoveredIndex, hIdx >= 0, hIdx < series.count, hIdx != activeSelected, rect.width > 0 {
             let slotW = rect.width / CGFloat(series.count)
             let colX = rect.minX + CGFloat(hIdx) * slotW
-            rects.append(RectInstance(
+            reusableRects.append(RectInstance(
                 rect: SIMD4<Float>(Float(colX), Float(rect.minY), Float(slotW), Float(rect.height)),
-                color: Theme.simdColor(hex: 0xEFEBFF, alpha: 0.72),
+                color: Self.hoverBandColor,
                 params: SIMD4<Float>(0, 0, 4, 0)
             ))
         }
 
         // Build bar instances.
         let barCount = series.count
-        var bars: [BarInstance] = []
-        bars.reserveCapacity(barCount)
+        reusableBars.removeAll(keepingCapacity: true)
+        if reusableBars.capacity < barCount {
+            reusableBars.reserveCapacity(barCount)
+        }
 
         if barCount > 0 && rect.width > 0 && rect.height > 0 {
             let slotW = rect.width / CGFloat(barCount)
@@ -621,14 +904,8 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let barW = min(maxBarW, max(2.0, slotW * ratio))
             let topRadius: Float = (granularity == .day && range == .days90) ? 2.5 : (granularity == .day ? 4.5 : 3.5)
             let hasHover = hoveredIndex != nil
-
+            let hasSelection = activeSelected != nil
             let peakMs = series.map(\.milliseconds).max() ?? 0
-            let barTop = Theme.simdColor(hex: 0x5B3FD9, alpha: 0.96)
-            let barBottom = Theme.simdColor(hex: 0x9B8CFA, alpha: 0.68)
-            let peakTop = Theme.simdColor(hex: 0x4528BF, alpha: 1.0)
-            let peakBottom = Theme.simdColor(hex: 0x7A62ED, alpha: 0.85)
-            let hoverTop = Theme.simdColor(hex: 0x4A2FC0, alpha: 1.0)
-            let hoverBottom = Theme.simdColor(hex: 0x6E56E6, alpha: 0.95)
 
             let axisMilliseconds = yAxisUpperBound * 60_000.0
             for (idx, pt) in series.enumerated() {
@@ -639,21 +916,79 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
                 let x = rect.minX + (CGFloat(idx) + 0.5) * slotW - barW * 0.5
                 let y = rect.maxY - h
                 let isHovered = (hoveredIndex == idx)
+                let isSelected = (activeSelected == idx)
                 let isPeak = peakMs > 0 && pt.milliseconds == peakMs && series.count > 1
-                let alpha: Float = isHovered ? 1.0 : (hasHover ? 0.32 : 1.0)
 
-                bars.append(BarInstance(
+                let alpha: Float
+                if isSelected {
+                    alpha = 1.0
+                } else if isHovered {
+                    alpha = 1.0
+                } else if hasSelection && hasHover {
+                    alpha = 0.28
+                } else if hasSelection {
+                    alpha = 0.42
+                } else if hasHover {
+                    alpha = 0.32
+                } else {
+                    alpha = 1.0
+                }
+
+                let topCol: SIMD4<Float>
+                let botCol: SIMD4<Float>
+                if isSelected {
+                    topCol = Self.selectedTop
+                    botCol = Self.selectedBottom
+                } else if isHovered {
+                    topCol = Self.hoverTop
+                    botCol = Self.hoverBottom
+                } else if isPeak {
+                    topCol = Self.peakTop
+                    botCol = Self.peakBottom
+                } else {
+                    topCol = Self.barTop
+                    botCol = Self.barBottom
+                }
+
+                reusableBars.append(BarInstance(
                     rect: SIMD4<Float>(Float(x), Float(y), Float(barW), Float(h)),
-                    topColor: isHovered ? hoverTop : (isPeak ? peakTop : barTop),
-                    bottomColor: isHovered ? hoverBottom : (isPeak ? peakBottom : barBottom),
-                    params: SIMD4<Float>(topRadius, alpha, isHovered ? 1.0 : 0.0, 0.0)
+                    topColor: topCol,
+                    bottomColor: botCol,
+                    params: SIMD4<Float>(topRadius, alpha, (isHovered || isSelected) ? 1.0 : 0.0, 0.0)
                 ))
             }
         }
 
-        // 1. Draw gridlines, baseline, hover column band.
-        if !rects.isEmpty, let rBuf = ensureRectBuffer(count: rects.count, device: engine.device) {
-            rects.withUnsafeBytes { ptr in
+        if respectBusyTestHook, forceBusyFrameForTesting?() == true {
+            return .busy
+        }
+
+        var rectSlot: Int?
+        var barSlot: Int?
+        var rectBuffer: MTLBuffer?
+        var barBuffer: MTLBuffer?
+        if !reusableRects.isEmpty {
+            guard let ring = rectRing,
+                  let slot = ring.acquire(minimumLength: reusableRects.count * MemoryLayout<RectInstance>.stride),
+                  let buffer = ring.buffer(at: slot) else {
+                return .busy
+            }
+            rectSlot = slot
+            rectBuffer = buffer
+        }
+        if !reusableBars.isEmpty {
+            guard let ring = barRing,
+                  let slot = ring.acquire(minimumLength: reusableBars.count * MemoryLayout<BarInstance>.stride),
+                  let buffer = ring.buffer(at: slot) else {
+                return .busy
+            }
+            barSlot = slot
+            barBuffer = buffer
+        }
+
+        // 1. Draw gridlines, baseline, selection/hover column bands.
+        if let rBuf = rectBuffer {
+            reusableRects.withUnsafeBytes { ptr in
                 if let base = ptr.baseAddress {
                     memcpy(rBuf.contents(), base, ptr.count)
                 }
@@ -661,12 +996,12 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             encoder.setRenderPipelineState(engine.rectPipeline)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<ChartUniforms>.stride, index: 0)
             encoder.setVertexBuffer(rBuf, offset: 0, index: 1)
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: rects.count)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: reusableRects.count)
         }
 
         // 2. Draw instanced GPU rounded bars.
-        if !bars.isEmpty, let bBuf = ensureBarBuffer(count: bars.count, device: engine.device) {
-            bars.withUnsafeBytes { ptr in
+        if let bBuf = barBuffer {
+            reusableBars.withUnsafeBytes { ptr in
                 if let base = ptr.baseAddress {
                     memcpy(bBuf.contents(), base, ptr.count)
                 }
@@ -674,7 +1009,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             encoder.setRenderPipelineState(engine.barPipeline)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<ChartUniforms>.stride, index: 0)
             encoder.setVertexBuffer(bBuf, offset: 0, index: 1)
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: bars.count)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: reusableBars.count)
         }
 
         // 3. Draw dashed average reference line on top so it stays readable across bars.
@@ -684,7 +1019,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             let avgY = Float(rect.maxY - avgFrac * rect.height)
             var avgLine = RectInstance(
                 rect: SIMD4<Float>(Float(rect.minX), avgY - 0.6, Float(rect.width), 1.2),
-                color: Theme.simdColor(hex: 0x4A2FC0, alpha: 0.36),
+                color: Self.averageColor,
                 params: SIMD4<Float>(7.0, 4.0, 0.0, 1.0)
             )
             encoder.setRenderPipelineState(engine.rectPipeline)
@@ -693,7 +1028,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: 1)
         }
 
-        return bars.count
+        return .encoded(barCount: reusableBars.count, rectSlot: rectSlot, barSlot: barSlot)
     }
 }
 
@@ -705,6 +1040,7 @@ private final class BarTooltipView: NSView {
     private let detailLabel = NSTextField(labelWithString: "")
     private let topArtistLabel = NSTextField(labelWithString: "")
     private let divider = NSView()
+    private var lastShadowSize = CGSize.zero
 
     private(set) var preferredSize = CGSize(width: 204, height: 84)
 
@@ -746,38 +1082,60 @@ private final class BarTooltipView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private func setText(_ label: NSTextField, _ text: String) {
+        if label.stringValue != text {
+            label.stringValue = text
+        }
+    }
+
+    private func setHidden(_ view: NSView, _ hidden: Bool) {
+        if view.isHidden != hidden {
+            view.isHidden = hidden
+        }
+    }
+
+    private func setFrame(_ view: NSView, _ frame: CGRect) {
+        if view.frame != frame {
+            view.frame = frame
+        }
+    }
+
     func configure(point: ChartBucket, selectedArtist: String?) {
-        dateLabel.stringValue = point.tooltipLabel
+        setText(dateLabel, point.tooltipLabel)
 
         if point.milliseconds == 0 {
-            valueLabel.stringValue = "0 min"
-            divider.isHidden = true
-            topArtistLabel.isHidden = true
-            detailLabel.isHidden = false
-            detailLabel.stringValue = "No recorded time"
+            setText(valueLabel, "0 min")
+            setHidden(divider, true)
+            setHidden(topArtistLabel, true)
+            setHidden(detailLabel, false)
+            setText(detailLabel, "No recorded time")
             preferredSize = CGSize(width: 186, height: 68)
         } else if let selectedArtist {
-            valueLabel.stringValue = Self.valueText(milliseconds: point.milliseconds)
-            divider.isHidden = true
-            topArtistLabel.isHidden = false
-            topArtistLabel.textColor = Theme.raspberryDeep
-            topArtistLabel.stringValue = "\(selectedArtist) only"
-            detailLabel.isHidden = true
+            setText(valueLabel, Self.valueText(milliseconds: point.milliseconds))
+            setHidden(divider, true)
+            setHidden(topArtistLabel, false)
+            if topArtistLabel.textColor != Theme.raspberryDeep {
+                topArtistLabel.textColor = Theme.raspberryDeep
+            }
+            setText(topArtistLabel, "\(selectedArtist) only")
+            setHidden(detailLabel, true)
             preferredSize = CGSize(width: 196, height: 70)
         } else {
-            valueLabel.stringValue = Self.valueText(milliseconds: point.milliseconds)
-            divider.isHidden = false
-            topArtistLabel.isHidden = false
-            topArtistLabel.textColor = Theme.textPrimary
+            setText(valueLabel, Self.valueText(milliseconds: point.milliseconds))
+            setHidden(divider, false)
+            setHidden(topArtistLabel, false)
+            if topArtistLabel.textColor != Theme.textPrimary {
+                topArtistLabel.textColor = Theme.textPrimary
+            }
             let topName = point.topArtist ?? "—"
-            topArtistLabel.stringValue = "Top: \(topName) · \(FormatSupport.formatMinutesShort(milliseconds: point.topArtistMilliseconds))"
-            detailLabel.isHidden = false
+            setText(topArtistLabel, "Top: \(topName) · \(FormatSupport.formatMinutesShort(milliseconds: point.topArtistMilliseconds))")
+            setHidden(detailLabel, false)
             let attributed = "\(point.artistCount) artist\(point.artistCount == 1 ? "" : "s")"
             let activity = point.isoStart == point.isoEnd ? "played" : "active"
             if point.hasUnknownArtist {
-                detailLabel.stringValue = point.artistCount > 0 ? "\(attributed) + unassigned" : "Unassigned attribution only"
+                setText(detailLabel, point.artistCount > 0 ? "\(attributed) + unassigned" : "Unassigned attribution only")
             } else {
-                detailLabel.stringValue = "\(attributed) \(activity)"
+                setText(detailLabel, "\(attributed) \(activity)")
             }
             let measured = (point.tooltipLabel as NSString).size(withAttributes: [.font: dateLabel.font as Any]).width
             preferredSize = CGSize(width: max(210, min(286, ceil(measured) + 26)), height: 92)
@@ -800,25 +1158,28 @@ private final class BarTooltipView: NSView {
         let padX: CGFloat = 12
         let innerW = w - padX * 2
 
-        dateLabel.frame = CGRect(x: padX, y: 9, width: innerW, height: 15)
-        valueLabel.frame = CGRect(x: padX, y: 25, width: innerW, height: 22)
+        setFrame(dateLabel, CGRect(x: padX, y: 9, width: innerW, height: 15))
+        setFrame(valueLabel, CGRect(x: padX, y: 25, width: innerW, height: 22))
 
         if !divider.isHidden {
-            divider.frame = CGRect(x: padX, y: 51, width: innerW, height: 1)
-            topArtistLabel.frame = CGRect(x: padX, y: 56, width: innerW, height: 15)
-            detailLabel.frame = CGRect(x: padX, y: 71, width: innerW, height: 14)
+            setFrame(divider, CGRect(x: padX, y: 51, width: innerW, height: 1))
+            setFrame(topArtistLabel, CGRect(x: padX, y: 56, width: innerW, height: 15))
+            setFrame(detailLabel, CGRect(x: padX, y: 71, width: innerW, height: 14))
         } else if !topArtistLabel.isHidden {
-            topArtistLabel.frame = CGRect(x: padX, y: 48, width: innerW, height: 15)
+            setFrame(topArtistLabel, CGRect(x: padX, y: 48, width: innerW, height: 15))
         } else {
-            detailLabel.frame = CGRect(x: padX, y: 48, width: innerW, height: 15)
+            setFrame(detailLabel, CGRect(x: padX, y: 48, width: innerW, height: 15))
         }
 
-        layer?.shadowPath = CGPath(
-            roundedRect: CGRect(origin: .zero, size: preferredSize),
-            cornerWidth: 11,
-            cornerHeight: 11,
-            transform: nil
-        )
+        if lastShadowSize != preferredSize {
+            lastShadowSize = preferredSize
+            layer?.shadowPath = CGPath(
+                roundedRect: CGRect(origin: .zero, size: preferredSize),
+                cornerWidth: 11,
+                cornerHeight: 11,
+                transform: nil
+            )
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

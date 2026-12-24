@@ -22,6 +22,7 @@ struct BarInstance {
 struct DonutSegment {
     float4 color;  // straight sRGB RGBA
     float4 angles; // x = startRad, y = endRad (clockwise from 12 o'clock), z = cornerRadius, w = unused
+    float4 basis;  // x = cos(mid), y = sin(mid), z = sin(halfSpan), w = cos(halfSpan)
 };
 
 struct DonutUniforms {
@@ -196,13 +197,13 @@ static inline float sdSectorRounded(
     float2 rel,
     float innerR,
     float outerR,
-    float startAngle,
-    float endAngle,
+    float4 angles,
+    float4 basis,
     float halfGapPx,
     float cornerR
 ) {
     const float kTwoPi = 6.28318530718;
-    float span = endAngle - startAngle;
+    float span = angles.y - angles.x;
     if (span >= kTwoPi - 0.002) {
         float r = length(rel);
         float midR = 0.5 * (innerR + outerR);
@@ -212,10 +213,9 @@ static inline float sdSectorRounded(
 
     // Rotate into sector-local space where +Y (12 o'clock) maps to angle 0, clockwise positive.
     // Standard clockwise-from-top coords: x = sin(a), y = cos(a) (flipping screen Y).
-    float midAngle = 0.5 * (startAngle + endAngle);
     float halfSpan = 0.5 * span;
-    float c = cos(midAngle);
-    float s = sin(midAngle);
+    float c = basis.x;
+    float s = basis.y;
     float2 oriented = float2(rel.x, -rel.y);
     float2 p = float2(oriented.x * c - oriented.y * s, oriented.x * s + oriented.y * c);
     p.x = abs(p.x);
@@ -226,8 +226,8 @@ static inline float sdSectorRounded(
     float dRing = abs(r - midR) - halfT;
 
     // Parallel half-plane along the radial edge, shifted inward by halfGapPx for uniform pixel gap.
-    float sinH = sin(halfSpan);
-    float cosH = cos(halfSpan);
+    float sinH = basis.z;
+    float cosH = basis.w;
     float2 edgeNormal = float2(cosH, -sinH); // points outward from sector interior
     float dEdge = dot(p, edgeNormal) + halfGapPx;
 
@@ -248,8 +248,8 @@ fragment float4 donutFragment(
     constant DonutSegment* segments [[buffer(1)]]
 ) {
     float2 rel = in.logicalPos - uniforms.center;
-    float aa = max(fwidth(length(rel)) * 0.7, 0.45);
     float r = length(rel);
+    float aa = max(fwidth(r) * 0.7, 0.45);
 
     // Quick reject outside annulus bounds
     if (r < uniforms.innerRadius - 2.0 || r > uniforms.outerRadius + 2.0) {
@@ -265,8 +265,8 @@ fragment float4 donutFragment(
             rel,
             uniforms.innerRadius,
             uniforms.outerRadius,
-            seg.angles.x,
-            seg.angles.y,
+            seg.angles,
+            seg.basis,
             halfGap,
             seg.angles.z
         );

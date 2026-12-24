@@ -14,7 +14,14 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     private(set) var hoveredGenreKey: String?
 
     private var segmentRanges: [MetalDonutSegmentRange] = []
-    private var segmentBuffer: MTLBuffer?
+    private let segmentRing: MetalChartBufferRing?
+    private var reusableSegments: [DonutSegment] = []
+    private var colorCache: [String: SIMD4<Float>] = [:]
+    private var readoutColorCache: [String: NSColor] = [:]
+    private var centerGenreIndex: Int?
+    private var cachedLayoutSize: CGSize = .zero
+    private var needsDrawWhenVisible = false
+    private var redrawScheduled = false
 
     // On-demand display-link driven transition state. Never active at rest.
     private(set) var activeTransition: MetalDonutTransition?
@@ -31,20 +38,33 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     private var trackingArea: NSTrackingArea?
 
     private(set) var drawCount = 0
+    private(set) var redrawRequestCount = 0
+    private(set) var skippedBusyFrameCount = 0
+    private var pendingBusyRetry = false
+    var hasPendingRedraw: Bool { needsDrawWhenVisible || pendingBusyRetry }
+    var hasPendingBusyRetry: Bool { pendingBusyRetry }
+    /// Test seam to deterministically simulate all ring slots being GPU-owned.
+    var forceBusyFrameForTesting: (() -> Bool)?
     var onHoverGenreChanged: ((String?) -> Void)?
 
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
-        self.engine = MetalChartEngine.shared
-        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        let engine = MetalChartEngine.shared
+        let device = engine?.device
+        self.engine = engine
+        self.mtkView = MTKView(frame: .zero, device: device)
+        self.segmentRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(frame: frameRect)
         setup()
     }
 
     required init?(coder: NSCoder) {
-        self.engine = MetalChartEngine.shared
-        self.mtkView = MTKView(frame: .zero, device: engine?.device)
+        let engine = MetalChartEngine.shared
+        let device = engine?.device
+        self.engine = engine
+        self.mtkView = MTKView(frame: .zero, device: device)
+        self.segmentRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(coder: coder)
         setup()
     }
@@ -87,14 +107,62 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
 
     override func layout() {
         super.layout()
-        mtkView.frame = bounds
+        if mtkView.frame != bounds {
+            mtkView.frame = bounds
+        }
+        let size = bounds.size
+        guard size != cachedLayoutSize else { return }
+        cachedLayoutSize = size
         let cx = bounds.midX
         let cy = bounds.midY
         let innerW = max(92, min(bounds.width, bounds.height) * 0.64)
         centerTitleLabel.frame = CGRect(x: cx - innerW * 0.5, y: cy - 26, width: innerW, height: 14)
         centerValueLabel.frame = CGRect(x: cx - innerW * 0.5, y: cy - 11, width: innerW, height: 22)
         centerSubLabel.frame = CGRect(x: cx - innerW * 0.5, y: cy + 12, width: innerW, height: 15)
+        if size.width > 0, size.height > 0 {
+            requestRedraw()
+        }
+    }
+
+    private func requestRedraw() {
+        guard window != nil, !isHiddenOrHasHiddenAncestor else {
+            needsDrawWhenVisible = true
+            redrawScheduled = false
+            return
+        }
+        needsDrawWhenVisible = false
+        guard !redrawScheduled else { return }
+        redrawScheduled = true
+        redrawRequestCount += 1
         mtkView.setNeedsDisplay(mtkView.bounds)
+    }
+
+    private func scheduleBusyRetry() {
+        skippedBusyFrameCount += 1
+        pendingBusyRetry = true
+        guard window != nil, !isHiddenOrHasHiddenAncestor else {
+            needsDrawWhenVisible = true
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pendingBusyRetry else { return }
+            self.pendingBusyRetry = false
+            self.requestRedraw()
+        }
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if needsDrawWhenVisible {
+            requestRedraw()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, needsDrawWhenVisible {
+            requestRedraw()
+        }
     }
 
     override func updateTrackingAreas() {
@@ -113,13 +181,25 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
 
     func update(genres: [GenreStat], totalMilliseconds: Int64) {
         let now = CACurrentMediaTime()
+        let previousGenres = self.genres
+        let previousTotal = self.totalMilliseconds
+        let previousHover = hoveredGenreKey
+        let hadAppliedUpdate = hasAppliedUpdate
+        let hadActiveTransition = activeTransition != nil
         let presented = activeTransition?.sample(at: now).segments ?? segmentRanges
+        let inputsChanged = previousGenres != genres || previousTotal != totalMilliseconds
 
+        if inputsChanged {
+            colorCache.removeAll(keepingCapacity: true)
+            readoutColorCache.removeAll(keepingCapacity: true)
+        }
         self.genres = genres
         self.totalMilliseconds = totalMilliseconds
         if let hoveredGenreKey, !genres.contains(where: { $0.key == hoveredGenreKey }) {
             self.hoveredGenreKey = nil
         }
+        centerGenreIndex = nil
+        let hoverCleared = self.hoveredGenreKey != previousHover
 
         var cursor: Float = 0
         let twoPi: Float = .pi * 2
@@ -134,12 +214,10 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         segmentRanges = targetRanges
 
         let unchanged = presented == targetRanges
-        let canAnimate = shouldAnimateTransitions && hasAppliedUpdate && !unchanged
+        let canAnimate = shouldAnimateTransitions && hadAppliedUpdate && !unchanged
         hasAppliedUpdate = true
 
         if canAnimate {
-            transitionLink?.invalidate()
-            transitionLink = nil
             activeTransition = MetalDonutTransition(
                 fromSegments: presented,
                 toSegments: targetRanges,
@@ -150,9 +228,15 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
             settleTransition()
         }
 
-        updateCenterReadout()
-        mtkView.revealChartUpdate()
-        mtkView.setNeedsDisplay(mtkView.bounds)
+        if inputsChanged || hoverCleared || !hadAppliedUpdate {
+            updateCenterReadout()
+        }
+        if inputsChanged || !hadAppliedUpdate {
+            mtkView.revealChartUpdate()
+        }
+        if inputsChanged || hoverCleared || !hadAppliedUpdate || canAnimate || hadActiveTransition {
+            requestRedraw()
+        }
     }
 
     /// Whether a transient transition is currently running.
@@ -171,10 +255,8 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         guard let activeTransition else { return }
         if reduceMotionProvider() || activeTransition.isFinished(at: time) {
             settleTransition()
-            mtkView.setNeedsDisplay(mtkView.bounds)
-        } else {
-            mtkView.setNeedsDisplay(mtkView.bounds)
         }
+        requestRedraw()
     }
 
     /// Ends any in-flight transition immediately and shows exact destination data.
@@ -206,13 +288,14 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         super.viewDidHide()
         if activeTransition != nil {
             settleTransition()
-            mtkView.setNeedsDisplay(mtkView.bounds)
+            requestRedraw()
         }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil, activeTransition != nil {
             settleTransition()
+            requestRedraw()
         }
         super.viewWillMove(toWindow: newWindow)
     }
@@ -220,8 +303,9 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     func setHoveredGenre(_ key: String?, notify: Bool = false) {
         guard key != hoveredGenreKey else { return }
         hoveredGenreKey = key
+        centerGenreIndex = nil
         updateCenterReadout()
-        mtkView.setNeedsDisplay(mtkView.bounds)
+        requestRedraw()
         if notify {
             onHoverGenreChanged?(key)
         }
@@ -232,20 +316,50 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     }
 
     func redrawNow() {
+        needsDrawWhenVisible = false
+        redrawScheduled = false
+        pendingBusyRetry = false
         mtkView.draw()
     }
 
     private func updateCenterReadout() {
-        if let key = hoveredGenreKey, let g = genres.first(where: { $0.key == key }) {
-            centerTitleLabel.stringValue = g.name.uppercased()
-            centerTitleLabel.textColor = Theme.genreColor(forKey: g.key, name: g.name)
-            centerValueLabel.stringValue = FormatSupport.formatDuration(milliseconds: g.milliseconds)
-            centerSubLabel.stringValue = FormatSupport.formatPercent(g.share)
+        if let key = hoveredGenreKey,
+           let index = centerGenreIndex ?? genres.firstIndex(where: { $0.key == key }) {
+            centerGenreIndex = index
+            let g = genres[index]
+            let title = g.name.uppercased()
+            if centerTitleLabel.stringValue != title {
+                centerTitleLabel.stringValue = title
+            }
+            let color = readoutColorCache[g.key] ?? Theme.genreColor(forKey: g.key, name: g.name)
+            readoutColorCache[g.key] = color
+            if centerTitleLabel.textColor != color {
+                centerTitleLabel.textColor = color
+            }
+            let value = FormatSupport.formatDuration(milliseconds: g.milliseconds)
+            if centerValueLabel.stringValue != value {
+                centerValueLabel.stringValue = value
+            }
+            let sub = FormatSupport.formatPercent(g.share)
+            if centerSubLabel.stringValue != sub {
+                centerSubLabel.stringValue = sub
+            }
         } else {
-            centerTitleLabel.stringValue = "TOTAL"
-            centerTitleLabel.textColor = Theme.textTertiary
-            centerValueLabel.stringValue = FormatSupport.formatDuration(milliseconds: totalMilliseconds)
-            centerSubLabel.stringValue = "\(genres.count) slice\(genres.count == 1 ? "" : "s")"
+            centerGenreIndex = nil
+            if centerTitleLabel.stringValue != "TOTAL" {
+                centerTitleLabel.stringValue = "TOTAL"
+            }
+            if centerTitleLabel.textColor != Theme.textTertiary {
+                centerTitleLabel.textColor = Theme.textTertiary
+            }
+            let value = FormatSupport.formatDuration(milliseconds: totalMilliseconds)
+            if centerValueLabel.stringValue != value {
+                centerValueLabel.stringValue = value
+            }
+            let sub = "\(genres.count) slice\(genres.count == 1 ? "" : "s")"
+            if centerSubLabel.stringValue != sub {
+                centerSubLabel.stringValue = sub
+            }
         }
     }
 
@@ -269,8 +383,13 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         var angle = atan2(dx, -dy)
         if angle < 0 { angle += Float.pi * 2 }
 
-        let hit = displayedSegmentRanges(at: CACurrentMediaTime())
-            .first { $0.end - $0.start > 0.0001 && angle >= $0.start && angle <= $0.end }?.key
+        let now = CACurrentMediaTime()
+        let hit: String?
+        if let activeTransition {
+            hit = activeTransition.segmentKey(atAngle: angle, at: now)
+        } else {
+            hit = segmentRanges.first { $0.end - $0.start > 0.0001 && angle >= $0.start && angle <= $0.end }?.key
+        }
         setHoveredGenre(hit, notify: true)
     }
 
@@ -279,10 +398,17 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        view.setNeedsDisplay(view.bounds)
+        requestRedraw()
+    }
+
+    private enum EncodeResult {
+        case encoded(segmentSlot: Int?)
+        case busy
     }
 
     func draw(in view: MTKView) {
+        redrawScheduled = false
+        needsDrawWhenVisible = false
         guard let engine,
               let descriptor = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
@@ -291,12 +417,24 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
             return
         }
 
-        encodeDonut(into: encoder, engine: engine)
+        let result = encodeDonut(into: encoder, engine: engine, respectBusyTestHook: true)
         encoder.endEncoding()
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
-
-        drawCount += 1
+        switch result {
+        case .busy:
+            scheduleBusyRetry()
+            return
+        case .encoded(let segmentSlot):
+            pendingBusyRetry = false
+            if let segmentSlot {
+                guard let ring = segmentRing, ring.bindCompletion(to: commandBuffer, slot: segmentSlot) else {
+                    scheduleBusyRetry()
+                    return
+                }
+            }
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+            drawCount += 1
+        }
     }
 
     func renderCaptureImage(scale: CGFloat = 2.0, clearColor: MTLClearColor? = nil) -> CGImage? {
@@ -318,63 +456,91 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
 
         guard let commandBuffer = engine.commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        encodeDonut(into: encoder, engine: engine)
+        let result = encodeDonut(into: encoder, engine: engine, respectBusyTestHook: false)
         encoder.endEncoding()
+        if case .encoded(let segmentSlot) = result, let segmentSlot {
+            _ = segmentRing?.bindCompletion(to: commandBuffer, slot: segmentSlot)
+        }
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
 
         return MetalCaptureHelper.cgImage(from: texture)
     }
 
-    private func encodeDonut(into encoder: MTLRenderCommandEncoder, engine: MetalChartEngine) {
+    private func encodeDonut(
+        into encoder: MTLRenderCommandEncoder,
+        engine: MetalChartEngine,
+        respectBusyTestHook: Bool
+    ) -> EncodeResult {
         let vpW = Float(max(bounds.width, 1))
         let vpH = Float(max(bounds.height, 1))
         let outerR = min(vpW, vpH) * 0.45
         let innerR = outerR * 0.72
 
-        var segments: [DonutSegment] = []
-        segments.reserveCapacity(segmentRanges.count)
+        reusableSegments.removeAll(keepingCapacity: true)
+        if reusableSegments.capacity < segmentRanges.count {
+            reusableSegments.reserveCapacity(segmentRanges.count)
+        }
 
         let activeHover = hoveredGenreKey
-        let displayed = (activeTransition?.sample(at: CACurrentMediaTime()).segments ?? segmentRanges)
-            .filter { $0.end - $0.start > 0.0001 }
-        for item in displayed {
+        let displayed = activeTransition?.sample(at: CACurrentMediaTime()).segments ?? segmentRanges
+        for item in displayed where item.end - item.start > 0.0001 {
             let dimmed = activeHover != nil && activeHover != item.key
-            segments.append(DonutSegment(
-                color: Theme.genreSIMD(forKey: item.key, name: item.name, alpha: dimmed ? 0.25 : 1.0),
-                angles: SIMD4<Float>(item.start, item.end, displayed.count > 1 ? 3.5 : 0.0, 0.0)
+            var color: SIMD4<Float>
+            if let cached = colorCache[item.key] {
+                color = cached
+            } else {
+                color = Theme.genreSIMD(forKey: item.key, name: item.name, alpha: 1.0)
+                colorCache[item.key] = color
+            }
+            color.w = dimmed ? 0.28 : 1.0
+            reusableSegments.append(DonutSegment(
+                color: color,
+                angles: SIMD4<Float>(item.start, item.end, 3.5, 0.0)
             ))
         }
-
-        if !segments.isEmpty {
-            let byteCount = segments.count * MemoryLayout<DonutSegment>.stride
-            if segmentBuffer == nil || segmentBuffer!.length < byteCount {
-                segmentBuffer = engine.device.makeBuffer(
-                    length: max(byteCount, 16 * MemoryLayout<DonutSegment>.stride),
-                    options: .storageModeShared
-                )
-            }
-            if let sBuf = segmentBuffer {
-                segments.withUnsafeBytes { ptr in
-                    if let base = ptr.baseAddress {
-                        memcpy(sBuf.contents(), base, ptr.count)
-                    }
-                }
-                var uniforms = DonutUniforms(
-                    viewportSize: SIMD2<Float>(vpW, vpH),
-                    center: SIMD2<Float>(vpW * 0.5, vpH * 0.5),
-                    innerRadius: innerR,
-                    outerRadius: outerR,
-                    segmentCount: UInt32(segments.count),
-                    gapPixels: segments.count > 1 ? 2.5 : 0.0
-                )
-
-                encoder.setRenderPipelineState(engine.donutPipeline)
-                encoder.setVertexBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
-                encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
-                encoder.setFragmentBuffer(sBuf, offset: 0, index: 1)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            }
+        if reusableSegments.count == 1 {
+            reusableSegments[0].angles.z = 0.0
         }
+
+        if respectBusyTestHook, forceBusyFrameForTesting?() == true {
+            return .busy
+        }
+
+        var segmentSlot: Int?
+        var segmentBuffer: MTLBuffer?
+        if !reusableSegments.isEmpty {
+            guard let ring = segmentRing,
+                  let slot = ring.acquire(minimumLength: reusableSegments.count * MemoryLayout<DonutSegment>.stride),
+                  let buffer = ring.buffer(at: slot) else {
+                return .busy
+            }
+            segmentSlot = slot
+            segmentBuffer = buffer
+        }
+
+        if let sBuf = segmentBuffer {
+            reusableSegments.withUnsafeBytes { ptr in
+                if let base = ptr.baseAddress {
+                    memcpy(sBuf.contents(), base, ptr.count)
+                }
+            }
+            var uniforms = DonutUniforms(
+                viewportSize: SIMD2<Float>(vpW, vpH),
+                center: SIMD2<Float>(vpW * 0.5, vpH * 0.5),
+                innerRadius: innerR,
+                outerRadius: outerR,
+                segmentCount: UInt32(reusableSegments.count),
+                gapPixels: reusableSegments.count > 1 ? 2.5 : 0.0
+            )
+
+            encoder.setRenderPipelineState(engine.donutPipeline)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DonutUniforms>.stride, index: 0)
+            encoder.setFragmentBuffer(sBuf, offset: 0, index: 1)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+
+        return .encoded(segmentSlot: segmentSlot)
     }
 }
