@@ -302,10 +302,101 @@ final class InsightViewTests: XCTestCase {
         XCTAssertEqual(view.selectedPeriodKey, "2024-03")
         XCTAssertTrue(view.latestButton.isHidden)
 
-        // Coverage note & active fraction helpers.
+        // Coverage note & active fraction helpers (deduplicated partial label).
         let march = try XCTUnwrap(archive.periods.first { $0.key == "2024-03" })
-        XCTAssertEqual(InsightCoverage(period: march).activeFraction, 6.0 / 15.0, accuracy: 0.001)
-        XCTAssertTrue(InsightCoverage(period: march).coverageNote.contains("Partial"))
-        XCTAssertTrue(InsightCoverage(period: march).coverageNote.contains("9 days"))
+        let marchCoverage = InsightCoverage(period: march)
+        XCTAssertEqual(marchCoverage.activeFraction, 6.0 / 15.0, accuracy: 0.001)
+        XCTAssertFalse(marchCoverage.coverageNote.lowercased().contains("partial"))
+        XCTAssertTrue(marchCoverage.coverageNote.contains("40% active"))
+        XCTAssertTrue(marchCoverage.coverageNote.contains("9 days without records"))
+
+        // Card-level comparison & evidence tightening for partial months.
+        XCTAssertEqual(
+            InsightPresentation.displayComparison("+12% vs September | partial month", periodIsPartial: true),
+            "+12% vs September · provisional"
+        )
+        XCTAssertNil(InsightPresentation.displayComparison("partial month", periodIsPartial: true))
+        XCTAssertEqual(
+            InsightPresentation.displayComparison("+8.2 points vs February", periodIsPartial: true),
+            "+8.2 points vs February"
+        )
+        XCTAssertEqual(
+            InsightPresentation.displayComparison("+12% vs September | partial month", periodIsPartial: false),
+            "+12% vs September | partial month"
+        )
+        XCTAssertEqual(
+            InsightPresentation.displayEvidence("Partial month through October 29; active days only.", periodIsPartial: true),
+            "Through October 29; active days only."
+        )
+        XCTAssertEqual(
+            InsightPresentation.displayEvidence("Partial month through October 29; active days only.", periodIsPartial: false),
+            "Partial month through October 29; active days only."
+        )
+
+        let partialCard = InsightCardView(
+            insight: ListeningInsight(
+                id: "p1", kind: "artist_momentum", period: "2024-03",
+                title: "Artist momentum shifted",
+                detail: "Leading artist gained share during the month.",
+                evidence: "Partial month through October 29; active days only.",
+                score: 0.85, comparison: "+12% vs prior | partial month"
+            ),
+            rank: 1,
+            periodIsPartial: true
+        )
+        XCTAssertEqual(partialCard.comparisonLabel?.stringValue, "+12% vs prior · provisional")
+        XCTAssertEqual(partialCard.evidenceLabel.stringValue, "Through October 29; active days only.")
+        XCTAssertFalse(partialCard.evidenceLabel.stringValue.lowercased().contains("partial month"))
+        XCTAssertFalse(partialCard.comparisonLabel?.stringValue.lowercased().contains("partial month") ?? false)
+    }
+
+    @MainActor
+    func testRenderPartialDeduplicationPreviewWhenRequested() throws {
+        guard ProcessInfo.processInfo.environment["INSIGHTS_WRITE_PREVIEWS"] == "1" else {
+            throw XCTSkip("Set INSIGHTS_WRITE_PREVIEWS=1 to render layout previews.")
+        }
+        let envDir = ProcessInfo.processInfo.environment["INSIGHTS_PREVIEW_DIR"]
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let directory = envDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? root.appendingPathComponent("analysis/local/insights-previews")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let days = (1...24).map { d in
+            ReplayDay(date: String(format: "2026-10-%02d", d), milliseconds: 1_800_000, plays: 8)
+        }
+        let oct = ReplayPeriod(
+            key: "2026-10", firstDay: "2026-10-01", lastDay: "2026-10-29", partial: true,
+            milliseconds: 43_200_000, plays: 192, skips: 12, activeDays: 24, artistCount: 18, songCount: 64,
+            streakDays: 9, streakStart: "2026-10-05", streakEnd: "2026-10-13",
+            artists: [ReplayRank(name: "Artist 01", milliseconds: 12_000_000, plays: 48)],
+            songs: [ReplayRank(name: "Song 01", milliseconds: 3_000_000, plays: 12)],
+            albums: [ReplayRank(name: "Album 01", milliseconds: 8_000_000, plays: nil)],
+            genres: [ReplayRank(name: "Indie", milliseconds: 20_000_000, plays: nil)],
+            daily: days, genreMilliseconds: 20_000_000
+        )
+        let archive = ReplayArchive(schemaVersion: 1, through: "2026-10-29", periods: [oct])
+        let insights = [
+            ListeningInsight(
+                id: "oct-1", kind: "artist_momentum", period: "2026-10",
+                title: "Artist 01 led October listening",
+                detail: "Share rose steadily across recorded sessions compared with September.",
+                evidence: "Partial month through October 29; active days only.",
+                score: 0.91, comparison: "+14% vs Sep | partial month"
+            )
+        ]
+        for size in [NSSize(width: 1140, height: 854), NSSize(width: 900, height: 660)] {
+            let view = InsightsView(archive: archive, insights: insights, sourcePath: "/tmp/dashboard.json")
+            let (window, _) = InsightTestSupport.host(view, size: size)
+            defer { window.close() }
+            window.appearance = NSAppearance(named: .aqua)
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let data = rep.representation(using: .png, properties: [:]) else { continue }
+            try data.write(to: directory.appendingPathComponent("insights-partial-\(Int(size.width))x\(Int(size.height)).png"))
+        }
     }
 }

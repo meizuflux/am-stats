@@ -135,6 +135,7 @@ final class ReplayTextView: FlippedView {
     var text: String {
         didSet {
             setAccessibilityLabel(text)
+            setAccessibilityValue(text)
             toolTip = text
         }
     }
@@ -165,6 +166,7 @@ final class ReplayTextView: FlippedView {
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityLabel(text)
+        setAccessibilityValue(text)
         toolTip = text
     }
 

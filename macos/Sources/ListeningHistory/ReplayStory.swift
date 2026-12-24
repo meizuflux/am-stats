@@ -368,7 +368,7 @@ enum ReplayStoryBuilder {
         let label = ReplayStoryFormat.periodLabel(for: period.key)
         let span = ReplayStoryFormat.rangeLabel(firstISO: period.firstDay, lastISO: period.lastDay)
         let unit = isYear ? "year" : "month"
-        let status = period.partial ? "Partial \(unit) · through \(ReplayStoryFormat.shortDate(period.lastDay))" : "Complete \(unit)"
+        let status = period.partial ? "Partial \(unit)" : "Complete \(unit)"
 
         let alive = validDays(period.daily)
         let periodInsights = sortedInsights(insights, periodKey: period.key)

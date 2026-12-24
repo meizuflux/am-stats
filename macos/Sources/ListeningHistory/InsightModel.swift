@@ -88,7 +88,10 @@ enum InsightPresentation {
         let pct = Int((activeDayFraction(for: period) * 100).rounded())
         let gapDays = max(0, calendarDays - max(0, period.activeDays))
         if period.partial {
-            return "Partial · \(pct)% active (\(formattedInteger(gapDays)) \(gapDays == 1 ? "day" : "days") without records)"
+            if gapDays == 0 {
+                return "Every day in span recorded"
+            }
+            return "\(pct)% active · \(formattedInteger(gapDays)) \(gapDays == 1 ? "day" : "days") without records"
         }
         if pct < 50 {
             return "Sparse coverage · \(pct)% active (\(formattedInteger(gapDays)) unrecorded \(gapDays == 1 ? "day" : "days"))"
@@ -97,6 +100,52 @@ enum InsightPresentation {
             return "Complete coverage · every calendar day recorded"
         }
         return "\(pct)% active · \(formattedInteger(gapDays)) \(gapDays == 1 ? "day" : "days") without records"
+    }
+
+    /// Deduplicates redundant verbatim "partial month"/"partial year" markers from card-level
+    /// comparison pills when the period's coverage card already displays the "Partial" badge.
+    static func displayComparison(_ raw: String?, periodIsPartial: Bool) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard periodIsPartial else { return trimmed }
+
+        let parts = trimmed
+            .split(separator: "|", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return nil }
+
+        let redundant: Set<String> = ["partial", "partial month", "partial year", "partial period"]
+        let kept = parts.filter { !redundant.contains($0.lowercased()) }
+        guard kept.count != parts.count else { return trimmed }
+        guard !kept.isEmpty else { return nil }
+
+        let joined = kept.joined(separator: " · ")
+        if joined.lowercased().contains("provisional") { return joined }
+        return "\(joined) · provisional"
+    }
+
+    /// Tightens redundant "Partial month through ..." wording in evidence text when the
+    /// coverage card already carries the "Partial" badge, preserving all dates and facts.
+    static func displayEvidence(_ raw: String, periodIsPartial: Bool) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard periodIsPartial else { return trimmed }
+        var result = trimmed
+        for prefix in ["Partial month through ", "Partial year through ", "Partial period through "] {
+            if result.lowercased().hasPrefix(prefix.lowercased()) {
+                let remainder = result.dropFirst(prefix.count)
+                result = "Through \(remainder)"
+                break
+            }
+        }
+        for mid in ["; partial month through ", "; partial year through ", ". Partial month through ", ". Partial year through "] {
+            if let range = result.range(of: mid, options: .caseInsensitive) {
+                let replacement = mid.hasPrefix(";") ? "; through " : ". Through "
+                result.replaceSubrange(range, with: replacement)
+            }
+        }
+        return result
     }
 
     static func availableKinds(in insights: [ListeningInsight]) -> [String] {
