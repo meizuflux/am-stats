@@ -26,6 +26,18 @@ macos/run.command /absolute/path/to/dashboard.json
 macos/run.command --snapshot /absolute/path/to/dashboard.json
 ```
 
+Build and open the dashboard directly from an Apple Music export folder without any clicking:
+
+```sh
+macos/run.command --input temp
+# force a rebuild into a different output directory
+macos/run.command --input temp --data-dir local/research --generate
+# run the import pipeline headlessly and exit (no window)
+macos/run.command --input temp --import-only
+```
+
+When `--input` is supplied, a valid `<data-dir>/dashboard.json` is reopened immediately (fast path) unless `--generate` or `--import-only` is set. Otherwise the app resolves the export folder (relative paths check the working directory first, then the repository root), shows the native Import screen with step-by-step progress and an aggregate-only streaming log, runs the offline pipeline into `<data-dir>` (default `analysis/local`), validates the produced `dashboard.json`, and then transitions straight into the dashboard. All sibling files in that data directory (`days.json`, `replay.json`, `insights.json`, `statistics.json`, `songs.json`, `eras.json`, optional `discovery.json`) are discovered automatically. `--skip-discovery` omits the optional ML discovery step.
+
 `just run` is the root recipe wrapper: it builds `analysis/local/dashboard.json` and `days.json` from `temp` first if the snapshot is missing, then invokes the launcher. `just dev` runs the debug watcher (`macos/dev.py`) on a snapshot (default `analysis/local/dashboard.json`) and relaunches on Swift/Metal source edits.
 
 To try the app without a real Apple Music export, generate the synthetic demo dataset and launch
@@ -44,13 +56,28 @@ The demo export, snapshot, `days.json`, and optional sibling analysis files all 
 
 The app deliberately does not also look for a bundled dataset. If the snapshot is missing or invalid, the window shows the supplied path and concrete instructions for generating or passing the shared handoff instead of silently rendering synthetic or empty data.
 
+The app deliberately does not bundle a dataset. On launch with no usable snapshot it shows a native Welcome screen instead of an error wall.
+
+### Welcome and import flow
+
+- **Welcome** explains the local-only, private listening observatory, notes that no data is bundled, and offers "Import Apple Music Export Folder…", "Open Dashboard Snapshot…", and (when present) "Use existing analysis/local". Recent sources are stored in `UserDefaults` and can be reopened with one click or from File → Open Recent.
+- Drag an export folder or `.json` snapshot onto the Welcome window. Invalid types, missing folders, wrong export layout, and invalid snapshots show clear inline errors without ever rendering partial data.
+- **Import** lists every pipeline step (Dashboard + days, Replay, Insights, Statistics, Songs, Listening eras, optional Discovery), streams aggregate-only script output, and provides Cancel, Retry, error details, and "Open Data Folder" / "Open Dashboard" on success. Cancel terminates the active child process. Every pipeline process is forced offline (`UV_OFFLINE=1`); nothing is sent over the network.
+- The File menu exposes Import Export Folder… (`⌘I`), Open Snapshot… (`⌘O`), Open Recent, and Reveal Data Folder. `Esc`, range shortcuts, and the rest of the dashboard menus work unchanged once the dashboard opens.
+
 ### CLI flags
 
-`ListeningHistory` parses these arguments directly (the launcher forwards them):
+`ListeningHistory` parses these arguments directly (the launcher forwards them). `--flag=value` forms are also accepted:
 
-- Positional absolute snapshot path, or `--snapshot <path>`.
-- `--verify`: loads the snapshot, checks the Metal engine, and prints an aggregate-only JSON report (row count, schema/endDate, 7/30/90/all-time millisecond and minute totals, all-time day/active-day/chart-bucket/granularity stats, 30-day artist/genre counts and unassigned totals, Metal device name, shader source kind). It never prints artist or genre names. Exits non-zero on load error or unavailable Metal.
-- `--capture-dir <dir>`: headless (`activationPolicy = .prohibited`) render pass that writes 2× PNG captures into the directory: overview at 1140×854 and 900×660, collapsed-sidebar overview at 900×660, eras at both sizes, discovery at 1140×854, replay at both sizes, and an overview day-drilldown at both sizes (using `days.json` synchronously when present, selecting the last day with unknown artist or the peak day). Exits non-zero on load or capture error.
+- Positional snapshot path, or `--snapshot <path>`.
+- `--input <folder>`: Apple Music export folder (absolute, or relative to the current directory / repository root).
+- `--data-dir <dir>`: pipeline output directory. The default is `<repo>/analysis/local`; relative values resolve against the repository root.
+- `--generate`: force the pipeline to run even when `<data-dir>/dashboard.json` already exists. With no `--input`, uses `<repo>/temp`.
+- `--no-generate`: never run the pipeline; only use an existing snapshot.
+- `--skip-discovery`: skip the optional `discovery.py` step (requires the `ml` extra when run through `uv`).
+- `--import-only`: run the pipeline headlessly, validate `dashboard.json`, print aggregate progress, and exit with status 0/1 without opening a window.
+- `--verify`: resolves/generates the snapshot (including from `--input`/`--generate`), loads it, checks the Metal engine, and prints an aggregate-only JSON report (row count, schema/endDate, 7/30/90/all-time millisecond and minute totals, all-time day/active-day/chart-bucket/granularity stats, 30-day artist/genre counts and unassigned totals, Metal device name, shader source kind). It never prints artist or genre names. Exits non-zero on load/import error or unavailable Metal. Pipeline progress goes to stderr so stdout stays parseable JSON.
+- `--capture-dir <dir>`: resolves/generates the snapshot the same way, then runs a headless (`activationPolicy = .prohibited`) render pass that writes 2× PNG captures into the directory: overview at 1140×854 and 900×660, collapsed-sidebar overview at 900×660, eras at both sizes, discovery at 1140×854, replay at both sizes, and an overview day-drilldown at both sizes (using `days.json` synchronously when present, selecting the last day with unknown artist or the peak day). Exits non-zero on load, import, or capture error.
 
 `--verify` example through the launcher:
 
@@ -58,7 +85,24 @@ The app deliberately does not also look for a bundled dataset. If the snapshot i
 just verify
 # or against a specific snapshot:
 macos/run.command --verify /absolute/path/to/dashboard.json
+# or build from an export, verify, and capture without clicking:
+macos/run.command --input temp --data-dir local/demo --verify
+macos/run.command --input temp --data-dir local/demo --capture-dir /tmp/captures
 ```
+
+The import pipeline runs the repository scripts with explicit paths and stays offline:
+
+1. `analysis/dashboard.py --input <export> --output <data-dir>/dashboard.json --days-output <data-dir>/days.json`
+2. `analysis/replay.py --input <export> --output <data-dir>/replay.json`
+3. `analysis/insights.py --input <data-dir>/replay.json --output <data-dir>/insights.json`
+4. `analysis/statistics_export.py --input <export> --output <data-dir>/statistics.json --weekdays`
+5. `analysis/song_explorer.py --input <export> --output <data-dir>/songs.json`
+6. `analysis/eras.py --input <export> --output-prefix <data-dir>/eras`
+7. optional `analysis/discovery.py --input <export> --output <data-dir>/discovery.json` (best-effort, skipped on failure or with `--skip-discovery`)
+
+Python resolution prefers `analysis/.venv/bin/python` when executable; otherwise it finds `uv` on `PATH` plus fallback locations (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`) and runs `uv run --project analysis [--extra ml] python`. The repository root is resolved from `AM_STATS_ROOT` (exported by `run.command`), then by walking up from the working directory, then from the executable/bundle location looking for `analysis/` and `justfile`.
+
+`--verify` and `--capture-dir` with `--input` resolve/generate the snapshot first; they print only aggregate pipeline and verification output (never private listening values).
 
 ### Snapshot handoff contract
 

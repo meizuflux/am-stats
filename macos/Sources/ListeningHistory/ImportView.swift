@@ -1,0 +1,467 @@
+import AppKit
+
+// MARK: - Step row
+
+enum ImportStepRowStatus: Equatable {
+    case pending
+    case active
+    case done
+    case failed
+    case skipped
+}
+
+@MainActor
+final class ImportStepRow: NSView {
+    let indicatorLabel = NSTextField(labelWithString: "")
+    let titleLabel = NSTextField(labelWithString: "")
+    let detailLabel = NSTextField(labelWithString: "")
+    private(set) var status: ImportStepRowStatus = .pending
+
+    init(title: String, isOptional: Bool) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
+
+        indicatorLabel.font = FontSupport.system(size: 12, weight: .semibold)
+        indicatorLabel.alignment = .center
+        indicatorLabel.translatesAutoresizingMaskIntoConstraints = false
+        indicatorLabel.widthAnchor.constraint(equalToConstant: 18).isActive = true
+
+        titleLabel.stringValue = title
+        titleLabel.font = FontSupport.system(size: 12.5, weight: .medium)
+        titleLabel.textColor = Theme.textPrimary
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        detailLabel.stringValue = isOptional ? "optional" : ""
+        detailLabel.font = FontSupport.system(size: 11)
+        detailLabel.textColor = Theme.textTertiary
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(indicatorLabel)
+        addSubview(titleLabel)
+        addSubview(detailLabel)
+        NSLayoutConstraint.activate([
+            indicatorLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            indicatorLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: indicatorLabel.trailingAnchor, constant: 8),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
+            detailLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+            heightAnchor.constraint(equalToConstant: 30)
+        ])
+        setStatus(.pending)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    func setStatus(_ newStatus: ImportStepRowStatus) {
+        status = newStatus
+        switch newStatus {
+        case .pending:
+            indicatorLabel.stringValue = "○"
+        case .active:
+            indicatorLabel.stringValue = "●"
+        case .done:
+            indicatorLabel.stringValue = "✓"
+        case .failed:
+            indicatorLabel.stringValue = "✕"
+        case .skipped:
+            indicatorLabel.stringValue = "–"
+        }
+        applyAppearance()
+    }
+
+    func applyAppearance() {
+        wantsLayer = true
+        switch status {
+        case .pending:
+            indicatorLabel.textColor = Theme.textTertiary
+            titleLabel.textColor = Theme.textSecondary
+            layer?.backgroundColor = NSColor.clear.cgColor
+        case .active:
+            indicatorLabel.textColor = Theme.raspberry
+            titleLabel.textColor = Theme.textPrimary
+            layer?.backgroundColor = Theme.raspberryTint.onboardingCGColor(for: effectiveAppearance)
+        case .done:
+            indicatorLabel.textColor = OnboardingPalette.successText
+            titleLabel.textColor = Theme.textPrimary
+            layer?.backgroundColor = NSColor.clear.cgColor
+        case .failed:
+            indicatorLabel.textColor = OnboardingPalette.failureText
+            titleLabel.textColor = Theme.textPrimary
+            layer?.backgroundColor = OnboardingPalette.errorBackground.onboardingCGColor(for: effectiveAppearance)
+        case .skipped:
+            indicatorLabel.textColor = Theme.textTertiary
+            titleLabel.textColor = Theme.textTertiary
+            layer?.backgroundColor = NSColor.clear.cgColor
+        }
+    }
+}
+
+// MARK: - Import view
+
+@MainActor
+final class ImportView: NSView {
+    struct Step: Equatable {
+        let id: String
+        let title: String
+        let isOptional: Bool
+    }
+
+    enum State: Equatable {
+        case idle
+        case running(stepIndex: Int, total: Int, stepTitle: String)
+        case failed(message: String, details: String)
+        case succeeded(dataDir: String)
+        case cancelled
+    }
+
+    var onCancel: (() -> Void)?
+    var onRetry: (() -> Void)?
+    var onOpenFolder: (() -> Void)?
+    var onOpenDashboard: (() -> Void)?
+
+    let titleLabel = NSTextField(labelWithString: "Importing your listening history")
+    let subtitleLabel = NSTextField(wrappingLabelWithString: "")
+    let statusLabel = NSTextField(wrappingLabelWithString: "Preparing…")
+    let progressIndicator = NSProgressIndicator()
+    let stepsStack = NSStackView()
+    let logTextView = NSTextView()
+    let logScrollView = NSScrollView()
+    let errorBox = NSView()
+    let errorLabel = NSTextField(wrappingLabelWithString: "")
+    let errorDetailsLabel = NSTextField(wrappingLabelWithString: "")
+    let cancelButton = NSButton(title: "Cancel Import", target: nil, action: nil)
+    let retryButton = NSButton(title: "Retry Import", target: nil, action: nil)
+    let openFolderButton = NSButton(title: "Open Data Folder", target: nil, action: nil)
+    let openDashboardButton = NSButton(title: "Open Dashboard", target: nil, action: nil)
+    private(set) var steps: [Step] = []
+    private(set) var stepRows: [ImportStepRow] = []
+    private(set) var state: State = .idle
+    private(set) var activeStepIndex: Int?
+    private(set) var logText: String = ""
+    let contentStack = NSStackView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        build()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(steps: [Step], inputPath: String, dataDir: String) {
+        self.steps = steps
+        self.activeStepIndex = nil
+        stepRows.forEach { $0.removeFromSuperview() }
+        stepRows = steps.map { ImportStepRow(title: $0.title, isOptional: $0.isOptional) }
+        for row in stepRows { stepsStack.addArrangedSubview(row) }
+        subtitleLabel.stringValue = "Source: \(inputPath)\nWriting to: \(dataDir)"
+        logText = ""
+        logTextView.string = ""
+        apply(.idle)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
+    private func applyAppearanceColors() {
+        wantsLayer = true
+        layer?.backgroundColor = Theme.canvas.onboardingCGColor(for: effectiveAppearance)
+        errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.onboardingCGColor(for: effectiveAppearance)
+        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.onboardingCGColor(for: effectiveAppearance)
+        errorBox.layer?.borderWidth = 0.75
+        errorLabel.textColor = OnboardingPalette.errorText
+        errorDetailsLabel.textColor = OnboardingPalette.errorDetailText
+        titleLabel.textColor = Theme.textPrimary
+        subtitleLabel.textColor = Theme.textSecondary
+        statusLabel.textColor = Theme.textPrimary
+        logScrollView.backgroundColor = Theme.surfaceSubtle
+        logScrollView.layer?.backgroundColor = Theme.surfaceSubtle.onboardingCGColor(for: effectiveAppearance)
+        logTextView.textColor = Theme.textSecondary
+        cancelButton.contentTintColor = Theme.textPrimary
+        retryButton.bezelColor = Theme.raspberry
+        openFolderButton.contentTintColor = Theme.textPrimary
+        openDashboardButton.bezelColor = Theme.raspberry
+        for row in stepRows { row.applyAppearance() }
+    }
+
+    private func build() {
+        wantsLayer = true
+
+        titleLabel.font = FontSupport.system(size: 26, weight: .semibold)
+
+        subtitleLabel.font = FontSupport.system(size: 11.5)
+        subtitleLabel.textColor = Theme.textSecondary
+        subtitleLabel.maximumNumberOfLines = 2
+        subtitleLabel.isSelectable = true
+        subtitleLabel.lineBreakMode = .byTruncatingMiddle
+
+        statusLabel.font = FontSupport.system(size: 13, weight: .medium)
+        statusLabel.textColor = Theme.textPrimary
+        statusLabel.maximumNumberOfLines = 0
+
+        progressIndicator.style = .spinning
+        progressIndicator.controlSize = .small
+        progressIndicator.isIndeterminate = true
+        progressIndicator.translatesAutoresizingMaskIntoConstraints = false
+        progressIndicator.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        progressIndicator.heightAnchor.constraint(equalToConstant: 16).isActive = true
+
+        let statusRow = NSStackView(views: [progressIndicator, statusLabel])
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .centerY
+        statusRow.spacing = 8
+
+        stepsStack.orientation = .vertical
+        stepsStack.alignment = .leading
+        stepsStack.spacing = 3
+        stepsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        // Error details
+        errorBox.wantsLayer = true
+        errorBox.layer?.cornerRadius = 9
+        errorBox.layer?.cornerCurve = .continuous
+        errorBox.translatesAutoresizingMaskIntoConstraints = false
+        errorBox.isHidden = true
+
+        errorLabel.font = FontSupport.system(size: 13, weight: .semibold)
+        errorLabel.maximumNumberOfLines = 0
+        errorLabel.isSelectable = true
+        errorLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        errorDetailsLabel.font = FontSupport.system(size: 11)
+        errorDetailsLabel.maximumNumberOfLines = 0
+        errorDetailsLabel.isSelectable = true
+        errorDetailsLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        errorBox.addSubview(errorLabel)
+        errorBox.addSubview(errorDetailsLabel)
+        NSLayoutConstraint.activate([
+            errorLabel.leadingAnchor.constraint(equalTo: errorBox.leadingAnchor, constant: 12),
+            errorLabel.trailingAnchor.constraint(equalTo: errorBox.trailingAnchor, constant: -12),
+            errorLabel.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 9),
+            errorDetailsLabel.leadingAnchor.constraint(equalTo: errorLabel.leadingAnchor),
+            errorDetailsLabel.trailingAnchor.constraint(equalTo: errorLabel.trailingAnchor),
+            errorDetailsLabel.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 5),
+            errorDetailsLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -9)
+        ])
+
+        // Aggregate-only streaming log
+        logScrollView.translatesAutoresizingMaskIntoConstraints = false
+        logScrollView.hasVerticalScroller = true
+        logScrollView.borderType = .noBorder
+        logScrollView.drawsBackground = true
+        logScrollView.backgroundColor = Theme.surfaceSubtle
+        logScrollView.wantsLayer = true
+        logScrollView.layer?.cornerRadius = 8
+        logScrollView.layer?.cornerCurve = .continuous
+        logScrollView.heightAnchor.constraint(equalToConstant: 148).isActive = true
+
+        logTextView.isEditable = false
+        logTextView.isSelectable = true
+        logTextView.drawsBackground = false
+        logTextView.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        logTextView.textColor = Theme.textSecondary
+        logTextView.textContainerInset = NSSize(width: 10, height: 8)
+        logTextView.isVerticallyResizable = true
+        logTextView.isHorizontallyResizable = false
+        logTextView.autoresizingMask = [.width]
+        logTextView.textContainer?.widthTracksTextView = true
+        logTextView.setAccessibilityIdentifier("import.log")
+        logScrollView.documentView = logTextView
+
+        // Footer buttons
+        style(primary: cancelButton, isPrimary: false)
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelClicked)
+        cancelButton.setAccessibilityIdentifier("import.cancel")
+
+        style(primary: retryButton, isPrimary: true)
+        retryButton.target = self
+        retryButton.action = #selector(retryClicked)
+        retryButton.setAccessibilityIdentifier("import.retry")
+
+        style(primary: openFolderButton, isPrimary: false)
+        openFolderButton.target = self
+        openFolderButton.action = #selector(openFolderClicked)
+        openFolderButton.setAccessibilityIdentifier("import.openFolder")
+
+        style(primary: openDashboardButton, isPrimary: true)
+        openDashboardButton.target = self
+        openDashboardButton.action = #selector(openDashboardClicked)
+        openDashboardButton.setAccessibilityIdentifier("import.openDashboard")
+
+        let buttons = NSStackView(views: [cancelButton, retryButton, openFolderButton, openDashboardButton])
+        buttons.orientation = .horizontal
+        buttons.alignment = .centerY
+        buttons.spacing = 10
+
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 12
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(titleLabel)
+        contentStack.addArrangedSubview(subtitleLabel)
+        contentStack.addArrangedSubview(statusRow)
+        contentStack.addArrangedSubview(stepsStack)
+        contentStack.addArrangedSubview(errorBox)
+        contentStack.addArrangedSubview(logScrollView)
+        contentStack.addArrangedSubview(buttons)
+
+        addSubview(contentStack)
+        NSLayoutConstraint.activate([
+            contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 36),
+            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -36),
+            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            subtitleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            errorBox.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            stepsStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            logScrollView.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
+        ])
+        contentStack.setCustomSpacing(18, after: stepsStack)
+        contentStack.setCustomSpacing(14, after: errorBox)
+        applyAppearanceColors()
+        apply(.idle)
+    }
+
+    private func style(primary button: NSButton, isPrimary: Bool) {
+        button.bezelStyle = .rounded
+        button.controlSize = .large
+        button.font = FontSupport.system(size: 13, weight: isPrimary ? .semibold : .medium)
+        if isPrimary {
+            button.contentTintColor = .white
+        }
+        button.setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    // MARK: State transitions
+
+    func apply(_ newState: State) {
+        state = newState
+        switch newState {
+        case .idle:
+            statusLabel.stringValue = "Ready to import."
+            progressIndicator.stopAnimation(nil)
+            progressIndicator.isHidden = true
+            errorBox.isHidden = true
+            errorLabel.stringValue = ""
+            errorDetailsLabel.stringValue = ""
+            cancelButton.isHidden = true
+            retryButton.isHidden = true
+            openFolderButton.isHidden = true
+            openDashboardButton.isHidden = true
+            resetRows(to: .pending)
+        case .running(let stepIndex, let total, let stepTitle):
+            activeStepIndex = stepIndex
+            statusLabel.stringValue = "Step \(stepIndex + 1) of \(total): \(stepTitle)"
+            progressIndicator.isHidden = false
+            progressIndicator.startAnimation(nil)
+            errorBox.isHidden = true
+            errorLabel.stringValue = ""
+            errorDetailsLabel.stringValue = ""
+            cancelButton.isHidden = false
+            cancelButton.isEnabled = true
+            retryButton.isHidden = true
+            openFolderButton.isHidden = true
+            openDashboardButton.isHidden = true
+            updateRows(active: stepIndex)
+        case .failed(let message, let details):
+            statusLabel.stringValue = "Import failed."
+            progressIndicator.stopAnimation(nil)
+            progressIndicator.isHidden = true
+            errorLabel.stringValue = message
+            errorDetailsLabel.stringValue = details
+            errorDetailsLabel.isHidden = details.isEmpty
+            errorBox.isHidden = false
+            cancelButton.isHidden = true
+            retryButton.isHidden = false
+            openFolderButton.isHidden = true
+            openDashboardButton.isHidden = true
+            if let index = activeStepIndex, index < stepRows.count {
+                stepRows[index].setStatus(.failed)
+            }
+        case .succeeded(let dataDir):
+            statusLabel.stringValue = "Import complete. Dashboard validated and ready in \(dataDir)."
+            progressIndicator.stopAnimation(nil)
+            progressIndicator.isHidden = true
+            errorBox.isHidden = true
+            cancelButton.isHidden = true
+            retryButton.isHidden = true
+            openFolderButton.isHidden = false
+            openDashboardButton.isHidden = false
+            errorLabel.stringValue = ""
+            errorDetailsLabel.stringValue = ""
+            resetRows(to: .done)
+        case .cancelled:
+            statusLabel.stringValue = "Import cancelled. No dashboard was changed."
+            progressIndicator.stopAnimation(nil)
+            progressIndicator.isHidden = true
+            errorBox.isHidden = true
+            cancelButton.isHidden = true
+            retryButton.isHidden = false
+            openFolderButton.isHidden = true
+            openDashboardButton.isHidden = true
+            if let index = activeStepIndex, index < stepRows.count {
+                stepRows[index].setStatus(.skipped)
+            }
+        }
+    }
+
+    /// Called as each pipeline step starts.
+    func setStep(_ progress: ImportProgress) {
+        apply(.running(stepIndex: progress.index, total: progress.total, stepTitle: progress.stepTitle))
+    }
+
+    /// Marks the currently active step complete without advancing to another step.
+    func completeActiveStep() {
+        guard let index = activeStepIndex, index < stepRows.count else { return }
+        stepRows[index].setStatus(.done)
+    }
+
+    func appendLog(_ line: String) {
+        if logText.isEmpty {
+            logText = line
+        } else {
+            logText += "\n" + line
+        }
+        logTextView.string = logText
+        logTextView.scrollToEndOfDocument(nil)
+    }
+
+    private func resetRows(to status: ImportStepRowStatus) {
+        for row in stepRows { row.setStatus(status) }
+    }
+
+    private func updateRows(active index: Int) {
+        for (i, row) in stepRows.enumerated() {
+            if i < index {
+                row.setStatus(.done)
+            } else if i == index {
+                row.setStatus(.active)
+            } else {
+                row.setStatus(.pending)
+            }
+        }
+    }
+
+    @objc private func cancelClicked() { onCancel?() }
+    @objc private func retryClicked() { onRetry?() }
+    @objc private func openFolderClicked() { onOpenFolder?() }
+    @objc private func openDashboardClicked() { onOpenDashboard?() }
+}
