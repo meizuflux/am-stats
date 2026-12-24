@@ -179,8 +179,12 @@ library:
 library-insights:
     uv run --project analysis python analysis/library_insights.py --input temp --output analysis/local/library_insights.json
 
-# Regenerate all Python reports: history, library, and dashboard handoff.
-analyze: history library dashboard
+# Generate private aggregate listening topography & rhythm data (analysis/local/topography.json).
+topography:
+    uv run --project analysis python analysis/topography.py --input temp --output analysis/local/topography.json
+
+# Regenerate all Python reports: history, library, dashboard handoff, and topography.
+analyze: history library dashboard topography
 
 # Generate a deterministic synthetic demo export and run the offline pipeline
 # into git-ignored analysis/local/demo/ (never reads or overwrites temp/ or real outputs).

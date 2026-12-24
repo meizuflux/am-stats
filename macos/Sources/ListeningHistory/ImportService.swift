@@ -556,6 +556,7 @@ struct ImportService: Sendable {
         let songBehavior = (dataPath as NSString).appendingPathComponent("song_behavior.json")
         let erasPrefix = (dataPath as NSString).appendingPathComponent("eras")
         let libraryInsights = (dataPath as NSString).appendingPathComponent("library_insights.json")
+        let topography = (dataPath as NSString).appendingPathComponent("topography.json")
         let discovery = (dataPath as NSString).appendingPathComponent("discovery.json")
 
         var plan: [ImportCommand] = [
@@ -631,6 +632,14 @@ struct ImportService: Sendable {
                 title: "Library insights (optional)",
                 script: "library_insights.py",
                 arguments: ["--input", inputPath, "--output", libraryInsights],
+                requiresML: false,
+                isOptional: true
+            ),
+            makeCommand(
+                id: "topography",
+                title: "Listening topography (optional)",
+                script: "topography.py",
+                arguments: ["--input", inputPath, "--output", topography],
                 requiresML: false,
                 isOptional: true
             )
