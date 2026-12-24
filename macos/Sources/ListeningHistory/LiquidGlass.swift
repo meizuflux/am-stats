@@ -153,8 +153,13 @@ final class LiquidGlassSurfaceView: NSView {
         NotificationCenter.default.removeObserver(self)
     }
 
-    /// Backdrops never intercept mouse events; controls and rows above them handle input.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// Non-interactive backdrops never intercept mouse events; interactive glass
+    /// groups (for example the utility range/reset cluster) must pass clicks
+    /// through to their child controls.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard configuration.interactive else { return nil }
+        return super.hitTest(point)
+    }
 
     @objc private func accessibilityDisplayOptionsDidChange() {
         refreshSurface()

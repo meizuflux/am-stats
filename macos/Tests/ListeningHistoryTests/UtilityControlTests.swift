@@ -5,13 +5,23 @@ import XCTest
 final class UtilityControlTests: XCTestCase {
     @MainActor
     private func makeController(
-        size: NSSize = NSSize(width: 1140, height: 854)
+        size: NSSize = NSSize(width: 1140, height: 854),
+        sessionStore: SessionStateStore? = nil
     ) throws -> (DashboardWindowController, NSWindow, NSView, HistoryNavigation, URL) {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory(replay: false, insights: false)
         let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
         XCTAssertNil(store.loadError)
-        let controller = DashboardWindowController(store: store)
+        let controller: DashboardWindowController
+        if let sessionStore {
+            let suite = "UtilityControlTests.settings.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            let settings = AppSettings(defaults: defaults)
+            controller = DashboardWindowController(store: store, sessionStore: sessionStore, settings: settings)
+        } else {
+            controller = DashboardWindowController(store: store)
+        }
         let window = try XCTUnwrap(controller.window)
         window.setContentSize(size)
         let content = try XCTUnwrap(window.contentView)
@@ -31,12 +41,22 @@ final class UtilityControlTests: XCTestCase {
     }
 
     @MainActor
-    private func keyEvent(keyCode: UInt16, characters: String, window: NSWindow) -> NSEvent {
+    private func keyEvent(
+        keyCode: UInt16,
+        characters: String,
+        modifiers: NSEvent.ModifierFlags = [],
+        window: NSWindow
+    ) -> NSEvent {
         NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: characters,
             charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
         )!
+    }
+
+    @MainActor
+    private func resetButton(in content: NSView) -> AccentButton {
+        descendants(of: content, as: AccentButton.self).first { $0.title == "Reset" }!
     }
 
     // MARK: - Range control
@@ -49,21 +69,24 @@ final class UtilityControlTests: XCTestCase {
             try? FileManager.default.removeItem(at: dir)
         }
         let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
+        let menuItem = NSMenuItem(title: "Reset View", action: nil, keyEquivalent: "0")
+        controller.resetMenuItem = menuItem
 
-        XCTAssertEqual(range.labels, ["7D", "30D", "90D", "All"])
+        XCTAssertEqual(range.labels, ["7D", "30D", "90D", "All", "Custom"])
         XCTAssertEqual(range.selectedSegment, 1)
         XCTAssertEqual(range.accessibilityRole(), .group)
         XCTAssertEqual(range.accessibilityLabel(), "Time range")
         XCTAssertEqual(range.accessibilityValue() as? String, "30D")
-        XCTAssertEqual(range.segmentWidthForTesting, 40)
+        XCTAssertEqual(range.segmentRectForTesting(0).width, 34, accuracy: 0.01)
+        XCTAssertEqual(range.segmentRectForTesting(4).width, 50, accuracy: 0.01)
 
         let children = try XCTUnwrap(range.accessibilityChildren() as? [NSAccessibilityElement])
-        XCTAssertEqual(children.count, 4)
+        XCTAssertEqual(children.count, 5)
         XCTAssertEqual(children.map { $0.accessibilityLabel() }, [
-            "Last 7 days", "Last 30 days", "Last 90 days", "All time"
+            "Last 7 days", "Last 30 days", "Last 90 days", "All time", "Custom range"
         ])
         XCTAssertTrue(children.allSatisfy { $0.accessibilityRole() == .radioButton })
-        XCTAssertEqual(children.map { $0.accessibilityValue() as? Int }, [0, 1, 0, 0])
+        XCTAssertEqual(children.map { $0.accessibilityValue() as? Int }, [0, 1, 0, 0, 0])
 
         // Interaction updates the store, selection and accessibility values.
         range.selectSegment(0, postAction: true)
@@ -79,19 +102,22 @@ final class UtilityControlTests: XCTestCase {
         XCTAssertEqual(controller.store.snapshot.range, .days30)
         XCTAssertEqual(range.selectedSegment, 1)
 
-        // Programmatic setRange syncs the selected segment for every range.
+        // Programmatic setRange syncs the selected segment for every preset.
         for (index, rangeValue) in TimeRange.allCases.enumerated() {
             controller.setRange(rangeValue)
             content.layoutSubtreeIfNeeded()
             XCTAssertEqual(range.selectedSegment, index)
             XCTAssertEqual(range.accessibilityValue() as? String, range.labels[index])
+            XCTAssertEqual(controller.store.snapshot.range, rangeValue)
         }
 
-        // Period-context sections hide the range while keeping selection in sync.
+        // Period-context sections hide the range while keeping Reset visible and
+        // selection in sync.
         nav.select(.years)
         content.layoutSubtreeIfNeeded()
         XCTAssertNotNil(controller.store.period)
         XCTAssertTrue(range.isHidden)
+        XCTAssertFalse(resetButton(in: content).isHidden)
         controller.setRange(.days90)
         content.layoutSubtreeIfNeeded()
         XCTAssertNil(controller.store.period)
@@ -115,18 +141,18 @@ final class UtilityControlTests: XCTestCase {
         }
         let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
         content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(range.frame.width, 160, accuracy: 0.5)
+        XCTAssertEqual(range.frame.width, 186, accuracy: 0.5)
         XCTAssertEqual(range.frame.height, UtilityRangeControl.controlHeight, accuracy: 0.5)
 
-        let rects = (0..<4).map { range.segmentRect(at: $0) }
-        for rect in rects {
-            XCTAssertEqual(rect.width, 40, accuracy: 0.01)
+        let presetRects = (0..<4).map { range.segmentRect(at: $0) }
+        for rect in presetRects {
+            XCTAssertEqual(rect.width, 34, accuracy: 0.01)
             XCTAssertEqual(rect.height, range.bounds.height, accuracy: 0.01)
         }
+        XCTAssertEqual(range.segmentRect(at: 4).width, 50, accuracy: 0.01)
         XCTAssertEqual(range.segmentIndex(at: NSPoint(x: 10, y: 5)), 0)
-        XCTAssertEqual(range.segmentIndex(at: NSPoint(x: 50, y: 5)), 1)
-        XCTAssertEqual(range.segmentIndex(at: NSPoint(x: 90, y: 5)), 2)
-        XCTAssertEqual(range.segmentIndex(at: NSPoint(x: 150, y: 5)), 3)
+        XCTAssertEqual(range.segmentIndex(at: NSPoint(x: 40, y: 5)), 1)
+        XCTAssertEqual(range.segmentIndex(at: NSPoint(x: 160, y: 5)), 4)
         XCTAssertNil(range.segmentIndex(at: NSPoint(x: -4, y: 5)))
 
         XCTAssertTrue(window.makeFirstResponder(range))
@@ -137,6 +163,376 @@ final class UtilityControlTests: XCTestCase {
         window.makeFirstResponder(nil)
         XCTAssertFalse(range.isFocused)
         _ = controller
+    }
+
+    // MARK: - Reset persistence and custom range
+
+    @MainActor
+    func testResetStaysVisibleAndReflectsAllResettableState() throws {
+        let (controller, window, content, _, dir) = try makeController()
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let reset = resetButton(in: content)
+        let menuItem = NSMenuItem(title: "Reset View", action: nil, keyEquivalent: "0")
+        controller.resetMenuItem = menuItem
+
+        // Default state: Reset is visible but disabled/inactive.
+        XCTAssertFalse(reset.isHidden)
+        XCTAssertFalse(reset.isEnabled)
+        XCTAssertFalse(reset.activeStyle)
+        XCTAssertFalse(menuItem.isEnabled)
+        XCTAssertTrue(reset.toolTip?.contains("Already at default") == true)
+        XCTAssertEqual(reset.accessibilityValue() as? String, "Unavailable")
+
+        // Range change enables Reset and updates the menu item.
+        controller.setRange(.days90)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertFalse(reset.isHidden)
+        XCTAssertTrue(reset.isEnabled)
+        XCTAssertTrue(reset.activeStyle)
+        XCTAssertTrue(menuItem.isEnabled)
+        XCTAssertEqual(reset.accessibilityValue() as? String, "Available")
+
+        // Reset returns to 30D/all artists and disables again without hiding.
+        controller.resetView()
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.selectedRange, .days30)
+        XCTAssertFalse(reset.isHidden)
+        XCTAssertFalse(reset.isEnabled)
+        XCTAssertFalse(menuItem.isEnabled)
+
+        // Day selection alone is resettable while keeping Reset fixed in place.
+        let beforeFrame = reset.frame
+        XCTAssertTrue(controller.selectDay("2024-03-15"))
+        XCTAssertTrue(reset.isEnabled)
+        XCTAssertTrue(menuItem.isEnabled)
+        controller.resetView()
+        content.layoutSubtreeIfNeeded()
+        XCTAssertNil(controller.selectedDayISO)
+        XCTAssertFalse(reset.isEnabled)
+        XCTAssertEqual(reset.frame, beforeFrame)
+
+        // Artist filter alone is resettable.
+        let artist = try XCTUnwrap(controller.store.snapshot.rankedArtists.first)
+        controller.toggleArtist(index: artist.index)
+        XCTAssertTrue(reset.isEnabled)
+        controller.resetView()
+        XCTAssertNil(controller.store.selectedArtistIndex)
+        XCTAssertFalse(reset.isEnabled)
+
+        // Custom range is resettable and clears the custom day count.
+        controller.setCustomRange(days: 14)
+        XCTAssertEqual(controller.store.selectedRange, .custom)
+        XCTAssertTrue(reset.isEnabled)
+        controller.resetView()
+        XCTAssertEqual(controller.store.selectedRange, .days30)
+        XCTAssertNil(controller.store.customDayCount)
+        XCTAssertFalse(reset.isEnabled)
+        XCTAssertFalse(reset.isHidden)
+    }
+
+    @MainActor
+    func testCustomRangeClampingSemanticsRenderingAndAccessibility() throws {
+        let (controller, window, content, _, dir) = try makeController()
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let store = controller.store
+        let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
+        let reset = resetButton(in: content)
+        XCTAssertEqual(store.maxCustomRangeDays, 91)
+        XCTAssertEqual(DashboardStore.clampCustomDays(0, maxDays: 91), 1)
+        XCTAssertEqual(DashboardStore.clampCustomDays(-5, maxDays: 91), 1)
+        XCTAssertEqual(DashboardStore.clampCustomDays(14, maxDays: 91), 14)
+        XCTAssertEqual(DashboardStore.clampCustomDays(9999, maxDays: 91), 91)
+
+        // Store semantics: last N days inclusive, anchored at endDate.
+        XCTAssertTrue(store.setCustomRange(days: 14))
+        XCTAssertEqual(store.selectedRange, .custom)
+        XCTAssertEqual(store.customDayCount, 14)
+        XCTAssertEqual(store.snapshot.range, .custom)
+        XCTAssertEqual(store.snapshot.customDayCount, 14)
+        XCTAssertEqual(store.snapshot.dayCount, 14)
+        XCTAssertEqual(store.snapshot.windowStartDayNumber, store.endDayNumber - 13)
+        XCTAssertEqual(store.snapshot.dateSpanLabel, "Mar 2 – Mar 15, 2024")
+        let expected = store.entries
+            .filter { $0.daysAgo >= 0 && $0.daysAgo < 14 }
+            .reduce(Int64(0)) { $0 + $1.milliseconds }
+        XCTAssertEqual(store.snapshot.totalMilliseconds, expected)
+
+        // Clamping to available history and small values.
+        XCTAssertTrue(store.setCustomRange(days: 9999))
+        XCTAssertEqual(store.customDayCount, 91)
+        XCTAssertEqual(store.snapshot.dayCount, 91)
+        XCTAssertEqual(store.snapshot.totalMilliseconds, store.computeTotalMilliseconds(for: .allTime))
+        XCTAssertTrue(store.setCustomRange(days: 0))
+        XCTAssertEqual(store.customDayCount, 1)
+        XCTAssertEqual(store.snapshot.dayCount, 1)
+        XCTAssertEqual(store.snapshot.dateSpanLabel, "Mar 15, 2024")
+
+        // Controller sync: custom pill shows the day count and exposes AX values.
+        controller.setCustomRange(days: 14)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(range.selectedSegment, 4)
+        XCTAssertEqual(range.effectiveLabel(at: 4), "14D")
+        XCTAssertEqual(range.accessibilityValue() as? String, "14D")
+        XCTAssertEqual(range.accessibilityLabel(), "Time range")
+        let children = try XCTUnwrap(range.accessibilityChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(children[4].accessibilityLabel(), "Custom range, 14 days")
+        XCTAssertEqual(children[4].accessibilityValue() as? Int, 1)
+        XCTAssertEqual(children[4].isAccessibilitySelected(), true)
+        XCTAssertTrue(reset.isEnabled)
+        XCTAssertFalse(reset.isHidden)
+
+        // Reset menu also clears custom selection.
+        XCTAssertEqual(controller.store.snapshot.range, .custom)
+        controller.resetView()
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(range.selectedSegment, 1)
+        XCTAssertNil(range.segmentDisplayLabels?[4])
+        XCTAssertEqual(controller.store.snapshot.range, .days30)
+    }
+
+    @MainActor
+    func testCustomPopoverValidationClampingAndActions() throws {
+        let editor = CustomRangePopoverController(maxDays: 91, initialDays: 30)
+        _ = editor.view
+        XCTAssertEqual(editor.daysField.stringValue, "30")
+        XCTAssertEqual(editor.stepper.minValue, 1)
+        XCTAssertEqual(editor.stepper.maxValue, 91)
+        XCTAssertEqual(editor.presetButtons.map(\.title), ["14D", "60D", "180D", "1Y"])
+        XCTAssertEqual(editor.validateInput(), 30)
+        XCTAssertTrue(editor.applyButton.isEnabled)
+
+        editor.daysField.stringValue = ""
+        XCTAssertNil(editor.validateInput())
+        XCTAssertFalse(editor.applyButton.isEnabled)
+        XCTAssertTrue(editor.hintLabel.stringValue.contains("Enter"))
+
+        editor.daysField.stringValue = "0"
+        XCTAssertNil(editor.validateInput())
+        XCTAssertFalse(editor.applyButton.isEnabled)
+        XCTAssertTrue(editor.hintLabel.stringValue.contains("at least 1"))
+
+        editor.daysField.stringValue = "abc"
+        XCTAssertNil(editor.validateInput())
+        XCTAssertFalse(editor.applyButton.isEnabled)
+
+        editor.daysField.stringValue = "14"
+        XCTAssertEqual(editor.validateInput(), 14)
+        XCTAssertTrue(editor.applyButton.isEnabled)
+        XCTAssertTrue(editor.hintLabel.stringValue.contains("Last 14 days"))
+
+        editor.daysField.stringValue = "500"
+        XCTAssertEqual(editor.validateInput(), 91)
+        XCTAssertTrue(editor.applyButton.isEnabled)
+        XCTAssertTrue(editor.hintLabel.stringValue.contains("Clamped to 91 days"))
+        XCTAssertEqual(editor.stepper.integerValue, 91)
+
+        // Preset above available history clamps visibly.
+        editor.daysField.stringValue = "30"
+        _ = editor.validateInput()
+        editor.presetButtons.first { $0.title == "180D" }?.performClick(nil)
+        XCTAssertEqual(editor.daysField.stringValue, "91")
+        XCTAssertTrue(editor.hintLabel.stringValue.contains("Clamped to 91 days"))
+
+        var applied: Int?
+        var cancelled = false
+        editor.onApply = { applied = $0 }
+        editor.onCancel = { cancelled = true }
+        editor.daysField.stringValue = "14"
+        editor.applyButton.performClick(nil)
+        XCTAssertEqual(applied, 14)
+        editor.cancelButton.performClick(nil)
+        XCTAssertTrue(cancelled)
+    }
+
+    @MainActor
+    func testCustomRangeKeyboardAndPopoverControllerPath() throws {
+        let (controller, window, content, _, dir) = try makeController()
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
+        window.orderFrontRegardless()
+        window.makeKey()
+        content.layoutSubtreeIfNeeded()
+
+        // Selecting the Custom segment opens the popover editor (and keeps
+        // current preset selection until Apply).
+        range.selectSegment(4, postAction: true)
+        let editor = try XCTUnwrap(controller.customRangeController)
+        XCTAssertEqual(editor.maxDays, 91)
+        XCTAssertEqual(editor.initialDays, 30)
+        XCTAssertEqual(controller.store.selectedRange, .days30)
+        XCTAssertTrue(controller.isCustomRangeEditorPresented)
+
+        // Cancel restores the pill to the active preset.
+        editor.cancelButton.performClick(nil)
+        XCTAssertFalse(controller.isCustomRangeEditorPresented)
+        XCTAssertEqual(range.selectedSegment, 1)
+
+        // Apply selects custom range and syncs pill + store.
+        range.selectSegment(4, postAction: true)
+        let editor2 = try XCTUnwrap(controller.customRangeController)
+        editor2.daysField.stringValue = "14"
+        _ = editor2.validateInput()
+        editor2.applyButton.performClick(nil)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertFalse(controller.isCustomRangeEditorPresented)
+        XCTAssertEqual(controller.store.selectedRange, .custom)
+        XCTAssertEqual(controller.store.customDayCount, 14)
+        XCTAssertEqual(range.selectedSegment, 4)
+        XCTAssertEqual(range.effectiveLabel(at: 4), "14D")
+
+        // ⌘1–⌘4 remain preset shortcuts and override custom selection.
+        let cmd3 = keyEvent(keyCode: 20, characters: "3", modifiers: .command, window: window)
+        XCTAssertTrue(window.performKeyEquivalent(with: cmd3))
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.selectedRange, .days90)
+        XCTAssertNil(controller.store.customDayCount)
+        XCTAssertEqual(range.selectedSegment, 2)
+        window.orderOut(nil)
+    }
+
+    @MainActor
+    func testCustomRangeSessionRestoreRoundTripAndSanitize() throws {
+        let suite = "UtilityControlTests.session.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sessionStore = SessionStateStore(defaults: defaults)
+
+        let (first, firstWindow, _, _, firstDir) = try makeController(sessionStore: sessionStore)
+        defer {
+            firstWindow.close()
+            try? FileManager.default.removeItem(at: firstDir)
+        }
+        firstWindow.setContentSize(NSSize(width: 1140, height: 854))
+        first.setCustomRange(days: 14)
+        first.saveSessionState()
+        let persisted = try XCTUnwrap(sessionStore.load())
+        XCTAssertEqual(persisted.overviewRange, TimeRange.custom.rawValue)
+        XCTAssertEqual(persisted.overviewCustomDays, 14)
+
+        let (second, secondWindow, content, _, secondDir) = try makeController(sessionStore: sessionStore)
+        defer {
+            secondWindow.close()
+            try? FileManager.default.removeItem(at: secondDir)
+        }
+        // Same isolated session store must be reused by the second controller.
+        secondWindow.setContentSize(NSSize(width: 1140, height: 854))
+        let restored = DashboardWindowController(
+            store: DashboardStore.load(path: secondDir.appendingPathComponent("dashboard.json").path),
+            sessionStore: sessionStore,
+            settings: AppSettings(defaults: UserDefaults(suiteName: "UtilityControlTests.settings.restore")!)
+        )
+        defer { restored.window?.close() }
+        let restoredContent = try XCTUnwrap(restored.window?.contentView)
+        restored.window?.setContentSize(NSSize(width: 1140, height: 854))
+        restoredContent.layoutSubtreeIfNeeded()
+        let restoredRange = try XCTUnwrap(descendants(of: restoredContent, as: UtilityRangeControl.self).first)
+        XCTAssertEqual(restored.store.selectedRange, .custom)
+        XCTAssertEqual(restored.store.customDayCount, 14)
+        XCTAssertEqual(restored.store.snapshot.dayCount, 14)
+        XCTAssertEqual(restoredRange.selectedSegment, 4)
+        XCTAssertEqual(restoredRange.effectiveLabel(at: 4), "14D")
+        _ = second
+        _ = content
+        _ = secondWindow
+    }
+
+    @MainActor
+    func testRangeSwitchClearsSelectedDayButBarSelectionStillWorks() throws {
+        let (controller, window, content, _, dir) = try makeController()
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
+        let chart = controller.barChartView
+
+        // Preset switch clears day selection.
+        XCTAssertTrue(controller.selectDay("2024-03-15"))
+        XCTAssertEqual(controller.selectedDayISO, "2024-03-15")
+        XCTAssertNotNil(chart.selectedIndex)
+        range.selectSegment(0, postAction: true)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.snapshot.range, .days7)
+        XCTAssertNil(controller.selectedDayISO)
+        XCTAssertNil(chart.selectedIndex)
+        XCTAssertTrue(controller.dayDetailView.isHidden)
+
+        // Clicking a bar after range change still selects normally.
+        chart.setSelectedIndex(0, notify: true)
+        XCTAssertNotNil(controller.selectedDayISO)
+        XCTAssertEqual(controller.selectedDayISO, controller.store.snapshot.chartBuckets[0].key)
+        XCTAssertNotNil(chart.selectedIndex)
+
+        // Custom range switch clears day selection too.
+        controller.setCustomRange(days: 14)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.selectedRange, .custom)
+        XCTAssertNil(controller.selectedDayISO)
+        XCTAssertNil(chart.selectedIndex)
+        XCTAssertTrue(controller.dayDetailView.isHidden)
+
+        // Keyboard shortcut range change clears day selection.
+        XCTAssertTrue(controller.selectDay("2024-03-15"))
+        let cmd3 = keyEvent(keyCode: 20, characters: "3", modifiers: .command, window: window)
+        XCTAssertTrue(window.performKeyEquivalent(with: cmd3))
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.selectedRange, .days90)
+        XCTAssertNil(controller.selectedDayISO)
+        XCTAssertNil(chart.selectedIndex)
+
+        // Selecting a day then switching to the same range via Reset also clears it.
+        XCTAssertTrue(controller.selectDay("2024-03-15"))
+        controller.resetView()
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.selectedRange, .days30)
+        XCTAssertNil(controller.selectedDayISO)
+        XCTAssertNil(chart.selectedIndex)
+        XCTAssertTrue(controller.dayDetailView.isHidden)
+    }
+
+    // MARK: - Hit testing (end-to-end filtering does not get swallowed)
+
+    @MainActor
+    func testInteractiveGlassGroupPassesHitTestingToControls() throws {
+        let (controller, window, content, nav, dir) = try makeController()
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        window.orderFrontRegardless()
+        content.layoutSubtreeIfNeeded()
+        let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
+        let reset = resetButton(in: content)
+        let artist = try XCTUnwrap(nav.artist as? ArtistSearchComboBox)
+
+        for control in [range as NSView, reset as NSView, artist as NSView] {
+            let point = control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: content)
+            let hit = content.hitTest(point)
+            XCTAssertTrue(
+                hit === control || hit?.isDescendant(of: control) == true,
+                "Expected hit test to reach \(type(of: control)), got \(String(describing: hit))"
+            )
+        }
+
+        // The Reset click target resolves and performs reset end-to-end.
+        controller.setRange(.days90)
+        content.layoutSubtreeIfNeeded()
+        let resetPoint = reset.convert(NSPoint(x: reset.bounds.midX, y: reset.bounds.midY), to: content)
+        let hitReset = try XCTUnwrap(content.hitTest(resetPoint))
+        XCTAssertTrue(hitReset === reset || hitReset.isDescendant(of: reset))
+        if let button = (hitReset === reset ? hitReset : hitReset.ancestorButton()) as? AccentButton {
+            button.performClick(nil)
+        }
+        XCTAssertEqual(controller.store.selectedRange, .days30)
     }
 
     // MARK: - Artist finder
@@ -172,6 +568,10 @@ final class UtilityControlTests: XCTestCase {
         XCTAssertEqual(artist.stringValue, target.name)
         XCTAssertEqual(artist.accessibilityValue() as? String, target.name)
         XCTAssertNotNil(artist.clearRect)
+        // Filtering reaches the snapshot and shows the chip.
+        XCTAssertEqual(controller.store.snapshot.selectedArtist, target.name)
+        let chip = try XCTUnwrap(descendants(of: content, as: FilterChipButton.self).first)
+        XCTAssertFalse(chip.isHidden)
 
         // Clear affordance clears both text and the active artist filter.
         artist.performClear()
@@ -179,15 +579,12 @@ final class UtilityControlTests: XCTestCase {
         XCTAssertNil(controller.store.selectedArtistIndex)
         XCTAssertEqual(artist.stringValue, "")
         XCTAssertNil(artist.clearRect)
+        XCTAssertTrue(chip.isHidden)
 
         // Command-F focuses the search field and selects its contents.
         artist.stringValue = "Artist"
         artist.refreshAppearance()
-        let cmdF = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, characters: "f",
-            charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3
-        )!
+        let cmdF = keyEvent(keyCode: 3, characters: "f", modifiers: .command, window: window)
         window.orderFrontRegardless()
         window.makeKey()
         XCTAssertTrue(window.performKeyEquivalent(with: cmdF))
@@ -205,6 +602,73 @@ final class UtilityControlTests: XCTestCase {
         content.layoutSubtreeIfNeeded()
         XCTAssertNil(controller.store.selectedArtistIndex)
         XCTAssertNil(artist.currentEditor())
+    }
+
+    // MARK: - Statistics / Song Explorer sort controls
+
+    @MainActor
+    func testStatisticsAndSongExplorerSortControlsUseCustomDarkSegmentedControl() throws {
+        _ = NSApplication.shared
+        let statistics = StatisticsTestSupport.archive()
+        let view = StatisticsView(archive: statistics, sourcePath: "/tmp/dashboard.json", songsArchive: SongTestSupport.archive())
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+        let sort = try XCTUnwrap(view.sortControl as? UtilityRangeControl)
+        XCTAssertEqual(sort.labels, StatisticsSort.allCases.map(\.title))
+        XCTAssertEqual(sort.selectedSegment, StatisticsSort.plays.rawValue)
+        XCTAssertEqual(sort.accessibilityRole(), .group)
+        XCTAssertEqual(sort.accessibilityLabel(), "Sort displayed rankings")
+        let children = try XCTUnwrap(sort.accessibilityChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(children.count, StatisticsSort.allCases.count)
+        XCTAssertTrue(children.allSatisfy { $0.accessibilityRole() == .radioButton })
+        XCTAssertGreaterThan(sort.frame.width, 180)
+
+        let explorer = SongExplorerView(archive: SongTestSupport.archive(), sourcePath: nil)
+        let (songWindow, _) = InsightTestSupport.host(explorer, size: NSSize(width: 1140, height: 854))
+        defer { songWindow.close() }
+        explorer.layoutSubtreeIfNeeded()
+        let songSort = try XCTUnwrap(explorer.sortControl as? UtilityRangeControl)
+        XCTAssertEqual(songSort.labels, SongSort.allCases.map(\.title))
+        XCTAssertEqual(songSort.selectedSegment, SongSort.plays.rawValue)
+        XCTAssertEqual(songSort.accessibilityLabel(), "Sort all songs")
+        let songChildren = try XCTUnwrap(songSort.accessibilityChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(songChildren.count, SongSort.allCases.count)
+        XCTAssertTrue(songChildren.allSatisfy { $0.accessibilityRole() == .radioButton })
+    }
+
+    @MainActor
+    func testCustomRangeSurvivesExploreAndPeriodContext() throws {
+        let (controller, window, content, nav, dir) = try makeController()
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
+        controller.setCustomRange(days: 14)
+        let artist = try XCTUnwrap(controller.store.snapshot.rankedArtists.first)
+        controller.toggleArtist(index: artist.index)
+
+        nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        nav.select(.overview)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.selectedRange, .custom)
+        XCTAssertEqual(controller.store.customDayCount, 14)
+        XCTAssertEqual(range.selectedSegment, 4)
+        XCTAssertEqual(range.effectiveLabel(at: 4), "14D")
+
+        nav.select(.years)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(controller.store.period)
+        XCTAssertTrue(range.isHidden)
+        nav.select(.overview)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertNil(controller.store.period)
+        XCTAssertEqual(controller.store.selectedRange, .custom)
+        XCTAssertEqual(controller.store.customDayCount, 14)
+        XCTAssertEqual(range.selectedSegment, 4)
+        XCTAssertEqual(range.effectiveLabel(at: 4), "14D")
     }
 
     // MARK: - Layout
@@ -230,18 +694,23 @@ final class UtilityControlTests: XCTestCase {
             let utilityBar = try XCTUnwrap(nav.artist.superview?.superview)
             XCTAssertEqual(utilityBar.frame.height, 48, accuracy: 0.5)
             let range = try XCTUnwrap(descendants(of: utilityBar, as: UtilityRangeControl.self).first)
+            let reset = resetButton(in: utilityBar)
             let artistFrame = nav.artist.convert(nav.artist.bounds, to: utilityBar)
             let rangeFrame = range.convert(range.bounds, to: utilityBar)
+            let resetFrame = reset.convert(reset.bounds, to: utilityBar)
             XCTAssertGreaterThanOrEqual(artistFrame.minX, 0)
             XCTAssertLessThanOrEqual(artistFrame.maxX, utilityBar.bounds.width + 0.5)
             XCTAssertGreaterThanOrEqual(artistFrame.minY, 0)
             XCTAssertLessThanOrEqual(artistFrame.maxY, utilityBar.bounds.height + 0.5)
             XCTAssertLessThanOrEqual(rangeFrame.maxX, utilityBar.bounds.width + 0.5)
-            XCTAssertGreaterThanOrEqual(rangeFrame.minY, 0)
-            XCTAssertLessThanOrEqual(rangeFrame.maxY, utilityBar.bounds.height + 0.5)
+            XCTAssertLessThanOrEqual(resetFrame.maxX, utilityBar.bounds.width + 0.5)
+            XCTAssertFalse(reset.isHidden)
+            XCTAssertGreaterThanOrEqual(resetFrame.minY, 0)
+            XCTAssertLessThanOrEqual(resetFrame.maxY, utilityBar.bounds.height + 0.5)
             XCTAssertEqual(artistFrame.width, 170, accuracy: 0.5)
             XCTAssertEqual(artistFrame.height, 30, accuracy: 0.5)
             XCTAssertEqual(rangeFrame.height, UtilityRangeControl.controlHeight, accuracy: 0.5)
+            XCTAssertEqual(rangeFrame.width, 186, accuracy: 0.5)
             XCTAssertLessThanOrEqual(artistFrame.maxX, rangeFrame.minX - 8)
 
             // Filtered state keeps the chip and controls inside the bar.
@@ -262,6 +731,27 @@ final class UtilityControlTests: XCTestCase {
     // MARK: - Optional synthetic previews
 
     @MainActor
+    private func renderStandalone(_ view: NSView, size: NSSize, to url: URL) throws {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.isReleasedWhenClosed = false
+        view.frame = NSRect(origin: .zero, size: size)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        try data.write(to: url, options: .atomic)
+        window.orderOut(nil)
+    }
+
+    @MainActor
     func testCaptureSelectorPreviews() throws {
         guard let outputPath = ProcessInfo.processInfo.environment["SELECTOR_PREVIEW_DIR"],
               !outputPath.isEmpty else {
@@ -275,6 +765,9 @@ final class UtilityControlTests: XCTestCase {
         let outURL = URL(fileURLWithPath: outputPath, isDirectory: true)
         try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
         DarkAppearance.apply(to: window)
+        let originalMin = window.minSize
+        window.minSize = .zero
+        defer { window.minSize = originalMin }
         let range = try XCTUnwrap(descendants(of: content, as: UtilityRangeControl.self).first)
         let artist = try XCTUnwrap(nav.artist as? ArtistSearchComboBox)
 
@@ -291,15 +784,40 @@ final class UtilityControlTests: XCTestCase {
         content.layoutSubtreeIfNeeded()
         window.makeFirstResponder(nil)
 
-        for size in [NSSize(width: 1140, height: 854), NSSize(width: 900, height: 660)] {
+        for size in [
+            NSSize(width: 1140, height: 854),
+            NSSize(width: 900, height: 660),
+            NSSize(width: 708, height: 660)
+        ] {
             let tag = "\(Int(size.width))x\(Int(size.height))"
             controller.setRange(.days30)
-            try capture("idle", size: size)
+            try capture("reset-default", size: size)
 
             controller.setRange(.allTime)
-            try capture("range-all", size: size)
+            try capture("reset-active", size: size)
             controller.setRange(.days30)
 
+            controller.setCustomRange(days: 14)
+            try capture("custom-selected", size: size)
+
+            // Popover editor captured as the same dark panel used by NSPopover.
+            let editor = CustomRangePopoverController(maxDays: controller.store.maxCustomRangeDays, initialDays: 14)
+            _ = editor.view
+            let popoverWindow = NSWindow(
+                contentRect: NSRect(origin: .zero, size: editor.preferredContentSize),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            popoverWindow.appearance = NSAppearance(named: .darkAqua)
+            popoverWindow.isReleasedWhenClosed = false
+            popoverWindow.contentView = editor.view
+            editor.view.frame = NSRect(origin: .zero, size: editor.preferredContentSize)
+            editor.view.layoutSubtreeIfNeeded()
+            editor.view.displayIfNeeded()
+            let popoverURL = outURL.appendingPathComponent("selector-custom-popover-\(tag).png")
+            try renderStandalone(editor.view, size: editor.preferredContentSize, to: popoverURL)
+            popoverWindow.orderOut(nil)
+
+            controller.setRange(.days30)
             if let first = controller.store.snapshot.rankedArtists.first {
                 controller.toggleArtist(index: first.index)
                 try capture("filtered", size: size)
@@ -333,15 +851,22 @@ final class UtilityControlTests: XCTestCase {
             window.makeFirstResponder(nil)
             artist.stringValue = ""
             artist.refreshAppearance()
-
-            _ = tag
         }
         window.orderOut(nil)
     }
 }
 
 private extension UtilityRangeControl {
-    var segmentWidthForTesting: CGFloat {
-        segmentRect(at: 0).width
+    func segmentRectForTesting(_ index: Int) -> NSRect { segmentRect(at: index) }
+}
+
+private extension NSView {
+    func ancestorButton() -> NSButton? {
+        var cursor: NSView? = self
+        while let view = cursor {
+            if let button = view as? NSButton { return button }
+            cursor = view.superview
+        }
+        return nil
     }
 }

@@ -53,6 +53,7 @@ struct SessionState: Codable, Equatable {
     var section: Int?
     var sidebarCollapsed: Bool?
     var overviewRange: Int?
+    var overviewCustomDays: Int?
     var overviewPeriod: Period?
 
     init(
@@ -60,12 +61,14 @@ struct SessionState: Codable, Equatable {
         section: Int? = nil,
         sidebarCollapsed: Bool? = nil,
         overviewRange: Int? = nil,
+        overviewCustomDays: Int? = nil,
         overviewPeriod: Period? = nil
     ) {
         self.windowFrame = windowFrame
         self.section = section
         self.sidebarCollapsed = sidebarCollapsed
         self.overviewRange = overviewRange
+        self.overviewCustomDays = overviewCustomDays
         self.overviewPeriod = overviewPeriod
     }
 
@@ -83,6 +86,16 @@ struct SessionState: Codable, Equatable {
         var copy = self
         if copy.resolvedSection == nil { copy.section = nil }
         if copy.resolvedRange == nil { copy.overviewRange = nil }
+        if copy.resolvedRange == .custom {
+            if let days = copy.overviewCustomDays, days >= 1, days <= 10_000 {
+                // Kept as-is; the controller clamps to available history on restore.
+            } else {
+                copy.overviewRange = nil
+                copy.overviewCustomDays = nil
+            }
+        } else {
+            copy.overviewCustomDays = nil
+        }
         if let frame = copy.windowFrame, !frame.isUsable { copy.windowFrame = nil }
         if let period = copy.overviewPeriod, !period.isUsable { copy.overviewPeriod = nil }
         return copy

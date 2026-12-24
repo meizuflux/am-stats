@@ -137,6 +137,7 @@ private struct GeneralSettingsSection: View {
         case .days30: return "Last 30 Days"
         case .days90: return "Last 90 Days"
         case .allTime: return "All Time"
+        case .custom: return "Custom"
         }
     }
 }

@@ -94,6 +94,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// sections (Insights, Replay, Statistics, Discovery) and period contexts
     /// (Years / Listening eras). Only an explicit Reset / ⌘0 clears them.
     private var overviewRange: TimeRange = .days30
+    private var overviewCustomDays: Int?
     private var overviewArtistIndex: Int?
     let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()
@@ -105,8 +106,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private let filterChip = FilterChipButton()
     private let resetButton = AccentButton(title: "Reset")
     private let rangeControl = UtilityRangeControl(
-        labels: ["7D", "30D", "90D", "All"],
-        accessibilityLabels: ["Last 7 days", "Last 30 days", "Last 90 days", "All time"]
+        labels: ["7D", "30D", "90D", "All", "Custom"],
+        accessibilityLabels: ["Last 7 days", "Last 30 days", "Last 90 days", "All time", "Custom range"],
+        segmentWidths: [34, 34, 34, 34, 50],
+        height: UtilityRangeControl.controlHeight
     )
     private let rangeControlGroup = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
@@ -148,7 +151,21 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private var genreRowViews: [GenreRowView] = []
 
     // Menu hook to keep Reset menu item enabled state synced
-    weak var resetMenuItem: NSMenuItem?
+    weak var resetMenuItem: NSMenuItem? {
+        didSet { updateResetControlState() }
+    }
+    private var customRangePopover: NSPopover?
+    private(set) var customRangeController: CustomRangePopoverController?
+
+    /// Reset is available whenever the range, artist filter, period, or day
+    /// selection differs from the default Overview state.
+    var isResetAvailable: Bool {
+        !store.isDefaultState || selectedDayISO != nil || barChartView.selectedIndex != nil
+    }
+
+    var isCustomRangeEditorPresented: Bool {
+        customRangePopover?.isShown == true
+    }
 
     // Native day drilldown
     let dayDetailView = DayDetailView()
@@ -239,6 +256,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
 
         overviewRange = store.selectedRange
+        overviewCustomDays = store.customDayCount
         overviewArtistIndex = store.selectedArtistIndex
 
         window.onEscapePressed = { [weak self] in
@@ -314,8 +332,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
         if let range = state.resolvedRange {
             overviewRange = range
+            overviewCustomDays = range == .custom ? state.overviewCustomDays : nil
             if state.overviewPeriod == nil {
-                _ = store.setRange(range)
+                if range == .custom {
+                    _ = store.setCustomRange(days: state.overviewCustomDays ?? 30)
+                    overviewCustomDays = store.customDayCount
+                } else {
+                    _ = store.setRange(range)
+                }
             }
         }
         if let section = state.resolvedSection, section != .overview {
@@ -369,6 +393,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         guard didBuildDashboard else { return nil }
         if currentSection == .overview, store.period == nil {
             overviewRange = store.selectedRange
+            overviewCustomDays = store.selectedRange == .custom ? store.customDayCount : nil
         }
         let frame = window.map { SessionState.Frame(rect: $0.frame) }
         var period: SessionState.Period?
@@ -384,6 +409,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             section: currentSection.rawValue,
             sidebarCollapsed: navigation.isSidebarCollapsed,
             overviewRange: overviewRange.rawValue,
+            overviewCustomDays: overviewRange == .custom ? overviewCustomDays : nil,
             overviewPeriod: period
         ).sanitized()
     }
@@ -458,9 +484,16 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Actions
 
     @objc func rangeSegmentChanged(_ sender: NSSegmentedControl) {
-        guard sender.selectedSegment >= 0,
-              sender.selectedSegment < TimeRange.allCases.count else { return }
-        setRange(TimeRange.allCases[sender.selectedSegment])
+        let index = sender.selectedSegment
+        if index == TimeRange.allCases.count {
+            presentCustomRangeEditor()
+            return
+        }
+        guard index >= 0, index < TimeRange.allCases.count else {
+            syncRangeControl(store.snapshot)
+            return
+        }
+        setRange(TimeRange.allCases[index])
     }
 
     @objc func resetAction(_ sender: Any?) {
@@ -471,17 +504,109 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         clearArtistFilter()
     }
 
+    /// Clears any selected chart day / Day Detail drilldown. Called whenever
+    /// the active time range changes so stale day selection never survives.
+    @discardableResult
+    private func clearDaySelectionForRangeChange() -> Bool {
+        let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
+        guard hadDay else { return false }
+        selectedDayISO = nil
+        barChartView.setSelectedIndex(nil, notify: false)
+        updateResetControlState()
+        return true
+    }
+
     func setRange(_ range: TimeRange) {
+        if range == .custom {
+            setCustomRange(days: store.customDayCount ?? 30)
+            return
+        }
         if currentSection != .overview {
             navigation.select(.overview)
         }
-        guard store.setRange(range) else {
+        let hadDay = clearDaySelectionForRangeChange()
+        let changed = store.setRange(range)
+        if changed || hadDay {
             captureOverviewContextIfNeeded()
-            return
+            render(store.snapshot)
+            saveSessionState()
+        } else {
+            captureOverviewContextIfNeeded()
         }
-        captureOverviewContextIfNeeded()
-        render(store.snapshot)
-        saveSessionState()
+    }
+
+    func setCustomRange(days: Int) {
+        if currentSection != .overview {
+            navigation.select(.overview)
+        }
+        let hadDay = clearDaySelectionForRangeChange()
+        let changed = store.setCustomRange(days: days)
+        if changed || hadDay {
+            captureOverviewContextIfNeeded()
+            render(store.snapshot)
+            saveSessionState()
+        } else {
+            captureOverviewContextIfNeeded()
+            syncRangeControl(store.snapshot)
+        }
+    }
+
+    func presentCustomRangeEditor() {
+        dismissCustomRangeEditor(syncSelection: false)
+        let maxDays = store.maxCustomRangeDays
+        let initialDays: Int
+        if store.selectedRange == .custom {
+            initialDays = store.customDayCount ?? 30
+        } else if store.selectedRange == .allTime {
+            initialDays = maxDays
+        } else {
+            initialDays = store.selectedRange.dayCount
+        }
+        let editor = CustomRangePopoverController(maxDays: maxDays, initialDays: initialDays)
+        editor.onApply = { [weak self] days in
+            guard let self else { return }
+            self.setCustomRange(days: days)
+            self.dismissCustomRangeEditor(syncSelection: false)
+        }
+        editor.onCancel = { [weak self] in
+            self?.dismissCustomRangeEditor(syncSelection: true)
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = false
+        popover.appearance = DarkAppearance.aqua
+        popover.contentViewController = editor
+        popover.delegate = self
+        customRangeController = editor
+        customRangePopover = popover
+        popover.show(relativeTo: rangeControl.bounds, of: rangeControl, preferredEdge: .maxY)
+    }
+
+    func dismissCustomRangeEditor(syncSelection: Bool) {
+        let popover = customRangePopover
+        customRangePopover = nil
+        customRangeController = nil
+        popover?.delegate = nil
+        popover?.close()
+        if syncSelection {
+            syncRangeControl(store.snapshot)
+        }
+    }
+
+    private func syncRangeControl(_ s: DashboardSnapshot) {
+        if let idx = TimeRange.allCases.firstIndex(of: s.range) {
+            rangeControl.selectedSegment = idx
+            rangeControl.setDisplayLabel(nil, forSegment: TimeRange.allCases.count)
+            rangeControl.setAccessibilityLabel("Custom range", forSegment: TimeRange.allCases.count)
+        } else if s.range == .custom {
+            let days = s.customDayCount ?? store.customDayCount ?? 30
+            rangeControl.selectedSegment = TimeRange.allCases.count
+            rangeControl.setDisplayLabel("\(days)D", forSegment: TimeRange.allCases.count)
+            rangeControl.setAccessibilityLabel(
+                "Custom range, \(days) day\(days == 1 ? "" : "s")",
+                forSegment: TimeRange.allCases.count
+            )
+        }
     }
 
     func toggleArtist(index: Int) {
@@ -502,17 +627,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func resetView() {
+        dismissCustomRangeEditor(syncSelection: false)
         let wasOverview = currentSection == .overview
-        let hadDay = (selectedDayISO != nil)
+        let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
         selectedDayISO = nil
         barChartView.setSelectedIndex(nil, notify: false)
         let storeChanged = store.reset()
         overviewRange = .days30
+        overviewCustomDays = nil
         overviewArtistIndex = nil
         if !wasOverview {
             navigation.select(.overview)
         }
-        if !storeChanged && !hadDay && wasOverview { return }
+        if !storeChanged && !hadDay && wasOverview {
+            updateResetControlState()
+            return
+        }
         render(store.snapshot)
         saveSessionState()
     }
@@ -522,12 +652,18 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private func captureOverviewContextIfNeeded() {
         guard currentSection == .overview, store.period == nil else { return }
         overviewRange = store.selectedRange
+        overviewCustomDays = store.selectedRange == .custom ? store.customDayCount : nil
         overviewArtistIndex = store.selectedArtistIndex
     }
 
     private func restoreOverviewContext() {
-        if store.period != nil || store.selectedRange != overviewRange {
-            _ = store.setRange(overviewRange)
+        if store.period != nil || store.selectedRange != overviewRange
+            || (overviewRange == .custom && store.customDayCount != overviewCustomDays) {
+            if overviewRange == .custom {
+                _ = store.setCustomRange(days: overviewCustomDays ?? 30)
+            } else {
+                _ = store.setRange(overviewRange)
+            }
         }
         if store.selectedArtistIndex != overviewArtistIndex {
             if let overviewArtistIndex {
@@ -537,6 +673,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         overviewRange = store.selectedRange
+        overviewCustomDays = store.selectedRange == .custom ? store.customDayCount : nil
         overviewArtistIndex = store.selectedArtistIndex
     }
 
@@ -549,6 +686,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             selectedDayISO = nil
             barChartView.setSelectedIndex(nil, notify: false)
             updateDayDetail(for: store.snapshot)
+            updateResetControlState()
             return true
         }
         let s = store.snapshot
@@ -559,6 +697,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         selectedDayISO = isoDay
         barChartView.setSelectedIndex(idx, notify: false)
         updateDayDetail(for: s)
+        updateResetControlState()
         return true
     }
 
@@ -931,10 +1070,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                   s.chartBuckets.indices.contains(index) else {
                 self.selectedDayISO = nil
                 self.updateDayDetail(for: s)
+                self.updateResetControlState()
                 return
             }
             self.selectedDayISO = s.chartBuckets[index].key
             self.updateDayDetail(for: s)
+            self.updateResetControlState()
         }
 
         let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -56)
@@ -960,7 +1101,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         subtitleTail.font = FontSupport.system(size: 12, weight: .regular)
         subtitleTail.textColor = Theme.textTertiary
         subtitleTail.lineBreakMode = .byTruncatingTail
-        subtitleTail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        subtitleTail.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(100), for: .horizontal)
 
         filterChip.target = self
         filterChip.action = #selector(clearArtistAction(_:))
@@ -979,12 +1120,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         rangeControl.action = #selector(rangeSegmentChanged(_:))
         rangeControl.selectedSegment = 1
         rangeControl.setAccessibilityLabel("Time range")
-        rangeControl.toolTip = "Time range (⌘1–⌘4)"
+        rangeControl.setAccessibilityHelp("Select a preset range with ⌘1–⌘4, or choose a custom number of days.")
+        rangeControl.toolTip = "Time range (⌘1–⌘4) · Custom days"
         rangeControl.translatesAutoresizingMaskIntoConstraints = false
         rangeControl.heightAnchor.constraint(equalToConstant: UtilityRangeControl.controlHeight).isActive = true
 
         resetButton.target = self
         resetButton.action = #selector(resetAction(_:))
+        resetButton.setAccessibilityLabel("Reset view")
         resetButton.toolTip = "Reset to 30 days and all artists (⌘0)"
         resetButton.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1693,6 +1836,20 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - State Rendering
 
+    private func updateResetControlState() {
+        let available = isResetAvailable
+        if resetButton.isEnabled != available { resetButton.isEnabled = available }
+        if resetButton.activeStyle != available { resetButton.activeStyle = available }
+        resetButton.toolTip = available
+            ? "Reset to 30 days and all artists (⌘0)"
+            : "Already at default 30 days and all artists"
+        resetButton.setAccessibilityHelp(available
+            ? "Reset the time range, artist filter, and selected day to defaults."
+            : "Nothing to reset. Already showing 30 days, all artists, with no day selected.")
+        resetButton.setAccessibilityValue(available ? "Available" : "Unavailable")
+        resetMenuItem?.isEnabled = available
+    }
+
     private func render(_ s: DashboardSnapshot) {
         navigation.update(s)
         rangeControl.isHidden = store.period != nil
@@ -1719,16 +1876,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             filterChip.isHidden = true
         }
 
-        if let idx = TimeRange.allCases.firstIndex(of: s.range) {
-            rangeControl.selectedSegment = idx
-        }
-
-        let isDefault = store.isDefaultState
-        resetButton.isEnabled = !isDefault
-        resetButton.activeStyle = !isDefault
-        resetButton.isHidden = isDefault
-        rangeControlGroup.isHidden = rangeControl.isHidden && resetButton.isHidden
-        resetMenuItem?.isEnabled = !isDefault
+        syncRangeControl(s)
+        rangeControlGroup.isHidden = false
+        updateResetControlState()
 
         // Editorial Hero Total
         let heroEyebrow: String?
@@ -1813,6 +1963,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             barChartView.setSelectedIndex(nil, notify: false)
         }
         updateDayDetail(for: s)
+        updateResetControlState()
 
         // Ranked Artists
         let artistsSubtitle: String
@@ -2041,6 +2192,18 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         } else {
             Motion.settle(dayDetailView)
         }
+    }
+}
+
+// MARK: - Custom range popover dismissal
+
+extension DashboardWindowController: NSPopoverDelegate {
+    func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover,
+              popover === customRangePopover else { return }
+        customRangePopover = nil
+        customRangeController = nil
+        syncRangeControl(store.snapshot)
     }
 }
 

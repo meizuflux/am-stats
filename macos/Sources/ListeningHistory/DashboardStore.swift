@@ -221,6 +221,8 @@ struct DashboardSnapshot: Sendable {
     let dayCount: Int
     let dateSpanLabel: String
     let range: TimeRange
+    /// Selected custom window length in days when `range == .custom`.
+    let customDayCount: Int?
     let selectedArtist: String?
     let selectedArtistIndex: Int?
     let selectedArtistIsUnknown: Bool
@@ -283,6 +285,7 @@ final class DashboardStore: @unchecked Sendable {
     private let rangeTotals: [TimeRange: Int64]
     private struct SnapshotKey: Hashable {
         let range: TimeRange
+        let customDayCount: Int?
         let endDayNumber: Int
         let allTimeStartDayNumber: Int
         let allTimeDayCount: Int
@@ -292,6 +295,7 @@ final class DashboardStore: @unchecked Sendable {
 
     private(set) var period: ListeningPeriod?
     private(set) var selectedRange: TimeRange = .days30
+    private(set) var customDayCount: Int?
     private(set) var selectedArtistIndex: Int?
     private(set) var snapshot: DashboardSnapshot
 
@@ -487,12 +491,14 @@ final class DashboardStore: @unchecked Sendable {
             allTimeDayCount: allTimeCount,
             dayMetadataCache: metadataCache,
             range: .days30,
+            customDayCount: nil,
             selectedArtistIndex: nil
         )
         self.snapshot = initialSnapshot
         self.snapshotCache = [
             SnapshotKey(
                 range: .days30,
+                customDayCount: nil,
                 endDayNumber: endDay,
                 allTimeStartDayNumber: allTimeStart,
                 allTimeDayCount: allTimeCount,
@@ -524,20 +530,53 @@ final class DashboardStore: @unchecked Sendable {
     }
 
     var isDefaultState: Bool {
-        selectedRange == .days30 && selectedArtistIndex == nil
+        selectedRange == .days30 && selectedArtistIndex == nil && customDayCount == nil
+    }
+
+    /// Maximum custom window supported by the available history.
+    var maxCustomRangeDays: Int { max(1, allTimeDayCount) }
+
+    static func clampCustomDays(_ days: Int, maxDays: Int) -> Int {
+        min(max(1, days), max(1, maxDays))
     }
 
     @discardableResult
     func setRange(_ range: TimeRange) -> Bool {
-        guard range != selectedRange || period != nil else { return false }
+        if range == .custom {
+            return setCustomRange(days: customDayCount ?? 30)
+        }
+        guard range != selectedRange || period != nil || customDayCount != nil else { return false }
         period = nil
         selectedRange = range
+        customDayCount = nil
 
         // Clear the selected artist if they have zero recorded time in the new window.
         if let artist = selectedArtistIndex {
             let count = windowDayCount(for: range)
             let present = entries.contains {
                 $0.daysAgo >= 0 && $0.daysAgo < count && $0.artistIndex == artist
+            }
+            if !present {
+                selectedArtistIndex = nil
+            }
+        }
+        recompute()
+        return true
+    }
+
+    /// Selects a custom last-N-days window anchored at the snapshot end date.
+    /// Values are clamped to 1...maxCustomRangeDays.
+    @discardableResult
+    func setCustomRange(days: Int) -> Bool {
+        let clamped = Self.clampCustomDays(days, maxDays: maxCustomRangeDays)
+        guard selectedRange != .custom || customDayCount != clamped || period != nil else { return false }
+        period = nil
+        selectedRange = .custom
+        customDayCount = clamped
+
+        if let artist = selectedArtistIndex {
+            let present = entries.contains {
+                $0.daysAgo >= 0 && $0.daysAgo < clamped && $0.artistIndex == artist
             }
             if !present {
                 selectedArtistIndex = nil
@@ -574,13 +613,17 @@ final class DashboardStore: @unchecked Sendable {
         guard !isDefaultState else { return false }
         period = nil
         selectedRange = .days30
+        customDayCount = nil
         selectedArtistIndex = nil
         recompute()
         return true
     }
 
     func windowDayCount(for range: TimeRange) -> Int {
-        range.isAllTime ? allTimeDayCount : range.dayCount
+        if range.isCustom {
+            return Self.clampCustomDays(customDayCount ?? 30, maxDays: maxCustomRangeDays)
+        }
+        return range.isAllTime ? allTimeDayCount : range.dayCount
     }
 
     func computeTotalMilliseconds(for range: TimeRange) -> Int64 {
@@ -654,6 +697,7 @@ final class DashboardStore: @unchecked Sendable {
         if value == period && selectedRange == .allTime { return }
         period = value
         selectedRange = .allTime
+        customDayCount = nil
         if let artist = selectedArtistIndex, !entries.contains(where: {
             $0.artistIndex == artist && value.days.contains(endDayNumber - $0.daysAgo)
         }) {
@@ -666,8 +710,12 @@ final class DashboardStore: @unchecked Sendable {
         let end = period?.days.upperBound ?? endDayNumber
         let startDay = period?.days.lowerBound ?? allTimeStartDayNumber
         let allCount = period?.days.count ?? allTimeDayCount
+        let activeCustomDays: Int? = selectedRange.isCustom
+            ? Self.clampCustomDays(customDayCount ?? 30, maxDays: max(1, allTimeDayCount))
+            : nil
         let key = SnapshotKey(
             range: selectedRange,
+            customDayCount: activeCustomDays,
             endDayNumber: end,
             allTimeStartDayNumber: startDay,
             allTimeDayCount: allCount,
@@ -691,6 +739,7 @@ final class DashboardStore: @unchecked Sendable {
             allTimeDayCount: allCount,
             dayMetadataCache: dayMetadataCache,
             range: selectedRange,
+            customDayCount: activeCustomDays,
             selectedArtistIndex: selectedArtistIndex,
             endOffset: endDayNumber - end
         )
@@ -713,11 +762,27 @@ final class DashboardStore: @unchecked Sendable {
         allTimeDayCount: Int,
         dayMetadataCache: [CivilDate],
         range: TimeRange,
+        customDayCount: Int? = nil,
         selectedArtistIndex: Int?,
         endOffset: Int = 0
     ) -> DashboardSnapshot {
-        let dayCount = range.isAllTime ? allTimeDayCount : range.dayCount
-        let startDayNumber = range.startDayNumber(endDayNumber: endDayNumber, earliestDayNumber: allTimeStartDayNumber)
+        let dayCount: Int
+        let startDayNumber: Int
+        let resolvedCustomDays: Int?
+        if range.isCustom {
+            let requested = max(1, customDayCount ?? 30)
+            // Custom windows are anchored at the dashboard end date and never
+            // extend past the earliest available history day.
+            let available = max(1, allTimeDayCount - endOffset)
+            let clamped = min(requested, available)
+            dayCount = clamped
+            resolvedCustomDays = clamped
+            startDayNumber = endDayNumber - (clamped - 1)
+        } else {
+            dayCount = range.isAllTime ? allTimeDayCount : range.dayCount
+            resolvedCustomDays = nil
+            startDayNumber = range.startDayNumber(endDayNumber: endDayNumber, earliestDayNumber: allTimeStartDayNumber)
+        }
         let artistCount = artistNames.count
         let genreCount = genreNames.count
         let activeSelectedIndex = selectedArtistIndex.flatMap { $0 >= 0 && $0 < artistCount ? $0 : nil }
@@ -998,7 +1063,15 @@ final class DashboardStore: @unchecked Sendable {
         // about three years, calendar years beyond that. Daily peaks above stay
         // computed from real daily data regardless of chart granularity.
         let chartGranularity: ChartGranularity
-        if !range.isAllTime || dayCount <= 120 {
+        if range.isCustom {
+            if dayCount <= 120 {
+                chartGranularity = .day
+            } else if dayCount <= 3 * 366 {
+                chartGranularity = .month
+            } else {
+                chartGranularity = .year
+            }
+        } else if !range.isAllTime || dayCount <= 120 {
             chartGranularity = .day
         } else if dayCount <= 3 * 366 {
             chartGranularity = .month
@@ -1119,8 +1192,14 @@ final class DashboardStore: @unchecked Sendable {
             endDayNumber: endDayNumber,
             windowStartDayNumber: startDayNumber,
             dayCount: dayCount,
-            dateSpanLabel: range.displaySpan(endDayNumber: endDayNumber, earliestDayNumber: allTimeStartDayNumber),
+            dateSpanLabel: range.isCustom
+                ? TimeRange.rangeLabel(
+                    start: CivilDate.fromDayNumber(startDayNumber),
+                    end: CivilDate.fromDayNumber(endDayNumber)
+                )
+                : range.displaySpan(endDayNumber: endDayNumber, earliestDayNumber: allTimeStartDayNumber),
             range: range,
+            customDayCount: resolvedCustomDays,
             selectedArtist: activeSelectedIndex.map { artistNames[$0] },
             selectedArtistIndex: activeSelectedIndex,
             selectedArtistIsUnknown: selectedIsUnknown,

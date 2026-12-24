@@ -347,7 +347,10 @@ final class ArtistSearchComboBoxCell: NSComboBoxCell {
 /// rendering a dark inset track with an iris selected segment and custom focus ring.
 final class UtilityRangeControl: NSSegmentedControl {
     let labels: [String]
-    let segmentAccessibilityLabels: [String]
+    var segmentAccessibilityLabels: [String]
+    var segmentDisplayLabels: [String?]?
+    let segmentWidths: [CGFloat]?
+    private(set) var overrideHeight: CGFloat?
     private(set) var hoveredSegment: Int?
     private(set) var pressedSegment: Int?
     private var hoverTrackingArea: NSTrackingArea?
@@ -355,9 +358,20 @@ final class UtilityRangeControl: NSSegmentedControl {
     static let segmentWidth: CGFloat = 40
     static let controlHeight: CGFloat = 26
 
-    init(labels: [String], accessibilityLabels: [String]) {
+    convenience init(labels: [String], accessibilityLabels: [String]) {
+        self.init(
+            labels: labels,
+            accessibilityLabels: accessibilityLabels,
+            segmentWidths: nil,
+            height: Self.controlHeight
+        )
+    }
+
+    init(labels: [String], accessibilityLabels: [String], segmentWidths: [CGFloat]?, height: CGFloat) {
         self.labels = labels
         self.segmentAccessibilityLabels = accessibilityLabels
+        self.segmentWidths = segmentWidths
+        self.overrideHeight = height
         super.init(frame: .zero)
         segmentStyle = .rounded
         trackingMode = .selectOne
@@ -372,11 +386,43 @@ final class UtilityRangeControl: NSSegmentedControl {
 
     override var acceptsFirstResponder: Bool { isEnabled }
 
+    private var resolvedWidths: [CGFloat] {
+        if let segmentWidths, segmentWidths.count == labels.count {
+            return segmentWidths
+        }
+        return [CGFloat](repeating: Self.segmentWidth, count: max(1, labels.count))
+    }
+
     override var intrinsicContentSize: NSSize {
         NSSize(
-            width: CGFloat(max(1, labels.count)) * Self.segmentWidth,
-            height: Self.controlHeight
+            width: resolvedWidths.reduce(0, +),
+            height: overrideHeight ?? Self.controlHeight
         )
+    }
+
+    func effectiveLabel(at index: Int) -> String? {
+        guard labels.indices.contains(index) else { return nil }
+        if let custom = segmentDisplayLabels, custom.indices.contains(index), let value = custom[index] {
+            return value
+        }
+        return labels[index]
+    }
+
+    func setDisplayLabel(_ label: String?, forSegment index: Int) {
+        guard labels.indices.contains(index) else { return }
+        var labelsForDisplay = segmentDisplayLabels ?? [String?](repeating: nil, count: labels.count)
+        while labelsForDisplay.count < labels.count { labelsForDisplay.append(nil) }
+        guard labelsForDisplay[index] != label else { return }
+        labelsForDisplay[index] = label
+        segmentDisplayLabels = labelsForDisplay
+        needsDisplay = true
+    }
+
+    func setAccessibilityLabel(_ label: String, forSegment index: Int) {
+        guard segmentAccessibilityLabels.indices.contains(index) else { return }
+        if segmentAccessibilityLabels[index] != label {
+            segmentAccessibilityLabels[index] = label
+        }
     }
 
     override var selectedSegment: Int {
@@ -400,22 +446,32 @@ final class UtilityRangeControl: NSSegmentedControl {
     }
 
     func segmentRect(at index: Int) -> NSRect {
-        let count = max(1, labels.count)
-        let width = bounds.width / CGFloat(count)
-        return NSRect(
-            x: CGFloat(index) * width,
-            y: 0,
-            width: width,
-            height: bounds.height
-        )
+        let widths = resolvedWidths
+        let total = max(1, widths.reduce(0, +))
+        let scale = bounds.width / total
+        var originX: CGFloat = 0
+        for i in 0..<min(max(0, index), widths.count) {
+            originX += widths[i]
+        }
+        let width = widths.indices.contains(index) ? widths[index] * scale : 0
+        return NSRect(x: originX * scale, y: 0, width: width, height: bounds.height)
     }
 
     func segmentIndex(at point: NSPoint) -> Int? {
         guard bounds.contains(point), !labels.isEmpty else { return nil }
-        let width = bounds.width / CGFloat(labels.count)
-        guard width > 0 else { return nil }
-        let index = min(labels.count - 1, max(0, Int(point.x / width)))
-        return index
+        let widths = resolvedWidths
+        let total = max(1, widths.reduce(0, +))
+        let scale = bounds.width / total
+        guard scale > 0 else { return nil }
+        let targetX = point.x / scale
+        var cursor: CGFloat = 0
+        for index in 0..<min(labels.count, widths.count) {
+            cursor += widths[index]
+            if targetX < cursor || index == labels.count - 1 {
+                return index
+            }
+        }
+        return nil
     }
 
     /// Selects a segment, optionally firing the control's target/action.
@@ -558,7 +614,8 @@ final class UtilityRangeControl: NSSegmentedControl {
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byClipping
 
-        for (index, label) in labels.enumerated() {
+        for index in labels.indices {
+            let label = effectiveLabel(at: index) ?? labels[index]
             let segment = segmentRect(at: index)
             let inset = NSRect(
                 x: segment.minX + 2.25,
@@ -652,7 +709,7 @@ final class UtilityRangeControl: NSSegmentedControl {
     }
 
     override func accessibilityValue() -> Any? {
-        labels.indices.contains(selectedSegment) ? labels[selectedSegment] : nil
+        labels.indices.contains(selectedSegment) ? effectiveLabel(at: selectedSegment) : nil
     }
 
     /// Testing/preview hook to render hovering without synthetic mouse events.
@@ -665,5 +722,283 @@ final class UtilityRangeControl: NSSegmentedControl {
     func setPressedSegmentForPreview(_ index: Int?) {
         pressedSegment = index
         needsDisplay = true
+    }
+}
+
+// MARK: - Custom range popover
+
+enum CustomRangePreset: Int, CaseIterable {
+    case days14 = 14
+    case days60 = 60
+    case days180 = 180
+    case year = 365
+
+    var title: String {
+        switch self {
+        case .days14: return "14D"
+        case .days60: return "60D"
+        case .days180: return "180D"
+        case .year: return "1Y"
+        }
+    }
+}
+
+final class CustomRangePanelView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.75, dy: 0.75)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
+        Theme.surface.setFill()
+        path.fill()
+        Theme.border.setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
+}
+
+/// Dark popover editor for a custom last-N-days Overview range.
+final class CustomRangePopoverController: NSViewController, NSTextFieldDelegate {
+    let maxDays: Int
+    let initialDays: Int
+    let daysField = NSTextField()
+    let stepper = NSStepper()
+    let hintLabel = NSTextField(labelWithString: "")
+    let applyButton = AccentButton(title: "Apply")
+    let cancelButton = AccentButton(title: "Cancel")
+    private(set) var presetButtons: [AccentButton] = []
+    private(set) var resolvedDays: Int?
+    var onApply: ((Int) -> Void)?
+    var onCancel: (() -> Void)?
+
+    static let panelSize = NSSize(width: 304, height: 236)
+
+    init(maxDays: Int, initialDays: Int) {
+        self.maxDays = max(1, maxDays)
+        let clampedInitial = Self.clampDays(initialDays, maxDays: self.maxDays)
+        self.initialDays = clampedInitial
+        self.resolvedDays = clampedInitial
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = Self.panelSize
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    static func clampDays(_ days: Int, maxDays: Int) -> Int {
+        min(max(1, days), max(1, maxDays))
+    }
+
+    static func parseDays(_ text: String, maxDays: Int) -> (days: Int, clamped: Bool)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let raw = Int(trimmed) else { return nil }
+        guard raw >= 1 else { return nil }
+        let clamped = clampDays(raw, maxDays: maxDays)
+        return (clamped, clamped != raw)
+    }
+
+    override func loadView() {
+        let panel = CustomRangePanelView(frame: NSRect(origin: .zero, size: Self.panelSize))
+        panel.wantsLayer = true
+        panel.setAccessibilityRole(.group)
+        panel.setAccessibilityLabel("Custom range")
+        view = panel
+
+        let titleLabel = NSTextField(labelWithString: "Custom range")
+        titleLabel.font = FontSupport.system(size: 13.5, weight: .semibold)
+        titleLabel.textColor = Theme.textPrimary
+        titleLabel.setAccessibilityRole(.staticText)
+
+        let subtitleLabel = NSTextField(labelWithString: "Show the last N days ending at the latest recorded date.")
+        subtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
+        subtitleLabel.textColor = Theme.textSecondary
+        subtitleLabel.maximumNumberOfLines = 2
+        subtitleLabel.lineBreakMode = .byWordWrapping
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let prefixLabel = NSTextField(labelWithString: "Last")
+        prefixLabel.font = FontSupport.system(size: 12, weight: .regular)
+        prefixLabel.textColor = Theme.textSecondary
+        let suffixLabel = NSTextField(labelWithString: "days")
+        suffixLabel.font = FontSupport.system(size: 12, weight: .regular)
+        suffixLabel.textColor = Theme.textSecondary
+
+        daysField.stringValue = "\(initialDays)"
+        daysField.isBordered = false
+        daysField.drawsBackground = true
+        daysField.backgroundColor = Theme.inactiveSurface
+        daysField.textColor = Theme.textPrimary
+        daysField.font = FontSupport.monospacedDigit(size: 13.5, weight: .semibold)
+        daysField.alignment = .center
+        daysField.focusRingType = .none
+        daysField.wantsLayer = true
+        daysField.layer?.cornerRadius = 7
+        daysField.layer?.cornerCurve = .continuous
+        daysField.layer?.borderColor = Theme.border.cgColor
+        daysField.layer?.borderWidth = 0.75
+        daysField.layer?.masksToBounds = true
+        daysField.delegate = self
+        daysField.target = self
+        daysField.action = #selector(applyPressed)
+        daysField.setAccessibilityLabel("Number of days")
+        daysField.setAccessibilityHelp("Enter a value from 1 to \(maxDays) days.")
+        daysField.translatesAutoresizingMaskIntoConstraints = false
+        daysField.widthAnchor.constraint(equalToConstant: 66).isActive = true
+        daysField.heightAnchor.constraint(equalToConstant: 28).isActive = true
+
+        stepper.minValue = 1
+        stepper.maxValue = Double(maxDays)
+        stepper.increment = 1
+        stepper.integerValue = initialDays
+        stepper.valueWraps = false
+        stepper.target = self
+        stepper.action = #selector(stepperChanged(_:))
+        stepper.setAccessibilityLabel("Days stepper")
+        stepper.translatesAutoresizingMaskIntoConstraints = false
+
+        let fieldRow = NSStackView(views: [prefixLabel, daysField, suffixLabel, stepper])
+        fieldRow.orientation = .horizontal
+        fieldRow.alignment = .centerY
+        fieldRow.spacing = 7
+
+        let presetsRow = NSStackView()
+        presetsRow.orientation = .horizontal
+        presetsRow.alignment = .centerY
+        presetsRow.spacing = 6
+        for preset in CustomRangePreset.allCases {
+            let button = AccentButton(title: preset.title)
+            button.tag = preset.rawValue
+            button.target = self
+            button.action = #selector(presetPressed(_:))
+            button.toolTip = "Use the last \(preset.rawValue) days"
+            button.setAccessibilityLabel("Use last \(preset.rawValue) days")
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+            presetButtons.append(button)
+            presetsRow.addArrangedSubview(button)
+        }
+
+        hintLabel.font = FontSupport.system(size: 10.5, weight: .regular)
+        hintLabel.textColor = Theme.textTertiary
+        hintLabel.lineBreakMode = .byTruncatingTail
+        hintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        cancelButton.activeStyle = false
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelPressed)
+        cancelButton.toolTip = "Cancel custom range (Esc)"
+        cancelButton.setAccessibilityLabel("Cancel custom range")
+        cancelButton.keyEquivalent = "\u{1b}"
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        cancelButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
+
+        applyButton.activeStyle = true
+        applyButton.target = self
+        applyButton.action = #selector(applyPressed)
+        applyButton.toolTip = "Apply custom range (Return)"
+        applyButton.setAccessibilityLabel("Apply custom range")
+        applyButton.translatesAutoresizingMaskIntoConstraints = false
+        applyButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
+
+        let buttonRow = NSStackView(views: [cancelButton, applyButton])
+        buttonRow.orientation = .horizontal
+        buttonRow.alignment = .centerY
+        buttonRow.spacing = 8
+
+        let leftColumn = NSStackView(views: [titleLabel, subtitleLabel, fieldRow, presetsRow, hintLabel])
+        leftColumn.orientation = .vertical
+        leftColumn.alignment = .leading
+        leftColumn.spacing = 8
+        leftColumn.setCustomSpacing(2, after: titleLabel)
+        leftColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        let root = NSStackView(views: [leftColumn, buttonRow])
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 12
+        root.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(root)
+
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 18),
+            root.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -18),
+            root.topAnchor.constraint(equalTo: panel.topAnchor, constant: 16),
+            root.bottomAnchor.constraint(lessThanOrEqualTo: panel.bottomAnchor, constant: -14),
+            leftColumn.widthAnchor.constraint(equalTo: root.widthAnchor),
+            buttonRow.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            subtitleLabel.widthAnchor.constraint(equalTo: leftColumn.widthAnchor)
+        ])
+
+        validateInput()
+    }
+
+    @objc private func stepperChanged(_ sender: NSStepper) {
+        daysField.stringValue = "\(sender.integerValue)"
+        validateInput()
+    }
+
+    @objc private func presetPressed(_ sender: NSButton) {
+        let clamped = Self.clampDays(sender.tag, maxDays: maxDays)
+        daysField.stringValue = "\(clamped)"
+        stepper.integerValue = clamped
+        validateInput()
+        if sender.tag > maxDays {
+            hintLabel.stringValue = "Clamped to \(maxDays) days (available history)."
+            hintLabel.textColor = Theme.textTertiary
+        }
+    }
+
+    @objc private func applyPressed() {
+        guard let days = validateInput() else { return }
+        onApply?(days)
+    }
+
+    @objc private func cancelPressed() {
+        onCancel?()
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        validateInput()
+    }
+
+    /// Validates the current text, updates the hint and Apply availability,
+    /// and returns the clamped day count when valid.
+    @discardableResult
+    func validateInput() -> Int? {
+        let rawText = daysField.stringValue
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            resolvedDays = nil
+            hintLabel.stringValue = "Enter a number of days."
+            hintLabel.textColor = NSColor(hex: 0xFF9B8B)
+            stepper.isEnabled = false
+            applyButton.isEnabled = false
+            applyButton.activeStyle = false
+            return nil
+        }
+        guard let raw = Int(trimmed), raw >= 1 else {
+            resolvedDays = nil
+            hintLabel.stringValue = "Enter at least 1 day."
+            hintLabel.textColor = NSColor(hex: 0xFF9B8B)
+            stepper.isEnabled = false
+            applyButton.isEnabled = false
+            applyButton.activeStyle = false
+            return nil
+        }
+        let clamped = Self.clampDays(raw, maxDays: maxDays)
+        resolvedDays = clamped
+        stepper.isEnabled = true
+        stepper.integerValue = clamped
+        applyButton.isEnabled = true
+        applyButton.activeStyle = true
+        if raw > maxDays {
+            hintLabel.stringValue = "Clamped to \(maxDays) days (available history)."
+            hintLabel.textColor = Theme.raspberryDeep
+            daysField.setAccessibilityValue("\(raw), clamped to \(maxDays)")
+        } else {
+            hintLabel.stringValue = "Last \(clamped) day\(clamped == 1 ? "" : "s") · 1–\(maxDays) available"
+            hintLabel.textColor = Theme.textTertiary
+            daysField.setAccessibilityValue("\(raw)")
+        }
+        return clamped
     }
 }
