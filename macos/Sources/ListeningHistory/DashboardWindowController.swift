@@ -93,7 +93,7 @@ final class DashboardWindowController: NSWindowController {
     let donutChartView = MetalDonutChartView()
 
     // Compact top utility strip controls
-    private let utilityBar = NSView()
+    private let utilityBar = AppearanceAwareLayerView()
     private let spanLabel = NSTextField(labelWithString: "")
     private let subtitleTail = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
@@ -104,6 +104,17 @@ final class DashboardWindowController: NSWindowController {
         target: nil,
         action: nil
     )
+    private let rangeControlGroup = LiquidGlassSurfaceView(configuration: .init(
+        style: .regular,
+        cornerRadius: 10,
+        tintColor: Theme.controlGlassTint,
+        interactive: true,
+        fallbackMaterial: .headerView,
+        fallbackColor: Theme.controlSurface,
+        fallbackBorderColor: Theme.border,
+        fallbackBorderWidth: 0.75,
+        groupingSpacing: 8
+    ))
 
     // Editorial hero & quiet inline supporting metrics
     private let heroTotal = HeroTotalView()
@@ -128,7 +139,7 @@ final class DashboardWindowController: NSWindowController {
     // Genre section
     private let genreSubtitleLabel = NSTextField(labelWithString: "")
     private let genreRowsStack = NSStackView()
-    private let genreNoteBox = NSView()
+    private let genreNoteBox = AppearanceAwareLayerView()
     private let genreNoteLabel = NSTextField(wrappingLabelWithString: "")
     private var genreRowViews: [GenreRowView] = []
 
@@ -158,7 +169,7 @@ final class DashboardWindowController: NSWindowController {
     private(set) var statisticsView: StatisticsView?
     private(set) var discoveryView: DiscoveryView?
 
-    private let detailContainer = NSView()
+    private let detailContainer = AppearanceAwareLayerView()
     private var erasHost: NSView?
     private var insightsHost: NSView?
     private var replayHost: NSView?
@@ -180,10 +191,19 @@ final class DashboardWindowController: NSWindowController {
             defer: false
         )
         window.title = "Listening History"
-        window.appearance = NSAppearance(named: .aqua)
         window.backgroundColor = Theme.canvas
-        window.minSize = NSSize(width: 900, height: 660)
         window.isReleasedWhenClosed = false
+        NativeChrome.configureWindow(window)
+        let initialContentFrame = window.contentView?.frame
+            ?? NSRect(origin: .zero, size: window.frame.size)
+        let appearanceRoot = AppearanceAwareLayerView(frame: initialContentFrame)
+        appearanceRoot.autoresizingMask = [.width, .height]
+        appearanceRoot.backgroundColorProvider = { Theme.canvas }
+        appearanceRoot.onAppearanceChange = { [weak window] in
+            window?.backgroundColor = Theme.canvas
+        }
+        window.contentView = appearanceRoot
+        appearanceRoot.frame = initialContentFrame
         window.center()
 
         super.init(window: window)
@@ -427,8 +447,6 @@ final class DashboardWindowController: NSWindowController {
 
     private func buildErrorUI(message: String) {
         guard let content = window?.contentView else { return }
-        content.wantsLayer = true
-        content.layer?.backgroundColor = Theme.canvas.cgColor
 
         let card = CardView()
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -499,18 +517,15 @@ final class DashboardWindowController: NSWindowController {
 
     private func buildDashboardUI() {
         guard let content = window?.contentView else { return }
-        content.wantsLayer = true
-        content.layer?.backgroundColor = Theme.canvas.cgColor
 
         navigation.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(navigation)
         (window as? DashboardWindow)?.sidebarNavigation = navigation
 
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
-        detailContainer.wantsLayer = true
+        detailContainer.backgroundColorProvider = { Theme.canvas }
         detailContainer.clipsToBounds = true
         detailContainer.layer?.masksToBounds = true
-        detailContainer.layer?.backgroundColor = Theme.canvas.cgColor
         content.addSubview(detailContainer)
 
         NSLayoutConstraint.activate([
@@ -584,7 +599,8 @@ final class DashboardWindowController: NSWindowController {
         // Secondary section hosts fill the full detail container (no dashboard utility bar).
         let erasHost = NSView()
         let insightsHost = NSView()
-        let replayHost = NSView()
+        let replayHost = AppearanceAwareLayerView()
+        replayHost.backgroundColorProvider = { InsightPalette.ink }
         let statisticsHost = NSView()
         let discoveryHost = NSView()
         for host in [erasHost, insightsHost, replayHost, statisticsHost, discoveryHost] {
@@ -601,7 +617,6 @@ final class DashboardWindowController: NSWindowController {
                 host.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
             ])
         }
-        replayHost.layer?.backgroundColor = InsightPalette.ink.cgColor
         self.erasHost = erasHost
         self.insightsHost = insightsHost
         self.replayHost = replayHost
@@ -707,8 +722,7 @@ final class DashboardWindowController: NSWindowController {
     }
 
     private func buildUtilityBar() {
-        utilityBar.wantsLayer = true
-        utilityBar.layer?.backgroundColor = Theme.canvas.cgColor
+        utilityBar.backgroundColorProvider = { Theme.canvas }
 
         spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         spanLabel.textColor = Theme.textSecondary
@@ -742,10 +756,30 @@ final class DashboardWindowController: NSWindowController {
         }
         rangeControl.selectedSegment = 1
         rangeControl.setAccessibilityLabel("Time range")
+        rangeControl.toolTip = "Time range (⌘1–⌘4)"
+        rangeControl.translatesAutoresizingMaskIntoConstraints = false
 
         resetButton.target = self
         resetButton.action = #selector(resetAction(_:))
         resetButton.toolTip = "Reset to 30 days and all artists (⌘0)"
+        resetButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let rangeStack = NSStackView(views: [rangeControl, resetButton])
+        rangeStack.orientation = .horizontal
+        rangeStack.alignment = .centerY
+        rangeStack.spacing = 4
+        rangeStack.translatesAutoresizingMaskIntoConstraints = false
+
+        rangeControlGroup.translatesAutoresizingMaskIntoConstraints = false
+        rangeControlGroup.addSubview(rangeStack)
+        NSLayoutConstraint.activate([
+            rangeStack.leadingAnchor.constraint(equalTo: rangeControlGroup.leadingAnchor, constant: 4),
+            rangeStack.trailingAnchor.constraint(equalTo: rangeControlGroup.trailingAnchor, constant: -4),
+            rangeStack.centerYAnchor.constraint(equalTo: rangeControlGroup.centerYAnchor),
+            rangeStack.topAnchor.constraint(greaterThanOrEqualTo: rangeControlGroup.topAnchor, constant: 2),
+            rangeStack.bottomAnchor.constraint(lessThanOrEqualTo: rangeControlGroup.bottomAnchor, constant: -2),
+            rangeControlGroup.heightAnchor.constraint(equalToConstant: 32)
+        ])
 
         let artistField = navigation.artist
         artistField.controlSize = .small
@@ -753,8 +787,9 @@ final class DashboardWindowController: NSWindowController {
         artistField.delegate = self
         artistField.translatesAutoresizingMaskIntoConstraints = false
         artistField.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        artistField.toolTip = "Find artist in this period (⌘F)"
 
-        let rightStack = NSStackView(views: [artistField, rangeControl, resetButton])
+        let rightStack = NSStackView(views: [artistField, rangeControlGroup])
         rightStack.orientation = .horizontal
         rightStack.alignment = .centerY
         rightStack.spacing = 10
@@ -1036,10 +1071,10 @@ final class DashboardWindowController: NSWindowController {
         genreRowsStack.spacing = 2
         genreRowsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        genreNoteBox.wantsLayer = true
-        genreNoteBox.layer?.backgroundColor = Theme.surfaceSubtle.withAlphaComponent(0.75).cgColor
-        genreNoteBox.layer?.cornerRadius = 8
-        genreNoteBox.layer?.cornerCurve = .continuous
+        genreNoteBox.backgroundColorProvider = {
+            Theme.surfaceSubtle.withAlphaComponent(0.75)
+        }
+        genreNoteBox.cornerRadius = 8
         genreNoteBox.isHidden = true
         genreNoteBox.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1360,6 +1395,7 @@ final class DashboardWindowController: NSWindowController {
         resetButton.isEnabled = !isDefault
         resetButton.activeStyle = !isDefault
         resetButton.isHidden = isDefault
+        rangeControlGroup.isHidden = rangeControl.isHidden && resetButton.isHidden
         resetMenuItem?.isEnabled = !isDefault
 
         // Editorial Hero Total
