@@ -285,12 +285,13 @@ final class RobustnessRegressionTests: XCTestCase {
         artistPlays: Int? = 1,
         dailyMilliseconds: Int64 = 1000,
         dailyPlays: Int = 1,
-        genreMilliseconds: Int64 = 200
+        genreMilliseconds: Int64 = 200,
+        lastDay: String = "2024-03-15"
     ) -> ReplayPeriod {
         ReplayPeriod(
             key: "2024-03",
             firstDay: "2024-03-01",
-            lastDay: "2024-03-15",
+            lastDay: lastDay,
             partial: true,
             milliseconds: milliseconds,
             plays: plays,
@@ -299,18 +300,18 @@ final class RobustnessRegressionTests: XCTestCase {
             artistCount: artistCount,
             songCount: songCount,
             streakDays: streakDays,
-            streakStart: "2024-03-15",
-            streakEnd: "2024-03-15",
+            streakStart: lastDay,
+            streakEnd: lastDay,
             artists: [ReplayRank(name: "Artist", milliseconds: artistMilliseconds, plays: artistPlays)],
             songs: [ReplayRank(name: "Song", milliseconds: 500, plays: 1)],
             albums: [ReplayRank(name: "Album", milliseconds: 500, plays: nil)],
             genres: [ReplayRank(name: "Genre", milliseconds: 200, plays: nil)],
-            daily: [ReplayDay(date: "2024-03-15", milliseconds: dailyMilliseconds, plays: dailyPlays)],
+            daily: [ReplayDay(date: lastDay, milliseconds: dailyMilliseconds, plays: dailyPlays)],
             genreMilliseconds: genreMilliseconds
         )
     }
 
-    func testReplayThroughMismatchAndNegativeCountersRejected() throws {
+    func testReplayThroughCompatibilityAndNegativeCountersRejected() throws {
         let dir = try makeTempDir("replay-validation")
         defer { try? FileManager.default.removeItem(at: dir) }
         let dashboard = try writeDashboard(to: dir)
@@ -324,7 +325,21 @@ final class RobustnessRegressionTests: XCTestCase {
         try writeReplay(valid)
         XCTAssertNotNil(ReplayArchive.load(beside: dashboard))
 
-        try writeReplay(ReplayArchive(schemaVersion: 1, through: "2024-03-14", periods: [validReplayPeriod()]))
+        // Daily Tracks may end before the dashboard's Play Activity endDate.
+        let earlier = ReplayArchive(
+            schemaVersion: 1,
+            through: "2024-03-14",
+            periods: [validReplayPeriod(lastDay: "2024-03-14")]
+        )
+        try writeReplay(earlier)
+        XCTAssertNotNil(ReplayArchive.load(beside: dashboard))
+
+        // Future or malformed through dates remain incompatible.
+        try writeReplay(ReplayArchive(schemaVersion: 1, through: "2024-03-16", periods: [validReplayPeriod()]))
+        XCTAssertNil(ReplayArchive.load(beside: dashboard))
+        try writeReplay(ReplayArchive(schemaVersion: 1, through: "2024-02-30", periods: [validReplayPeriod()]))
+        XCTAssertNil(ReplayArchive.load(beside: dashboard))
+        try writeReplay(ReplayArchive(schemaVersion: 2, through: "2024-03-15", periods: [validReplayPeriod()]))
         XCTAssertNil(ReplayArchive.load(beside: dashboard))
 
         let invalidPeriods: [ReplayPeriod] = [
@@ -361,9 +376,16 @@ final class RobustnessRegressionTests: XCTestCase {
         let mismatchedInsights = InsightArchive(schemaVersion: 1, through: "2024-03-14", insights: [insight])
         try encode(mismatchedInsights).write(to: insightsURL, options: .atomic)
         XCTAssertTrue(loaded.insights(beside: dashboard).isEmpty)
+
+        // Insights may share an earlier replay cutoff, but must stay aligned with replay.
+        try writeReplay(earlier)
+        let earlierInsights = InsightArchive(schemaVersion: 1, through: "2024-03-14", insights: [insight])
+        try encode(earlierInsights).write(to: insightsURL, options: .atomic)
+        let earlierLoaded = try XCTUnwrap(ReplayArchive.load(beside: dashboard))
+        XCTAssertEqual(earlierLoaded.insights(beside: dashboard).map(\.id), ["i1"])
     }
 
-    func testStatisticsThroughMismatchAndCachePreparedReject() async throws {
+    func testStatisticsThroughCompatibilityAndCachePrepared() async throws {
         let dir = try makeTempDir("stats-through")
         defer { try? FileManager.default.removeItem(at: dir) }
         let dashboard = try writeDashboard(to: dir)
@@ -373,24 +395,63 @@ final class RobustnessRegressionTests: XCTestCase {
         try encode(matching).write(to: statsURL, options: .atomic)
         XCTAssertNotNil(StatisticsArchive.load(beside: dashboard))
 
-        let mismatched = StatisticsArchive(
-            schemaVersion: 1,
-            through: "2024-03-14",
-            periods: matching.periods.map { period in
-                StatisticsPeriod(
-                    key: period.key, firstDay: period.firstDay, lastDay: period.lastDay,
-                    plays: period.plays, skips: period.skips, milliseconds: period.milliseconds,
-                    activeDays: period.activeDays, artists: period.artists, songs: period.songs
-                )
-            }
-        )
-        try encode(mismatched).write(to: statsURL, options: .atomic)
-        XCTAssertNil(StatisticsArchive.load(beside: dashboard))
+        // Earlier sibling cutoff (2024-03-14) is valid when its periods end there.
+        let earlierPeriods = matching.periods.map { period in
+            StatisticsPeriod(
+                key: period.key, firstDay: period.firstDay, lastDay: "2024-03-14",
+                plays: period.plays, skips: period.skips, milliseconds: period.milliseconds,
+                activeDays: period.activeDays, artists: period.artists, songs: period.songs
+            )
+        }
+        let earlier = StatisticsArchive(schemaVersion: 1, through: "2024-03-14", periods: earlierPeriods)
+        try encode(earlier).write(to: statsURL, options: .atomic)
+        XCTAssertNotNil(StatisticsArchive.load(beside: dashboard))
+        await StatisticsLoadCache.shared.clear()
+        let preparedEarlier = await StatisticsArchive.loadPrepared(beside: dashboard)
+        XCTAssertEqual(preparedEarlier?.through, "2024-03-14")
+        await StatisticsLoadCache.shared.clear()
 
+        // Future, malformed, or bad-schema siblings remain rejected.
+        let future = StatisticsArchive(schemaVersion: 1, through: "2024-03-16", periods: matching.periods)
+        try encode(future).write(to: statsURL, options: .atomic)
+        XCTAssertNil(StatisticsArchive.load(beside: dashboard))
         await StatisticsLoadCache.shared.clear()
         let prepared = await StatisticsArchive.loadPrepared(beside: dashboard)
         XCTAssertNil(prepared)
         await StatisticsLoadCache.shared.clear()
+
+        let malformed = StatisticsArchive(schemaVersion: 1, through: "not-a-date", periods: earlierPeriods)
+        try encode(malformed).write(to: statsURL, options: .atomic)
+        XCTAssertNil(StatisticsArchive.load(beside: dashboard))
+        let wrongSchema = StatisticsArchive(schemaVersion: 2, through: "2024-03-14", periods: earlierPeriods)
+        try encode(wrongSchema).write(to: statsURL, options: .atomic)
+        XCTAssertNil(StatisticsArchive.load(beside: dashboard))
+    }
+
+    func testSongsThroughCompatibilityAcceptsEarlierCutoffAndRejectsFutureMalformed() throws {
+        let dir = try makeTempDir("songs-through")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = try writeDashboard(to: dir, endDate: "2025-01-31")
+        let songsURL = dir.appendingPathComponent("songs.json")
+        func payload(through: String, schema: Int = 1) -> Data {
+            Data("""
+            {"schemaVersion":\(schema),"through":"\(through)","songs":[
+              {"id":"s1","title":"T","artist":null,"months":[
+                {"month":"2025-01","plays":2,"skips":1,"milliseconds":1000}
+              ]}
+            ]}
+            """.utf8)
+        }
+        try payload(through: "2025-01-31").write(to: songsURL, options: .atomic)
+        XCTAssertNotNil(SongsArchive.load(beside: dashboard))
+        try payload(through: "2025-01-25").write(to: songsURL, options: .atomic)
+        XCTAssertNotNil(SongsArchive.load(beside: dashboard))
+        try payload(through: "2025-02-01").write(to: songsURL, options: .atomic)
+        XCTAssertNil(SongsArchive.load(beside: dashboard))
+        try payload(through: "2025-02-30").write(to: songsURL, options: .atomic)
+        XCTAssertNil(SongsArchive.load(beside: dashboard))
+        try payload(through: "2025-01-25", schema: 2).write(to: songsURL, options: .atomic)
+        XCTAssertNil(SongsArchive.load(beside: dashboard))
     }
 
     func testDiscoveryControlCharactersAndErasNegativeOrInvalidNumbersRejected() throws {
