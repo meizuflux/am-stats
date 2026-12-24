@@ -235,12 +235,17 @@ final class DiscoveryMissingStateView: NSView {
 @MainActor
 final class DiscoverySeedResultButton: NSButton {
     let track: DiscoveryTrack
+    private let contentIndent: CGFloat
     private var isCurrentSeed = false
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
+    private var fullAttributedTitle = NSAttributedString()
+    private var fittedTitleWidth: CGFloat = -1
+    private var isFittingTitle = false
 
     init(track: DiscoveryTrack, isSelected: Bool = false, disambiguator: String? = nil, indented: Bool = false) {
         self.track = track
+        self.contentIndent = indented ? 14 : 6
         self.isCurrentSeed = isSelected
         super.init(frame: .zero)
         cell = DiscoveryPillButtonCell()
@@ -253,6 +258,9 @@ final class DiscoverySeedResultButton: NSButton {
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 0
         alignment = .left
+        cell?.lineBreakMode = .byTruncatingTail
+        cell?.wraps = false
+        cell?.truncatesLastVisibleLine = true
 
         let artist = DiscoveryPresentation.artistText(track.artist)
         let secondaryParts: String
@@ -264,8 +272,8 @@ final class DiscoverySeedResultButton: NSButton {
         let display = DiscoveryPresentation.trackLabel(title: track.title, artist: track.artist)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        paragraph.firstLineHeadIndent = indented ? 14 : 6
-        paragraph.headIndent = indented ? 14 : 6
+        paragraph.firstLineHeadIndent = contentIndent
+        paragraph.headIndent = contentIndent
 
         let attributed = NSMutableAttributedString(string: track.title, attributes: [
             .font: InsightType.system(indented ? 12 : 12.5, .semibold),
@@ -277,6 +285,7 @@ final class DiscoverySeedResultButton: NSButton {
             .foregroundColor: DiscoveryTone.secondaryInk,
             .paragraphStyle: paragraph
         ]))
+        fullAttributedTitle = attributed
         attributedTitle = attributed
 
         image = NSImage(
@@ -297,7 +306,69 @@ final class DiscoverySeedResultButton: NSButton {
         applyBackground()
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        applyFittedTitleIfNeeded()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        applyFittedTitleIfNeeded()
+    }
+
+    /// Tail-truncates the displayed attributed title so it always fits inside
+    /// the button's title bounds (with a real ellipsis) even for very long
+    /// song titles and artist credits. Full text stays in toolTip/AX label.
+    private func applyFittedTitleIfNeeded() {
+        guard !isFittingTitle, bounds.width > 1, fullAttributedTitle.length > 0 else { return }
+        let titleRect = cell?.titleRect(forBounds: bounds) ?? bounds
+        let maxWidth = max(0, min(titleRect.width, bounds.width - titleRect.minX) - contentIndent - 2)
+        guard abs(maxWidth - fittedTitleWidth) > 0.5 else { return }
+        isFittingTitle = true
+        defer { isFittingTitle = false }
+        fittedTitleWidth = maxWidth
+        let fitted = Self.fittedTitle(fullAttributedTitle, maxWidth: maxWidth)
+        if !fitted.isEqual(to: attributedTitle) {
+            attributedTitle = fitted
+        }
+    }
+
+    private static func fittedTitle(_ full: NSAttributedString, maxWidth: CGFloat) -> NSAttributedString {
+        guard maxWidth > 1, full.length > 0 else { return NSAttributedString() }
+        if full.size().width <= maxWidth { return full }
+        let nsString = full.string as NSString
+        func candidate(_ length: Int) -> NSAttributedString {
+            let result = NSMutableAttributedString(
+                attributedString: full.attributedSubstring(from: NSRange(location: 0, length: length))
+            )
+            let attrIndex = min(max(0, length - 1), full.length - 1)
+            let attributes = full.attributes(at: attrIndex, effectiveRange: nil)
+            result.append(NSAttributedString(string: "…", attributes: attributes))
+            return result
+        }
+        var low = 0
+        var high = full.length
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if candidate(mid).size().width <= maxWidth {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        // Avoid dangling whitespace before the ellipsis.
+        while low > 0 {
+            let scalar = nsString.character(at: low - 1)
+            if scalar == 32 || scalar == 9 || scalar == 10 || scalar == 13 {
+                low -= 1
+            } else {
+                break
+            }
+        }
+        return candidate(low)
+    }
 
     private func applyBackground() {
         if isCurrentSeed {
@@ -340,7 +411,25 @@ final class DiscoverySeedResultButton: NSButton {
 private final class DiscoveryPillButtonCell: NSButtonCell {
     override func titleRect(forBounds rect: NSRect) -> NSRect {
         let base = super.titleRect(forBounds: rect)
-        return NSRect(x: base.minX, y: base.minY, width: max(0, base.width - 14), height: base.height)
+        let minX = max(rect.minX, base.minX)
+        let maxX = min(rect.maxX, min(base.maxX, rect.maxX - 8) - 14)
+        let y = base.minY
+        let height = base.height > 0 ? base.height : rect.height
+        return NSRect(x: minX, y: y, width: max(0, maxX - minX), height: height)
+    }
+
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        let rect = frame.intersection(controlView.bounds)
+        guard rect.width > 1, rect.height > 1 else { return frame }
+        let lineHeight = min(rect.height, ceil(title.size().height) + 2)
+        let drawRect = NSRect(
+            x: rect.minX,
+            y: rect.minY + max(0, (rect.height - lineHeight) / 2),
+            width: rect.width,
+            height: lineHeight
+        )
+        title.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
+        return rect
     }
 
     override func imageRect(forBounds rect: NSRect) -> NSRect {
@@ -371,6 +460,9 @@ final class DiscoverySeedGroupButton: NSButton {
         layer?.cornerRadius = 9
         layer?.cornerCurve = .continuous
         alignment = .left
+        cell?.lineBreakMode = .byTruncatingTail
+        cell?.wraps = false
+        cell?.truncatesLastVisibleLine = true
 
         let rep = group.representative
         let artist = DiscoveryPresentation.artistText(rep.artist)

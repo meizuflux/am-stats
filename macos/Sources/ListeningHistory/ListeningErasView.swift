@@ -576,6 +576,42 @@ final class EraDivergingBarView: NSView {
 
 // MARK: - Interactive timeline
 
+final class EraTimelineAccessibilityElement: NSAccessibilityElement {
+    weak var owner: EraTimelineView?
+    let eraIndex: Int
+
+    init(owner: EraTimelineView, eraIndex: Int) {
+        self.owner = owner
+        self.eraIndex = eraIndex
+        super.init()
+        setAccessibilityRole(.radioButton)
+        setAccessibilityElement(true)
+        setAccessibilityParent(owner)
+    }
+
+    override func accessibilityFrame() -> NSRect {
+        guard let owner, let window = owner.window else { return .zero }
+        let rects = owner.eraRects(in: owner.bounds)
+        guard rects.indices.contains(eraIndex) else { return .zero }
+        let rectInWindow = owner.convert(rects[eraIndex], to: nil)
+        return window.convertToScreen(rectInWindow)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let owner, owner.eras.indices.contains(eraIndex) else { return false }
+        owner.window?.makeFirstResponder(owner)
+        owner.onSelect?(eraIndex)
+        return true
+    }
+
+    func update(era: ListeningErasReport.Era, isSelected: Bool) {
+        setAccessibilityLabel("\(era.title), \(era.span), \(era.confidenceTitle)")
+        setAccessibilityValue(NSNumber(value: isSelected))
+        setAccessibilitySelected(isSelected)
+        setAccessibilityEnabled(true)
+    }
+}
+
 final class EraTimelineView: NSView {
     let eras: [ListeningErasReport.Era]
     let gaps: [ListeningErasReport.Gap]
@@ -588,6 +624,7 @@ final class EraTimelineView: NSView {
     }
     private var hoveredIndex: Int?
     private var tracking: NSTrackingArea?
+    private var eraAccessibilityElements: [EraTimelineAccessibilityElement] = []
 
     static let preferredHeight: CGFloat = 96
 
@@ -596,8 +633,11 @@ final class EraTimelineView: NSView {
         gaps = report.gaps
         super.init(frame: .zero)
         wantsLayer = true
-        setAccessibilityRole(.group)
+        focusRingType = .default
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioGroup)
         setAccessibilityLabel("Listening eras timeline")
+        eraAccessibilityElements = eras.indices.map { EraTimelineAccessibilityElement(owner: self, eraIndex: $0) }
         updateAccessibility()
     }
 
@@ -606,6 +646,30 @@ final class EraTimelineView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool { true }
+
+    override var focusRingMaskBounds: NSRect { trackRect }
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: trackRect, xRadius: 10, yRadius: 10).fill()
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        eraAccessibilityElements
+    }
+
+    override func accessibilitySelectedChildren() -> [Any]? {
+        guard let selectedIndex, eraAccessibilityElements.indices.contains(selectedIndex) else { return [] }
+        return [eraAccessibilityElements[selectedIndex]]
+    }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard let window else { return super.accessibilityHitTest(point) }
+        let windowPoint = window.convertPoint(fromScreen: point)
+        let localPoint = convert(windowPoint, from: nil)
+        if let index = eraIndex(at: localPoint), eraAccessibilityElements.indices.contains(index) {
+            return eraAccessibilityElements[index]
+        }
+        return super.accessibilityHitTest(point)
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -953,6 +1017,9 @@ final class EraTimelineView: NSView {
             setAccessibilityValue("No modeled eras")
         } else {
             setAccessibilityValue("No era selected")
+        }
+        for (index, element) in eraAccessibilityElements.enumerated() where eras.indices.contains(index) {
+            element.update(era: eras[index], isSelected: selectedIndex == index)
         }
     }
 }

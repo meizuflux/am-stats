@@ -38,6 +38,7 @@ final class ArtistRowControl: NSControl {
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
         setAccessibilityRole(.button)
+        setAccessibilityElement(true)
 
         rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
         rankLabel.alignment = .right
@@ -156,6 +157,7 @@ final class ArtistRowControl: NSControl {
         self.hasAnySelection = hasAnySelection
         self.onClick = onClick
 
+        setAccessibilitySelected(isSelected)
         setAccessibilityLabel(
             "\(artist.name), \(artist.genre), \(FormatSupport.formatMinutes(milliseconds: artist.milliseconds)), \(FormatSupport.formatWholePercent(artist.share))"
         )
@@ -292,6 +294,7 @@ final class UnassignedArtistRowControl: NSControl {
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
         setAccessibilityRole(.button)
+        setAccessibilityElement(true)
         toolTip = UnassignedArtistStat.explanation
 
         rankLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
@@ -391,6 +394,7 @@ final class UnassignedArtistRowControl: NSControl {
         self.hasAnySelection = hasAnySelection
         self.onClick = onClick
 
+        setAccessibilitySelected(isSelected)
         setAccessibilityLabel(
             "\(UnassignedArtistStat.displayName) bucket, \(FormatSupport.formatMinutes(milliseconds: stat.milliseconds)), \(FormatSupport.formatWholePercent(stat.share)) of recorded time"
         )
