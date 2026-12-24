@@ -1,0 +1,705 @@
+import AppKit
+import XCTest
+@testable import ListeningHistory
+
+private final class DecodeCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
+private enum DayDetailTestSupport {
+    static let dashboardDate = "2024-03-15"
+
+    static var fixtureDashboardURL: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures")
+            .appendingPathComponent("synthetic_snapshot.json")
+    }
+
+    /// Synthetic rows whose per-day totals match `synthetic_snapshot.json`.
+    static func defaultDays() -> [String: [[String: Any]]] {
+        func row(
+            _ title: String?,
+            album: String? = nil,
+            artist: String?,
+            genre: String? = nil,
+            reason: String? = nil,
+            ms: Int
+        ) -> [String: Any] {
+            var out: [String: Any] = ["milliseconds": ms]
+            if let title { out["title"] = title }
+            if let album { out["album"] = album }
+            if let artist { out["artist"] = artist }
+            if let genre { out["genre"] = genre }
+            if let reason { out["reason"] = reason }
+            return out
+        }
+
+        let march15: [[String: Any]] = [
+            row("Song Alpha", album: "Album One", artist: "Artist 01", genre: "Genre 01", ms: 40_000),
+            row("Song Beta", album: "Album Two", artist: "Artist 02", genre: "Genre 02", ms: 40_000),
+            row(nil, album: nil, artist: nil, genre: "Genre 01", reason: "missing_title_or_album", ms: 1_800_000),
+            row("Song Gamma", album: "Album Three", artist: "Artist 03", reason: "not_in_library", ms: 1_200_000)
+        ]
+
+        let march11Rows: [(String, String, String, Int)] = [
+            ("Artist 06", "Genre 06", "Track 06", 480_000),
+            ("Artist 07", "Genre 07", "Track 07", 420_000),
+            ("Artist 08", "Genre 08", "Track 08", 360_000),
+            ("Artist 09", "Genre 09", "Track 09", 300_000),
+            ("Artist 10", "Genre 10", "Track 10", 240_000),
+            ("Artist 11", "Genre 11", "Track 11", 180_000),
+            ("Artist 12", "Genre 12", "Track 12", 120_000),
+            ("Artist 13", "Genre 06", "Track 13", 60_000),
+            ("Artist 14", "Genre 07", "Track 14", 30_000)
+        ]
+        let march11 = march11Rows.map { artist, genre, title, ms in
+            row(title, album: "Album", artist: artist, genre: genre, ms: ms)
+        }
+        let march9 = [row("Track 04", album: "Album", artist: "Artist 04", genre: "Genre 04", ms: 120_000)]
+
+        return [
+            "2024-03-09": march9,
+            "2024-03-11": march11,
+            "2024-03-15": march15
+        ]
+    }
+
+    static func daysData(_ days: [String: [[String: Any]]] = defaultDays()) throws -> Data {
+        let doc: [String: Any] = ["schemaVersion": 1, "days": days]
+        return try JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys])
+    }
+
+    static func makeDirectory(
+        includeDays: Bool = true,
+        daysData: Data? = nil,
+        includeDashboard: Bool = true,
+        label: String = "day-detail-tests"
+    ) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(label)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if includeDashboard {
+            try FileManager.default.copyItem(
+                at: fixtureDashboardURL,
+                to: dir.appendingPathComponent("dashboard.json")
+            )
+        }
+        if includeDays {
+            let data = try daysData ?? self.daysData()
+            try data.write(to: dir.appendingPathComponent("days.json"), options: .atomic)
+        }
+        return dir
+    }
+
+    static func remove(_ dir: URL) {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    static func store(in dir: URL) -> DashboardStore {
+        DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+    }
+
+    static func artistIndex(named name: String, in store: DashboardStore) -> Int? {
+        store.artistNames.enumerated().first { $0.element == name && !store.artistIsUnknown[$0.offset] }?.offset
+    }
+}
+
+final class DayDetailCacheTests: XCTestCase {
+    // MARK: - Cold / warm parity
+
+    func testLazyAsyncLoadMatchesColdFullLoadAndReusesSnapshot() async throws {
+        let dir = try DayDetailTestSupport.makeDirectory()
+        defer { DayDetailTestSupport.remove(dir) }
+        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
+        let store = DayDetailTestSupport.store(in: dir)
+
+        let cache = DayDetailLoadCache(maxSnapshots: 2)
+        let before = await cache.decodeStartCount()
+        XCTAssertEqual(before, 0, "Parsing must stay lazy until a day is requested")
+
+        let coldArchive = try XCTUnwrap(DayDetailArchive.load(beside: dashboardPath))
+        let first = await cache.load(beside: dashboardPath)
+        guard case let .loaded(cachedArchive, identity) = first else {
+            return XCTFail("Expected loaded archive, got \(first)")
+        }
+        XCTAssertEqual(cachedArchive, coldArchive)
+        XCTAssertEqual(identity.path, dir.appendingPathComponent("days.json").path)
+        let afterFirst = await cache.decodeStartCount()
+        XCTAssertEqual(afterFirst, 1)
+
+        let second = await cache.load(beside: dashboardPath)
+        guard case let .loaded(again, _) = second else {
+            return XCTFail("Expected warm archive, got \(second)")
+        }
+        XCTAssertEqual(again, coldArchive)
+        let afterSecond = await cache.decodeStartCount()
+        XCTAssertEqual(afterSecond, 1, "Repeated drill-downs must reuse the decoded snapshot")
+
+        for isoDay in ["2024-03-09", "2024-03-11", "2024-03-15"] {
+            let direct = DayDetailBuilder.build(
+                isoDay: isoDay, store: store, archive: coldArchive, selectedArtistIndex: nil
+            )
+            let cached = DayDetailBuilder.build(
+                isoDay: isoDay, store: store, archive: cachedArchive, selectedArtistIndex: nil
+            )
+            XCTAssertNotNil(direct)
+            XCTAssertEqual(cached, direct, "Cold and warm summaries must match for \(isoDay)")
+            XCTAssertEqual(cached?.source, .daysFile)
+            XCTAssertEqual(cached?.totalsMatchDashboard, true)
+        }
+    }
+
+    func testArtistFilterUnassignedAttributionAndDailyTotalParity() throws {
+        let dir = try DayDetailTestSupport.makeDirectory()
+        defer { DayDetailTestSupport.remove(dir) }
+        let store = DayDetailTestSupport.store(in: dir)
+        let archive = try XCTUnwrap(
+            DayDetailArchive.load(beside: dir.appendingPathComponent("dashboard.json").path)
+        )
+
+        let day = "2024-03-15"
+        let unfiltered = try XCTUnwrap(
+            DayDetailBuilder.build(isoDay: day, store: store, archive: archive, selectedArtistIndex: nil)
+        )
+        XCTAssertEqual(unfiltered.totalMilliseconds, 3_080_000)
+        XCTAssertEqual(unfiltered.dayTotalMilliseconds, 3_080_000)
+        XCTAssertTrue(unfiltered.totalsMatchDashboard)
+        XCTAssertEqual(unfiltered.missingTitleRowCount, 1)
+        XCTAssertEqual(unfiltered.unassignedTotalMilliseconds, 1_800_000)
+        XCTAssertEqual(unfiltered.unassignedReasons.first?.code, "missing_title_or_album")
+        XCTAssertEqual(unfiltered.unassignedReasons.first?.milliseconds, 1_800_000)
+        XCTAssertEqual(unfiltered.songs.map(\.milliseconds), [1_800_000, 1_200_000, 40_000, 40_000])
+        XCTAssertNil(unfiltered.songs.first?.title)
+        XCTAssertTrue(unfiltered.songs.first?.isUnassignedArtist == true)
+
+        // Filter to a named artist: songs, totals, and attribution stay scoped.
+        let artist02 = try XCTUnwrap(DayDetailTestSupport.artistIndex(named: "Artist 02", in: store))
+        let filtered = try XCTUnwrap(
+            DayDetailBuilder.build(isoDay: day, store: store, archive: archive, selectedArtistIndex: artist02)
+        )
+        XCTAssertEqual(filtered.filteredArtistName, "Artist 02")
+        XCTAssertFalse(filtered.filteredArtistIsUnassigned)
+        XCTAssertEqual(filtered.totalMilliseconds, 40_000)
+        XCTAssertEqual(filtered.dayTotalMilliseconds, 3_080_000)
+        XCTAssertEqual(filtered.songs.map(\.title), ["Song Beta"])
+        XCTAssertEqual(filtered.artists.map(\.name), ["Artist 02"])
+        XCTAssertEqual(filtered.unassignedTotalMilliseconds, 0)
+        XCTAssertTrue(filtered.totalsMatchDashboard)
+
+        // Filter to the unassigned bucket.
+        let unassignedIndex = try XCTUnwrap(store.artistIsUnknown.firstIndex(of: true))
+        let unassigned = try XCTUnwrap(
+            DayDetailBuilder.build(
+                isoDay: day, store: store, archive: archive, selectedArtistIndex: unassignedIndex
+            )
+        )
+        XCTAssertTrue(unassigned.filteredArtistIsUnassigned)
+        XCTAssertEqual(unassigned.totalMilliseconds, 1_800_000)
+        XCTAssertEqual(unassigned.songs.count, 1)
+        XCTAssertNil(unassigned.songs[0].title)
+        XCTAssertEqual(unassigned.unassignedTotalMilliseconds, 1_800_000)
+        XCTAssertEqual(unassigned.attributedArtistCount, 0)
+        XCTAssertEqual(unassigned.artists.map(\.isUnassigned), [true])
+        XCTAssertTrue(unassigned.totalsMatchDashboard)
+
+        // Day with no archive rows keeps dashboard totals and flags the mismatch.
+        let empty = try XCTUnwrap(
+            DayDetailBuilder.build(isoDay: "2024-02-14", store: store, archive: archive, selectedArtistIndex: nil)
+        )
+        XCTAssertEqual(empty.source, .daysFile)
+        XCTAssertEqual(empty.totalMilliseconds, 0)
+        XCTAssertEqual(empty.dayTotalMilliseconds, 0)
+        XCTAssertFalse(empty.totalsMatchDashboard)
+        XCTAssertNotNil(empty.emptyMessage)
+    }
+
+    // MARK: - Invalidation
+
+    func testAtomicFileReplacementInvalidatesCachedSnapshot() async throws {
+        let dir = try DayDetailTestSupport.makeDirectory()
+        defer { DayDetailTestSupport.remove(dir) }
+        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
+        let daysURL = dir.appendingPathComponent("days.json")
+        let cache = DayDetailLoadCache(maxSnapshots: 2)
+
+        let first = await cache.load(beside: dashboardPath)
+        guard case let .loaded(archiveV1, identityV1) = first else {
+            return XCTFail("Expected v1 archive, got \(first)")
+        }
+        XCTAssertEqual(archiveV1.rows(for: "2024-03-15")?.count, 4)
+
+        // Same byte length, different title, written atomically (rename).
+        var days = DayDetailTestSupport.defaultDays()
+        var rows = try XCTUnwrap(days["2024-03-15"])
+        rows[0]["title"] = "Song Omega" // same length as "Song Alpha"
+        days["2024-03-15"] = rows
+        let newData = try DayDetailTestSupport.daysData(days)
+        try newData.write(to: daysURL, options: .atomic)
+
+        let second = await cache.load(beside: dashboardPath)
+        guard case let .loaded(archiveV2, identityV2) = second else {
+            return XCTFail("Expected v2 archive, got \(second)")
+        }
+        XCTAssertNotEqual(identityV1, identityV2)
+        XCTAssertEqual(archiveV2.rows(for: "2024-03-15")?.first?.title, "Song Omega")
+        XCTAssertEqual(archiveV2.rows(for: "2024-03-15")?.count, 4)
+        let decodeStarts = await cache.decodeStartCount()
+        XCTAssertEqual(decodeStarts, 2)
+        let cachedIdentity = await cache.cachedIdentity(forPath: daysURL.path)
+        XCTAssertEqual(cachedIdentity, identityV2)
+        let cachedCount = await cache.cachedSnapshotCount()
+        XCTAssertEqual(cachedCount, 1)
+    }
+
+    func testInFlightDecodeOfReplacedSnapshotIsDiscardedAsStale() async throws {
+        let dir = try DayDetailTestSupport.makeDirectory()
+        defer { DayDetailTestSupport.remove(dir) }
+        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
+        let daysURL = dir.appendingPathComponent("days.json")
+        let counter = DecodeCounter()
+
+        let cache = DayDetailLoadCache(maxSnapshots: 2) { data in
+            let call = counter.increment()
+            if call == 1 {
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            return DayDetailArchive.decode(data)
+        }
+
+        let oldLoad = Task { await cache.load(beside: dashboardPath) }
+        // Let the first detached decode enter its sleep.
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        var days = DayDetailTestSupport.defaultDays()
+        var rows = try XCTUnwrap(days["2024-03-15"])
+        rows[0]["title"] = "Song Omega"
+        days["2024-03-15"] = rows
+        try DayDetailTestSupport.daysData(days).write(to: daysURL, options: .atomic)
+
+        let newLoad = await cache.load(beside: dashboardPath)
+        guard case let .loaded(fresh, _) = newLoad else {
+            return XCTFail("Expected replacement snapshot to load, got \(newLoad)")
+        }
+        XCTAssertEqual(fresh.rows(for: "2024-03-15")?.first?.title, "Song Omega")
+
+        let stale = await oldLoad.value
+        XCTAssertEqual(stale, .stale, "Old in-flight snapshot must not surface as current")
+        let cached = await cache.cachedIdentity(forPath: daysURL.path)
+        XCTAssertEqual(cached, DayDetailSnapshotIdentity(fileURL: daysURL))
+        let cachedArchive = await cache.load(beside: dashboardPath)
+        guard case let .loaded(cachedLoaded, _) = cachedArchive else {
+            return XCTFail("Expected cached replacement archive")
+        }
+        XCTAssertEqual(cachedLoaded.rows(for: "2024-03-15")?.first?.title, "Song Omega")
+        XCTAssertEqual(counter.value, 2)
+    }
+
+    // MARK: - Missing / corrupt files
+
+    func testMissingAndCorruptFilesDoNotPoisonCache() async throws {
+        let emptyDir = try DayDetailTestSupport.makeDirectory(includeDays: false)
+        defer { DayDetailTestSupport.remove(emptyDir) }
+        let missingPath = emptyDir.appendingPathComponent("dashboard.json").path
+        let cache = DayDetailLoadCache(maxSnapshots: 2)
+
+        let missing = await cache.load(beside: missingPath)
+        XCTAssertEqual(missing, .missing)
+        let missingDecodes = await cache.decodeStartCount()
+        XCTAssertEqual(missingDecodes, 0)
+        let nonDashboard = await cache.load(beside: "/tmp/not-dashboard.json")
+        XCTAssertEqual(nonDashboard, .missing)
+        let nilPath = await cache.load(beside: nil)
+        XCTAssertEqual(nilPath, .missing)
+
+        let dir = try DayDetailTestSupport.makeDirectory(includeDays: false)
+        defer { DayDetailTestSupport.remove(dir) }
+        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
+        let daysURL = dir.appendingPathComponent("days.json")
+
+        try Data("{not json".utf8).write(to: daysURL)
+        let corrupt = await cache.load(beside: dashboardPath)
+        XCTAssertEqual(corrupt, .invalid)
+        let countAfterCorrupt = await cache.cachedSnapshotCount()
+        XCTAssertEqual(countAfterCorrupt, 0)
+
+        // Valid v2 schema is rejected.
+        let badSchema = Data("{\"schemaVersion\":2,\"days\":{}}".utf8)
+        try badSchema.write(to: daysURL, options: .atomic)
+        let invalidSchema = await cache.load(beside: dashboardPath)
+        XCTAssertEqual(invalidSchema, .invalid)
+
+        // Recover once a valid sibling is atomically written.
+        try DayDetailTestSupport.daysData().write(to: daysURL, options: .atomic)
+        let recovered = await cache.load(beside: dashboardPath)
+        guard case .loaded = recovered else {
+            return XCTFail("Expected recovered archive, got \(recovered)")
+        }
+        let countAfterValid = await cache.cachedSnapshotCount()
+        XCTAssertEqual(countAfterValid, 1)
+
+        // Replacing a valid snapshot with corrupt data invalidates the old entry.
+        try Data("[]".utf8).write(to: daysURL, options: .atomic)
+        let corruptAgain = await cache.load(beside: dashboardPath)
+        XCTAssertEqual(corruptAgain, .invalid)
+        let countAfterInvalidation = await cache.cachedSnapshotCount()
+        XCTAssertEqual(countAfterInvalidation, 0)
+        let decodes = await cache.decodeStartCount()
+        XCTAssertEqual(decodes, 4)
+    }
+
+    // MARK: - Coalescing and bounds
+
+    func testDuplicateConcurrentLoadsShareOneDecode() async throws {
+        let dir = try DayDetailTestSupport.makeDirectory()
+        defer { DayDetailTestSupport.remove(dir) }
+        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
+        let counter = DecodeCounter()
+        let cache = DayDetailLoadCache(maxSnapshots: 2) { data in
+            _ = counter.increment()
+            Thread.sleep(forTimeInterval: 0.08)
+            return DayDetailArchive.decode(data)
+        }
+
+        let results = await withTaskGroup(of: DayDetailLoadResult.self) { group in
+            for _ in 0..<8 {
+                group.addTask { await cache.load(beside: dashboardPath) }
+            }
+            var out: [DayDetailLoadResult] = []
+            for await result in group { out.append(result) }
+            return out
+        }
+        XCTAssertEqual(results.count, 8)
+        for result in results {
+            guard case .loaded = result else {
+                return XCTFail("Expected loaded result, got \(result)")
+            }
+        }
+        XCTAssertEqual(counter.value, 1, "Concurrent duplicate loads must coalesce")
+        let starts = await cache.decodeStartCount()
+        XCTAssertEqual(starts, 1)
+        let cachedCount = await cache.cachedSnapshotCount()
+        XCTAssertEqual(cachedCount, 1)
+    }
+
+    func testBoundedSnapshotCacheEvictsLeastRecentlyUsed() async throws {
+        let dirA = try DayDetailTestSupport.makeDirectory(label: "day-detail-lru-a")
+        let dirB = try DayDetailTestSupport.makeDirectory(label: "day-detail-lru-b")
+        let dirC = try DayDetailTestSupport.makeDirectory(label: "day-detail-lru-c")
+        defer {
+            DayDetailTestSupport.remove(dirA)
+            DayDetailTestSupport.remove(dirB)
+            DayDetailTestSupport.remove(dirC)
+        }
+        let pathA = dirA.appendingPathComponent("dashboard.json").path
+        let pathB = dirB.appendingPathComponent("dashboard.json").path
+        let pathC = dirC.appendingPathComponent("dashboard.json").path
+        let cache = DayDetailLoadCache(maxSnapshots: 2)
+
+        _ = await cache.load(beside: pathA)
+        _ = await cache.load(beside: pathB)
+        let countAB = await cache.cachedSnapshotCount()
+        XCTAssertEqual(countAB, 2)
+
+        // Touch A so B becomes least recently used.
+        _ = await cache.load(beside: pathA)
+        _ = await cache.load(beside: pathC)
+        let countC = await cache.cachedSnapshotCount()
+        XCTAssertEqual(countC, 2)
+        let identityA = await cache.cachedIdentity(forPath: dirA.appendingPathComponent("days.json").path)
+        let identityB = await cache.cachedIdentity(forPath: dirB.appendingPathComponent("days.json").path)
+        let identityC = await cache.cachedIdentity(forPath: dirC.appendingPathComponent("days.json").path)
+        XCTAssertNotNil(identityA)
+        XCTAssertNil(identityB)
+        XCTAssertNotNil(identityC)
+
+        // A is still warm; reloading B decodes again.
+        let decodeStartsBefore = await cache.decodeStartCount()
+        _ = await cache.load(beside: pathA)
+        let decodeStartsWarmA = await cache.decodeStartCount()
+        XCTAssertEqual(decodeStartsWarmA, decodeStartsBefore)
+        _ = await cache.load(beside: pathB)
+        let decodeStartsReloadB = await cache.decodeStartCount()
+        XCTAssertEqual(decodeStartsReloadB, decodeStartsBefore + 1)
+        let finalCount = await cache.cachedSnapshotCount()
+        XCTAssertEqual(finalCount, 2)
+    }
+
+    // MARK: - View integration and stale results
+
+    @MainActor
+    func testViewLoadsAsyncSummaryAndFallsBackForMissingDaysFile() async throws {
+        let dir = try DayDetailTestSupport.makeDirectory()
+        defer { DayDetailTestSupport.remove(dir) }
+        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
+        let store = DayDetailTestSupport.store(in: dir)
+
+        let view = DayDetailView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        view.loadCache = DayDetailLoadCache(maxSnapshots: 2)
+
+        let task = view.load(
+            isoDay: "2024-03-15",
+            store: store,
+            dashboardPath: dashboardPath,
+            selectedArtistIndex: nil,
+            canStepPrevious: true,
+            canStepNext: false
+        )
+        XCTAssertEqual(view.summary?.source, .loadingDaysFile)
+        XCTAssertEqual(view.summary?.totalMilliseconds, 3_080_000)
+        await task?.value
+
+        let expected = DayDetailBuilder.build(
+            isoDay: "2024-03-15",
+            store: store,
+            archive: try XCTUnwrap(DayDetailArchive.load(beside: dashboardPath)),
+            selectedArtistIndex: nil
+        )
+        XCTAssertEqual(view.summary, expected)
+        XCTAssertEqual(view.summary?.source, .daysFile)
+        XCTAssertEqual(view.displayedSongRows.count, 4)
+        XCTAssertEqual(view.displayedArtistRows.count, 4)
+
+        // Missing days.json falls back to dashboard aggregates with matching total.
+        let noDaysDir = try DayDetailTestSupport.makeDirectory(includeDays: false)
+        defer { DayDetailTestSupport.remove(noDaysDir) }
+        let noDaysPath = noDaysDir.appendingPathComponent("dashboard.json").path
+        let fallbackTask = view.load(
+            isoDay: "2024-03-15",
+            store: store,
+            dashboardPath: noDaysPath,
+            selectedArtistIndex: nil,
+            canStepPrevious: false,
+            canStepNext: true
+        )
+        await fallbackTask?.value
+        XCTAssertEqual(view.summary?.source, .legacyFallback)
+        XCTAssertEqual(view.summary?.dayTotalMilliseconds, 3_080_000)
+        XCTAssertEqual(view.summary?.totalMilliseconds, 3_080_000)
+        XCTAssertTrue(view.summary?.totalsMatchDashboard == true)
+    }
+
+    @MainActor
+    func testRapidDayClicksDiscardStaleCompletion() async throws {
+        let slowDir = try DayDetailTestSupport.makeDirectory(label: "day-detail-slow")
+        let fastDir = try DayDetailTestSupport.makeDirectory(label: "day-detail-fast")
+        defer {
+            DayDetailTestSupport.remove(slowDir)
+            DayDetailTestSupport.remove(fastDir)
+        }
+
+        var slowDays = DayDetailTestSupport.defaultDays()
+        var slowRows = try XCTUnwrap(slowDays["2024-03-15"])
+        slowRows[0]["title"] = "SlowMarker Title"
+        slowDays["2024-03-15"] = slowRows
+        try DayDetailTestSupport.daysData(slowDays).write(
+            to: slowDir.appendingPathComponent("days.json"), options: .atomic
+        )
+
+        var fastDays = DayDetailTestSupport.defaultDays()
+        var fastRows = try XCTUnwrap(fastDays["2024-03-15"])
+        fastRows[0]["title"] = "FastMarker Title"
+        fastDays["2024-03-15"] = fastRows
+        try DayDetailTestSupport.daysData(fastDays).write(
+            to: fastDir.appendingPathComponent("days.json"), options: .atomic
+        )
+
+        let marker = Data("SlowMarker".utf8)
+        let cache = DayDetailLoadCache(maxSnapshots: 2) { data in
+            if data.range(of: marker) != nil {
+                Thread.sleep(forTimeInterval: 0.35)
+            }
+            return DayDetailArchive.decode(data)
+        }
+        let store = DayDetailTestSupport.store(in: slowDir)
+        let view = DayDetailView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        view.loadCache = cache
+
+        let slowTask = view.load(
+            isoDay: "2024-03-15",
+            store: store,
+            dashboardPath: slowDir.appendingPathComponent("dashboard.json").path,
+            selectedArtistIndex: nil,
+            canStepPrevious: true,
+            canStepNext: false
+        )
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let fastTask = view.load(
+            isoDay: "2024-03-11",
+            store: store,
+            dashboardPath: fastDir.appendingPathComponent("dashboard.json").path,
+            selectedArtistIndex: nil,
+            canStepPrevious: true,
+            canStepNext: true
+        )
+        await fastTask?.value
+        XCTAssertEqual(view.summary?.isoDay, "2024-03-11")
+        XCTAssertEqual(view.summary?.source, .daysFile)
+        XCTAssertEqual(view.summary?.totalMilliseconds, 2_190_000)
+
+        // Let the slower earlier request finish; it must not overwrite the newer click.
+        await slowTask?.value
+        XCTAssertEqual(view.summary?.isoDay, "2024-03-11")
+        XCTAssertEqual(view.summary?.totalMilliseconds, 2_190_000)
+        XCTAssertFalse(view.displayedSongRows.contains { $0.title == "SlowMarker Title" })
+    }
+
+    @MainActor
+    func testRapidArtistFilterChangesDiscardStaleCompletion() async throws {
+        let dir = try DayDetailTestSupport.makeDirectory(label: "day-detail-filter-race")
+        defer { DayDetailTestSupport.remove(dir) }
+        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
+        let store = DayDetailTestSupport.store(in: dir)
+
+        let marker = Data("SlowMarker".utf8)
+        var delayedDays = DayDetailTestSupport.defaultDays()
+        var rows = try XCTUnwrap(delayedDays["2024-03-15"])
+        rows[0]["title"] = "SlowMarker Title"
+        delayedDays["2024-03-15"] = rows
+        try DayDetailTestSupport.daysData(delayedDays).write(
+            to: dir.appendingPathComponent("days.json"), options: .atomic
+        )
+
+        let cache = DayDetailLoadCache(maxSnapshots: 2) { data in
+            if data.range(of: marker) != nil {
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            return DayDetailArchive.decode(data)
+        }
+        let view = DayDetailView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        view.loadCache = cache
+
+        let unfilteredTask = view.load(
+            isoDay: "2024-03-15",
+            store: store,
+            dashboardPath: dashboardPath,
+            selectedArtistIndex: nil,
+            canStepPrevious: false,
+            canStepNext: false
+        )
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // Switch to the named artist filter before the slow unfiltered load completes.
+        let artistIndex = try XCTUnwrap(DayDetailTestSupport.artistIndex(named: "Artist 02", in: store))
+        let filteredTask = view.load(
+            isoDay: "2024-03-15",
+            store: store,
+            dashboardPath: dashboardPath,
+            selectedArtistIndex: artistIndex,
+            canStepPrevious: false,
+            canStepNext: false
+        )
+        await filteredTask?.value
+        await unfilteredTask?.value
+
+        XCTAssertEqual(view.summary?.filteredArtistName, "Artist 02")
+        XCTAssertEqual(view.summary?.totalMilliseconds, 40_000)
+        XCTAssertEqual(view.displayedSongRows.map(\.title), ["Song Beta"])
+    }
+
+    // MARK: - Synthetic timing comparison
+
+    func testSyntheticRepeatedDrilldownBeforeAndAfterTiming() async throws {
+        let dayCount = 180
+        let rowsPerDay = 60
+        let endDay = 2_000_000
+        var rawRows: [DashboardRow] = []
+        var days: [String: [[String: Any]]] = [:]
+        for dayOffset in 0..<dayCount {
+            let civil = CivilDate.fromDayNumber(endDay - dayOffset)
+            let iso = civil.isoString
+            var dayRows: [[String: Any]] = []
+            for rowIndex in 0..<rowsPerDay {
+                let artist = String(format: "Synthetic Artist %03d", rowIndex % 40)
+                let genre = String(format: "Synthetic Genre %02d", rowIndex % 8)
+                let ms = Int64(1_000 + rowIndex * 37)
+                rawRows.append(DashboardRow(date: iso, artist: artist, genre: genre, milliseconds: ms))
+                dayRows.append([
+                    "title": String(format: "Synthetic Track %03d", rowIndex),
+                    "album": String(format: "Synthetic Album %03d", rowIndex % 25),
+                    "artist": artist,
+                    "genre": genre,
+                    "reason": "",
+                    "milliseconds": ms
+                ])
+            }
+            days[iso] = dayRows
+        }
+        let endDate = CivilDate.fromDayNumber(endDay)
+        let store = DashboardStore(rawRows: rawRows, endDate: endDate)
+        let dir = try DayDetailTestSupport.makeDirectory(includeDashboard: false)
+        defer { DayDetailTestSupport.remove(dir) }
+        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
+        try DayDetailTestSupport.daysData(days).write(
+            to: dir.appendingPathComponent("days.json"), options: .atomic
+        )
+        let isoDay = CivilDate.fromDayNumber(endDay - 5).isoString
+        let repeats = 10
+
+        // Before: each drill-down synchronously re-reads and re-decodes days.json.
+        let beforeStart = Date()
+        var beforeSummary: DayDetailSummary?
+        for _ in 0..<repeats {
+            let archive = try XCTUnwrap(DayDetailArchive.load(beside: dashboardPath))
+            beforeSummary = DayDetailBuilder.build(
+                isoDay: isoDay, store: store, archive: archive, selectedArtistIndex: nil
+            )
+        }
+        let beforeMs = Date().timeIntervalSince(beforeStart) * 1000
+
+        // After: first drill-down parses asynchronously once; repeats reuse snapshot.
+        let cache = DayDetailLoadCache(maxSnapshots: 2)
+        let coldStart = Date()
+        let coldResult = await cache.load(beside: dashboardPath)
+        guard case let .loaded(coldArchive, _) = coldResult else {
+            return XCTFail("Expected synthetic archive, got \(coldResult)")
+        }
+        let coldSummary = DayDetailBuilder.build(
+            isoDay: isoDay, store: store, archive: coldArchive, selectedArtistIndex: nil
+        )
+        let coldMs = Date().timeIntervalSince(coldStart) * 1000
+
+        let warmStart = Date()
+        var warmSummary: DayDetailSummary?
+        for _ in 0..<(repeats - 1) {
+            guard case let .loaded(archive, _) = await cache.load(beside: dashboardPath) else {
+                return XCTFail("Expected warm synthetic archive")
+            }
+            warmSummary = DayDetailBuilder.build(
+                isoDay: isoDay, store: store, archive: archive, selectedArtistIndex: nil
+            )
+        }
+        let warmMs = Date().timeIntervalSince(warmStart) * 1000
+        let totalAfterMs = coldMs + warmMs
+
+        XCTAssertEqual(beforeSummary, coldSummary)
+        XCTAssertEqual(warmSummary, coldSummary)
+        let decodeStarts = await cache.decodeStartCount()
+        XCTAssertEqual(decodeStarts, 1)
+        XCTAssertLessThan(
+            totalAfterMs,
+            beforeMs,
+            "Cached async drill-downs should beat synchronous re-decodes"
+        )
+        print(String(
+            format: "DayDetail synthetic (%d days x %d rows): before=%.1fms for %d clicks (%.1fms/click), cold=%.1fms, warm=%.2fms for %d clicks (%.2fms/click), after total=%.1fms",
+            dayCount, rowsPerDay, beforeMs, repeats, beforeMs / Double(repeats),
+            coldMs, warmMs, repeats - 1, warmMs / Double(repeats - 1), totalAfterMs
+        ))
+    }
+}
