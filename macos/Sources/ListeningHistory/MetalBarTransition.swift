@@ -14,8 +14,8 @@ struct MetalBarTransitionSample: Equatable {
 /// to the exact destination milliseconds. Sampling at or after `duration`
 /// returns the destination values verbatim, so endpoints stay truthful.
 struct MetalBarTransition: Equatable {
-    static let duration: TimeInterval = 0.32
-    static let staggerFraction: Double = 0.30
+    static let duration: TimeInterval = Motion.chartDuration
+    static let staggerFraction: Double = Motion.chartStaggerFraction
 
     let keys: [String]
     let fromMilliseconds: [Double]
@@ -92,7 +92,7 @@ struct MetalBarTransition: Equatable {
                 if local >= 1 {
                     interpolated[index] = to
                 } else {
-                    interpolated[index] = from + (to - from) * Self.easeOutCubic(local)
+                    interpolated[index] = from + (to - from) * Motion.easeOutCubic(local)
                 }
             }
             values = interpolated
@@ -106,7 +106,7 @@ struct MetalBarTransition: Equatable {
             average = toAverageMilliseconds
         } else {
             average = fromAverageMilliseconds
-                + (toAverageMilliseconds - fromAverageMilliseconds) * Self.easeOutCubic(averageProgress)
+                + (toAverageMilliseconds - fromAverageMilliseconds) * Motion.easeOutCubic(averageProgress)
         }
 
         return MetalBarTransitionSample(
@@ -117,12 +117,6 @@ struct MetalBarTransition: Equatable {
     }
 
     private static func progress(elapsed: TimeInterval, duration: TimeInterval) -> Double {
-        guard duration > 0 else { return 1 }
-        return min(max(elapsed / duration, 0), 1)
-    }
-
-    private static func easeOutCubic(_ value: Double) -> Double {
-        let inverse = 1 - value
-        return 1 - inverse * inverse * inverse
+        Motion.progress(elapsed: elapsed, duration: duration)
     }
 }

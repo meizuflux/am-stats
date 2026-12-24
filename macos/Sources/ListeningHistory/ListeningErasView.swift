@@ -2740,8 +2740,9 @@ final class ListeningErasView: NSView {
     private var timelineCard: EraCardView?
     private var detailCard: NSView?
     private var reduceMotionOverride: Bool?
+    private let detailSettler = MotionSettler()
 
-    static let transitionSeconds: TimeInterval = 0.16
+    static let transitionSeconds: TimeInterval = Motion.quick
 
     static func transitionDuration(reduceMotion: Bool) -> TimeInterval {
         reduceMotion ? 0 : transitionSeconds
@@ -2990,13 +2991,20 @@ final class ListeningErasView: NSView {
         lastTransitionAnimated = shouldAnimate
         guard let detailContainer else { return }
         if shouldAnimate {
-            detailContainer.alphaValue = 0.45
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = Self.transitionDuration(reduceMotion: false)
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                detailContainer.animator().alphaValue = 1
-            }
+            let duration = Self.transitionDuration(reduceMotion: false)
+            detailSettler.animate(
+                duration: duration,
+                curve: .enter,
+                changes: {
+                    detailContainer.alphaValue = 1
+                    Motion.pulse(detailContainer, from: 0.72, duration: duration, curve: .enter)
+                },
+                settle: {
+                    Motion.settle(detailContainer)
+                }
+            )
         } else {
+            detailSettler.settle()
             detailContainer.layer?.removeAllAnimations()
             detailContainer.alphaValue = 1
         }

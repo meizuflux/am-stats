@@ -659,13 +659,10 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         monthsTable.sizeLastColumnToFit()
         setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).")
 
-        if changed, window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.7
-            fade.toValue = 1
-            fade.duration = 0.14
-            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            layer?.add(fade, forKey: "songSwitch")
+        if changed, window?.isVisible == true, !Motion.systemReduceMotion {
+            Motion.pulse(self, from: 0.74, duration: Motion.micro, curve: .enter, key: "songSwitch")
+        } else {
+            Motion.settle(self)
         }
     }
 
@@ -986,6 +983,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             updateSourceLabel()
         }
         refreshResults(selectFirst: selectedSongID == nil)
+        Motion.pulse(contentStack, from: 0.86, duration: Motion.quick, curve: .enter, key: "motion.explorerLoaded")
         onArchiveUpdated?(data.archive)
     }
 
@@ -1012,6 +1010,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             ])
         }
         emptyStateView.isHidden = false
+        Motion.pulse(emptyStateView, from: 0.86, duration: Motion.quick, curve: .enter, key: "motion.explorerEmpty")
     }
 
     private func buildLoadingState() {
@@ -1547,6 +1546,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         if detailView.song != song {
             detailView.update(song: song)
         }
+        Motion.pulse(listScroll, from: 0.92, duration: Motion.micro, curve: .enter, key: "motion.explorerResults")
         updateExplorerAccessibility(selectionTitle: song.title)
     }
 

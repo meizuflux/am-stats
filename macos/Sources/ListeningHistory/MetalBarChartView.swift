@@ -325,7 +325,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         }
 
         if inputsChanged || !hadAppliedUpdate {
-            mtkView.revealChartUpdate()
+            Motion.pulse(mtkView, from: Motion.contentFadeFrom, duration: Motion.quick, key: "chartRefresh", reduceMotion: reduceMotionProvider())
         }
         if inputsChanged || hoverWasActive || !hadAppliedUpdate || canAnimate || hadActiveTransition {
             requestRedraw()
