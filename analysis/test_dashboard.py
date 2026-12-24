@@ -891,6 +891,20 @@ class ArtistRecoveryTests(unittest.TestCase):
                     self.assertNotIn(sensitive, stderr.getvalue())
 
 
+    def test_days_use_final_enriched_attribution(self) -> None:
+        days_grouped: dict[str, dict[tuple[object, ...], int]] = {}
+        dashboard.analyze_export(self.export_root, days_grouped=days_grouped)
+        days = dashboard.build_days_payload(days_grouped)["days"]
+        all_rows = [row for rows in days.values() for row in rows]
+        self.assertEqual(sum(row["milliseconds"] for row in all_rows), 102000)
+        recovered = [row for row in all_rows if row["artist"] == "Recovered Artist"]
+        self.assertEqual(len(recovered), 1)
+        self.assertIsNone(recovered[0]["reason"])
+        self.assertEqual(recovered[0]["genre"], "Jazz")
+        unresolved = [row for row in all_rows if row["artist"] is None]
+        self.assertTrue(all(row["reason"] for row in unresolved))
+
+
 class MetadataRecoveryTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -1170,6 +1184,90 @@ class MetadataRecoveryTests(unittest.TestCase):
             ],
             {"events": 0, "ms": 0},
         )
+
+
+class DaysOutputTests(DashboardFixtureTest):
+    def test_days_payload_groups_attributes_and_conserves_daily_totals(self) -> None:
+        payload, _report = dashboard.analyze_export(self.export_root)
+        days_grouped: dict[str, dict[tuple[object, ...], int]] = {}
+        dashboard.analyze_export(self.export_root, days_grouped=days_grouped)
+        days_payload = dashboard.build_days_payload(days_grouped)
+        self.assertEqual(set(days_payload), {"schemaVersion", "days"})
+        self.assertEqual(days_payload["schemaVersion"], 1)
+        days = days_payload["days"]
+        self.assertEqual(list(days), ["2023-12-31", "2024-01-01", "2024-01-02"])
+
+        expected_totals: dict[str, int] = {}
+        for row in payload["rows"]:
+            expected_totals[row["date"]] = (
+                expected_totals.get(row["date"], 0) + row["milliseconds"]
+            )
+        for date_iso, rows in days.items():
+            self.assertEqual(sum(row["milliseconds"] for row in rows), expected_totals[date_iso])
+            for row in rows:
+                self.assertEqual(
+                    set(row),
+                    {"title", "album", "artist", "genre", "reason", "milliseconds"},
+                )
+
+        by_date = {
+            date_iso: {
+                (row["title"], row["album"], row["artist"], row["genre"], row["reason"]): row["milliseconds"]
+                for row in rows
+            }
+            for date_iso, rows in days.items()
+        }
+        self.assertEqual(
+            by_date["2024-01-01"],
+            {
+                ("No Genre", "Mystery2", "Artist G", None, None): 20000,
+                ("Playlist Free", "Album Free", "Artist Free", "Soul", None): 7000,
+                ("Twin", "Shared", None, None, "ambiguous_artist_conflict"): 15000,
+                ("Unknown Song", "Unknown Album", None, None, "not_in_library"): 11000,
+                (None, None, None, None, "missing_title_or_album"): 9000,
+                ("No Artist", "Mystery", None, None, "library_exact_missing_artist"): 30000,
+            },
+        )
+        self.assertEqual(
+            by_date["2023-12-31"],
+            {
+                ("alpha song", "album one", "Artist A", "Rock", None): 60000,
+                ("Alpha Song", "ALBUM ONE", "Artist A", "Rock", None): 42000,
+            },
+        )
+
+    def test_cli_days_output_is_optional_and_written_atomically(self) -> None:
+        output = self.tmp_path / "nested" / "dashboard.json"
+        days_output = self.tmp_path / "nested" / "private" / "days.json"
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = dashboard.main(
+                [
+                    "--input", str(self.export_root),
+                    "--output", str(output),
+                    "--days-output", str(days_output),
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr.getvalue(), "")
+        days_payload = json.loads(days_output.read_text(encoding="utf-8"))
+        self.assertEqual(days_payload["schemaVersion"], 1)
+        payload = json.loads(output.read_text(encoding="utf-8"))
+        for date_iso, rows in days_payload["days"].items():
+            dashboard_total = sum(
+                row["milliseconds"] for row in payload["rows"] if row["date"] == date_iso
+            )
+            self.assertEqual(sum(row["milliseconds"] for row in rows), dashboard_total)
+        self.assertIn(str(days_output), stdout.getvalue())
+        self.assertEqual(
+            sorted(path.name for path in days_output.parent.iterdir()), ["days.json"]
+        )
+
+        plain_output = self.tmp_path / "plain" / "dashboard.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            dashboard.main(["--input", str(self.export_root), "--output", str(plain_output)])
+        self.assertFalse((plain_output.parent / "days.json").exists())
 
 
 class AtomicWriteAndDefaultsTests(unittest.TestCase):

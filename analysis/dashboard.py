@@ -591,6 +591,7 @@ def stream_play_activity(
     baseline: bool = False,
     music_library: music_metadata.MusicLibraryIndex | None = None,
     catalog_metadata: Any | None = None,
+    days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None,
 ) -> tuple[dict[tuple[str, str | None, str | None], int], dict[str, Any]]:
     """Stream the Play Activity CSV into grouped millisecond totals plus audits.
 
@@ -860,6 +861,16 @@ def stream_play_activity(
             date_iso = local_dt.date().isoformat()
             dates.add(date_iso)
             grouped[(date_iso, artist, genre)] += duration_ms
+            if days_grouped is not None:
+                day_key = (
+                    song or None,
+                    album or None,
+                    artist,
+                    genre,
+                    primary_reason if artist is None else None,
+                )
+                day_bucket = days_grouped.setdefault(date_iso, {})
+                day_bucket[day_key] = day_bucket.get(day_key, 0) + duration_ms
 
             stats = date_stats[date_iso]
             stratum = classify_item_stratum(cell(row, "Item Type"))
@@ -1074,6 +1085,7 @@ def analyze_export(
     music_duration_tolerance_ms: int = 0,
     catalog_metadata_path: str | os.PathLike[str] | None = None,
     itunes_cache: str | os.PathLike[str] | None = None,
+    days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a local export and return (handoff_payload, aggregate_report)."""
     if baseline:
@@ -1119,6 +1131,7 @@ def analyze_export(
         enrich=enrich,
         music_library=music_library,
         catalog_metadata=catalog_metadata,
+        days_grouped=days_grouped,
     )
 
     if enrich and itunes_cache is not None:
@@ -1145,6 +1158,34 @@ def analyze_export(
         "rows": rows,
     }
     return payload, report
+
+
+def build_days_payload(
+    days_grouped: dict[str, dict[tuple[Any, ...], int]],
+) -> dict[str, Any]:
+    """Build the private per-day title-level detail payload."""
+    days: dict[str, list[dict[str, Any]]] = {}
+    for date_iso in sorted(days_grouped):
+        rows = []
+        for key, ms in sorted(
+            days_grouped[date_iso].items(),
+            key=lambda item: tuple(
+                (value is None, value or "") for value in item[0]
+            ),
+        ):
+            title, album, artist, genre, reason = key
+            rows.append(
+                {
+                    "title": title,
+                    "album": album,
+                    "artist": artist,
+                    "genre": genre,
+                    "reason": reason,
+                    "milliseconds": ms,
+                }
+            )
+        days[date_iso] = rows
+    return {"schemaVersion": SCHEMA_VERSION, "days": days}
 
 
 def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> Path:
@@ -1324,6 +1365,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--days-output",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Optional private per-day title-level detail JSON path, written "
+            "atomically (for example analysis/local/days.json)."
+        ),
+    )
+    parser.add_argument(
         "--baseline",
         action="store_true",
         help=(
@@ -1361,6 +1411,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None
+        if args.days_output is not None:
+            days_grouped = {}
         payload, report = analyze_export(
             args.input,
             enrich=not args.baseline,
@@ -1368,19 +1421,29 @@ def main(argv: list[str] | None = None) -> int:
             music_duration_tolerance_ms=args.music_duration_tolerance_ms,
             catalog_metadata_path=args.catalog_metadata,
             itunes_cache=args.itunes_cache,
+            days_grouped=days_grouped,
         )
         destination = write_json_atomic(args.output, payload)
         report_destination = write_json_atomic(
             args.report if args.report is not None else report_path_for(args.output),
             build_report_sidecar(report),
         )
+        days_destination = None
+        if args.days_output is not None:
+            days_destination = write_json_atomic(
+                args.days_output,
+                build_days_payload(days_grouped or {}),
+            )
     except DashboardError as exc:
         print(f"Dashboard build failed: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # Avoid echoing raw values or paths from unexpected errors.
         print(f"Dashboard build failed: {type(exc).__name__}", file=sys.stderr)
         return 1
-    print(format_summary(report, destination, report_destination))
+    summary = format_summary(report, destination, report_destination)
+    if days_destination is not None:
+        summary += f"\nWrote {days_destination}"
+    print(summary)
     return 0
 
 
