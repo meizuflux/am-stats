@@ -42,6 +42,68 @@ struct ListeningInsight: Codable, Sendable {
     let id, kind, period, title, detail, evidence: String
     let score: Double
     let comparison: String?
+    var presentation: InsightPresentationPayload?
+
+    init(
+        id: String,
+        kind: String,
+        period: String,
+        title: String,
+        detail: String,
+        evidence: String,
+        score: Double,
+        comparison: String?,
+        presentation: InsightPresentationPayload? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.period = period
+        self.title = title
+        self.detail = detail
+        self.evidence = evidence
+        self.score = score
+        self.comparison = comparison
+        self.presentation = presentation
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, period, title, detail, evidence, score, comparison, presentation
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        kind = try container.decode(String.self, forKey: .kind)
+        period = try container.decode(String.self, forKey: .period)
+        title = try container.decode(String.self, forKey: .title)
+        detail = try container.decode(String.self, forKey: .detail)
+        evidence = try container.decode(String.self, forKey: .evidence)
+        score = try container.decode(Double.self, forKey: .score)
+        comparison = try container.decodeIfPresent(String.self, forKey: .comparison)
+        // Presentation is additive and optional: old archives omit it, and a
+        // malformed or future-versioned payload falls back to nil without
+        // rejecting the legacy insight fields.
+        if let nested = try? container.superDecoder(forKey: .presentation),
+           let raw = try? InsightPresentationPayload(from: nested),
+           let clean = raw.sanitized() {
+            presentation = clean
+        } else {
+            presentation = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(period, forKey: .period)
+        try container.encode(title, forKey: .title)
+        try container.encode(detail, forKey: .detail)
+        try container.encode(evidence, forKey: .evidence)
+        try container.encode(score, forKey: .score)
+        try container.encodeIfPresent(comparison, forKey: .comparison)
+        try container.encodeIfPresent(presentation, forKey: .presentation)
+    }
 }
 
 extension ReplayArchive {

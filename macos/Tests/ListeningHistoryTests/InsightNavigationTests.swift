@@ -302,7 +302,8 @@ final class InsightNavigationTests: XCTestCase {
                 XCTAssertGreaterThan(card.frame.width, 600)
                 XCTAssertLessThanOrEqual(card.frame.maxX, doc.frame.width + 0.5)
                 XCTAssertGreaterThan(card.titleLabel.frame.height, 15)
-                XCTAssertGreaterThan(card.evidenceLabel.frame.height, 12)
+                XCTAssertGreaterThan(card.titleLabel.frame.height, 12)
+                XCTAssertGreaterThan(card.disclosureButton.frame.height, 8)
             }
 
             nav.select(.replay)

@@ -602,56 +602,80 @@ final class InsightCardView: InsightSurfaceView {
     let openButton = InsightReplayButton(title: "Open Replay", symbolName: "play.fill", style: .secondary)
     var onOpenReplay: ((ListeningInsight) -> Void)?
 
+    private let presentation: InsightPresentationPayload?
     private let rankBadge: InsightBadgeLabel
     private let kindBadge: InsightBadgeLabel
+    private let signalBadge: InsightBadgeLabel
     private let accentBar = NSView()
-    private let evidenceBox = NSView()
     let titleLabel: NSTextField
+    let contextLabel: NSTextField
     let detailLabel: NSTextField
+    let evidenceLabel: NSTextField
+    let methodologyLabel: NSTextField
     let comparisonView: NSView?
     let comparisonLabel: NSTextField?
-    let evidenceLabel: NSTextField
-    private let scoreLabel: NSTextField
+    let disclosureButton = InsightDisclosureButton()
+    let disclosurePanel = NSView()
+    let driversStack = NSStackView()
+    private(set) var metricsView: NSView?
+    private(set) var heroView: NSView?
+    private(set) var visualView: NSView?
+    let artistsView: NSView?
 
     init(insight: ListeningInsight, rank: Int, periodIsPartial: Bool = false) {
         self.insight = insight
         self.rank = rank
+        let presentation = insight.presentation
+        self.presentation = presentation
+        let headline = presentation?.statement ?? insight.title
+        let kicker = presentation?.kicker ?? InsightPresentation.kindLabel(insight.kind)
+
         rankBadge = InsightBadgeLabel(
             text: "#\(rank)",
-            textColor: rank == 1 ? .white : InsightsTone.accentDeep,
-            background: rank == 1 ? InsightsTone.accent : InsightsTone.accentSoft,
+            textColor: rank == 1 ? .white : InsightCardTone.accentDeep,
+            background: rank == 1 ? InsightCardTone.accent : InsightCardTone.accentSoft,
             font: InsightType.digits(10.5, .bold),
             horizontalInset: 8, verticalInset: 3.5
         )
         kindBadge = InsightBadgeLabel(
-            text: InsightPresentation.kindLabel(insight.kind),
-            textColor: InsightsTone.accentDeep,
-            background: InsightsTone.accentSoft.withAlphaComponent(0.75)
+            text: kicker,
+            textColor: InsightCardTone.accentDeep,
+            background: InsightCardTone.accentSoft.withAlphaComponent(0.75)
         )
-        titleLabel = NSTextField(labelWithString: insight.title)
-        detailLabel = NSTextField(wrappingLabelWithString: insight.detail)
-        evidenceLabel = NSTextField(wrappingLabelWithString: InsightPresentation.displayEvidence(insight.evidence, periodIsPartial: periodIsPartial))
+        let signalText = InsightPresentation.signalLabel(for: insight.score)
+        signalBadge = InsightBadgeLabel(
+            text: "● \(signalText)",
+            textColor: insight.score >= 55 ? InsightCardTone.positiveInk : InsightCardTone.secondary,
+            background: insight.score >= 55 ? InsightCardTone.positiveFill : InsightCardTone.neutralFill,
+            font: InsightType.system(10.5, .semibold),
+            horizontalInset: 8, verticalInset: 3.5
+        )
 
-        if let comparison = InsightPresentation.displayComparison(insight.comparison, periodIsPartial: periodIsPartial) {
-            // Borderless soft lavender pill with a crisp left accent bar (no double-nested box border).
+        titleLabel = NSTextField(labelWithString: headline)
+        contextLabel = NSTextField(labelWithString: presentation?.context ?? "")
+        detailLabel = NSTextField(wrappingLabelWithString: insight.detail)
+        evidenceLabel = NSTextField(wrappingLabelWithString: InsightPresentation.humanizedEvidence(
+            InsightPresentation.displayEvidence(insight.evidence, periodIsPartial: periodIsPartial)
+        ))
+        methodologyLabel = NSTextField(wrappingLabelWithString: InsightPresentation.methodologyText(for: insight.kind))
+
+        if presentation == nil,
+           let comparison = InsightPresentation.displayComparison(insight.comparison, periodIsPartial: periodIsPartial) {
             let box = NSView()
             box.wantsLayer = true
             box.layer?.cornerRadius = 9
             box.layer?.cornerCurve = .continuous
             box.translatesAutoresizingMaskIntoConstraints = false
-
             let bar = NSView()
             bar.wantsLayer = true
             bar.layer?.cornerRadius = 1.5
             bar.translatesAutoresizingMaskIntoConstraints = false
-
             let label = NSTextField(wrappingLabelWithString: comparison)
             label.font = InsightType.system(12, .medium)
-            label.textColor = InsightsTone.accentDeep
+            label.textColor = InsightCardTone.accentDeep
             label.maximumNumberOfLines = 0
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.translatesAutoresizingMaskIntoConstraints = false
-
             box.addSubview(bar)
             box.addSubview(label)
             NSLayoutConstraint.activate([
@@ -662,7 +686,7 @@ final class InsightCardView: InsightSurfaceView {
                 label.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 9),
                 label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
                 label.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
-                label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -7)
+                label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -14)
             ])
             comparisonView = box
             comparisonLabel = label
@@ -671,7 +695,15 @@ final class InsightCardView: InsightSurfaceView {
             comparisonLabel = nil
         }
 
-        scoreLabel = NSTextField(labelWithString: "")
+        let shareLikeArtistRows = presentation?.visual?.type == "share"
+            && (presentation?.visual?.segments?.filter { $0.label != "Everyone else" }.count ?? 0) >= 3
+        if !shareLikeArtistRows,
+           let artists = presentation?.artists, let movers = artists.movers, !movers.isEmpty {
+            artistsView = InsightArtistComparisonView(comparison: artists)
+        } else {
+            artistsView = nil
+        }
+
         super.init(frame: .zero)
         cornerRadius = 16
         borderColor = InsightsTone.cardBorder
@@ -695,58 +727,61 @@ final class InsightCardView: InsightSurfaceView {
         rankBadge.translatesAutoresizingMaskIntoConstraints = false
         kindBadge.translatesAutoresizingMaskIntoConstraints = false
         kindBadge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        scoreLabel.font = InsightType.digits(11, .medium)
-        scoreLabel.textColor = InsightsTone.tertiary
-        scoreLabel.stringValue = String(format: "Derived · Score %.2f", insight.score)
-        scoreLabel.toolTip = "Inferred pattern ranked from recorded listening data. Higher scores indicate stronger relative signals."
-        scoreLabel.setContentHuggingPriority(.required, for: .horizontal)
-        scoreLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        scoreLabel.translatesAutoresizingMaskIntoConstraints = false
+        signalBadge.translatesAutoresizingMaskIntoConstraints = false
+        signalBadge.setContentHuggingPriority(.required, for: .horizontal)
+        signalBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        signalBadge.toolTip = InsightPresentation.signalExplanation(for: insight.score)
+        signalBadge.setAccessibilityLabel("Signal strength: \(signalText). \(InsightPresentation.signalExplanation(for: insight.score))")
+        signalBadge.setAccessibilityElement(true)
 
         let topRow = NSView()
         topRow.translatesAutoresizingMaskIntoConstraints = false
         topRow.addSubview(rankBadge)
         topRow.addSubview(kindBadge)
-        topRow.addSubview(scoreLabel)
+        topRow.addSubview(signalBadge)
 
-        titleLabel.font = InsightType.system(17.5, .semibold)
-        titleLabel.textColor = InsightsTone.ink
+        titleLabel.font = InsightType.system(18, .semibold)
+        titleLabel.textColor = InsightCardTone.ink
         titleLabel.lineBreakMode = .byWordWrapping
         titleLabel.maximumNumberOfLines = 0
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        detailLabel.font = InsightType.system(13, .regular)
-        detailLabel.textColor = InsightsTone.secondary
+        contextLabel.font = InsightType.system(11.5, .medium)
+        contextLabel.textColor = InsightCardTone.tertiary
+        contextLabel.lineBreakMode = .byWordWrapping
+        contextLabel.maximumNumberOfLines = 0
+        contextLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        contextLabel.isHidden = (presentation?.context ?? "").isEmpty
+
+        detailLabel.font = InsightType.system(11.5, .regular)
+        detailLabel.textColor = InsightCardTone.secondary
         detailLabel.maximumNumberOfLines = 0
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        // Borderless soft evidence surface keeps card hierarchy calm and border-light.
-        evidenceBox.wantsLayer = true
-        evidenceBox.layer?.cornerRadius = 11
-        evidenceBox.layer?.cornerCurve = .continuous
-        evidenceBox.translatesAutoresizingMaskIntoConstraints = false
+        methodologyLabel.font = InsightType.system(11.5, .regular)
+        methodologyLabel.textColor = InsightCardTone.secondary
+        methodologyLabel.maximumNumberOfLines = 0
+        methodologyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let evidenceTitle = NSTextField(labelWithString: "RECORDED EVIDENCE")
-        evidenceTitle.attributedStringValue = NSAttributedString(string: "RECORDED EVIDENCE", attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightsTone.tertiary,
-            .kern: 0.85
-        ])
-        evidenceTitle.translatesAutoresizingMaskIntoConstraints = false
-
-        evidenceLabel.font = InsightType.system(12.5, .regular)
-        evidenceLabel.textColor = InsightsTone.ink
+        evidenceLabel.font = InsightType.system(10.5, .regular)
+        evidenceLabel.textColor = InsightCardTone.tertiary
         evidenceLabel.maximumNumberOfLines = 0
         evidenceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        evidenceLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        evidenceBox.addSubview(evidenceTitle)
-        evidenceBox.addSubview(evidenceLabel)
+        driversStack.orientation = .vertical
+        driversStack.alignment = .leading
+        driversStack.spacing = 6
+        driversStack.translatesAutoresizingMaskIntoConstraints = false
+
+        disclosureButton.target = self
+        disclosureButton.action = #selector(toggleDisclosure)
+        disclosureButton.translatesAutoresizingMaskIntoConstraints = false
 
         let footerNote = NSTextField(labelWithString: "Inferred from local Replay history")
         footerNote.font = InsightType.system(11, .regular)
-        footerNote.textColor = InsightsTone.tertiary
+        footerNote.textColor = InsightCardTone.tertiary
+        footerNote.lineBreakMode = .byTruncatingTail
+        footerNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         footerNote.translatesAutoresizingMaskIntoConstraints = false
 
         let footerRow = NSView()
@@ -757,16 +792,58 @@ final class InsightCardView: InsightSurfaceView {
         openButton.setAccessibilityLabel("Open Replay for \(InsightPresentation.periodTitle(for: insight.period))")
         openButton.toolTip = "Open Replay at \(InsightPresentation.periodTitle(for: insight.period))"
         footerRow.addSubview(footerNote)
+        footerRow.addSubview(disclosureButton)
         footerRow.addSubview(openButton)
+        NSLayoutConstraint.activate([
+            footerNote.leadingAnchor.constraint(equalTo: footerRow.leadingAnchor),
+            footerNote.centerYAnchor.constraint(equalTo: openButton.centerYAnchor),
+            footerNote.trailingAnchor.constraint(lessThanOrEqualTo: disclosureButton.leadingAnchor, constant: -10),
+            disclosureButton.leadingAnchor.constraint(greaterThanOrEqualTo: footerNote.trailingAnchor, constant: 10),
+            disclosureButton.trailingAnchor.constraint(equalTo: openButton.leadingAnchor, constant: -10),
+            disclosureButton.centerYAnchor.constraint(equalTo: openButton.centerYAnchor),
+            openButton.trailingAnchor.constraint(equalTo: footerRow.trailingAnchor),
+            openButton.topAnchor.constraint(equalTo: footerRow.topAnchor),
+            openButton.bottomAnchor.constraint(equalTo: footerRow.bottomAnchor)
+        ])
 
-        let stack = NSStackView(views: [topRow, titleLabel, detailLabel])
-        if let comparisonView { stack.addArrangedSubview(comparisonView) }
-        stack.addArrangedSubview(evidenceBox)
-        stack.addArrangedSubview(footerRow)
+        configureDisclosurePanel(includeDetail: presentation != nil)
+
+        let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
+
+        var arranged: [NSView] = [topRow, titleLabel]
+        if presentation?.context?.isEmpty == false { arranged.append(contextLabel) }
+        if let hero = buildHero(presentation) { arranged.append(hero) }
+        if let comparisonView { arranged.append(comparisonView) }
+        if let metrics = buildMetrics(presentation?.metrics ?? []) {
+            metricsView = metrics
+            arranged.append(metrics)
+        }
+        if let why = buildWhySection(presentation) { arranged.append(why) }
+        if let artistsView {
+            let divider = NSView()
+            divider.wantsLayer = true
+            divider.layer?.backgroundColor = resolvedCGColor(InsightCardTone.hairline)
+            divider.translatesAutoresizingMaskIntoConstraints = false
+            arranged.append(divider)
+            arranged.append(artistsView)
+        }
+        arranged.append(footerRow)
+        arranged.append(disclosurePanel)
+        for view in arranged {
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        if let hero = heroView {
+            stack.setCustomSpacing(12, after: hero)
+        }
+        if let metrics = metricsView {
+            stack.setCustomSpacing(13, after: metrics)
+        }
+        stack.setCustomSpacing(12, after: footerRow)
         addSubview(stack)
 
         let leadInset: CGFloat = rank == 1 ? 24 : 22
@@ -776,63 +853,293 @@ final class InsightCardView: InsightSurfaceView {
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 18),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
 
-            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            evidenceBox.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            footerRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-
             rankBadge.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
             rankBadge.topAnchor.constraint(equalTo: topRow.topAnchor),
             rankBadge.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
             kindBadge.leadingAnchor.constraint(equalTo: rankBadge.trailingAnchor, constant: 8),
             kindBadge.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-            scoreLabel.leadingAnchor.constraint(greaterThanOrEqualTo: kindBadge.trailingAnchor, constant: 10),
-            scoreLabel.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
-            scoreLabel.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
-
-            evidenceTitle.leadingAnchor.constraint(equalTo: evidenceBox.leadingAnchor, constant: 13),
-            evidenceTitle.trailingAnchor.constraint(lessThanOrEqualTo: evidenceBox.trailingAnchor, constant: -13),
-            evidenceTitle.topAnchor.constraint(equalTo: evidenceBox.topAnchor, constant: 10),
-            evidenceLabel.leadingAnchor.constraint(equalTo: evidenceBox.leadingAnchor, constant: 13),
-            evidenceLabel.trailingAnchor.constraint(equalTo: evidenceBox.trailingAnchor, constant: -13),
-            evidenceLabel.topAnchor.constraint(equalTo: evidenceTitle.bottomAnchor, constant: 4),
-            evidenceLabel.bottomAnchor.constraint(equalTo: evidenceBox.bottomAnchor, constant: -11),
-
-            footerNote.leadingAnchor.constraint(equalTo: footerRow.leadingAnchor),
-            footerNote.centerYAnchor.constraint(equalTo: openButton.centerYAnchor),
-            footerNote.trailingAnchor.constraint(lessThanOrEqualTo: openButton.leadingAnchor, constant: -12),
-            openButton.trailingAnchor.constraint(equalTo: footerRow.trailingAnchor),
-            openButton.topAnchor.constraint(equalTo: footerRow.topAnchor),
-            openButton.bottomAnchor.constraint(equalTo: footerRow.bottomAnchor)
+            signalBadge.leadingAnchor.constraint(greaterThanOrEqualTo: kindBadge.trailingAnchor, constant: 10),
+            signalBadge.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            signalBadge.centerYAnchor.constraint(equalTo: topRow.centerYAnchor)
         ])
 
-        if let comparisonView {
-            comparisonView.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        var spoken = "Insight \(rank): \(insight.title). \(insight.detail)"
-        if let comparison = comparisonLabel?.stringValue, !comparison.isEmpty {
-            spoken += " \(comparison)."
-        }
-        spoken += " Evidence: \(evidenceLabel.stringValue)."
-        setAccessibilityLabel(spoken)
+        setAccessibilityLabel(buildAccessibilitySummary())
         refreshAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func refreshAppearance() {
-        super.refreshAppearance()
-        accentBar.layer?.backgroundColor = resolvedCGColor(InsightsTone.accent)
-        comparisonView?.setLayerBackground(InsightsTone.comparisonFill)
-        comparisonView?.subviews.first?.setLayerBackground(InsightsTone.accent.withAlphaComponent(0.72))
-        evidenceBox.setLayerBackground(InsightsTone.evidenceFill)
+    // MARK: Section builders
+
+    private func buildHero(_ presentation: InsightPresentationPayload?) -> NSView? {
+        guard let presentation else { return nil }
+        let lead = makeHeroLead(presentation)
+        let visual = presentation.visual
+        let usesComparison = visual?.type == "comparison" && presentation.comparison != nil
+        if usesComparison, let comparison = presentation.comparison {
+            let bars = InsightComparisonBarsView(comparison: comparison)
+            visualView = bars
+            if let lead {
+                let row = NSStackView()
+                row.orientation = .horizontal
+                row.alignment = .centerY
+                row.spacing = 18
+                row.translatesAutoresizingMaskIntoConstraints = false
+                row.addArrangedSubview(lead)
+                row.addArrangedSubview(bars)
+                lead.setContentHuggingPriority(.required, for: .horizontal)
+                lead.setContentCompressionResistancePriority(.required, for: .horizontal)
+                let maxLead = lead.widthAnchor.constraint(lessThanOrEqualToConstant: 220)
+                maxLead.priority = .defaultHigh
+                maxLead.isActive = true
+                NSLayoutConstraint.activate([
+                    bars.widthAnchor.constraint(greaterThanOrEqualToConstant: 220)
+                ])
+                heroView = row
+                return row
+            }
+            heroView = bars
+            return bars
+        }
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 9
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        if let lead {
+            stack.addArrangedSubview(lead)
+            if lead is InsightStatHeroView {
+                lead.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            } else {
+                lead.setContentHuggingPriority(.required, for: .horizontal)
+                lead.setContentCompressionResistancePriority(.required, for: .horizontal)
+                lead.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
+            }
+        }
+        if let visual, let content = buildVisualContent(visual, comparison: presentation.comparison) {
+            if let caption = visual.caption, !caption.isEmpty {
+                let captionLabel = NSTextField(labelWithString: caption)
+                captionLabel.font = InsightType.system(11.5, .medium)
+                captionLabel.textColor = InsightCardTone.tertiary
+                captionLabel.lineBreakMode = .byTruncatingTail
+                captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                stack.addArrangedSubview(captionLabel)
+                captionLabel.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+            stack.addArrangedSubview(content)
+            content.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            visualView = content
+        }
+        guard !stack.arrangedSubviews.isEmpty else { return nil }
+        heroView = stack
+        return stack
+    }
+
+    private func makeHeroLead(_ presentation: InsightPresentationPayload) -> NSView? {
+        if let delta = presentation.delta, let text = delta.text {
+            let stack = NSStackView()
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 5
+            let pill = InsightDeltaPill(text: text, direction: delta.direction, style: .hero, caption: delta.caption)
+            stack.addArrangedSubview(pill)
+            if let caption = delta.caption, !caption.isEmpty {
+                let captionLabel = NSTextField(labelWithString: caption)
+                captionLabel.font = InsightType.system(11.5, .medium)
+                captionLabel.textColor = InsightCardTone.secondary
+                captionLabel.lineBreakMode = .byTruncatingTail
+                captionLabel.setContentHuggingPriority(.required, for: .horizontal)
+                captionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+                stack.addArrangedSubview(captionLabel)
+                captionLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
+            }
+            return stack
+        }
+        if let stat = presentation.stat, let value = stat.value, let label = stat.label {
+            return InsightStatHeroView(value: value, label: label, caption: stat.caption)
+        }
+        return nil
+    }
+
+    private func buildVisualContent(_ visual: InsightVisual, comparison: InsightComparison?) -> NSView? {
+        switch visual.type {
+        case "comparison":
+            guard let comparison else { return nil }
+            return InsightComparisonBarsView(comparison: comparison)
+        case "bars":
+            let bars = visual.bars ?? []
+            return bars.isEmpty ? nil : InsightBarsView(bars: bars)
+        case "share":
+            let segments = visual.segments ?? []
+            return segments.isEmpty ? nil : InsightShareView(segments: segments)
+        case "day_strip":
+            let days = visual.days ?? []
+            return days.isEmpty ? nil : InsightDayStripView(days: days, caption: visual.caption)
+        case "movement":
+            let rows = visual.rows ?? []
+            return rows.isEmpty ? nil : InsightMovementRowsView(rows: rows)
+        default:
+            return nil
+        }
+    }
+
+    private func buildMetrics(_ metrics: [InsightMetric]) -> NSView? {
+        let rows = InsightPresentation.metricRows(metrics)
+        guard !rows.isEmpty else { return nil }
+        let container = NSStackView()
+        container.orientation = .vertical
+        container.alignment = .leading
+        container.spacing = 8
+        container.translatesAutoresizingMaskIntoConstraints = false
+        for rowMetrics in rows {
+            let row = NSStackView(views: rowMetrics.map { InsightMetricTile(metric: $0) })
+            row.orientation = .horizontal
+            row.distribution = .fillEqually
+            row.alignment = .top
+            row.spacing = 8
+            row.translatesAutoresizingMaskIntoConstraints = false
+            container.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
+        }
+        return container
+    }
+
+    private func buildWhySection(_ presentation: InsightPresentationPayload?) -> NSView? {
+        if let drivers = presentation?.drivers, !drivers.isEmpty {
+            let stack = NSStackView()
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 8
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            stack.addArrangedSubview(InsightSectionLabel(text: "What stands out"))
+            for text in drivers {
+                let row = InsightDriverRow(text: text)
+                row.translatesAutoresizingMaskIntoConstraints = false
+                driversStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: driversStack.widthAnchor).isActive = true
+            }
+            stack.addArrangedSubview(driversStack)
+            driversStack.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            return stack
+        }
+        guard presentation == nil else { return nil }
+        // Legacy archive fallback: show the recorded detail sentence rather than
+        // raw key=value evidence.
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.addArrangedSubview(InsightSectionLabel(text: "What stands out"))
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(detailLabel)
+        detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        return stack
+    }
+
+    private func configureDisclosurePanel(includeDetail: Bool) {
+        disclosurePanel.wantsLayer = true
+        disclosurePanel.layer?.cornerRadius = 10
+        disclosurePanel.layer?.cornerCurve = .continuous
+        disclosurePanel.layer?.borderWidth = 0.5
+        disclosurePanel.translatesAutoresizingMaskIntoConstraints = false
+        disclosurePanel.isHidden = true
+
+        let inner = NSStackView()
+        inner.orientation = .vertical
+        inner.alignment = .leading
+        inner.spacing = 7
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        inner.addArrangedSubview(InsightSectionLabel(text: "How this is derived"))
+        methodologyLabel.translatesAutoresizingMaskIntoConstraints = false
+        inner.addArrangedSubview(methodologyLabel)
+        methodologyLabel.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+        if includeDetail {
+            detailLabel.translatesAutoresizingMaskIntoConstraints = false
+            inner.addArrangedSubview(detailLabel)
+            detailLabel.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+        }
+        let technicalHeader = InsightSectionLabel(text: "Technical details")
+        inner.addArrangedSubview(technicalHeader)
+        evidenceLabel.translatesAutoresizingMaskIntoConstraints = false
+        inner.addArrangedSubview(evidenceLabel)
+        evidenceLabel.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+
+        disclosurePanel.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.leadingAnchor.constraint(equalTo: disclosurePanel.leadingAnchor, constant: 13),
+            inner.trailingAnchor.constraint(equalTo: disclosurePanel.trailingAnchor, constant: -13),
+            inner.topAnchor.constraint(equalTo: disclosurePanel.topAnchor, constant: 11),
+            inner.bottomAnchor.constraint(equalTo: disclosurePanel.bottomAnchor, constant: -12)
+        ])
+    }
+
+    // MARK: Disclosure + actions
+
+    @objc private func toggleDisclosure() {
+        let expanded = !disclosureButton.isExpanded
+        disclosureButton.isExpanded = expanded
+        disclosurePanel.isHidden = !expanded
+        needsLayout = true
+        superview?.needsLayout = true
     }
 
     @objc private func openReplay() {
         onOpenReplay?(insight)
+    }
+
+    // MARK: Accessibility
+
+    private func buildAccessibilitySummary() -> String {
+        var parts: [String] = ["Insight \(rank)"]
+        parts.append(titleLabel.stringValue)
+        if let presentation {
+            if let context = presentation.context, !context.isEmpty { parts.append(context) }
+            parts.append("Signal strength: \(InsightPresentation.signalLabel(for: insight.score))")
+            if let delta = presentation.delta, let text = delta.text {
+                parts.append("\(InsightPresentation.directionAccessibilityLabel(delta.direction)) \(text)\(delta.caption.map { ", \($0)" } ?? "")")
+            }
+            if let stat = presentation.stat, let value = stat.value {
+                parts.append("\(stat.label ?? ""): \(value)\(stat.caption.map { ", \($0)" } ?? "")")
+            }
+            if let comparison = presentation.comparison {
+                parts.append("\(comparison.current?.label ?? "Current") \(comparison.current?.valueText ?? ""), compared with \(comparison.prior?.label ?? "prior") \(comparison.prior?.valueText ?? "")")
+            }
+            for metric in presentation.metrics ?? [] {
+                var text = "\(metric.label ?? ""): \(metric.value ?? "")"
+                if let delta = metric.deltaText, !delta.isEmpty { text += ", \(InsightPresentation.directionAccessibilityLabel(metric.direction)) \(delta)" }
+                if let caption = metric.caption, !caption.isEmpty { text += ", \(caption)" }
+                parts.append(text)
+            }
+            if let drivers = presentation.drivers, !drivers.isEmpty {
+                parts.append("What stands out: \(drivers.joined(separator: " "))")
+            }
+            if let artists = presentation.artists, let movers = artists.movers, !movers.isEmpty {
+                parts.append("Artist comparison, \(artists.title ?? "artists"): \(movers.map { InsightArtistMoverRowView.spokenLabel(for: $0) }.joined(separator: "; "))")
+            }
+        } else {
+            parts.append(insight.detail)
+            if let comparison = comparisonLabel?.stringValue, !comparison.isEmpty { parts.append(comparison) }
+            let humanEvidence = InsightPresentation.humanizedEvidence(insight.evidence)
+            if humanEvidence != "Recorded from your local Replay archive." {
+                parts.append(humanEvidence)
+            }
+        }
+        parts.append("Activate How this is derived for methodology and technical details.")
+        return parts.joined(separator: ". ")
+    }
+
+    override func refreshAppearance() {
+        super.refreshAppearance()
+        accentBar.layer?.backgroundColor = resolvedCGColor(InsightCardTone.accent)
+        comparisonView?.setLayerBackground(InsightCardTone.accentSoft)
+        comparisonView?.subviews.first?.setLayerBackground(InsightCardTone.accent.withAlphaComponent(0.72))
+        disclosurePanel.setLayerBackground(NSColor(hex: 0x1F1F27))
+        disclosurePanel.setLayerBorder(NSColor(hex: 0x2E2E38))
+        for row in driversStack.arrangedSubviews {
+            (row as? InsightDriverRow)?.refreshAppearance()
+        }
     }
 }
 

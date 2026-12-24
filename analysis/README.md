@@ -176,6 +176,20 @@ The ignored aggregate sidecar (`analysis/local/dashboard-report.json` by default
 - An export with no included rows fails with a safe error because `endDate` would be undefined.
 - Single-user, local-only analysis: no network, no cross-user aggregation, and no personal data should be committed or logged.
 
+## Replay insights and presentation schema
+
+`analysis/insights.py` writes `analysis/local/insights.json` from the private `replay.json` archive. The archive keeps `schemaVersion: 1`, `through`, and ranked `insights`. Every insight keeps its legacy fields unchanged (`id`, `kind`, `period`, `title`, `detail`, `evidence`, `score`, `comparison`) so deterministic IDs, ranking, filtering, and older readers continue to work.
+
+Each insight also carries an optional additive `presentation` object (`presentation.version: 1`). Readers must treat it as optional: when it is missing, has an unsupported version, or is malformed, the Swift model falls back to the legacy fields. The payload is generated only from archive numbers and contains:
+
+- `kicker`, `statement`, `context` — short editorial labels and period context;
+- `delta` (`text`, `direction`: `up|down|flat`, `caption`) and `stat` (`value`, `label`, `caption`) — the at-a-glance hero;
+- `comparison` (`unit`, `current`/`prior` with `label`, `value`, `valueText`) and `visual` (`comparison`, `bars`, `share`, `day_strip`, or `movement` with bounded fractions);
+- up to 5 `metrics` (`label`, `value`, `caption`, `deltaText`, `direction`) and up to 3 factual `drivers`;
+- optional `artists` (`title`, `subtitle`, `movers`, `comparedCount`, `capped`). Movers include `name`, `status` (`top`, `up`, `down`, `new`, `dropped`, `steady`), ranks, clamped `priorShare`/`currentShare`, `rankText`, `shareText`, `timeText`, and `deltaText`. Two-period artist movers are emitted only for strict matched windows: equal day count on both sides and the prior retained period ending exactly at the matched cutoff. Single-period artist mixes are emitted for dominance and top-five share; artist rank changes emit top-list movement rows.
+
+Presentation never changes candidate scores, ordering, IDs, or the `evidence` string. The CLI still prints only aggregate counts (never artist names), and raw `key=value` evidence stays available for backwards compatibility while the card UI renders the structured fields and hides humanized technical details behind an optional "How this is derived" disclosure.
+
 ## Library insights
 
 `analysis/library_insights.py` builds a broader offline snapshot of the current library, additions, playlists, favorites, library activity, and listening attribution. It reads the existing export files read-only with the Python standard library (plus `analysis/library.py` helpers), never uses the network, and writes a private 0600 JSON file atomically (`analysis/local/library_insights.json` by default, ignored by git). Stdout contains only aggregate counts and conservation diagnostics; titles, artist names, identifiers, and rows are never printed.

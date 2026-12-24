@@ -187,7 +187,7 @@ class SchemaAndLanguageTests(unittest.TestCase):
         for row in data["insights"]:
             self.assertEqual(
                 list(row.keys()),
-                ["id", "kind", "period", "title", "detail", "evidence", "score", "comparison"],
+                ["id", "kind", "period", "title", "detail", "evidence", "score", "comparison", "presentation"],
             )
             self.assertIn(row["period"], keys)
             self.assertIsInstance(row["title"], str)
@@ -1128,3 +1128,326 @@ class ValidationAndCliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PresentationPayloadTests(unittest.TestCase):
+    """Structured human-facing presentation layer; all names are invented."""
+
+    def build_archive(self):
+        base_weights = [
+            ("Synthetic Alpha", 0.30),
+            ("Synthetic Beta", 0.24),
+            ("Synthetic Gamma", 0.18),
+            ("Synthetic Delta", 0.12),
+            ("Synthetic Echo", 0.08),
+            ("Synthetic Foxtrot", 0.05),
+        ]
+        base_songs = [
+            ("Synthetic Song A", 0.26),
+            ("Synthetic Song B", 0.22),
+            ("Synthetic Song C", 0.17),
+            ("Synthetic Song D", 0.13),
+            ("Synthetic Song E", 0.10),
+            ("Synthetic Song F", 0.07),
+        ]
+        periods = []
+        year_rows = {2024: [], 2025: []}
+        for year, month in [(2024, m) for m in range(1, 13)] + [(2025, m) for m in range(1, 4)]:
+            key = f"{year}-{month:02d}"
+            days = calendar.monthrange(year, month)[1]
+            weights = list(base_weights)
+            songs = list(base_songs)
+            if year == 2025 and month == 3:
+                # Beta climbs from #2 to #1; Alpha slips; Golf enters; Foxtrot falls out.
+                weights = [
+                    ("Synthetic Beta", 0.38),
+                    ("Synthetic Gamma", 0.24),
+                    ("Synthetic Alpha", 0.16),
+                    ("Synthetic Golf", 0.12),
+                    ("Synthetic Delta", 0.10),
+                ]
+                songs = [
+                    ("Synthetic Song C", 0.28),
+                    ("Synthetic Song D", 0.22),
+                    ("Synthetic Song E", 0.16),
+                    ("Synthetic Song F", 0.12),
+                    ("Synthetic Song G", 0.10),
+                    ("Synthetic Song H", 0.08),
+                ]
+            rows = []
+            for day in range(1, days + 1):
+                day_value = 400_000 + day * 15_000
+                if month == 3 and year == 2025:
+                    day_value = 1_900_000 + day * 10_000
+                if day == 10 and month == 3 and year == 2025:
+                    day_value = 6_000_000
+                rows.append(
+                    {
+                        "date": f"{key}-{day:02d}",
+                        "milliseconds": day_value,
+                        "plays": 4 + (day % 3),
+                    }
+                )
+            for row in rows:
+                if date.fromisoformat(row["date"]).weekday() >= 5:
+                    row["milliseconds"] = int(row["milliseconds"] * 1.4)
+                    row["plays"] = int(row["plays"] * 1.2)
+            if year in year_rows:
+                year_rows[year] = rows if month == 1 else year_rows[year] + rows
+            total = sum(row["milliseconds"] for row in rows)
+            plays = sum(row["plays"] for row in rows)
+            streak = 9 if (year == 2025 and month == 3) else 3
+            periods.append(
+                period(
+                    key,
+                    rows,
+                    artists=[(name, int(total * share)) for name, share in weights],
+                    songs=[(name, int(total * share)) for name, share in songs],
+                    plays=plays,
+                    streak_days=streak,
+                    streak_start=f"{key}-01",
+                    streak_end=f"{key}-{streak:02d}",
+                )
+            )
+        for year in (2024, 2025):
+            rows = year_rows[year]
+            total = sum(row["milliseconds"] for row in rows)
+            plays = sum(row["plays"] for row in rows)
+            key = str(year)
+            periods.append(
+                period(
+                    key,
+                    rows,
+                    partial=(year == 2025),
+                    artists=[(name, int(total * share)) for name, share in base_weights],
+                    songs=[(name, int(total * share)) for name, share in base_songs],
+                    plays=plays,
+                    streak_days=12 if year == 2024 else 9,
+                    streak_start=f"{key}-01-01",
+                    streak_end=f"{key}-01-{12 if year == 2024 else 9:02d}",
+                )
+            )
+        return archive(periods)
+
+    def generate(self):
+        return insights.generate_insights(self.build_archive())
+
+    def test_every_kind_has_human_presentation(self):
+        data = self.generate()
+        kinds = {row["kind"] for row in data["insights"]}
+        self.assertTrue(
+            {
+                "active_day_intensity",
+                "artist_dominance",
+                "artist_rank_change",
+                "breadth",
+                "daily_consistency",
+                "peak_month",
+                "rotation",
+                "streak",
+                "top_five_share",
+                "volume_comparison",
+                "volume_record",
+                "weekday_rhythm",
+                "year_over_year",
+            }.issubset(kinds),
+            kinds,
+        )
+        debug_tokens = ("currentMs", "priorMs", "changePct", "windowDays", "yearsApart", "priorCutoff", "=")
+        banned_words = ("because", "caused", "due to", "significant", "statistically", "proves", "all-time")
+        for row in data["insights"]:
+            pres = row["presentation"]
+            self.assertIsInstance(pres, dict)
+            self.assertEqual(pres["version"], 1)
+            self.assertIsInstance(pres["kicker"], str)
+            self.assertTrue(pres["statement"])
+            self.assertIn("visual", pres)
+            self.assertTrue(1 <= len(pres.get("drivers", [])) <= 3, row["kind"])
+            self.assertTrue(2 <= len(pres.get("metrics", [])) <= 5, row["kind"])
+            if "delta" in pres:
+                self.assertIn(pres["delta"]["direction"], {"up", "down", "flat"})
+                self.assertTrue(pres["delta"]["text"])
+            if "stat" in pres:
+                self.assertTrue(pres["stat"]["value"])
+                self.assertTrue(pres["stat"]["label"])
+            if "comparison" in pres:
+                comp = pres["comparison"]
+                self.assertIn("current", comp)
+                self.assertIn("prior", comp)
+                self.assertTrue(comp["current"]["valueText"])
+                self.assertTrue(comp["prior"]["valueText"])
+            # Presentation must not leak raw key=value debug text into human copy.
+            text = json.dumps({k: v for k, v in pres.items() if k != "artists"})
+            for token in debug_tokens:
+                self.assertNotIn(token, text, row["kind"])
+            lowered = text.lower()
+            for word in banned_words:
+                self.assertNotIn(word, lowered, row["kind"])
+            # Structured metrics stay numeric and bounded.
+            for metric in pres.get("metrics", []):
+                self.assertTrue(metric["label"])
+                self.assertTrue(metric["value"])
+            for segment in pres.get("visual", {}).get("segments", []):
+                self.assertGreaterEqual(segment["fraction"], 0.0)
+                self.assertLessEqual(segment["fraction"], 1.0)
+            for bar in pres.get("visual", {}).get("bars", []):
+                self.assertGreaterEqual(bar["fraction"], 0.0)
+                self.assertLessEqual(bar["fraction"], 1.0)
+            # Legacy fields remain untouched and present alongside presentation.
+            for legacy in ("id", "kind", "period", "title", "detail", "evidence", "score", "comparison"):
+                self.assertIn(legacy, row)
+
+    def test_year_over_year_artist_movers_and_strict_matching(self):
+        data = self.generate()
+        yoy = by_kind_period(data, "year_over_year", "2025-03")[0]
+        pres = yoy["presentation"]
+        self.assertEqual(pres["delta"]["direction"], "up")
+        self.assertEqual(pres["comparison"]["current"]["label"], "March 2025")
+        self.assertIn("same stretch", pres["comparison"]["prior"]["label"])
+        artists = pres["artists"]
+        self.assertTrue(artists["movers"])
+        self.assertIn("matched 31-day window", artists["subtitle"])
+        names = [m["name"] for m in artists["movers"]]
+        self.assertEqual(len(names), len(set(names)))
+        # Beta rose from #2 to #1; Alpha slipped; Golf entered; Foxtrot left.
+        by_name = {m["name"]: m for m in artists["movers"]}
+        self.assertEqual(by_name["Synthetic Beta"]["status"], "up")
+        self.assertEqual(by_name["Synthetic Beta"]["priorRank"], 2)
+        self.assertEqual(by_name["Synthetic Beta"]["currentRank"], 1)
+        self.assertEqual(by_name["Synthetic Beta"]["direction"], "up")
+        self.assertEqual(by_name["Synthetic Beta"]["shareText"], "24% → 38%")
+        self.assertEqual(by_name["Synthetic Golf"]["status"], "new")
+        self.assertIsNone(by_name["Synthetic Golf"]["priorRank"])
+        self.assertEqual(by_name["Synthetic Gamma"]["status"], "up")
+        self.assertEqual(by_name["Synthetic Alpha"]["status"], "down")
+        for mover in artists["movers"]:
+            for field in ("priorShare", "currentShare"):
+                if mover[field] is not None:
+                    self.assertGreaterEqual(mover[field], 0.0)
+                    self.assertLessEqual(mover[field], 1.0)
+        # Deterministic: same input gives identical payloads.
+        self.assertEqual(self.generate(), data)
+
+    def test_leap_day_and_partial_windows_skip_artist_comparison(self):
+        # 2024-02 has 29 days but 2023-02 prior is clipped to 28 days.
+        periods = [
+            full_month("2023-02", 20 * HOUR_MS, artists=[("Synthetic Alpha", 10 * HOUR_MS)]),
+            full_month("2024-02", 30 * HOUR_MS, artists=[("Synthetic Alpha", 15 * HOUR_MS)]),
+            full_month("2025-01", 20 * HOUR_MS, artists=[("Synthetic Alpha", 10 * HOUR_MS)]),
+            full_month("2025-02", 20 * HOUR_MS, artists=[("Synthetic Alpha", 10 * HOUR_MS)]),
+            # Partial March (through day 15) vs full February: 15 vs 28 days.
+            period(
+                "2025-03",
+                month_rows(2025, 3, 2 * HOUR_MS, days=15),
+                partial=True,
+                artists=[("Synthetic Alpha", 15 * HOUR_MS)],
+            ),
+        ]
+        data = insights.generate_insights(archive(periods))
+        leap = by_kind_period(data, "year_over_year", "2024-02")[0]
+        self.assertNotIn("artists", leap["presentation"])
+        partial = by_kind_period(data, "volume_comparison", "2025-03")[0]
+        self.assertIn("in progress", partial["presentation"]["context"])
+        self.assertNotIn("artists", partial["presentation"])
+
+    def test_equal_day_volume_comparison_includes_artists(self):
+        # July and August both have 31 days, so matched windows are strict.
+        periods = [
+            full_month(
+                "2025-07",
+                20 * HOUR_MS,
+                artists=[("Synthetic Alpha", 10 * HOUR_MS), ("Synthetic Beta", 6 * HOUR_MS)],
+            ),
+            full_month(
+                "2025-08",
+                30 * HOUR_MS,
+                artists=[("Synthetic Alpha", 12 * HOUR_MS), ("Synthetic Beta", 12 * HOUR_MS)],
+            ),
+        ]
+        data = insights.generate_insights(archive(periods))
+        comparison = by_kind_period(data, "volume_comparison", "2025-08")[0]
+        pres = comparison["presentation"]
+        self.assertIn("artists", pres)
+        movers = {m["name"]: m for m in pres["artists"]["movers"]}
+        self.assertEqual(movers["Synthetic Beta"]["status"], "up")
+        self.assertEqual(movers["Synthetic Beta"]["priorRank"], 2)
+        self.assertEqual(movers["Synthetic Beta"]["currentRank"], 2)
+
+    def test_dropped_artist_is_reported(self):
+        periods = [
+            full_month(
+                "2025-07",
+                20 * HOUR_MS,
+                artists=[("Synthetic Alpha", 12 * HOUR_MS), ("Synthetic Beta", 6 * HOUR_MS)],
+            ),
+            full_month(
+                "2025-08",
+                20 * HOUR_MS,
+                artists=[("Synthetic Alpha", 20 * HOUR_MS)],
+            ),
+        ]
+        data = insights.generate_insights(archive(periods))
+        pres = by_kind_period(data, "volume_comparison", "2025-08")[0]["presentation"]
+        movers = {m["name"]: m for m in pres["artists"]["movers"]}
+        self.assertEqual(movers["Synthetic Beta"]["status"], "dropped")
+        self.assertIsNone(movers["Synthetic Beta"]["currentRank"])
+        self.assertEqual(movers["Synthetic Beta"]["rankText"], "Left top 10")
+        self.assertEqual(movers["Synthetic Beta"]["shareText"], "30% → —")
+
+    def test_artist_mix_and_rank_presentations(self):
+        data = self.generate()
+        dominance = by_kind_period(data, "artist_dominance", "2025-03")[0]["presentation"]
+        self.assertEqual(dominance["visual"]["type"], "share")
+        self.assertTrue(dominance["artists"]["movers"])
+        self.assertTrue(all(m["status"] == "top" for m in dominance["artists"]["movers"]))
+        self.assertEqual(dominance["artists"]["movers"][0]["rankText"], "#1")
+
+        top_five = by_kind_period(data, "top_five_share", "2025-03")[0]["presentation"]
+        self.assertEqual(top_five["visual"]["type"], "share")
+        fractions = [segment["fraction"] for segment in top_five["visual"]["segments"]]
+        self.assertLessEqual(sum(fractions), 1.0001)
+        self.assertGreaterEqual(sum(fractions), 0.999)
+
+        rank = by_kind_period(data, "artist_rank_change", "2025-03")[0]["presentation"]
+        self.assertEqual(rank["visual"]["type"], "movement")
+        self.assertTrue(rank["visual"]["rows"])
+        self.assertTrue(rank["artists"]["movers"])
+        statuses = {m["name"]: m["status"] for m in rank["artists"]["movers"]}
+        self.assertEqual(statuses["Synthetic Beta"], "up")
+        self.assertEqual(statuses["Synthetic Alpha"], "down")
+        self.assertEqual(statuses["Synthetic Golf"], "new")
+
+    def test_all_steady_artists_are_reported_deterministically(self):
+        periods = [
+            full_month(
+                "2025-07",
+                20 * HOUR_MS,
+                artists=[("Synthetic Alpha", 10 * HOUR_MS), ("Synthetic Beta", 6 * HOUR_MS)],
+            ),
+            full_month(
+                "2025-08",
+                30 * HOUR_MS,
+                artists=[("Synthetic Alpha", 15 * HOUR_MS), ("Synthetic Beta", 9 * HOUR_MS)],
+            ),
+        ]
+        data = insights.generate_insights(archive(periods))
+        pres = by_kind_period(data, "volume_comparison", "2025-08")[0]["presentation"]
+        artists = pres["artists"]
+        self.assertEqual(artists["title"], "Top artists")
+        self.assertEqual([m["name"] for m in artists["movers"]], ["Synthetic Alpha", "Synthetic Beta"])
+        self.assertTrue(all(m["status"] == "steady" for m in artists["movers"]))
+
+    def test_presentation_is_additive_only(self):
+        # Ranking order and scores depend on legacy fields only; adding the
+        # presentation builder must not change candidate ordering.
+        data = self.generate()
+        scores = [row["score"] for row in data["insights"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        for row in data["insights"]:
+            self.assertEqual(row["id"], f"{row['kind']}:{row['period']}")
+            self.assertRegex(row["evidence"], r"\d")
+        again = insights.generate_insights(self.build_archive())
+        self.assertEqual(
+            [(r["id"], r["score"]) for r in data["insights"]],
+            [(r["id"], r["score"]) for r in again["insights"]],
+        )

@@ -184,7 +184,8 @@ final class InsightViewTests: XCTestCase {
                 XCTAssertLessThanOrEqual(card.frame.width, doc.frame.width)
                 XCTAssertGreaterThan(card.openButton.frame.minX, 0)
                 XCTAssertLessThan(card.openButton.frame.maxX, card.bounds.width)
-                XCTAssertGreaterThan(card.evidenceLabel.frame.height, 8)
+                XCTAssertGreaterThan(card.titleLabel.frame.height, 12)
+                XCTAssertGreaterThan(card.disclosureButton.frame.height, 8)
             }
             XCTAssertGreaterThan(view.cards.first!.frame.maxY, view.cards.last!.frame.maxY)
             XCTAssertGreaterThanOrEqual(view.cards.last!.frame.minY, 0)

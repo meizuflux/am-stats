@@ -72,6 +72,8 @@ KIND_PARAMS: dict[str, tuple[float, float]] = {
 
 SCORE_WEIGHTS = {"support": 0.30, "effect": 0.35, "novelty": 0.20, "diversity": 0.15}
 DIVERSITY_DECAY = 0.95
+PRESENTATION_VERSION = 1
+MAX_ARTIST_MOVERS = 5
 
 
 class ArchiveError(ValueError):
@@ -92,6 +94,7 @@ class Candidate:
     novelty: float
     diversity: float
     raw_score: float
+    presentation: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +166,499 @@ def clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
 
 def round6(value: float) -> float:
     return round(float(value), 6)
+
+
+# ---------------------------------------------------------------------------
+# Structured presentation payload (additive, optional for older readers)
+#
+# Every insight keeps its legacy `title`, `detail`, `evidence`, `score` and
+# `comparison` fields unchanged. `presentation` adds a human-facing layer:
+#   version     int, currently 1
+#   kicker      short category label
+#   statement   at-a-glance headline sentence
+#   context     period/filter context line
+#   delta       {text, direction: up|down|flat, caption}
+#   stat        {value, label, caption?}
+#   comparison  {unit, current:{label,value,valueText}, prior:{...}}
+#   metrics     up to 5 {label, value, caption?, deltaText?, direction?}
+#   visual      {type: comparison|bars|share|day_strip|movement, ...}
+#   drivers     1-3 factual plain-language observations
+#   artists     optional {title, subtitle, movers:[...], comparedCount, capped}
+# `artists` is only emitted for strict matched comparisons (equal day count
+# and prior retained cutoff == matched cutoff) or single-period ranked mixes.
+# All numbers in presentation are derived from archive fields only.
+
+
+def _compact_duration(milliseconds: float) -> str:
+    if milliseconds <= 0:
+        return "0m"
+    if milliseconds < 3_600_000:
+        return f"{max(1, int(round(milliseconds / 60_000)))}m"
+    hours = milliseconds / 3_600_000
+    if hours >= 10:
+        rounded = round(hours)
+        if abs(hours - rounded) < 0.05:
+            return f"{int(rounded)}h"
+    return f"{hours:.1f}h"
+
+
+def _share_text(share: float) -> str:
+    return format_pct(clamp(share), 0 if share >= 0.1 else 1)
+
+
+def _pct_change(current: float, prior: float) -> float | None:
+    if prior <= 0:
+        return None
+    return (current - prior) / prior * 100.0
+
+
+def _delta_payload(pct: float | None, caption: str | None = None, flat: float = 2.0) -> dict[str, Any] | None:
+    if pct is None:
+        return None
+    if abs(pct) < flat:
+        return {"text": "0%", "direction": "flat", "caption": caption}
+    return {"text": f"{pct:+.0f}%", "direction": "up" if pct > 0 else "down", "caption": caption}
+
+
+def _metric(
+    label: str,
+    value: str,
+    caption: str | None = None,
+    delta_text: str | None = None,
+    direction: str | None = None,
+) -> dict[str, Any]:
+    item: dict[str, Any] = {"label": label, "value": value}
+    if caption:
+        item["caption"] = caption
+    if delta_text is not None:
+        item["deltaText"] = delta_text
+        item["direction"] = direction or "flat"
+    return item
+
+
+def _comparison_pair(
+    unit: str,
+    current_label: str,
+    current_value: float,
+    current_text: str,
+    prior_label: str,
+    prior_value: float,
+    prior_text: str,
+) -> dict[str, Any]:
+    return {
+        "unit": unit,
+        "current": {
+            "label": current_label,
+            "value": round6(current_value),
+            "valueText": current_text,
+        },
+        "prior": {
+            "label": prior_label,
+            "value": round6(prior_value),
+            "valueText": prior_text,
+        },
+    }
+
+
+def _presentation(
+    *,
+    kicker: str,
+    statement: str,
+    context: str | None = None,
+    delta: dict[str, Any] | None = None,
+    stat: dict[str, Any] | None = None,
+    comparison: dict[str, Any] | None = None,
+    metrics: list[dict[str, Any]] | None = None,
+    visual: dict[str, Any] | None = None,
+    drivers: list[str] | None = None,
+    artists: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "version": PRESENTATION_VERSION,
+        "kicker": kicker,
+        "statement": statement,
+    }
+    if context:
+        payload["context"] = context
+    if delta:
+        payload["delta"] = delta
+    if stat:
+        payload["stat"] = stat
+    if comparison:
+        payload["comparison"] = comparison
+    if metrics:
+        payload["metrics"] = metrics[:5]
+    if visual:
+        payload["visual"] = visual
+    if drivers:
+        clean = [text for text in drivers if text]
+        if clean:
+            payload["drivers"] = clean[:3]
+    if artists and artists.get("movers"):
+        payload["artists"] = artists
+    return payload
+
+
+def _volume_metrics(
+    cur_ms: int,
+    prev_ms: int,
+    cur_plays: int,
+    prev_plays: int,
+    cur_active: int,
+    prev_active: int,
+) -> list[dict[str, Any]]:
+    time_pct = _pct_change(cur_ms, prev_ms)
+    active_pct = _pct_change(cur_active, prev_active)
+    plays_pct = _pct_change(cur_plays, prev_plays) if cur_plays > 0 and prev_plays > 0 else None
+    cur_day = cur_ms / cur_active
+    prev_day = prev_ms / prev_active
+    day_pct = _pct_change(cur_day, prev_day)
+
+    def delta(pct: float | None) -> tuple[str | None, str | None]:
+        if pct is None:
+            return None, None
+        payload = _delta_payload(pct)
+        assert payload is not None
+        return payload["text"], payload["direction"]
+
+    text, direction = delta(time_pct)
+    metrics = [_metric("Listening time", _compact_duration(cur_ms), f"vs {_compact_duration(prev_ms)} prior", text, direction)]
+    text, direction = delta(active_pct)
+    metrics.append(_metric("Active days", str(cur_active), f"vs {prev_active} prior", text, direction))
+    text, direction = delta(plays_pct)
+    metrics.append(_metric("Plays", f"{cur_plays:,}", f"vs {prev_plays:,} prior", text, direction))
+    text, direction = delta(day_pct)
+    metrics.append(
+        _metric("Per active day", _compact_duration(cur_day), f"vs {_compact_duration(prev_day)} prior", text, direction)
+    )
+    if cur_plays > 0 and prev_plays > 0:
+        cur_per_play = cur_ms / cur_plays
+        prev_per_play = prev_ms / prev_plays
+        text, direction = delta(_pct_change(cur_per_play, prev_per_play))
+        metrics.append(
+            _metric(
+                "Per play",
+                f"{cur_per_play / 60_000:.1f} min",
+                f"vs {prev_per_play / 60_000:.1f} min prior",
+                text,
+                direction,
+            )
+        )
+    return metrics
+
+
+def _volume_drivers(
+    cur_ms: int,
+    prev_ms: int,
+    cur_plays: int,
+    prev_plays: int,
+    cur_active: int,
+    prev_active: int,
+    window_days: int,
+    prior_window_days: int,
+) -> list[str]:
+    drivers: list[str] = []
+    if cur_active == prev_active:
+        drivers.append(f"Active days held even at {cur_active} across the matched {window_days}-day window.")
+    elif cur_active > prev_active:
+        drivers.append(
+            f"You were active on {cur_active} days, {cur_active - prev_active} more than the "
+            f"{prev_active} in the prior {'window' if prior_window_days == window_days else 'period'}."
+        )
+    else:
+        drivers.append(
+            f"You were active on {cur_active} days, {prev_active - cur_active} fewer than the "
+            f"{prev_active} in the prior {'window' if prior_window_days == window_days else 'period'}."
+        )
+    cur_day = cur_ms / cur_active
+    prev_day = prev_ms / prev_active
+    day_pct = _pct_change(cur_day, prev_day)
+    assert day_pct is not None
+    if abs(day_pct) < 2:
+        drivers.append(f"Time per active day was about flat at {_compact_duration(cur_day)}.")
+    else:
+        drivers.append(
+            f"Time per active day moved from {_compact_duration(prev_day)} to "
+            f"{_compact_duration(cur_day)} ({day_pct:+.0f}%)."
+        )
+    if cur_plays > 0 and prev_plays > 0:
+        cur_ppd = cur_plays / cur_active
+        prev_ppd = prev_plays / prev_active
+        cur_per_play = cur_ms / cur_plays
+        prev_per_play = prev_ms / prev_plays
+        ppd_pct = _pct_change(cur_ppd, prev_ppd)
+        play_pct = _pct_change(cur_per_play, prev_per_play)
+        assert ppd_pct is not None and play_pct is not None
+        play_clause = (
+            "stayed flat"
+            if abs(ppd_pct) < 2
+            else f"moved {ppd_pct:+.0f}%"
+        )
+        drivers.append(
+            f"Plays per active day {play_clause} at {cur_ppd:.1f} (prior {prev_ppd:.1f}), "
+            f"while average time per play moved from {prev_per_play / 60_000:.1f} to "
+            f"{cur_per_play / 60_000:.1f} minutes ({play_pct:+.0f}%)."
+        )
+    return drivers[:3]
+
+
+def _artist_entry_base(
+    name: str,
+    *,
+    status: str,
+    prior_rank: int | None,
+    current_rank: int | None,
+    prior_share: float | None,
+    current_share: float | None,
+    prior_ms: int | None,
+    current_ms: int | None,
+) -> dict[str, Any]:
+    if status == "top" and current_share is not None:
+        return {
+            "name": name,
+            "status": "top",
+            "priorRank": None,
+            "currentRank": current_rank,
+            "priorShare": None,
+            "currentShare": round6(clamp(current_share)),
+            "shareDeltaPct": 0.0,
+            "direction": "flat",
+            "rankText": f"#{current_rank}",
+            "shareText": _share_text(current_share),
+            "timeText": _compact_duration(current_ms or 0),
+            "deltaText": None,
+        }
+    if prior_share is not None and current_share is not None:
+        delta_pts = (current_share - prior_share) * 100.0
+        delta_text = f"{delta_pts:+.1f} pts" if abs(delta_pts) < 10 else f"{delta_pts:+.0f} pts"
+        share_direction = "flat" if abs(delta_pts) < 0.5 else ("up" if delta_pts > 0 else "down")
+        share_text = f"{_share_text(prior_share)} → {_share_text(current_share)}"
+    elif current_share is not None:
+        delta_pts = current_share * 100.0
+        delta_text = f"{_share_text(current_share)} new"
+        share_direction = "up"
+        share_text = f"— → {_share_text(current_share)}"
+    else:
+        delta_pts = -(prior_share or 0.0) * 100.0
+        delta_text = f"was {_share_text(prior_share or 0.0)}"
+        share_direction = "down"
+        share_text = f"{_share_text(prior_share or 0.0)} → —"
+    if prior_rank is not None and current_rank is not None:
+        if prior_rank == current_rank:
+            rank_text = f"#{current_rank}"
+        else:
+            rank_text = f"#{prior_rank} → #{current_rank}"
+    elif current_rank is not None:
+        rank_text = f"New in top {MAX_TOP}"
+    else:
+        rank_text = f"Left top {MAX_TOP}"
+    if prior_ms is not None and current_ms is not None:
+        time_text = f"{_compact_duration(prior_ms)} → {_compact_duration(current_ms)}"
+    elif current_ms is not None:
+        time_text = f"{_compact_duration(current_ms)}"
+    elif prior_ms is not None:
+        time_text = f"was {_compact_duration(prior_ms)}"
+    else:
+        time_text = ""
+    return {
+        "name": name,
+        "status": status,
+        "priorRank": prior_rank,
+        "currentRank": current_rank,
+        "priorShare": round6(clamp(prior_share)) if prior_share is not None else None,
+        "currentShare": round6(clamp(current_share)) if current_share is not None else None,
+        "shareDeltaPct": round6(delta_pts),
+        "direction": share_direction,
+        "rankText": rank_text,
+        "shareText": share_text,
+        "timeText": time_text,
+        "deltaText": delta_text,
+    }
+
+
+def _artist_mix(period: dict[str, Any], *, limit: int = 5, title: str = "Top artists") -> dict[str, Any] | None:
+    key = period["key"]
+    total = period.get("milliseconds", 0)
+    artists = _ranked(period, "artists")[:limit]
+    if not is_int(total) or total <= 0 or not artists:
+        return None
+    movers: list[dict[str, Any]] = []
+    for index, entry in enumerate(artists):
+        share = clamp(entry["milliseconds"] / total)
+        movers.append(
+            _artist_entry_base(
+                entry["name"],
+                status="top",
+                prior_rank=None,
+                current_rank=index + 1,
+                prior_share=None,
+                current_share=share,
+                prior_ms=None,
+                current_ms=entry["milliseconds"],
+            )
+        )
+    return {
+        "title": title,
+        "subtitle": f"{period_label(key)} · share of listening time",
+        "movers": movers,
+        "comparedCount": len(artists),
+        "capped": period.get("artistCount", 0) > len(_ranked(period, "artists")),
+    }
+
+
+def _artist_comparison(
+    period: dict[str, Any],
+    prior: dict[str, Any],
+    *,
+    window_days: int,
+    prior_window_days: int,
+    prior_cutoff: date,
+) -> dict[str, Any] | None:
+    """Strict matched-window artist movers. Returns None when not comparable."""
+    if window_days != prior_window_days:
+        return None
+    p_first, _ = _dates(period)
+    q_first, q_last = _dates(prior)
+    if prior_cutoff != q_last:
+        return None
+    if p_first != calendar_bounds(period["key"])[0] or q_first != calendar_bounds(prior["key"])[0]:
+        return None
+    cur_all = _ranked(period, "artists")
+    prev_all = _ranked(prior, "artists")
+    cur = cur_all[:MAX_TOP]
+    prev = prev_all[:MAX_TOP]
+    if not cur or not prev:
+        return None
+    cur_total = period.get("milliseconds", 0)
+    prev_total = prior.get("milliseconds", 0)
+    if not is_int(cur_total) or not is_int(prev_total) or cur_total <= 0 or prev_total <= 0:
+        return None
+    cur_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(cur)}
+    prev_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(prev)}
+    entries: list[tuple[tuple[float, float, str], dict[str, Any]]] = []
+    for name in sorted(set(cur_map) | set(prev_map)):
+        current = cur_map.get(name)
+        previous = prev_map.get(name)
+        cur_share = clamp(current[1] / cur_total) if current and current[1] > 0 else None
+        prev_share = clamp(previous[1] / prev_total) if previous and previous[1] > 0 else None
+        if cur_share is None and prev_share is None:
+            continue
+        if current and previous and cur_share is not None and prev_share is not None:
+            delta_pts = (cur_share - prev_share) * 100.0
+            rank_delta = abs(previous[0] - current[0])
+            if abs(delta_pts) < 0.5 and rank_delta == 0:
+                status = "steady"
+            elif delta_pts > 0 or (abs(delta_pts) < 0.5 and current[0] < previous[0]):
+                status = "up"
+            else:
+                status = "down"
+            sort_key = (-abs(delta_pts), -rank_delta, name)
+        elif current and cur_share is not None:
+            status = "new"
+            sort_key = (-cur_share * 100.0, -1.0, name)
+        else:
+            status = "dropped"
+            sort_key = (-(prev_share or 0.0) * 100.0, -1.0, name)
+        entry = _artist_entry_base(
+            name,
+            status=status,
+            prior_rank=previous[0] if previous else None,
+            current_rank=current[0] if current else None,
+            prior_share=prev_share,
+            current_share=cur_share,
+            prior_ms=previous[1] if previous else None,
+            current_ms=current[1] if current else None,
+        )
+        entries.append((sort_key, entry))
+    if not entries:
+        return None
+    entries.sort(key=lambda item: item[0])
+    changed = any(
+        entry["status"] != "steady" and (abs(entry["shareDeltaPct"]) >= 0.5 or entry["priorRank"] != entry["currentRank"])
+        for _, entry in entries
+    )
+    if changed:
+        movers = [entry for _, entry in entries[:MAX_ARTIST_MOVERS]]
+        title = "Artist movers"
+    else:
+        steady = sorted(
+            entries,
+            key=lambda item: (-(item[1]["currentShare"] or 0.0), item[1]["currentRank"] or MAX_TOP + 1, item[1]["name"]),
+        )
+        movers = [entry for _, entry in steady[:3]]
+        title = "Top artists"
+    return {
+        "title": title,
+        "subtitle": f"{period_label(prior['key'])} → {period_label(period['key'])} · matched {window_days}-day window",
+        "movers": movers,
+        "comparedCount": len(entries),
+        "capped": len(cur_all) < period.get("artistCount", 0)
+        or len(prev_all) < prior.get("artistCount", 0),
+    }
+
+
+def _artist_rank_entries(
+    period: dict[str, Any], prior: dict[str, Any]
+) -> dict[str, Any] | None:
+    cur_all = _ranked(period, "artists")
+    prev_all = _ranked(prior, "artists")
+    cur = cur_all[:MAX_TOP]
+    prev = prev_all[:MAX_TOP]
+    if not cur or not prev:
+        return None
+    cur_total = period.get("milliseconds", 0)
+    prev_total = prior.get("milliseconds", 0)
+    if not is_int(cur_total) or cur_total <= 0 or not is_int(prev_total) or prev_total <= 0:
+        return None
+    cur_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(cur)}
+    prev_map = {entry["name"]: (index + 1, entry["milliseconds"]) for index, entry in enumerate(prev)}
+    ranked_entries: list[tuple[tuple[float, int, str], dict[str, Any]]] = []
+    for name in sorted(set(cur_map) | set(prev_map)):
+        current = cur_map.get(name)
+        previous = prev_map.get(name)
+        cur_share = clamp(current[1] / cur_total) if current and current[1] > 0 else None
+        prev_share = clamp(previous[1] / prev_total) if previous and previous[1] > 0 else None
+        if cur_share is None and prev_share is None:
+            continue
+        if current and previous:
+            delta_pts = (cur_share - prev_share) * 100.0
+            if previous[0] == current[0] and abs(delta_pts) < 0.5:
+                status = "steady"
+            elif current[0] < previous[0] or delta_pts > 0:
+                status = "up"
+            else:
+                status = "down"
+            move = abs(previous[0] - current[0])
+            sort_key = (0.0, -float(move), -abs(delta_pts), name)
+        elif current:
+            status = "new"
+            sort_key = (1.0, -float(MAX_TOP), -abs((cur_share or 0.0) * 100.0), name)
+        else:
+            status = "dropped"
+            sort_key = (1.0, -float(MAX_TOP), -abs((prev_share or 0.0) * 100.0), name)
+        entry = _artist_entry_base(
+            name,
+            status=status,
+            prior_rank=previous[0] if previous else None,
+            current_rank=current[0] if current else None,
+            prior_share=prev_share,
+            current_share=cur_share,
+            prior_ms=previous[1] if previous else None,
+            current_ms=current[1] if current else None,
+        )
+        ranked_entries.append((sort_key, entry))
+    if not ranked_entries:
+        return None
+    ranked_entries.sort(key=lambda item: item[0])
+    movers = [entry for _, entry in ranked_entries[:MAX_ARTIST_MOVERS]]
+    return {
+        "title": "Artist rankings",
+        "subtitle": f"{period_label(prior['key'])} → {period_label(period['key'])} · top {MAX_TOP} by listening time",
+        "movers": movers,
+        "comparedCount": len(ranked_entries),
+        "capped": len(cur_all) < period.get("artistCount", 0)
+        or len(prev_all) < prior.get("artistCount", 0),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +853,7 @@ def _make_candidate(
     comparison: str | None,
     support: float,
     effect: float,
+    presentation: dict[str, Any] | None = None,
 ) -> Candidate:
     novelty, diversity = KIND_PARAMS[kind]
     support = round6(clamp(support))
@@ -383,6 +880,7 @@ def _make_candidate(
         novelty=novelty,
         diversity=diversity,
         raw_score=raw_score,
+        presentation=presentation,
     )
 
 
@@ -506,6 +1004,48 @@ def _volume_comparison(
         base_support(prev_ms, prev_active),
     ) * (0.7 + 0.3 * min(1.0, window_days / 14.0))
     effect = min(1.0, abs(change) / 0.5)
+    if direction == "flat":
+        statement = f"Listening time held about steady versus {q_label}" + (" so far" if partial_current else "")
+    elif direction == "up":
+        statement = f"Listening time rose {abs(pct):.0f}% versus {q_label}" + (" so far" if partial_current else "")
+    else:
+        statement = f"Listening time fell {abs(pct):.0f}% versus {q_label}" + (" so far" if partial_current else "")
+    window_text = (
+        f"matched {window_days}-day window"
+        if prior_window_days == window_days
+        else f"{window_days}-day window vs {prior_window_days}-day prior"
+    )
+    context = f"{p_label} vs {q_label} · {window_text}"
+    if partial_current:
+        context += " · in progress"
+    comparison = _comparison_pair(
+        "hours",
+        f"{p_label}{' so far' if partial_current else ''}",
+        cur_ms / 3_600_000,
+        _compact_duration(cur_ms),
+        f"{q_label} {'same stretch' if prior_window_days == window_days else 'matched cutoff'}",
+        prev_ms / 3_600_000,
+        _compact_duration(prev_ms),
+    )
+    presentation = _presentation(
+        kicker="Listening time",
+        statement=statement,
+        context=context,
+        delta=_delta_payload(pct, caption=f"vs {q_label}"),
+        comparison=comparison,
+        metrics=_volume_metrics(cur_ms, prev_ms, cur_plays, prev_plays, cur_active, prev_active),
+        visual={"type": "comparison"},
+        drivers=_volume_drivers(
+            cur_ms, prev_ms, cur_plays, prev_plays, cur_active, prev_active, window_days, prior_window_days
+        ),
+        artists=_artist_comparison(
+            period,
+            prior,
+            window_days=window_days,
+            prior_window_days=prior_window_days,
+            prior_cutoff=q_cutoff,
+        ),
+    )
     return _make_candidate(
         "volume_comparison",
         p_key,
@@ -515,6 +1055,7 @@ def _volume_comparison(
         q_key,
         support,
         effect,
+        presentation,
     )
 
 
@@ -559,6 +1100,55 @@ def _top_five_share(period: dict[str, Any]) -> Candidate | None:
         f"topEntries={count}; listedArtists={len(artists)}; artistCount={artist_count}; "
         f"topNames={top_names}"
     )
+    segments: list[dict[str, Any]] = []
+    for entry in top:
+        entry_share = clamp(entry["milliseconds"] / total)
+        segments.append(
+            {
+                "label": entry["name"],
+                "valueText": _share_text(entry_share),
+                "fraction": round6(entry_share),
+                "detail": _compact_duration(entry["milliseconds"]),
+            }
+        )
+    remainder = clamp(1.0 - share)
+    if remainder > 0.005:
+        segments.append(
+            {
+                "label": "Everyone else",
+                "valueText": _share_text(remainder),
+                "fraction": round6(remainder),
+                "detail": _compact_duration(max(0, total - top_ms)),
+                "emphasis": False,
+            }
+        )
+    lead = top[0]
+    lead_share = clamp(lead["milliseconds"] / total)
+    drivers = [
+        f"{lead['name']} alone supplied {_share_text(lead_share)} of your listening time.",
+        f"The top {count} artists together accounted for {format_duration(top_ms)} of {format_duration(total)} reported.",
+    ]
+    if count < 5:
+        drivers.append(f"Only {count} artists are retained for this period, so this covers all of them.")
+    presentation = _presentation(
+        kicker="Artist mix",
+        statement=f"Your top {count} artists took {format_pct(share, 0)} of listening time",
+        context=f"{label} · {count} of {len(artists)} retained artists",
+        stat={
+            "value": format_pct(share, 0),
+            "label": f"from your top {count} artists",
+            "caption": f"{format_duration(top_ms)} of {format_duration(total)}",
+        },
+        metrics=[
+            _metric("Top artist", _share_text(lead_share), lead["name"]),
+            _metric("Top 5 share", format_pct(share, 0), _compact_duration(top_ms)),
+            _metric("Listed artists", str(len(artists)), f"of {artist_count} counted"),
+            _metric("Total time", _compact_duration(total), label),
+        ],
+        visual={"type": "share", "caption": "Share of listening time", "segments": segments},
+        drivers=drivers,
+        artists=_artist_mix(period, limit=5, title="Top artists"),
+    )
     return _make_candidate(
         "top_five_share",
         key,
@@ -568,6 +1158,7 @@ def _top_five_share(period: dict[str, Any]) -> Candidate | None:
         None,
         base_support(total, period.get("activeDays", 0)),
         share,
+        presentation,
     )
 
 
@@ -604,6 +1195,44 @@ def _breadth(period: dict[str, Any]) -> Candidate | None:
     if song_rate > 0:
         effect_parts.append(min(1.0, song_rate / 15.0))
     effect = sum(effect_parts) / len(effect_parts)
+    presentation = _presentation(
+        kicker="Listening breadth",
+        statement=f"{artist_count} artists and {song_count} songs across {active_days} active days",
+        context=f"{label} · distinct counts per active day",
+        stat={
+            "value": f"{artist_rate:.1f}",
+            "label": "artists per active day",
+            "caption": f"{artist_count} artists over {active_days} days",
+        },
+        metrics=[
+            _metric("Artists", str(artist_count), f"over {active_days} active days"),
+            _metric("Songs", str(song_count), f"over {active_days} active days"),
+            _metric("Artists / day", f"{artist_rate:.1f}", "distinct per active day"),
+            _metric("Songs / day", f"{song_rate:.1f}", "distinct per active day"),
+        ],
+        visual={
+            "type": "bars",
+            "caption": "Distinct titles per active day",
+            "bars": [
+                {
+                    "label": "Artists per active day",
+                    "valueText": f"{artist_rate:.1f}",
+                    "fraction": round6(min(1.0, artist_rate / max(1.0, max(artist_rate, song_rate)))),
+                    "detail": f"{artist_count} distinct artists",
+                },
+                {
+                    "label": "Songs per active day",
+                    "valueText": f"{song_rate:.1f}",
+                    "fraction": round6(min(1.0, song_rate / max(1.0, max(artist_rate, song_rate)))),
+                    "detail": f"{song_count} distinct songs",
+                },
+            ],
+        },
+        drivers=[
+            f"You averaged {artist_rate:.1f} distinct artists and {song_rate:.1f} distinct songs for every active day in {label}.",
+            f"Across {active_days} active days you logged {format_duration(period.get('milliseconds', 0))} and {period.get('plays', 0)} plays.",
+        ],
+    )
     return _make_candidate(
         "breadth",
         key,
@@ -613,6 +1242,7 @@ def _breadth(period: dict[str, Any]) -> Candidate | None:
         None,
         base_support(period.get("milliseconds", 0), active_days),
         effect,
+        presentation,
     )
 
 
@@ -662,6 +1292,61 @@ def _rotation(period: dict[str, Any], prior: dict[str, Any]) -> Candidate | None
         base_support(prior.get("milliseconds", 0), prior.get("activeDays", 0)),
     ) * (0.6 + 0.4 * (n / MAX_TOP))
     effect = min(1.0, turnover / 0.5)
+    retired = n - retained
+    segments = []
+    if retained > 0:
+        segments.append(
+            {
+                "label": "Stayed in top list",
+                "valueText": f"{retained} of {n}",
+                "fraction": round6(retained / n),
+                "detail": "same songs",
+            }
+        )
+    if len(entered) > 0:
+        segments.append(
+            {
+                "label": "New to top list",
+                "valueText": f"{len(entered)} of {n}",
+                "fraction": round6(len(entered) / n),
+                "detail": "turned over",
+                "emphasis": True,
+            }
+        )
+    drivers = []
+    if entered:
+        listed = ", ".join(entered[:3])
+        drivers.append(f"New to the top {n} in {cur_label}: {listed}{'…' if len(entered) > 3 else ''}.")
+    else:
+        drivers.append(f"All {n} songs in your {cur_label} top list also appeared in the {prev_label} top list.")
+    if retired > 0:
+        drivers.append(f"{retired} of the prior top {n} songs fell out of the current list.")
+    drivers.append(f"Both {prev_label} and {cur_label} are complete calendar periods, so the fixed top {n} lists are comparable.")
+    presentation = _presentation(
+        kicker="Song rotation",
+        statement=(
+            f"All {n} top songs were new in {cur_label}"
+            if len(entered) == n
+            else (
+                f"Your top {n} songs held steady from {prev_label} to {cur_label}"
+                if len(entered) == 0
+                else f"{len(entered)} of your top {n} songs turned over in {cur_label}"
+            )
+        ),
+        context=f"{prev_label} → {cur_label} · top {n} songs by listening time",
+        stat={
+            "value": f"{len(entered)} of {n}",
+            "label": "top songs were newly in the list",
+            "caption": f"{format_pct(turnover, 0)} turnover vs {prev_label}",
+        },
+        metrics=[
+            _metric("New to top list", str(len(entered)), f"of top {n}"),
+            _metric("Stayed", str(retained), f"of top {n}"),
+            _metric("Turnover", format_pct(turnover, 0), f"{prev_label} → {cur_label}"),
+        ],
+        visual={"type": "share", "caption": f"Top {n} songs in {cur_label}", "segments": segments},
+        drivers=drivers,
+    )
     return _make_candidate(
         "rotation",
         period["key"],
@@ -671,6 +1356,7 @@ def _rotation(period: dict[str, Any], prior: dict[str, Any]) -> Candidate | None
         prior["key"],
         support,
         effect,
+        presentation,
     )
 
 
@@ -707,6 +1393,58 @@ def _artist_dominance(period: dict[str, Any]) -> Candidate | None:
         f"artistCount={period.get('artistCount', 0)}; listedArtists={len(artists)}; "
         f"tie={str(tie).lower()}"
     )
+    segments = [
+        {
+            "label": name,
+            "valueText": _share_text(share),
+            "fraction": round6(share),
+            "detail": _compact_duration(top_ms),
+            "emphasis": True,
+        }
+    ]
+    rest_share = clamp(1.0 - share)
+    if rest_share > 0.005:
+        segments.append(
+            {
+                "label": "Everyone else",
+                "valueText": _share_text(rest_share),
+                "fraction": round6(rest_share),
+                "detail": _compact_duration(max(0, total - top_ms)),
+            }
+        )
+    drivers = [
+        f"{name} logged {format_duration(top_ms)} across {period.get('activeDays', 0)} active days, {_share_text(share)} of the period total.",
+    ]
+    if len(artists) > 1:
+        runner = artists[1]
+        runner_share = clamp(runner["milliseconds"] / total)
+        gap_pts = (share - runner_share) * 100
+        drivers.append(
+            f"The next artist was {runner['name']} at {_share_text(runner_share)}, a {gap_pts:.1f}-point gap."
+        )
+    if tie:
+        drivers.append("The top spot is tied in listening time; alphabetical order picks the displayed artist.")
+    elif period.get("artistCount", 0) > len(artists):
+        drivers.append("The retained artist list is capped, while the share denominator is the full period total.")
+    presentation = _presentation(
+        kicker="Top artist",
+        statement=f"{name} was your top artist, taking {format_pct(share, 0)} of listening time",
+        context=f"{label} · share of reported listening time",
+        stat={
+            "value": format_pct(share, 0),
+            "label": "of listening time went to your top artist",
+            "caption": f"{name} · {format_duration(top_ms)}",
+        },
+        metrics=[
+            _metric("Top artist share", format_pct(share, 0), name),
+            _metric("Top artist time", _compact_duration(top_ms), "out of " + _compact_duration(total)),
+            _metric("Total time", _compact_duration(total), f"{period.get('activeDays', 0)} active days"),
+            _metric("Listed artists", str(len(artists)), f"of {period.get('artistCount', len(artists))} counted"),
+        ],
+        visual={"type": "share", "caption": "Share of listening time", "segments": segments},
+        drivers=drivers,
+        artists=_artist_mix(period, limit=4, title="Artist share"),
+    )
     return _make_candidate(
         "artist_dominance",
         key,
@@ -716,6 +1454,7 @@ def _artist_dominance(period: dict[str, Any]) -> Candidate | None:
         None,
         base_support(total, period.get("activeDays", 0)),
         share,
+        presentation,
     )
 
 
@@ -776,6 +1515,56 @@ def _artist_rank_change(period: dict[str, Any], prior: dict[str, Any]) -> Candid
         base_support(prior.get("milliseconds", 0), prior.get("activeDays", 0)),
     )
     effect = min(1.0, abs_delta / 5.0)
+    # Movement rows highlight the largest rank shifts in the top lists.
+    movement_rows: list[dict[str, Any]] = []
+    for _, _, mover_name, mover_old, mover_new in moves[:4]:
+        mover_entry = next(entry for entry in cur if entry["name"] == mover_name)
+        mover_prior = next(entry for entry in prev if entry["name"] == mover_name)
+        mover_share = clamp(mover_entry["milliseconds"] / total) if total > 0 else 0.0
+        mover_prior_share = clamp(mover_prior["milliseconds"] / prior.get("milliseconds", 0)) if prior.get("milliseconds", 0) > 0 else 0.0
+        movement_rows.append(
+            {
+                "label": mover_name,
+                "fromText": f"#{mover_old}",
+                "toText": f"#{mover_new}",
+                "direction": "up" if mover_new < mover_old else "down",
+                "detail": f"{_share_text(mover_prior_share)} → {_share_text(mover_share)} of listening time",
+            }
+        )
+    other_names = [m[2] for m in moves[1:3]]
+    drivers = [
+        f"{name} moved {abs_delta} place{'s' if abs_delta != 1 else ''} {'up' if new_rank < old_rank else 'down'} in your top {MAX_TOP} artists.",
+        f"{name} took {format_pct(share)} of {cur_label} listening time ({format_duration(cur_entry['milliseconds'])}).",
+    ]
+    if other_names:
+        drivers.append(f"Other shifts: {', '.join(other_names)} also moved at least {MIN_RANK_SHIFT} places.")
+    presentation = _presentation(
+        kicker="Artist momentum",
+        statement=f"{name} {'climbed' if new_rank < old_rank else 'slipped'} from #{old_rank} to #{new_rank} among your artists",
+        context=f"{prev_label} → {cur_label} · top {MAX_TOP} artist rankings",
+        stat={
+            "value": f"#{old_rank} → #{new_rank}",
+            "label": f"{name} in your top {MAX_TOP} artists",
+            "caption": f"{abs_delta} place{'s' if abs_delta != 1 else ''} {'up' if new_rank < old_rank else 'down'}",
+        },
+        delta={
+            "text": f"{abs_delta} place{'s' if abs_delta != 1 else ''}",
+            "direction": "up" if new_rank < old_rank else "down",
+            "caption": "in top artists",
+        },
+        metrics=[
+            _metric("Current rank", f"#{new_rank}", f"was #{old_rank} in {prev_label}"),
+            _metric("Share now", format_pct(share, 0), format_duration(cur_entry["milliseconds"])),
+            _metric("Rank change", f"{'+' if new_rank < old_rank else '-'}{abs_delta}", "places"),
+        ],
+        visual={
+            "type": "movement",
+            "caption": f"Biggest rank moves into {cur_label}",
+            "rows": movement_rows,
+        },
+        drivers=drivers,
+        artists=_artist_rank_entries(period, prior),
+    )
     return _make_candidate(
         "artist_rank_change",
         period["key"],
@@ -785,6 +1574,7 @@ def _artist_rank_change(period: dict[str, Any], prior: dict[str, Any]) -> Candid
         prior["key"],
         support,
         effect,
+        presentation,
     )
 
 
@@ -856,6 +1646,63 @@ def _peak_month(period: dict[str, Any]) -> Candidate | None:
     concentration = clamp((share - uniform) / max(1e-9, 1.0 - uniform))
     effect = 0.25 + 0.75 * concentration
     support = base_support(total, period.get("activeDays", 0)) * min(1.0, len(months) / 3.0)
+    bars: list[dict[str, Any]] = []
+    for index, month_key in enumerate(ranked[:3]):
+        month_share = clamp(by_month[month_key] / total)
+        bars.append(
+            {
+                "label": f"{period_label(month_key)}",
+                "valueText": _share_text(month_share),
+                "fraction": round6(by_month[month_key] / peak_ms),
+                "detail": f"{_compact_duration(by_month[month_key])} · {active_by_month.get(month_key, 0)} active days",
+                "emphasis": index == 0,
+            }
+        )
+    if daily_total > 0:
+        average_ms = daily_total / len(months)
+        bars.append(
+            {
+                "label": "Average month",
+                "valueText": _share_text(clamp(average_ms / total)),
+                "fraction": round6(clamp(average_ms / peak_ms)),
+                "detail": _compact_duration(average_ms),
+            }
+        )
+    drivers = [
+        f"{period_label(peak)} led with {format_duration(peak_ms)} across {active_by_month.get(peak, 0)} active days.",
+    ]
+    if len(ranked) > 1:
+        runner_up = ranked[1]
+        gap = (peak_ms - by_month[runner_up]) / 1_000 / 60
+        if tie:
+            drivers.append(f"{period_label(runner_up)} matched it in milliseconds; the earlier month is listed first.")
+        else:
+            drivers.append(
+                f"{period_label(runner_up)} came next at {_share_text(clamp(by_month[runner_up] / total))}, "
+                f"{gap:,.0f} minutes behind."
+            )
+    if partial:
+        drivers.append(f"Only {len(months)} months are retained so far, so this is not a full-year peak.")
+    elif len(months) < 12:
+        drivers.append(f"Daily rows cover {len(months)} of 12 months; unobserved months are not ranked.")
+    presentation = _presentation(
+        kicker="Peak month",
+        statement=f"{period_label(peak)} was your peak listening month in {label}",
+        context=f"{label} · {len(months)} observed months",
+        stat={
+            "value": format_pct(share, 0),
+            "label": "of the year's listening landed in one month",
+            "caption": f"{period_label(peak)} · {format_duration(peak_ms)}",
+        },
+        metrics=[
+            _metric("Peak month", period_label(peak), f"{_share_text(share)} of {label}"),
+            _metric("Peak month time", _compact_duration(peak_ms), f"{active_by_month.get(peak, 0)} active days"),
+            _metric("Months observed", str(len(months)), "with recorded daily rows"),
+            _metric("Period total", _compact_duration(total), label),
+        ],
+        visual={"type": "bars", "caption": "Top months by listening time", "bars": bars},
+        drivers=drivers,
+    )
     return _make_candidate(
         "peak_month",
         key,
@@ -865,6 +1712,7 @@ def _peak_month(period: dict[str, Any]) -> Candidate | None:
         None,
         support,
         effect,
+        presentation,
     )
 
 
@@ -899,6 +1747,55 @@ def _active_day_intensity(period: dict[str, Any]) -> Candidate | None:
         f"hoursPerActiveDay={hours_per_day:.3f}; plays={plays}; "
         f"playsPerActiveDay={plays_per_day:.3f}"
     )
+    rows = _daily_rows(period)
+    recent_active = [(day, row_ms) for day, row_ms, _ in rows if row_ms > 0][-14:]
+    days = []
+    if recent_active:
+        peak_row_ms = max(row_ms for _, row_ms in recent_active)
+        for day, row_ms in recent_active:
+            days.append(
+                {
+                    "label": str(day.day),
+                    "valueText": _compact_duration(row_ms),
+                    "fraction": round6(row_ms / peak_row_ms if peak_row_ms > 0 else 0.0),
+                    "emphasis": row_ms == peak_row_ms,
+                }
+            )
+    avg_play_min = (total / plays / 60_000) if plays > 0 else None
+    drivers = [
+        f"You logged {format_duration(total)} across {active_days} active days, averaging {hours_per_day:.1f} hours per active day.",
+        f"Plays averaged {plays_per_day:.1f} per active day"
+        + (f", about {avg_play_min:.1f} minutes per play." if avg_play_min is not None else "."),
+    ]
+    if recent_active:
+        drivers.append(f"The chart shows your {len(recent_active)} most recent active days with recorded daily rows.")
+    presentation = _presentation(
+        kicker="Daily intensity",
+        statement=f"You averaged {hours_per_day:.1f} hours on each active day in {label}",
+        context=f"{label} · active days as the denominator",
+        stat={
+            "value": f"{hours_per_day:.1f}h",
+            "label": "average listening per active day",
+            "caption": f"{active_days} active days · {format_duration(total)} total",
+        },
+        metrics=[
+            _metric("Per active day", f"{hours_per_day:.1f} h", f"over {active_days} active days"),
+            _metric("Plays / active day", f"{plays_per_day:.1f}", f"{plays:,} plays total"),
+            _metric("Per play", f"{avg_play_min:.1f} min" if avg_play_min is not None else "—", "average play length"),
+            _metric("Active days", str(active_days), f"of {len(_daily_rows(period))} with daily rows"),
+        ],
+        visual=(
+            {
+                "type": "day_strip",
+                "caption": "Recent active days",
+                "legend": "Daily listening time",
+                "days": days,
+            }
+            if days
+            else None
+        ),
+        drivers=drivers,
+    )
     return _make_candidate(
         "active_day_intensity",
         key,
@@ -908,6 +1805,7 @@ def _active_day_intensity(period: dict[str, Any]) -> Candidate | None:
         None,
         base_support(total, active_days),
         min(1.0, hours_per_day / 4.0),
+        presentation,
     )
 
 
@@ -953,6 +1851,73 @@ def _streak(period: dict[str, Any]) -> Candidate | None:
     )
     support = base_support(period.get("milliseconds", 0), period.get("activeDays", 0))
     support = min(1.0, support * (0.65 + 0.35 * min(1.0, streak_days / 5.0)))
+    active_days = period.get("activeDays", 0)
+    segments: list[dict[str, Any]] = []
+    if is_int(active_days) and active_days > 0 and streak_days <= active_days:
+        segments.append(
+            {
+                "label": "Inside longest streak",
+                "valueText": f"{streak_days} of {active_days} days",
+                "fraction": round6(streak_days / active_days),
+                "detail": f"{streak_days} consecutive active days",
+                "emphasis": True,
+            }
+        )
+        remaining = active_days - streak_days
+        if remaining > 0:
+            segments.append(
+                {
+                    "label": "Other active days",
+                    "valueText": f"{remaining} of {active_days} days",
+                    "fraction": round6(remaining / active_days),
+                    "detail": "not in the longest run",
+                }
+            )
+    elif is_int(active_days) and active_days > 0:
+        segments.append(
+            {
+                "label": "Longest streak",
+                "valueText": f"{streak_days} days",
+                "fraction": 1.0,
+                "emphasis": True,
+            }
+        )
+    if dates_valid:
+        streak_caption = f"{start.isoformat()} → {end.isoformat()}"
+    else:
+        streak_caption = f"in {label}"
+    drivers = []
+    if dates_valid:
+        drivers.append(f"The run lasted {streak_days} consecutive calendar days, from {start.isoformat()} to {end.isoformat()}.")
+    else:
+        drivers.append(f"The period records a longest run of {streak_days} consecutive active days.")
+    if is_int(active_days) and active_days > 0:
+        drivers.append(f"Streak days made up {_share_text(clamp(streak_days / active_days))} of the {active_days} active days in {label}.")
+    if touches_boundary:
+        drivers.append("The streak touches a period boundary, so it may continue beyond the retained window.")
+    elif dates_valid:
+        drivers.append("The streak sits inside the period boundaries.")
+    presentation = _presentation(
+        kicker="Listening streak",
+        statement=f"Your longest streak in {label} was {streak_days} consecutive days",
+        context=f"{label} · active days with any recorded listening",
+        stat={
+            "value": f"{streak_days} days",
+            "label": "longest active-day streak",
+            "caption": streak_caption,
+        },
+        metrics=[
+            _metric("Streak length", f"{streak_days} days", "consecutive active days"),
+            _metric("Active days", str(active_days) if is_int(active_days) else "—", f"in {label}"),
+            _metric("Coverage", _share_text(clamp(streak_days / active_days)) if is_int(active_days) and active_days > 0 else "—", "of active days in streak"),
+        ],
+        visual=(
+            {"type": "share", "caption": f"Active days in {label}", "segments": segments}
+            if segments
+            else None
+        ),
+        drivers=drivers,
+    )
     return _make_candidate(
         "streak",
         key,
@@ -962,6 +1927,7 @@ def _streak(period: dict[str, Any]) -> Candidate | None:
         None,
         support,
         min(1.0, streak_days / 14.0),
+        presentation,
     )
 
 
@@ -1033,6 +1999,57 @@ def _records(
                 current_ms, period.get("activeDays", 0)
             )
             effect = 0.55 + 0.45 * min(1.0, margin / 0.25 if best_ms > 0 else 1.0)
+            record_pct = margin * 100.0 if best_ms > 0 else None
+            record_drivers = [
+                (
+                    f"Your previous best was {format_duration(best_ms)} in {period_label(best_prior['key'])}."
+                    if best_ms > 0
+                    else f"No earlier complete {granularity} in the comparison window logged positive listening time."
+                ),
+                f"The comparison walks back through {prior_count} consecutive complete {granularity}s to {start_label}.",
+                f"{label} logged {format_duration(current_ms)} across {period.get('activeDays', 0)} active days.",
+            ]
+            record_metrics = [
+                _metric("This period", _compact_duration(current_ms), label),
+                _metric(
+                    "Previous best",
+                    _compact_duration(best_ms),
+                    f"{period_label(best_prior['key'])}",
+                    *(
+                        (_delta_payload(record_pct)["text"], _delta_payload(record_pct)["direction"])
+                        if record_pct is not None
+                        else (None, None)
+                    ),
+                ),
+                _metric("Active days", str(period.get("activeDays", 0)), f"in {label}"),
+                _metric("Plays", f"{period.get('plays', 0):,}", f"in {label}"),
+            ]
+            record_presentation = _presentation(
+                kicker="Volume record",
+                statement=(
+                    f"{label} was your highest-volume {granularity} since {start_label}"
+                    if best_ms > 0
+                    else f"{label} was the first complete {granularity} with listening since {start_label}"
+                ),
+                context=f"{label} vs previous best in {period_label(best_prior['key'])} · {prior_count} prior complete {granularity}s",
+                delta=(
+                    _delta_payload(record_pct, caption=f"vs {period_label(best_prior['key'])}")
+                    if record_pct is not None
+                    else None
+                ),
+                comparison=_comparison_pair(
+                    "hours",
+                    label,
+                    current_ms / 3_600_000,
+                    _compact_duration(current_ms),
+                    f"Previous best · {period_label(best_prior['key'])}",
+                    best_ms / 3_600_000,
+                    _compact_duration(best_ms),
+                ),
+                metrics=record_metrics,
+                visual={"type": "comparison"},
+                drivers=record_drivers,
+            )
             results.append(
                 _make_candidate(
                     "volume_record",
@@ -1043,6 +2060,7 @@ def _records(
                     best_prior["key"],
                     support,
                     effect,
+                    record_presentation,
                 )
             )
 
@@ -1080,6 +2098,37 @@ def _records(
             effect = 0.55 + 0.45 * min(
                 1.0, margin_days / max(1, best_streak) if best_streak > 0 else 1.0
             )
+            streak_drivers = [
+                f"Your previous best was {best_streak} consecutive days in {period_label(best_prior['key'])}.",
+                f"{label} reached {cur_streak} consecutive active days, a gain of {margin_days} day{'s' if margin_days != 1 else ''}.",
+                f"The comparison walks back through {prior_count} consecutive complete {granularity}s to {start_label}.",
+            ]
+            streak_presentation = _presentation(
+                kicker="Streak record",
+                statement=f"{label} set a {cur_streak}-day streak, the longest since {start_label}",
+                context=f"{label} vs previous best in {period_label(best_prior['key'])} · {prior_count} prior complete {granularity}s",
+                delta={
+                    "text": f"+{margin_days} day{'s' if margin_days != 1 else ''}",
+                    "direction": "up",
+                    "caption": f"vs {best_streak} in {period_label(best_prior['key'])}",
+                },
+                comparison=_comparison_pair(
+                    "days",
+                    label,
+                    float(cur_streak),
+                    f"{cur_streak} days",
+                    f"Previous best · {period_label(best_prior['key'])}",
+                    float(best_streak),
+                    f"{best_streak} days",
+                ),
+                metrics=[
+                    _metric("This streak", f"{cur_streak} days", "consecutive active days"),
+                    _metric("Previous best", f"{best_streak} days", period_label(best_prior["key"])),
+                    _metric("Gain", f"+{margin_days} day{'s' if margin_days != 1 else ''}", "over previous best"),
+                ],
+                visual={"type": "comparison"},
+                drivers=streak_drivers,
+            )
             results.append(
                 _make_candidate(
                     "streak_record",
@@ -1090,6 +2139,7 @@ def _records(
                     best_prior["key"],
                     support,
                     effect,
+                    streak_presentation,
                 )
             )
     return results
@@ -1183,6 +2233,53 @@ def _weekday_rhythm(period: dict[str, Any]) -> Candidate | None:
     )
     support = base_support(observed_ms, active_total) * min(1.0, observed_days / 10.0)
     effect = min(1.0, abs(shift) / 0.5)
+    weekday_days = []
+    max_weekday_ms = max(by_weekday.values()) if by_weekday else 0
+    for index in range(7):
+        value = by_weekday.get(index, 0)
+        weekday_days.append(
+            {
+                "label": day_names[index][:3],
+                "valueText": _compact_duration(value),
+                "fraction": round6((value / max_weekday_ms) if max_weekday_ms > 0 else 0.0),
+                "emphasis": index >= 5,
+                "tone": "weekend" if index >= 5 else "weekday",
+            }
+        )
+    heavier = "Weekends" if weekend_share >= weekday_share else "Weekdays"
+    drivers = [
+        f"Weekends carried {_share_text(weekend_share)} of listening time across {_share_text(weekend_active_share)} of active days.",
+        f"{peak_day} was your highest-volume day, with {format_duration(peak_ms)} ({_share_text(peak_share)} of observed daily listening).",
+    ]
+    if weekday_active > 0 and weekend_active > 0:
+        drivers.append(
+            f"{heavier} averaged {format_duration((weekend_ms if heavier == 'Weekends' else weekday_ms) / max(1, (weekend_active if heavier == 'Weekends' else weekday_active)))} per active day."
+        )
+    heavy_share = weekend_share if heavier == "Weekends" else weekday_share
+    heavy_active_share = weekend_active_share if heavier == "Weekends" else 1.0 - weekend_active_share
+    presentation = _presentation(
+        kicker="Weekly rhythm",
+        statement=f"{heavier} took {_share_text(max(weekend_share, weekday_share))} of your observed listening time",
+        context=f"{label} · {active_total} active days with daily rows",
+        stat={
+            "value": format_pct(heavy_share, 0),
+            "label": f"of observed listening time fell on {heavier.lower()}",
+            "caption": f"vs {format_pct(heavy_active_share, 0)} of active days on {heavier.lower()}",
+        },
+        metrics=[
+            _metric("Weekend time", _compact_duration(weekend_ms), f"{weekend_active} active days"),
+            _metric("Weekday time", _compact_duration(weekday_ms), f"{weekday_active} active days"),
+            _metric("Peak day", peak_day, f"{_compact_duration(peak_ms)} · {_share_text(peak_share)}"),
+            _metric("Observed span", str(observed_days), "days with daily rows"),
+        ],
+        visual={
+            "type": "day_strip",
+            "caption": "Listening by day of week",
+            "legend": "Amber bars are weekends",
+            "days": weekday_days,
+        },
+        drivers=drivers,
+    )
     return _make_candidate(
         "weekday_rhythm",
         key,
@@ -1192,6 +2289,7 @@ def _weekday_rhythm(period: dict[str, Any]) -> Candidate | None:
         None,
         support,
         effect,
+        presentation,
     )
 
 
@@ -1246,6 +2344,54 @@ def _daily_consistency(period: dict[str, Any]) -> Candidate | None:
     )
     support = base_support(observed_ms, len(active)) * min(1.0, len(active) / 10.0)
     effect = min(1.0, cv)
+    drivers = [
+        f"Active-day totals ranged from {format_duration(min_ms)} to {format_duration(max_ms)}, around a {format_duration(mean_ms)} average.",
+        f"Variation was {format_pct(cv)} of the average active day, classed as {descriptor}.",
+    ]
+    if is_int(reported_active) and reported_active != len(active):
+        drivers.append(f"Daily rows cover {len(active)} active days versus {reported_active} reported.")
+    presentation = _presentation(
+        kicker="Daily consistency",
+        statement=f"Daily listening was {descriptor} across {len(active)} active days in {label}",
+        context=f"{label} · spread of active-day totals",
+        stat={
+            "value": descriptor.capitalize(),
+            "label": "daily listening rhythm",
+            "caption": f"{format_pct(cv)} variation across {len(active)} active days",
+        },
+        metrics=[
+            _metric("Average day", _compact_duration(mean_ms), f"across {len(active)} active days"),
+            _metric("Lightest day", _compact_duration(min_ms), "lowest active-day total"),
+            _metric("Heaviest day", _compact_duration(max_ms), "highest active-day total"),
+            _metric("Variation", format_pct(cv, 0), descriptor),
+        ],
+        visual={
+            "type": "bars",
+            "caption": "Active-day range",
+            "bars": [
+                {
+                    "label": "Lightest day",
+                    "valueText": _compact_duration(min_ms),
+                    "fraction": round6(min_ms / max_ms if max_ms > 0 else 0.0),
+                    "detail": "minimum active-day total",
+                },
+                {
+                    "label": "Average day",
+                    "valueText": _compact_duration(mean_ms),
+                    "fraction": round6(mean_ms / max_ms if max_ms > 0 else 0.0),
+                    "detail": "mean active-day total",
+                    "emphasis": True,
+                },
+                {
+                    "label": "Heaviest day",
+                    "valueText": _compact_duration(max_ms),
+                    "fraction": 1.0 if max_ms > 0 else 0.0,
+                    "detail": "maximum active-day total",
+                },
+            ],
+        },
+        drivers=drivers,
+    )
     return _make_candidate(
         "daily_consistency",
         key,
@@ -1255,6 +2401,7 @@ def _daily_consistency(period: dict[str, Any]) -> Candidate | None:
         None,
         support,
         effect,
+        presentation,
     )
 
 
@@ -1344,6 +2491,48 @@ def _year_over_year(
         base_support(prev_ms, prev_active),
     ) * (0.7 + 0.3 * min(1.0, window_days / 14.0))
     effect = min(1.0, abs(change) / 0.5)
+    if direction == "flat":
+        statement = f"Listening time held about steady versus {q_label}" + (" so far" if partial_current else "")
+    elif direction == "up":
+        statement = f"Listening time rose {abs(pct):.0f}% versus {q_label}" + (" so far" if partial_current else "")
+    else:
+        statement = f"Listening time fell {abs(pct):.0f}% versus {q_label}" + (" so far" if partial_current else "")
+    window_text = (
+        f"matched {window_days}-day window"
+        if prior_window_days == window_days
+        else f"{window_days}-day window vs {prior_window_days}-day prior"
+    )
+    context = f"{p_label} vs {q_label} · {window_text}"
+    if partial_current:
+        context += " · in progress"
+    comparison = _comparison_pair(
+        "hours",
+        f"{p_label}{' so far' if partial_current else ''}",
+        cur_ms / 3_600_000,
+        _compact_duration(cur_ms),
+        f"{q_label} {'same stretch' if prior_window_days == window_days else 'matched cutoff'}",
+        prev_ms / 3_600_000,
+        _compact_duration(prev_ms),
+    )
+    presentation = _presentation(
+        kicker="Year over year",
+        statement=statement,
+        context=context,
+        delta=_delta_payload(pct, caption=f"vs {q_label}"),
+        comparison=comparison,
+        metrics=_volume_metrics(cur_ms, prev_ms, cur_plays, prev_plays, cur_active, prev_active),
+        visual={"type": "comparison"},
+        drivers=_volume_drivers(
+            cur_ms, prev_ms, cur_plays, prev_plays, cur_active, prev_active, window_days, prior_window_days
+        ),
+        artists=_artist_comparison(
+            period,
+            prior,
+            window_days=window_days,
+            prior_window_days=prior_window_days,
+            prior_cutoff=q_cutoff,
+        ),
+    )
     return _make_candidate(
         "year_over_year",
         p_key,
@@ -1353,6 +2542,7 @@ def _year_over_year(
         q_key,
         support,
         effect,
+        presentation,
     )
 
 
@@ -1474,6 +2664,7 @@ def generate_insights(archive: dict[str, Any]) -> dict[str, Any]:
                 "evidence": candidate.evidence,
                 "score": score,
                 "comparison": candidate.comparison,
+                "presentation": candidate.presentation,
             }
         )
     insights.sort(key=lambda row: (-row["score"], row["id"]))
