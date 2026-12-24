@@ -11,7 +11,7 @@ import heapq
 import math
 from collections import Counter, defaultdict
 
-from ml_contract import Listen, Ranker
+from ml_contract import Listen
 
 _DAY_MS = 86_400_000
 
@@ -28,14 +28,14 @@ class Popularity:
     """Rank training tracks by play frequency."""
 
     def __init__(self) -> None:
-        self._scores: dict[str, float] = {}
+        self._ranking: list[str] = []
 
     def fit(self, train: list[Listen]) -> None:
         counts = Counter(listen.track for listen in train)
-        self._scores = {track: float(count) for track, count in counts.items()}
+        self._ranking = _ranked(dict(counts), len(counts))
 
     def recommend(self, prefix: list[Listen], *, k: int) -> list[str]:
-        return _ranked(self._scores, k)
+        return self._ranking[:max(0, k)]
 
 
 class Recency:
@@ -49,21 +49,21 @@ class Recency:
         if half_life_ms <= 0:
             raise ValueError("half_life_ms must be positive")
         self._half_life_ms = half_life_ms
-        self._scores: dict[str, float] = {}
+        self._ranking: list[str] = []
 
     def fit(self, train: list[Listen]) -> None:
         if not train:
-            self._scores = {}
+            self._ranking = []
             return
         reference_ms = max(listen.start_ms for listen in train)
         scores: dict[str, float] = defaultdict(float)
         for listen in train:
             age_ms = reference_ms - listen.start_ms
             scores[listen.track] += math.exp2(-age_ms / self._half_life_ms)
-        self._scores = dict(scores)
+        self._ranking = _ranked(scores, len(scores))
 
     def recommend(self, prefix: list[Listen], *, k: int) -> list[str]:
-        return _ranked(self._scores, k)
+        return self._ranking[:max(0, k)]
 
 
 class SessionKNN:
@@ -92,7 +92,7 @@ class SessionKNN:
         self._postings = {}
         self._popularity.fit(train)
         self._fallback = self._popularity.recommend([], k=len(train))
-        grouped: dict[int, list[Listen]] = defaultdict(list)
+        grouped: dict[int, list[tuple[int, int, int, str]]] = defaultdict(list)
         for index, listen in enumerate(train):
             grouped[listen.session].append((listen.start_ms, listen.end_ms, index, listen.track))
         postings: dict[str, list[int]] = defaultdict(list)
