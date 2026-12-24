@@ -61,7 +61,15 @@ final class EraReadoutView: NSView {
 
 /// Responsive flat grid for readouts or key/value rows. No boxes, just spacing.
 final class EraResponsiveGridView: NSView {
+    private struct ItemConstraints {
+        let leading: NSLayoutConstraint
+        let top: NSLayoutConstraint
+        let width: NSLayoutConstraint
+        let height: NSLayoutConstraint
+    }
+
     private var items: [NSView] = []
+    private var itemConstraints: [ItemConstraints] = []
     private let maxColumns: Int
     private let minColumnWidth: CGFloat
     private let hSpacing: CGFloat
@@ -85,9 +93,24 @@ final class EraResponsiveGridView: NSView {
         if views.count == items.count, zip(views, items).allSatisfy({ $0 === $1 }) { return }
         for existing in items { existing.removeFromSuperview() }
         items = views
+        itemConstraints = []
         for view in views {
-            view.translatesAutoresizingMaskIntoConstraints = true
+            view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
+            let leading = view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 0)
+            let top = view.topAnchor.constraint(equalTo: topAnchor, constant: 0)
+            let width = view.widthAnchor.constraint(equalToConstant: 0)
+            let height = view.heightAnchor.constraint(equalToConstant: 24)
+            // Frame placement is driven by layoutItems(forWidth:). Keep the
+            // placement constraints below required so a zero-size initial
+            // pass never conflicts with the item's own content constraints.
+            for constraint in [leading, top, width] {
+                constraint.priority = NSLayoutConstraint.Priority(999)
+                constraint.isActive = true
+            }
+            height.priority = NSLayoutConstraint.Priority(250)
+            height.isActive = true
+            itemConstraints.append(ItemConstraints(leading: leading, top: top, width: width, height: height))
         }
         needsLayout = true
         if bounds.width > 0 { layoutItems(forWidth: bounds.width) }
@@ -129,6 +152,9 @@ final class EraResponsiveGridView: NSView {
                 let idx = row * effectiveCols + col
                 guard idx < items.count else { continue }
                 let item = items[idx]
+                let constraints = itemConstraints[idx]
+                constraints.width.constant = colW
+                constraints.height.isActive = false
                 item.frame = NSRect(x: CGFloat(col) * (colW + hSpacing), y: y, width: colW, height: 24)
                 rowH = max(rowH, ceil(item.fittingSize.height))
             }
@@ -136,7 +162,16 @@ final class EraResponsiveGridView: NSView {
             for col in 0..<effectiveCols {
                 let idx = row * effectiveCols + col
                 guard idx < items.count else { continue }
-                items[idx].frame = NSRect(x: CGFloat(col) * (colW + hSpacing), y: y, width: colW, height: rowH)
+                let item = items[idx]
+                let constraints = itemConstraints[idx]
+                let frame = NSRect(x: CGFloat(col) * (colW + hSpacing), y: y, width: colW, height: rowH)
+                item.frame = frame
+                constraints.leading.constant = frame.minX
+                constraints.top.constant = frame.minY
+                constraints.width.constant = frame.width
+                constraints.height.constant = frame.height
+                constraints.height.priority = NSLayoutConstraint.Priority(999)
+                constraints.height.isActive = true
             }
             y += rowH + (row < rows - 1 ? vSpacing : 0)
         }
@@ -224,6 +259,13 @@ final class EraFlowView: NSView {
 /// Two columns at wide widths, stacked at narrow widths, with an optional
 /// hairline divider. Uses fitting heights so wrapping text never clips.
 final class EraColumnsView: NSView {
+    private struct ChildConstraints {
+        let leading: NSLayoutConstraint
+        let top: NSLayoutConstraint
+        let width: NSLayoutConstraint?
+        let height: NSLayoutConstraint
+    }
+
     private let left: NSView
     private let right: NSView
     private let rule = HairlineView(axis: .vertical, color: EraPalette.hairline)
@@ -231,6 +273,9 @@ final class EraColumnsView: NSView {
     private let gap: CGFloat
     private let showsDivider: Bool
     private var cachedHeight: CGFloat = 0
+    private var leftConstraints: ChildConstraints!
+    private var rightConstraints: ChildConstraints!
+    private var ruleConstraints: ChildConstraints!
 
     override var isFlipped: Bool { true }
 
@@ -242,24 +287,61 @@ final class EraColumnsView: NSView {
         self.showsDivider = showsDivider
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        // Columns are frame-managed by this container; disable Auto Layout ownership.
-        left.translatesAutoresizingMaskIntoConstraints = true
-        right.translatesAutoresizingMaskIntoConstraints = true
-        rule.translatesAutoresizingMaskIntoConstraints = true
+        left.translatesAutoresizingMaskIntoConstraints = false
+        right.translatesAutoresizingMaskIntoConstraints = false
+        rule.translatesAutoresizingMaskIntoConstraints = false
         addSubview(left)
         addSubview(rule)
         addSubview(right)
+        leftConstraints = pin(left)
+        rightConstraints = pin(right)
+        ruleConstraints = pin(rule, fixedWidth: true)
+        rule.isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private func pin(_ child: NSView, fixedWidth: Bool = false) -> ChildConstraints {
+        let leading = child.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 0)
+        let top = child.topAnchor.constraint(equalTo: topAnchor, constant: 0)
+        let width: NSLayoutConstraint? = fixedWidth ? nil : child.widthAnchor.constraint(equalToConstant: 0)
+        let height = child.heightAnchor.constraint(equalToConstant: 0)
+        var active = [leading, top, height]
+        if let width { active.append(width) }
+        // Frames are assigned in layout(). These constraints mirror those
+        // frames below required priority so an initial zero-size pass cannot
+        // conflict with the child's own content constraints.
+        for constraint in active {
+            constraint.priority = NSLayoutConstraint.Priority(999)
+            constraint.isActive = true
+        }
+        height.priority = NSLayoutConstraint.Priority(250)
+        return ChildConstraints(leading: leading, top: top, width: width, height: height)
+    }
+
+    private func place(_ view: NSView, constraints: ChildConstraints?, frame: NSRect) {
+        view.frame = frame
+        guard let constraints else { return }
+        constraints.leading.constant = frame.minX
+        constraints.top.constant = frame.minY
+        constraints.width?.constant = frame.width
+        constraints.height.constant = frame.height
+        constraints.height.priority = NSLayoutConstraint.Priority(999)
+        constraints.height.isActive = true
+    }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: cachedHeight)
     }
 
     /// Resolves a wrapping stack's real height at a fixed column width.
-    private func measuredHeight(of view: NSView, width: CGFloat) -> CGFloat {
-        view.frame = NSRect(x: 0, y: 0, width: width, height: max(view.frame.height, 20))
+    private func measuredHeight(of view: NSView, constraints: ChildConstraints?, width: CGFloat) -> CGFloat {
+        let provisionalHeight = max(view.frame.height, 20)
+        constraints?.leading.constant = 0
+        constraints?.top.constant = 0
+        constraints?.width?.constant = width
+        constraints?.height.isActive = false
+        view.frame = NSRect(x: 0, y: 0, width: width, height: provisionalHeight)
         view.needsLayout = true
         view.layoutSubtreeIfNeeded()
         let fitted = view.fittingSize.height
@@ -285,29 +367,29 @@ final class EraColumnsView: NSView {
         let newHeight: CGFloat
         if showLeft && showRight && bounds.width >= threshold {
             let colW = (bounds.width - gap) / 2
-            let lh = measuredHeight(of: left, width: colW)
-            let rh = measuredHeight(of: right, width: colW)
-            left.frame = NSRect(x: 0, y: 0, width: colW, height: lh)
-            right.frame = NSRect(x: colW + gap, y: 0, width: colW, height: rh)
+            let lh = measuredHeight(of: left, constraints: leftConstraints, width: colW)
+            let rh = measuredHeight(of: right, constraints: rightConstraints, width: colW)
+            place(left, constraints: leftConstraints, frame: NSRect(x: 0, y: 0, width: colW, height: lh))
+            place(right, constraints: rightConstraints, frame: NSRect(x: colW + gap, y: 0, width: colW, height: rh))
             left.layoutSubtreeIfNeeded()
             right.layoutSubtreeIfNeeded()
             if showsDivider {
                 rule.isHidden = false
-                rule.frame = NSRect(x: colW + gap / 2, y: 2, width: 1, height: max(12, max(lh, rh) - 4))
+                place(rule, constraints: ruleConstraints, frame: NSRect(x: colW + gap / 2, y: 2, width: 1, height: max(12, max(lh, rh) - 4)))
             }
             newHeight = max(lh, rh)
         } else {
             var y: CGFloat = 0
             if showLeft {
-                let lh = measuredHeight(of: left, width: bounds.width)
-                left.frame = NSRect(x: 0, y: y, width: bounds.width, height: lh)
+                let lh = measuredHeight(of: left, constraints: leftConstraints, width: bounds.width)
+                place(left, constraints: leftConstraints, frame: NSRect(x: 0, y: y, width: bounds.width, height: lh))
                 left.layoutSubtreeIfNeeded()
                 y += lh
                 if showRight { y += gap * 0.72 }
             }
             if showRight {
-                let rh = measuredHeight(of: right, width: bounds.width)
-                right.frame = NSRect(x: 0, y: y, width: bounds.width, height: rh)
+                let rh = measuredHeight(of: right, constraints: rightConstraints, width: bounds.width)
+                place(right, constraints: rightConstraints, frame: NSRect(x: 0, y: y, width: bounds.width, height: rh))
                 right.layoutSubtreeIfNeeded()
                 y += rh
             }
@@ -566,7 +648,7 @@ final class EraDriverColumnView: NSView {
         footerLabel = eraLabel("", font: EraType.text(12, .regular), color: EraPalette.ashDim, lines: 0, breakMode: .byWordWrapping)
         emptyLabel = eraLabel("", font: EraType.text(13, .regular), color: EraPalette.ash, lines: 0, breakMode: .byWordWrapping)
         super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = true
+        translatesAutoresizingMaskIntoConstraints = false
 
         let titleLabel = eraLabel(title, font: EraType.text(14, .semibold), color: EraPalette.paper)
         rowsStack.orientation = .vertical
@@ -976,7 +1058,7 @@ final class EraDetailView: NSView {
         mixLeftStack.orientation = .vertical
         mixLeftStack.alignment = .leading
         mixLeftStack.spacing = 20
-        mixLeftStack.translatesAutoresizingMaskIntoConstraints = true
+        mixLeftStack.translatesAutoresizingMaskIntoConstraints = false
         mixLeftStack.addArrangedSubview(artistMixRow)
         mixLeftStack.addArrangedSubview(genreMixRow)
         artistMixRow.widthAnchor.constraint(equalTo: mixLeftStack.widthAnchor).isActive = true
@@ -985,7 +1067,7 @@ final class EraDetailView: NSView {
         mixRightStack.orientation = .vertical
         mixRightStack.alignment = .leading
         mixRightStack.spacing = 20
-        mixRightStack.translatesAutoresizingMaskIntoConstraints = true
+        mixRightStack.translatesAutoresizingMaskIntoConstraints = false
         mixRightStack.addArrangedSubview(unknownArtistRow)
         mixRightStack.addArrangedSubview(unknownGenreRow)
         mixRightStack.addArrangedSubview(mixNotesLabel)
@@ -1359,7 +1441,9 @@ final class EraCoverageSectionView: NSView {
             exploratoryLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         let fill = stack.widthAnchor.constraint(equalTo: widthAnchor)
-        fill.priority = .defaultHigh
+        // Below NSLayoutPriorityWindowSizeStayPut so the 760pt reading cap
+        // can never pull a wider window narrower when Eras is selected.
+        fill.priority = NSLayoutConstraint.Priority(499)
         fill.isActive = true
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
