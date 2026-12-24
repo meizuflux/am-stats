@@ -82,8 +82,14 @@ final class DashboardWindow: NSWindow {
 
 // MARK: - Window controller
 
-final class DashboardWindowController: NSWindowController {
+final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let store: DashboardStore
+    let sessionStore: SessionStateStore
+    private let settings: AppSettings
+    private var restoredSession: SessionState?
+    private var didBuildDashboard = false
+    private var isRestoringSession = false
+    private var lastWindowFrameSave = Date.distantPast
     /// Overview's own range and artist filter survive switching into Explore
     /// sections (Insights, Replay, Statistics, Discovery) and period contexts
     /// (Years / Listening eras). Only an explicit Reset / ⌘0 clears them.
@@ -193,8 +199,16 @@ final class DashboardWindowController: NSWindowController {
     private let scrollView = NSScrollView()
     private let scrollDocument = FlippedView()
 
-    init(store: DashboardStore) {
+    init(
+        store: DashboardStore,
+        sessionStore: SessionStateStore = .shared,
+        settings: AppSettings = .shared
+    ) {
         self.store = store
+        self.sessionStore = sessionStore
+        self.settings = settings
+        let savedSession = sessionStore.load()
+        self.restoredSession = savedSession
 
         let window = DashboardWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1140, height: 854),
@@ -219,6 +233,14 @@ final class DashboardWindowController: NSWindowController {
         window.center()
 
         super.init(window: window)
+
+        if let savedFrame = savedSession?.windowFrame {
+            let clamped = SessionFrameClamp.resolve(
+                saved: savedFrame,
+                visibleFrames: NSScreen.screens.map(\.visibleFrame)
+            )
+            window.setFrame(clamped, display: false)
+        }
 
         overviewRange = store.selectedRange
         overviewArtistIndex = store.selectedArtistIndex
@@ -245,6 +267,8 @@ final class DashboardWindowController: NSWindowController {
             buildErrorUI(message: error)
         } else {
             buildDashboardUI()
+            didBuildDashboard = true
+            restoreSessionState()
             render(store.snapshot)
             startBackgroundPreloads()
         }
@@ -260,8 +284,146 @@ final class DashboardWindowController: NSWindowController {
             name: .appearanceDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appWillTerminate(_:)),
+            name: NSApplication.willTerminateNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidResignActive(_:)),
+            name: NSApplication.didResignActiveNotification,
+            object: nil
+        )
+        if didBuildDashboard {
+            window.delegate = self
+        }
         AppearanceSupport.installRelay(on: window)
         refreshAppearance()
+    }
+
+    @objc private func appWillTerminate(_ notification: Notification) {
+        saveSessionState()
+    }
+
+    @objc private func appDidResignActive(_ notification: Notification) {
+        saveSessionState()
+    }
+
+    // MARK: - Session state persistence
+
+    private func restoreSessionState() {
+        guard let state = restoredSession else {
+            if settings.startWithSidebarCollapsed {
+                navigation.setSidebarCollapsed(true, animated: false)
+            }
+            return
+        }
+        isRestoringSession = true
+        defer { isRestoringSession = false }
+
+        if let range = state.resolvedRange {
+            overviewRange = range
+            if state.overviewPeriod == nil {
+                _ = store.setRange(range)
+            }
+        }
+        if let section = state.resolvedSection, section != .overview {
+            let available: Bool
+            switch section {
+            case .years:
+                available = !ListeningPeriod.years(in: store).isEmpty
+            case .eras:
+                available = !ListeningPeriod.eras(in: store).isEmpty
+            default:
+                available = true
+            }
+            if available {
+                navigation.select(section)
+            }
+        }
+        if let savedPeriod = state.overviewPeriod, let period = resolvePeriod(savedPeriod) {
+            let expectedSection: HistorySection = period.kind == .year ? .years : .eras
+            if currentSection == expectedSection {
+                store.selectPeriod(period)
+            }
+        }
+        if let collapsed = state.sidebarCollapsed {
+            navigation.setSidebarCollapsed(collapsed, animated: false)
+        } else if settings.startWithSidebarCollapsed {
+            navigation.setSidebarCollapsed(true, animated: false)
+        }
+    }
+
+    private func resolvePeriod(_ saved: SessionState.Period) -> ListeningPeriod? {
+        let periods: [ListeningPeriod]
+        switch saved.kind {
+        case "year":
+            periods = ListeningPeriod.years(in: store)
+        case "era":
+            periods = ListeningPeriod.eras(in: store)
+        default:
+            return nil
+        }
+        return periods.first {
+            let kind = $0.kind == .year ? "year" : "era"
+            return kind == saved.kind
+                && $0.days.lowerBound == saved.lowerDay
+                && $0.days.upperBound == saved.upperDay
+        }
+    }
+
+    /// Snapshots the current dashboard UI state. Returns nil before the
+    /// dashboard UI exists (for example an error-only window).
+    func currentSessionState() -> SessionState? {
+        guard didBuildDashboard else { return nil }
+        if currentSection == .overview, store.period == nil {
+            overviewRange = store.selectedRange
+        }
+        let frame = window.map { SessionState.Frame(rect: $0.frame) }
+        var period: SessionState.Period?
+        if let active = store.period, currentSection == .years || currentSection == .eras || currentSection == .overview {
+            period = SessionState.Period(
+                kind: active.kind == .year ? "year" : "era",
+                lowerDay: active.days.lowerBound,
+                upperDay: active.days.upperBound
+            )
+        }
+        return SessionState(
+            windowFrame: frame,
+            section: currentSection.rawValue,
+            sidebarCollapsed: navigation.isSidebarCollapsed,
+            overviewRange: overviewRange.rawValue,
+            overviewPeriod: period
+        ).sanitized()
+    }
+
+    /// Writes the current UI state immediately. Called on termination,
+    /// deactivation, section/range/sidebar changes, and window close.
+    func saveSessionState() {
+        guard !isRestoringSession else { return }
+        guard let state = currentSessionState() else { return }
+        sessionStore.save(state)
+    }
+
+    private func persistFrameIfThrottled() {
+        let now = Date()
+        guard now.timeIntervalSince(lastWindowFrameSave) >= 0.4 else { return }
+        lastWindowFrameSave = now
+        saveSessionState()
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        persistFrameIfThrottled()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        persistFrameIfThrottled()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        saveSessionState()
     }
 
     @objc private func appearanceDidChange(_ notification: Notification) {
@@ -335,6 +497,7 @@ final class DashboardWindowController: NSWindowController {
         }
         captureOverviewContextIfNeeded()
         render(store.snapshot)
+        saveSessionState()
     }
 
     func toggleArtist(index: Int) {
@@ -367,6 +530,7 @@ final class DashboardWindowController: NSWindowController {
         }
         if !storeChanged && !hadDay && wasOverview { return }
         render(store.snapshot)
+        saveSessionState()
     }
 
     // MARK: - Overview context preservation
@@ -489,6 +653,7 @@ final class DashboardWindowController: NSWindowController {
             setRange(range)
         } else {
             store.setRange(range)
+            saveSessionState()
         }
     }
 
@@ -632,6 +797,7 @@ final class DashboardWindowController: NSWindowController {
                 self.restoreOverviewContext()
             }
             self.render(self.store.snapshot)
+            self.saveSessionState()
             self.scrollDocument.scroll(.zero)
         }
         navigation.onArtist = { [weak self] index in
@@ -641,6 +807,9 @@ final class DashboardWindowController: NSWindowController {
         }
         navigation.onSection = { [weak self] section in
             self?.show(section: section)
+        }
+        navigation.onSidebarCollapsedChanged = { [weak self] _ in
+            self?.saveSessionState()
         }
 
         // Top utility bar for dashboard sections
@@ -1322,6 +1491,9 @@ final class DashboardWindowController: NSWindowController {
         case .library:
             loadLibraryView()
             if sectionChanged { reveal(libraryHost) } else { Motion.settle(libraryHost) }
+        }
+        if sectionChanged {
+            saveSessionState()
         }
     }
 

@@ -59,6 +59,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         true
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        windowController?.saveSessionState()
+    }
+
     @objc private func appSettingsDidChange(_ notification: Notification) {
         guard options.appearance == nil,
               let changed = notification.object as? AppSettings, changed === AppSettings.shared else { return }
@@ -175,9 +179,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         controller.resetMenuItem = resetMenuItem
         windowController = controller
         controller.showWindow(nil)
-        if settings.startWithSidebarCollapsed {
-            controller.navigation.setSidebarCollapsed(true, animated: false)
-        }
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         refreshRecentMenu()
