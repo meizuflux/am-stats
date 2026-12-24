@@ -154,7 +154,15 @@ final class LiquidGlassSurfaceView: NSView {
     }
 
     /// Backdrops never intercept mouse events; controls and rows above them handle input.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// Subviews added on top of the glass chrome (for example the utility range/reset
+    /// cluster) must still receive hit tests, so only the surface itself and its
+    /// installed glass/effect chrome are suppressed.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point), hit !== self else { return nil }
+        if let host = installedGlassView, hit === host || hit.isDescendant(of: host) { return nil }
+        if let effect = installedEffectView, hit === effect || hit.isDescendant(of: effect) { return nil }
+        return hit
+    }
 
     @objc private func accessibilityDisplayOptionsDidChange() {
         refreshSurface()
