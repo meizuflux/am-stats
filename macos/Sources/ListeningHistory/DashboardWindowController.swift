@@ -207,6 +207,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private let genreNoteLabel = NSTextField(wrappingLabelWithString: "")
     private var genreRowViews: [GenreRowView] = []
 
+    // Topography cards (topography.json beside dashboard.json)
+    private let topographyView = ListeningTopographyView()
+    private let weeklyRhythmView = WeeklyRhythmCardView()
+    private let environmentView = ListeningEnvironmentCardView()
+    private let topographySection = NSStackView()
+    private var topographyLoadTask: Task<Void, Never>?
+
     // Menu hook to keep Reset menu item enabled state synced
     weak var resetMenuItem: NSMenuItem? {
         didSet { updateResetControlState() }
@@ -370,6 +377,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             render(store.snapshot)
             startBackgroundPreloads()
             startArtworkCatalogLoad()
+            startTopographyLoad()
         }
         NotificationCenter.default.addObserver(
             self,
@@ -559,9 +567,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         artistsView?.refreshAppearance()
         albumsView?.refreshAppearance()
         musicDetailCoordinator.refreshAppearance()
+        topographyView.refreshAppearance()
+        weeklyRhythmView.refreshAppearance()
+        environmentView.refreshAppearance()
     }
 
     deinit {
+        topographyLoadTask?.cancel()
         dayArchiveLoadTask?.cancel()
         statisticsPreloadTask?.cancel()
         artworkCatalogTask?.cancel()
@@ -1235,6 +1247,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         let sectionDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
         let breakdownSection = makeBreakdownSection()
+        let topographySection = makeTopographySection()
 
         let mainStack = NSStackView(views: [
             navigation.previews,
@@ -1243,7 +1256,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             chartSection,
             dayDetailView,
             sectionDivider,
-            breakdownSection
+            breakdownSection,
+            topographySection
         ])
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
@@ -1289,7 +1303,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             chartSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             dayDetailView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             sectionDivider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            breakdownSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
+            breakdownSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            topographySection.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
         ])
 
         barChartView.onSelectBucket = { [weak self] index in
@@ -1682,7 +1697,59 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         return container
     }
 
+    private func makeTopographySection() -> NSView {
+        topographyView.translatesAutoresizingMaskIntoConstraints = false
+        weeklyRhythmView.translatesAutoresizingMaskIntoConstraints = false
+        environmentView.translatesAutoresizingMaskIntoConstraints = false
+
+        let row = NSStackView(views: [weeklyRhythmView, environmentView])
+        row.orientation = .horizontal
+        row.alignment = .top
+        row.distribution = .fillEqually
+        row.spacing = 20
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        topographySection.orientation = .vertical
+        topographySection.alignment = .leading
+        topographySection.spacing = 20
+        topographySection.addArrangedSubview(topographyView)
+        topographySection.addArrangedSubview(row)
+        topographySection.isHidden = true
+        topographySection.translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            topographyView.widthAnchor.constraint(equalTo: topographySection.widthAnchor),
+            row.widthAnchor.constraint(equalTo: topographySection.widthAnchor)
+        ])
+
+        return topographySection
+    }
+
     // MARK: - Sections
+
+    private func startTopographyLoad() {
+        topographyLoadTask?.cancel()
+        let path = store.sourcePath
+        topographyLoadTask = Task.detached(priority: .utility) { [weak self] in
+            let archive = TopographyArchive.load(beside: path)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.applyTopography(archive)
+            }
+        }
+    }
+
+    private func applyTopography(_ archive: TopographyArchive?) {
+        guard let archive, archive.totalMs > 0 else {
+            topographySection.isHidden = true
+            return
+        }
+        topographyView.configure(archive: archive)
+        weeklyRhythmView.configure(archive: archive)
+        environmentView.configure(archive: archive)
+        topographySection.isHidden = false
+    }
 
     private func startArtworkCatalogLoad() {
         artworkCatalogTask?.cancel()
