@@ -396,7 +396,7 @@ final class ReplayGenrePanel: ReplayPanelView {
         for (index, item) in items.enumerated() {
             let rowY = listTop + CGFloat(index) * rowH
             let isTop = index == 0
-            let color = Theme.genreColor(for: item.name)
+            let color = ReplayPalette.genreColor(for: item.name)
             let swatch = CGRect(x: pad, y: rowY + 4, width: 9, height: 9)
             color.setFill()
             NSBezierPath(roundedRect: swatch, xRadius: 2, yRadius: 2).fill()
@@ -589,7 +589,7 @@ final class ReplayCalendarPanel: ReplayPanelView {
                     color = ramp[lo].mixed(with: ramp[hi], fraction: scaled - CGFloat(lo))
                     darkStep = intensity > 0.62
                 } else {
-                    color = NSColor(hex: 0xEEEBE3)
+                    color = ReplayPalette.emptyCell
                 }
                 color.setFill()
                 path.fill()
@@ -604,7 +604,7 @@ final class ReplayCalendarPanel: ReplayPanelView {
                 if cell >= 19 {
                     let textColor: NSColor
                     if value > 0 {
-                        textColor = darkStep ? .white : ReplayPalette.irisDeep
+                        textColor = darkStep ? ReplayPalette.onStrongFill : ReplayPalette.irisDeep
                     } else {
                         textColor = ReplayPalette.tertiary.withAlphaComponent(0.7)
                     }
@@ -625,7 +625,7 @@ final class ReplayCalendarPanel: ReplayPanelView {
         }
         let hasGapDays = max(renderedMonthDays, last.dayNumber - first.dayNumber + 1) > dayValues.values.filter({ $0 > 0 }).count
         if hasGapDays {
-            NSColor(hex: 0xEEEBE3).setFill()
+            ReplayPalette.emptyCell.setFill()
             NSBezierPath(roundedRect: CGRect(x: lx, y: legendY + 3, width: 9, height: 9), xRadius: 2, yRadius: 2).fill()
             lx += 13
             let noDataW = ceil(ReplayDraw.textSize("No data", font: legendFont, maxWidth: 70).width) + 2
@@ -637,7 +637,7 @@ final class ReplayCalendarPanel: ReplayPanelView {
         ReplayDraw.drawLine("Less", font: legendFont, color: ReplayPalette.secondary,
                             in: CGRect(x: lx, y: legendY, width: lessW, height: 15))
         lx += lessW + 8
-        let swatches: [NSColor] = [NSColor(hex: 0xEEEBE3)] + ReplayPalette.heatRamp
+        let swatches: [NSColor] = [ReplayPalette.emptyCell] + ReplayPalette.heatRamp
         for swatch in swatches {
             swatch.setFill()
             NSBezierPath(roundedRect: CGRect(x: lx, y: legendY + 3, width: 9, height: 9), xRadius: 2, yRadius: 2).fill()

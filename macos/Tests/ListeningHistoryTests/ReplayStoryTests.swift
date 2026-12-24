@@ -890,6 +890,58 @@ final class ReplayViewInteractionTests: XCTestCase {
         XCTAssertEqual(view.story?.label, "April 2024")
     }
 
+    func testPaletteAndDeckAdaptToLightAndDarkAppearance() throws {
+        let (view, window) = makeReplay(initialPeriod: "2024", size: NSSize(width: 900, height: 660))
+        defer { window.orderOut(nil) }
+        view.reduceMotionOverride = true
+
+        let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
+        let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        func resolved(_ color: NSColor, _ appearance: NSAppearance) -> NSColor {
+            var output = color
+            appearance.performAsCurrentDrawingAppearance {
+                output = color.usingColorSpace(.sRGB) ?? color
+            }
+            return output
+        }
+        func brightness(_ color: NSColor) -> CGFloat {
+            (color.redComponent * 0.299 + color.greenComponent * 0.587 + color.blueComponent * 0.114)
+        }
+        let lightPaper = resolved(ReplayPalette.paper, lightAppearance)
+        let darkPaper = resolved(ReplayPalette.paper, darkAppearance)
+        let lightInk = resolved(ReplayPalette.ink, lightAppearance)
+        let darkInk = resolved(ReplayPalette.ink, darkAppearance)
+        XCTAssertGreaterThan(brightness(lightPaper), 0.9)
+        XCTAssertLessThan(brightness(darkPaper), 0.2)
+        XCTAssertLessThan(brightness(lightInk), 0.2)
+        XCTAssertGreaterThan(brightness(darkInk), 0.8)
+        let lightRamp = ReplayPalette.heatRamp.map { resolved($0, lightAppearance) }
+        let darkRamp = ReplayPalette.heatRamp.map { resolved($0, darkAppearance) }
+        XCTAssertEqual(lightRamp.count, darkRamp.count)
+        XCTAssertNotEqual(brightness(lightRamp[0]), brightness(darkRamp[0]), accuracy: 0.05)
+        XCTAssertNotEqual(brightness(resolved(ReplayPalette.iris, lightAppearance)),
+                          brightness(resolved(ReplayPalette.iris, darkAppearance)), accuracy: 0.05)
+
+        // Rendered deck: paper pixel is light in Aqua and dark in Dark Aqua, and switching keeps state.
+        func paperPixel(_ appearance: NSAppearance) throws -> NSColor {
+            window.appearance = appearance
+            view.jumpToChapter(2)
+            view.finishAnimations()
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return try XCTUnwrap(rep.colorAt(x: 4, y: 4))
+        }
+        let lightPixel = try paperPixel(lightAppearance)
+        let darkPixel = try paperPixel(darkAppearance)
+        XCTAssertGreaterThan(brightness(lightPixel), 0.85)
+        XCTAssertLessThan(brightness(darkPixel), 0.25)
+        XCTAssertEqual(view.chapterIndex, 2)
+        XCTAssertEqual(view.subviews.compactMap { $0 as? ReplayChapterView }.count, 1)
+        XCTAssertEqual(view.chapterView?.revealProgress, 1)
+    }
+
     // Writes synthetic preview PNGs when REPLAY_WRITE_PREVIEWS=1.
     func testRenderSyntheticPreviewsWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["REPLAY_WRITE_PREVIEWS"] == "1" else {
@@ -911,28 +963,32 @@ final class ReplayViewInteractionTests: XCTestCase {
             ("900x660-month", "2024-11", Array(0..<8)),
             ("1140x854-month", "2024-11", Array(0..<8))
         ]
-        for (label, periodKey, chapters) in configs {
-            let size: NSSize
-            if label.hasPrefix("1140") { size = NSSize(width: 1140, height: 854) }
-            else if label.hasPrefix("708") { size = NSSize(width: 708, height: 660) }
-            else { size = NSSize(width: 900, height: 660) }
-            let (view, window) = makeReplay(initialPeriod: periodKey, size: size)
-            view.reduceMotionOverride = true
-            window.appearance = NSAppearance(named: .darkAqua)
-            view.selectPeriod(periodKey, animated: false)
-            view.finishAnimations()
-            for index in chapters {
-                view.jumpToChapter(index)
+        let appearances: [(NSAppearance.Name, String)] = [(.aqua, ""), (.darkAqua, "-dark")]
+        for (appearanceName, suffix) in appearances {
+            for (baseLabel, periodKey, chapters) in configs {
+                let label = baseLabel + suffix
+                let size: NSSize
+                if baseLabel.hasPrefix("1140") { size = NSSize(width: 1140, height: 854) }
+                else if baseLabel.hasPrefix("708") { size = NSSize(width: 708, height: 660) }
+                else { size = NSSize(width: 900, height: 660) }
+                let (view, window) = makeReplay(initialPeriod: periodKey, size: size)
+                view.reduceMotionOverride = true
+                window.appearance = NSAppearance(named: appearanceName)
+                view.selectPeriod(periodKey, animated: false)
                 view.finishAnimations()
-                view.layoutSubtreeIfNeeded()
-                view.displayIfNeeded()
-                guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
-                view.cacheDisplay(in: view.bounds, to: rep)
-                guard let data = rep.representation(using: .png, properties: [:]) else { continue }
-                let name = String(format: "%@-%02d-%@.png", label, index + 1, view.currentChapter?.kind.rawValue ?? "chapter")
-                try data.write(to: directory.appendingPathComponent(name))
+                for index in chapters {
+                    view.jumpToChapter(index)
+                    view.finishAnimations()
+                    view.layoutSubtreeIfNeeded()
+                    view.displayIfNeeded()
+                    guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    guard let data = rep.representation(using: .png, properties: [:]) else { continue }
+                    let name = String(format: "%@-%02d-%@.png", label, index + 1, view.currentChapter?.kind.rawValue ?? "chapter")
+                    try data.write(to: directory.appendingPathComponent(name))
+                }
+                window.orderOut(nil)
             }
-            window.orderOut(nil)
         }
         print("Synthetic previews written to \(directory.path)")
     }

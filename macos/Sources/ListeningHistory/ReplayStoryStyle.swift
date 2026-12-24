@@ -6,27 +6,59 @@ import QuartzCore
 /// Listening almanac tokens: warm paper, graphite ink, hairline rules and a
 /// single iris accent. No gradients, glows or glass.
 enum ReplayPalette {
-    static let paper = Theme.canvas
-    static let plate = NSColor(hex: 0xF7F5EF)
-    static let ink = Theme.textPrimary
-    static let secondary = Theme.textSecondary
-    static let tertiary = Theme.textTertiary
-    static let rule = Theme.border
-    static let ruleSoft = Theme.hairline
-    static let iris = Theme.raspberry
-    static let irisDeep = Theme.raspberryDeep
-    static let irisTint = Theme.raspberryTint
-    static let irisSoft = Theme.raspberrySoft
-    static let irisBorder = Theme.raspberryBorder
+    private static func dynamic(light: UInt32, dark: UInt32) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return NSColor(hex: isDark ? dark : light)
+        }
+    }
 
-    /// Heat-scale ramp for the calendar, built from iris tints on paper.
+    // Paper surfaces
+    static let paper = dynamic(light: 0xFCFCFA, dark: 0x141419)
+    static let plate = dynamic(light: 0xF7F5EF, dark: 0x1C1C23)
+
+    // Ink
+    static let ink = dynamic(light: 0x16161B, dark: 0xF1F0EA)
+    static let secondary = dynamic(light: 0x5A5864, dark: 0xB6B3BF)
+    static let tertiary = dynamic(light: 0x7A7885, dark: 0x8F8C9A)
+
+    // Rules
+    static let rule = dynamic(light: 0xE2DFD6, dark: 0x34333D)
+    static let ruleSoft = dynamic(light: 0xECEAE3, dark: 0x2A2932)
+
+    // Iris accent: bright marks/text on dark paper, deeper fills for solid blocks.
+    static let iris = dynamic(light: 0x5B3FD9, dark: 0xA391FF)
+    static let irisDeep = dynamic(light: 0x4A2FC0, dark: 0xBEB0FF)
+    static let irisTint = dynamic(light: 0xEFEBFF, dark: 0x2C2648)
+    static let irisSoft = dynamic(light: 0x8F7EF2, dark: 0x7E6BE8)
+    static let irisBorder = dynamic(light: 0xD1C7FC, dark: 0x463C7A)
+    static let irisFill = dynamic(light: 0x5B3FD9, dark: 0x6A55E8)
+    static let irisFillHover = dynamic(light: 0x4A2FC0, dark: 0x7C69F5)
+    static let irisFillPressed = dynamic(light: 0x3D28A8, dark: 0x8D7BFA)
+    static let onIris = NSColor.white
+    static let onStrongFill = dynamic(light: 0xFFFFFF, dark: 0x15151A)
+    static let disabledFill = dynamic(light: 0xE7E4DC, dark: 0x2C2B34)
+    static let disabledInk = dynamic(light: 0x7A7885, dark: 0x807D8C)
+    static let emptyCell = dynamic(light: 0xEEEBE3, dark: 0x26262E)
+
+    /// Heat-scale ramp for the calendar, built from iris tints on paper and
+    /// brightened for dark paper so every step stays legible.
     static let heatRamp: [NSColor] = [
-        NSColor(hex: 0xE4DEFB),
-        NSColor(hex: 0xC3B6F7),
-        NSColor(hex: 0x9784EE),
-        NSColor(hex: 0x6E54E2),
-        NSColor(hex: 0x4A2FC0)
+        dynamic(light: 0xE4DEFB, dark: 0x2B2548),
+        dynamic(light: 0xC3B6F7, dark: 0x3E3470),
+        dynamic(light: 0x9784EE, dark: 0x5848A8),
+        dynamic(light: 0x6E54E2, dark: 0x7A63E0),
+        dynamic(light: 0x4A2FC0, dark: 0xA38FFF)
     ]
+
+    /// Genre colors follow the app's editorial palette, lightened on dark paper.
+    static func genreColor(for name: String) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let base = Theme.genreColor(for: name)
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark ? base.mixed(with: .white, fraction: 0.34) : base
+        }
+    }
 }
 
 enum ReplayType {
@@ -434,7 +466,7 @@ final class ReplayChipButton: NSButton {
 
         let rect = bounds
         if selected {
-            ReplayPalette.iris.setFill()
+            ReplayPalette.irisFill.setFill()
             rect.fill()
         } else if hovering || pressed {
             ReplayPalette.irisTint.withAlphaComponent(pressed ? 0.95 : 0.6).setFill()
@@ -451,7 +483,7 @@ final class ReplayChipButton: NSButton {
             ReplayPalette.ruleSoft.setFill()
             CGRect(x: rect.minX, y: rect.minY, width: 1, height: rect.height).fill()
         }
-        let textColor: NSColor = selected ? .white : (hovering ? ReplayPalette.irisDeep : ReplayPalette.secondary)
+        let textColor: NSColor = selected ? ReplayPalette.onIris : (hovering ? ReplayPalette.irisDeep : ReplayPalette.secondary)
         ReplayDraw.drawLine(chipTitle, font: ReplayType.digits(font.pointSize, selected ? .semibold : .medium),
                             color: textColor, in: rect, alignment: .center, lineBreak: .byTruncatingTail)
     }
@@ -527,7 +559,7 @@ final class ReplayActionButton: NSButton {
             ReplayPalette.rule.setStroke()
             path.lineWidth = 1
             path.stroke()
-            drawGlyph(in: rect, color: enabled ? ReplayPalette.ink : ReplayPalette.tertiary.withAlphaComponent(0.45), pressed: pressed)
+            drawGlyph(in: rect, color: enabled ? ReplayPalette.ink : ReplayPalette.disabledInk.withAlphaComponent(0.55), pressed: pressed)
             return
         }
 
@@ -536,19 +568,19 @@ final class ReplayActionButton: NSButton {
         if look == .filled {
             let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
             let base: NSColor
-            if !enabled { base = NSColor(hex: 0xE7E4DC) }
-            else if pressed { base = ReplayPalette.irisDeep }
-            else if hovering { base = ReplayPalette.irisDeep }
-            else { base = ReplayPalette.iris }
+            if !enabled { base = ReplayPalette.disabledFill }
+            else if pressed { base = ReplayPalette.irisFillPressed }
+            else if hovering { base = ReplayPalette.irisFillHover }
+            else { base = ReplayPalette.irisFill }
             base.setFill()
             path.fill()
-            textColor = enabled ? .white : ReplayPalette.tertiary
+            textColor = enabled ? ReplayPalette.onIris : ReplayPalette.disabledInk
         } else {
             if enabled && (pressed || hovering) {
                 ReplayPalette.irisTint.withAlphaComponent(pressed ? 0.9 : 0.55).setFill()
                 NSBezierPath(roundedRect: rect.insetBy(dx: 0, dy: 3), xRadius: 3, yRadius: 3).fill()
             }
-            textColor = enabled ? ReplayPalette.secondary : ReplayPalette.tertiary.withAlphaComponent(0.45)
+            textColor = enabled ? ReplayPalette.secondary : ReplayPalette.disabledInk.withAlphaComponent(0.55)
         }
 
         let glyphSize: CGFloat = 12
