@@ -66,6 +66,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import dashboard  # noqa: E402
 import history  # noqa: E402
 import library  # noqa: E402
@@ -162,29 +163,11 @@ def opaque_track_key(track_identifier: Any, fallback_index: int = 0) -> str:
 
 
 def write_text_atomic(path: str | os.PathLike[str], content: str) -> Path:
-    destination = Path(path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temp_name = tempfile.mkstemp(
-        prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, destination)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except FileNotFoundError:
-            pass
-        raise
-    return destination
+    return private_io.write_text_atomic(path, content)
 
 
 def write_json_atomic(path: str | os.PathLike[str], payload: Any) -> Path:
-    content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    return write_text_atomic(path, content)
+    return private_io.write_json_atomic(path, payload)
 
 
 # ---------------------------------------------------------------------------

@@ -41,6 +41,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import dashboard  # noqa: E402
 import history  # noqa: E402
 import library  # noqa: E402
@@ -958,14 +959,7 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 
 def write_atomic(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
-    try:
-        tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    private_io.write_text_atomic(path, content)
 
 
 def main(argv: list[str] | None = None) -> int:

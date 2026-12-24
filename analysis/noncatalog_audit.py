@@ -34,6 +34,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import dashboard  # noqa: E402
 import library  # noqa: E402
 
@@ -597,21 +598,7 @@ def _dimension_summary(rows: list[NonCatRow], getter: Any) -> dict[str, dict[str
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except FileNotFoundError:
-            pass
-        raise
+    private_io.write_json_atomic(path, payload)
 
 
 def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1100,8 +1087,7 @@ def _write_private_md(path: Path, summary: dict[str, Any], drill: dict[str, Any]
             f"{item['mediaMin'] if item['mediaMin'] is not None else ''} | {item['startPosMs']} | {item['endPosMs']} | "
             f"{item['deviceBucket']} | {item['deviceOs']} | {item['endReason']} | {item['offline']} |"
         )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    private_io.write_text_atomic(path, "\n".join(lines) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:

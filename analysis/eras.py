@@ -80,6 +80,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import events  # noqa: E402
 import sessions  # noqa: E402
 
@@ -2173,44 +2174,12 @@ def run_analysis(
 
 
 def _write_outputs_atomic(outputs: list[tuple[Path, str]]) -> None:
-    """Stage all outputs as unique same-directory temps, then replace."""
-    planned: list[tuple[Path, str]] = []
-    try:
-        for path, content in outputs:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if path.exists() and path.is_dir():
-                raise IsADirectoryError(f"Output path is a directory: {path.name}")
-            descriptor, temp_name = tempfile.mkstemp(
-                prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-            )
-            planned.append((path, temp_name))
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(content)
-                handle.flush()
-                os.fsync(handle.fileno())
-        replaced: list[Path] = []
-        try:
-            for path, temp_name in planned:
-                os.replace(temp_name, path)
-                replaced.append(path)
-        except BaseException:
-            for path in replaced:
-                try:
-                    path.unlink()
-                except FileNotFoundError:
-                    pass
-            raise
-    except BaseException:
-        for _, temp_name in planned:
-            try:
-                os.unlink(temp_name)
-            except FileNotFoundError:
-                pass
-        raise
+    """Stage all private outputs as unique same-directory temps, then replace."""
+    private_io.write_outputs_atomic([(str(path), content) for path, content in outputs])
 
 
 def _atomic_write(path: Path, content: str) -> None:
-    _write_outputs_atomic([(path, content)])
+    private_io.write_text_atomic(path, content)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

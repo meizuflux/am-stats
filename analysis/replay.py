@@ -21,6 +21,7 @@ import csv
 import datetime as dt
 import json
 import os
+import private_io
 import re
 import sys
 import tempfile
@@ -645,25 +646,7 @@ def build_archive(input_path: str | os.PathLike[str]) -> dict[str, Any]:
 def write_json_atomic(
     path: str | os.PathLike[str], payload: dict[str, Any]
 ) -> Path:
-    destination = Path(path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temp_name = tempfile.mkstemp(
-        prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, destination)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except FileNotFoundError:
-            pass
-        raise
-    return destination
+    return private_io.write_json_atomic(path, payload)
 
 
 def format_summary(

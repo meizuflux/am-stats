@@ -25,6 +25,7 @@ All input rows and recorded durations are retained exactly once in output.
 from __future__ import annotations
 
 import argparse
+import private_io
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -460,17 +461,7 @@ def render_report(diag: dict[str, Any]) -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        tmp.replace(path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
-        raise
+    private_io.write_text_atomic(path, text)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -54,6 +54,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import diurnal  # noqa: E402
 import events as events_module  # noqa: E402
 import sessions  # noqa: E402
@@ -1787,8 +1788,7 @@ def analyze(
     }
     report = _render_report(data)
     output_path = Path(output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(report, encoding="utf-8")
+    private_io.write_text_atomic(output_path, report)
 
     # Return aggregate-only console summary (no private genre names/labels).
     summary_status = (

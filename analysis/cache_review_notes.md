@@ -124,7 +124,7 @@ When reopened with the three completed commit hashes:
    - Verify any `event_cache` tests pass and check `test_cache_review_regression.py` runs **all** checks (0 unexpected skips).
 4. Run privacy & ML-leakage audit:
    - Inspect cache file permissions (`0600`), ignored path status (`git status --ignored`), zero `pickle` usage, zero raw PII columns, exact unfiltered `Event` parity before split, no fitted/split data persisted.
-5. Measure before/after timings (cold & warm, median across runs, synthetic + read-only `/Users/ryan/Projects/meizuflux/am-stats/temp` using worktree-local ignored output only, aggregate numbers only — never print titles/artists/IDs):
+5. Measure before/after timings (cold & warm, median across runs, synthetic + read-only `temp/` export using worktree-local ignored output only, aggregate numbers only — never print titles/artists/IDs):
    - Python: `ml_data.load_with_source` cold build vs warm reload vs baseline CSV parse; peak RSS; cache byte size.
    - Swift `-O`: `Statistics` / `SongExplorer` prepare, sort, search; `DayDetail` cold first-day vs warm repeat-day vs filtered click; bounded cache memory under repeated distinct days/snapshots.
 6. Confirm clean `git status`, no untracked/private files, no push, no edits on `master`.

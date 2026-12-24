@@ -31,6 +31,7 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import private_io  # noqa: E402
 import library  # noqa: E402
 import music_metadata  # noqa: E402
 
@@ -1210,58 +1211,24 @@ def build_days_payload(
 
 
 def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> Path:
-    """Write UTF-8 JSON to path via a same-directory temporary file + replace."""
+    """Write private UTF-8 JSON via a same-directory temp file + replace."""
     return write_json_outputs_atomic([(path, payload)])[0]
 
 
 def write_json_outputs_atomic(
     outputs: list[tuple[str | os.PathLike[str], dict[str, Any]]],
 ) -> list[Path]:
-    """Atomically write a set of JSON outputs, all-or-nothing.
+    """Atomically write a set of private JSON outputs, all-or-nothing.
 
-    Every payload is first serialized to a unique same-directory temp file,
-    flushed, and fsynced. Only after all temps are ready are destinations
-    replaced. On any failure temps are removed and destinations replaced by
-    this call are unlinked so no partial private output set remains.
+    Payloads are serialized and staged to unique owner-only same-directory
+    temp files, flushed and fsynced via ``private_io``. Destinations are
+    replaced only after all temps are ready.
     """
-    planned: list[tuple[Path, str]] = []
-    destinations: list[Path] = []
-    try:
-        for path, payload in outputs:
-            destination = Path(path)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if destination.exists() and destination.is_dir():
-                raise IsADirectoryError(f"Output path is a directory: {destination.name}")
-            descriptor, temp_name = tempfile.mkstemp(
-                prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
-            )
-            planned.append((destination, temp_name))
-            destinations.append(destination)
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                json.dump(payload, handle, ensure_ascii=False, indent=2)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-        replaced: list[Path] = []
-        try:
-            for destination, temp_name in planned:
-                os.replace(temp_name, destination)
-                replaced.append(destination)
-        except BaseException:
-            for destination in replaced:
-                try:
-                    destination.unlink()
-                except FileNotFoundError:
-                    pass
-            raise
-    except BaseException:
-        for _, temp_name in planned:
-            try:
-                os.unlink(temp_name)
-            except FileNotFoundError:
-                pass
-        raise
-    return destinations
+    encoded = [
+        (path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        for path, payload in outputs
+    ]
+    return private_io.write_outputs_atomic(encoded)
 
 
 def format_summary(

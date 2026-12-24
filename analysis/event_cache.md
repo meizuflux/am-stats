@@ -62,7 +62,7 @@ Exact wiring for any future Python ML path:
 
 ## Measured on real export (read-only source, worktree-private cache)
 
-Source: `/Users/ryan/Projects/meizuflux/am-stats/temp` (read-only), cache:
+Source: `temp/` (read-only export root), cache:
 `analysis/local/event-cache/events.json.gz` (ignored, mode `0600`,
 8,200,485 bytes). Python 3.13.18 via `uv --project analysis`; no new deps.
 

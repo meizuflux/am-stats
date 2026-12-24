@@ -21,6 +21,7 @@ import gzip
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -35,6 +36,7 @@ import events as events_module  # noqa: E402
 import history  # noqa: E402
 import library  # noqa: E402
 import music_metadata  # noqa: E402
+import private_io  # noqa: E402
 import segments  # noqa: E402
 
 CACHE_SCHEMA_VERSION = 1
@@ -196,6 +198,11 @@ def _read_cache(
     if path.is_symlink() or not path.is_file():
         return None
     try:
+        if stat.S_IMODE(path.stat().st_mode) & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+    try:
         with open(path, "rb") as handle:
             raw = handle.read()
         payload = json.loads(gzip.decompress(raw).decode("utf-8"))
@@ -244,12 +251,7 @@ def _write_cache(
     ).encode("utf-8")
     compressed = gzip.compress(encoded, compresslevel=4, mtime=0)
 
-    parent = path.parent
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        os.chmod(parent, 0o700)
-    except OSError:
-        pass
+    parent = private_io.ensure_private_parent(path)
     if path.is_symlink():
         raise CacheError("Refusing to replace a symlink cache path")
     descriptor, temporary_name = tempfile.mkstemp(

@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+import private_io
 import history
 
 DEFAULT_INPUT = "temp"
@@ -787,14 +788,7 @@ def render_markdown(result: dict[str, Any]) -> str:
 
 
 def write_atomic(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
-    try:
-        tmp.write_text(content, encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    private_io.write_text_atomic(path, content)
 
 
 def main(argv: list[str] | None = None) -> int:

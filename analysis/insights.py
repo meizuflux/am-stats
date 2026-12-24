@@ -13,6 +13,7 @@ import argparse
 import calendar
 import json
 import os
+import private_io
 import re
 import sys
 import tempfile
@@ -1484,23 +1485,7 @@ def generate_insights(archive: dict[str, Any]) -> dict[str, Any]:
 
 
 def write_atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, path)
-    except BaseException:
-        try:
-            os.unlink(temp_name)
-        except FileNotFoundError:
-            pass
-        raise
+    private_io.write_json_atomic(path, payload)
 
 
 def load_archive(path: Path) -> dict[str, Any]:

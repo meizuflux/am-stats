@@ -16,6 +16,7 @@ import csv
 import datetime as dt
 import json
 import os
+import private_io
 import re
 import sys
 import unicodedata
@@ -2152,14 +2153,10 @@ def render_report(result):
 
 def write_outputs(result, output_dir):
     output_path = Path(output_dir)
-    output_path.mkdir(parents=True, exist_ok=True)
     json_path = output_path / "library.json"
     report_path = output_path / "library.md"
-    with open(json_path, "w", encoding="utf-8") as handle:
-        json.dump(result, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    with open(report_path, "w", encoding="utf-8") as handle:
-        handle.write(render_report(result))
+    private_io.write_json_atomic(json_path, result)
+    private_io.write_text_atomic(report_path, render_report(result))
     return report_path, json_path
 
 
