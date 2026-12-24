@@ -25,13 +25,7 @@ final class ChartScrollTests: XCTestCase {
     }
 
     private func series(_ count: Int, range: TimeRange, value: (Int) -> Int64 = { Int64(60_000 * ($0 % 12 + 1)) }) -> [ChartBucket] {
-        let prefix: String
-        switch range {
-        case .days7: prefix = "d7-"
-        case .days30: prefix = "d30-"
-        case .days90: prefix = "d90-"
-        case .allTime: prefix = "all-"
-        }
+        let prefix = "r\(range.rawValue)-"
         return (0..<count).map { bucket("\(prefix)\($0)", value($0)) }
     }
 
@@ -172,6 +166,72 @@ final class ChartScrollTests: XCTestCase {
         for (a, b) in zip(ticks, ticks.dropFirst()) {
             XCTAssertGreaterThanOrEqual((b - a) * 40, 70)
         }
+    }
+
+    func testArbitraryLengthSeriesFitOverflowAndBoundedVisibleRendering() {
+        let chart = MetalBarChartView(frame: .zero)
+        let window = host(chart, size: NSSize(width: 900, height: chartHeight))
+        defer { window.close() }
+        chart.animationsEnabledForTesting = false
+
+        // A 14-day custom series fits wide (14 * 40 <= 846) and scrolls narrow.
+        let custom14 = series(14, range: .days30)
+        apply(chart, series: custom14, range: .days30)
+        chart.layout()
+        XCTAssertFalse(chart.isScrollable)
+        XCTAssertFalse(chart.usesNativeScrollContainer)
+        XCTAssertLessThanOrEqual(chart.xTickLabelTexts.count, 7)
+
+        chart.frame = NSRect(x: 0, y: 0, width: 420, height: chartHeight)
+        chart.layout()
+        XCTAssertTrue(chart.isScrollable)
+        XCTAssertTrue(chart.usesNativeScrollContainer)
+        XCTAssertEqual(chart.contentSlotWidth, 40, accuracy: 0.001)
+        XCTAssertEqual(chart.maxScrollOffset, 14 * 40 - (420 - 54), accuracy: 0.01)
+        XCTAssertEqual(chart.scrollOffset, chart.maxScrollOffset, accuracy: 0.001)
+
+        // A 60-day custom series scrolls even at the wide chart width.
+        chart.frame = NSRect(x: 0, y: 0, width: 900, height: chartHeight)
+        apply(chart, series: series(60, range: .days30), range: .days30)
+        chart.layout()
+        XCTAssertTrue(chart.isScrollable)
+        XCTAssertEqual(chart.contentSlotWidth, 40, accuracy: 0.001)
+        XCTAssertEqual(chart.contentWidth, 2400, accuracy: 0.001)
+        XCTAssertEqual(chart.scrollOffset, chart.maxScrollOffset, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(chart.xTickLabelTexts.count, 9)
+
+        // A multi-year daily history (~3650 custom days) stays viewport-sized:
+        // bounded date labels, visible-only bar encoding, and selection reveal.
+        let huge = series(3650, range: .allTime)
+        apply(chart, series: huge, range: .allTime)
+        chart.layout()
+        XCTAssertTrue(chart.isScrollable)
+        XCTAssertEqual(chart.contentSlotWidth, 40, accuracy: 0.001)
+        XCTAssertEqual(chart.contentWidth, 3650 * 40, accuracy: 0.01)
+        XCTAssertEqual(chart.scrollDocumentWidth, 3650 * 40, accuracy: 0.01)
+        XCTAssertEqual(chart.scrollOffset, chart.maxScrollOffset, accuracy: 0.01)
+        XCTAssertNil(chart.selectedIndex)
+        XCTAssertLessThanOrEqual(chart.xTickLabelTexts.count, 9)
+
+        chart.setSelectedIndex(1800, notify: false)
+        XCTAssertEqual(chart.selectedIndex, 1800)
+        let slotLeft = 1800 * chart.contentSlotWidth
+        XCTAssertGreaterThanOrEqual(slotLeft, chart.scrollOffset - 0.5)
+        XCTAssertLessThanOrEqual(slotLeft + chart.contentSlotWidth, chart.scrollOffset + chart.bounds.width - 54 + 0.5)
+        XCTAssertTrue(chart.usesNativeScrollContainer)
+        XCTAssertFalse(chart.isTransitionLinkActive)
+        XCTAssertTrue(chart.mtkView.isPaused)
+
+        chart.redrawNow()
+        XCTAssertGreaterThan(chart.lastBarInstanceCount, 0)
+        XCTAssertLessThanOrEqual(chart.lastBarInstanceCount, 32)
+    }
+
+    func testSelectionAndHoverBandAlphaMatchSharedDarkPalette() {
+        let chart = MetalBarChartView(frame: .zero)
+        XCTAssertEqual(chart.selectedBandAlpha, 0.36, accuracy: 0.001)
+        XCTAssertEqual(chart.hoverBandAlpha, 0.28, accuracy: 0.001)
+        XCTAssertEqual(chart.selectedIndicatorAlpha, 1.0, accuracy: 0.001)
     }
 
     // MARK: - View Integration
@@ -332,24 +392,36 @@ final class ChartScrollTests: XCTestCase {
         XCTAssertNil(chart.selectedIndex)
         XCTAssertEqual(chart.scrollOffset, chart.maxScrollOffset, accuracy: 0.001)
 
-        // Range change that still contains the selected key reveals it.
-        let thirtyWithExtra = thirty + [bucket("d30-extra", 60_000)]
-        let selected = thirty[3]
-        chart.setSelectedKey(selected.key, notify: false)
+        // Range change clears even when a matching key exists in the new series.
+        chart.setSelectedKey(thirty[3].key, notify: false)
+        XCTAssertEqual(chart.selectedIndex, 3)
         chart.setScrollOffset(0, redraw: false)
+        let expanded = thirty + series(60, range: .days90)
         chart.update(
-            series: thirtyWithExtra,
-            range: .days30,
+            series: expanded,
+            range: .days90,
             granularity: .day,
             selectedArtist: nil,
             dailyAverage: 12,
             yAxisUpperBound: 60
         )
-        XCTAssertNotNil(chart.selectedIndex)
-        let slot = chart.contentSlotWidth
-        let selectedLeft = CGFloat(chart.selectedIndex ?? 0) * slot
-        XCTAssertGreaterThanOrEqual(selectedLeft, chart.scrollOffset - 0.5)
-        XCTAssertLessThanOrEqual(selectedLeft + slot, chart.scrollOffset + chart.bounds.width - 54 + 0.5)
+        XCTAssertNil(chart.selectedIndex)
+        XCTAssertNil(chart.selectedKey)
+        XCTAssertEqual(chart.scrollOffset, chart.maxScrollOffset, accuracy: 0.001)
+
+        // Only an explicit controller selection after update restores/reveals it.
+        chart.setSelectedKey(thirty[3].key, notify: false)
+        XCTAssertEqual(chart.selectedIndex, 3)
+        let expectedReveal = ChartScrollMetrics.revealOffset(
+            forBucket: 3,
+            currentOffset: chart.maxScrollOffset,
+            bucketCount: expanded.count,
+            plotWidth: chart.bounds.width - 54
+        )
+        XCTAssertEqual(chart.scrollOffset, expectedReveal, accuracy: 0.5)
+        let restoredSlot = 3 * chart.contentSlotWidth
+        XCTAssertGreaterThanOrEqual(restoredSlot, chart.scrollOffset - 0.5)
+        XCTAssertLessThanOrEqual(restoredSlot + chart.contentSlotWidth, chart.scrollOffset + chart.bounds.width - 54 + 0.5)
 
         // Returning to a fitting range disables scroll and resets offset.
         apply(chart, series: series(7, range: .days7), range: .days7)

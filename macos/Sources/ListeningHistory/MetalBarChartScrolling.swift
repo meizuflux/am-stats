@@ -150,7 +150,16 @@ final class GraphiteHorizontalScroller: NSScroller {
     }
 
     override func drawKnob() {
-        let rect = rect(for: .knob).insetBy(dx: 3, dy: 2.5)
+        let raw = rect(for: .knob)
+        var knob = raw
+        // Very long custom ranges can make the proportional knob sub-pixel;
+        // keep a minimum grabbable pill inside the track.
+        let minimumWidth: CGFloat = 28
+        if knob.width < minimumWidth, bounds.width > minimumWidth + 12 {
+            knob.size.width = minimumWidth
+            knob.origin.x = min(max(0, raw.origin.x), bounds.width - minimumWidth)
+        }
+        let rect = knob.insetBy(dx: 3, dy: 2.5)
         guard rect.width > 1, rect.height > 1 else { return }
         let radius = rect.height * 0.5
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
