@@ -934,10 +934,8 @@ final class StatisticsRankRowView: NSView, AppearanceRefreshable {
             nameLabel.toolTip = formattedTooltip
             toolTip = formattedTooltip
             let positionLabel = "Rank \(position), \(rank.name), \(rank.plays) \(rank.plays == 1 ? "play" : "plays"), \(rank.skips) \(rank.skips == 1 ? "skip" : "skips"), \(duration)"
-            if formattedAccessibility != positionLabel {
-                formattedAccessibility = positionLabel
-                setAccessibilityLabel(positionLabel)
-            }
+            formattedAccessibility = positionLabel
+            setAccessibilityLabel(positionLabel)
         }
     }
 

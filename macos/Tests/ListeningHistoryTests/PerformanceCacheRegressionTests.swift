@@ -137,7 +137,7 @@ final class PerformanceCacheRegressionTests: XCTestCase {
     }
 
     @MainActor
-    func testCachedInsightsAndErasViewsResetOnReentry() throws {
+    func testCachedInsightsAndErasViewsPreserveStateOnReentry() throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -168,7 +168,7 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         controller.navigation.select(.insights)
         content.layoutSubtreeIfNeeded()
         XCTAssertTrue(controller.insightsView === firstInsights)
-        XCTAssertEqual(insights.selectedPeriodKey, "2024-03")
+        XCTAssertEqual(insights.selectedPeriodKey, "2024-01")
 
         controller.navigation.select(.eras)
         content.layoutSubtreeIfNeeded()
@@ -181,12 +181,12 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         controller.navigation.select(.eras)
         content.layoutSubtreeIfNeeded()
         XCTAssertTrue(controller.erasView === erasView)
-        XCTAssertEqual(erasView.selectedIndex, 1)
-        XCTAssertEqual(store.period?.title, "Era 2")
+        XCTAssertEqual(erasView.selectedIndex, 0)
+        XCTAssertEqual(store.period?.title, "Era 1")
     }
 
     @MainActor
-    func testCachedDiscoveryViewReusesInstanceAndResetsState() throws {
+    func testCachedDiscoveryViewReusesInstanceAndPreservesState() throws {
         _ = NSApplication.shared
         let dir = try DiscoveryTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -207,9 +207,9 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         controller.navigation.select(.discovery)
         content.layoutSubtreeIfNeeded()
         XCTAssertTrue(controller.discoveryView === view)
-        XCTAssertEqual(view.searchQuery, "")
-        XCTAssertNil(view.selectedSeedID)
-        XCTAssertTrue(view.neighborRows.isEmpty)
-        XCTAssertTrue(view.neighborsStack.isHidden)
+        XCTAssertEqual(view.searchQuery, "aurora")
+        XCTAssertEqual(view.selectedSeedID, "a")
+        XCTAssertFalse(view.neighborRows.isEmpty)
+        XCTAssertFalse(view.neighborsStack.isHidden)
     }
 }

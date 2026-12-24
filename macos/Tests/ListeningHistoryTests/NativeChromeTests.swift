@@ -430,9 +430,9 @@ final class NativeChromeTests: XCTestCase {
         let accent = AccentButton(title: "Show all")
         accent.activeStyle = true
         accent.appearance = light
-        let lightActive = try XCTUnwrap(accent.layer?.backgroundColor)
+        XCTAssertEqual(accent.layer?.backgroundColor, light.resolvedCGColor(Theme.raspberryTint))
         accent.appearance = dark
-        XCTAssertEqual(lightActive, accent.layer?.backgroundColor)
+        XCTAssertEqual(accent.layer?.backgroundColor, dark.resolvedCGColor(Theme.raspberryTint))
     }
 
     @MainActor

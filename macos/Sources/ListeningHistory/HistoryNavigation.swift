@@ -650,8 +650,8 @@ final class HistoryNavigation: NSView, AppearanceRefreshable {
         func applyCollapsedState() {
             self.brandBadge.isHidden = true
             self.brandTitle.isHidden = true
-            self.libraryHeader.isHidden = false
-            self.exploreHeader.isHidden = false
+            self.libraryHeader.isHidden = true
+            self.exploreHeader.isHidden = true
             self.libraryHeader.alphaValue = 0
             self.exploreHeader.alphaValue = 0
             self.brandTitleLeadingConstraint?.isActive = false
@@ -697,10 +697,10 @@ final class HistoryNavigation: NSView, AppearanceRefreshable {
         } else {
             if shouldAnimate {
                 brandBadge.isHidden = false
-                libraryHeader.isHidden = false
-                exploreHeader.isHidden = false
-                libraryHeader.alphaValue = 1
-                exploreHeader.alphaValue = 1
+                libraryHeader.isHidden = true
+                exploreHeader.isHidden = true
+                libraryHeader.alphaValue = 0
+                exploreHeader.alphaValue = 0
                 sidebarSettler.animate(
                     duration: Motion.standard,
                     curve: .standard,

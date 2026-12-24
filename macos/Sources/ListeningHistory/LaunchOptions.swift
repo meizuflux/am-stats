@@ -60,6 +60,20 @@ struct LaunchOptions: Equatable, Sendable {
             if parseError == nil { parseError = message }
         }
 
+        func followingValue(after flag: String, missingMessage: String) -> String? {
+            guard i + 1 < args.count else {
+                fail(missingMessage)
+                return nil
+            }
+            let candidate = args[i + 1]
+            guard candidate != "--", !candidate.hasPrefix("--") else {
+                fail(missingMessage)
+                return nil
+            }
+            i += 1
+            return candidate
+        }
+
         var i = 1
         while i < args.count {
             let arg = args[i]
@@ -77,46 +91,30 @@ struct LaunchOptions: Equatable, Sendable {
             case "--show-settings":
                 showSettings = true
             case "--appearance":
-                if i + 1 < args.count {
-                    let value = args[i + 1].lowercased()
-                    if let mode = AppearanceMode(rawValue: value) {
+                if let raw = followingValue(after: "--appearance", missingMessage: "--appearance requires a mode.") {
+                    if let mode = AppearanceMode(rawValue: raw.lowercased()) {
                         appearance = mode
                     } else {
                         fail("--appearance must be system, light, or dark.")
                     }
-                    i += 1
-                } else {
-                    fail("--appearance requires a mode.")
                 }
             case "--help", "-h":
                 fail("Help requested.")
             case "--snapshot":
-                if i + 1 < args.count {
-                    snapshotPath = args[i + 1]
-                    i += 1
-                } else {
-                    fail("--snapshot requires a path.")
+                if let value = followingValue(after: "--snapshot", missingMessage: "--snapshot requires a path.") {
+                    snapshotPath = value
                 }
             case "--input":
-                if i + 1 < args.count {
-                    inputPath = args[i + 1]
-                    i += 1
-                } else {
-                    fail("--input requires a folder path.")
+                if let value = followingValue(after: "--input", missingMessage: "--input requires a folder path.") {
+                    inputPath = value
                 }
             case "--data-dir":
-                if i + 1 < args.count {
-                    dataDir = args[i + 1]
-                    i += 1
-                } else {
-                    fail("--data-dir requires a directory path.")
+                if let value = followingValue(after: "--data-dir", missingMessage: "--data-dir requires a directory path.") {
+                    dataDir = value
                 }
             case "--capture-dir":
-                if i + 1 < args.count {
-                    captureDir = args[i + 1]
-                    i += 1
-                } else {
-                    fail("--capture-dir requires a directory path.")
+                if let value = followingValue(after: "--capture-dir", missingMessage: "--capture-dir requires a directory path.") {
+                    captureDir = value
                 }
             default:
                 if arg.hasPrefix("--snapshot=") {
