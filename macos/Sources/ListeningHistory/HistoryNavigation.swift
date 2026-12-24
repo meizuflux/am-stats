@@ -1,7 +1,7 @@
 import AppKit
 import QuartzCore
 
-/// Top-level sections in the compact collapsible sidebar. Indices 0..7 are
+/// Top-level sections in the compact collapsible sidebar. Indices 0..8 are
 /// preserved for existing sections; Songs is the dedicated Song Explorer destination.
 enum HistorySection: Int, CaseIterable, Sendable {
     case overview = 0
@@ -13,9 +13,11 @@ enum HistorySection: Int, CaseIterable, Sendable {
     case discovery = 6
     case library = 7
     case songs = 8
+    case artists = 9
+    case albums = 10
 
     static let allCases: [HistorySection] = [
-        .overview, .years, .eras, .insights, .replay, .statistics, .songs, .discovery, .library
+        .overview, .years, .eras, .insights, .replay, .statistics, .songs, .discovery, .library, .artists, .albums
     ]
 
     var isDashboard: Bool { self == .overview || self == .years || self == .eras }
@@ -28,6 +30,8 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .insights: return "Insights"
         case .replay: return "Replay"
         case .statistics: return "Statistics"
+        case .artists: return "Artists"
+        case .albums: return "Albums"
         case .songs: return "Songs"
         case .discovery: return "Discovery"
         case .library: return "Library"
@@ -42,6 +46,8 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .insights: return "sparkles"
         case .replay: return "play.circle"
         case .statistics: return "chart.bar"
+        case .artists: return "music.mic"
+        case .albums: return "square.stack"
         case .songs: return "music.note.list"
         case .discovery: return "sparkle.magnifyingglass"
         case .library: return "books.vertical"
@@ -56,6 +62,8 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .insights: return "Ranked signals and evidence from your Replay archive."
         case .replay: return "Step through listening history as a visual story."
         case .statistics: return "Historical plays, skips and ranked artists and songs."
+        case .artists: return "Browse every credited artist across all recorded history."
+        case .albums: return "Browse observed albums by title and credited artist."
         case .songs: return "Search every song and inspect monthly plays, skips and listening patterns."
         case .discovery: return "Find similar songs from session co-listening history."
         case .library: return "Saved library additions, playlists, favorites and listening overlap."
@@ -377,7 +385,7 @@ final class HistoryNavigation: NSView {
     static let collapsedWidth: CGFloat = 56
     static let sectionTitles = HistorySection.allCases.map(\.title)
     private static let overviewSections: [HistorySection] = [.overview]
-    private static let librarySections: [HistorySection] = [.songs, .library]
+    private static let librarySections: [HistorySection] = [.artists, .albums, .songs, .library]
     private static let analyticsSections: [HistorySection] = [
         .years, .eras, .insights, .replay, .statistics, .discovery
     ]
@@ -778,7 +786,7 @@ final class HistoryNavigation: NSView {
             setPeriods(eras)
             previews.isHidden = periods.isEmpty
             onPeriod?(periods.last)
-        case .insights, .replay, .statistics, .songs, .discovery, .library:
+        case .insights, .replay, .statistics, .songs, .discovery, .library, .artists, .albums:
             setPeriods([])
             previews.isHidden = true
         }

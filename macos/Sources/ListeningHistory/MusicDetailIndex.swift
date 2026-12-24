@@ -608,6 +608,59 @@ struct MusicDetailIndex: Sendable {
         return parts.joined(separator: " · ")
     }
 
+    // MARK: Browse inventory
+
+    /// Artist rows for `ArtistsBrowseView`. Each source contributes only its own
+    /// fields and is `nil` when unavailable; sources are never added together.
+    var artistBrowseEntries: [MusicArtistBrowseEntry] {
+        let dashboardAvailable = dashboardStatus == .available
+        let songsAvailable = songsStatus == .available
+        let daysAvailable = daysStatus == .available
+        return knownArtists.map { key, displayName in
+            let records = songsAvailable ? (songsByArtistKey[key] ?? []) : nil
+            let playCount = records.map { records in
+                records.reduce(0) { SafeMath.saturatingAdd($0, $1.totalPlays) }
+            }
+            let credited = dashboardAvailable
+                ? (artistActivityByKey[key]?.creditedMilliseconds ?? 0)
+                : nil
+            let albumCount = daysAvailable ? (albumKeysByArtist[key]?.count ?? 0) : nil
+            return MusicArtistBrowseEntry(
+                name: displayName,
+                creditedMilliseconds: credited,
+                playCount: playCount,
+                songCount: records?.count,
+                albumCount: albumCount
+            )
+        }.sorted { lhs, rhs in
+            let left = MusicIdentity.normalized(lhs.name) ?? lhs.name
+            let right = MusicIdentity.normalized(rhs.name) ?? rhs.name
+            if left != right { return left < right }
+            return lhs.name < rhs.name
+        }
+    }
+
+    /// Observed album rows for `AlbumsBrowseView`. Each observed title +
+    /// credited artist group stays distinct; editions and uncredited albums are
+    /// never merged.
+    var albumBrowseEntries: [MusicAlbumBrowseEntry] {
+        albums.map { _, acc in
+            MusicAlbumBrowseEntry(
+                title: acc.titleDisplay,
+                artist: acc.artistDisplay,
+                observedMilliseconds: acc.milliseconds,
+                trackCount: acc.tracks.count,
+                observedDayCount: acc.dates.count
+            )
+        }.sorted { lhs, rhs in
+            if lhs.observedMilliseconds != rhs.observedMilliseconds {
+                return lhs.observedMilliseconds > rhs.observedMilliseconds
+            }
+            if lhs.title != rhs.title { return lhs.title < rhs.title }
+            return (lhs.artist ?? "") < (rhs.artist ?? "")
+        }
+    }
+
     // MARK: Route factories (nil when a label is missing)
 
     func route(forArtist name: String?) -> MusicRoute? {

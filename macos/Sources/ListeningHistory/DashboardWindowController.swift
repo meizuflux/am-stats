@@ -258,6 +258,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private var didLoadDiscoveryArchive = false
     private var cachedDiscoveryArchive: DiscoveryArchive?
     private var sectionPreloadTask: Task<Void, Never>?
+    private var artistsLoadTask: Task<Void, Never>?
+    private var albumsLoadTask: Task<Void, Never>?
+    private var artistsLoadGeneration = 0
+    private var albumsLoadGeneration = 0
     private var unassignedBreakdownLoaded = false
     private var unassignedBreakdownSummary: String?
     private lazy var covers: CoverLibrary? = CoverLibrary(sourcePath: store.sourcePath)
@@ -273,6 +277,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private(set) var songsView: SongsView?
     private(set) var discoveryView: DiscoveryView?
     private(set) var libraryView: LibraryInsightsView?
+    private(set) var artistsView: ArtistsBrowseView?
+    private(set) var albumsView: AlbumsBrowseView?
 
     private let detailContainer = LayerSurfaceView()
     private var erasHost: NSView?
@@ -282,6 +288,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private var songsHost: NSView?
     private var discoveryHost: NSView?
     private var libraryHost: NSView?
+    private var artistsHost: NSView?
+    private var albumsHost: NSView?
     private var sectionHostConstraints: [ObjectIdentifier: [NSLayoutConstraint]] = [:]
     private var dashboardConstraints: [NSLayoutConstraint] = []
     private var pendingReplayPeriod: String?
@@ -548,6 +556,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         statisticsView?.refreshAppearance()
         songsView?.refreshAppearance()
         discoveryView?.refreshAppearance()
+        artistsView?.refreshAppearance()
+        albumsView?.refreshAppearance()
         musicDetailCoordinator.refreshAppearance()
     }
 
@@ -555,6 +565,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         dayArchiveLoadTask?.cancel()
         statisticsPreloadTask?.cancel()
         artworkCatalogTask?.cancel()
+        artistsLoadTask?.cancel()
+        albumsLoadTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1162,7 +1174,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let songsHost = NSView()
         let discoveryHost = NSView()
         let libraryHost = NSView()
-        for host in [erasHost, insightsHost, replayHost, statisticsHost, songsHost, discoveryHost, libraryHost] {
+        let artistsHost = NSView()
+        let albumsHost = NSView()
+        for host in [erasHost, insightsHost, replayHost, statisticsHost, songsHost, discoveryHost, libraryHost, artistsHost, albumsHost] {
             host.translatesAutoresizingMaskIntoConstraints = false
             host.wantsLayer = true
             host.clipsToBounds = true
@@ -1183,6 +1197,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         self.songsHost = songsHost
         self.discoveryHost = discoveryHost
         self.libraryHost = libraryHost
+        self.artistsHost = artistsHost
+        self.albumsHost = albumsHost
 
         let musicDetailHost = NSView()
         musicDetailHost.translatesAutoresizingMaskIntoConstraints = false
@@ -1770,7 +1786,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let showDashboard = (section == .overview || section == .years)
         // Settle every host before changing visibility so old animations never
         // keep running against hidden views or leave alpha below 1.
-        for host in [scrollView, erasHost, insightsHost, replayHost, statisticsHost, songsHost, discoveryHost, libraryHost] {
+        for host in [scrollView, erasHost, insightsHost, replayHost, statisticsHost, songsHost, discoveryHost, libraryHost, artistsHost, albumsHost] {
             Motion.settle(host)
         }
         setDashboardVisible(showDashboard)
@@ -1781,6 +1797,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         setHost(songsHost, visible: section == .songs)
         setHost(discoveryHost, visible: section == .discovery)
         setHost(libraryHost, visible: section == .library)
+        setHost(artistsHost, visible: section == .artists)
+        setHost(albumsHost, visible: section == .albums)
 
         switch section {
         case .overview, .years:
@@ -1812,6 +1830,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         case .library:
             loadLibraryView()
             if sectionChanged { reveal(libraryHost) } else { Motion.settle(libraryHost) }
+        case .artists:
+            loadArtistsView()
+            if sectionChanged { reveal(artistsHost) } else { Motion.settle(artistsHost) }
+        case .albums:
+            loadAlbumsView()
+            if sectionChanged { reveal(albumsHost) } else { Motion.settle(albumsHost) }
         }
         if sectionChanged {
             saveSessionState()
@@ -2092,6 +2116,62 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         pin(view, to: host)
         libraryView = view
+    }
+
+    private func loadArtistsView() {
+        guard let host = artistsHost else { return }
+        if let existing = artistsView, existing.superview === host { return }
+        artistsLoadTask?.cancel()
+        artistsLoadGeneration &+= 1
+        let generation = artistsLoadGeneration
+        for view in host.subviews { view.removeFromSuperview() }
+        let view = ArtistsBrowseView()
+        view.covers = covers
+        view.onOpenArtist = { [weak self] route in
+            self?.musicDetailCoordinator.open(route)
+        }
+        pin(view, to: host)
+        artistsView = view
+        let store = self.store
+        let path = store.sourcePath
+        artistsLoadTask = Task { [weak self, weak view] in
+            let result = await MusicDetailIndexCache.shared.load(store: store, beside: path)
+            guard !Task.isCancelled else { return }
+            guard case .loaded(let index) = result else { return }
+            await MainActor.run {
+                guard let self, self.artistsLoadGeneration == generation else { return }
+                self.artistsLoadTask = nil
+                view?.configure(index: index)
+            }
+        }
+    }
+
+    private func loadAlbumsView() {
+        guard let host = albumsHost else { return }
+        if let existing = albumsView, existing.superview === host { return }
+        albumsLoadTask?.cancel()
+        albumsLoadGeneration &+= 1
+        let generation = albumsLoadGeneration
+        for view in host.subviews { view.removeFromSuperview() }
+        let view = AlbumsBrowseView()
+        view.covers = covers
+        view.onOpenAlbum = { [weak self] route in
+            self?.musicDetailCoordinator.open(route)
+        }
+        pin(view, to: host)
+        albumsView = view
+        let store = self.store
+        let path = store.sourcePath
+        albumsLoadTask = Task { [weak self, weak view] in
+            let result = await MusicDetailIndexCache.shared.load(store: store, beside: path)
+            guard !Task.isCancelled else { return }
+            guard case .loaded(let index) = result else { return }
+            await MainActor.run {
+                guard let self, self.albumsLoadGeneration == generation else { return }
+                self.albumsLoadTask = nil
+                view?.configure(index: index)
+            }
+        }
     }
 
     // MARK: - State Rendering

@@ -434,12 +434,8 @@ private final class MusicBrowseRowView: NSView {
 
 /// First-class, searchable and sortable artist browser over `MusicDetailIndex`.
 ///
-/// `MusicDetailIndex` currently keeps its artist inventory private and exposes
-/// no listing helper, so `configure(index:)` records the index coverage and
-/// shows a clearly labelled empty state. Once `MusicDetailIndex` exposes its
-/// inventory (for example `artistBrowseEntries`), hosts pass it through
-/// `configure(index:artists:)` to fill the list without this view guessing at
-/// private fields or merging source totals.
+/// `configure(index:)` reads the index's `artistBrowseEntries` inventory without
+/// this view guessing at private fields or merging source totals.
 final class ArtistsBrowseView: NSView {
     var onOpenArtist: ((MusicRoute) -> Void)?
     var covers: CoverLibrary? {
@@ -497,7 +493,7 @@ final class ArtistsBrowseView: NSView {
     // MARK: Public API
 
     func configure(index: MusicDetailIndex) {
-        configure(index: index, artists: [], inventorySupplied: false)
+        configure(index: index, artists: index.artistBrowseEntries, inventorySupplied: true)
     }
 
     func configure(index: MusicDetailIndex, artists: [MusicArtistBrowseEntry]) {
@@ -839,12 +835,9 @@ final class ArtistsBrowseView: NSView {
 
 /// First-class, searchable and sortable album browser over `MusicDetailIndex`.
 ///
-/// `MusicDetailIndex` currently keeps its observed album inventory private and
-/// exposes no listing helper, so `configure(index:)` records the index coverage
-/// and shows a clearly labelled empty state. Once `MusicDetailIndex` exposes its
-/// inventory (for example `albumBrowseEntries`), hosts pass it through
-/// `configure(index:albums:)` to fill the list. Albums are always rendered as
-/// distinct observed title + credited artist groups; nothing is merged.
+/// `configure(index:)` reads the index's `albumBrowseEntries` inventory. Albums
+/// are always rendered as distinct observed title + credited artist groups;
+/// nothing is merged.
 final class AlbumsBrowseView: NSView {
     var onOpenAlbum: ((MusicRoute) -> Void)?
     var covers: CoverLibrary? {
@@ -902,7 +895,7 @@ final class AlbumsBrowseView: NSView {
     // MARK: Public API
 
     func configure(index: MusicDetailIndex) {
-        configure(index: index, albums: [], inventorySupplied: false)
+        configure(index: index, albums: index.albumBrowseEntries, inventorySupplied: true)
     }
 
     func configure(index: MusicDetailIndex, albums: [MusicAlbumBrowseEntry]) {
