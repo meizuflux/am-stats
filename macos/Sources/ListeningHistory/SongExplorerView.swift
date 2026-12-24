@@ -355,6 +355,18 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     let monthsScroll = NSScrollView()
     private(set) var song: SongRecord?
     private(set) var displayedMonths: [SongMonth] = []
+    private(set) var behaviorArchive: SongBehaviorArchive?
+    private(set) var behaviorLoadState: SongBehaviorLoadResult = .missing
+    private(set) var behaviorHeatmap: SongBehaviorHeatmap?
+    private(set) var behaviorMode: SongBehaviorHeatmapMode = .plays
+    private(set) var behaviorSummaryText: String = ""
+    let behaviorSummaryLabel = NSTextField(labelWithString: "")
+    let behaviorCaptionLabel = NSTextField(labelWithString: "")
+    let behaviorModeControl = SongBehaviorModeControl()
+    let behaviorHeatmapView = SongBehaviorHeatmapView()
+    private let behaviorSection = NSView()
+    private var behaviorHeightConstraint: NSLayoutConstraint?
+    private var behaviorLegendText = ""
 
     private let headerStack = NSStackView()
     private let highlightsRow = NSStackView()
@@ -423,7 +435,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         headerStack.alignment = .leading
         headerStack.spacing = 4
         headerStack.translatesAutoresizingMaskIntoConstraints = false
-        for view in [titleLabel, artistLabel, summaryLabel, highlightsRow, monthsTitleLabel] as [NSView] {
+        for view in [titleLabel, artistLabel, summaryLabel, highlightsRow] as [NSView] {
             headerStack.addArrangedSubview(view)
             if view === titleLabel {
                 view.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
@@ -432,7 +444,55 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             }
         }
         headerStack.setCustomSpacing(8, after: summaryLabel)
-        headerStack.setCustomSpacing(12, after: highlightsRow)
+        headerStack.setCustomSpacing(10, after: highlightsRow)
+
+        behaviorSummaryLabel.font = InsightType.digits(11.5, .semibold)
+        behaviorSummaryLabel.textColor = InsightPalette.graphite
+        behaviorSummaryLabel.lineBreakMode = .byTruncatingTail
+        behaviorSummaryLabel.maximumNumberOfLines = 1
+        behaviorSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        behaviorSummaryLabel.setAccessibilityLabel("Song behavior summary")
+
+        behaviorCaptionLabel.font = InsightType.system(10, .regular)
+        behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
+        behaviorCaptionLabel.lineBreakMode = .byTruncatingTail
+        behaviorCaptionLabel.maximumNumberOfLines = 1
+        behaviorCaptionLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        behaviorModeControl.onChange = { [weak self] mode in
+            self?.setBehaviorMode(mode)
+        }
+        behaviorModeControl.translatesAutoresizingMaskIntoConstraints = false
+        behaviorHeatmapView.translatesAutoresizingMaskIntoConstraints = false
+        behaviorHeatmapView.setAccessibilityRole(.image)
+        behaviorHeatmapView.onHover = { [weak self] cell in
+            self?.showBehaviorHover(cell)
+        }
+        let heightConstraint = behaviorHeatmapView.heightAnchor.constraint(equalToConstant: 60)
+        behaviorHeightConstraint = heightConstraint
+        behaviorSection.translatesAutoresizingMaskIntoConstraints = false
+        for view in [behaviorSummaryLabel, behaviorModeControl, behaviorHeatmapView, behaviorCaptionLabel] as [NSView] {
+            behaviorSection.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            behaviorSummaryLabel.leadingAnchor.constraint(equalTo: behaviorSection.leadingAnchor),
+            behaviorSummaryLabel.trailingAnchor.constraint(equalTo: behaviorSection.trailingAnchor),
+            behaviorSummaryLabel.topAnchor.constraint(equalTo: behaviorSection.topAnchor),
+
+            behaviorModeControl.leadingAnchor.constraint(equalTo: behaviorSection.leadingAnchor),
+            behaviorModeControl.topAnchor.constraint(equalTo: behaviorSummaryLabel.bottomAnchor, constant: 6),
+            behaviorModeControl.trailingAnchor.constraint(lessThanOrEqualTo: behaviorSection.trailingAnchor),
+
+            behaviorHeatmapView.leadingAnchor.constraint(equalTo: behaviorSection.leadingAnchor),
+            behaviorHeatmapView.trailingAnchor.constraint(equalTo: behaviorSection.trailingAnchor),
+            behaviorHeatmapView.topAnchor.constraint(equalTo: behaviorModeControl.bottomAnchor, constant: 3),
+            heightConstraint,
+
+            behaviorCaptionLabel.leadingAnchor.constraint(equalTo: behaviorSection.leadingAnchor),
+            behaviorCaptionLabel.trailingAnchor.constraint(equalTo: behaviorSection.trailingAnchor),
+            behaviorCaptionLabel.topAnchor.constraint(equalTo: behaviorHeatmapView.bottomAnchor, constant: 3),
+            behaviorCaptionLabel.bottomAnchor.constraint(equalTo: behaviorSection.bottomAnchor)
+        ])
 
         // Custom aligned column header strip matching row alignments exactly.
         buildTableHeader()
@@ -458,17 +518,26 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         monthsScroll.documentView = monthsTable
         monthsScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [headerStack, tableHeaderRow, monthsScroll, monthsEmptyLabel, placeholderLabel] as [NSView] {
+        for view in [headerStack, behaviorSection, monthsTitleLabel, tableHeaderRow, monthsScroll, monthsEmptyLabel, placeholderLabel] as [NSView] {
             addSubview(view)
         }
+        monthsTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
             headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
 
+            behaviorSection.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            behaviorSection.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            behaviorSection.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
+
+            monthsTitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            monthsTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
+            monthsTitleLabel.topAnchor.constraint(equalTo: behaviorSection.bottomAnchor, constant: 10),
+
             tableHeaderRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             tableHeaderRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            tableHeaderRow.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 6),
+            tableHeaderRow.topAnchor.constraint(equalTo: monthsTitleLabel.bottomAnchor, constant: 6),
             tableHeaderRow.heightAnchor.constraint(equalToConstant: 20),
 
             monthsScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
@@ -478,7 +547,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
 
             monthsEmptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             monthsEmptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            monthsEmptyLabel.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 14),
+            monthsEmptyLabel.topAnchor.constraint(equalTo: monthsTitleLabel.bottomAnchor, constant: 10),
 
             placeholderLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
@@ -576,6 +645,8 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             peakMonthKey = nil
             placeholderLabel.isHidden = false
             headerStack.isHidden = true
+            behaviorSection.isHidden = true
+            monthsTitleLabel.isHidden = true
             tableHeaderRow.isHidden = true
             monthsScroll.isHidden = true
             monthsEmptyLabel.isHidden = true
@@ -620,17 +691,176 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         highlightsRow.isHidden = peakChip.isHidden && firstHeardChip.isHidden
 
         let hasMonths = !displayedMonths.isEmpty
+        behaviorSection.isHidden = false
+        monthsTitleLabel.isHidden = false
         tableHeaderRow.isHidden = !hasMonths
         monthsScroll.isHidden = !hasMonths
         monthsEmptyLabel.isHidden = hasMonths
+        updateBehaviorSection()
         monthsTable.reloadData()
         monthsTable.sizeLastColumnToFit()
-        setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).")
+        let behaviorSpeech = behaviorSummaryText.isEmpty ? "" : " \(behaviorSummaryText)."
+        setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).\(behaviorSpeech)")
 
         if changed, window?.isVisible == true, !Motion.systemReduceMotion {
             Motion.pulse(self, from: 0.74, duration: Motion.micro, curve: .enter, key: "songSwitch")
         } else {
             Motion.settle(self)
+        }
+    }
+
+    func updateBehavior(archive: SongBehaviorArchive?, loadState: SongBehaviorLoadResult) {
+        behaviorArchive = archive
+        behaviorLoadState = loadState
+        updateBehaviorSection()
+        if let song {
+            let behaviorSpeech = behaviorSummaryText.isEmpty ? "" : " \(behaviorSummaryText)."
+            let artist = song.displayArtist ?? "Artist not listed"
+            setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).\(behaviorSpeech)")
+        }
+    }
+
+    func setBehaviorMode(_ mode: SongBehaviorHeatmapMode) {
+        behaviorMode = mode
+        behaviorModeControl.setMode(mode)
+        updateBehaviorSection()
+    }
+
+    private func showBehaviorHover(_ cell: SongBehaviorHeatmapCell?) {
+        guard let cell else {
+            behaviorCaptionLabel.stringValue = behaviorLegendText
+            behaviorCaptionLabel.toolTip = nil
+            return
+        }
+        let modeName: String
+        switch behaviorMode {
+        case .plays: modeName = "plays"
+        case .skips: modeName = "skips"
+        case .replays: modeName = "replays"
+        }
+        let time = FormatSupport.formatDuration(milliseconds: cell.milliseconds)
+        let text: String
+        if cell.hasData {
+            text = "\(cell.monthKey) · \(cell.plays) plays · \(cell.skips) skips · \(cell.replays) repeats · \(time)"
+            behaviorCaptionLabel.textColor = ExplorerTone.secondaryInk
+        } else {
+            text = "\(cell.monthKey) · no source rows (no data)"
+            behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
+        }
+        behaviorCaptionLabel.stringValue = text
+        behaviorCaptionLabel.toolTip = text
+        _ = modeName
+    }
+
+    private func setBehaviorPlaceholder(_ text: String) {
+        behaviorSummaryText = ""
+        behaviorSummaryLabel.stringValue = text
+        behaviorSummaryLabel.textColor = ExplorerTone.mutedInk
+        behaviorSummaryLabel.toolTip = text
+        behaviorModeControl.isHidden = true
+        behaviorHeatmapView.update(heatmap: nil, mode: behaviorMode)
+        behaviorHeatmapView.isHidden = true
+        behaviorHeightConstraint?.constant = 0
+        behaviorCaptionLabel.stringValue = ""
+        behaviorCaptionLabel.toolTip = nil
+        behaviorLegendText = ""
+    }
+
+    private func updateBehaviorSection() {
+        guard let song else { return }
+        guard let archive = behaviorArchive else {
+            switch behaviorLoadState {
+            case .invalid:
+                setBehaviorPlaceholder("Behavior file could not be read · expected song_behavior.json schema version 1")
+            case .missing:
+                setBehaviorPlaceholder("Behavior data not available · run `just song-behavior` beside songs.json")
+            case .loaded:
+                setBehaviorPlaceholder("No behavior data for this song in song_behavior.json")
+            }
+            return
+        }
+        guard let behavior = archive.song(id: song.id), let summary = behavior.summary, behavior.hasAnyData else {
+            let message: String
+            if (archive.playActivity?.available ?? false) == false {
+                message = "Not covered by behavior data · no play-end or monthly behavior rows for this song"
+            } else {
+                message = "Not enough behavior data for this song"
+            }
+            setBehaviorPlaceholder(message)
+            return
+        }
+        var parts: [String] = [
+            "\(summary.totalPlays) \(summary.totalPlays == 1 ? "play" : "plays")",
+            "\(summary.totalSkips) \(summary.totalSkips == 1 ? "skip" : "skips")"
+        ]
+        if let rate = summary.skipRate, summary.resolvedAttempts > 0 {
+            parts.append("\(Int((rate * 100).rounded()))% skip rate")
+        } else if summary.resolvedAttempts == 0 {
+            parts.append("skip rate n/a")
+        }
+        let repeats = summary.repeatPlays ?? 0
+        parts.append("\(repeats) repeat\(repeats == 1 ? "" : "s")")
+        if let activity = summary.playActivity {
+            if let completion = activity.completionRate {
+                parts.append("\(Int((completion * 100).rounded()))% to end")
+            }
+            if activity.skippedBackwardSegments > 0 {
+                parts.append("\(activity.skippedBackwardSegments) skip-back\(activity.skippedBackwardSegments == 1 ? "" : "s")")
+            }
+        } else if let natural = summary.naturalEndDayRate, (summary.completionEvidenceDays ?? 0) > 0 {
+            parts.append("\(Int((natural * 100).rounded()))% natural-end days")
+        } else {
+            parts.append("completion n/a")
+        }
+        if summary.confidence == "low" || summary.confidence == "none" {
+            parts.append("low sample")
+        }
+        let summaryText = parts.joined(separator: " · ")
+        behaviorSummaryText = summaryText
+        behaviorSummaryLabel.stringValue = summaryText
+        behaviorSummaryLabel.textColor = InsightPalette.graphite
+        let tooltip = [
+            "Plays, skips and repeat plays come from Daily Tracks counters (plays + skips = attempts; skip rate = skips / attempts).",
+            "Repeat plays = same-day plays beyond the first per song-day.",
+            "To-end %, skip-backs and listen share come from matched Play Activity PLAY_END segments, not distinct plays.",
+            "\(summary.evidenceGrade) · \(summary.activeDays ?? 0) active days",
+            summary.firstDay.map { "First \($0)" } ?? "",
+            summary.lastDay.map { "Last \($0)" } ?? ""
+        ].filter { !$0.isEmpty }.joined(separator: " ")
+        behaviorSummaryLabel.toolTip = tooltip
+        behaviorSummaryLabel.setAccessibilityHelp(tooltip)
+
+        let heatmap = SongBehaviorHeatmap(song: behavior, through: archive.through)
+        behaviorHeatmap = heatmap
+        let hasSkips = (behavior.months ?? []).contains { $0.skips > 0 } || summary.totalSkips > 0
+        let hasReplays = (behavior.months ?? []).contains { ($0.repeatPlays ?? 0) > 0 } || repeats > 0
+        behaviorModeControl.isHidden = heatmap == nil
+        behaviorHeatmapView.isHidden = heatmap == nil
+        if let heatmap {
+            let rows = heatmap.years.count
+            behaviorHeightConstraint?.constant = CGFloat(16 + rows * 15)
+            behaviorHeatmapView.update(heatmap: heatmap, mode: behaviorMode)
+            behaviorHeatmapView.setAccessibilityLabel(heatmap.accessibilitySummary(mode: behaviorMode))
+            let modeName: String
+            switch behaviorMode {
+            case .plays: modeName = "plays"
+            case .skips: modeName = "skips"
+            case .replays: modeName = "replays"
+            }
+            let truncation = heatmap.truncatedYears ? " · showing most recent \(rows) years" : ""
+            let skipNote = hasSkips ? " · dot marks months with skips" : ""
+            _ = hasReplays
+            behaviorLegendText = "Each cell = month · number = \(modeName) · dim = no data\(skipNote)\(truncation)"
+            behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
+            behaviorCaptionLabel.stringValue = behaviorLegendText
+            behaviorCaptionLabel.toolTip = behaviorLegendText
+        } else {
+            behaviorHeightConstraint?.constant = 0
+            behaviorHeatmapView.update(heatmap: nil, mode: behaviorMode)
+            behaviorLegendText = "Not enough monthly data for a heatmap."
+            behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
+            behaviorCaptionLabel.stringValue = behaviorLegendText
+            behaviorCaptionLabel.toolTip = behaviorLegendText
         }
     }
 
@@ -726,9 +956,9 @@ final class SongExplorerBodyView: NSView {
     override var isFlipped: Bool { true }
 
     static let compactThreshold: CGFloat = 840
-    static let horizontalHeight: CGFloat = 468
+    static let horizontalHeight: CGFloat = 456
     static let compactListHeight: CGFloat = 230
-    static let compactDetailHeight: CGFloat = 280
+    static let compactDetailHeight: CGFloat = 420
     static let gap: CGFloat = 14
     static let compactHeight = compactListHeight + gap + compactDetailHeight
 
@@ -781,6 +1011,9 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     private(set) var displayedSongs: [SongRecord] = []
     private(set) var selectedSongID: String?
     private(set) var isLoading = false
+    private(set) var behaviorArchive: SongBehaviorArchive?
+    private(set) var behaviorLoadState: SongBehaviorLoadResult = .missing
+    let outliersStrip = SongBehaviorOutliersStrip()
     private var loadTask: Task<Void, Never>?
     private var loadGeneration: Int = 0
     var onArchiveUpdated: ((SongsArchive?) -> Void)?
@@ -838,6 +1071,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         if let normalized {
             index = SongExplorerIndex(normalized.songs)
             buildContent()
+            refreshBehaviorArchive()
             refreshResults(selectFirst: true)
         } else {
             let missing = archive == nil && !HandoffContract.siblingExists(SongsArchive.fileName, beside: sourcePath)
@@ -868,6 +1102,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
         if prepared != nil {
             buildContent()
+            refreshBehaviorArchive()
             refreshResults(selectFirst: true)
         } else if loadAsync, let siblingURL = SongsArchive.siblingURL(beside: sourcePath) {
             if FileManager.default.fileExists(atPath: siblingURL.path) {
@@ -956,9 +1191,13 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         index = nil
         displayedSongs = []
         selectedSongID = nil
+        behaviorArchive = nil
+        behaviorLoadState = .missing
         if hasBuiltContent {
             contentStack.isHidden = true
             detailView.update(song: nil)
+            detailView.updateBehavior(archive: nil, loadState: .missing)
+            outliersStrip.update(archive: nil, loadState: .missing, songsByID: [:])
             listTable.reloadData()
         }
     }
@@ -977,6 +1216,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             contentStack.isHidden = false
             updateSourceLabel()
         }
+        refreshBehaviorArchive()
         refreshResults(selectFirst: selectedSongID == nil)
         Motion.pulse(contentStack, from: 0.86, duration: Motion.quick, curve: .enter, key: "motion.explorerLoaded")
         onArchiveUpdated?(data.archive)
@@ -1077,6 +1317,63 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.setAccessibilityLabel("Song explorer source")
         updateSourceLabel()
+    }
+
+    private func refreshBehaviorArchive() {
+        let result = SongBehaviorArchive.load(beside: sourcePath)
+        behaviorLoadState = result
+        switch result {
+        case .loaded(let archive): behaviorArchive = archive
+        case .missing, .invalid: behaviorArchive = nil
+        }
+        if hasBuiltContent {
+            detailView.updateBehavior(archive: behaviorArchive, loadState: behaviorLoadState)
+            refreshOutliersStrip()
+        }
+    }
+
+    private func refreshOutliersStrip() {
+        var byID: [String: SongRecord] = [:]
+        if let archive {
+            byID.reserveCapacity(archive.songs.count)
+            for song in archive.songs { byID[song.id] = song }
+        }
+        outliersStrip.update(archive: behaviorArchive, loadState: behaviorLoadState, songsByID: byID)
+    }
+
+    /// Selects a song by id from the active search results (clearing a search
+    /// that hides it), scrolls it into view, and updates the detail pane.
+    func selectSong(id: String) {
+        guard hasBuiltContent, let index else { return }
+        if !displayedSongs.contains(where: { $0.id == id }) {
+            if !query.isEmpty {
+                query = ""
+                searchField.stringValue = ""
+                if clearSearchButton.isHidden == query.isEmpty { clearSearchButton.isHidden = true }
+                if let prepared {
+                    displayedSongs = prepared.results(query: "", sort: sort)
+                } else {
+                    displayedSongs = index.results(query: "", sort: sort)
+                }
+                let total = index.songs.count
+                countLabel.stringValue = "\(total) \(total == 1 ? "song" : "songs") · all songs, beyond top 100"
+                listTable.reloadData()
+            }
+        }
+        guard let row = displayedSongs.firstIndex(where: { $0.id == id }) else { return }
+        if listTable.selectedRow != row {
+            isProgrammaticSelection = true
+            listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            listTable.scrollRowToVisible(row)
+            isProgrammaticSelection = false
+        }
+        let song = displayedSongs[row]
+        selectedSongID = song.id
+        if detailView.song != song {
+            detailView.update(song: song)
+        }
+        updateExplorerAccessibility(selectionTitle: song.title)
+        revealSelectedDetailIfNeeded(animated: true)
     }
 
     private func updateSourceLabel() {
@@ -1259,9 +1556,13 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             historyBadge.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor)
         ])
 
+        outliersStrip.onSelectSong = { [weak self] id in
+            self?.selectSong(id: id)
+        }
         contentStack.addArrangedSubview(headerRow)
         contentStack.addArrangedSubview(controlsRow)
         contentStack.addArrangedSubview(sourceLabel)
+        contentStack.addArrangedSubview(outliersStrip)
         contentStack.addArrangedSubview(bodyView)
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
@@ -1269,23 +1570,26 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.isHidden = false
         sourceLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for fixed in [headerRow, controlsRow, sourceLabel, outliersStrip] as [NSView] {
+            fixed.setContentHuggingPriority(.required, for: .vertical)
+            fixed.setContentCompressionResistancePriority(.required, for: .vertical)
+        }
         addSubview(contentStack)
-        contentStack.setCustomSpacing(12, after: sourceLabel)
+        contentStack.setCustomSpacing(8, after: sourceLabel)
 
         let searchMin = searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180)
         searchMin.priority = NSLayoutConstraint.Priority(499)
-        let bottomEqual = contentStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18)
-        bottomEqual.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
             contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
             contentStack.topAnchor.constraint(equalTo: topAnchor, constant: 18),
             contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -18),
-            bottomEqual,
 
             headerRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             controlsRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            outliersStrip.leadingAnchor.constraint(equalTo: contentStack.leadingAnchor),
+            outliersStrip.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             bodyView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             searchMin,
             searchField.heightAnchor.constraint(equalToConstant: 28)

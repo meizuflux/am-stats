@@ -40,7 +40,7 @@ uv run --project analysis python analysis/demo.py --no-pipeline
 `analysis/demo.py` deterministically generates a fictional Apple Music Activity export under the
 git-ignored `analysis/local/demo/export/` and then runs the existing offline pipeline into
 `analysis/local/demo/data/` (`dashboard.json`, `days.json`, `dashboard-report.json`,
-`replay.json`, `insights.json`, `statistics.json`, `songs.json`, `eras.json`/`eras.md`, and
+`replay.json`, `insights.json`, `statistics.json`, `songs.json`, `song_behavior.json`, `eras.json`/`eras.md`, and
 `discovery.json` when the `ml` extra is installed). It includes ~268 fictional library rows,
 ~150 songs, 34 invented artists, 15 genres, 12 playlists (folders, nested, shared, favorite,
 smart, subscribed), imports with ISRCs, albums/artists/activity archives, favorites, a multi-year
@@ -208,6 +208,74 @@ Each insight also carries an optional additive `presentation` object (`presentat
 - optional `artists` (`title`, `subtitle`, `movers`, `comparedCount`, `capped`). Movers include `name`, `status` (`top`, `up`, `down`, `new`, `dropped`, `steady`), ranks, clamped `priorShare`/`currentShare`, `rankText`, `shareText`, `timeText`, and `deltaText`. Two-period artist movers are emitted only for strict matched windows: equal day count on both sides and the prior retained period ending exactly at the matched cutoff. Single-period artist mixes are emitted for dominance and top-five share; artist rank changes emit top-list movement rows.
 
 Presentation never changes candidate scores, ordering, IDs, or the `evidence` string. The CLI still prints only aggregate counts (never artist names), and raw `key=value` evidence stays available for backwards compatibility while the card UI renders the structured fields and hides humanized technical details behind an optional "How this is derived" disclosure.
+
+## Song explorer, day play counts and song behavior
+
+`analysis/song_explorer.py` (or `just songs`, which now also runs `analysis/song_behavior.py`) writes the searchable `songs.json` archive from Daily Tracks monthly counters. `analysis/song_behavior.py` (`just song-behavior`) writes the additive sibling `analysis/local/song_behavior.json` (schemaVersion 1, private 0600, atomic, aggregate-only stdout, no network). `song_explorer.py` is unchanged and backward compatible; the behavior sibling is joined to songs by `id`, so archives without it continue to decode.
+
+### Day Detail play counts in `days.json`
+
+When `dashboard.py` is run with `--days-output`, it also streams `Apple Music - Play History Daily Tracks.csv` and enriches matching day rows conservatively. A day row matches only when its exact ISO date, normalized title and normalized artist equal a non-radio AUDIO Daily Tracks row description (`Artist - Title`) and that key maps to exactly one `Track Identifier`. Ambiguous keys (multiple identifiers for the same date/title/artist) and unmatched rows are left unenriched. Matched rows gain optional `plays`, `skips` and `playSource: "daily_tracks_exact"`; the payload gains an optional top-level `playCoverage` object (`available`, `through`, `matchedDayRows`, `unmatchedDayRows`, `ambiguousKeys`, reason counters). Existing row fields, time totals, conservation and schemaVersion remain unchanged. Dates after the Daily Tracks cutoff simply have no play fields, and the app falls back to time ordering with an honest caption instead of treating PLAY_END segments as plays. Daily Tracks `Date Played` is matched to the local day used by dashboard rows; timezone-boundary cases can remain unmatched rather than guessed.
+
+### `song_behavior.json` schema (schemaVersion 1)
+
+```json
+{
+  "schemaVersion": 1,
+  "through": "YYYY-MM-DD",
+  "dailyTracksThrough": "YYYY-MM-DD",
+  "playActivity": {
+    "available": true,
+    "rowsScanned": 0, "playEndAudioRows": 0, "matchedRows": 0,
+    "unmatchedRows": 0, "unavailableReason": null
+  },
+  "thresholds": {
+    "minOutlierAttempts": 10, "minOutlierSkips": 3,
+    "minReplayPlays": 10, "minReplayRepeatPlays": 2,
+    "minCompletionSegments": 10, "minSkipBackSegments": 5,
+    "minSkipBackCount": 2, "minRecentAttemptsPerWindow": 5,
+    "recentWindowDays": 30, "minSkipRateShift": 0.25,
+    "maxMonthsPerSong": 240, "maxOutliersPerCategory": 8,
+    "confidenceLowAttempts": 10, "confidenceMediumAttempts": 30
+  },
+  "definitions": { "...documented label definitions..." },
+  "outliers": {
+    "mostSkipped": [{"id": "song-id", "value": 0.4, "skipRate": 0.4, "skips": 8, "plays": 12, "attempts": 20}],
+    "mostReplayed": [], "heldToEnd": [], "skipBacks": [], "recentShifts": []
+  },
+  "songs": [{
+    "id": "song-id",
+    "summary": {
+      "totalPlays": 12, "totalSkips": 8, "attempts": 20, "skipRate": 0.4,
+      "repeatPlays": 2, "repeatDays": 1, "repeatRate": 0.166667,
+      "naturalEndDays": 4, "completionEvidenceDays": 6, "naturalEndDayRate": 0.666667,
+      "milliseconds": 2400000, "avgPlayDurationMs": 200000,
+      "activeDays": 7, "firstDay": "YYYY-MM-DD", "lastDay": "YYYY-MM-DD",
+      "confidence": "medium",
+      "playActivity": {
+        "segments": 40, "naturalEndSegments": 34, "completionRate": 0.85,
+        "skippedForwardSegments": 3, "skippedBackwardSegments": 3,
+        "repeatPlaySegments": 8, "averageListenShare": 0.91
+      }
+    },
+    "months": [{"month": "YYYY-MM", "plays": 3, "skips": 1, "milliseconds": 600000,
+                 "repeatPlays": 1, "naturalEndDays": 1}],
+    "hours": {"8": 2, "9": 1},
+    "monthsTruncated": false
+  }]
+}
+```
+
+Definitions and honest limitations:
+
+- **Counters**: Daily Tracks `Play Count` and `Skip Count` are Apple's separate daily counters (not PLAY_END segments). `attempts = plays + skips`; `skipRate = skips / attempts` (null when attempts is 0). No dislikes or abandonment are inferred.
+- **Repeats/restarts**: `repeatPlays` sums `max(plays - 1, 0)` per song-day (extra same-day plays beyond the first); `repeatDays` counts days with `plays >= 2`; `repeatRate = repeatPlays / plays`. This is a same-day repetition signal, not proof of consecutive-track looping. `repeatPlaySegments` and `skippedBackwardSegments` come only from matched Play Activity `PLAY_END` rows and are kept separate from Daily Tracks counters.
+- **Completion**: Daily Tracks `End Reason Type` is a row-level dominant reason, so `naturalEndDayRate` is a day-level signal (`naturalEndDays / completionEvidenceDays`), not per-play completion. `completionRate` is `NATURAL_END_OF_TRACK` matched PLAY_END segments divided by all matched PLAY_END segments and is explicitly labeled as segment-based. If Play Activity is missing/unreadable or a song cannot be matched unambiguously, `playActivity` is `null` and `heldToEnd`/`skipBacks` are omitted rather than zero-filled.
+- **Play Activity matching**: only `AUDIO` `PLAY_END` rows with positive integer play duration and a valid UTC timestamp are streamed. A row resolves only when an unambiguous Daily Tracks (UTC date, normalized title) artist and a unique (normalized title, normalized artist) Track Identifier agree; ambiguous or unmatched rows are counted and never guessed. `averageListenShare` uses matched segments with positive integer media duration. These remain segments, not distinct plays.
+- **Heatmap data**: `months` is sparse (only active `YYYY-MM` cells; at most 240 per song, with `monthsTruncated` when capped). Months absent from the source have no data, which the app draws distinctly from recorded zero. `hours` counts Daily Tracks rows per parsed local `Hours` value (0–23); invalid/missing hours are omitted. The compact payload avoids a dense per-song bin matrix.
+- **Outliers**: deterministic, labeled, sorted by value then sample size then id, capped at 8 per category with minimum-sample thresholds embedded in `thresholds`: `mostSkipped` (≥10 attempts, ≥3 skips), `mostReplayed` (≥10 plays, ≥2 repeat plays), `heldToEnd` (≥10 matched segments), `skipBacks` (≥5 matched segments, ≥2 backward skips), `recentShifts` (last 30 days vs prior with ≥5 attempts each and ≥25-point skip-rate change). Every entry carries its sample sizes and metric values. These are exploratory thresholds, not judgments.
+- **Confidence**: `confidence` is `none` (0 attempts), `low` (<10 attempts), `medium` (≥10), or `high` (≥30 attempts and ≥5 active days); it is surfaced as a sample note, not truth.
+- **Privacy/perf**: streaming CSV parsing, standard library only, atomic 0600 writes, no identifiers/names printed to stdout or stderr; tests use synthetic fixtures only. Behavior entries align to `songs.json` ids (rows with empty/colliding identifiers excluded the same way). Real output regeneration requires a local `temp/` export; when absent, `demo.py` produces synthetic outputs under ignored `analysis/local/demo/data/` for inspection.
 
 ## Library insights
 

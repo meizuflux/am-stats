@@ -1747,6 +1747,11 @@ def run_pipeline(
             "--input", str(export_dir),
             "--output", str(data_dir / "songs.json"),
         ],
+        [
+            py, script("song_behavior.py"),
+            "--input", str(export_dir),
+            "--output", str(data_dir / "song_behavior.json"),
+        ],
         _eras_command(py, export_dir, data_dir),
     ]
     if (SCRIPT_DIR / "library_insights.py").is_file():
@@ -1772,7 +1777,7 @@ def run_pipeline(
         )
 
     results: list[dict[str, Any]] = []
-    names = ["dashboard", "replay", "insights", "statistics", "songs", "eras"]
+    names = ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras"]
     if (SCRIPT_DIR / "library_insights.py").is_file():
         names.append("library_insights")
     if not discovery_note:

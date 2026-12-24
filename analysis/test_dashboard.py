@@ -1310,3 +1310,65 @@ class AtomicWriteAndDefaultsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DaysPlayEnrichmentTests(unittest.TestCase):
+    def test_days_rows_gain_conservative_daily_tracks_plays_and_skips(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            daily = root / "daily.csv"
+            fields = [
+                "Country", "Track Identifier", "Media type", "Date Played",
+                "Play Duration Milliseconds", "Play Count", "Skip Count",
+                "Track Description",
+            ]
+            rows = [
+                {"Country": "US", "Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240101", "Play Duration Milliseconds": "1000", "Play Count": "3", "Skip Count": "1", "Track Description": "Alpha - Song One"},
+                {"Country": "US", "Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240102", "Play Duration Milliseconds": "1000", "Play Count": "2", "Skip Count": "0", "Track Description": "Alpha - Song One"},
+                {"Country": "US", "Track Identifier": "t6", "Media type": "AUDIO", "Date Played": "20240101", "Play Duration Milliseconds": "1000", "Play Count": "1", "Skip Count": "0", "Track Description": "Amb - Song X"},
+                {"Country": "US", "Track Identifier": "t7", "Media type": "AUDIO", "Date Played": "20240101", "Play Duration Milliseconds": "1000", "Play Count": "2", "Skip Count": "0", "Track Description": "Amb - Song X"},
+                {"Country": "US", "Track Identifier": "t3", "Media type": "AUDIO", "Date Played": "20240101", "Play Duration Milliseconds": "1000", "Play Count": "9", "Skip Count": "2", "Track Description": "Beta - Song Two"},
+                {"Country": "US", "Track Identifier": "t4", "Media type": "AUDIO", "Date Played": "20240101", "Play Duration Milliseconds": "1000", "Play Count": "1", "Skip Count": "0", "Track Description": "Apple Music 1"},
+                {"Country": "US", "Track Identifier": "t5", "Media type": "VIDEO", "Date Played": "20240101", "Play Duration Milliseconds": "1000", "Play Count": "1", "Skip Count": "0", "Track Description": "Beta - Song Two"},
+            ]
+            with daily.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+            counts, coverage = dashboard.load_daily_tracks_day_counts(daily)
+            self.assertTrue(coverage["available"])
+            self.assertEqual(coverage["through"], "2024-01-02")
+            self.assertEqual(coverage["ambiguousKeys"], 1)
+            self.assertNotIn(("2024-01-01", "song x", "amb"), counts)
+
+            days_grouped = {
+                "2024-01-01": {
+                    ("Song One", "Album", "Alpha", "Rock", None): 5000,
+                    ("Song One", "Album", "ALPHA", "Rock", None): 7000,
+                    ("Song X", "Album", "Amb", "Pop", None): 4000,
+                    ("Song Two", "Album", "Beta", "Pop", None): 4000,
+                    ("unmatched", "Album", "Gamma", "Pop", None): 3000,
+                    (None, None, None, None, "missing_title_or_album"): 1000,
+                },
+                "2024-01-02": {
+                    ("Song One", "Album", "Alpha", "Rock", None): 5000,
+                },
+            }
+            plain = dashboard.build_days_payload(days_grouped)
+            self.assertEqual(set(plain), {"schemaVersion", "days"})
+            payload = dashboard.build_days_payload(days_grouped, day_play_counts=counts, play_coverage=coverage)
+            self.assertEqual(payload["schemaVersion"], 1)
+            self.assertEqual(payload["playCoverage"]["matchedDayRows"], 4)
+            self.assertEqual(payload["playCoverage"]["unmatchedDayRows"], 3)
+            day1 = payload["days"]["2024-01-01"]
+            matched = [row for row in day1 if row.get("plays") is not None]
+            self.assertEqual(len(matched), 3)
+            one = [row for row in matched if row["title"] == "Song One"]
+            self.assertEqual({(row["plays"], row["skips"]) for row in one}, {(3, 1)})
+            self.assertEqual(matched[0]["playSource"], "daily_tracks_exact")
+            # Time conservation and existing row keys remain untouched.
+            self.assertEqual(sum(row["milliseconds"] for row in day1), 24000)
+            for row in payload["days"]["2024-01-02"]:
+                self.assertEqual(row["plays"], 2)
+            missing = [row for row in day1 if row["title"] == "unmatched"][0]
+            self.assertNotIn("plays", missing)
