@@ -265,13 +265,20 @@ class MissingAndMalformedTests(unittest.TestCase):
             self.assertEqual(payload["summary"]["importedTracks"], 0)
             self.assertEqual(payload["summary"]["favorites"], 0)
             self.assertEqual(payload["additions"]["tracksByYear"], [])
+            self.assertEqual(payload["additions"]["playlistsByYear"], [])
+            self.assertEqual(payload["additions"]["playlistsByMonth"], [])
             self.assertIsNone(payload["additions"]["earliestTrackAdded"])
             self.assertIsNone(payload["additions"]["latestAlbumAdded"])
             self.assertEqual(payload["playlists"]["total"], 0)
             self.assertEqual(payload["playlists"]["averageItems"], 0.0)
             self.assertEqual(payload["playlists"]["largest"], [])
             self.assertEqual(payload["favorites"]["total"], 0)
+            self.assertEqual(payload["favorites"]["byYear"], [])
+            self.assertEqual(payload["favorites"]["byMonth"], [])
             self.assertEqual(payload["activity"]["byYear"], [])
+            self.assertEqual(payload["activity"]["byMonth"], [])
+            for key in ("addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"):
+                self.assertEqual(payload["activity"][key], 0, key)
             self.assertIsNone(payload["activity"]["firstDate"])
             self.assertEqual(payload["listening"]["includedMs"], 0)
             self.assertEqual(payload["listening"]["inLibraryShare"], 0.0)
@@ -307,6 +314,44 @@ class MissingAndMalformedTests(unittest.TestCase):
             self.assertEqual(payload["summary"]["playlists"], 0)
             self.assertEqual(payload["summary"]["tracksInNoPlaylist"], 4)
             self.assertTrue(any("Playlists" in item for item in payload["limitations"]))
+            self.assertEqual(payload["additions"]["playlistsByYear"], [])
+            self.assertEqual(payload["additions"]["playlistsByMonth"], [])
+
+    def test_malformed_playlist_dates_are_omitted_with_limitation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            activity = build_fixture(Path(tmp))
+            playlists = [
+                {"Container Identifier": 1, "Title": "Dated", "Container Type": "Playlist",
+                 "Added Date": "2024-02-01T00:00:00Z"},
+                {"Container Identifier": 2, "Title": "Bad", "Container Type": "Playlist",
+                 "Added Date": "not-a-date"},
+                {"Container Identifier": 3, "Title": "Blank", "Container Type": "Folder",
+                 "Added Date": ""},
+                {"Container Identifier": 4, "Title": "Missing", "Container Type": "Playlist"},
+            ]
+            write_json_zip(activity / library_insights.library.PLAYLISTS_ZIP, playlists)
+            payload = library_insights.build_insights(tmp)
+            self.assertEqual(payload["summary"]["playlists"], 4)
+            self.assertEqual(payload["additions"]["playlistsByYear"], [{"year": "2024", "count": 1}])
+            self.assertEqual(payload["additions"]["playlistsByMonth"], [{"month": "2024-02", "count": 1}])
+            self.assertTrue(any(
+                "Playlists:" in item and "omitted from additions timelines" in item
+                for item in payload["limitations"]
+            ))
+
+    def test_missing_favorites_and_activity_files_degrade_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            activity = build_fixture(Path(tmp))
+            (activity / library_insights.FAVORITES_CSV).unlink()
+            (activity / library_insights.ACTIVITY_ZIP).unlink()
+            payload = library_insights.build_insights(tmp)
+            self.assertEqual(payload["favorites"]["byMonth"], [])
+            self.assertEqual(payload["favorites"]["byYear"], [])
+            self.assertEqual(payload["activity"]["byMonth"], [])
+            self.assertEqual(payload["activity"]["byYear"], [])
+            self.assertEqual(payload["activity"]["addedTracks"], 0)
+            self.assertTrue(any("Favorites CSV file is missing" in item for item in payload["limitations"]))
+            self.assertTrue(any("Library Activity archive file is missing" in item for item in payload["limitations"]))
 
 
 class FixtureContractTests(unittest.TestCase):
@@ -339,11 +384,20 @@ class FixtureContractTests(unittest.TestCase):
             self.assertIsInstance(payload["summary"][key], int)
 
         additions = payload["additions"]
-        for key in ("tracksByYear", "tracksByMonth", "albumsByYear", "albumsByMonth", "artistsByYear"):
+        for key in (
+            "tracksByYear", "tracksByMonth", "albumsByYear", "albumsByMonth",
+            "artistsByYear", "playlistsByYear", "playlistsByMonth",
+        ):
             self.assertIsInstance(additions[key], list)
         self.assertEqual(additions["tracksByYear"], [{"year": "2023", "count": 1}, {"year": "2024", "count": 2}])
         self.assertEqual(additions["tracksByMonth"], [{"month": "2023-12", "count": 1}, {"month": "2024-01", "count": 2}])
         self.assertEqual(additions["albumsByYear"], [{"year": "2023", "count": 1}, {"year": "2024", "count": 1}])
+        self.assertEqual(additions["playlistsByYear"], [{"year": "2023", "count": 1}, {"year": "2024", "count": 2}])
+        self.assertEqual(additions["playlistsByMonth"], [
+            {"month": "2023-01", "count": 1},
+            {"month": "2024-01", "count": 1},
+            {"month": "2024-03", "count": 1},
+        ])
         self.assertEqual(additions["artistsByYear"], [{"year": "2022", "count": 1}, {"year": "2024", "count": 1}])
         self.assertEqual(additions["earliestTrackAdded"], "2023-12-31T23:30:00Z")
         self.assertEqual(additions["latestTrackAdded"], "2024-01-15T10:00:00Z")
@@ -374,6 +428,11 @@ class FixtureContractTests(unittest.TestCase):
             {"type": "Playlist", "count": 1}, {"type": "Unknown", "count": 1},
         ])
         self.assertEqual(favorites["byYear"], [{"year": "2023", "count": 1}, {"year": "2024", "count": 2}])
+        self.assertEqual(favorites["byMonth"], [
+            {"month": "2023-12", "count": 1},
+            {"month": "2024-01", "count": 2},
+        ])
+        self.assertTrue(any("byYear and byMonth" in item for item in payload["limitations"]))
 
         activity = payload["activity"]
         self.assertEqual(activity["firstDate"], "2023-05-01")
@@ -388,7 +447,20 @@ class FixtureContractTests(unittest.TestCase):
             "year": "2024", "activityEvents": 4, "addedTracks": 0,
             "removedTracks": 1, "addedPlaylists": 2, "removedPlaylists": 0,
         })
+        self.assertEqual(activity["byMonth"], [
+            {"month": "2023-05", "activityEvents": 3, "addedTracks": 2,
+             "removedTracks": 0, "addedPlaylists": 3, "removedPlaylists": 1},
+            {"month": "2024-02", "activityEvents": 1, "addedTracks": 0,
+             "removedTracks": 0, "addedPlaylists": 1, "removedPlaylists": 0},
+            {"month": "2024-04", "activityEvents": 3, "addedTracks": 0,
+             "removedTracks": 1, "addedPlaylists": 1, "removedPlaylists": 0},
+        ])
+        self.assertEqual(activity["addedTracks"], 2)
+        self.assertEqual(activity["removedTracks"], 1)
+        self.assertEqual(activity["addedPlaylists"], 5)
+        self.assertEqual(activity["removedPlaylists"], 1)
         self.assertEqual(sum(row["activityEvents"] for row in activity["byYear"]), 7)
+        self.assertEqual(sum(row["activityEvents"] for row in activity["byMonth"]), 7)
         self.assertEqual(sum(t["count"] for t in activity["transactionTypes"]), 8)
         self.assertTrue(all(isinstance(t["type"], str) and isinstance(t["count"], int) for t in activity["transactionTypes"]))
 
@@ -408,6 +480,39 @@ class FixtureContractTests(unittest.TestCase):
         ])
         self.assertIsInstance(payload["limitations"], list)
         self.assertTrue(all(isinstance(item, str) for item in payload["limitations"]))
+
+    def test_series_conservation_and_order(self):
+        additions = self.payload["additions"]
+        for base in ("tracks", "albums", "playlists"):
+            years = {row["year"]: row["count"] for row in additions[f"{base}ByYear"]}
+            months = {row["month"]: row["count"] for row in additions[f"{base}ByMonth"]}
+            self.assertEqual(list(years), sorted(years))
+            self.assertEqual(list(months), sorted(months))
+            self.assertEqual(sum(years.values()), sum(months.values()), base)
+            for month, count in months.items():
+                self.assertEqual(years.get(month[:4], 0) >= count, True, month)
+            self.assertEqual(
+                sum(months.values()),
+                sum(row["count"] for row in additions[f"{base}ByMonth"]),
+            )
+        favorites = self.payload["favorites"]
+        self.assertEqual(
+            sum(row["count"] for row in favorites["byYear"]),
+            sum(row["count"] for row in favorites["byMonth"]),
+        )
+        activity = self.payload["activity"]
+        for field in ("activityEvents", "addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"):
+            self.assertEqual(
+                sum(row[field] for row in activity["byYear"]),
+                sum(row[field] for row in activity["byMonth"]),
+                field,
+            )
+        for field in ("addedTracks", "removedTracks", "addedPlaylists", "removedPlaylists"):
+            self.assertEqual(
+                sum(row[field] for row in activity["byYear"]),
+                activity[field],
+                field,
+            )
 
     def test_playlist_weights_adjust_share_not_ambiguous(self):
         listening = self.payload["listening"]
@@ -441,6 +546,8 @@ class FixtureContractTests(unittest.TestCase):
         printed = stdout.getvalue()
         self.assertIn("schemaVersion 1", printed)
         self.assertIn("inLibraryShare=0.75", printed)
+        self.assertIn("Timelines: playlistYears=2 playlistMonths=3 favoriteYears=2 favoriteMonths=2 activityYears=2 activityMonths=3", printed)
+        self.assertIn("Activity: events=7 addedTracks=2 removedTracks=1 addedPlaylists=5 removedPlaylists=1", printed)
         for private in ("SecretTitleXYZ", "SecretArtistXYZ", "Rock Mix", "987654321", "Album One"):
             self.assertNotIn(private, printed)
         self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
