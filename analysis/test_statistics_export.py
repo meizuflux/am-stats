@@ -93,9 +93,9 @@ class StatisticsExportTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def build(self, rows: list[dict[str, str]]):
+    def build(self, rows: list[dict[str, str]], **kwargs):
         csv_path = write_csv(self.root / "export" / statistics_export.CSV_NAME, rows)
-        return statistics_export.build_statistics(csv_path)
+        return statistics_export.build_statistics(csv_path, **kwargs)
 
     def test_totals_periods_filters_and_ranking(self) -> None:
         archive, stats = self.build(make_fixture_rows())
@@ -200,6 +200,146 @@ class StatisticsExportTests(unittest.TestCase):
         self.assertEqual(stats["unattributedRows"], 4)
         self.assertEqual(stats["unattributedMilliseconds"], 1400)
         self.assertEqual(stats["attributedMilliseconds"], 100)
+
+    def test_optional_weekday_breakdown_reconciles_and_zero_fills(self) -> None:
+        default_archive, _ = self.build(make_fixture_rows())
+        for period in default_archive["periods"]:
+            self.assertNotIn("weekdays", period)
+
+        archive, _ = self.build(make_fixture_rows(), include_weekdays=True)
+        expected_names = [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ]
+        for period in archive["periods"]:
+            entries = period["weekdays"]
+            self.assertEqual([entry["weekday"] for entry in entries], expected_names)
+            self.assertEqual(
+                sum(entry["plays"] for entry in entries), period["plays"]
+            )
+            self.assertEqual(
+                sum(entry["skips"] for entry in entries), period["skips"]
+            )
+            self.assertEqual(
+                sum(entry["milliseconds"] for entry in entries),
+                period["milliseconds"],
+            )
+            self.assertEqual(
+                sum(entry["activeDays"] for entry in entries),
+                period["activeDays"],
+            )
+
+        zero = {"plays": 0, "skips": 0, "milliseconds": 0, "activeDays": 0}
+        periods = by_key(archive)
+        for key in ("all", "2025"):
+            self.assertEqual(
+                {entry["weekday"]: {k: entry[k] for k in zero} for entry in periods[key]["weekdays"]},
+                {
+                    "Monday": zero,
+                    "Tuesday": zero,
+                    "Wednesday": {"plays": 1, "skips": 0, "milliseconds": 500, "activeDays": 1},
+                    "Thursday": {"plays": 10, "skips": 4, "milliseconds": 8000, "activeDays": 1},
+                    "Friday": {"plays": 3, "skips": 0, "milliseconds": 3000, "activeDays": 1},
+                    "Saturday": {"plays": 2, "skips": 2, "milliseconds": 400, "activeDays": 1},
+                    "Sunday": zero,
+                },
+            )
+        self.assertEqual(
+            {entry["weekday"]: {k: entry[k] for k in zero} for entry in periods["2025-01"]["weekdays"]},
+            {
+                "Monday": zero,
+                "Tuesday": zero,
+                "Wednesday": {"plays": 1, "skips": 0, "milliseconds": 500, "activeDays": 1},
+                "Thursday": {"plays": 10, "skips": 4, "milliseconds": 8000, "activeDays": 1},
+                "Friday": {"plays": 3, "skips": 0, "milliseconds": 3000, "activeDays": 1},
+                "Saturday": zero,
+                "Sunday": zero,
+            },
+        )
+        self.assertEqual(
+            {entry["weekday"]: {k: entry[k] for k in zero} for entry in periods["2025-02"]["weekdays"]},
+            {
+                "Monday": zero,
+                "Tuesday": zero,
+                "Wednesday": zero,
+                "Thursday": zero,
+                "Friday": zero,
+                "Saturday": {"plays": 2, "skips": 2, "milliseconds": 400, "activeDays": 1},
+                "Sunday": zero,
+            },
+        )
+
+        zero_row_archive, _ = self.build(
+            [
+                make_row(
+                    **{
+                        "Track Identifier": "zero-day",
+                        "Date Played": "20250106",
+                        "Play Count": "0",
+                        "Skip Count": "0",
+                        "Play Duration Milliseconds": "0",
+                        "Track Description": "Synthetic Artist - Zero Day",
+                    }
+                ),
+                make_row(
+                    **{
+                        "Track Identifier": "active-day",
+                        "Date Played": "20250107",
+                        "Play Count": "1",
+                        "Skip Count": "0",
+                        "Play Duration Milliseconds": "100",
+                        "Track Description": "Synthetic Artist - Active Day",
+                    }
+                ),
+            ],
+            include_weekdays=True,
+        )
+        all_days = by_key(zero_row_archive)["all"]
+        self.assertEqual(all_days["activeDays"], 1)
+        by_name = {entry["weekday"]: entry for entry in all_days["weekdays"]}
+        self.assertEqual(by_name["Monday"]["activeDays"], 0)
+        self.assertEqual(by_name["Tuesday"]["activeDays"], 1)
+
+    def test_weekdays_cli_flag_is_optional(self) -> None:
+        csv_path = write_csv(
+            self.root / "export" / "nested" / statistics_export.CSV_NAME,
+            make_fixture_rows(),
+        )
+        default_output = self.root / "private" / "default.json"
+        weekday_output = self.root / "private" / "weekdays.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                statistics_export.main(
+                    ["--input", str(csv_path), "--output", str(default_output)]
+                ),
+                0,
+            )
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                statistics_export.main(
+                    [
+                        "--input",
+                        str(csv_path),
+                        "--output",
+                        str(weekday_output),
+                        "--weekdays",
+                    ]
+                ),
+                0,
+            )
+        default_payload = json.loads(default_output.read_text(encoding="utf-8"))
+        weekday_payload = json.loads(weekday_output.read_text(encoding="utf-8"))
+        self.assertTrue(
+            all("weekdays" not in period for period in default_payload["periods"])
+        )
+        self.assertTrue(
+            all(len(period["weekdays"]) == 7 for period in weekday_payload["periods"])
+        )
 
     def test_top_100_order_and_cap(self) -> None:
         rows = []

@@ -16,6 +16,16 @@ Units:
 - ``activeDays``: distinct ``Date Played`` dates with an included row having
   a positive play count, skip count, or duration.
 - ``firstDay`` / ``lastDay``: observed minimum/maximum ISO dates in the period.
+- ``weekdays`` (optional; present only with ``include_weekdays=True`` /
+  ``--weekdays``): a per-period list of exactly seven zero-filled entries in
+  explicit Monday-to-Sunday order, each shaped as
+  ``{"weekday": "Monday", "plays": int, "skips": int,
+  "milliseconds": int, "activeDays": int}``. Each included row contributes to
+  the weekday of its ``Date Played``; ``activeDays`` counts distinct active
+  dates per weekday. Weekday plays, skips and milliseconds sum to the period
+  totals, weekday ``activeDays`` sum to ``activeDays``, and every period
+  breakdown reconciles with the ``all`` period. Omitting the option keeps the
+  default archive unchanged.
 
 Attribution:
 - ``Track Description`` is split only when it contains exactly one ``' - '``
@@ -87,6 +97,15 @@ REQUIRED_COLUMNS = (
 
 DATE_RE = re.compile(r"^\d{8}$")
 NONNEG_INT_RE = re.compile(r"^\d+$")
+WEEKDAY_NAMES = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
 
 
 class StatisticsExportError(Exception):
@@ -214,8 +233,14 @@ def _add_counter(store: dict[str, dict[str, int]], name: str, row: IncludedRow) 
     entry["milliseconds"] += row.milliseconds
 
 
-def build_statistics(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any], dict[str, int]]:
-    """Build the v1 statistics archive and an aggregate-only coverage report."""
+def build_statistics(
+    input_path: str | os.PathLike[str], *, include_weekdays: bool = False
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """Build the v1 statistics archive and an aggregate-only coverage report.
+
+    When ``include_weekdays`` is true, each period gains the optional
+    zero-filled Monday-to-Sunday ``weekdays`` breakdown documented above.
+    """
     csv_path = find_daily_tracks_csv(input_path)
     stats: dict[str, int] = defaultdict(
         int,
@@ -310,12 +335,38 @@ def build_statistics(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any]
     artist_stores: dict[str, dict[str, dict[str, int]]] = {}
     song_stores: dict[str, dict[str, dict[str, int]]] = {}
     active_dates: dict[str, set[str]] = {}
+    weekday_counters: dict[str, list[dict[str, int]]] = {}
+    weekday_active_dates: dict[str, list[set[str]]] = {}
     all_artist_store: dict[str, dict[str, int]] = {}
     all_song_store: dict[str, dict[str, int]] = {}
     all_active_dates: set[str] = set()
     all_period = _empty_period("all")
     all_period["firstDay"] = rows[0].day_iso
     all_period["lastDay"] = rows[0].day_iso
+
+    def ensure_weekdays(key: str) -> None:
+        if not include_weekdays or key in weekday_counters:
+            return
+        weekday_counters[key] = [
+            {"plays": 0, "skips": 0, "milliseconds": 0} for _ in WEEKDAY_NAMES
+        ]
+        weekday_active_dates[key] = [set() for _ in WEEKDAY_NAMES]
+
+    def attach_weekdays(period: dict[str, Any], key: str) -> None:
+        if not include_weekdays:
+            return
+        period["weekdays"] = [
+            {
+                "weekday": name,
+                "plays": weekday_counters[key][index]["plays"],
+                "skips": weekday_counters[key][index]["skips"],
+                "milliseconds": weekday_counters[key][index]["milliseconds"],
+                "activeDays": len(weekday_active_dates[key][index]),
+            }
+            for index, name in enumerate(WEEKDAY_NAMES)
+        ]
+
+    ensure_weekdays("all")
 
     def period_for(key: str) -> dict[str, Any]:
         period = period_data.get(key)
@@ -327,10 +378,12 @@ def build_statistics(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any]
             artist_stores[key] = {}
             song_stores[key] = {}
             active_dates[key] = set()
+            ensure_weekdays(key)
         return period
 
     for row in rows:
         keys = ("all", row.day_iso[:4], row.day_iso[:7])
+        weekday_index = row.day.weekday()
         parsed = None
         if not (row.track_id and row.track_id in colliding_ids):
             parsed = split_description(row.description)
@@ -357,6 +410,12 @@ def build_statistics(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any]
             period["milliseconds"] += row.milliseconds
             if is_active:
                 (all_active_dates if key == "all" else active_dates[key]).add(row.day_iso)
+            if include_weekdays:
+                weekday_counters[key][weekday_index]["plays"] += row.plays
+                weekday_counters[key][weekday_index]["skips"] += row.skips
+                weekday_counters[key][weekday_index]["milliseconds"] += row.milliseconds
+                if is_active:
+                    weekday_active_dates[key][weekday_index].add(row.day_iso)
             if parsed is None:
                 continue
             artist, song = parsed
@@ -368,6 +427,7 @@ def build_statistics(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any]
                 _add_counter(song_stores[key], song, row)
 
     all_period["activeDays"] = len(all_active_dates)
+    attach_weekdays(all_period, "all")
     all_period["artists"] = _top_ranks(all_artist_store)
     all_period["songs"] = _top_ranks(all_song_store)
 
@@ -375,6 +435,7 @@ def build_statistics(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any]
     for key in sorted(period_data):
         period = period_data[key]
         period["activeDays"] = len(active_dates[key])
+        attach_weekdays(period, key)
         period["artists"] = _top_ranks(artist_stores[key])
         period["songs"] = _top_ranks(song_stores[key])
         periods.append(period)
@@ -400,9 +461,12 @@ def build_statistics(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any]
 
 
 def export_statistics(
-    input_path: str | os.PathLike[str], output_path: str | os.PathLike[str] = DEFAULT_OUTPUT
+    input_path: str | os.PathLike[str],
+    output_path: str | os.PathLike[str] = DEFAULT_OUTPUT,
+    *,
+    include_weekdays: bool = False,
 ) -> tuple[Path, dict[str, int]]:
-    archive, stats = build_statistics(input_path)
+    archive, stats = build_statistics(input_path, include_weekdays=include_weekdays)
     destination = write_json_atomic(output_path, archive)
     return destination, stats
 
@@ -440,9 +504,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--input", default=DEFAULT_INPUT, help="Export root or Daily Tracks CSV")
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help="Private JSON output path")
+    parser.add_argument(
+        "--weekdays",
+        "--include-weekdays",
+        action="store_true",
+        dest="include_weekdays",
+        help="Include optional per-period Monday-to-Sunday zero-filled weekday breakdown",
+    )
     args = parser.parse_args(argv)
     try:
-        _, stats = export_statistics(args.input, args.output)
+        _, stats = export_statistics(
+            args.input, args.output, include_weekdays=args.include_weekdays
+        )
     except StatisticsExportError as exc:
         print(f"statistics_export error: {exc}", file=sys.stderr)
         return 1
