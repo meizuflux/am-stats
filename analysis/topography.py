@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Privacy-safe listening topography export for Apple Music Play Activity CSV.
+
+Streams the CSV with ``csv.DictReader`` and emits aggregate-only JSON:
+hourly, weekday, weekday-hour, month-hour, and per-year month-hour duration
+totals plus active-day streaks, client-platform shares, and peak indices.
+No identifiers, titles, or artist names are ever emitted.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+CSV_FILENAME = "Apple Music Play Activity.csv"
+TIMEZONE_NOTE = "Converted to local time using UTC Offset In Seconds when present."
+ENVIRONMENT_TOP_N = 6
+
+
+def resolve_csv_path(input_path: Path) -> Path:
+    """Accept either the CSV file itself or a directory containing it."""
+    if input_path.is_dir():
+        candidate = input_path / CSV_FILENAME
+        if not candidate.is_file():
+            raise SystemExit(f"Could not find {CSV_FILENAME} in {input_path}")
+        return candidate
+    if not input_path.is_file():
+        raise SystemExit(f"Input path not found: {input_path}")
+    return input_path
+
+
+def cell(row: dict[str, str | None], key: str) -> str:
+    value = row.get(key)
+    return "" if value is None else str(value).strip()
+
+
+def parse_duration_ms(raw: str) -> int | None:
+    """Return a strictly positive integer millisecond duration, else None."""
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def parse_utc_timestamp(raw: str) -> datetime | None:
+    """Parse an ISO-8601 timestamp as naive UTC. Naive input is treated as UTC."""
+    if not raw:
+        return None
+    normalized = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        utc_offset = parsed.utcoffset()
+        if utc_offset is not None:
+            parsed = parsed.replace(tzinfo=None) - utc_offset
+    return parsed
+
+
+def parse_offset_seconds(raw: str) -> int | None:
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def parse_local_datetime(row: dict[str, str | None]) -> datetime | None:
+    """Resolve a row's local timestamp using the UTC timestamp plus offset."""
+    timestamp_raw = (
+        cell(row, "Event Start Timestamp")
+        or cell(row, "Event Timestamp")
+        or cell(row, "Event End Timestamp")
+    )
+    utc_dt = parse_utc_timestamp(timestamp_raw)
+    if utc_dt is None:
+        return None
+    offset = parse_offset_seconds(cell(row, "UTC Offset In Seconds"))
+    if offset is None:
+        return utc_dt
+    return utc_dt + timedelta(seconds=offset)
+
+
+def environment_label(row: dict[str, str | None]) -> str:
+    label = cell(row, "Client Platform") or cell(row, "Device OS Name")
+    return label or "Unknown"
+
+
+def empty_month_hour() -> list[list[int]]:
+    return [[0] * 24 for _ in range(12)]
+
+
+def argmax_index(values: list[int]) -> int:
+    best_index = 0
+    best_value = values[0] if values else 0
+    for index, value in enumerate(values):
+        if value > best_value:
+            best_value = value
+            best_index = index
+    return best_index
+
+
+def compute_streaks(active_dates: set[date], through_date: date | None) -> dict:
+    if not active_dates:
+        return {
+            "activeDays": 0,
+            "currentStreak": 0,
+            "longestStreak": 0,
+            "longestStreakStart": None,
+            "longestStreakEnd": None,
+        }
+    ordered = sorted(active_dates)
+    longest = 1
+    longest_start = ordered[0]
+    longest_end = ordered[0]
+    run_length = 1
+    run_start = ordered[0]
+    for previous, current in zip(ordered, ordered[1:]):
+        if (current - previous).days == 1:
+            run_length += 1
+            if run_length > longest:
+                longest = run_length
+                longest_start = run_start
+                longest_end = current
+        else:
+            run_length = 1
+            run_start = current
+    current_streak = 0
+    if through_date is not None and through_date in active_dates:
+        cursor = through_date
+        while cursor in active_dates:
+            current_streak += 1
+            cursor -= timedelta(days=1)
+    return {
+        "activeDays": len(ordered),
+        "currentStreak": current_streak,
+        "longestStreak": longest,
+        "longestStreakStart": longest_start.isoformat(),
+        "longestStreakEnd": longest_end.isoformat(),
+    }
+
+
+def build_export(csv_path: Path) -> dict:
+    total_rows_read = 0
+    valid_rows = 0
+    total_ms = 0
+    by_hour = [0] * 24
+    by_weekday = [0] * 7
+    by_weekday_hour = [[0] * 24 for _ in range(7)]
+    by_month_hour = empty_month_hour()
+    by_year: dict[str, dict] = {}
+    environment_totals: dict[str, int] = defaultdict(int)
+    active_dates: set[date] = set()
+    through_date: date | None = None
+
+    # Large exports can carry long descriptive fields; keep the parser robust.
+    try:
+        csv.field_size_limit(10 * 1024 * 1024)
+    except (OverflowError, ValueError):
+        pass
+
+    with csv_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            total_rows_read += 1
+            duration_ms = parse_duration_ms(cell(row, "Play Duration Milliseconds"))
+            if duration_ms is None:
+                continue
+            local_dt = parse_local_datetime(row)
+            if local_dt is None:
+                continue
+
+            valid_rows += 1
+            total_ms += duration_ms
+            hour = local_dt.hour
+            weekday = local_dt.weekday()  # Mon=0 .. Sun=6
+            month = local_dt.month - 1  # Jan=0 .. Dec=11
+            year_key = f"{local_dt.year:04d}"
+            local_date = local_dt.date()
+
+            by_hour[hour] += duration_ms
+            by_weekday[weekday] += duration_ms
+            by_weekday_hour[weekday][hour] += duration_ms
+            by_month_hour[month][hour] += duration_ms
+
+            year_bucket = by_year.get(year_key)
+            if year_bucket is None:
+                year_bucket = {"monthHour": empty_month_hour(), "totalMs": 0}
+                by_year[year_key] = year_bucket
+            year_bucket["monthHour"][month][hour] += duration_ms
+            year_bucket["totalMs"] += duration_ms
+
+            environment_totals[environment_label(row)] += duration_ms
+            active_dates.add(local_date)
+            if through_date is None or local_date > through_date:
+                through_date = local_date
+
+    ranked_environment = sorted(
+        environment_totals.items(), key=lambda item: (-item[1], item[0])
+    )
+    environment: list[dict] = []
+    for label, ms in ranked_environment[:ENVIRONMENT_TOP_N]:
+        share = (ms / total_ms) if total_ms > 0 else 0.0
+        environment.append({"label": label, "ms": ms, "share": share})
+    remaining_ms = sum(ms for _, ms in ranked_environment[ENVIRONMENT_TOP_N:])
+    if remaining_ms > 0:
+        existing_other = next(
+            (entry for entry in environment if entry["label"] == "Other"), None
+        )
+        if existing_other is not None:
+            existing_other["ms"] += remaining_ms
+            existing_other["share"] = (
+                existing_other["ms"] / total_ms if total_ms > 0 else 0.0
+            )
+        else:
+            environment.append(
+                {
+                    "label": "Other",
+                    "ms": remaining_ms,
+                    "share": (remaining_ms / total_ms) if total_ms > 0 else 0.0,
+                }
+            )
+
+    month_totals = [sum(row) for row in by_month_hour]
+    peak_ms = 0
+    peak_month = 0
+    peak_month_hour = 0
+    for month_index, row in enumerate(by_month_hour):
+        for hour_index, value in enumerate(row):
+            if value > peak_ms:
+                peak_ms = value
+                peak_month = month_index
+                peak_month_hour = hour_index
+
+    patterns = {
+        "peakHour": argmax_index(by_hour),
+        "peakWeekday": argmax_index(by_weekday),
+        "peakMonth": argmax_index(month_totals),
+        "peakMonthHour": {
+            "month": peak_month,
+            "hour": peak_month_hour,
+            "ms": peak_ms,
+        },
+    }
+
+    return {
+        "schemaVersion": 1,
+        "throughDate": through_date.isoformat() if through_date else None,
+        "totalRowsRead": total_rows_read,
+        "validRows": valid_rows,
+        "totalMs": total_ms,
+        "timezoneNote": TIMEZONE_NOTE,
+        "byHour": by_hour,
+        "byWeekday": by_weekday,
+        "byWeekdayHour": by_weekday_hour,
+        "byMonthHour": by_month_hour,
+        "byYear": {key: by_year[key] for key in sorted(by_year)},
+        "streaks": compute_streaks(active_dates, through_date),
+        "environment": environment,
+        "peaks": patterns,
+    }
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Export privacy-safe listening topography aggregates from Apple Music Play Activity CSV."
+    )
+    parser.add_argument(
+        "--input",
+        required=True,
+        type=Path,
+        help="Path to the CSV file or directory containing 'Apple Music Play Activity.csv'.",
+    )
+    parser.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+        help="Path to write the aggregate JSON output.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    csv_path = resolve_csv_path(args.input)
+    payload = build_export(csv_path)
+    output_path: Path = args.output
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
