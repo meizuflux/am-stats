@@ -666,9 +666,52 @@ final class DayDetailView: NSView {
 
     // MARK: - Async drill-down loading
     //
-    // Shows a dashboard-aggregate loading summary immediately, decodes
-    // `days.json` off the main actor through `DayDetailLoadCache.shared`, and
-    // discards completions superseded by newer day/filter requests.
+    // Controller wiring (owned by DashboardWindowController, intentionally not
+    // edited here):
+    // 1. Add `private var selectedDayISO: String?` and
+    //    `private var dayDetailView: DayDetailView?` to the controller.
+    // 2. Insert the DayDetailView into the Overview `mainStack` directly after
+    //    `chartSection` (before `sectionDivider`), initially hidden, and pin
+    //    its width to `mainStack.widthAnchor`. Keep the synchronous
+    //    `configure(summary:canStepPrevious:canStepNext:resetExpansion:)` path
+    //    for callers that already hold a summary.
+    // 3. Wire callbacks:
+    //    - `onClose`: clear `selectedDayISO`, hide the view, and call
+    //      `barChartView.setSelectedIndex(nil, notify: false)`.
+    //    - `onStepDay`: compute the new index in
+    //      `store.snapshot.chartBuckets` (the exact series passed to
+    //      `barChartView.update`), set `selectedDayISO = bucket.isoStart`, and
+    //      call `barChartView.setSelectedKey(bucket.key, notify: false)`.
+    //    - `onToggleArtist`: if `dayDetailView.summary?.filteredArtistName != nil`
+    //      and the clicked index matches the active artist (or both are
+    //      unassigned), call `store.clearArtistFilter()`; otherwise call
+    //      `store.toggleArtist(index:)`. Then `render(store.snapshot)`.
+    // 4. Set `barChartView.onSelectBucket = { [weak self] index in ... }`.
+    //    When day granularity is active, a non-nil index maps to
+    //    `store.snapshot.chartBuckets[index].isoStart`; nil clears the day and
+    //    hides the detail view. Also clear the day on Escape before clearing
+    //    the artist filter, and hide it when switching away from Overview.
+    // 5. Every time the selected day, store snapshot, or artist filter changes
+    //    (including `render(_:)` after `toggleArtist`/`setRange`/`resetView`),
+    //    call:
+    //
+    //        let detail = ensureDayDetailView()
+    //        let buckets = store.snapshot.chartBuckets
+    //        let dayIndex = buckets.firstIndex { $0.isoStart == selectedDayISO }
+    //        detail.load(
+    //            isoDay: selectedDayISO,
+    //            store: store,
+    //            dashboardPath: store.sourcePath,
+    //            selectedArtistIndex: store.selectedArtistIndex,
+    //            canStepPrevious: (dayIndex ?? 0) > 0,
+    //            canStepNext: (dayIndex ?? buckets.count - 1) < buckets.count - 1
+    //        )
+    //
+    //    This method updates the visible loading state immediately, parses
+    //    `days.json` off the main actor through `DayDetailLoadCache.shared`,
+    //    and ignores completions superseded by newer day/filter requests. Do
+    //    not call `DayDetailArchive.load(beside:)` synchronously from the
+    //    controller on drill-down.
 
     /// Starts an asynchronous day drill-down. Shows an immediate loading
     /// summary from dashboard aggregates, then applies the `days.json` summary
@@ -757,19 +800,6 @@ final class DayDetailView: NSView {
         }
         activeLoadTask = task
         return task
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil {
-            loadGeneration &+= 1
-            activeLoadTask?.cancel()
-            activeLoadTask = nil
-        }
-    }
-
-    deinit {
-        activeLoadTask?.cancel()
     }
 
     @objc private func closeAction() {
@@ -901,7 +931,7 @@ private final class DaySongRowView: NSView {
         fill.layer?.cornerRadius = 1.5
         fill.translatesAutoresizingMaskIntoConstraints = false
         track.addSubview(fill)
-        applyAppearance()
+        refreshAppearance()
 
         let divider = HairlineView(axis: .horizontal, color: Theme.borderSubtle)
 
@@ -949,7 +979,7 @@ private final class DaySongRowView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func applyAppearance() {
+    func refreshAppearance() {
         track.setLayerBackground(Theme.surfaceSubtle)
         fill.setLayerBackground(
             isUnassigned
@@ -1018,7 +1048,7 @@ private final class DayArtistRowControl: NSControl {
         fill.layer?.cornerRadius = 1.5
         fill.translatesAutoresizingMaskIntoConstraints = false
         track.addSubview(fill)
-        applyAppearance()
+        refreshAppearance()
 
         [dot, nameLabel, valueLabel, track].forEach { addSubview($0) }
 
@@ -1095,7 +1125,7 @@ private final class DayArtistRowControl: NSControl {
         }
     }
 
-    private func applyAppearance() {
+    func refreshAppearance() {
         dot.layer?.backgroundColor = resolvedCGColor(dotColor)
         track.setLayerBackground(Theme.surfaceSubtle)
         fill.setLayerBackground(
@@ -1169,6 +1199,10 @@ private final class DayReasonRowView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
+    }
 }
 
 private extension NSLayoutConstraint {
