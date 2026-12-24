@@ -2,7 +2,7 @@ import AppKit
 
 // MARK: - Ranked Artist Interactive Row (editorial, hairline-separated, reusable)
 
-final class ArtistRowControl: NSControl, AppearanceRefreshable {
+final class ArtistRowControl: NSControl {
     private var artist: ArtistStat?
     private var ratio: Double = 0
     private var isSelected = false
@@ -269,7 +269,7 @@ final class ArtistRowControl: NSControl, AppearanceRefreshable {
 
 // MARK: - Unassigned Artist Bucket Row (distinct from ranked people, still filterable)
 
-final class UnassignedArtistRowControl: NSControl, AppearanceRefreshable {
+final class UnassignedArtistRowControl: NSControl {
     private var stat: UnassignedArtistStat?
     private var ratio: Double = 0
     private var isSelected = false
@@ -509,7 +509,7 @@ final class UnassignedArtistRowControl: NSControl, AppearanceRefreshable {
 
 // MARK: - Genre Legend Row (calm inline swatch + hairline bar, bidirectional hover)
 
-final class GenreRowView: NSView, AppearanceRefreshable {
+final class GenreRowView: NSView {
     private var genre: GenreStat?
     var genreKey: String? { genre?.key }
     var onHoverChanged: ((String?) -> Void)?

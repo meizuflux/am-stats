@@ -3,7 +3,7 @@ import AppKit
 /// Native inline day drilldown panel rendered inside the Overview detail pane
 /// directly below the daily bar chart. Supports full `days.json` detail and
 /// honest legacy fallback to `dashboard.json` aggregates.
-final class DayDetailView: NSView, AppearanceRefreshable {
+final class DayDetailView: NSView {
     static let initialSongLimit = 15
     static let initialArtistLimit = 8
 
@@ -79,7 +79,7 @@ final class DayDetailView: NSView, AppearanceRefreshable {
         layer?.cornerRadius = 14
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.75
-        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowColor = Theme.cardShadowColor.cgColor
         layer?.shadowRadius = 10
         layer?.shadowOffset = CGSize(width: 0, height: -2)
         applySurfaceColors()
@@ -399,7 +399,7 @@ final class DayDetailView: NSView, AppearanceRefreshable {
     private func applySurfaceColors() {
         setLayerBackground(Theme.surface)
         setLayerBorder(Theme.border)
-        layer?.shadowOpacity = isDarkAppearance ? 0.4 : 0.03
+        layer?.shadowOpacity = 0.4
         filterPill.setLayerBackground(Theme.raspberryTint)
         statusBanner.setLayerBackground(Theme.surfaceSubtle)
     }
@@ -869,7 +869,7 @@ private final class DayMetricChip: NSView {
     }
 }
 
-private final class DaySongRowView: NSView, AppearanceRefreshable {
+private final class DaySongRowView: NSView {
     private let track = NSView()
     private let fill = NSView()
     private let isUnassigned: Bool
@@ -989,7 +989,7 @@ private final class DaySongRowView: NSView, AppearanceRefreshable {
     }
 }
 
-private final class DayArtistRowControl: NSControl, AppearanceRefreshable {
+private final class DayArtistRowControl: NSControl {
     private let artistIndex: Int?
     private let onToggle: ((Int) -> Void)?
     private let isSelected: Bool
@@ -1148,7 +1148,7 @@ private final class DayArtistRowControl: NSControl, AppearanceRefreshable {
     }
 }
 
-private final class DayReasonRowView: NSView, AppearanceRefreshable {
+private final class DayReasonRowView: NSView {
     init(item: DayDetailSummary.ReasonItem) {
         super.init(frame: .zero)
         wantsLayer = true

@@ -3,23 +3,23 @@ import QuartzCore
 
 // Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF and #F7F7F3)
 private enum StatisticsTone {
-    static let mutedInk = NSColor.adaptive(light: 0x5D5C66, dark: 0xA9A7B4)
-    static let secondaryInk = NSColor.adaptive(light: 0x4E4D57, dark: 0xC0BEC9)
+    static let mutedInk = NSColor(hex: 0xA9A7B4)
+    static let secondaryInk = NSColor(hex: 0xC0BEC9)
     static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.65) }
     static let softSurface = InsightPalette.surfaceMuted
     static let rowHover = InsightPalette.surfaceHover
     static let barTrack = InsightPalette.surfaceMuted
     static let barTop = InsightPalette.violet
-    static let barOther = NSColor.adaptive(light: 0x5B3FD9, dark: 0x9C8CFF, lightAlpha: 0.55, darkAlpha: 0.75)
-    static let barSkips = NSColor.adaptive(light: 0xC8957E, dark: 0xE09A82, alpha: 0.75)
-    static let barSkipsTop = NSColor.adaptive(light: 0xB86E52, dark: 0xD98A6A)
-    static let successText = NSColor.adaptive(light: 0x2B7A4B, dark: 0x7BD69F)
-    static let successFill = NSColor.adaptive(light: 0xEAF6EE, dark: 0x1C3226)
+    static let barOther = NSColor(hex: 0x9C8CFF, alpha: 0.75)
+    static let barSkips = NSColor(hex: 0xE09A82, alpha: 0.75)
+    static let barSkipsTop = NSColor(hex: 0xD98A6A)
+    static let successText = NSColor(hex: 0x7BD69F)
+    static let successFill = NSColor(hex: 0x1C3226)
 }
 
 // MARK: - Small copyable feedback button
 
-private final class StatisticsCopyButton: NSButton, AppearanceRefreshable {
+private final class StatisticsCopyButton: NSButton {
     private let textToCopy: String
     private let idleTitle: String
     private var resetWorkItem: DispatchWorkItem?
@@ -94,7 +94,7 @@ private final class StatisticsCopyButton: NSButton, AppearanceRefreshable {
 // MARK: - Missing guidance
 
 /// Full-size missing state for the optional private statistics handoff.
-final class StatisticsMissingStateView: NSView, AppearanceRefreshable {
+final class StatisticsMissingStateView: NSView {
     let titleText: String
     let messageText: String
     let pathLabel = NSTextField(labelWithString: "analysis/local/statistics.json")
@@ -253,7 +253,7 @@ final class StatisticsMissingStateView: NSView, AppearanceRefreshable {
 
 // MARK: - Summary card
 
-final class StatisticsMetricView: NSView, AppearanceRefreshable {
+final class StatisticsMetricView: NSView {
     private let dotView = NSView()
     private let captionLabel = NSTextField(labelWithString: "")
     let valueLabel = NSTextField(labelWithString: "")
@@ -561,7 +561,7 @@ enum StatisticsMode: Int, CaseIterable, Sendable {
 }
 
 /// Crisp pill-style mode switch matching InsightPalette tokens.
-final class StatisticsModeControl: NSView, AppearanceRefreshable {
+final class StatisticsModeControl: NSView {
     var onSelect: ((StatisticsMode) -> Void)?
     private(set) var selectedMode: StatisticsMode = .rankings
     private(set) var songCount: Int?
@@ -744,8 +744,8 @@ final class StatisticsModeControl: NSView, AppearanceRefreshable {
             tab.layer?.borderColor = NSColor.clear.cgColor
         }
         tab.layer?.borderWidth = selected ? 0.5 : 0
-        tab.layer?.shadowColor = NSColor.black.cgColor
-        tab.layer?.shadowOpacity = selected ? (isDarkAppearance ? 0.32 : 0.08) : 0
+        tab.layer?.shadowColor = resolvedCGColor(Theme.cardShadowColor)
+        tab.layer?.shadowOpacity = selected ? 0.32 : 0
         tab.layer?.shadowRadius = 4
         tab.layer?.shadowOffset = CGSize(width: 0, height: -1)
         button.state = selected ? .on : .off
@@ -774,7 +774,7 @@ final class StatisticsModeControl: NSView, AppearanceRefreshable {
 
 // MARK: - Ranked list cards
 
-final class StatisticsRankRowView: NSView, AppearanceRefreshable {
+final class StatisticsRankRowView: NSView {
     let rankLabel = NSTextField(labelWithString: "")
     let nameLabel = NSTextField(labelWithString: "")
     let metricsLabel = NSTextField(labelWithString: "")
@@ -1287,7 +1287,7 @@ final class StatisticsRankCardView: InsightSurfaceView {
 
 // MARK: - Statistics view
 
-final class StatisticsView: NSView, NSSearchFieldDelegate, AppearanceRefreshable {
+final class StatisticsView: NSView, NSSearchFieldDelegate {
     private(set) var archive: StatisticsArchive?
     let sourcePath: String?
     private(set) var periods: [StatisticsPeriod] = []

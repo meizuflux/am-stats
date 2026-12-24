@@ -32,9 +32,9 @@ final class ReviewRegressionTests: XCTestCase {
 
     private func contrastRatio(_ a: NSColor, _ b: NSColor) -> CGFloat {
         func luminance(_ color: NSColor) -> CGFloat {
-            // Resolve dynamic theme colors against the explicitly light appearance.
+            // Resolve fixed dark theme colors against the dark appearance.
             var rgb: NSColor?
-            NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
                 rgb = color.usingColorSpace(.sRGB)
             }
             guard let rgb = rgb ?? color.usingColorSpace(.sRGB) else { return 0 }
@@ -332,23 +332,23 @@ final class ReviewRegressionTests: XCTestCase {
     // MARK: - Contrast tokens
 
     func testThemeAndInsightTextTokensMeetWCAGContrast() {
-        let lightBackgrounds = [
+        let darkBackgrounds = [
             Theme.canvas, Theme.sidebar, Theme.surface, Theme.surfaceSubtle,
             Theme.surfaceHover, Theme.raspberryTint, InsightPalette.ivory,
             InsightPalette.surface, InsightPalette.surfaceMuted,
             InsightPalette.surfaceHover, InsightPalette.violetSoft
         ]
         for foreground in [Theme.textPrimary, Theme.textSecondary, Theme.textTertiary,
-                           Theme.raspberryDeep, Theme.raspberry] {
-            for background in lightBackgrounds {
+                           Theme.raspberryDeep] {
+            for background in darkBackgrounds {
                 XCTAssertGreaterThanOrEqual(
                     contrastRatio(foreground, background), 4.5,
-                    "Light-surface text token \(foreground) on \(background) is below 4.5:1"
+                    "Dark-surface text token \(foreground) on \(background) is below 4.5:1"
                 )
             }
         }
         for foreground in [InsightPalette.graphite, InsightPalette.secondary, InsightPalette.tertiary,
-                           InsightPalette.violetDeep, InsightPalette.violet] {
+                           InsightPalette.violetDeep] {
             for background in [InsightPalette.ivory, InsightPalette.surface,
                                InsightPalette.surfaceMuted, InsightPalette.surfaceHover,
                                InsightPalette.violetSoft] {
@@ -366,6 +366,9 @@ final class ReviewRegressionTests: XCTestCase {
                 )
             }
         }
+        // Accent fills used behind white glyphs.
+        XCTAssertGreaterThanOrEqual(contrastRatio(NSColor.white, Theme.raspberry), 4.5)
+        XCTAssertGreaterThanOrEqual(contrastRatio(NSColor.white, InsightPalette.violet), 4.5)
     }
 
     // MARK: - Charts, transitions, launch options

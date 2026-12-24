@@ -6,25 +6,25 @@ import QuartzCore
 private enum InsightsTone {
     static let canvas = InsightPalette.ivory
     static let surface = InsightPalette.surface
-    static let cardBorder = NSColor.adaptive(light: 0xE6E5DF, dark: 0x35353E)
-    static let hairline = NSColor.adaptive(light: 0xECEBE5, dark: 0x2C2C35)
-    static let evidenceFill = NSColor.adaptive(light: 0xF4F3EF, dark: 0x24242B)
-    static let comparisonFill = NSColor.adaptive(light: 0xF2EEFF, dark: 0x2A2442)
+    static let cardBorder = NSColor(hex: 0x35353E)
+    static let hairline = NSColor(hex: 0x2C2C35)
+    static let evidenceFill = NSColor(hex: 0x24242B)
+    static let comparisonFill = NSColor(hex: 0x2A2442)
 
     static let ink = InsightPalette.graphite
-    static let secondary = NSColor.adaptive(light: 0x565560, dark: 0xB3B1BD)
-    static let tertiary = NSColor.adaptive(light: 0x676670, dark: 0x9C9AA8)
+    static let secondary = NSColor(hex: 0xB3B1BD)
+    static let tertiary = NSColor(hex: 0x9C9AA8)
 
     static let accent = InsightPalette.violet
     static let accentDeep = InsightPalette.violetDeep
     static let accentSoft = InsightPalette.violetSoft
     static let accentBorder = InsightPalette.violetBorder
-    static let accentHover = NSColor.adaptive(light: 0x4A2FC0, dark: 0x5E45E0)
-    static let accentPressed = NSColor.adaptive(light: 0x4A29B5, dark: 0x533BC9)
+    static let accentHover = NSColor(hex: 0x5E45E0)
+    static let accentPressed = NSColor(hex: 0x533BC9)
 
-    static let partialBg = NSColor.adaptive(light: 0xFFF3E2, dark: 0x3A2B18)
-    static let partialText = NSColor.adaptive(light: 0x8A4E04, dark: 0xF0B25E)
-    static let partialBar = NSColor.adaptive(light: 0xC47C1A, dark: 0xE0A24A)
+    static let partialBg = NSColor(hex: 0x3A2B18)
+    static let partialText = NSColor(hex: 0xF0B25E)
+    static let partialBar = NSColor(hex: 0xE0A24A)
     static let completeBar = InsightPalette.violet
 }
 
@@ -1074,7 +1074,7 @@ final class InsightCoverageCard: InsightSurfaceView {
 
 // MARK: - Insights view
 
-final class InsightsView: NSView, AppearanceRefreshable {
+final class InsightsView: NSView {
     let archive: ReplayArchive?
     let allInsights: [ListeningInsight]
     let sourcePath: String?

@@ -737,7 +737,7 @@ final class StatisticsViewTests: XCTestCase {
             // Rankings mode (default, imbalanced 48 artists vs 72 songs -> balanced top 20!)
             let statsView = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: songsArchive)
             let (sw, _) = InsightTestSupport.host(statsView, size: size)
-            sw.appearance = NSAppearance(named: .aqua)
+            sw.appearance = NSAppearance(named: .darkAqua)
             statsView.layoutSubtreeIfNeeded()
             try save(statsView, name: "stats-rankings-top-\(tag).png")
 
@@ -756,14 +756,14 @@ final class StatisticsViewTests: XCTestCase {
             // Statistics missing state
             let statsMissing = StatisticsView(archive: nil, sourcePath: "/tmp/analysis/local/dashboard.json")
             let (smw, _) = InsightTestSupport.host(statsMissing, size: size)
-            smw.appearance = NSAppearance(named: .aqua)
+            smw.appearance = NSAppearance(named: .darkAqua)
             try save(statsMissing, name: "stats-missing-\(tag).png")
             smw.close()
 
             // Song explorer missing inside Statistics
             let statsNoSongs = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: nil)
             let (snsw, _) = InsightTestSupport.host(statsNoSongs, size: size)
-            snsw.appearance = NSAppearance(named: .aqua)
+            snsw.appearance = NSAppearance(named: .darkAqua)
             statsNoSongs.setMode(.songExplorer)
             statsNoSongs.layoutSubtreeIfNeeded()
             try save(statsNoSongs, name: "stats-songs-missing-\(tag).png")
@@ -773,7 +773,7 @@ final class StatisticsViewTests: XCTestCase {
             let emptySongs = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [])
             let statsEmptySongs = StatisticsView(archive: statsArchive, sourcePath: "/tmp/analysis/local/dashboard.json", songsArchive: emptySongs)
             let (sesw, _) = InsightTestSupport.host(statsEmptySongs, size: size)
-            sesw.appearance = NSAppearance(named: .aqua)
+            sesw.appearance = NSAppearance(named: .darkAqua)
             statsEmptySongs.setMode(.songExplorer)
             statsEmptySongs.layoutSubtreeIfNeeded()
             try save(statsEmptySongs, name: "stats-songs-empty-\(tag).png")

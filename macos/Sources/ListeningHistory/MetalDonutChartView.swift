@@ -5,7 +5,7 @@ import QuartzCore
 import simd
 
 /// On-demand Metal GPU analytical SDF donut chart with native crisp center readout.
-final class MetalDonutChartView: NSView, MTKViewDelegate, AppearanceRefreshable {
+final class MetalDonutChartView: NSView, MTKViewDelegate {
     let mtkView: MTKView
     private let engine: MetalChartEngine?
 
@@ -56,8 +56,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate, AppearanceRefreshable 
 
     private func refreshChartAppearance() {
         if layer != nil { setLayerBackground(Theme.canvas) }
-        let appearance = effectiveAppearance
-        let canvas = Theme.simdColor(Theme.canvas, appearance: appearance)
+        let canvas = Theme.simdColor(Theme.canvas)
         mtkView.clearColor = MTLClearColor(
             red: Double(canvas.x),
             green: Double(canvas.y),
@@ -542,7 +541,7 @@ final class MetalDonutChartView: NSView, MTKViewDelegate, AppearanceRefreshable 
             if let cached = colorCache[item.key] {
                 color = cached
             } else {
-                color = Theme.genreSIMD(forKey: item.key, name: item.name, appearance: effectiveAppearance, alpha: 1.0)
+                color = Theme.genreSIMD(forKey: item.key, name: item.name, alpha: 1.0)
                 colorCache[item.key] = color
             }
             color.w = dimmed ? 0.28 : 1.0

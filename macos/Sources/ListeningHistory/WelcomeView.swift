@@ -1,37 +1,16 @@
 import AppKit
 import QuartzCore
 
-// MARK: - Appearance-adaptive palette
+// MARK: - Onboarding palette (dark-only)
 
-/// Dynamic colors for onboarding surfaces. Theme tokens are expected to be
-/// appearance-adaptive app-wide; layer colors are re-resolved whenever the
-/// effective appearance changes instead of snapshotting `.cgColor` once.
+/// Fixed dark palette for onboarding surfaces.
 enum OnboardingPalette {
-    static let errorBackground = dynamic(light: 0xFFF1EF, dark: 0x3B211E)
-    static let errorBorder = dynamic(light: 0xE7B4AC, dark: 0x7A3E36)
-    static let errorText = dynamic(light: 0x8C2F23, dark: 0xFFB4A8)
-    static let errorDetailText = dynamic(light: 0x6E3A33, dark: 0xE8B7AE)
-    static let successText = dynamic(light: 0x2B7A4B, dark: 0x6FD69A)
-    static let failureText = dynamic(light: 0xB23A2E, dark: 0xFF8A7A)
-
-    static func dynamic(light: UInt32, dark: UInt32) -> NSColor {
-        NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return NSColor(hex: isDark ? dark : light)
-        }
-    }
-}
-
-extension NSColor {
-    /// Resolves a (possibly dynamic) color under the given appearance right
-    /// before assigning it to a CALayer, which cannot resolve dynamic colors itself.
-    func onboardingCGColor(for appearance: NSAppearance) -> CGColor {
-        var resolved = cgColor
-        appearance.performAsCurrentDrawingAppearance {
-            resolved = self.cgColor
-        }
-        return resolved
-    }
+    static let errorBackground = NSColor(hex: 0x3B211E)
+    static let errorBorder = NSColor(hex: 0x7A3E36)
+    static let errorText = NSColor(hex: 0xFFB4A8)
+    static let errorDetailText = NSColor(hex: 0xE8B7AE)
+    static let successText = NSColor(hex: 0x6FD69A)
+    static let failureText = NSColor(hex: 0xFF8A7A)
 }
 
 // MARK: - Recent sources
@@ -156,16 +135,11 @@ final class WelcomeView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearanceColors()
-    }
-
     private func applyAppearanceColors() {
         wantsLayer = true
-        layer?.backgroundColor = Theme.canvas.onboardingCGColor(for: effectiveAppearance)
-        errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.onboardingCGColor(for: effectiveAppearance)
-        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.onboardingCGColor(for: effectiveAppearance)
+        layer?.backgroundColor = Theme.canvas.cgColor
+        errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.cgColor
+        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.cgColor
         errorBox.layer?.borderWidth = 0.75
         errorLabel.textColor = OnboardingPalette.errorText
         titleLabel.textColor = Theme.textPrimary
@@ -504,17 +478,12 @@ final class WelcomeDropZoneView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
     func applyAppearance() {
         wantsLayer = true
         let borderColor = isHighlighted ? Theme.raspberry : Theme.border
         let backgroundColor = isHighlighted ? Theme.raspberryTint : Theme.surface
-        layer?.borderColor = borderColor.onboardingCGColor(for: effectiveAppearance)
-        layer?.backgroundColor = backgroundColor.onboardingCGColor(for: effectiveAppearance)
+        layer?.borderColor = borderColor.cgColor
+        layer?.backgroundColor = backgroundColor.cgColor
         layer?.borderWidth = isHighlighted ? 2 : 1.5
     }
 }

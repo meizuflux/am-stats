@@ -5,7 +5,7 @@ import QuartzCore
 import simd
 
 /// On-demand Metal GPU daily bar chart with native AppKit axis labels and crisp hover tooltip.
-final class MetalBarChartView: NSView, MTKViewDelegate, AppearanceRefreshable {
+final class MetalBarChartView: NSView, MTKViewDelegate {
     let mtkView: MTKView
     private let engine: MetalChartEngine?
 
@@ -59,26 +59,25 @@ final class MetalBarChartView: NSView, MTKViewDelegate, AppearanceRefreshable {
         var selectedTop = SIMD4<Float>()
         var selectedBottom = SIMD4<Float>()
 
-        static func make(appearance: NSAppearance) -> Palette {
-            let isDark = AppearanceSupport.isDark(appearance)
-            func c(_ light: UInt32, _ dark: UInt32, alpha: Float = 1.0) -> SIMD4<Float> {
-                Theme.simdColor(hex: isDark ? dark : light, alpha: alpha)
+        static func make() -> Palette {
+            func c(_ dark: UInt32, alpha: Float = 1.0) -> SIMD4<Float> {
+                Theme.simdColor(hex: dark, alpha: alpha)
             }
             var p = Palette()
-            p.gridColor = c(0xECEAE3, 0x30303A)
-            p.baseColor = c(0xD8D5CC, 0x4A4A56)
-            p.hoverBandColor = c(0xEFEBFF, 0x2E2A44, alpha: 0.72)
-            p.selectedBandColor = c(0xE4DCFF, 0x352D58, alpha: 0.88)
-            p.selectedIndicatorColor = c(0x5B3FD9, 0x9C8CFF)
-            p.averageColor = c(0x4A2FC0, 0xB9ABFF, alpha: 0.36)
-            p.barTop = c(0x5B3FD9, 0x8E7EF7, alpha: 0.96)
-            p.barBottom = c(0x9B8CFA, 0x5B43D9, alpha: 0.68)
-            p.peakTop = c(0x4528BF, 0xC7B8FF)
-            p.peakBottom = c(0x7A62ED, 0x7A62ED, alpha: 0.85)
-            p.hoverTop = c(0x4A2FC0, 0xA99AFF)
-            p.hoverBottom = c(0x6E56E6, 0x6E56E6, alpha: 0.95)
-            p.selectedTop = c(0x3D1FB8, 0xD2C6FF)
-            p.selectedBottom = c(0x5B3FD9, 0x8B7BF5)
+            p.gridColor = c(0x30303A)
+            p.baseColor = c(0x4A4A56)
+            p.hoverBandColor = c(0x2E2A44, alpha: 0.72)
+            p.selectedBandColor = c(0x352D58, alpha: 0.88)
+            p.selectedIndicatorColor = c(0x9C8CFF)
+            p.averageColor = c(0xB9ABFF, alpha: 0.36)
+            p.barTop = c(0x8E7EF7, alpha: 0.96)
+            p.barBottom = c(0x5B43D9, alpha: 0.68)
+            p.peakTop = c(0xC7B8FF)
+            p.peakBottom = c(0x7A62ED, alpha: 0.85)
+            p.hoverTop = c(0xA99AFF)
+            p.hoverBottom = c(0x6E56E6, alpha: 0.95)
+            p.selectedTop = c(0xD2C6FF)
+            p.selectedBottom = c(0x8B7BF5)
             return p
         }
     }
@@ -176,9 +175,8 @@ final class MetalBarChartView: NSView, MTKViewDelegate, AppearanceRefreshable {
 
     private func refreshChartAppearance() {
         if layer != nil { setLayerBackground(Theme.canvas) }
-        let appearance = effectiveAppearance
-        palette = Palette.make(appearance: appearance)
-        let canvas = Theme.simdColor(Theme.canvas, appearance: appearance)
+        palette = Palette.make()
+        let canvas = Theme.simdColor(Theme.canvas)
         mtkView.clearColor = MTLClearColor(
             red: Double(canvas.x),
             green: Double(canvas.y),
@@ -1104,7 +1102,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate, AppearanceRefreshable {
 
 // MARK: - Native Floating Tooltip Card
 
-private final class BarTooltipView: NSView, AppearanceRefreshable {
+private final class BarTooltipView: NSView {
     private let dateLabel = NSTextField(labelWithString: "")
     private let valueLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
@@ -1122,8 +1120,8 @@ private final class BarTooltipView: NSView, AppearanceRefreshable {
         layer?.cornerRadius = 11
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 1.0
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.12
+        layer?.shadowColor = Theme.cardShadowColor.cgColor
+        layer?.shadowOpacity = 0.45
         layer?.shadowRadius = 12
         layer?.shadowOffset = CGSize(width: 0, height: -4)
 
@@ -1153,18 +1151,13 @@ private final class BarTooltipView: NSView, AppearanceRefreshable {
     func refreshAppearance() {
         setLayerBackground(Theme.surface.withAlphaComponent(0.98))
         setLayerBorder(Theme.border)
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = isDarkAppearance ? 0.45 : 0.12
+        layer?.shadowColor = Theme.cardShadowColor.cgColor
+        layer?.shadowOpacity = 0.45
         divider.layer?.backgroundColor = resolvedCGColor(Theme.borderSubtle)
         dateLabel.textColor = Theme.textSecondary
         valueLabel.textColor = Theme.textPrimary
         topArtistLabel.textColor = Theme.textPrimary
         detailLabel.textColor = Theme.textTertiary
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshAppearance()
     }
 
     private func setText(_ label: NSTextField, _ text: String) {

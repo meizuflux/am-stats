@@ -4,12 +4,7 @@ import QuartzCore
 // MARK: - Appearance resolution
 
 extension NSAppearance {
-    /// True for dark appearances, including high-contrast variants.
-    var isDarkAppearance: Bool {
-        bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    }
-
-    /// Resolves a (possibly dynamic) `NSColor` against this appearance for layer snapshots.
+    /// Resolves a `NSColor` against this appearance for layer snapshots.
     func resolvedCGColor(_ color: NSColor) -> CGColor {
         var resolved = color.cgColor
         performAsCurrentDrawingAppearance { resolved = color.cgColor }
@@ -165,11 +160,6 @@ final class LiquidGlassSurfaceView: NSView {
         refreshSurface()
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearanceColors()
-    }
-
     func refreshSurface() {
         applySurface(kind: LiquidGlassPolicy.currentSurfaceKind())
     }
@@ -286,34 +276,12 @@ final class LiquidGlassSurfaceView: NSView {
             : configuration.fallbackBorderWidth
         return (color, width)
     }
-
-    private func updateAppearanceColors() {
-        let appearance = effectiveAppearance
-        switch effectiveSurfaceKind {
-        case .glass:
-            if #available(macOS 26.0, *), let glass = glassEffectView as? NSGlassEffectView {
-                glass.tintColor = configuration.tintColor.map { appearance.resolvedColor($0) }
-            }
-        case .translucentFallback:
-            if let (border, width) = resolvedFallbackBorder() {
-                layer?.borderColor = appearance.resolvedCGColor(border)
-                layer?.borderWidth = width
-            }
-        case .solidFallback:
-            layer?.backgroundColor = appearance.resolvedCGColor(configuration.fallbackColor)
-            if let (border, width) = resolvedFallbackBorder() {
-                layer?.borderColor = appearance.resolvedCGColor(border)
-                layer?.borderWidth = width
-            }
-        }
-    }
 }
 
-// MARK: - Appearance-aware layer-backed shell view
+// MARK: - Layer-backed surface view
 
-/// A plain `NSView` whose layer colors are resolved from dynamic `NSColor`s and
-/// re-applied whenever the effective appearance changes.
-final class AppearanceAwareLayerView: NSView {
+/// A plain `NSView` whose layer colors are resolved from `NSColor`s at draw time.
+final class LayerSurfaceView: NSView {
     var backgroundColorProvider: (() -> NSColor?)? {
         didSet { applyAppearance() }
     }
@@ -326,9 +294,6 @@ final class AppearanceAwareLayerView: NSView {
     var cornerRadius: CGFloat = 0 {
         didSet { applyAppearance() }
     }
-    /// Optional hook run after appearance-dependent colors are updated.
-    var onAppearanceChange: (() -> Void)?
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -345,12 +310,6 @@ final class AppearanceAwareLayerView: NSView {
 
     override func updateLayer() {
         applyAppearance()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-        onAppearanceChange?()
     }
 
     override func layout() {

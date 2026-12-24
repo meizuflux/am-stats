@@ -59,11 +59,6 @@ final class ImportStepRow: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
     func setStatus(_ newStatus: ImportStepRowStatus) {
         status = newStatus
         switch newStatus {
@@ -91,7 +86,7 @@ final class ImportStepRow: NSView {
         case .active:
             indicatorLabel.textColor = Theme.raspberry
             titleLabel.textColor = Theme.textPrimary
-            layer?.backgroundColor = Theme.raspberryTint.onboardingCGColor(for: effectiveAppearance)
+            layer?.backgroundColor = Theme.raspberryTint.cgColor
         case .done:
             indicatorLabel.textColor = OnboardingPalette.successText
             titleLabel.textColor = Theme.textPrimary
@@ -99,7 +94,7 @@ final class ImportStepRow: NSView {
         case .failed:
             indicatorLabel.textColor = OnboardingPalette.failureText
             titleLabel.textColor = Theme.textPrimary
-            layer?.backgroundColor = OnboardingPalette.errorBackground.onboardingCGColor(for: effectiveAppearance)
+            layer?.backgroundColor = OnboardingPalette.errorBackground.cgColor
         case .skipped:
             indicatorLabel.textColor = Theme.textTertiary
             titleLabel.textColor = Theme.textTertiary
@@ -173,16 +168,11 @@ final class ImportView: NSView {
         apply(.idle)
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearanceColors()
-    }
-
     private func applyAppearanceColors() {
         wantsLayer = true
-        layer?.backgroundColor = Theme.canvas.onboardingCGColor(for: effectiveAppearance)
-        errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.onboardingCGColor(for: effectiveAppearance)
-        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.onboardingCGColor(for: effectiveAppearance)
+        layer?.backgroundColor = Theme.canvas.cgColor
+        errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.cgColor
+        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.cgColor
         errorBox.layer?.borderWidth = 0.75
         errorLabel.textColor = OnboardingPalette.errorText
         errorDetailsLabel.textColor = OnboardingPalette.errorDetailText
@@ -190,7 +180,7 @@ final class ImportView: NSView {
         subtitleLabel.textColor = Theme.textSecondary
         statusLabel.textColor = Theme.textPrimary
         logScrollView.backgroundColor = Theme.surfaceSubtle
-        logScrollView.layer?.backgroundColor = Theme.surfaceSubtle.onboardingCGColor(for: effectiveAppearance)
+        logScrollView.layer?.backgroundColor = Theme.surfaceSubtle.cgColor
         logTextView.textColor = Theme.textSecondary
         cancelButton.contentTintColor = Theme.textPrimary
         retryButton.bezelColor = Theme.raspberry

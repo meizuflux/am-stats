@@ -890,7 +890,7 @@ final class ReplayViewInteractionTests: XCTestCase {
         XCTAssertEqual(view.story?.label, "April 2024")
     }
 
-    func testPaletteAndDeckAdaptToLightAndDarkAppearance() throws {
+    func testPaletteAndDeckUseFixedDarkAppearance() throws {
         let (view, window) = makeReplay(initialPeriod: "2024", size: NSSize(width: 900, height: 660))
         defer { window.orderOut(nil) }
         view.reduceMotionOverride = true
@@ -907,22 +907,22 @@ final class ReplayViewInteractionTests: XCTestCase {
         func brightness(_ color: NSColor) -> CGFloat {
             (color.redComponent * 0.299 + color.greenComponent * 0.587 + color.blueComponent * 0.114)
         }
-        let lightPaper = resolved(ReplayPalette.paper, lightAppearance)
-        let darkPaper = resolved(ReplayPalette.paper, darkAppearance)
-        let lightInk = resolved(ReplayPalette.ink, lightAppearance)
-        let darkInk = resolved(ReplayPalette.ink, darkAppearance)
-        XCTAssertGreaterThan(brightness(lightPaper), 0.9)
-        XCTAssertLessThan(brightness(darkPaper), 0.2)
-        XCTAssertLessThan(brightness(lightInk), 0.2)
-        XCTAssertGreaterThan(brightness(darkInk), 0.8)
-        let lightRamp = ReplayPalette.heatRamp.map { resolved($0, lightAppearance) }
-        let darkRamp = ReplayPalette.heatRamp.map { resolved($0, darkAppearance) }
-        XCTAssertEqual(lightRamp.count, darkRamp.count)
-        XCTAssertNotEqual(brightness(lightRamp[0]), brightness(darkRamp[0]), accuracy: 0.05)
-        XCTAssertNotEqual(brightness(resolved(ReplayPalette.iris, lightAppearance)),
-                          brightness(resolved(ReplayPalette.iris, darkAppearance)), accuracy: 0.05)
+        // Fixed dark palette: identical regardless of the queried appearance.
+        let paperAqua = resolved(ReplayPalette.paper, lightAppearance)
+        let paperDark = resolved(ReplayPalette.paper, darkAppearance)
+        XCTAssertEqual(paperAqua, paperDark)
+        XCTAssertLessThan(brightness(paperDark), 0.2)
+        let inkAqua = resolved(ReplayPalette.ink, lightAppearance)
+        let inkDark = resolved(ReplayPalette.ink, darkAppearance)
+        XCTAssertEqual(inkAqua, inkDark)
+        XCTAssertGreaterThan(brightness(inkDark), 0.8)
+        let rampAqua = ReplayPalette.heatRamp.map { resolved($0, lightAppearance) }
+        let rampDark = ReplayPalette.heatRamp.map { resolved($0, darkAppearance) }
+        XCTAssertEqual(rampAqua.map(brightness), rampDark.map(brightness))
+        XCTAssertEqual(brightness(resolved(ReplayPalette.iris, lightAppearance)),
+                       brightness(resolved(ReplayPalette.iris, darkAppearance)), accuracy: 0.001)
 
-        // Rendered deck: paper pixel is light in Aqua and dark in Dark Aqua, and switching keeps state.
+        // Rendered deck stays dark even if a window is forced to Aqua.
         func paperPixel(_ appearance: NSAppearance) throws -> NSColor {
             window.appearance = appearance
             view.jumpToChapter(2)
@@ -933,9 +933,9 @@ final class ReplayViewInteractionTests: XCTestCase {
             view.cacheDisplay(in: view.bounds, to: rep)
             return try XCTUnwrap(rep.colorAt(x: 4, y: 4))
         }
-        let lightPixel = try paperPixel(lightAppearance)
+        let aquaPixel = try paperPixel(lightAppearance)
         let darkPixel = try paperPixel(darkAppearance)
-        XCTAssertGreaterThan(brightness(lightPixel), 0.85)
+        XCTAssertLessThan(brightness(aquaPixel), 0.25)
         XCTAssertLessThan(brightness(darkPixel), 0.25)
         XCTAssertEqual(view.chapterIndex, 2)
         XCTAssertEqual(view.subviews.compactMap { $0 as? ReplayChapterView }.count, 1)
@@ -963,7 +963,7 @@ final class ReplayViewInteractionTests: XCTestCase {
             ("900x660-month", "2024-11", Array(0..<8)),
             ("1140x854-month", "2024-11", Array(0..<8))
         ]
-        let appearances: [(NSAppearance.Name, String)] = [(.aqua, ""), (.darkAqua, "-dark")]
+        let appearances: [(NSAppearance.Name, String)] = [(.darkAqua, "-dark")]
         for (appearanceName, suffix) in appearances {
             for (baseLabel, periodKey, chapters) in configs {
                 let label = baseLabel + suffix

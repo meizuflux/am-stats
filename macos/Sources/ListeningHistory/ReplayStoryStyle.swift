@@ -6,58 +6,47 @@ import QuartzCore
 /// Listening almanac tokens: warm paper, graphite ink, hairline rules and a
 /// single iris accent. No gradients, glows or glass.
 enum ReplayPalette {
-    private static func dynamic(light: UInt32, dark: UInt32) -> NSColor {
-        NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return NSColor(hex: isDark ? dark : light)
-        }
-    }
-
     // Paper surfaces
-    static let paper = dynamic(light: 0xFCFCFA, dark: 0x141419)
-    static let plate = dynamic(light: 0xF7F5EF, dark: 0x1C1C23)
+    static let paper = NSColor(hex: 0x141419)
+    static let plate = NSColor(hex: 0x1C1C23)
 
     // Ink
-    static let ink = dynamic(light: 0x16161B, dark: 0xF1F0EA)
-    static let secondary = dynamic(light: 0x5A5864, dark: 0xB6B3BF)
-    static let tertiary = dynamic(light: 0x7A7885, dark: 0x8F8C9A)
+    static let ink = NSColor(hex: 0xF1F0EA)
+    static let secondary = NSColor(hex: 0xB6B3BF)
+    static let tertiary = NSColor(hex: 0x8F8C9A)
 
     // Rules
-    static let rule = dynamic(light: 0xE2DFD6, dark: 0x34333D)
-    static let ruleSoft = dynamic(light: 0xECEAE3, dark: 0x2A2932)
+    static let rule = NSColor(hex: 0x34333D)
+    static let ruleSoft = NSColor(hex: 0x2A2932)
 
     // Iris accent: bright marks/text on dark paper, deeper fills for solid blocks.
-    static let iris = dynamic(light: 0x5B3FD9, dark: 0xA391FF)
-    static let irisDeep = dynamic(light: 0x4A2FC0, dark: 0xBEB0FF)
-    static let irisTint = dynamic(light: 0xEFEBFF, dark: 0x2C2648)
-    static let irisSoft = dynamic(light: 0x8F7EF2, dark: 0x7E6BE8)
-    static let irisBorder = dynamic(light: 0xD1C7FC, dark: 0x463C7A)
-    static let irisFill = dynamic(light: 0x5B3FD9, dark: 0x6A55E8)
-    static let irisFillHover = dynamic(light: 0x4A2FC0, dark: 0x7C69F5)
-    static let irisFillPressed = dynamic(light: 0x3D28A8, dark: 0x8D7BFA)
+    static let iris = NSColor(hex: 0xA391FF)
+    static let irisDeep = NSColor(hex: 0xBEB0FF)
+    static let irisTint = NSColor(hex: 0x2C2648)
+    static let irisSoft = NSColor(hex: 0x7E6BE8)
+    static let irisBorder = NSColor(hex: 0x463C7A)
+    static let irisFill = NSColor(hex: 0x6A55E8)
+    static let irisFillHover = NSColor(hex: 0x7C69F5)
+    static let irisFillPressed = NSColor(hex: 0x8D7BFA)
     static let onIris = NSColor.white
-    static let onStrongFill = dynamic(light: 0xFFFFFF, dark: 0x15151A)
-    static let disabledFill = dynamic(light: 0xE7E4DC, dark: 0x2C2B34)
-    static let disabledInk = dynamic(light: 0x7A7885, dark: 0x807D8C)
-    static let emptyCell = dynamic(light: 0xEEEBE3, dark: 0x26262E)
+    static let onStrongFill = NSColor(hex: 0x15151A)
+    static let disabledFill = NSColor(hex: 0x2C2B34)
+    static let disabledInk = NSColor(hex: 0x807D8C)
+    static let emptyCell = NSColor(hex: 0x26262E)
 
     /// Heat-scale ramp for the calendar, built from iris tints on paper and
     /// brightened for dark paper so every step stays legible.
     static let heatRamp: [NSColor] = [
-        dynamic(light: 0xE4DEFB, dark: 0x2B2548),
-        dynamic(light: 0xC3B6F7, dark: 0x3E3470),
-        dynamic(light: 0x9784EE, dark: 0x5848A8),
-        dynamic(light: 0x6E54E2, dark: 0x7A63E0),
-        dynamic(light: 0x4A2FC0, dark: 0xA38FFF)
+        NSColor(hex: 0x2B2548),
+        NSColor(hex: 0x3E3470),
+        NSColor(hex: 0x5848A8),
+        NSColor(hex: 0x7A63E0),
+        NSColor(hex: 0xA38FFF)
     ]
 
     /// Genre colors follow the app's editorial palette, lightened on dark paper.
     static func genreColor(for name: String) -> NSColor {
-        NSColor(name: nil) { appearance in
-            let base = Theme.genreColor(for: name)
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return isDark ? base.mixed(with: .white, fraction: 0.34) : base
-        }
+        Theme.genreColor(for: name).mixed(with: .white, fraction: 0.34)
     }
 }
 
