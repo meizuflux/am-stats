@@ -38,6 +38,8 @@ import reconcile_dashboard  # noqa: E402
 
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT = "analysis/local/reconciliation.json"
+DEFAULT_MUSIC_LIBRARY = "analysis/local/music-probe/library.json"
+DEFAULT_ITUNES_CACHE = "analysis/local/itunes-lookup/cache.json"
 SCHEMA_VERSION = 1
 OCT28_DATE = "2026-10-28"
 
@@ -119,6 +121,51 @@ def load_supplemental(
             "recording_sources supplemental candidates must be a list"
         )
     return candidates
+
+
+def _probe_supplemental(
+    *, music_library_path: str | os.PathLike[str] | None = None,
+    itunes_cache: str | os.PathLike[str] | None = None,
+) -> bool:
+    """Return whether one auto-detected supplemental cache is valid."""
+    try:
+        load_supplemental(
+            music_library_path=music_library_path,
+            itunes_cache=itunes_cache,
+        )
+    except ReconciliationError:
+        return False
+    return True
+
+
+def discover_supplemental_paths(
+    music_library_path: str | os.PathLike[str] | None = None,
+    itunes_cache: str | os.PathLike[str] | None = None,
+) -> tuple[Path | None, Path | None]:
+    """Resolve existing default local caches, skipping absent or invalid ones."""
+    music = Path(music_library_path) if music_library_path is not None else None
+    itunes = Path(itunes_cache) if itunes_cache is not None else None
+    if music is None:
+        default_music = Path(DEFAULT_MUSIC_LIBRARY)
+        if default_music.is_file():
+            if _probe_supplemental(music_library_path=default_music):
+                music = default_music
+            else:
+                print(
+                    "reconciliation: skipped invalid supplemental music cache",
+                    file=sys.stderr,
+                )
+    if itunes is None:
+        default_itunes = Path(DEFAULT_ITUNES_CACHE)
+        if default_itunes.is_file():
+            if _probe_supplemental(itunes_cache=default_itunes):
+                itunes = default_itunes
+            else:
+                print(
+                    "reconciliation: skipped invalid supplemental iTunes cache",
+                    file=sys.stderr,
+                )
+    return music, itunes
 
 
 def make_resolver(candidates: list[dict[str, Any]]) -> Any:
@@ -833,7 +880,12 @@ def run_reconciliation(
     oct28_date: str = OCT28_DATE,
     dashboard_output_path: str | os.PathLike[str] | None = None,
     dashboard_report_path: str | os.PathLike[str] | None = None,
+    auto_supplements: bool = False,
 ) -> dict[str, Any]:
+    if auto_supplements:
+        music_library_path, itunes_cache = discover_supplemental_paths(
+            music_library_path, itunes_cache
+        )
     candidates = load_candidates(Path(input_path))
     if music_library_path is not None or itunes_cache is not None:
         candidates = candidates + load_supplemental(
@@ -901,6 +953,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", default=DEFAULT_OUTPUT)
     parser.add_argument("--music-library", default=None, metavar="PATH")
     parser.add_argument("--itunes-cache", default=None, metavar="PATH")
+    parser.add_argument(
+        "--auto-supplements",
+        action="store_true",
+        help=(
+            "Auto-detect existing local supplemental caches at "
+            f"{DEFAULT_MUSIC_LIBRARY} and {DEFAULT_ITUNES_CACHE}; "
+            "absent or invalid caches are skipped."
+        ),
+    )
     parser.add_argument(
         "--dashboard-output",
         nargs="?",
@@ -983,6 +1044,7 @@ def main(argv: list[str] | None = None) -> int:
             itunes_cache=args.itunes_cache,
             dashboard_output_path=args.dashboard_output,
             dashboard_report_path=args.dashboard_report,
+            auto_supplements=args.auto_supplements,
         )
     except (ReconciliationError, dashboard.DashboardError) as exc:
         print(f"reconciliation failed: {exc}", file=sys.stderr)

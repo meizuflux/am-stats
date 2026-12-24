@@ -27,6 +27,7 @@ just itunes-preview        # offline, write a separate dashboard using cached ma
 just insights              # rerank insights from the local Replay archive
 just dashboard             # regenerate analysis/local/dashboard.json and days.json
 just reconcile             # offline reconciliation + preview under analysis/local/reconciliation/
+                           # (auto-uses existing local Music/iTunes supplemental caches)
 just history               # regenerate analysis/local/history.{json,md}
 just library               # regenerate analysis/local/library.{json,md}
 just dev                   # watch Swift, Metal, resources and Package.swift in debug mode
@@ -50,7 +51,10 @@ given. The app displays the shared snapshot path if the file is missing or inval
 - `temp/` holds the extracted local Apple Music export (ignored; keep it local).
 - `analysis/local/` holds private generated reports, the shared `dashboard.json` snapshot,
   the optional sibling `days.json` per-day song detail used by day drilldown, and the
-  opt-in `reconciliation/` preview outputs (ignored by git). When `days.json` is absent, the app falls back to daily totals from
+  opt-in `reconciliation/` preview outputs (ignored by git). `just reconcile` also
+  auto-detects existing `analysis/local/music-probe/library.json` and
+  `analysis/local/itunes-lookup/cache.json` supplemental caches completely offline; absent or
+  invalid caches are skipped with a safe fallback. When `days.json` is absent, the app falls back to daily totals from
   `dashboard.json`. Never commit, paste, or share its rows, names, or identifiers.
 - `.archive/prototypes/` holds retired prototypes kept for reference; the production app lives
   only under `macos/`.
