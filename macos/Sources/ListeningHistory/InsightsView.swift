@@ -620,6 +620,7 @@ final class InsightCardView: InsightSurfaceView {
     private(set) var metricsView: NSView?
     private(set) var heroView: NSView?
     private(set) var visualView: NSView?
+    private(set) var metalComparisonView: InsightMetalComparisonView?
     let artistsView: NSView?
 
     init(insight: ListeningInsight, rank: Int, periodIsPartial: Bool = false) {
@@ -879,7 +880,14 @@ final class InsightCardView: InsightSurfaceView {
         let visual = presentation.visual
         let usesComparison = visual?.type == "comparison" && presentation.comparison != nil
         if usesComparison, let comparison = presentation.comparison {
-            let bars = InsightComparisonBarsView(comparison: comparison)
+            let bars: NSView
+            if let model = InsightComparisonModel(comparison: comparison), InsightMetalRuntime.isAvailable {
+                let metal = InsightMetalComparisonView(comparison: comparison, model: model)
+                metalComparisonView = metal
+                bars = metal
+            } else {
+                bars = InsightComparisonBarsView(comparison: comparison)
+            }
             visualView = bars
             if let lead {
                 let row = NSStackView()
@@ -967,6 +975,11 @@ final class InsightCardView: InsightSurfaceView {
         switch visual.type {
         case "comparison":
             guard let comparison else { return nil }
+            if let model = InsightComparisonModel(comparison: comparison), InsightMetalRuntime.isAvailable {
+                let metal = InsightMetalComparisonView(comparison: comparison, model: model)
+                metalComparisonView = metal
+                return metal
+            }
             return InsightComparisonBarsView(comparison: comparison)
         case "bars":
             let bars = visual.bars ?? []
@@ -1087,6 +1100,25 @@ final class InsightCardView: InsightSurfaceView {
 
     @objc private func openReplay() {
         onOpenReplay?(insight)
+    }
+
+    // MARK: Metal comparison transitions
+
+    var visibleComparisonFractions: InsightComparisonFractions? {
+        guard let metalComparisonView, metalComparisonView.isVisibleOnScreen else { return nil }
+        return metalComparisonView.displayedFractions
+    }
+
+    func applyComparisonMorph(from fractions: InsightComparisonFractions?, animated: Bool) {
+        guard let metalComparisonView,
+              let comparison = presentation?.comparison,
+              let model = InsightComparisonModel(comparison: comparison) else { return }
+        metalComparisonView.update(
+            comparison: comparison,
+            model: model,
+            morphFrom: fractions,
+            animated: animated
+        )
     }
 
     // MARK: Accessibility
@@ -2111,6 +2143,18 @@ final class InsightsView: NSView {
         let title = InsightPresentation.periodTitle(for: key)
         let ranked = rankedByPeriod[key] ?? []
         let kinds = InsightPresentation.availableKinds(in: ranked)
+
+        // Capture the currently displayed hero fractions before the card set
+        // changes so a period or filter switch can spring from what was visible.
+        var previousComparisonFractions: [String: InsightComparisonFractions] = [:]
+        if animated && !InsightMetalRuntime.reduceMotion {
+            for card in cards where previousComparisonFractions[card.insight.kind] == nil {
+                if let fractions = card.visibleComparisonFractions {
+                    previousComparisonFractions[card.insight.kind] = fractions
+                }
+            }
+        }
+
         rebuildFilterBar(kinds: kinds, totalCount: ranked.count)
 
         displayedInsights = InsightPresentation.filterInsights(ranked, kind: selectedKindFilter)
@@ -2143,6 +2187,13 @@ final class InsightsView: NSView {
         for card in cards {
             cardsStack.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: cardsStack.widthAnchor).isActive = true
+        }
+        if !previousComparisonFractions.isEmpty {
+            for card in cards {
+                if let from = previousComparisonFractions[card.insight.kind] {
+                    card.applyComparisonMorph(from: from, animated: animated)
+                }
+            }
         }
 
         let count = displayedInsights.count
