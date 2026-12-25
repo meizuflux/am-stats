@@ -562,11 +562,15 @@ actor AppleArtworkFetcher {
         return data
     }
 
+    private func writePrivateData(_ data: Data, to url: URL) {
+        try? data.write(to: url, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
     private func writeDiskImage(hash: String, data: Data) {
         guard ensureCacheDirectory() != nil,
               let url = imageFileURL(hash: hash) else { return }
-        try? data.write(to: url, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        writePrivateData(data, to: url)
         evictDiskIfNeeded()
     }
 
@@ -627,7 +631,6 @@ actor AppleArtworkFetcher {
         guard ensureCacheDirectory() != nil,
               let url = missCacheURL(),
               let data = try? JSONEncoder().encode(missCache) else { return }
-        try? data.write(to: url, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        writePrivateData(data, to: url)
     }
 }

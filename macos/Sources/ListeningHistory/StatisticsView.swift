@@ -3,9 +3,9 @@ import QuartzCore
 
 // Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF and #F7F7F3)
 private enum StatisticsTone {
-    static let mutedInk = NSColor(hex: 0xA9A7B4)
-    static let secondaryInk = NSColor(hex: 0xC0BEC9)
-    static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.65) }
+    static let mutedInk = InsightPalette.mutedInk
+    static let secondaryInk = InsightPalette.secondaryInk
+    static var hairline: NSColor { InsightPalette.hairline }
     static let softSurface = InsightPalette.surfaceMuted
     static let rowHover = InsightPalette.surfaceHover
     static let barTrack = InsightPalette.surfaceMuted
@@ -1626,13 +1626,13 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
 
     private func filtered(_ ranks: [StatisticsRank]) -> [StatisticsRank] {
         guard !searchQuery.isEmpty else { return ranks }
-        let needle = searchQuery.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        let needle = FormatSupport.fold(searchQuery)
         return ranks.filter { rank in
             let folded: String
             if let cached = foldedRankNames[rank.name] {
                 folded = cached
             } else {
-                folded = rank.name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                folded = FormatSupport.fold(rank.name)
                 foldedRankNames[rank.name] = folded
             }
             return folded.contains(needle)

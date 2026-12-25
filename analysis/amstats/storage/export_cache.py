@@ -26,7 +26,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import zlib
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -182,31 +181,17 @@ def _entry_dir(root: Path, component: str, key: str) -> Path:
 
 
 def _atomic_write(path: Path, data: bytes, *, mode: int = 0o600) -> None:
-    if path.is_symlink():
-        raise CacheError("Refusing to replace a symlink cache path")
-    parent = private_io.ensure_private_parent(path)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(parent)
-    )
-    temporary_path = Path(temporary_name)
     try:
-        os.fchmod(descriptor, mode)
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temporary_path, mode)
-        os.replace(temporary_path, path)
+        private_io.write_bytes_atomic(path, data)
+    except OSError as exc:
+        if "symlink" in str(exc).lower():
+            raise CacheError("Refusing to replace a symlink cache path") from exc
+        raise
+    if mode != 0o600:
         try:
             os.chmod(path, mode)
         except OSError:
             pass
-    except BaseException:
-        try:
-            temporary_path.unlink()
-        except OSError:
-            pass
-        raise
 
 
 def write_atomic_bytes(path: str | os.PathLike[str], data: bytes) -> Path:

@@ -486,10 +486,7 @@ enum DiscoveryPresentation {
         let collapsed = value
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
-        return collapsed.folding(
-            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
-            locale: nil
-        )
+        return FormatSupport.fold(collapsed)
     }
 
     /// Grouping key for a track. Tracks with unknown artist credits always get
@@ -658,12 +655,7 @@ enum DiscoveryPresentation {
     static let forgottenFavoritesSubtitle = "Songs you played at least five times but haven't heard in six months or more."
 
     static func monthLabel(_ month: String) -> String {
-        let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        let parts = month.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 2, let monthNumber = Int(parts[1]),
-              (1...12).contains(monthNumber) else { return month }
-        return "\(names[monthNumber - 1]) \(parts[0])"
+        FormatSupport.monthLabel(month)
     }
 
     static func forgottenFavoriteSummary(plays: Int, lastPlayedMonth: String) -> String {

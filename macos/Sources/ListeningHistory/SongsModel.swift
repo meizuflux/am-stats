@@ -560,7 +560,7 @@ struct SongExplorerIndex: Sendable {
 
 enum SongsPresentation {
     static func fold(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        FormatSupport.fold(value)
     }
 
     static func tokens(for query: String) -> [String] {

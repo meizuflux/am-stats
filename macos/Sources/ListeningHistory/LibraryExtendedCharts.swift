@@ -21,8 +21,7 @@ enum LibraryChartPalette {
 private func libraryShortMonth(_ iso: String) -> String {
     let parts = iso.split(separator: "-")
     guard parts.count >= 2, let m = Int(parts[1]), (1...12).contains(m) else { return iso }
-    let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-    return "\(names[m - 1]) '\(parts[0].suffix(2))"
+    return "\(CivilDate.monthNames[m - 1]) '\(parts[0].suffix(2))"
 }
 
 // MARK: - 1. Cumulative Growth & Monthly Churn

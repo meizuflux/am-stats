@@ -482,4 +482,15 @@ enum FormatSupport {
     static func formatWholePercent(_ share: Double) -> String {
         "\(Int((share * 100.0).rounded()))%"
     }
+
+    static func fold(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    }
+
+    /// Formats a `"YYYY-MM"` key as `"Mon YYYY"` (returns the input unchanged if malformed).
+    static func monthLabel(_ key: String) -> String {
+        let parts = key.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, let month = Int(parts[1]), (1...12).contains(month) else { return key }
+        return "\(CivilDate.monthNames[month - 1]) \(parts[0])"
+    }
 }

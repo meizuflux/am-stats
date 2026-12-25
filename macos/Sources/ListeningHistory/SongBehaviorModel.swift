@@ -2,8 +2,8 @@ import AppKit
 import Foundation
 
 private enum BehaviorTone {
-    static let mutedInk = NSColor(hex: 0xA9A7B4)
-    static let secondaryInk = NSColor(hex: 0xC0BEC9)
+    static let mutedInk = InsightPalette.mutedInk
+    static let secondaryInk = InsightPalette.secondaryInk
 }
 
 // MARK: - Sibling song_behavior.json handoff
@@ -445,7 +445,6 @@ final class SongBehaviorHeatmapView: NSView {
     private var trackingArea: NSTrackingArea?
     private var lastLayoutSize: NSSize = .zero
 
-    private let monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     private let yearLabelWidth: CGFloat = 42
     private let cellGap: CGFloat = 5
     private let headerHeight: CGFloat = 20
@@ -527,7 +526,8 @@ final class SongBehaviorHeatmapView: NSView {
         let gridWidth = max(10, bounds.width - yearLabelWidth)
         let cellWidth = max(18, (gridWidth - cellGap * 11) / 12)
         for monthIndex in 0..<12 {
-            let text = cellWidth >= 30 ? monthLabels[monthIndex] : String(monthLabels[monthIndex].prefix(1))
+            let monthName = CivilDate.monthNames[monthIndex]
+            let text = cellWidth >= 30 ? monthName : String(monthName.prefix(1))
             let label = text as NSString
             let size = label.size(withAttributes: monthAttrs)
             let x = yearLabelWidth + CGFloat(monthIndex) * (cellWidth + cellGap) + (cellWidth - size.width) / 2

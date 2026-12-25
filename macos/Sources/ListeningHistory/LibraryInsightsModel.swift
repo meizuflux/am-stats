@@ -398,12 +398,7 @@ enum LibraryInsightsPresentation {
     static let caveat = "Overlap compares recorded listening time with recordings saved in the library. It reflects matching in this snapshot, not whether a track was liked or played from the library."
 
     static func formatInteger(_ value: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.groupingSize = 3
-        formatter.locale = Locale(identifier: "en_US")
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        FormatSupport.groupedInteger(value)
     }
 
     static func formatCount(_ count: Int, singular: String, plural: String? = nil) -> String {
@@ -416,8 +411,7 @@ enum LibraryInsightsPresentation {
     }
 
     static func formatShare(_ share: Double) -> String {
-        let clamped = min(1, max(0, share.isFinite ? share : 0))
-        return String(format: "%.1f%%", clamped * 100)
+        FormatSupport.formatPercent(min(1, max(0, share.isFinite ? share : 0)))
     }
 
     static func formatDate(_ iso: String) -> String {
@@ -436,11 +430,7 @@ enum LibraryInsightsPresentation {
     static func monthLabel(_ key: String) -> String {
         let parts = key.split(separator: "-", omittingEmptySubsequences: false)
         if parts.count == 1, key.count == 4, Int(key) != nil { return key }
-        if parts.count == 2, parts[0].count == 4, Int(parts[0]) != nil,
-           let month = Int(parts[1]), (1...12).contains(month) {
-            return "\(CivilDate.monthNames[month - 1]) \(parts[0])"
-        }
-        return key
+        return FormatSupport.monthLabel(key)
     }
 
     static func typeLabel(_ raw: String) -> String {

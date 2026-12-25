@@ -4,9 +4,9 @@ import AppKit
 // Surface, border, and iris accent colors pull from InsightPalette so views
 // stay seamlessly aligned with the borderless iris-accented shell.
 private enum DiscoveryTone {
-    static let mutedInk = NSColor(hex: 0xA9A7B4)
-    static let secondaryInk = NSColor(hex: 0xC0BEC9)
-    static var hairline: NSColor { InsightPalette.border.withAlphaComponent(0.65) }
+    static let mutedInk = InsightPalette.mutedInk
+    static let secondaryInk = InsightPalette.secondaryInk
+    static var hairline: NSColor { InsightPalette.hairline }
     static let meterTrack = NSColor(hex: 0x30303A)
     static let rowTint = InsightPalette.surfaceMuted
 }

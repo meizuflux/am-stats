@@ -13,6 +13,10 @@ enum InsightPalette {
     static let graphite = NSColor(hex: 0xF4F3EF)
     static let secondary = NSColor(hex: 0xB6B4C0)
     static let tertiary = NSColor(hex: 0x9694A2)
+    /// Shared accessible ink & divider tokens reused across dark list/detail views.
+    static let mutedInk = NSColor(hex: 0xA9A7B4)
+    static let secondaryInk = NSColor(hex: 0xC0BEC9)
+    static var hairline: NSColor { border.withAlphaComponent(0.65) }
 
     static let violet = NSColor(hex: 0x6C52E8)
     /// Accent ink for text and glyphs (light lavender in dark mode).
