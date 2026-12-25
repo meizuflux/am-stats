@@ -287,14 +287,14 @@ final class DarkModeTests: XCTestCase {
         let root = try XCTUnwrap(content as? LayerSurfaceView)
         XCTAssertEqual(root.layer?.backgroundColor, darkAqua.resolvedCGColor(Theme.canvas))
         XCTAssertEqual(controller.navigation.layer?.backgroundColor, darkAqua.resolvedCGColor(Theme.sidebar))
-        XCTAssertEqual(controller.dayDetailView.layer?.backgroundColor, darkAqua.resolvedCGColor(Theme.surface))
+        XCTAssertEqual(controller.calendarJournalView.inspectorView.layer?.backgroundColor, darkAqua.resolvedCGColor(Theme.sidebar))
 
         let darkCanvas = rgb(Theme.canvas, appearance: darkAqua)
-        let barClear = controller.barChartView.mtkView.clearColor
+        let journalClear = controller.calendarJournalView.metalView.mtkView.clearColor
         let donutClear = controller.donutChartView.mtkView.clearColor
-        assertNear(CGFloat(barClear.red), darkCanvas.r, accuracy: 0.01)
-        assertNear(CGFloat(barClear.green), darkCanvas.g, accuracy: 0.01)
-        assertNear(CGFloat(barClear.blue), darkCanvas.b, accuracy: 0.01)
+        assertNear(CGFloat(journalClear.red), darkCanvas.r, accuracy: 0.01)
+        assertNear(CGFloat(journalClear.green), darkCanvas.g, accuracy: 0.01)
+        assertNear(CGFloat(journalClear.blue), darkCanvas.b, accuracy: 0.01)
         assertNear(CGFloat(donutClear.red), darkCanvas.r, accuracy: 0.01)
         assertNear(CGFloat(donutClear.blue), darkCanvas.b, accuracy: 0.01)
 

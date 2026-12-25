@@ -614,4 +614,304 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertEqual(songs.delta.text, "+50% vs Sep 1–2") // 3 (s1, s2, s5) vs 2
         XCTAssertEqual(songs.delta.direction, .up)
     }
+
+    // MARK: - Calendar journal query API
+
+    func testMonthSummariesTrackCoverageCountsPeakAndDailyCounters() throws {
+        let dir = try makeTempDirectory("calendar-months")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+
+        let months = try ListeningDatabase.monthSummaries(
+            at: url,
+            yearRange: 2024...2024
+        )
+        XCTAssertEqual(months.count, 12)
+        XCTAssertEqual(months.map(\.monthKey).first, "2024-01")
+        XCTAssertEqual(months.map(\.monthKey).last, "2024-12")
+
+        let january = months[0]
+        XCTAssertEqual(january.year, 2024)
+        XCTAssertEqual(january.month, 1)
+        XCTAssertEqual(january.key, "2024-01")
+        XCTAssertEqual(january.dayCount, 31)
+        XCTAssertEqual(january.coveredDayCount, 1)
+        XCTAssertEqual(january.activeDays, 1)
+        XCTAssertEqual(january.activeDayCount, 1)
+        XCTAssertEqual(january.totalMilliseconds, 70_000)
+        XCTAssertEqual(january.plays, 3)
+        XCTAssertEqual(january.skips, 1)
+        XCTAssertEqual(january.peakDayISO, "2024-01-31")
+        XCTAssertEqual(january.peakDay, "2024-01-31")
+        XCTAssertEqual(january.peakMilliseconds, 70_000)
+        XCTAssertEqual(january.peakDayMilliseconds, 70_000)
+        XCTAssertEqual(january.activityCoverage, .partial)
+        XCTAssertEqual(january.dailyTracksCoverage, .partial)
+
+        let february = months[1]
+        XCTAssertEqual(february.dayCount, 29) // leap year
+        XCTAssertEqual(february.coveredDayCount, 1)
+        XCTAssertEqual(february.activeDays, 1)
+        XCTAssertEqual(february.totalMilliseconds, 270_000)
+        XCTAssertEqual(february.plays, 22)
+        XCTAssertEqual(february.skips, 0)
+        XCTAssertEqual(february.peakDayISO, "2024-02-01")
+        XCTAssertEqual(february.peakMilliseconds, 270_000)
+        XCTAssertEqual(february.activityCoverage, .partial)
+        XCTAssertEqual(february.dailyTracksCoverage, .partial)
+
+        let march = months[2]
+        XCTAssertEqual(march.dayCount, 31)
+        XCTAssertEqual(march.coveredDayCount, 0)
+        XCTAssertEqual(march.activeDays, 0)
+        XCTAssertNil(march.totalMilliseconds)
+        XCTAssertNil(march.plays)
+        XCTAssertNil(march.skips)
+        XCTAssertNil(march.peakDayISO)
+        XCTAssertEqual(march.peakMilliseconds, 0)
+        XCTAssertEqual(march.activityCoverage, .none)
+        XCTAssertEqual(march.dailyTracksCoverage, .none)
+
+        // Half-open range and label-order convenience overloads stay equivalent.
+        let halfOpen = try ListeningDatabase.monthSummaries(at: url, yearRange: 2024..<2025)
+        XCTAssertEqual(halfOpen.count, 12)
+        XCTAssertEqual(halfOpen[0], january)
+        let multiYear = try ListeningDatabase.monthSummaries(yearRange: 2024...2025, at: url)
+        XCTAssertEqual(multiYear.count, 24)
+        XCTAssertEqual(multiYear[1], february)
+    }
+
+    func testDayRangeSummariesKeepMissingCoverageDistinctAndRankEachDay() throws {
+        let dir = try makeTempDirectory("calendar-days")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+
+        let days = try ListeningDatabase.dayRangeSummaries(
+            at: url,
+            startISO: "2024-01-30",
+            endISO: "2024-02-02"
+        )
+        XCTAssertEqual(days.map(\.iso), [
+            "2024-01-30", "2024-01-31", "2024-02-01", "2024-02-02"
+        ])
+        XCTAssertEqual(days.map(\.date), days.map(\.iso))
+
+        let before = days[0]
+        XCTAssertNil(before.milliseconds)
+        XCTAssertNil(before.plays)
+        XCTAssertNil(before.skips)
+        XCTAssertNil(before.distinctArtists)
+        XCTAssertNil(before.distinctSongs)
+        XCTAssertNil(before.topTrack)
+        XCTAssertNil(before.topArtist)
+        XCTAssertFalse(before.isActive)
+        XCTAssertEqual(before.activityCoverage, .none)
+        XCTAssertEqual(before.dailyTracksCoverage, .none)
+
+        let firstDay = days[1]
+        XCTAssertEqual(firstDay.milliseconds, 70_000)
+        XCTAssertEqual(firstDay.plays, 3)
+        XCTAssertEqual(firstDay.skips, 1)
+        XCTAssertEqual(firstDay.distinctArtists, 2)
+        XCTAssertEqual(firstDay.distinctSongs, 2)
+        XCTAssertEqual(firstDay.activityCoverage, .full)
+        XCTAssertEqual(firstDay.dailyTracksCoverage, .full)
+        XCTAssertTrue(firstDay.isActive)
+        let firstTrack = try XCTUnwrap(firstDay.topTrack)
+        XCTAssertEqual(firstTrack.title, "Alpha Song")
+        XCTAssertEqual(firstTrack.artist, "Artist A")
+        XCTAssertEqual(firstTrack.milliseconds, 60_000)
+        XCTAssertEqual(firstTrack.plays, 2)
+        XCTAssertEqual(firstTrack.skips, 1)
+        let firstArtist = try XCTUnwrap(firstDay.topArtist)
+        XCTAssertEqual(firstArtist.title, "Artist A")
+        XCTAssertEqual(firstArtist.milliseconds, 60_000)
+        XCTAssertEqual(firstArtist.plays, 2)
+        XCTAssertEqual(firstArtist.skips, 1)
+
+        let secondDay = days[2]
+        XCTAssertEqual(secondDay.milliseconds, 270_000)
+        XCTAssertEqual(secondDay.plays, 22)
+        XCTAssertEqual(secondDay.skips, 0)
+        XCTAssertEqual(secondDay.distinctArtists, 5)
+        XCTAssertEqual(secondDay.distinctSongs, 5)
+        XCTAssertEqual(secondDay.topTrack?.title, "Epsilon") // 7 plays leads Daily Tracks
+        XCTAssertEqual(secondDay.topTrack?.milliseconds, 30_000)
+        XCTAssertEqual(secondDay.topArtist?.title, "Sample B") // 120s leads duration
+        XCTAssertEqual(secondDay.topArtist?.milliseconds, 120_000)
+
+        let after = days[3]
+        XCTAssertNil(after.milliseconds)
+        XCTAssertNil(after.plays)
+        XCTAssertNil(after.skips)
+        XCTAssertEqual(after.activityCoverage, .none)
+        XCTAssertEqual(after.dailyTracksCoverage, .none)
+
+        let single = try ListeningDatabase.dayRangeSummaries(
+            startISO: "2024-02-01",
+            endISO: "2024-02-01",
+            at: url
+        )
+        XCTAssertEqual(single.count, 1)
+        XCTAssertEqual(single[0].iso, "2024-02-01")
+        XCTAssertEqual(single[0].milliseconds, 270_000)
+    }
+
+    func testDayDetailProvidesTopTracksArtistsSkipsAndHonestCoverage() throws {
+        let dir = try makeTempDirectory("calendar-detail")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+
+        let january = try ListeningDatabase.dayDetail(at: url, iso: "2024-01-31")
+        XCTAssertEqual(january.iso, "2024-01-31")
+        XCTAssertEqual(january.date, "2024-01-31")
+        XCTAssertEqual(january.isoDay, "2024-01-31")
+        XCTAssertEqual(january.totalMilliseconds, 70_000)
+        XCTAssertEqual(january.milliseconds, 70_000)
+        XCTAssertEqual(january.plays, 3)
+        XCTAssertEqual(january.skips, 1)
+        XCTAssertEqual(january.distinctArtists, 2)
+        XCTAssertEqual(january.distinctSongs, 2)
+        XCTAssertEqual(january.activityCoverage, .full)
+        XCTAssertEqual(january.dailyTracksCoverage, .full)
+        XCTAssertEqual(january.topTracks.map(\.title), ["Alpha Song", "Zeta"])
+        XCTAssertEqual(january.topTracks.map(\.plays), [2, 1])
+        XCTAssertEqual(january.topTracks.map(\.skips), [1, 0])
+        XCTAssertEqual(january.topTracks.map(\.milliseconds), [60_000, 10_000])
+        XCTAssertEqual(january.topSongs, january.topTracks)
+        XCTAssertEqual(january.topArtists.map(\.title), ["Artist A", "Sample F"])
+        XCTAssertEqual(january.topArtists.map(\.milliseconds), [60_000, 10_000])
+        XCTAssertEqual(january.topArtists.map(\.plays), [2, 1])
+        XCTAssertEqual(january.topArtists.map(\.skips), [1, 0])
+
+        let february = try ListeningDatabase.dayDetail(iso: "2024-02-01", at: url)
+        XCTAssertEqual(february.totalMilliseconds, 270_000)
+        XCTAssertEqual(february.plays, 22)
+        XCTAssertEqual(february.skips, 0)
+        XCTAssertEqual(february.topTracks.first?.title, "Epsilon")
+        XCTAssertEqual(february.topTracks.first?.plays, 7)
+        XCTAssertEqual(february.topArtists.first?.title, "Sample B")
+
+        let missing = try ListeningDatabase.dayDetail(at: url, iso: "2024-02-02")
+        XCTAssertNil(missing.totalMilliseconds)
+        XCTAssertNil(missing.plays)
+        XCTAssertNil(missing.skips)
+        XCTAssertNil(missing.distinctArtists)
+        XCTAssertNil(missing.distinctSongs)
+        XCTAssertTrue(missing.topTracks.isEmpty)
+        XCTAssertTrue(missing.topArtists.isEmpty)
+        XCTAssertEqual(missing.activityCoverage, .none)
+        XCTAssertEqual(missing.dailyTracksCoverage, .none)
+    }
+
+    func testCalendarQueriesNeverInferPlaysFromDurationWithoutDailyTracks() throws {
+        let dir = try makeTempDirectory("calendar-no-daily")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url, dailyAvailable: false)
+
+        let months = try ListeningDatabase.monthSummaries(at: url, yearRange: 2024...2024)
+        XCTAssertEqual(months[0].totalMilliseconds, 70_000)
+        XCTAssertNil(months[0].plays)
+        XCTAssertNil(months[0].skips)
+        XCTAssertEqual(months[0].activityCoverage, .partial)
+        XCTAssertEqual(months[0].dailyTracksCoverage, .none)
+        XCTAssertEqual(months[1].totalMilliseconds, 270_000)
+        XCTAssertNil(months[1].plays)
+        XCTAssertNil(months[1].skips)
+
+        let days = try ListeningDatabase.dayRangeSummaries(
+            at: url,
+            startISO: "2024-01-31",
+            endISO: "2024-02-01"
+        )
+        XCTAssertEqual(days.map(\.milliseconds), [70_000, 270_000])
+        XCTAssertEqual(days.map(\.plays), [nil, nil])
+        XCTAssertEqual(days.map(\.skips), [nil, nil])
+        XCTAssertTrue(days.allSatisfy { $0.dailyTracksCoverage == .none })
+        XCTAssertTrue(days.allSatisfy { $0.topTrack?.plays == nil })
+        XCTAssertTrue(days.allSatisfy { $0.topTrack?.skips == nil })
+        XCTAssertTrue(days.allSatisfy { $0.topArtist?.plays == nil })
+        XCTAssertTrue(days.allSatisfy { $0.topArtist?.skips == nil })
+
+        let detail = try ListeningDatabase.dayDetail(at: url, iso: "2024-02-01")
+        XCTAssertEqual(detail.totalMilliseconds, 270_000)
+        XCTAssertNil(detail.plays)
+        XCTAssertNil(detail.skips)
+        XCTAssertEqual(detail.dailyTracksCoverage, .none)
+        XCTAssertFalse(detail.topTracks.isEmpty)
+        XCTAssertTrue(detail.topTracks.allSatisfy { $0.plays == nil && $0.skips == nil })
+        XCTAssertTrue(detail.topTracks.allSatisfy { $0.milliseconds != nil })
+        XCTAssertEqual(detail.topTracks.first?.title, "Beta Song")
+        XCTAssertFalse(detail.topArtists.isEmpty)
+        XCTAssertTrue(detail.topArtists.allSatisfy { $0.plays == nil && $0.skips == nil })
+        XCTAssertTrue(detail.topArtists.allSatisfy { $0.milliseconds != nil })
+    }
+
+    func testCalendarQueryValidationMissingAndUnsupportedSchemaErrors() throws {
+        let dir = try makeTempDirectory("calendar-errors")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+
+        XCTAssertThrowsError(try ListeningDatabase.dayRangeSummaries(
+            at: url,
+            startISO: "2024-02-02",
+            endISO: "2024-02-01"
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .invalidRange)
+        }
+        XCTAssertThrowsError(try ListeningDatabase.dayRangeSummaries(
+            at: url,
+            startISO: "2024-02-30",
+            endISO: "2024-03-01"
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .invalidRange)
+        }
+        XCTAssertThrowsError(try ListeningDatabase.dayDetail(at: url, iso: "not-a-day")) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .invalidRange)
+        }
+        XCTAssertThrowsError(try ListeningDatabase.monthSummaries(
+            at: url,
+            yearRange: 1800...1801
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .invalidRange)
+        }
+        XCTAssertThrowsError(try ListeningDatabase.monthSummaries(
+            at: url,
+            yearRange: 1900...2100
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .invalidRange)
+        }
+
+        let missing = dir.appendingPathComponent("missing.duckdb")
+        XCTAssertThrowsError(try ListeningDatabase.monthSummaries(
+            at: missing,
+            yearRange: 2024...2024
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .missingDatabase)
+        }
+        XCTAssertThrowsError(try ListeningDatabase.dayRangeSummaries(
+            at: missing,
+            startISO: "2024-01-31",
+            endISO: "2024-02-01"
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .missingDatabase)
+        }
+        XCTAssertThrowsError(try ListeningDatabase.dayDetail(at: missing, iso: "2024-01-31")) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .missingDatabase)
+        }
+
+        let unsupported = dir.appendingPathComponent("unsupported.duckdb")
+        try writeDatabase(to: unsupported, schemaVersion: 2)
+        XCTAssertThrowsError(try ListeningDatabase.dayDetail(
+            at: unsupported,
+            iso: "2024-01-31"
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .unsupportedSchema(2))
+        }
+    }
 }

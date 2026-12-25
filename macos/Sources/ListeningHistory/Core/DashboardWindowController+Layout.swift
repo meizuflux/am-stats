@@ -56,7 +56,6 @@ extension DashboardWindowController {
     }
 
     @objc func beginScrolling() {
-        barChartView.suspendHover = true
         donutChartView.suspendHover = true
         homeChartsPair.activityChart.suspendHover = true
         homeChartsPair.heatmap.suspendHover = true
@@ -69,12 +68,10 @@ extension DashboardWindowController {
             row.suspendHover = true
             row.setHighlighted(false)
         }
-        barChartView.setHoveredIndex(nil)
         donutChartView.setHoveredGenre(nil, notify: true)
     }
 
     @objc func endScrolling() {
-        barChartView.suspendHover = false
         donutChartView.suspendHover = false
         homeChartsPair.activityChart.suspendHover = false
         homeChartsPair.heatmap.suspendHover = false
@@ -108,7 +105,6 @@ extension DashboardWindowController {
         navigation.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(navigation)
         (window as? DashboardWindow)?.sidebarNavigation = navigation
-        (window as? DashboardWindow)?.dashboardBarChartView = barChartView
 
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
         detailContainer.backgroundColorProvider = { Theme.canvas }
@@ -201,12 +197,13 @@ extension DashboardWindowController {
             name: NSScrollView.didEndLiveScrollNotification, object: scrollView
         )
 
-        // Secondary section hosts fill the full detail container (no dashboard utility bar).
+        // Dedicated section hosts fill the full detail container (no dashboard utility bar).
+        let calendarHost = NSView()
         let songsHost = NSView()
         let libraryHost = NSView()
         let artistsHost = NSView()
         let albumsHost = NSView()
-        for host in [songsHost, libraryHost, artistsHost, albumsHost] {
+        for host in [calendarHost, songsHost, libraryHost, artistsHost, albumsHost] {
             host.translatesAutoresizingMaskIntoConstraints = false
             host.wantsLayer = true
             host.clipsToBounds = true
@@ -220,10 +217,12 @@ extension DashboardWindowController {
                 host.bottomAnchor.constraint(equalTo: mainAreaContainer.bottomAnchor)
             ])
         }
+        self.calendarHost = calendarHost
         self.songsHost = songsHost
         self.libraryHost = libraryHost
         self.artistsHost = artistsHost
         self.albumsHost = albumsHost
+        configureCalendarJournalHost(calendarHost)
 
         musicDetailHost.translatesAutoresizingMaskIntoConstraints = false
         musicDetailHost.backgroundColorProvider = { Theme.canvas }
@@ -250,27 +249,10 @@ extension DashboardWindowController {
         ])
         musicDetailCoordinator.attach(hostView: musicDetailHost, covers: covers)
 
-        // Overview vertical document flow (borderless, editorial rhythm)
+        // Home vertical document flow (borderless, editorial rhythm)
         scrollDocument.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = scrollDocument
 
-        let heroBand = makeHeroBand()
-        let chartSection = makeChartSection()
-        dayDetailView.isHidden = true
-        dayDetailView.covers = covers
-        dayDetailView.onClose = { [weak self] in
-            self?.clearSelectedDay()
-        }
-        dayDetailView.onStepDay = { [weak self] delta in
-            self?.stepSelectedDay(delta)
-        }
-        dayDetailView.onToggleArtist = { [weak self] artistIndex in
-            self?.toggleArtist(index: artistIndex)
-        }
-        dayDetailView.onOpenDetail = { [weak self] route in
-            self?.openMusicDetail(route)
-        }
-        let sectionDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
         homeRankings.onOpen = { [weak self] route in self?.openMusicDetail(route) }
         homeRankings.onRecoveryAction = { [weak self] in
             guard let self else { return }
@@ -309,19 +291,6 @@ extension DashboardWindowController {
         homeChartsPair.heatmap.onRequestAllTime = { [weak self] in
             self?.setRange(.allTime)
         }
-        let topographySection = makeTopographySection()
-
-        yearCalendarView.onSelectMonth = { [weak self] year, month in
-            self?.drillIntoMonth(year: year, month: month)
-        }
-        yearCalendarView.onSelectDay = { [weak self] iso, year, month in
-            guard let self else { return }
-            self.drillIntoMonth(year: year, month: month, selectDayISO: iso)
-        }
-        yearCalendarView.onEscape = { [weak self] in
-            guard let self else { return }
-            _ = self.handleEscape()
-        }
 
         let mainStack = NSStackView(views: [
             navigation.previews,
@@ -329,15 +298,8 @@ extension DashboardWindowController {
             homeHeaderView,
             homeMetricsRow,
             homeChartsPair,
-            heroBand,
-            chartSection,
-            dayDetailView,
-            yearCalendarView,
-            sectionDivider,
             homeRankings,
-            breakdownSection,
-            homeRhythm,
-            topographySection
+            breakdownSection
         ])
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
@@ -347,16 +309,11 @@ extension DashboardWindowController {
         mainStack.setCustomSpacing(10, after: homeHeaderView)
         mainStack.setCustomSpacing(18, after: homeMetricsRow)
         mainStack.setCustomSpacing(18, after: homeChartsPair)
-        mainStack.setCustomSpacing(24, after: heroBand)
-        mainStack.setCustomSpacing(14, after: chartSection)
-        mainStack.setCustomSpacing(20, after: dayDetailView)
-        mainStack.setCustomSpacing(20, after: sectionDivider)
         mainStack.setCustomSpacing(14, after: homeRankings)
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         scrollDocument.addSubview(mainStack)
         mainStackRef = mainStack
         homeOnlyViews = [homeHeaderView, homeMetricsRow, homeChartsPair]
-        calendarOnlyViews = [heroBand, chartSection, sectionDivider, homeRhythm]
 
         let barHeight = utilityBar.heightAnchor.constraint(equalToConstant: 0)
         utilityBarHeightConstraint = barHeight
@@ -396,44 +353,9 @@ extension DashboardWindowController {
             homeHeaderView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeMetricsRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeChartsPair.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            heroBand.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            chartSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            dayDetailView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            yearCalendarView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            sectionDivider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            homeRhythm.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeRankings.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            breakdownSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            topographySection.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
+            breakdownSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
         ])
-
-        barChartView.onSelectBucket = { [weak self] index in
-            guard let self else { return }
-            let s = self.store.snapshot
-            guard let index, s.chartBuckets.indices.contains(index) else {
-                self.selectedDayISO = nil
-                self.updateDayDetail(for: s)
-                self.updateResetControlState()
-                return
-            }
-            let bucket = s.chartBuckets[index]
-            switch s.chartGranularity {
-            case .day:
-                self.discardForwardDates()
-                self.selectedDayISO = bucket.key
-                self.updateDayDetail(for: s)
-                self.updateYearCalendar(for: s)
-                self.updateResetControlState()
-            case .month:
-                if let start = CivilDate.parseISO(bucket.isoStart) {
-                    self.drillIntoMonth(year: start.year, month: start.month)
-                }
-            case .year:
-                if let start = CivilDate.parseISO(bucket.isoStart) {
-                    self.drillIntoYear(start.year)
-                }
-            }
-        }
 
         let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -48)
         fillWidth.priority = .defaultHigh
@@ -447,6 +369,52 @@ extension DashboardWindowController {
             for row in self.genreRowViews {
                 row.setHighlighted(key != nil && row.genreKey == key)
             }
+        }
+    }
+
+    private func configureCalendarJournalHost(_ host: NSView) {
+        pin(calendarJournalView, to: host)
+        calendarJournalView.onSelectYear = { [weak self] year in
+            guard let self, let period = ListeningPeriod.year(year, in: self.store) else { return }
+            self.discardForwardDates()
+            self.periodNavigation.clearDrill()
+            self.store.selectPeriod(period)
+            self.render(self.store.snapshot)
+            self.updateCalendarJournal(for: self.store.snapshot)
+            self.saveSessionState()
+        }
+        calendarJournalView.onSelectAllYears = { [weak self] in
+            guard let self else { return }
+            self.discardForwardDates()
+            self.periodNavigation.clearDrill()
+            _ = self.store.setRange(.allTime)
+            self.render(self.store.snapshot)
+            self.updateCalendarJournal(for: self.store.snapshot)
+            self.saveSessionState()
+        }
+        calendarJournalView.onSelectMonth = { [weak self] year, month in
+            self?.drillIntoMonth(year: year, month: month)
+        }
+        calendarJournalView.onSelectDay = { [weak self] iso in
+            _ = self?.selectDay(iso)
+        }
+        calendarJournalView.onClearDay = { [weak self] in
+            _ = self?.clearSelectedDay()
+        }
+        calendarJournalView.onStepDay = { [weak self] delta in
+            _ = self?.stepSelectedDay(delta)
+        }
+        calendarJournalView.onToggleArtist = { [weak self] artistIndex in
+            self?.toggleArtist(index: artistIndex)
+        }
+        calendarJournalView.onClearArtistFilter = { [weak self] in
+            _ = self?.clearArtistFilter()
+        }
+        calendarJournalView.onOpenDetail = { [weak self] route in
+            self?.openMusicDetail(route)
+        }
+        calendarJournalView.onEscape = { [weak self] in
+            _ = self?.handleEscape()
         }
     }
 
@@ -587,181 +555,14 @@ extension DashboardWindowController {
         ])
     }
 
-    func makeHeroBand() -> NSView {
-        let band = HeroBandView(
-            heroTotal: heroTotal,
-            metricArtists: metricArtists,
-            metricAverage: metricAverage,
-            metricPeak: metricPeak
-        )
-        heroBandView = band
-        return band
-    }
-
-    func makeChartSection() -> NSView {
-        let section = NSView()
-
-        chartTitleLabel.font = FontSupport.system(size: 14, weight: .semibold)
-        chartTitleLabel.textColor = Theme.textPrimary
-        chartTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        chartSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
-        chartSubtitleLabel.textColor = Theme.textTertiary
-        chartSubtitleLabel.lineBreakMode = .byTruncatingTail
-        chartSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        periodBackButton.activeStyle = false
-        periodBackButton.target = self
-        periodBackButton.action = #selector(periodBackAction(_:))
-        periodBackButton.setAccessibilityLabel("Back to all years")
-        periodBackButton.isHidden = true
-
-        let titleRow = NSStackView(views: [periodBackButton, chartTitleLabel, chartSubtitleLabel])
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .firstBaseline
-        titleRow.spacing = 10
-
-        avgLegendLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
-        avgLegendLabel.textColor = Theme.textTertiary
-        avgLegendLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let avgLegend = NSStackView(views: [LegendSwatchView(style: .dashedLine), avgLegendLabel])
-        avgLegend.orientation = .horizontal
-        avgLegend.alignment = .centerY
-        avgLegend.spacing = 6
-
-        let headerRow = NSView()
-        titleRow.translatesAutoresizingMaskIntoConstraints = false
-        avgLegend.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(titleRow)
-        headerRow.addSubview(avgLegend)
-
-        NSLayoutConstraint.activate([
-            titleRow.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            titleRow.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            titleRow.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
-
-            avgLegend.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            avgLegend.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            avgLegend.leadingAnchor.constraint(greaterThanOrEqualTo: titleRow.trailingAnchor, constant: 12)
-        ])
-
-        barChartView.translatesAutoresizingMaskIntoConstraints = false
-        barChartView.heightAnchor.constraint(equalToConstant: 214).isActive = true
-
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        section.addSubview(headerRow)
-        section.addSubview(barChartView)
-
-        NSLayoutConstraint.activate([
-            headerRow.leadingAnchor.constraint(equalTo: section.leadingAnchor),
-            headerRow.trailingAnchor.constraint(equalTo: section.trailingAnchor),
-            headerRow.topAnchor.constraint(equalTo: section.topAnchor),
-
-            barChartView.leadingAnchor.constraint(equalTo: section.leadingAnchor, constant: -6),
-            barChartView.trailingAnchor.constraint(equalTo: section.trailingAnchor, constant: 4),
-            barChartView.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
-            barChartView.bottomAnchor.constraint(equalTo: section.bottomAnchor)
-        ])
-
-        return section
-    }
-
     func makeBreakdownSection() -> NSView {
-        let artistsColumn = makeRankedArtistsColumn()
+        let artistsColumn = NSView()
         let genreColumn = makeGenreColumn()
         let verticalRule = HairlineView(axis: .vertical, color: Theme.hairline)
         let split = BreakdownSplitView(artistsColumn: artistsColumn, verticalRule: verticalRule, genreColumn: genreColumn)
+        split.genresOnly = true
         breakdownSplitView = split
         return split
-    }
-
-    func makeRankedArtistsColumn() -> NSView {
-        let container = NSView()
-
-        let title = NSTextField(labelWithString: "Top artists")
-        title.font = FontSupport.system(size: 14, weight: .semibold)
-        title.textColor = Theme.textPrimary
-        title.lineBreakMode = .byTruncatingTail
-        title.setContentCompressionResistancePriority(.required, for: .horizontal)
-        title.setContentHuggingPriority(.required, for: .horizontal)
-
-        artistsSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
-        artistsSubtitleLabel.textColor = Theme.textTertiary
-        artistsSubtitleLabel.lineBreakMode = .byTruncatingTail
-        artistsSubtitleLabel.maximumNumberOfLines = 1
-        artistsSubtitleLabel.setContentCompressionResistancePriority(.init(100), for: .horizontal)
-        artistsSubtitleLabel.setContentHuggingPriority(.init(100), for: .horizontal)
-
-        let titleStack = NSStackView(views: [title, artistsSubtitleLabel])
-        titleStack.orientation = .horizontal
-        titleStack.alignment = .firstBaseline
-        titleStack.spacing = 8
-
-        showAllButton.activeStyle = true
-        showAllButton.target = self
-        showAllButton.action = #selector(clearArtistAction(_:))
-        showAllButton.isHidden = true
-
-        let header = NSView()
-        titleStack.translatesAutoresizingMaskIntoConstraints = false
-        showAllButton.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(titleStack)
-        header.addSubview(showAllButton)
-
-        NSLayoutConstraint.activate([
-            titleStack.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-            titleStack.topAnchor.constraint(equalTo: header.topAnchor),
-            titleStack.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-
-            showAllButton.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-            showAllButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            showAllButton.leadingAnchor.constraint(greaterThanOrEqualTo: titleStack.trailingAnchor, constant: 10)
-        ])
-
-        artistsListStack.orientation = .vertical
-        artistsListStack.alignment = .width
-        artistsListStack.spacing = 0
-        artistsListStack.translatesAutoresizingMaskIntoConstraints = false
-
-        unassignedNoteLabel.font = FontSupport.system(size: 10.5, weight: .regular)
-        unassignedNoteLabel.textColor = Theme.textTertiary
-        unassignedNoteLabel.lineBreakMode = .byWordWrapping
-        unassignedNoteLabel.maximumNumberOfLines = 0
-        unassignedNoteLabel.setContentCompressionResistancePriority(.init(48), for: .horizontal)
-
-        let unassignedDivider = HairlineView(axis: .horizontal, color: Theme.borderSubtle)
-        unassignedSection.orientation = .vertical
-        unassignedSection.alignment = .width
-        unassignedSection.spacing = 4
-        unassignedSection.translatesAutoresizingMaskIntoConstraints = false
-        unassignedSection.addArrangedSubview(unassignedDivider)
-        unassignedSection.addArrangedSubview(unassignedRow)
-        unassignedSection.addArrangedSubview(unassignedNoteLabel)
-        unassignedSection.isHidden = true
-
-        let bodyStack = NSStackView(views: [artistsListStack, unassignedSection])
-        bodyStack.orientation = .vertical
-        bodyStack.alignment = .width
-        bodyStack.spacing = 10
-        bodyStack.translatesAutoresizingMaskIntoConstraints = false
-
-        header.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(header)
-        container.addSubview(bodyStack)
-
-        NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            header.topAnchor.constraint(equalTo: container.topAnchor),
-
-            bodyStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: -6),
-            bodyStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: 6),
-            bodyStack.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
-            bodyStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
-        ])
-
-        return container
     }
 
     func makeGenreColumn() -> NSView {
@@ -834,47 +635,6 @@ extension DashboardWindowController {
         ])
 
         return container
-    }
-
-    func makeTopographySection() -> NSView {
-        topographyView.translatesAutoresizingMaskIntoConstraints = false
-        weeklyRhythmView.translatesAutoresizingMaskIntoConstraints = false
-        environmentView.translatesAutoresizingMaskIntoConstraints = false
-
-        let disclosure = NSButton(title: "", target: self,
-                                  action: #selector(toggleListeningPatterns(_:)))
-        disclosure.bezelStyle = .disclosure
-        disclosure.setButtonType(.pushOnPushOff)
-        disclosure.state = .off
-        disclosure.setAccessibilityLabel("Listening patterns across all history")
-        let label = NSButton(title: "Listening patterns · All history", target: disclosure,
-                             action: #selector(NSButton.performClick(_:)))
-        label.isBordered = false
-        label.font = FontSupport.system(size: 15, weight: .semibold)
-        label.refusesFirstResponder = true
-        label.setAccessibilityElement(false)
-        let header = NSStackView(views: [disclosure, label])
-        header.spacing = 6
-        topographySection.orientation = .vertical
-        topographySection.alignment = .leading
-        topographySection.spacing = 14
-        topographySection.addArrangedSubview(header)
-        for card in [topographyView, weeklyRhythmView, environmentView] as [NSView] {
-            card.isHidden = true
-            topographySection.addArrangedSubview(card)
-            card.widthAnchor.constraint(equalTo: topographySection.widthAnchor).isActive = true
-        }
-        topographySection.isHidden = true
-        topographySection.translatesAutoresizingMaskIntoConstraints = false
-
-        return topographySection
-    }
-
-    @objc func toggleListeningPatterns(_ sender: NSButton) {
-        let collapsed = sender.state != .on
-        for card in [topographyView, weeklyRhythmView, environmentView] as [NSView] {
-            card.isHidden = collapsed
-        }
     }
 }
 

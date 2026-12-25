@@ -205,23 +205,6 @@ enum SnapshotCapture {
             try snap("overview", at: size, section: .overview)
         }
 
-        // Hover tooltip on the overview daily bar chart.
-        controller.navigation.setSidebarCollapsed(false, animated: false)
-        controller.navigation.select(.overview)
-        window.setContentSize(sizes[0])
-        content.layoutSubtreeIfNeeded()
-        content.displayIfNeeded()
-        if let lastNonZero = controller.store.snapshot.chartBuckets.lastIndex(where: { $0.milliseconds > 0 }) {
-            controller.barChartView.setHoveredIndex(lastNonZero)
-            content.layoutSubtreeIfNeeded()
-            content.displayIfNeeded()
-            let hoverFile = dirURL.appendingPathComponent("\(namePrefix)overview-hover-\(Int(sizes[0].width))x\(Int(sizes[0].height)).png")
-            try autoreleasepool {
-                try renderView(content, controller: controller, scale: 2.0, to: hoverFile)
-            }
-            controller.barChartView.setHoveredIndex(nil)
-        }
-
         // Collapsed sidebar at the minimum window size.
         try snap("overview-collapsed", at: NSSize(width: 900, height: 660), section: .overview, collapsed: true)
 
@@ -329,10 +312,6 @@ enum SnapshotCapture {
         }
 
         overlayMetalChart(
-            controller.barChartView.mtkView,
-            image: controller.barChartView.renderCaptureImage(scale: scale)
-        )
-        overlayMetalChart(
             controller.donutChartView.mtkView,
             image: controller.donutChartView.renderCaptureImage(scale: scale)
         )
@@ -382,7 +361,6 @@ enum SnapshotCapture {
             }
         }
 
-        overlaySubviews(of: controller.barChartView, excluding: controller.barChartView.mtkView)
         overlaySubviews(of: controller.donutChartView, excluding: controller.donutChartView.mtkView)
 
         guard let png = rep.representation(using: .png, properties: [:]) else { return }

@@ -89,122 +89,10 @@ extension DashboardWindowController {
         let isHome = currentSection == .overview
         if isHome {
             calendarNeedsRefresh = true
-        } else {
-            // Editorial Hero Total (Calendar only)
-            let heroEyebrow: String?
-            if let artist = s.selectedArtist {
-                heroEyebrow = s.selectedArtistIsUnknown ? "UNASSIGNED TIME" : artist.uppercased()
-            } else if let period = store.period {
-                switch period.kind {
-                case .year:
-                    heroEyebrow = period.title
-                case .month:
-                    heroEyebrow = period.title.uppercased()
-                case .era:
-                    heroEyebrow = "\(period.title.uppercased()) · EXPLORATORY"
-                }
-            } else {
-                heroEyebrow = nil
-            }
-            let totalFootnote = s.selectedArtist != nil
-                ? "\(FormatSupport.formatPercent(s.selectedArtistShareOfWindow)) of listening time"
-                : "across \(FormatSupport.groupedInteger(s.dayCount)) \(s.dayCount == 1 ? "day" : "days")"
-            heroTotal.update(
-                eyebrow: heroEyebrow,
-                value: FormatSupport.formatDuration(milliseconds: s.totalMilliseconds),
-                footnote: totalFootnote
-            )
-            let coverage = "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds))\nPlay Activity through \(store.endDate.isoString). This provisional total adds recorded playback durations."
-            heroTotal.valueLabel.toolTip = "\(heroTotal.valueLabel.stringValue)\n\(coverage)"
-            heroTotal.valueLabel.setAccessibilityHelp(coverage)
-
-            // Quiet inline supporting metrics
-            let artistsFootnote: String = {
-                if s.selectedArtistIsUnknown {
-                    return "Unassigned bucket"
-                }
-                if let genre = s.selectedArtistGenre, let rank = s.selectedArtistRank {
-                    return "\(genre) · #\(rank) of \(s.totalRankedArtistCount)"
-                }
-                return "\(FormatSupport.groupedInteger(s.windowGenreCount)) \(s.windowGenreCount == 1 ? "genre" : "genres")"
-            }()
-            metricArtists.update(
-                value: FormatSupport.groupedInteger(s.uniqueArtistsCount),
-                suffix: s.selectedArtist != nil ? "of \(s.windowUniqueArtistsCount)" : nil,
-                footnote: artistsFootnote
-            )
-
-            metricAverage.update(
-                value: FormatSupport.formatDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded())),
-                suffix: "/ day",
-                footnote: "\(FormatSupport.groupedInteger(s.activeDaysCount)) active \(s.activeDaysCount == 1 ? "day" : "days")"
-            )
-
-            if let peak = s.peakDay, peak.milliseconds > 0 {
-                let peakLabel = s.range.isAllTime
-                    ? "\(peak.shortLabel), \(String(peak.isoDay.prefix(4)))"
-                    : peak.shortLabel
-                metricPeak.update(value: peakLabel, footnote: FormatSupport.formatDuration(milliseconds: peak.milliseconds))
-                if peak.milliseconds > 86_400_000 {
-                    metricPeak.valueLabel.toolTip = "Recorded durations exceed 24 hours. Playback records can overlap."
-                } else {
-                    metricPeak.valueLabel.toolTip = peakLabel
-                }
-            } else {
-                metricPeak.update(value: "—", footnote: "No time in range")
-            }
-
-            // Expressive Metal Bar Chart
-            let chartBaseTitle = "\(s.chartGranularity.titleAdjective) listening"
-            let chartTitle = s.selectedArtist.map { "\(chartBaseTitle) · \($0)" } ?? chartBaseTitle
-            if chartTitleLabel.stringValue != chartTitle { chartTitleLabel.stringValue = chartTitle }
-            let chartSubtitle: String
-            switch s.chartGranularity {
-            case .day:
-                chartSubtitle = "Click a day for details"
-            case .month:
-                chartSubtitle = "Click a month to explore"
-            case .year:
-                chartSubtitle = "Click a year to explore"
-            }
-            if chartSubtitleLabel.stringValue != chartSubtitle { chartSubtitleLabel.stringValue = chartSubtitle }
-            if let parent = periodNavigation.drilledParentPeriod {
-                periodBackButton.title = "← \(parent.title)"
-                periodBackButton.setAccessibilityLabel("Back to \(parent.title)")
-                periodBackButton.isHidden = false
-            } else if periodNavigation.drilledFromOverview {
-                let origin = periodNavigation.overviewContext.range == .allTime ? "All time" : "Home"
-                periodBackButton.title = "← \(origin)"
-                periodBackButton.setAccessibilityLabel(origin == "All time" ? "Back to all time" : "Back to Home")
-                periodBackButton.isHidden = false
-            } else {
-                periodBackButton.isHidden = true
-            }
-            updateYearCalendar(for: s)
-            let avgRounded = FormatSupport.roundedMinutes(milliseconds: s.chartAverageMinutes * 60_000.0)
-            let avgText = s.chartGranularity == .day
-                ? "Avg \(FormatSupport.formatDuration(minutes: avgRounded))"
-                : "Avg \(FormatSupport.formatDuration(minutes: avgRounded)) / \(s.chartGranularity.noun)"
-            if avgLegendLabel.stringValue != avgText { avgLegendLabel.stringValue = avgText }
-            barChartView.update(
-                series: s.chartBuckets,
-                range: s.range,
-                granularity: s.chartGranularity,
-                selectedArtist: s.selectedArtist,
-                dailyAverage: s.chartAverageMinutes,
-                yAxisUpperBound: s.yAxisUpperBound
-            )
+        } else if currentSection == .years {
+            calendarNeedsRefresh = false
+            updateCalendarJournal(for: s)
         }
-        // Preserve open day drilldown only when still on a daily chart containing that date.
-        if s.chartGranularity == .day,
-           let selected = selectedDayISO,
-           s.chartBuckets.contains(where: { $0.key == selected }) {
-            barChartView.setSelectedKey(selected, notify: false)
-        } else if selectedDayISO != nil {
-            selectedDayISO = nil
-            barChartView.setSelectedIndex(nil, notify: false)
-        }
-        updateDayDetail(for: s)
         updateResetControlState()
         musicDetailCoordinator.syncOriginScope(currentMusicDetailScope())
 
@@ -228,90 +116,10 @@ extension DashboardWindowController {
             selectedDayISO: selectedDayISO,
             database: databaseState
         )
-        if isHome {
-            homeRhythm.isHidden = true
-        } else {
-            homeRhythm.update(s, period: store.period)
-        }
         homeRankings.recoveryActionTitle = homeYear.map { "Switch to \($0.title)" } ?? "Switch to All Time"
         homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers, alwaysShow: isHome)
         homeRankings.applyDatabase(databaseState)
         breakdownSection.isHidden = false
-        topographySection.isHidden = isHome || !hasTopographyData
-
-        // Ranked Artists (Calendar only — Home renders Top 5 Artists inside HomeRankings)
-        if !isHome {
-            let artistsSubtitle: String
-            if s.selectedArtistIsUnknown {
-                artistsSubtitle = "Filtered to unassigned time"
-            } else if s.selectedArtist != nil {
-                artistsSubtitle = s.pinnedSelectedArtist
-                    ? "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) + selected"
-                    : "Filtered"
-            } else if s.totalRankedArtistCount > s.maxVisibleArtists {
-                artistsSubtitle = "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount)"
-            } else {
-                artistsSubtitle = "Click to filter"
-            }
-            if artistsSubtitleLabel.stringValue != artistsSubtitle {
-                artistsSubtitleLabel.stringValue = artistsSubtitle
-                artistsSubtitleLabel.toolTip = artistsSubtitle
-            }
-            showAllButton.isHidden = (s.selectedArtist == nil)
-
-            let visibleArtists = s.visibleArtists
-            while artistRowViews.count < visibleArtists.count {
-                let row = ArtistRowControl()
-                artistsListStack.addArrangedSubview(row)
-                artistRowViews.append(row)
-            }
-            let maxArtistMs = max(s.maxArtistMilliseconds, 1)
-            let catalog = artworkCatalog
-            let covers = self.covers
-            for (i, row) in artistRowViews.enumerated() {
-                if i < visibleArtists.count {
-                    let artist = visibleArtists[i]
-                    row.isHidden = false
-                    row.configure(
-                        artist: artist,
-                        ratio: Double(artist.milliseconds) / Double(maxArtistMs),
-                        isSelected: s.selectedArtistIndex == artist.index,
-                        hasAnySelection: s.selectedArtistIndex != nil,
-                        covers: covers,
-                        representativeSong: catalog?.resolve(title: nil, artist: artist.name),
-                        showsMonogramAvatar: true
-                    ) { [weak self] clickedIndex in
-                        self?.toggleArtist(index: clickedIndex)
-                    }
-                } else {
-                    row.isHidden = true
-                }
-            }
-
-            if let unassigned = s.unassignedArtist {
-                unassignedSection.isHidden = false
-                let scale = Double(max(s.maxArtistMilliseconds, unassigned.milliseconds, 1))
-                let isSelected = s.selectedArtistIndex == unassigned.index
-                let detail: String
-                if s.range == .allTime, let breakdown = sectionLoader.unassignedBreakdownSummary(sourcePath: store.sourcePath) {
-                    detail = breakdown
-                } else {
-                    detail = UnassignedArtistStat.explanation
-                }
-                let unassignedNote = "\(FormatSupport.formatDuration(milliseconds: unassigned.milliseconds)) (\(FormatSupport.formatPercent(unassigned.share))) · \(detail)"
-                if unassignedNoteLabel.stringValue != unassignedNote { unassignedNoteLabel.stringValue = unassignedNote }
-                unassignedRow.configure(
-                    stat: unassigned,
-                    ratio: Double(unassigned.milliseconds) / scale,
-                    isSelected: isSelected,
-                    hasAnySelection: s.selectedArtistIndex != nil
-                ) { [weak self] clickedIndex in
-                    self?.toggleArtist(index: clickedIndex)
-                }
-            } else {
-                unassignedSection.isHidden = true
-            }
-        }
 
         // Genre Breakdown (normalize aliases BEFORE computing subtitle count so totals always reconcile!)
         let displayedGenres = HomeMetricsBuilder.normalizedGenreBreakdown(s.genreBreakdown, totalMilliseconds: s.totalMilliseconds)
@@ -366,115 +174,6 @@ extension DashboardWindowController {
         captureOverviewContextIfNeeded()
     }
 
-    func updateDayDetail(for s: DashboardSnapshot) {
-        guard s.chartGranularity == .day,
-              let isoDay = selectedDayISO,
-              let bucketIdx = s.chartBuckets.firstIndex(where: { $0.key == isoDay }) else {
-            dayDetailLoadGeneration &+= 1
-            dayArchiveLoadTask?.cancel()
-            dayArchiveLoadTask = nil
-            isDayArchiveLoading = false
-            dayDetailView.isHidden = true
-            return
-        }
-        let wasHidden = dayDetailView.isHidden
-
-        // Explicit synchronous seam for headless captures and legacy tests.
-        if usesSynchronousDayArchive {
-            dayDetailLoadGeneration &+= 1
-            dayArchiveLoadTask?.cancel()
-            dayArchiveLoadTask = nil
-            isDayArchiveLoading = false
-            guard let summary = DayDetailBuilder.build(
-                isoDay: isoDay,
-                store: store,
-                archive: dayDetailArchive,
-                isArchiveLoading: false,
-                selectedArtistIndex: s.selectedArtistIndex
-            ) else {
-                dayDetailView.isHidden = true
-                return
-            }
-            dayDetailView.configure(
-                summary: summary,
-                canStepPrevious: bucketIdx > 0,
-                canStepNext: bucketIdx < s.chartBuckets.count - 1
-            )
-            presentDayDetail(wasHidden: wasHidden)
-            return
-        }
-
-        // Legacy fallback must remain immediate when sibling days.json is absent:
-        // no loading flash, just dashboard aggregates with the honest note.
-        let hasDaysFile: Bool = {
-            guard let url = DayDetailArchive.siblingURL(beside: store.sourcePath) else { return false }
-            var isDirectory: ObjCBool = false
-            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-                && !isDirectory.boolValue
-        }()
-        if !hasDaysFile {
-            dayDetailLoadGeneration &+= 1
-            dayArchiveLoadTask?.cancel()
-            dayArchiveLoadTask = nil
-            isDayArchiveLoading = false
-            guard let summary = DayDetailBuilder.build(
-                isoDay: isoDay,
-                store: store,
-                archive: nil,
-                isArchiveLoading: false,
-                selectedArtistIndex: s.selectedArtistIndex
-            ) else {
-                dayDetailView.isHidden = true
-                return
-            }
-            dayDetailView.configure(
-                summary: summary,
-                canStepPrevious: bucketIdx > 0,
-                canStepNext: bucketIdx < s.chartBuckets.count - 1
-            )
-            presentDayDetail(wasHidden: wasHidden)
-            return
-        }
-
-        // Production path: lazy off-main load through DayDetailView + DayDetailLoadCache.
-        // Loading state renders immediately; stale completions are rejected by the
-        // view's generation counter and duplicate concurrent reads coalesce in cache.
-        dayDetailLoadGeneration &+= 1
-        let generation = dayDetailLoadGeneration
-        dayArchiveLoadTask?.cancel()
-        dayArchiveLoadTask = nil
-        let task = dayDetailView.load(
-            isoDay: isoDay,
-            store: store,
-            dashboardPath: store.sourcePath,
-            selectedArtistIndex: s.selectedArtistIndex,
-            canStepPrevious: bucketIdx > 0,
-            canStepNext: bucketIdx < s.chartBuckets.count - 1
-        )
-        if let task {
-            isDayArchiveLoading = true
-            dayArchiveLoadTask = Task { [weak self] in
-                await withTaskCancellationHandler {
-                    await task.value
-                } onCancel: {
-                    task.cancel()
-                }
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard let self, self.dayDetailLoadGeneration == generation else { return }
-                    self.isDayArchiveLoading = false
-                }
-            }
-        } else {
-            isDayArchiveLoading = false
-        }
-        guard dayDetailView.summary != nil else {
-            dayDetailView.isHidden = true
-            return
-        }
-        presentDayDetail(wasHidden: wasHidden)
-    }
-
     func effectiveHomePeriod(for s: DashboardSnapshot) -> ListeningPeriod? {
         if let period = store.period { return period }
         guard s.range != .allTime else { return nil }
@@ -510,25 +209,13 @@ extension DashboardWindowController {
 
     func applyHomeOrCalendarChrome() {
         let isHome = currentSection == .overview
-        let isDashboard = currentSection == .overview || currentSection == .years
-        utilityBar.isHidden = !isDashboard || isHome
-        utilityBarHeightConstraint?.constant = isHome ? 0 : 48
+        utilityBar.isHidden = true
+        utilityBarHeightConstraint?.constant = 0
         for view in homeOnlyViews { view.isHidden = !isHome }
-        for view in calendarOnlyViews { view.isHidden = isHome }
-        if isHome {
-            yearCalendarView.isHidden = true
-            breakdownSplitView?.genresOnly = true
-            genreContentView?.prefersWideLayout = true
-            homeRankings.isHidden = false
-            breakdownSection.isHidden = false
-            topographySection.isHidden = true
-        } else {
-            genreContentView?.prefersWideLayout = false
-            breakdownSplitView?.genresOnly = false
-            homeRankings.isHidden = true
-            breakdownSection.isHidden = false
-            topographySection.isHidden = !hasTopographyData
-        }
+        breakdownSplitView?.genresOnly = true
+        genreContentView?.prefersWideLayout = isHome
+        homeRankings.isHidden = !isHome
+        breakdownSection.isHidden = !isHome
     }
 
     func updateMusicInspectorLayout() {
@@ -695,20 +382,5 @@ extension DashboardWindowController {
     @objc private func openGenreArtistMenuItem(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
         openArtistDetail(name)
-    }
-
-    func presentDayDetail(wasHidden: Bool) {
-        dayDetailView.isHidden = false
-        if wasHidden && window?.isVisible == true && !AppSettings.shared.shouldReduceMotion() {
-            Motion.pulse(
-                dayDetailView,
-                from: 0.72,
-                duration: Motion.standard,
-                curve: .emphasis,
-                reduceMotion: AppSettings.shared.shouldReduceMotion()
-            )
-        } else {
-            Motion.settle(dayDetailView)
-        }
     }
 }

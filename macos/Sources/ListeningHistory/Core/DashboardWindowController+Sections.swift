@@ -5,9 +5,8 @@ extension DashboardWindowController {
     // MARK: - Sections
 
     func startTopographyLoad() {
-        topographyLoadTask?.cancel()
         let path = store.sourcePath
-        topographyLoadTask = Task.detached(priority: .utility) { [weak self] in
+        Task.detached(priority: .utility) { [weak self] in
             let archive = TopographyArchive.load(beside: path)
             guard !Task.isCancelled else { return }
             await MainActor.run {
@@ -18,12 +17,6 @@ extension DashboardWindowController {
     }
 
     func applyTopography(_ archive: TopographyArchive?) {
-        homeRhythm.archive = archive
-        if currentSection == .overview {
-            homeRhythm.isHidden = true
-        } else {
-            homeRhythm.update(store.snapshot, period: store.period)
-        }
         homeChartsPair.topographyArchive = archive
         homeChartsPair.update(
             snapshot: store.snapshot,
@@ -31,16 +24,6 @@ extension DashboardWindowController {
             selectedDayISO: selectedDayISO,
             database: currentHomeDatabaseState(for: store.snapshot)
         )
-        guard let archive, archive.totalMs > 0 else {
-            hasTopographyData = false
-            topographySection.isHidden = true
-            return
-        }
-        hasTopographyData = true
-        topographyView.configure(archive: archive)
-        weeklyRhythmView.configure(archive: archive)
-        environmentView.configure(archive: archive)
-        topographySection.isHidden = currentSection == .overview
     }
 
     func startArtworkCatalogLoad() {
@@ -168,25 +151,28 @@ extension DashboardWindowController {
         if (section != .overview && section != .years), let window {
             window.makeFirstResponder(nil)
         }
-        let showDashboard = (section == .overview || section == .years)
+        let showDashboard = (section == .overview)
         // Settle every host before changing visibility so old animations never
         // keep running against hidden views or leave alpha below 1.
-        for host in [scrollView, songsHost, libraryHost, artistsHost, albumsHost] {
+        for host in [scrollView, calendarHost, songsHost, libraryHost, artistsHost, albumsHost] {
             Motion.settle(host)
         }
         setDashboardVisible(showDashboard)
+        setHost(calendarHost, visible: section == .years)
         setHost(songsHost, visible: section == .songs)
         setHost(libraryHost, visible: section == .library)
         setHost(artistsHost, visible: section == .artists)
         setHost(albumsHost, visible: section == .albums)
 
         switch section {
-        case .overview, .years:
-            if section == .years && calendarNeedsRefresh {
-                calendarNeedsRefresh = false
-                render(store.snapshot)
-            }
+        case .overview:
             if sectionChanged { reveal(scrollView) } else { Motion.settle(scrollView) }
+        case .years:
+            if calendarNeedsRefresh || sectionChanged {
+                calendarNeedsRefresh = false
+                updateCalendarJournal(for: store.snapshot)
+            }
+            if sectionChanged { reveal(calendarHost) } else { Motion.settle(calendarHost) }
         case .songs:
             loadSongsView()
             if sectionChanged { reveal(songsHost) } else { Motion.settle(songsHost) }
@@ -238,9 +224,8 @@ extension DashboardWindowController {
     }
 
     func setDashboardVisible(_ visible: Bool) {
-        let isHome = currentSection == .overview
-        utilityBar.isHidden = !visible || isHome
-        utilityBarHeightConstraint?.constant = isHome ? 0 : 48
+        utilityBar.isHidden = true
+        utilityBarHeightConstraint?.constant = 0
         scrollView.isHidden = !visible
         if visible {
             applyHomeOrCalendarChrome()

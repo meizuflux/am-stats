@@ -694,7 +694,7 @@ final class ChartScrollTests: XCTestCase {
         XCTAssertEqual(chart.tooltipFrame.origin.x, beforeTooltip.origin.x, accuracy: 0.5)
     }
 
-    func testDashboardWindowRoutesHorizontalChartGesturesAndVerticalPageScroll() {
+    func testDashboardWindowRoutesScrollEventsToDashboardScrollView() {
         _ = NSApplication.shared
         let size = NSSize(width: 900, height: 400)
         let window = DashboardWindow(
@@ -711,51 +711,19 @@ final class ChartScrollTests: XCTestCase {
         root.addSubview(pageScroll)
         let document = FlippedView(frame: NSRect(x: 0, y: 0, width: size.width, height: 1200))
         pageScroll.documentView = document
-        let chart = MetalBarChartView(frame: NSRect(x: 0, y: 20, width: size.width, height: chartHeight))
-        chart.animationsEnabledForTesting = false
-        document.addSubview(chart)
         window.dashboardScrollView = pageScroll
-        window.dashboardBarChartView = chart
         window.orderFrontRegardless()
         defer { window.close() }
 
-        apply(chart, series: series(90, range: .days90), range: .days90)
-        chart.layout()
-        chart.setScrollOffset(600, redraw: false)
-        let chartPoint = chart.convert(CGPoint(x: 450, y: 100), to: nil)
-        let outsideChart = chart.convert(CGPoint(x: 450, y: chart.bounds.height + 80), to: nil)
-
-        // Horizontal trackpad gesture over the chart goes to the chart, not page.
-        window.sendEvent(scrollEvent(dx: -20, dy: -2, precise: true, phase: .began, location: chartPoint))
-        XCTAssertEqual(chart.scrollOffset, 620, accuracy: 0.001)
-        XCTAssertTrue(pageScroll.wheelEvents.isEmpty)
-
-        // Momentum stays latched to the chart even if the pointer drifts away.
-        window.sendEvent(scrollEvent(dx: -10, dy: 0, precise: true, momentum: .changed, location: outsideChart))
-        XCTAssertEqual(chart.scrollOffset, 630, accuracy: 0.001)
-        XCTAssertTrue(pageScroll.wheelEvents.isEmpty)
-        window.sendEvent(scrollEvent(dx: 0, dy: 0, precise: true, momentum: .ended, location: outsideChart))
-        XCTAssertEqual(chart.scrollOffset, 630, accuracy: 0.001)
-
-        // Vertical two-finger scroll over chart scrolls the page.
-        window.sendEvent(scrollEvent(dx: 2, dy: -30, precise: true, phase: .began, location: chartPoint))
-        window.sendEvent(scrollEvent(dx: 2, dy: -30, precise: true, phase: .changed, location: chartPoint))
-        XCTAssertEqual(chart.scrollOffset, 630, accuracy: 0.001)
+        let insidePoint = CGPoint(x: 450, y: 120)
+        window.sendEvent(scrollEvent(dx: 0, dy: -30, precise: true, phase: .began, location: insidePoint))
+        window.sendEvent(scrollEvent(dx: -20, dy: 0, precise: true, phase: .changed, location: insidePoint))
         XCTAssertEqual(pageScroll.wheelEvents.count, 2)
 
-        // Shift+wheel and horizontal mouse wheel over chart scroll the chart.
-        window.sendEvent(scrollEvent(dx: 0, dy: -20, precise: false, shift: true, location: chartPoint))
-        let afterShift = 630 + 20 * ChartScrollMetrics.nonPreciseWheelLineDelta
-        XCTAssertEqual(chart.scrollOffset, afterShift, accuracy: 0.001)
-        window.sendEvent(scrollEvent(dx: -2, dy: 0, precise: false, location: chartPoint))
-        let afterMouseWheel = afterShift + 2 * ChartScrollMetrics.nonPreciseWheelLineDelta
-        XCTAssertEqual(chart.scrollOffset, afterMouseWheel, accuracy: 0.001)
+        // Hidden scroll view does not intercept scroll events.
+        pageScroll.isHidden = true
+        window.sendEvent(scrollEvent(dx: 0, dy: -15, precise: true, phase: .changed, location: insidePoint))
         XCTAssertEqual(pageScroll.wheelEvents.count, 2)
-
-        // Horizontal event outside the chart still scrolls the page surface.
-        window.sendEvent(scrollEvent(dx: -20, dy: 0, precise: true, location: outsideChart))
-        XCTAssertEqual(pageScroll.wheelEvents.count, 3)
-        XCTAssertEqual(chart.scrollOffset, afterMouseWheel, accuracy: 0.001)
     }
 
     func testAxisLockRequiresClearDirectionAndDeadzone() {

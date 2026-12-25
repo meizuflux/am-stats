@@ -134,17 +134,16 @@ final class DayDetailTests: XCTestCase {
         window.contentView?.layoutSubtreeIfNeeded()
         defer { window.close() }
 
-        let chart = controller.barChartView
-        let oct28Idx = try XCTUnwrap(store.snapshot.chartBuckets.firstIndex(where: { $0.key == "2024-10-28" }))
-        let oct29Idx = try XCTUnwrap(store.snapshot.chartBuckets.firstIndex(where: { $0.key == "2024-10-29" }))
+        let inspector = controller.calendarJournalView.inspectorView
+        let metal = controller.calendarJournalView.metalView
 
         // Select Oct 28.
         XCTAssertTrue(controller.selectDay("2024-10-28"))
         XCTAssertEqual(controller.selectedDayISO, "2024-10-28")
-        XCTAssertEqual(chart.selectedIndex, oct28Idx)
-        XCTAssertFalse(controller.dayDetailView.isHidden)
+        XCTAssertEqual(controller.calendarJournalView.selectedDayISO, "2024-10-28")
+        XCTAssertTrue(controller.calendarJournalView.isInspectorOpen)
 
-        let summary = try XCTUnwrap(controller.dayDetailView.summary)
+        let summary = try XCTUnwrap(inspector.summary)
         XCTAssertEqual(summary.source, .daysFile)
         XCTAssertTrue(summary.totalsMatchDashboard)
         XCTAssertEqual(summary.totalMilliseconds, 1_020_000)
@@ -159,31 +158,21 @@ final class DayDetailTests: XCTestCase {
         XCTAssertEqual(DayDetailReasonPresentation.label(for: "non_catalog_aggregate"), "Non-catalog aggregate")
         XCTAssertEqual(DayDetailReasonPresentation.label(for: "radio_stream"), "Radio or live stream")
 
-        // Hover another bar, then exit: persistent selection stays on Oct 28!
-        chart.setHoveredIndex(oct29Idx)
-        XCTAssertEqual(chart.hoveredIndex, oct29Idx)
-        XCTAssertEqual(chart.selectedIndex, oct28Idx)
-        chart.setHoveredIndex(nil)
-        XCTAssertNil(chart.hoveredIndex)
-        XCTAssertEqual(chart.selectedIndex, oct28Idx)
-        XCTAssertEqual(controller.selectedDayISO, "2024-10-28")
-
-        // Artist filter preserves selected day and updates day detail honestly.
+        // Artist filter preserves selected day and updates day inspector honestly.
         controller.toggleArtist("Artist Alpha")
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist Alpha")
         XCTAssertEqual(controller.selectedDayISO, "2024-10-28")
-        XCTAssertEqual(chart.selectedIndex, oct28Idx)
-        let filteredSummary = try XCTUnwrap(controller.dayDetailView.summary)
+        let filteredSummary = try XCTUnwrap(inspector.summary)
         XCTAssertEqual(filteredSummary.filteredArtistName, "Artist Alpha")
         XCTAssertEqual(filteredSummary.totalMilliseconds, 600_000)
         XCTAssertEqual(filteredSummary.dayTotalMilliseconds, 1_020_000)
         XCTAssertEqual(filteredSummary.songs.count, 2)
         XCTAssertEqual(filteredSummary.unassignedTotalMilliseconds, 0)
 
-        // First Escape clears day detail while preserving the artist filter.
+        // First Escape clears day selection while preserving the artist filter.
         window.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window))
         XCTAssertNil(controller.selectedDayISO)
-        XCTAssertTrue(controller.dayDetailView.isHidden)
+        XCTAssertNil(inspector.selectedDayISO)
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist Alpha")
 
         // Calendar back steps out of the drilled month before clearing the filter.
@@ -197,27 +186,15 @@ final class DayDetailTests: XCTestCase {
         controller.drillIntoMonth(year: 2024, month: 10)
         window.contentView?.layoutSubtreeIfNeeded()
 
-        // Keyboard arrows step days and Escape on chart clears selected day.
+        // Keyboard arrows move focus in CalendarJournalMetalView and Escape clears day.
         XCTAssertTrue(controller.selectDay("2024-10-28"))
-        chart.keyDown(with: keyEvent("", keyCode: 124, window: window)) // Right arrow
-        XCTAssertEqual(controller.selectedDayISO, "2024-10-29")
-        chart.keyDown(with: keyEvent("", keyCode: 123, window: window)) // Left arrow
-        XCTAssertEqual(controller.selectedDayISO, "2024-10-28")
-        chart.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window)) // Escape
+        metal.keyDown(with: keyEvent("", keyCode: 124, window: window)) // Right arrow
+        XCTAssertEqual(metal.focusedDayNumber, CivilDate.parseISO("2024-10-29")?.dayNumber)
+        metal.keyDown(with: keyEvent("", keyCode: 123, window: window)) // Left arrow
+        XCTAssertEqual(metal.focusedDayNumber, CivilDate.parseISO("2024-10-28")?.dayNumber)
+        metal.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window)) // Escape
         XCTAssertNil(controller.selectedDayISO)
-        XCTAssertTrue(controller.dayDetailView.isHidden)
-
-        // Re-clicking same bar via setSelectedIndex toggles off cleanly.
-        chart.setSelectedIndex(oct28Idx, notify: true)
-        XCTAssertEqual(controller.selectedDayISO, "2024-10-28")
-        chart.mouseDown(with: NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: chart.convert(NSPoint(x: 42 + (CGFloat(oct28Idx) + 0.5) * chart.contentSlotWidth - chart.scrollOffset, y: 100), to: nil),
-            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-        )!)
-        XCTAssertNil(controller.selectedDayISO)
-        XCTAssertTrue(controller.dayDetailView.isHidden)
+        XCTAssertNil(inspector.selectedDayISO)
     }
 
     // MARK: - Legacy fallback when days.json is absent
@@ -238,24 +215,17 @@ final class DayDetailTests: XCTestCase {
 
         XCTAssertNil(controller.dayDetailArchive)
         XCTAssertTrue(controller.selectDay("2024-10-28"))
-        XCTAssertFalse(controller.dayDetailView.isHidden)
+        XCTAssertTrue(controller.calendarJournalView.isInspectorOpen)
 
-        let summary = try XCTUnwrap(controller.dayDetailView.summary)
+        let summary = try XCTUnwrap(controller.calendarJournalView.inspectorView.summary)
         XCTAssertEqual(summary.source, .legacyFallback)
         XCTAssertEqual(summary.totalMilliseconds, 1_020_000)
         XCTAssertEqual(summary.attributedArtistCount, 2)
         XCTAssertEqual(summary.unassignedTotalMilliseconds, 180_000)
         XCTAssertTrue(summary.songs.isEmpty)
-        XCTAssertTrue(controller.dayDetailView.statusBannerLabel.stringValue.contains("days.json"))
-        controller.dayDetailView.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThanOrEqual(
-            controller.dayDetailView.statusBannerLabel.frame.height,
-            26,
-            "Legacy fallback banner must wrap to full height instead of clipping to one line"
-        )
     }
 
-    // MARK: - No false day mapping on monthly bars
+    // MARK: - Out-of-range dates never select
 
     @MainActor
     func testMonthlyBarsNeverMapToDayDetail() throws {
@@ -265,29 +235,14 @@ final class DayDetailTests: XCTestCase {
         let dashURL = try writeLongSpanDashboard(to: dir)
         let controller = DashboardWindowController(store: DashboardStore.load(path: dashURL.path))
         controller.navigation.select(.years)
-        controller.drillIntoMonth(year: 2024, month: 10)
         let window = try XCTUnwrap(controller.window)
         window.setContentSize(NSSize(width: 1140, height: 854))
         window.contentView?.layoutSubtreeIfNeeded()
         defer { window.close() }
 
-        // Select a day on the daily month chart, then switch to the monthly year chart.
-        XCTAssertTrue(controller.selectDay("2024-10-28"))
-        controller.drillIntoYear(2024)
-        controller.navigation.select(.years)
-        window.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertEqual(controller.currentSection, .years)
-        XCTAssertEqual(controller.store.snapshot.chartGranularity, .month)
+        XCTAssertFalse(controller.selectDay("2099-01-01"))
         XCTAssertNil(controller.selectedDayISO)
-        XCTAssertNil(controller.barChartView.selectedIndex)
-        XCTAssertTrue(controller.dayDetailView.isHidden)
-
-        // Attempt to select a month key or index on monthly chart: rejected.
-        XCTAssertFalse(controller.selectDay("2024-10-28"))
-        controller.barChartView.setSelectedIndex(0, notify: true)
-        XCTAssertNil(controller.barChartView.selectedIndex)
-        XCTAssertNil(controller.selectedDayISO)
-        XCTAssertTrue(controller.dayDetailView.isHidden)
+        XCTAssertNil(controller.calendarJournalView.inspectorView.selectedDayISO)
     }
 
     // MARK: - Skipped busy GPU frame always retries and never loses final redraw
@@ -308,8 +263,18 @@ final class DayDetailTests: XCTestCase {
             window.close()
         }
 
-        let bar = controller.barChartView
+        let bar = MetalBarChartView(frame: NSRect(x: 0, y: 0, width: 600, height: 220))
+        bar.update(
+            series: controller.store.snapshot.chartBuckets,
+            range: controller.store.snapshot.range,
+            granularity: controller.store.snapshot.chartGranularity,
+            selectedArtist: nil,
+            dailyAverage: controller.store.snapshot.chartAverageMinutes,
+            yAxisUpperBound: controller.store.snapshot.yAxisUpperBound
+        )
         let donut = controller.donutChartView
+        window.contentView?.addSubview(bar)
+        window.contentView?.layoutSubtreeIfNeeded()
         bar.redrawNow()
         donut.redrawNow()
         let barDrawsBefore = bar.drawCount
@@ -347,7 +312,7 @@ final class DayDetailTests: XCTestCase {
         XCTAssertGreaterThan(donut.drawCount, donutDrawsBefore)
     }
 
-    // MARK: - Lazy async DayDetailCache controller wiring
+    // MARK: - Lazy async DayDetailCache inspector wiring
 
     @MainActor
     private func waitForDayDetailSource(
@@ -356,7 +321,7 @@ final class DayDetailTests: XCTestCase {
         timeout: TimeInterval = 3
     ) async {
         let deadline = Date().addingTimeInterval(timeout)
-        while controller.dayDetailView.summary?.source != source && Date() < deadline {
+        while controller.calendarJournalView.inspectorView.summary?.source != source && Date() < deadline {
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
     }
@@ -371,7 +336,8 @@ final class DayDetailTests: XCTestCase {
         XCTAssertNil(store.loadError)
         let cache = DayDetailLoadCache(maxSnapshots: 2)
         let controller = DashboardWindowController(store: store)
-        controller.dayDetailView.loadCache = cache
+        let inspector = controller.calendarJournalView.inspectorView
+        inspector.loadCache = cache
         controller.navigation.select(.years)
         controller.drillIntoMonth(year: 2024, month: 10)
         let window = try XCTUnwrap(controller.window)
@@ -379,36 +345,34 @@ final class DayDetailTests: XCTestCase {
         window.contentView?.layoutSubtreeIfNeeded()
         defer { window.close() }
 
-        // No eager archive preload: day detail stays lazy until a bar is clicked.
+        // No eager archive preload: day detail stays lazy until a day is selected.
         let beforeDecodes = await cache.decodeStartCount()
         XCTAssertEqual(beforeDecodes, 0)
         XCTAssertNil(controller.dayDetailArchive)
-        XCTAssertFalse(controller.isDayArchiveLoading)
 
-        // Rapid clicks before decode finishes: loading state is immediate, the
+        // Rapid selections before decode finishes: loading state is immediate, the
         // duplicate read coalesces, and the stale first completion is discarded.
         XCTAssertTrue(controller.selectDay("2024-10-28"))
-        XCTAssertEqual(controller.dayDetailView.summary?.source, .loadingDaysFile)
-        XCTAssertEqual(controller.dayDetailView.summary?.isoDay, "2024-10-28")
+        XCTAssertEqual(inspector.summary?.source, .loadingDaysFile)
+        XCTAssertEqual(inspector.summary?.isoDay, "2024-10-28")
         XCTAssertTrue(controller.selectDay("2024-10-29"))
-        XCTAssertEqual(controller.dayDetailView.summary?.isoDay, "2024-10-29")
+        XCTAssertEqual(inspector.summary?.isoDay, "2024-10-29")
         await waitForDayDetailSource(.daysFile, controller: controller)
-        XCTAssertEqual(controller.dayDetailView.summary?.source, .daysFile)
-        XCTAssertEqual(controller.dayDetailView.summary?.isoDay, "2024-10-29")
-        XCTAssertEqual(controller.dayDetailView.summary?.songs.map(\.title), ["Track One"])
-        XCTAssertFalse(controller.dayDetailView.isHidden)
+        XCTAssertEqual(inspector.summary?.source, .daysFile)
+        XCTAssertEqual(inspector.summary?.isoDay, "2024-10-29")
+        XCTAssertEqual(inspector.summary?.songs.map(\.title), ["Track One"])
+        XCTAssertTrue(controller.calendarJournalView.isInspectorOpen)
         let afterCold = await cache.decodeStartCount()
         XCTAssertEqual(afterCold, 1, "Concurrent day clicks must share one detached decode")
-        XCTAssertFalse(controller.isDayArchiveLoading)
 
         // Warm revisit reuses the cached archive without another decode.
         XCTAssertTrue(controller.clearSelectedDay())
-        XCTAssertTrue(controller.dayDetailView.isHidden)
+        XCTAssertNil(inspector.selectedDayISO)
         XCTAssertTrue(controller.selectDay("2024-10-28"))
         await waitForDayDetailSource(.daysFile, controller: controller)
-        XCTAssertEqual(controller.dayDetailView.summary?.isoDay, "2024-10-28")
-        XCTAssertEqual(controller.dayDetailView.summary?.songs.count, 5)
-        XCTAssertEqual(controller.dayDetailView.summary?.songs.first?.title, "Track One")
+        XCTAssertEqual(inspector.summary?.isoDay, "2024-10-28")
+        XCTAssertEqual(inspector.summary?.songs.count, 5)
+        XCTAssertEqual(inspector.summary?.songs.first?.title, "Track One")
         let afterWarm = await cache.decodeStartCount()
         XCTAssertEqual(afterWarm, 1)
 
@@ -420,7 +384,7 @@ final class DayDetailTests: XCTestCase {
         try Data(replacedText.utf8).write(to: daysURL, options: .atomic)
         XCTAssertTrue(controller.selectDay("2024-10-28"))
         await waitForDayDetailSource(.daysFile, controller: controller)
-        XCTAssertEqual(controller.dayDetailView.summary?.songs.first?.title, "Track Uno")
+        XCTAssertEqual(inspector.summary?.songs.first?.title, "Track Uno")
         let afterReplace = await cache.decodeStartCount()
         XCTAssertEqual(afterReplace, 2, "Atomic replacement must invalidate the cached days.json snapshot")
     }
