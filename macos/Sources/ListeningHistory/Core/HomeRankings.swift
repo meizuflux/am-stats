@@ -40,9 +40,14 @@ enum HomeSongScope: Hashable, Sendable {
         }
         return rows.prefix(100).enumerated().map { index, row in
             let (song, count) = row
-            return HomeRankItem(rank: index + 1, title: song.title, subtitle: song.artist,
-                         value: "\(FormatSupport.groupedInteger(count)) \(count == 1 ? "play" : "plays")",
-                         route: .song(id: song.id, title: song.title, artist: song.artist), song: song)
+            return HomeRankItem(
+                rank: index + 1,
+                title: song.title,
+                subtitle: song.artist,
+                value: "\(FormatSupport.groupedInteger(count)) \(count == 1 ? "play" : "plays")",
+                route: .song(id: song.id, title: song.title, artist: song.artist),
+                song: song
+            )
         }
     }
 }
@@ -51,20 +56,26 @@ enum HomeSongScope: Hashable, Sendable {
 final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     enum ListKind { case songs, artists }
     private let columns = NSStackView()
-    private let songs = HomeRankingColumn(title: "Top songs")
-    private let artists = HomeRankingColumn(title: "Top artists")
+    private let songs = HomeRankingColumn(title: "Top songs", artworkStyle: .rounded(radius: 6))
+    private let artists = HomeRankingColumn(title: "Top artists", artworkStyle: .circular)
     private lazy var songsWidth = songs.widthAnchor.constraint(equalTo: columns.widthAnchor)
     private lazy var artistsWidth = artists.widthAnchor.constraint(equalTo: columns.widthAnchor)
     private let caption = NSTextField(labelWithString: "")
-    private let genre = NSButton(title: "", target: nil, action: nil)
+    private let genreDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
+    private let genresRow = NSView()
+    private let genresItemsStack = NSStackView()
+    private let genresHeaderLabel = NSTextField(labelWithString: "TOP GENRES")
+    private let genre = NSButton(title: "Breakdown", target: nil, action: nil)
     private let emptySearch = NSTextField(labelWithString: "No matches in these rankings.")
     private let search = NSSearchField()
     private let back = NSButton(title: "Show highlights", target: nil, action: nil)
     private let tools = NSStackView()
     private var songItems: [HomeRankItem] = []
     private var artistItems: [HomeRankItem] = []
+    private var currentGenres: [GenreStat] = []
     private var scope: HomeSongScope?
     private var scopeEnd = ""
+    private var alwaysShow = false
     private var resolved = false
     private var archive: SongsArchive?
     private var task: Task<Void, Never>?
@@ -78,21 +89,24 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         super.init(frame: frame)
         orientation = .vertical
         alignment = .leading
-        spacing = 12
+        spacing = 10
         translatesAutoresizingMaskIntoConstraints = false
+
         columns.orientation = .horizontal
         columns.alignment = .top
         columns.distribution = .fillEqually
-        columns.spacing = 26
+        columns.spacing = 32
         columns.addArrangedSubview(songs)
         columns.addArrangedSubview(artists)
         // AppKit retains the previous axis constraints briefly during a stack transition.
         songsWidth.priority = .init(999)
         artistsWidth.priority = .init(999)
+
         songs.onSelect = { [weak self] in self?.onOpen?($0) }
         artists.onSelect = songs.onSelect
         songs.onSeeAll = { [weak self] in self?.expand(.songs) }
         artists.onSeeAll = { [weak self] in self?.expand(.artists) }
+
         back.target = self
         back.action = #selector(closeList)
         back.bezelStyle = .rounded
@@ -100,50 +114,138 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         tools.addArrangedSubview(back)
         tools.addArrangedSubview(search)
         tools.isHidden = true
-        caption.font = .systemFont(ofSize: 11)
-        caption.textColor = Theme.textSecondary
+
+        caption.font = FontSupport.system(size: 11, weight: .regular)
+        caption.textColor = Theme.textTertiary
         caption.lineBreakMode = .byTruncatingTail
+        caption.setContentCompressionResistancePriority(.init(48), for: .horizontal)
+
+        // Slim top genres summary row + Breakdown action
+        genresHeaderLabel.attributedStringValue = NSAttributedString(
+            string: "TOP GENRES",
+            attributes: [
+                .font: FontSupport.system(size: 10, weight: .semibold),
+                .foregroundColor: Theme.textTertiary,
+                .kern: 0.7
+            ]
+        )
+        genresHeaderLabel.setContentHuggingPriority(.required, for: .horizontal)
+        genresHeaderLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        genresItemsStack.orientation = .horizontal
+        genresItemsStack.alignment = .centerY
+        genresItemsStack.spacing = 16
+        genresItemsStack.clipsToBounds = true
+        genresItemsStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        genresItemsStack.translatesAutoresizingMaskIntoConstraints = false
+
         genre.isBordered = false
-        genre.font = FontSupport.system(size: 12.5, weight: .medium)
-        genre.contentTintColor = Theme.textSecondary
+        genre.font = FontSupport.system(size: 12, weight: .medium)
+        genre.contentTintColor = Theme.raspberryDeep
         genre.imagePosition = .imageTrailing
         genre.imageHugsTitle = true
         genre.focusRingType = .exterior
-        genre.alignment = .left
-        genre.cell?.lineBreakMode = .byTruncatingTail
-        genre.setContentCompressionResistancePriority(.init(48), for: .horizontal)
-        caption.setContentCompressionResistancePriority(.init(48), for: .horizontal)
+        genre.alignment = .right
         genre.setButtonType(.pushOnPushOff)
         genre.target = self
         genre.action = #selector(toggleBreakdown)
+        genre.setContentHuggingPriority(.required, for: .horizontal)
+        genre.setContentCompressionResistancePriority(.required, for: .horizontal)
+        genre.translatesAutoresizingMaskIntoConstraints = false
         updateGenreDisclosureIcon()
+
+        genresHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
+        genresRow.translatesAutoresizingMaskIntoConstraints = false
+        genresRow.addSubview(genresHeaderLabel)
+        genresRow.addSubview(genresItemsStack)
+        genresRow.addSubview(genre)
+        NSLayoutConstraint.activate([
+            genresRow.heightAnchor.constraint(equalToConstant: 28),
+            genresHeaderLabel.leadingAnchor.constraint(equalTo: genresRow.leadingAnchor),
+            genresHeaderLabel.centerYAnchor.constraint(equalTo: genresRow.centerYAnchor),
+
+            genresItemsStack.leadingAnchor.constraint(equalTo: genresHeaderLabel.trailingAnchor, constant: 14),
+            genresItemsStack.centerYAnchor.constraint(equalTo: genresRow.centerYAnchor),
+            genresItemsStack.trailingAnchor.constraint(lessThanOrEqualTo: genre.leadingAnchor, constant: -14),
+
+            genre.trailingAnchor.constraint(equalTo: genresRow.trailingAnchor),
+            genre.centerYAnchor.constraint(equalTo: genresRow.centerYAnchor)
+        ])
+
         songs.setAccessibilityHelp("Song plays come from Daily Tracks.")
         artists.setAccessibilityHelp("Artist listening time comes from Play Activity.")
         setAccessibilityHelp("Top songs are ranked by plays from Daily Tracks. Top artists are ranked by listening time from Play Activity.")
+
         addFullWidth(tools)
         addFullWidth(columns)
         emptySearch.textColor = Theme.textSecondary
         emptySearch.isHidden = true
         addFullWidth(emptySearch)
         addFullWidth(caption)
-        addArrangedSubview(genre)
-        genre.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor).isActive = true
+        setCustomSpacing(4, after: caption)
+        addFullWidth(genreDivider)
+        setCustomSpacing(4, after: genreDivider)
+        addFullWidth(genresRow)
         isHidden = true
     }
 
     private func updateGenreDisclosureIcon() {
-        let symbol = genre.state == .on ? "chevron.down" : "chevron.right"
+        let expandedBreakdown = genre.state == .on
+        genre.title = expandedBreakdown ? "Hide breakdown" : "Breakdown"
+        let symbol = expandedBreakdown ? "chevron.down" : "chevron.right"
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         image?.isTemplate = true
         genre.image = image?.withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
-        genre.contentTintColor = genre.state == .on ? Theme.textPrimary : Theme.textSecondary
-        genre.setAccessibilityValue(genre.state == .on ? "Expanded" : "Collapsed")
+        genre.contentTintColor = expandedBreakdown ? Theme.textPrimary : Theme.raspberryDeep
+        genre.setAccessibilityLabel(expandedBreakdown ? "Hide genre breakdown" : "Show genre breakdown")
+        genre.setAccessibilityValue(expandedBreakdown ? "Expanded" : "Collapsed")
+    }
+
+    private func rebuildGenreChips(_ genres: [GenreStat]) {
+        let top = Array(genres.filter { !$0.isUnknown && !$0.isOther }.prefix(4))
+        guard top != currentGenres else { return }
+        currentGenres = top
+        for view in genresItemsStack.arrangedSubviews {
+            genresItemsStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        if top.isEmpty {
+            let none = NSTextField(labelWithString: "No genre breakdown")
+            none.font = FontSupport.system(size: 11.5, weight: .regular)
+            none.textColor = Theme.textTertiary
+            genresItemsStack.addArrangedSubview(none)
+            return
+        }
+        for item in top {
+            let dot = NSView()
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = 3.5
+            dot.layer?.backgroundColor = resolvedCGColor(Theme.genreColor(forKey: item.key, name: item.name))
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            dot.widthAnchor.constraint(equalToConstant: 7).isActive = true
+            dot.heightAnchor.constraint(equalToConstant: 7).isActive = true
+
+            let label = NSTextField(labelWithString: "\(item.name) \(FormatSupport.formatWholePercent(item.share))")
+            label.font = FontSupport.system(size: 12, weight: .medium)
+            label.textColor = Theme.textSecondary
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let pair = NSStackView(views: [dot, label])
+            pair.orientation = .horizontal
+            pair.alignment = .centerY
+            pair.spacing = 6
+            pair.setAccessibilityElement(true)
+            pair.setAccessibilityRole(.staticText)
+            pair.setAccessibilityLabel("\(item.name), \(FormatSupport.formatWholePercent(item.share))")
+            genresItemsStack.addArrangedSubview(pair)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func layout() {
-        let stacked = bounds.width > 0 && bounds.width < 580
+        let stacked = bounds.width > 0 && bounds.width < 600
         if stacked != (columns.orientation == .vertical) {
             if !stacked { updateColumnWidths(stacked: false) }
             columns.orientation = stacked ? .vertical : .horizontal
@@ -174,8 +276,14 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         guard let archive, let scope else {
             caption.stringValue = ""
             caption.isHidden = true
-            let note = resolved ? "Song plays are unavailable for this export. \(sourceHelp)" : "Loading song history. \(sourceHelp)"
+            let note: String
+            if scope == nil {
+                note = "Song counts are available for All Time, years, and months. \(sourceHelp)"
+            } else {
+                note = resolved ? "Song plays are unavailable for this export. \(sourceHelp)" : "Loading song history. \(sourceHelp)"
+            }
             songs.setAccessibilityHelp(note)
+            refresh()
             return
         }
         caption.stringValue = ""
@@ -190,7 +298,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 caption.stringValue = "No songs in this period."
                 caption.isHidden = false
             } else if archive.through < scopeEnd {
-                caption.stringValue = "Through \(date)"
+                caption.stringValue = "Song plays through \(date)"
                 caption.isHidden = false
             } else {
                 caption.stringValue = ""
@@ -201,10 +309,16 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         }
     }
 
-    func configure(scope next: HomeSongScope?, snapshot: DashboardSnapshot,
-                   catalog: ArtworkCatalogIndex?, covers: CoverLibrary?) {
+    func configure(
+        scope next: HomeSongScope?,
+        snapshot: DashboardSnapshot,
+        catalog: ArtworkCatalogIndex?,
+        covers: CoverLibrary?,
+        alwaysShow: Bool = false
+    ) {
         self.covers = covers
-        isHidden = next == nil
+        self.alwaysShow = alwaysShow
+        isHidden = !alwaysShow && next == nil
         if next != scope || snapshot.endDateISO != scopeEnd {
             scopeEnd = snapshot.endDateISO
             scope = next
@@ -214,15 +328,18 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             updateGenreDisclosureIcon()
             loadSongs()
         }
-        guard next != nil else { return }
+        guard alwaysShow || next != nil else { return }
         artistItems = snapshot.rankedArtists.lazy.filter { !$0.isUnknown }.prefix(100).map { artist in
-            HomeRankItem(rank: artist.rank, title: artist.name, subtitle: nil,
-                         value: FormatSupport.formatDuration(milliseconds: artist.milliseconds),
-                         route: .artist(name: artist.name), song: catalog?.resolve(title: nil, artist: artist.name))
+            HomeRankItem(
+                rank: artist.rank,
+                title: artist.name,
+                subtitle: nil,
+                value: FormatSupport.formatDuration(milliseconds: artist.milliseconds),
+                route: .artist(name: artist.name),
+                song: catalog?.resolve(title: nil, artist: artist.name)
+            )
         }
-        let top = snapshot.genreBreakdown.first { !$0.isUnknown && !$0.isOther }
-        genre.title = top.map { "Leading genre · \($0.name)" } ?? "Listening breakdown"
-        genre.setAccessibilityLabel(top.map { "Leading genre \($0.name), show breakdown" } ?? "Show listening breakdown")
+        rebuildGenreChips(snapshot.genreBreakdown)
         updateGenreDisclosureIcon()
         refresh()
     }
@@ -268,14 +385,34 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         tools.isHidden = expanded == nil
         emptySearch.isHidden = expanded == nil || query.isEmpty ||
             (expanded == .songs ? songItems : artistItems).contains(where: { matches($0) })
-        songs.isHidden = expanded == .artists || (songItems.isEmpty && expanded == nil)
-        artists.isHidden = expanded == .songs || (artistItems.isEmpty && expanded == nil)
+
+        let showSongsColumn = expanded == .songs || (expanded == nil && (alwaysShow || !songItems.isEmpty))
+        let showArtistsColumn = expanded == .artists || (expanded == nil && (alwaysShow || !artistItems.isEmpty))
+        songs.isHidden = !showSongsColumn
+        artists.isHidden = !showArtistsColumn
         updateColumnWidths(stacked: columns.orientation == .vertical)
+
+        let songEmptyMessage: String? = {
+            if scope == nil { return "Song counts are available for All Time, years, and months (unfiltered)." }
+            if !resolved { return "Loading song plays…" }
+            if archive == nil { return "Song plays aren’t included in this snapshot." }
+            return "No songs recorded in this period."
+        }()
         if !songs.isHidden {
-            songs.update(items: songItems.filter { matches($0) }, limit: expanded == nil ? 5 : 100, covers: covers)
+            songs.update(
+                items: songItems.filter { matches($0) },
+                limit: expanded == nil ? 5 : 100,
+                covers: covers,
+                emptyMessage: expanded == nil ? songEmptyMessage : nil
+            )
         }
         if !artists.isHidden {
-            artists.update(items: artistItems.filter { matches($0) }, limit: expanded == nil ? 5 : 100, covers: covers)
+            artists.update(
+                items: artistItems.filter { matches($0) },
+                limit: expanded == nil ? 5 : 100,
+                covers: covers,
+                emptyMessage: expanded == nil ? "No artists recorded in this period." : nil
+            )
         }
     }
 }

@@ -259,7 +259,33 @@ extension DashboardWindowController {
         }
         let sectionDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
         homeRankings.onOpen = { [weak self] route in self?.openMusicDetail(route) }
-        homeRankings.onBreakdown = { [weak self] visible in self?.breakdownSection.isHidden = !visible }
+        homeRankings.onBreakdown = { [weak self] visible in
+            guard let self else { return }
+            self.breakdownSection.isHidden = !visible
+        }
+        homeMetricsRow.onOpenPlays = { [weak self] in
+            guard let self else { return }
+            if self.homeStatsArchive != nil {
+                self.navigation.select(.statistics)
+            } else {
+                self.navigation.select(.songs)
+            }
+        }
+        homeMetricsRow.onOpenArtists = { [weak self] in
+            self?.navigation.select(.artists)
+        }
+        homeMetricsRow.onOpenSongs = { [weak self] in
+            self?.navigation.select(.songs)
+        }
+        homeMetricsRow.onClearArtistFilter = { [weak self] in
+            _ = self?.clearArtistFilter()
+        }
+        homeChartsPair.activityChart.onSelectBucket = { [weak self] bucket in
+            self?.openCalendar(for: bucket)
+        }
+        homeChartsPair.heatmap.onRequestAllTime = { [weak self] in
+            self?.setRange(.allTime)
+        }
         let topographySection = makeTopographySection()
 
         yearCalendarView.onSelectMonth = { [weak self] year, month in
@@ -277,6 +303,8 @@ extension DashboardWindowController {
         let mainStack = NSStackView(views: [
             navigation.previews,
             navigation.insight,
+            homeMetricsRow,
+            homeChartsPair,
             heroBand,
             chartSection,
             dayDetailView,
@@ -289,21 +317,31 @@ extension DashboardWindowController {
         ])
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
-        mainStack.spacing = 20
+        mainStack.spacing = 18
         mainStack.setCustomSpacing(14, after: navigation.previews)
         mainStack.setCustomSpacing(12, after: navigation.insight)
+        mainStack.setCustomSpacing(18, after: homeMetricsRow)
+        mainStack.setCustomSpacing(18, after: homeChartsPair)
         mainStack.setCustomSpacing(24, after: heroBand)
         mainStack.setCustomSpacing(14, after: chartSection)
         mainStack.setCustomSpacing(20, after: dayDetailView)
         mainStack.setCustomSpacing(20, after: sectionDivider)
+        mainStack.setCustomSpacing(14, after: homeRankings)
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         scrollDocument.addSubview(mainStack)
+        mainStackRef = mainStack
+        homeOnlyViews = [homeMetricsRow, homeChartsPair]
+        calendarOnlyViews = [heroBand, chartSection, sectionDivider, homeRhythm]
+
+        let barHeight = utilityBar.heightAnchor.constraint(equalToConstant: 0)
+        utilityBarHeightConstraint = barHeight
+        utilityBar.isHidden = true
 
         dashboardConstraints = [
             utilityBar.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
             utilityBar.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
             utilityBar.topAnchor.constraint(equalTo: detailContainer.topAnchor),
-            utilityBar.heightAnchor.constraint(equalToConstant: 48),
+            barHeight,
 
             scrollView.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
@@ -312,21 +350,28 @@ extension DashboardWindowController {
         ]
         NSLayoutConstraint.activate(dashboardConstraints)
 
+        let topConstraint = mainStack.topAnchor.constraint(equalTo: scrollDocument.topAnchor, constant: 14)
+        let bottomConstraint = mainStack.bottomAnchor.constraint(equalTo: scrollDocument.bottomAnchor, constant: -16)
+        mainStackTopConstraint = topConstraint
+        mainStackBottomConstraint = bottomConstraint
+
         NSLayoutConstraint.activate([
             scrollDocument.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
             scrollDocument.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
             scrollDocument.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             scrollDocument.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
 
-            mainStack.topAnchor.constraint(equalTo: scrollDocument.topAnchor, constant: 18),
-            mainStack.bottomAnchor.constraint(equalTo: scrollDocument.bottomAnchor, constant: -34),
+            topConstraint,
+            bottomConstraint,
             mainStack.centerXAnchor.constraint(equalTo: scrollDocument.centerXAnchor),
-            mainStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollDocument.leadingAnchor, constant: 28),
-            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollDocument.trailingAnchor, constant: -28),
-            mainStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1120),
+            mainStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollDocument.leadingAnchor, constant: 24),
+            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollDocument.trailingAnchor, constant: -24),
+            mainStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1200),
 
             navigation.previews.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             navigation.insight.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            homeMetricsRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            homeChartsPair.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             heroBand.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             chartSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             dayDetailView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
@@ -366,9 +411,12 @@ extension DashboardWindowController {
             }
         }
 
-        let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -56)
+        let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -48)
         fillWidth.priority = .defaultHigh
         fillWidth.isActive = true
+
+        applyHomeOrCalendarChrome()
+        updateHomeResponsiveSpacing()
 
         donutChartView.onHoverGenreChanged = { [weak self] key in
             guard let self else { return }

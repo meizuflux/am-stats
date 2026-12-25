@@ -166,11 +166,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// sections (Insights, Replay, Statistics, Discovery) and period contexts
     /// (Years / Listening eras). Only an explicit Reset / ⌘0 clears them.
     var periodNavigation = PeriodNavigationState()
+    let homeMetricsRow = HomeMetricsRow(frame: .zero)
+    let homeChartsPair = HomeChartsPairView(frame: .zero)
     let homeRhythm = HomeRhythmView(frame: .zero)
     let homeRankings = HomeRankings(frame: .zero)
     private(set) lazy var breakdownSection = makeBreakdownSection()
     let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()
+    var homeSongsArchive: SongsArchive?
+    var homeStatsArchive: StatisticsArchive?
+    var hasTopographyData = false
+    var utilityBarHeightConstraint: NSLayoutConstraint?
+    var homeOnlyViews: [NSView] = []
+    var calendarOnlyViews: [NSView] = []
+    weak var mainStackRef: NSStackView?
+    var mainStackTopConstraint: NSLayoutConstraint?
+    var mainStackBottomConstraint: NSLayoutConstraint?
 
     var unifiedTopBar: UnifiedTopBarView?
 
@@ -642,6 +653,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             let compactBar = utilityBar.bounds.width > 0 && utilityBar.bounds.width < 660
             filterChip.isHidden = compactBar && !navigation.artist.isHidden
         }
+        updateHomeResponsiveSpacing()
         persistFrameIfThrottled()
     }
 
@@ -686,6 +698,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         weeklyRhythmView.refreshAppearance()
         environmentView.refreshAppearance()
         yearCalendarView.refreshAppearance()
+        homeChartsPair.refreshAppearance()
     }
 
     deinit {

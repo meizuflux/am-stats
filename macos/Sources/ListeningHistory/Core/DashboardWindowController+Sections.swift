@@ -20,14 +20,18 @@ extension DashboardWindowController {
     func applyTopography(_ archive: TopographyArchive?) {
         homeRhythm.archive = archive
         homeRhythm.update(store.snapshot, period: store.period)
+        homeChartsPair.topographyArchive = archive
+        homeChartsPair.heatmap.update(snapshot: store.snapshot, period: store.period, archive: archive)
         guard let archive, archive.totalMs > 0 else {
+            hasTopographyData = false
             topographySection.isHidden = true
             return
         }
+        hasTopographyData = true
         topographyView.configure(archive: archive)
         weeklyRhythmView.configure(archive: archive)
         environmentView.configure(archive: archive)
-        topographySection.isHidden = false
+        topographySection.isHidden = currentSection == .overview
     }
 
     func startArtworkCatalogLoad() {
@@ -94,13 +98,17 @@ extension DashboardWindowController {
             }
             await MainActor.run {
                 guard let self else { return }
+                self.homeSongsArchive = songsData?.archive
                 self.homeRankings.load(songsData?.archive)
+                self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
                 if let existingSongs = self.songsView, let songsData, existingSongs.explorer.archive == nil {
                     existingSongs.explorer.applyPrepared(songsData)
                 }
             }
             let stats = await statsTask
             guard !Task.isCancelled, let self else { return }
+            self.homeStatsArchive = stats
+            self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
             self.sectionLoader.recordPreloadedStatistics(stats, songsData: songsData)
             self.prefetchTopArtwork(stats: stats, songsData: songsData)
         }
@@ -271,8 +279,14 @@ extension DashboardWindowController {
     }
 
     func setDashboardVisible(_ visible: Bool) {
-        utilityBar.isHidden = !visible
+        let isHome = currentSection == .overview
+        utilityBar.isHidden = !visible || isHome
+        utilityBarHeightConstraint?.constant = isHome ? 0 : 48
         scrollView.isHidden = !visible
+        if visible {
+            applyHomeOrCalendarChrome()
+            updateHomeResponsiveSpacing()
+        }
         guard !dashboardConstraints.isEmpty else { return }
         let active = dashboardConstraints.contains { $0.isActive }
         if visible && !active {

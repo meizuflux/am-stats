@@ -201,23 +201,16 @@ extension DashboardWindowController {
         updateResetControlState()
 
         // Only calendar periods can be ranked from the monthly song archive.
-        let scope: HomeSongScope?
-        if s.selectedArtist == nil && s.range == .allTime && !s.selectedArtistIsUnknown {
-            if let period = store.period {
-                switch period.kind {
-                case .year: scope = .year(period.startYear)
-                case .month: scope = .month(period.startYear, period.startMonth)
-                case .era: scope = nil
-                }
-            } else {
-                scope = .all
-            }
-        } else {
-            scope = nil
-        }
+        let isHome = currentSection == .overview
+        let scope = currentHomeSongScope(for: s)
+        applyHomeOrCalendarChrome()
+        updateHomeResponsiveSpacing()
+        updateHomeMetrics(for: s, scope: scope)
+        homeChartsPair.update(snapshot: s, period: store.period, selectedDayISO: selectedDayISO)
         homeRhythm.update(s, period: store.period)
-        homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers)
-        breakdownSection.isHidden = scope != nil && !homeRankings.showsBreakdown
+        homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers, alwaysShow: isHome)
+        breakdownSection.isHidden = isHome ? !homeRankings.showsBreakdown : false
+        topographySection.isHidden = isHome || !hasTopographyData
 
         // Ranked Artists
         let artistsSubtitle: String
@@ -445,6 +438,212 @@ extension DashboardWindowController {
             return
         }
         presentDayDetail(wasHidden: wasHidden)
+    }
+
+    func currentHomeSongScope(for s: DashboardSnapshot) -> HomeSongScope? {
+        guard s.selectedArtist == nil && s.range == .allTime && !s.selectedArtistIsUnknown else {
+            return nil
+        }
+        if let period = store.period {
+            switch period.kind {
+            case .year: return .year(period.startYear)
+            case .month: return .month(period.startYear, period.startMonth)
+            case .era: return nil
+            }
+        }
+        return .all
+    }
+
+    func applyHomeOrCalendarChrome() {
+        let isHome = currentSection == .overview
+        let isDashboard = currentSection == .overview || currentSection == .years
+        utilityBar.isHidden = !isDashboard || isHome
+        utilityBarHeightConstraint?.constant = isHome ? 0 : 48
+        for view in homeOnlyViews { view.isHidden = !isHome }
+        for view in calendarOnlyViews { view.isHidden = isHome }
+        if !isHome {
+            homeRankings.isHidden = true
+            breakdownSection.isHidden = false
+            topographySection.isHidden = !hasTopographyData
+        } else {
+            homeRankings.isHidden = false
+            breakdownSection.isHidden = !homeRankings.showsBreakdown
+            topographySection.isHidden = true
+        }
+    }
+
+    func updateHomeResponsiveSpacing() {
+        guard let stack = mainStackRef else { return }
+        let isHome = currentSection == .overview
+        guard isHome else {
+            mainStackTopConstraint?.constant = 18
+            mainStackBottomConstraint?.constant = -34
+            stack.spacing = 20
+            return
+        }
+        let availableHeight = detailContainer.bounds.height
+        let availableWidth = detailContainer.bounds.width
+        let tight = (availableHeight > 0 && availableHeight < 740) || (availableWidth > 0 && availableWidth < 860)
+        mainStackTopConstraint?.constant = tight ? 10 : 14
+        mainStackBottomConstraint?.constant = tight ? -14 : -16
+        let gap: CGFloat = tight ? 12 : 18
+        stack.spacing = gap
+        stack.setCustomSpacing(gap, after: homeMetricsRow)
+        stack.setCustomSpacing(gap, after: homeChartsPair)
+        stack.setCustomSpacing(tight ? 10 : 14, after: homeRankings)
+    }
+
+    func openCalendar(for bucket: HomeActivityBucket) {
+        guard let start = CivilDate.parseISO(bucket.isoStart) else { return }
+        let granularity = homeChartsPair.activityChart.series.granularity
+        navigation.select(.years, preferredYear: start.year)
+        switch granularity {
+        case .year:
+            drillIntoYear(start.year)
+        case .month, .week:
+            drillIntoMonth(year: start.year, month: start.month)
+        case .day:
+            drillIntoMonth(year: start.year, month: start.month, selectDayISO: bucket.isoStart)
+        }
+    }
+
+    func updateHomeMetrics(for s: DashboardSnapshot, scope: HomeSongScope?) {
+        let listeningValue = FormatSupport.formatDuration(milliseconds: s.totalMilliseconds)
+        let dailyAvg = FormatSupport.formatDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded()))
+        let listeningFootnote = "\(dailyAvg) / day · \(FormatSupport.groupedInteger(s.activeDaysCount)) active \(s.activeDaysCount == 1 ? "day" : "days")"
+        let listeningHelp = "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(FormatSupport.groupedInteger(s.dayCount)) days. Play Activity through \(store.endDate.isoString)."
+
+        // Optional subdued prior equal-period comparison only when EqualWindow is complete and reliable.
+        var priorComparison: String?
+        if store.period == nil, s.selectedArtistIndex == nil, s.range != .allTime {
+            let length = store.windowDayCount(for: s.range)
+            if let eqScope = EqualWindow.Scope(range: s.range, customDayCount: s.customDayCount) {
+                let earliestNeeded = store.endDayNumber - (2 * length) + 1
+                var dayTotals: [Int: Int64] = [:]
+                for entry in store.entries where entry.daysAgo >= 0 {
+                    let dayNum = store.endDayNumber - entry.daysAgo
+                    guard dayNum >= earliestNeeded, dayNum <= store.endDayNumber, entry.milliseconds > 0 else { continue }
+                    dayTotals[dayNum] = SafeMath.saturatingAdd(dayTotals[dayNum] ?? 0, entry.milliseconds)
+                }
+                let observations = dayTotals.compactMap { dayNum, ms in
+                    EqualWindow.Observation(dayNumber: dayNum, milliseconds: ms, isPartial: false)
+                }
+                if let window = EqualWindow(scope: eqScope, endingOn: store.endDayNumber, observations: observations),
+                   let comp = window.comparison,
+                   let pct = comp.percentChange,
+                   !comp.hasZeroDenominator,
+                   !comp.currentIsPartial {
+                    let rounded = Int(abs(pct).rounded())
+                    let sign = pct >= 0 ? "+" : "−"
+                    priorComparison = "\(sign)\(rounded)% vs prior \(length)d"
+                }
+            }
+        }
+
+        // Total plays & unique songs: accurate scoped counts only (never substitute events or all-time).
+        let playsValue: String
+        let playsFootnote: String
+        let playsAvailable: Bool
+        let playsHelp: String
+        let songsValue: String
+        let songsFootnote: String
+        let songsAvailable: Bool
+        let songsHelp: String
+
+        if let scope {
+            let statsKey: String
+            switch scope {
+            case .all: statsKey = "all"
+            case .year(let y): statsKey = String(y)
+            case .month(let y, let m): statsKey = String(format: "%04d-%02d", y, m)
+            }
+            if let statsPeriod = homeStatsArchive?.periods.first(where: { $0.key == statsKey }) {
+                playsValue = FormatSupport.groupedInteger(statsPeriod.plays)
+                playsAvailable = true
+                let through = homeStatsArchive?.through ?? ""
+                playsFootnote = (!through.isEmpty && through < s.endDateISO)
+                    ? "Through \(CivilDate.parseISO(through)?.shortMonthDay ?? through)"
+                    : "Open breakdown"
+                playsHelp = "Total plays from Daily Tracks for \(statsKey == "all" ? "All Time" : statsKey). Click to open Statistics."
+            } else if let archive = homeSongsArchive {
+                let prefix = scope.prefix
+                let totalPlays = archive.songs.reduce(0) { sum, song in
+                    let count = prefix.isEmpty ? song.totalPlays : song.months.reduce(0) {
+                        $0 + ($1.month.hasPrefix(prefix) ? $1.plays : 0)
+                    }
+                    return sum + count
+                }
+                playsValue = FormatSupport.groupedInteger(totalPlays)
+                playsAvailable = true
+                playsFootnote = archive.through < s.endDateISO
+                    ? "Through \(CivilDate.parseISO(archive.through)?.shortMonthDay ?? archive.through)"
+                    : "Open breakdown"
+                playsHelp = "Sum of song plays from Daily Tracks. Click to open Songs."
+            } else {
+                playsValue = "—"
+                playsAvailable = false
+                playsFootnote = "Not in snapshot"
+                playsHelp = "Accurate play counts are unavailable for this snapshot."
+            }
+
+            if let archive = homeSongsArchive {
+                let prefix = scope.prefix
+                let count = archive.songs.reduce(0) { sum, song in
+                    let played = prefix.isEmpty ? song.totalPlays > 0 : song.months.contains {
+                        $0.month.hasPrefix(prefix) && $0.plays > 0
+                    }
+                    return sum + (played ? 1 : 0)
+                }
+                songsValue = FormatSupport.groupedInteger(count)
+                songsAvailable = true
+                songsFootnote = archive.through < s.endDateISO
+                    ? "Through \(CivilDate.parseISO(archive.through)?.shortMonthDay ?? archive.through)"
+                    : "Open songs"
+                songsHelp = "Unique songs played in this period from Daily Tracks. Click to browse Songs."
+            } else {
+                songsValue = "—"
+                songsAvailable = false
+                songsFootnote = "Not in snapshot"
+                songsHelp = "Unique song counts are unavailable for this snapshot."
+            }
+        } else {
+            let reason = s.selectedArtist != nil ? "Unfiltered only" : "All, year, or month"
+            playsValue = "—"
+            playsAvailable = false
+            playsFootnote = reason
+            playsHelp = "Scoped play counts are only available for unfiltered All Time, calendar years, and calendar months."
+            songsValue = "—"
+            songsAvailable = false
+            songsFootnote = reason
+            songsHelp = "Scoped unique song counts are only available for unfiltered All Time, calendar years, and calendar months."
+        }
+
+        let artistsFootnote: String = {
+            if s.selectedArtistIsUnknown { return "Unassigned bucket" }
+            if let genre = s.selectedArtistGenre, let rank = s.selectedArtistRank {
+                return "\(genre) · #\(rank)"
+            }
+            return "\(FormatSupport.groupedInteger(s.windowGenreCount)) \(s.windowGenreCount == 1 ? "genre" : "genres")"
+        }()
+
+        homeMetricsRow.update(data: HomeMetricsData(
+            listeningTime: listeningValue,
+            listeningFootnote: listeningFootnote,
+            priorComparison: priorComparison,
+            listeningHelp: listeningHelp,
+            totalPlays: playsValue,
+            playsFootnote: playsFootnote,
+            playsAvailable: playsAvailable,
+            playsHelp: playsHelp,
+            uniqueArtists: FormatSupport.groupedInteger(s.uniqueArtistsCount),
+            artistsFootnote: artistsFootnote,
+            artistsHelp: "Unique credited artists in this period. Click to browse Artists.",
+            uniqueSongs: songsValue,
+            songsFootnote: songsFootnote,
+            songsAvailable: songsAvailable,
+            songsHelp: songsHelp,
+            activeArtistFilter: s.selectedArtist
+        ))
     }
 
     func presentDayDetail(wasHidden: Bool) {

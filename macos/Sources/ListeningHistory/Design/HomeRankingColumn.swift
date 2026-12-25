@@ -6,8 +6,11 @@ final class HomeRankingColumn: NSStackView {
 
     private var visibleItems: [HomeRankItem] = []
     private let seeAll = NSButton(title: "See all", target: nil, action: nil)
+    private let emptyLabel = NSTextField(wrappingLabelWithString: "")
+    private let artworkStyle: AlbumArtView.CornerStyle
 
-    init(title: String) {
+    init(title: String, artworkStyle: AlbumArtView.CornerStyle = .rounded(radius: 6)) {
+        self.artworkStyle = artworkStyle
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
@@ -15,36 +18,57 @@ final class HomeRankingColumn: NSStackView {
         detachesHiddenViews = false
 
         let heading = NSTextField(labelWithString: title)
-        heading.font = .systemFont(ofSize: 16, weight: .semibold)
+        heading.font = FontSupport.system(size: 14.5, weight: .semibold)
+        heading.textColor = Theme.textPrimary
         heading.lineBreakMode = .byTruncatingTail
         heading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        seeAll.controlSize = .small
+
+        seeAll.isBordered = false
+        seeAll.font = FontSupport.system(size: 12, weight: .medium)
+        seeAll.contentTintColor = Theme.raspberryDeep
+        seeAll.focusRingType = .exterior
         seeAll.target = self
         seeAll.action = #selector(showAll)
         seeAll.setAccessibilityLabel("See all \(title)")
         seeAll.toolTip = "See all \(title)"
+
         let header = NSStackView(views: [heading, NSView(), seeAll])
-        header.alignment = .centerY
+        header.alignment = .firstBaseline
         addArrangedSubview(header)
         header.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
-        setCustomSpacing(6, after: header)
+        setCustomSpacing(8, after: header)
+
+        emptyLabel.font = FontSupport.system(size: 12, weight: .regular)
+        emptyLabel.textColor = Theme.textTertiary
+        emptyLabel.lineBreakMode = .byWordWrapping
+        emptyLabel.maximumNumberOfLines = 3
+        emptyLabel.isHidden = true
+        addArrangedSubview(emptyLabel)
+        emptyLabel.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func showAll() { onSeeAll?() }
 
-    func update(items: [HomeRankItem], limit: Int, covers: CoverLibrary?) {
+    func update(items: [HomeRankItem], limit: Int, covers: CoverLibrary?, emptyMessage: String? = nil) {
         seeAll.isHidden = items.count <= limit
         let visible = Array(items.prefix(max(0, limit)))
+        if let emptyMessage, visible.isEmpty {
+            emptyLabel.stringValue = emptyMessage
+            emptyLabel.isHidden = false
+        } else {
+            emptyLabel.isHidden = true
+        }
         guard visibleItems != visible else { return }
         visibleItems = visible
-        for row in arrangedSubviews.dropFirst() {
+        // Keep header (0) and emptyLabel (1).
+        for row in arrangedSubviews.dropFirst(2) {
             removeArrangedSubview(row)
             row.removeFromSuperview()
         }
         for item in visible {
-            let row = HomeRankButton(rank: item.rank, item: item, covers: covers)
+            let row = HomeRankButton(rank: item.rank, item: item, artworkStyle: artworkStyle, covers: covers)
             row.target = self
             row.action = #selector(selectRow(_:))
             addArrangedSubview(row)
@@ -57,10 +81,15 @@ final class HomeRankingColumn: NSStackView {
 
 private final class HomeRankButton: NSButton {
     let route: MusicRoute
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
 
-    init(rank: Int, item: HomeRankItem, covers: CoverLibrary?) {
+    init(rank: Int, item: HomeRankItem, artworkStyle: AlbumArtView.CornerStyle, covers: CoverLibrary?) {
         route = item.route
         super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
         title = ""
         isBordered = false
         focusRingType = .exterior
@@ -70,25 +99,30 @@ private final class HomeRankButton: NSButton {
         setAccessibilityLabel(summary)
 
         let number = NSTextField(labelWithString: String(rank))
-        number.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        number.textColor = .secondaryLabelColor
+        number.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        number.textColor = Theme.textTertiary
         number.alignment = .right
-        let art: NSView
+
+        let cover = AlbumArtView(cornerStyle: artworkStyle)
         if let song = item.song {
-            let cover = AlbumArtView(cornerStyle: .rounded(radius: 5))
             cover.display(using: covers, id: song.id, title: song.title, artist: song.displayArtist)
-            art = cover
+            cover.accessibilityText = artworkStyle == .circular
+                ? "Portrait artwork for \(item.title)"
+                : "Cover artwork for \(item.title)"
         } else {
-            let avatar = ArtistMonogramAvatarView()
-            avatar.configure(artistName: item.title)
-            art = avatar
+            cover.display(using: covers, artist: item.title)
+            cover.accessibilityText = artworkStyle == .circular
+                ? "Portrait for \(item.title)"
+                : "Artwork for \(item.title)"
         }
+
         let labels = NSStackView()
         labels.orientation = .vertical
         labels.alignment = .leading
-        labels.spacing = 0
-        labels.setHuggingPriority(.init(100), for: .horizontal)
+        labels.spacing = 1
+        labels.setHuggingPriority(.defaultLow, for: .horizontal)
         labels.setClippingResistancePriority(.defaultLow, for: .horizontal)
+
         func addLabel(_ text: String, font: NSFont, color: NSColor) {
             let field = NSTextField(labelWithString: text)
             field.font = font
@@ -97,36 +131,73 @@ private final class HomeRankButton: NSButton {
             field.maximumNumberOfLines = 1
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             labels.addArrangedSubview(field)
-            field.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true
+            field.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor).isActive = true
         }
-        addLabel(item.title, font: .systemFont(ofSize: 13, weight: .medium), color: .labelColor)
+        addLabel(item.title, font: FontSupport.system(size: 13, weight: .medium), color: Theme.textPrimary)
         if let subtitle = item.subtitle, !subtitle.isEmpty {
-            addLabel(subtitle, font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+            addLabel(subtitle, font: FontSupport.system(size: 11.5, weight: .regular), color: Theme.textSecondary)
         }
+
         let value = NSTextField(labelWithString: item.value)
-        value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        value.font = FontSupport.monospacedDigit(size: 12, weight: .medium)
+        value.textColor = Theme.textSecondary
         value.alignment = .right
         value.setContentHuggingPriority(.required, for: .horizontal)
         value.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for view in [number, art, labels, value] {
+
+        for view in [number, cover, labels, value] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
             view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
         }
+
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 40),
-            number.leadingAnchor.constraint(equalTo: leadingAnchor),
-            number.widthAnchor.constraint(equalToConstant: 23),
-            art.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 7),
-            art.widthAnchor.constraint(equalToConstant: 30),
-            art.heightAnchor.constraint(equalToConstant: 30),
-            labels.leadingAnchor.constraint(equalTo: art.trailingAnchor, constant: 7),
-            labels.trailingAnchor.constraint(equalTo: value.leadingAnchor, constant: -7),
+            heightAnchor.constraint(equalToConstant: 49),
+
+            number.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            number.widthAnchor.constraint(equalToConstant: 18),
+
+            cover.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 8),
+            cover.widthAnchor.constraint(equalToConstant: 40),
+            cover.heightAnchor.constraint(equalToConstant: 40),
+
+            labels.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 10),
+            labels.trailingAnchor.constraint(lessThanOrEqualTo: value.leadingAnchor, constant: -10),
+
+            // Keep metric tightly beside text rather than stranded far away on wide columns.
+            value.leadingAnchor.constraint(greaterThanOrEqualTo: labels.trailingAnchor, constant: 10),
             value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        needsDisplay = true
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         super.hitTest(point) == nil ? nil : self
@@ -134,8 +205,11 @@ private final class HomeRankButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         if isHighlighted {
-            NSColor.controlAccentColor.withAlphaComponent(0.15).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+            Theme.raspberryTint.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        } else if isHovered {
+            Theme.surfaceHover.withAlphaComponent(0.75).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
         }
     }
 }
