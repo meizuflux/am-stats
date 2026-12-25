@@ -328,7 +328,7 @@ final class DayDetailTests: XCTestCase {
     // MARK: - Rapid switches, Replay containment, Statistics caching
 
     @MainActor
-    func testRapidSwitchesReplayContainmentAndStatisticsCaching() throws {
+    func testRapidSwitchesReplayContainmentAndStatisticsCaching() async throws {
         let dir = try InsightTestSupport.makeDirectory()
         let statsData = try JSONEncoder().encode(StatisticsTestSupport.archive())
         try statsData.write(to: dir.appendingPathComponent(StatisticsArchive.fileName), options: .atomic)
@@ -349,6 +349,9 @@ final class DayDetailTests: XCTestCase {
 
         // Replay strictly contained inside sidebar pane when expanded AND collapsed.
         controller.navigation.select(.replay)
+        content.layoutSubtreeIfNeeded()
+        let replayReady = await InsightTestSupport.waitUntil { controller.replayView != nil }
+        XCTAssertTrue(replayReady, "Replay did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         let replay = try XCTUnwrap(controller.replayView)
         let replayHost = try XCTUnwrap(replay.superview)

@@ -5,6 +5,36 @@ import XCTest
 enum InsightTestSupport {
     static let through = "2024-03-15"
 
+    @MainActor
+    static func waitUntil(
+        timeoutNanoseconds: UInt64 = 5_000_000_000,
+        _ condition: @MainActor () -> Bool
+    ) async -> Bool {
+        let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
+        while !condition() {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline, !Task.isCancelled else { break }
+            try? await Task.sleep(nanoseconds: min(10_000_000, deadline - now))
+        }
+        return condition()
+    }
+
+    @MainActor
+    static func isSectionReady(_ section: HistorySection, in controller: DashboardWindowController) -> Bool {
+        guard controller.currentSection == section else { return false }
+        switch section {
+        case .eras: return controller.erasView != nil
+        case .insights:
+            guard let view = controller.insightsView else { return false }
+            return view.missingStateView == nil && !controller.insightsNeedsRetry
+        case .replay: return controller.replayView != nil
+        case .statistics: return controller.statisticsView != nil
+        case .songs: return controller.songsView?.explorer.archive != nil
+        case .discovery: return controller.discoveryView != nil
+        case .overview, .years, .library, .artists, .albums: return true
+        }
+    }
+
     static var dashboardFixtureURL: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

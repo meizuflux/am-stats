@@ -264,6 +264,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     var sectionPreloadTask: Task<Void, Never>?
     var sectionPreloadGeneration: UInt64 = 0
+    var loadingSections: Set<HistorySection> = []
+    var sectionLoadTasks: [HistorySection: Task<Void, Never>] = [:]
+    var sectionLoadGenerations: [HistorySection: UInt64] = [:]
+    var pendingFocusSection: HistorySection?
+    weak var pendingFocusBaseline: NSResponder?
+    var pendingFocusGeneration: UInt64 = 0
+    var pendingFocusSourcePath: String?
+    var insightsNeedsRetry = false
     var discoveryLoadTask: Task<Void, Never>?
     var discoveryLoadGeneration: UInt64 = 0
     var discoveryLoadState: DiscoveryLoadState = .idle
@@ -579,6 +587,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         topographyLoadTask?.cancel()
         dayArchiveLoadTask?.cancel()
         sectionPreloadTask?.cancel()
+        sectionLoadTasks.values.forEach { $0.cancel() }
         discoveryLoadTask?.cancel()
         statisticsPreloadTask?.cancel()
         artworkCatalogTask?.cancel()
@@ -936,6 +945,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         sectionPreloadTask?.cancel()
         sectionPreloadTask = nil
         sectionPreloadGeneration &+= 1
+        cancelSectionLoads()
         discoveryLoadTask?.cancel()
         discoveryLoadTask = nil
         discoveryLoadGeneration &+= 1
@@ -946,6 +956,21 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         usesSynchronousDayArchive = true
         usesSynchronousStatisticsCapture = true
         sectionLoader.resetPreloadedStatisticsAndSongs()
+        sectionLoader.invalidateErasAndReplay()
+        // Drop cached Eras/Insights/Replay state and detach their views so
+        // invalidated in-flight loads cannot remount stale content.
+        erasView = nil
+        insightsView = nil
+        insightsNeedsRetry = false
+        replayView = nil
+        activeReplayInitialPeriod = nil
+        pendingReplayPeriod = nil
+        for host in [erasHost, insightsHost, replayHost] {
+            if let host, let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
+                NSLayoutConstraint.deactivate(constraints)
+            }
+            for view in host?.subviews ?? [] { view.removeFromSuperview() }
+        }
         // Rebuild lazily loaded views so they pick up synchronous archives.
         if let stats = statisticsView {
             if let host = statisticsHost,

@@ -159,17 +159,35 @@ struct ListeningInsight: Codable, Sendable {
 }
 
 extension ReplayArchive {
-    /// True when `insights.json` exists beside the dashboard, decodes as
-    /// schema version 1, and matches the Replay archive's through date.
-    /// Distinguishes a valid empty insights file ("no ranked insights yet")
-    /// from corrupt/unreadable JSON.
-    static func insightsFileIsReadable(beside path: String?, matchingThrough through: String) -> Bool {
-        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return false }
+    struct InsightsLoad: Sendable {
+        let insights: [ListeningInsight]
+        let isReadable: Bool
+    }
+
+    /// Reads and decodes `insights.json` once. `isReadable` is true for a valid
+    /// archive with zero matching insights; missing, malformed, wrong-schema,
+    /// or mismatched files are unreadable.
+    func loadInsights(beside path: String?) -> InsightsLoad {
+        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else {
+            return InsightsLoad(insights: [], isReadable: false)
+        }
         let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("insights.json")
         guard let data = try? Data(contentsOf: file),
-              let archive = try? JSONDecoder().decode(InsightArchive.self, from: data) else { return false }
-        return archive.schemaVersion == 1 && archive.through == through
-            && HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path)
+              let archive = try? JSONDecoder().decode(InsightArchive.self, from: data),
+              archive.schemaVersion == 1, archive.through == through,
+              HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path) else {
+            return InsightsLoad(insights: [], isReadable: false)
+        }
+        let keys = Set(periods.map(\.key))
+        let insights = archive.insights.filter { item in
+            keys.contains(item.period) &&
+                item.score.isFinite &&
+                HandoffContract.isCleanText(item.id) &&
+                HandoffContract.isCleanText(item.title) &&
+                HandoffContract.isCleanText(item.detail) &&
+                HandoffContract.isCleanText(item.evidence)
+        }.sorted { $0.score > $1.score }
+        return InsightsLoad(insights: insights, isReadable: true)
     }
 
     static func load(beside path: String?) -> Self? {
@@ -251,20 +269,6 @@ extension ReplayArchive {
     }
 
     func insights(beside path: String?) -> [ListeningInsight] {
-        guard let path else { return [] }
-        let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("insights.json")
-        guard let data = try? Data(contentsOf: file),
-              let archive = try? JSONDecoder().decode(InsightArchive.self, from: data),
-              archive.schemaVersion == 1, archive.through == through,
-              HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path) else { return [] }
-        let keys = Set(periods.map(\.key))
-        return archive.insights.filter { item in
-            keys.contains(item.period) &&
-                item.score.isFinite &&
-                HandoffContract.isCleanText(item.id) &&
-                HandoffContract.isCleanText(item.title) &&
-                HandoffContract.isCleanText(item.detail) &&
-                HandoffContract.isCleanText(item.evidence)
-        }.sorted { $0.score > $1.score }
+        loadInsights(beside: path).insights
     }
 }

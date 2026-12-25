@@ -50,7 +50,7 @@ final class PeriodTests: XCTestCase {
     }
 
     @MainActor
-    func testEraNavigation() throws {
+    func testEraNavigation() async throws {
         _ = NSApplication.shared
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -74,6 +74,9 @@ final class PeriodTests: XCTestCase {
         let nav = try XCTUnwrap(content.subviews.compactMap { $0 as? HistoryNavigation }.first)
         nav.select(.eras)
         content.layoutSubtreeIfNeeded()
+        let erasReady = await InsightTestSupport.waitUntil { controller.erasView != nil }
+        XCTAssertTrue(erasReady, "Eras did not become ready before timeout")
+        content.layoutSubtreeIfNeeded()
         let erasView = try XCTUnwrap(controller.erasView)
         XCTAssertEqual(erasView.report.eras.count, 2)
         XCTAssertEqual(erasView.selectedIndex, 1)
@@ -95,7 +98,7 @@ final class PeriodTests: XCTestCase {
     }
 
     @MainActor
-    func testEraBackRestoresOverviewContextAndClearsEra() throws {
+    func testEraBackRestoresOverviewContextAndClearsEra() async throws {
         _ = NSApplication.shared
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -120,6 +123,9 @@ final class PeriodTests: XCTestCase {
         let artist = try XCTUnwrap(store.snapshot.rankedArtists.first)
         controller.toggleArtist(index: artist.index)
         controller.navigation.select(.eras)
+        content.layoutSubtreeIfNeeded()
+        let erasReady = await InsightTestSupport.waitUntil { controller.erasView != nil }
+        XCTAssertTrue(erasReady, "Eras did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         let erasView = try XCTUnwrap(controller.erasView)
         erasView.selectEra(at: 0, animated: false, notify: true)

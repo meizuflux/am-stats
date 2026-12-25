@@ -1173,7 +1173,7 @@ final class EraViewTests: XCTestCase {
     // MARK: - Dashboard integration
 
     @MainActor
-    func testErasSidebarHighlightFocusAndCachedRevisit() throws {
+    func testErasSidebarHighlightFocusAndCachedRevisit() async throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1196,6 +1196,9 @@ final class EraViewTests: XCTestCase {
         let nav = controller.navigation
 
         nav.select(.eras)
+        content.layoutSubtreeIfNeeded()
+        let erasReady = await InsightTestSupport.waitUntil { controller.erasView != nil }
+        XCTAssertTrue(erasReady, "Eras did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         let eras = try XCTUnwrap(controller.erasView)
         XCTAssertEqual(eras.report.eras.count, 2)
@@ -1226,7 +1229,7 @@ final class EraViewTests: XCTestCase {
     }
 
     @MainActor
-    func testErasSelectionAndSidebarTogglePreserveWindowFrameAndFitOfferedWidth() throws {
+    func testErasSelectionAndSidebarTogglePreserveWindowFrameAndFitOfferedWidth() async throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1252,6 +1255,9 @@ final class EraViewTests: XCTestCase {
             XCTAssertEqual(baseline.width, width, accuracy: 0.5)
 
             nav.select(.eras)
+            content.layoutSubtreeIfNeeded()
+            let erasReady = await InsightTestSupport.waitUntil { controller.erasView != nil }
+            XCTAssertTrue(erasReady, "Eras did not become ready before timeout")
             content.layoutSubtreeIfNeeded()
             let eras = try XCTUnwrap(controller.erasView)
             XCTAssertEqual(controller.currentSection, .eras)
@@ -1290,6 +1296,16 @@ final class EraViewTests: XCTestCase {
             for section in [HistorySection.overview, .years, .insights, .replay, .statistics, .discovery, .eras] {
                 nav.select(section)
                 content.layoutSubtreeIfNeeded()
+                if [.eras, .insights, .replay].contains(section) {
+                    let ready: Bool
+                    switch section {
+                    case .eras: ready = await InsightTestSupport.waitUntil { controller.erasView != nil }
+                    case .insights: ready = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+                    default: ready = await InsightTestSupport.waitUntil { controller.replayView != nil }
+                    }
+                    XCTAssertTrue(ready, "\(section) did not become ready before timeout")
+                    content.layoutSubtreeIfNeeded()
+                }
                 XCTAssertEqual(window.frame.width, baseline.width, accuracy: 0.5, "Section \(section) changed window width at \(width)")
                 XCTAssertEqual(window.frame.origin.x, baseline.origin.x, accuracy: 0.5)
                 XCTAssertEqual(window.frame.origin.y, baseline.origin.y, accuracy: 0.5)

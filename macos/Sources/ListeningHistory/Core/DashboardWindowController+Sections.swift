@@ -59,16 +59,16 @@ extension DashboardWindowController {
         sectionPreloadTask = Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(nanoseconds: 600_000_000)
             guard !Task.isCancelled else { return }
-            let eras = ListeningErasReport.load(beside: sourcePath, expectedRecordedMilliseconds: expectedTotal)
+            _ = await loader.loadErasReport(
+                sourcePath: sourcePath,
+                expectedRecordedMilliseconds: expectedTotal
+            )
             guard !Task.isCancelled else { return }
-            let replay = ReplayArchive.load(beside: sourcePath)
-            guard !Task.isCancelled else { return }
-            let insights = replay?.insights(beside: sourcePath) ?? []
+            _ = await loader.loadReplaySources(sourcePath: sourcePath)
             guard !Task.isCancelled else { return }
             let shouldLoadDiscovery = await MainActor.run {
                 guard let self, self.sectionPreloadGeneration == preloadGeneration,
                       !self.usesSynchronousStatisticsCapture else { return false }
-                self.sectionLoader.recordPreloaded(eras: eras, replay: replay, insights: insights)
                 return true
             }
             guard shouldLoadDiscovery, !Task.isCancelled else { return }
@@ -148,6 +148,7 @@ extension DashboardWindowController {
     func show(section: HistorySection) {
         let previousSection = currentSection
         let sectionChanged = previousSection != section
+        clearPendingSectionFocus()
         if section != .songs { pendingSongsAction = nil }
         if musicDetailCoordinator.isVisible {
             musicDetailCoordinator.dismiss(restoreFocus: false)
@@ -188,6 +189,8 @@ extension DashboardWindowController {
             if sectionChanged { reveal(erasHost) } else { Motion.settle(erasHost) }
             if let timeline = erasView?.timeline {
                 window?.makeFirstResponder(timeline)
+            } else if loadingSections.contains(.eras) {
+                recordPendingSectionFocus(for: .eras)
             }
         case .insights:
             loadInsightsView()
@@ -197,6 +200,8 @@ extension DashboardWindowController {
             if sectionChanged { reveal(replayHost) } else { Motion.settle(replayHost) }
             if let replay = replayView as? ReplayView {
                 window?.makeFirstResponder(replay)
+            } else if loadingSections.contains(.replay) {
+                recordPendingSectionFocus(for: .replay)
             }
         case .statistics:
             loadStatisticsView()
@@ -290,11 +295,109 @@ extension DashboardWindowController {
         )
     }
 
+    private func clearPendingSectionFocus() {
+        pendingFocusSection = nil; pendingFocusBaseline = nil; pendingFocusSourcePath = nil
+    }
+    private func recordPendingSectionFocus(for section: HistorySection) {
+        pendingFocusSection = section
+        pendingFocusBaseline = window?.firstResponder
+        pendingFocusSourcePath = store.sourcePath
+        pendingFocusGeneration = sectionLoadGenerations[section, default: 0]
+    }
+    private func applyPendingSectionFocus(to target: NSView, section: HistorySection) {
+        guard pendingFocusSection == section else { return }
+        let baseline = pendingFocusBaseline === window ? nil : pendingFocusBaseline
+        let sourcePath = pendingFocusSourcePath, generation = pendingFocusGeneration
+        clearPendingSectionFocus()
+        guard currentSection == section, let window, store.sourcePath == sourcePath,
+              generation == sectionLoadGenerations[section, default: 0] else { return }
+        let current = window.firstResponder === window ? nil : window.firstResponder
+        if window.firstResponder === target { return }
+        guard current === baseline else { return }
+        window.makeFirstResponder(target)
+    }
+    func cancelSectionLoads() {
+        clearPendingSectionFocus()
+        for section in [HistorySection.eras, .replay, .insights] {
+            sectionLoadGenerations[section, default: 0] &+= 1
+            sectionLoadTasks.removeValue(forKey: section)?.cancel(); loadingSections.remove(section)
+        }
+    }
+    private func startSectionLoad<Value>(_ section: HistorySection, host: NSView, title: String, sourcePath: String?,
+        fetch: @escaping @MainActor () async -> Value, mount: @escaping @MainActor (Value) -> Void) {
+        cancelSectionLoads()
+        let generation = sectionLoadGenerations[section, default: 0]
+        loadingSections.insert(section); showSectionLoadingState(in: host, title: title)
+        sectionLoadTasks[section] = Task { @MainActor [weak self] in
+            let value = await fetch()
+            guard !Task.isCancelled, let self, self.sectionLoadGenerations[section] == generation else { return }
+            self.sectionLoadTasks.removeValue(forKey: section); self.loadingSections.remove(section)
+            guard self.currentSection == section, self.store.sourcePath == sourcePath,
+                  !self.usesSynchronousStatisticsCapture else { return }
+            mount(value)
+        }
+    }
+    private func mountErasView(_ loaded: ListeningErasReport?, siblingUnreadable: Bool, needsRetry: Bool, host: NSView) {
+        for view in host.subviews { view.removeFromSuperview() }
+        let report = loaded ?? ListeningErasReport(eras: [], gaps: [], suppressedBlocks: [],
+            observedWeeks: nil, supportedWeeks: nil, unsupportedWeeks: nil)
+        let view = ListeningErasView(report: report, siblingUnreadable: siblingUnreadable)
+        view.onSelectEra = { [weak self] era in
+            guard let self, let period = self.makeEraPeriod(for: era) else { return }
+            self.store.selectPeriod(period); self.render(self.store.snapshot)
+        }
+        pin(view, to: host); erasView = needsRetry ? nil : view
+        applyPendingSectionFocus(to: view.timeline, section: .eras)
+    }
+    private func mountInsightsView(_ load: ErasReplayCache.ReplayLoad, needsRetry: Bool, host: NSView) {
+        for view in host.subviews { view.removeFromSuperview() }
+        let view = InsightsView(
+            archive: load.archive,
+            insights: load.insights,
+            sourcePath: store.sourcePath,
+            insightsReadable: load.insightsReadable
+        )
+        view.onOpenReplay = { [weak self] key in self?.openReplay(period: key) }
+        pin(view, to: host); insightsView = view; insightsNeedsRetry = needsRetry
+    }
+    private func mountReplayView(_ archive: ReplayArchive, insights: [ListeningInsight], initial: String?, needsRetry: Bool, host: NSView) {
+        for view in host.subviews { view.removeFromSuperview() }
+        let view = ReplayView(archive: archive, insights: insights, initialPeriod: initial, sourcePath: store.sourcePath)
+        view.reduceMotionOverride = AppSettings.shared.replayReduceMotionOverride
+        pin(view, to: host); replayView = needsRetry ? nil : view; activeReplayInitialPeriod = initial
+        applyPendingSectionFocus(to: view, section: .replay)
+    }
+    private func mountReplayMissingState(sourcePath: String?, host: NSView) {
+        if pendingFocusSection == .replay { clearPendingSectionFocus() }
+        for view in host.subviews { view.removeFromSuperview() }
+        let unreadable = HandoffContract.siblingExists("replay.json", beside: sourcePath)
+        let title = unreadable ? "Replay archive could not be read" : "Replay archive not found"
+        let message = unreadable
+            ? "replay.json beside dashboard.json could not be read as schema version 1. Rebuild the archive from the repository root:"
+            : "Build the historical Replay archive beside dashboard.json. Run this from the repository root:"
+        pin(InsightMissingStateView(title: title, message: message, symbolName: "play.circle", style: .ink), to: host)
+        replayView = nil; activeReplayInitialPeriod = nil
+    }
     func loadErasView() {
         guard let host = erasHost else { return }
         if let existing = erasView, existing.superview === host { return }
-        for view in host.subviews { view.removeFromSuperview() }
         let expected = store.computeTotalMilliseconds(for: .allTime)
+        if !usesSynchronousStatisticsCapture {
+            let sourcePath = store.sourcePath
+            if let cached = sectionLoader.cachedErasReport(sourcePath: sourcePath, expectedRecordedMilliseconds: expected) {
+                cancelSectionLoads(); mountErasView(cached, siblingUnreadable: false, needsRetry: false, host: host); return
+            }
+            guard sectionLoadTasks[.eras] == nil else { return }
+            erasView = nil
+            startSectionLoad(.eras, host: host, title: "Loading Listening eras…", sourcePath: sourcePath, fetch: { [loader = sectionLoader] in
+                await loader.loadErasReport(sourcePath: sourcePath, expectedRecordedMilliseconds: expected)
+            }, mount: { [weak self] report in
+                self?.mountErasView(report, siblingUnreadable: report == nil && HandoffContract.siblingExists("eras.json", beside: sourcePath), needsRetry: report == nil, host: host)
+            })
+            return
+        }
+        cancelSectionLoads()
+        for view in host.subviews { view.removeFromSuperview() }
         let cachedErasReport = sectionLoader.erasReport(
             sourcePath: store.sourcePath,
             expectedRecordedMilliseconds: expected
@@ -323,10 +426,32 @@ extension DashboardWindowController {
     func loadInsightsView() {
         guard let host = insightsHost else { return }
         // Reuse the cached InsightsView so its selected period survives section switches.
-        if let existing = insightsView, existing.superview === host { return }
+        if let existing = insightsView, existing.superview === host, !insightsNeedsRetry { return }
+        if !usesSynchronousStatisticsCapture {
+            let sourcePath = store.sourcePath
+            if let cached = sectionLoader.cachedReplayLoad(sourcePath: sourcePath) {
+                cancelSectionLoads(); mountInsightsView(cached, needsRetry: false, host: host); return
+            }
+            guard sectionLoadTasks[.insights] == nil else { return }
+            insightsView = nil; insightsNeedsRetry = false
+            startSectionLoad(.insights, host: host, title: "Loading Insights…", sourcePath: sourcePath, fetch: { [loader = sectionLoader] in
+                await loader.loadReplayLoad(sourcePath: sourcePath)
+            }, mount: { [weak self] result in
+                guard let self else { return }
+                let full = self.sectionLoader.cachedReplayLoad(sourcePath: sourcePath) != nil
+                self.mountInsightsView(result, needsRetry: !full, host: host)
+            })
+            return
+        }
+        cancelSectionLoads(); insightsNeedsRetry = false
         for view in host.subviews { view.removeFromSuperview() }
-        let (archive, insights) = replaySources()
-        let view = InsightsView(archive: archive, insights: insights, sourcePath: store.sourcePath)
+        let load = sectionLoader.replayLoad(sourcePath: store.sourcePath)
+        let view = InsightsView(
+            archive: load.archive,
+            insights: load.insights,
+            sourcePath: store.sourcePath,
+            insightsReadable: load.insightsReadable
+        )
         view.onOpenReplay = { [weak self] key in
             self?.openReplay(period: key)
         }
@@ -354,7 +479,29 @@ extension DashboardWindowController {
             existing.layoutSubtreeIfNeeded()
             return
         }
-
+        if !usesSynchronousStatisticsCapture {
+            let sourcePath = store.sourcePath
+            if let cached = sectionLoader.cachedReplaySources(sourcePath: sourcePath), let archive = cached.0 {
+                cancelSectionLoads()
+                let initial = requested.flatMap { key in archive.periods.contains(where: { $0.key == key }) ? key : nil }
+                mountReplayView(archive, insights: cached.1, initial: initial, needsRetry: false, host: host); return
+            }
+            if sectionLoadTasks[.replay] != nil { pendingReplayPeriod = requested ?? pendingReplayPeriod; return }
+            replayView = nil; activeReplayInitialPeriod = nil
+            startSectionLoad(.replay, host: host, title: "Loading Replay…", sourcePath: sourcePath, fetch: { [loader = sectionLoader] in
+                await loader.loadReplaySources(sourcePath: sourcePath)
+            }, mount: { [weak self] result in
+                guard let self else { return }
+                let latest = self.pendingReplayPeriod ?? requested
+                self.pendingReplayPeriod = nil; self.replayView = nil; self.activeReplayInitialPeriod = nil
+                guard let archive = result.0 else { self.mountReplayMissingState(sourcePath: sourcePath, host: host); return }
+                let initial = latest.flatMap { key in archive.periods.contains(where: { $0.key == key }) ? key : nil }
+                let full = self.sectionLoader.cachedReplaySources(sourcePath: sourcePath) != nil
+                self.mountReplayView(archive, insights: result.1, initial: initial, needsRetry: !full, host: host)
+            })
+            return
+        }
+        cancelSectionLoads()
         for view in host.subviews { view.removeFromSuperview() }
         replayView = nil
         activeReplayInitialPeriod = nil
@@ -506,11 +653,14 @@ extension DashboardWindowController {
     }
 
     func showDiscoveryLoadingState(in host: NSView) {
+        showSectionLoadingState(in: host, title: "Loading Discovery…")
+    }
+    private func showSectionLoadingState(in host: NSView, title: String) {
         for view in host.subviews { view.removeFromSuperview() }
-        let label = NSTextField(labelWithString: "Loading Discovery…")
+        let label = NSTextField(labelWithString: title)
         label.font = FontSupport.system(size: 13, weight: .medium)
         label.textColor = Theme.textSecondary
-        label.setAccessibilityLabel("Loading Discovery")
+        label.setAccessibilityLabel(title)
         label.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(label)
         NSLayoutConstraint.activate([
