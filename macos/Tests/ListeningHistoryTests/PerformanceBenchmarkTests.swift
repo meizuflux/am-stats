@@ -38,6 +38,36 @@ final class PerformanceBenchmarkTests: XCTestCase {
         return med
     }
 
+    @discardableResult
+    private func measureAsync(
+        _ name: String,
+        trials: Int = 3,
+        _ body: @MainActor () async -> Bool
+    ) async -> Double {
+        var values: [Double] = []
+        for _ in 0..<max(1, trials) {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let ready = await body()
+            let end = DispatchTime.now().uptimeNanoseconds
+            XCTAssertTrue(ready, "\(name) did not become ready before benchmark timeout")
+            values.append(Double(end - start) / 1_000_000)
+        }
+        let med = Self.median(values)
+        let detail = String(format: "%.2f", med)
+        print("BENCH \(name)\t\(detail) ms\t[\(values.map { String(format: "%.2f", $0) }.joined(separator: ", "))]")
+        return med
+    }
+
+    private func isMountedDiscoveryReady(_ controller: DashboardWindowController) -> Bool {
+        guard let view = controller.discoveryView else { return false }
+        return controller.currentSection == .discovery
+            && controller.discoveryLoadState == .loaded
+            && view.superview != nil
+            && view.window === controller.window
+            && view.archive != nil
+            && view.missingStateView == nil
+    }
+
     private func makeFixture() throws -> Fixture {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("perf-bench-\(UUID().uuidString)", isDirectory: true)
@@ -378,7 +408,7 @@ final class PerformanceBenchmarkTests: XCTestCase {
             ("overview", .overview), ("years", .years), ("eras", .eras), ("insights", .insights),
             ("replay", .replay), ("statistics", .statistics), ("discovery", .discovery)
         ]
-        for (name, section) in sections where section != .overview {
+        for (name, section) in sections where section != .overview && section != .discovery {
             measure("cold_section_\(name)", trials: 2) {
                 let controller = makeController()
                 controller.navigation.select(section)
@@ -386,6 +416,19 @@ final class PerformanceBenchmarkTests: XCTestCase {
                 controller.window?.displayIfNeeded()
                 controller.window?.close()
             }
+        }
+        await measureAsync("cold_section_discovery", trials: 2) {
+            let controller = makeController()
+            controller.navigation.select(.discovery)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            controller.window?.displayIfNeeded()
+            let ready = await waitUntil { self.isMountedDiscoveryReady(controller) }
+            if ready {
+                controller.window?.contentView?.layoutSubtreeIfNeeded()
+                controller.window?.displayIfNeeded()
+            }
+            controller.window?.close()
+            return ready
         }
 
         // Warm section switches on one controller (after first visits).
@@ -396,7 +439,13 @@ final class PerformanceBenchmarkTests: XCTestCase {
             controller.window?.contentView?.layoutSubtreeIfNeeded()
             controller.window?.displayIfNeeded()
         }
-        for (name, section) in sections where section != .overview {
+        let discoveryWarmed = await waitUntil { self.isMountedDiscoveryReady(controller) }
+        XCTAssertTrue(discoveryWarmed, "Discovery did not become ready during first visit")
+        if discoveryWarmed {
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            controller.window?.displayIfNeeded()
+        }
+        for (name, section) in sections where section != .overview && section != .discovery {
             measure("warm_section_\(name)", trials: 3) {
                 controller.navigation.select(.overview)
                 controller.window?.contentView?.layoutSubtreeIfNeeded()
@@ -404,6 +453,19 @@ final class PerformanceBenchmarkTests: XCTestCase {
                 controller.window?.contentView?.layoutSubtreeIfNeeded()
                 controller.window?.displayIfNeeded()
             }
+        }
+        await measureAsync("warm_section_discovery", trials: 3) {
+            controller.navigation.select(.overview)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            controller.navigation.select(.discovery)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            controller.window?.displayIfNeeded()
+            let ready = await waitUntil { self.isMountedDiscoveryReady(controller) }
+            if ready {
+                controller.window?.contentView?.layoutSubtreeIfNeeded()
+                controller.window?.displayIfNeeded()
+            }
+            return ready
         }
 
         // Overview range switches and filters.
