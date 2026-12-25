@@ -7,16 +7,16 @@ private enum ExplorerTone {
     static let secondaryInk = InsightPalette.secondaryInk
     static var hairline: NSColor { InsightPalette.hairline }
     static let detailSurface = InsightPalette.surfaceMuted
-    static let listSurface = NSColor(hex: 0x1A1A20)
+    static let listSurface = Theme.sidebar
     static let rowHover = InsightPalette.surfaceHover
     static let inactiveSelection = NSColor(hex: 0x2B2B34)
-    static let barTrack = NSColor(hex: 0x30303A)
+    static let barTrack = Theme.meterTrack
     static let barPeak = InsightPalette.violet
-    static let barNormal = NSColor(hex: 0x9C8CFF, alpha: 0.75)
+    static let barNormal = Theme.barMuted
     static let peakPill = InsightPalette.violetSoft
-    static let neutralPill = NSColor(hex: 0x2C2C35)
-    static let successText = NSColor(hex: 0x7BD69F)
-    static let successFill = NSColor(hex: 0x1C3226)
+    static let neutralPill = Theme.borderSubtle
+    static let successText = Theme.successText
+    static let successFill = Theme.successFill
 }
 
 // MARK: - Table cells

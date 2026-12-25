@@ -10,7 +10,7 @@ private enum StatisticsTone {
     static let rowHover = InsightPalette.surfaceHover
     static let barTrack = InsightPalette.surfaceMuted
     static let barTop = InsightPalette.violet
-    static let barOther = NSColor(hex: 0x9C8CFF, alpha: 0.75)
+    static let barOther = Theme.barMuted
     static let barSkips = NSColor(hex: 0xE09A82, alpha: 0.75)
     static let barSkipsTop = NSColor(hex: 0xD98A6A)
 }

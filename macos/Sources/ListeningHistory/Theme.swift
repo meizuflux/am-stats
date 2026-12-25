@@ -78,6 +78,12 @@ enum Theme {
     static let hairline = NSColor(hex: 0x30303A)
     static let axisBaseline = NSColor(hex: 0x44444F)
 
+    // Shared neutral and semantic tokens
+    static let meterTrack = hairline
+    static let barMuted = NSColor(hex: 0x9C8CFF, alpha: 0.75)
+    static let successText = NSColor(hex: 0x7BD69F)
+    static let successFill = NSColor(hex: 0x1C3226)
+
     // Shell materials and control surfaces
     static let sidebarGlassTint = NSColor(hex: 0x2C2C31, alpha: 0.55)
     static let sidebarGlassSelected = NSColor(hex: 0x3B3366, alpha: 0.88)
@@ -209,6 +215,26 @@ extension NSColor {
         let g = CGFloat((hex >> 8) & 0xFF) / 255.0
         let b = CGFloat(hex & 0xFF) / 255.0
         self.init(srgbRed: r, green: g, blue: b, alpha: alpha)
+    }
+}
+
+enum Typography {
+    static func system(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
+        NSFont.systemFont(ofSize: size, weight: weight)
+    }
+
+    static func digits(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
+        NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+    }
+
+    /// Editorial serif display face with fallback to the system font.
+    static func display(_ size: CGFloat, _ weight: NSFont.Weight = .semibold) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        if let descriptor = base.fontDescriptor.withDesign(.serif),
+           let font = NSFont(descriptor: descriptor, size: size) {
+            return font
+        }
+        return base
     }
 }
 

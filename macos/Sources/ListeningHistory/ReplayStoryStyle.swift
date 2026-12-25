@@ -7,12 +7,12 @@ import QuartzCore
 /// single iris accent. No gradients, glows or glass.
 enum ReplayPalette {
     // Paper surfaces
-    static let paper = NSColor(hex: 0x141419)
-    static let plate = NSColor(hex: 0x1C1C23)
+    static let paper = Theme.canvas
+    static let plate = Theme.surface
 
     // Ink
     static let ink = NSColor(hex: 0xF1F0EA)
-    static let secondary = NSColor(hex: 0xB6B3BF)
+    static let secondary = Theme.textSecondary
     static let tertiary = NSColor(hex: 0x8F8C9A)
 
     // Rules
@@ -52,11 +52,11 @@ enum ReplayPalette {
 
 enum ReplayType {
     static func font(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
-        .systemFont(ofSize: size, weight: weight)
+        Typography.system(size, weight)
     }
 
     static func digits(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
-        .monospacedDigitSystemFont(ofSize: size, weight: weight)
+        Typography.digits(size, weight)
     }
 
     /// Shrinks display type until the wrapped string fits the line budget, so long

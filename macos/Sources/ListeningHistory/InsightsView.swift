@@ -6,10 +6,10 @@ import QuartzCore
 private enum InsightsTone {
     static let canvas = InsightPalette.ivory
     static let surface = InsightPalette.surface
-    static let cardBorder = NSColor(hex: 0x35353E)
-    static let hairline = NSColor(hex: 0x2C2C35)
-    static let evidenceFill = NSColor(hex: 0x24242B)
-    static let comparisonFill = NSColor(hex: 0x2A2442)
+    static let cardBorder = Theme.border
+    static let hairline = Theme.borderSubtle
+    static let evidenceFill = Theme.surfaceSubtle
+    static let comparisonFill = Theme.raspberryTint
 
     static let ink = InsightPalette.graphite
     static let secondary = NSColor(hex: 0xB3B1BD)

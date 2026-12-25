@@ -26,35 +26,28 @@ final class LibraryMissingStateView: MissingStateHostView {
 
 @MainActor
 final class LibraryBarView: NSView {
-    var fraction: CGFloat = 0 {
-        didSet { needsDisplay = true }
+    private let barView = AppBarView(
+        barColor: InsightPalette.violet,
+        trackColor: InsightPalette.surfaceMuted
+    )
+
+    var fraction: CGFloat {
+        get { barView.fraction }
+        set { barView.fraction = newValue }
     }
-    var fillColor: NSColor = InsightPalette.violet {
-        didSet { needsDisplay = true }
+    var fillColor: NSColor {
+        get { barView.barColor }
+        set { barView.barColor = newValue }
     }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityElement(false)
+        barView.pin(to: self)
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let track = NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
-            InsightPalette.surfaceMuted.setFill()
-            track.fill()
-            let clamped = min(1, max(0, fraction))
-            guard clamped > 0, bounds.width > 0 else { return }
-            let width = max(bounds.height, bounds.width * clamped)
-            let fillRect = NSRect(x: 0, y: 0, width: min(bounds.width, width), height: bounds.height)
-            let fill = NSBezierPath(roundedRect: fillRect, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
-            fillColor.setFill()
-            fill.fill()
-        }
-    }
 }
 
 @MainActor
@@ -465,53 +458,43 @@ final class LibraryArtistRowView: NSView {
 @MainActor
 final class LibraryBadgeView: NSView {
     let text: String
-    let textLabel = NSTextField(labelWithString: "")
+    let textLabel: NSTextField
+    private let badgeView: AppBadgeView
 
     override var isFlipped: Bool { true }
 
-    private let isFavorite: Bool
-
     init(text: String, isFavorite: Bool) {
         self.text = text
-        self.isFavorite = isFavorite
+        let badge = AppBadgeView(
+            text: text.uppercased(),
+            textColor: isFavorite ? InsightPalette.violetDeep : InsightPalette.secondary,
+            backgroundColor: isFavorite ? InsightPalette.violetSoft : InsightPalette.surfaceMuted,
+            font: InsightType.system(9, .semibold),
+            padding: NSEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
+        )
+        badge.textLabel.lineBreakMode = .byClipping
+        badge.textLabel.alignment = .center
+        badge.translatesAutoresizingMaskIntoConstraints = true
+        badge.autoresizingMask = [.width, .height]
+        self.badgeView = badge
+        self.textLabel = badge.textLabel
         super.init(frame: .zero)
+        wantsLayer = true
+        setLayerBackground(isFavorite ? InsightPalette.violetSoft : InsightPalette.surfaceMuted)
         translatesAutoresizingMaskIntoConstraints = true
         setAccessibilityElement(false)
-        wantsLayer = true
-        layer?.cornerRadius = 5
-        layer?.cornerCurve = .continuous
-
-        textLabel.stringValue = text.uppercased()
-        textLabel.font = InsightType.system(9, .semibold)
-        textLabel.lineBreakMode = .byClipping
-        textLabel.alignment = .center
-        addSubview(textLabel)
-        applyAppearance()
-    }
-
-    private func applyAppearance() {
-        layer?.backgroundColor = (isFavorite ? InsightPalette.violetSoft : InsightPalette.surfaceMuted)
-            .cgColor
-        textLabel.textColor = isFavorite ? InsightPalette.violetDeep : InsightPalette.secondary
+        addSubview(badge)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override var intrinsicContentSize: NSSize {
-        let size = textLabel.intrinsicContentSize
-        return NSSize(width: ceil(size.width) + 12, height: ceil(size.height) + 4)
+        badgeView.intrinsicContentSize
     }
 
     override func layout() {
         super.layout()
-        layer?.cornerRadius = bounds.height / 2
-        let size = textLabel.intrinsicContentSize
-        textLabel.frame = NSRect(
-            x: (bounds.width - ceil(size.width)) / 2,
-            y: (bounds.height - ceil(size.height)) / 2,
-            width: ceil(size.width),
-            height: ceil(size.height)
-        )
+        badgeView.frame = bounds
     }
 }
 
@@ -743,62 +726,45 @@ final class LibraryKeyValueRowView: NSView {
 
 @MainActor
 final class LibraryMetricTile: NSView {
-    let captionLabel = NSTextField(labelWithString: "")
-    let valueLabel = NSTextField(labelWithString: "")
-    let detailLabel = NSTextField(labelWithString: "")
+    let captionLabel: NSTextField
+    let valueLabel: NSTextField
+    let detailLabel: NSTextField
+    private let tileView: AppMetricTileView
 
     init(caption: String, value: String, detail: String) {
+        let tile = AppMetricTileView(
+            caption: caption,
+            value: value,
+            detail: detail,
+            cornerRadius: 12,
+            backgroundColor: InsightPalette.surfaceMuted.withAlphaComponent(0.72),
+            borderColor: nil,
+            captionColor: InsightPalette.tertiary,
+            valueColor: InsightPalette.graphite,
+            detailColor: InsightPalette.secondary,
+            captionFont: InsightType.system(9.5, .semibold),
+            captionKern: 0.65,
+            valueFont: InsightType.digits(20, .semibold),
+            detailFont: InsightType.system(10.5, .regular),
+            insets: NSEdgeInsets(top: 11, left: 12, bottom: 0, right: 10),
+            labelSpacing: 3
+        )
+        tile.captionLabel.toolTip = caption
+        tile.detailLabel.toolTip = detail
+        tile.setAccessibilityElement(false)
+        tile.translatesAutoresizingMaskIntoConstraints = true
+        tile.autoresizingMask = [.width, .height]
+        self.tileView = tile
+        self.captionLabel = tile.captionLabel
+        self.valueLabel = tile.valueLabel
+        self.detailLabel = tile.detailLabel
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 12
         layer?.cornerCurve = .continuous
+        setLayerBackground(InsightPalette.surfaceMuted.withAlphaComponent(0.72))
         translatesAutoresizingMaskIntoConstraints = true
-        applyTileAppearance()
-
-        let captionText = caption.uppercased()
-        captionLabel.attributedStringValue = NSAttributedString(string: captionText, attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
-            .kern: 0.65
-        ])
-        captionLabel.lineBreakMode = .byTruncatingTail
-        captionLabel.toolTip = caption
-        captionLabel.translatesAutoresizingMaskIntoConstraints = false
-        captionLabel.setAccessibilityElement(false)
-
-        valueLabel.stringValue = value
-        valueLabel.font = InsightType.digits(20, .semibold)
-        valueLabel.textColor = InsightPalette.graphite
-        valueLabel.lineBreakMode = .byTruncatingTail
-        valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        valueLabel.setAccessibilityElement(false)
-
-        detailLabel.stringValue = detail
-        detailLabel.font = InsightType.system(10.5, .regular)
-        detailLabel.textColor = InsightPalette.secondary
-        detailLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.toolTip = detail
-        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        detailLabel.translatesAutoresizingMaskIntoConstraints = false
-        detailLabel.setAccessibilityElement(false)
-
-        addSubview(captionLabel)
-        addSubview(valueLabel)
-        addSubview(detailLabel)
-        NSLayoutConstraint.activate([
-            captionLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            captionLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            captionLabel.topAnchor.constraint(equalTo: topAnchor, constant: 11),
-
-            valueLabel.leadingAnchor.constraint(equalTo: captionLabel.leadingAnchor),
-            valueLabel.trailingAnchor.constraint(equalTo: captionLabel.trailingAnchor),
-            valueLabel.topAnchor.constraint(equalTo: captionLabel.bottomAnchor, constant: 3),
-
-            detailLabel.leadingAnchor.constraint(equalTo: captionLabel.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(equalTo: captionLabel.trailingAnchor),
-            detailLabel.topAnchor.constraint(equalTo: valueLabel.bottomAnchor, constant: 2)
-        ])
+        addSubview(tile)
 
         let summary = "\(caption): \(value), \(detail)"
         setAccessibilityElement(true)
@@ -807,13 +773,12 @@ final class LibraryMetricTile: NSView {
         toolTip = summary
     }
 
-    private func applyTileAppearance() {
-        layer?.backgroundColor = InsightPalette.surfaceMuted
-            .withAlphaComponent(0.72)
-            .cgColor
-    }
-
     required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        tileView.frame = bounds
+    }
 }
 
 /// Lays out summary tiles in six, three or two columns depending on available width.

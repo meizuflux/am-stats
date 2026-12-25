@@ -7,7 +7,7 @@ private enum DiscoveryTone {
     static let mutedInk = InsightPalette.mutedInk
     static let secondaryInk = InsightPalette.secondaryInk
     static var hairline: NSColor { InsightPalette.hairline }
-    static let meterTrack = NSColor(hex: 0x30303A)
+    static let meterTrack = Theme.meterTrack
     static let rowTint = InsightPalette.surfaceMuted
 }
 

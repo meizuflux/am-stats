@@ -10,7 +10,7 @@ enum EraPalette {
     static let paper = NSColor(hex: 0xF2F0EA)
     static let ash = NSColor(hex: 0xABA8B7)
     static let ashDim = NSColor(hex: 0x83808F)
-    static let hairline = NSColor(hex: 0x2B2A34)
+    static let hairline = Theme.borderSubtle
     static let hairlineSoft = NSColor(hex: 0x23222B)
 
     static let iris = NSColor(hex: 0xA797FF)
@@ -18,16 +18,16 @@ enum EraPalette {
     static let irisFillHover = NSColor(hex: 0x7B67F2)
     static let irisQuiet = NSColor(hex: 0x262532)
     static let irisQuietHover = NSColor(hex: 0x34314A)
-    static let irisLine = NSColor(hex: 0x4A3F78)
+    static let irisLine = Theme.raspberryBorder
 
     static let amber = NSColor(hex: 0xF0B37A)
     static let mint = NSColor(hex: 0x86D4AE)
     static let coral = NSColor(hex: 0xE98C7B)
     static let teal = NSColor(hex: 0x58BDB6)
 
-    static let meterTrack = NSColor(hex: 0x302F3A)
+    static let meterTrack = Theme.meterTrack
     static let meterZero = NSColor(hex: 0x4B4958)
-    static let gapDash = NSColor(hex: 0x4B4958)
+    static let gapDash = meterZero
 
     static func confidenceStripe(for confidence: String?) -> NSColor {
         switch confidence?.lowercased() {
@@ -51,21 +51,16 @@ enum EraPalette {
 enum EraType {
     /// Editorial display face (New York) for the masthead and era title.
     static func display(_ size: CGFloat, _ weight: NSFont.Weight = .semibold) -> NSFont {
-        let base = NSFont.systemFont(ofSize: size, weight: weight)
-        if let descriptor = base.fontDescriptor.withDesign(.serif),
-           let font = NSFont(descriptor: descriptor, size: size) {
-            return font
-        }
-        return base
+        Typography.display(size, weight)
     }
 
     static func text(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: weight)
+        Typography.system(size, weight)
     }
 
     /// Monospaced digits only — for aligned numeric values, never tiny labels.
     static func figures(_ size: CGFloat, _ weight: NSFont.Weight = .medium) -> NSFont {
-        NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        Typography.digits(size, weight)
     }
 }
 

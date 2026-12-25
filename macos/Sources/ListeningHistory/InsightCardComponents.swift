@@ -226,37 +226,11 @@ final class InsightStatHeroView: NSView {
 // MARK: - Metric tile
 
 final class InsightMetricTile: NSView {
-    private let captionLabel = NSTextField(labelWithString: "")
-    private let valueLabel = NSTextField(labelWithString: "")
-    private let subLabel = NSTextField(labelWithString: "")
+    private let tileView: AppMetricTileView
     let metric: InsightMetric
 
     init(metric: InsightMetric) {
         self.metric = metric
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 0.5
-
-        captionLabel.attributedStringValue = NSAttributedString(
-            string: (metric.label ?? "").uppercased(),
-            attributes: [
-                .font: InsightType.system(9, .semibold),
-                .foregroundColor: InsightCardTone.tertiary,
-                .kern: 0.55,
-            ]
-        )
-        captionLabel.lineBreakMode = .byTruncatingTail
-        captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        valueLabel.stringValue = metric.value ?? ""
-        valueLabel.font = InsightType.digits(17.5, .semibold)
-        valueLabel.textColor = InsightCardTone.ink
-        valueLabel.lineBreakMode = .byTruncatingTail
-        valueLabel.maximumNumberOfLines = 1
-        valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
         let captionText = metric.caption ?? ""
         let deltaText = metric.deltaText ?? ""
         let tint = InsightCardTone.foreground(for: metric.direction)
@@ -279,27 +253,29 @@ final class InsightMetricTile: NSView {
                 .foregroundColor: InsightCardTone.secondary,
             ]))
         }
-        subLabel.attributedStringValue = sub
-        subLabel.lineBreakMode = .byTruncatingTail
-        subLabel.maximumNumberOfLines = 1
-        subLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        subLabel.isHidden = sub.length == 0
 
-        let stack = NSStackView(views: [captionLabel, valueLabel, subLabel])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 9),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
-            captionLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            valueLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            subLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-        ])
+        let tile = AppMetricTileView(
+            caption: metric.label ?? "",
+            value: metric.value ?? "",
+            cornerRadius: 10,
+            backgroundColor: InsightCardTone.tileFill,
+            borderColor: InsightCardTone.tileBorder,
+            captionColor: InsightCardTone.tertiary,
+            valueColor: InsightCardTone.ink,
+            detailColor: InsightCardTone.secondary,
+            captionFont: InsightType.system(9, .semibold),
+            captionKern: 0.55,
+            valueFont: InsightType.digits(17.5, .semibold),
+            detailFont: InsightType.system(10.5, .regular),
+            insets: NSEdgeInsets(top: 9, left: 10, bottom: 9, right: 10),
+            labelSpacing: 2
+        )
+        tile.update(caption: metric.label ?? "", value: metric.value ?? "", attributedDetail: sub)
+        tile.setAccessibilityElement(false)
+        self.tileView = tile
+        super.init(frame: .zero)
+        tile.pin(to: self)
+
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         var spoken = "\(metric.label ?? ""): \(metric.value ?? "")"
@@ -311,18 +287,11 @@ final class InsightMetricTile: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var intrinsicContentSize: NSSize {
-        var height: CGFloat = 18
-        height += ceil(captionLabel.intrinsicContentSize.height)
-        height += 2 + ceil(valueLabel.intrinsicContentSize.height)
-        if !subLabel.isHidden {
-            height += 2 + ceil(subLabel.intrinsicContentSize.height)
-        }
-        return NSSize(width: NSView.noIntrinsicMetric, height: height)
+        tileView.intrinsicContentSize
     }
 
     func refreshAppearance() {
-        setLayerBackground(InsightCardTone.tileFill)
-        setLayerBorder(InsightCardTone.tileBorder)
+        tileView.refreshAppearance()
     }
 }
 
@@ -371,15 +340,8 @@ final class InsightBarRowView: NSView {
         let titleAttr = truncated(title, font: titleFont, color: emphasis ? InsightCardTone.ink : InsightCardTone.secondary)
         drawText(titleAttr, in: NSRect(x: 0, y: 0, width: max(0, w - valueW - 8), height: 16))
 
-        let trackY: CGFloat = 19
-        let trackRect = NSRect(x: 0, y: trackY, width: w, height: 8)
-        InsightCardTone.track.setFill()
-        NSBezierPath(roundedRect: trackRect, xRadius: 4, yRadius: 4).fill()
-        if fraction > 0 {
-            let fillW = min(w, max(8, w * CGFloat(fraction)))
-            barColor.setFill()
-            NSBezierPath(roundedRect: NSRect(x: 0, y: trackY, width: fillW, height: 8), xRadius: 4, yRadius: 4).fill()
-        }
+        let trackRect = NSRect(x: 0, y: 19, width: w, height: 8)
+        AppBarView.draw(in: trackRect, fraction: CGFloat(fraction), barColor: barColor, trackColor: InsightCardTone.track)
         if let detail, !detail.isEmpty {
             let detailAttr = truncated(detail, font: InsightType.system(10.5, .regular), color: InsightCardTone.tertiary)
             drawText(detailAttr, in: NSRect(x: 0, y: 31, width: w, height: 12))

@@ -3,26 +3,26 @@ import AppKit
 /// Local design tokens for the navigation and Insights surfaces owned by this
 /// slice. Kept independent from the chart/theme components so both can evolve.
 enum InsightPalette {
-    static let ivory = NSColor(hex: 0x141418)
-    static let surface = NSColor(hex: 0x1C1C22)
-    static let surfaceMuted = NSColor(hex: 0x24242B)
-    static let surfaceHover = NSColor(hex: 0x2A2636)
-    static let border = NSColor(hex: 0x363640)
-    static let borderSubtle = NSColor(hex: 0x2C2C35)
+    static let ivory = Theme.canvas
+    static let surface = Theme.surface
+    static let surfaceMuted = Theme.surfaceSubtle
+    static let surfaceHover = Theme.surfaceHover
+    static let border = Theme.border
+    static let borderSubtle = Theme.borderSubtle
 
-    static let graphite = NSColor(hex: 0xF4F3EF)
-    static let secondary = NSColor(hex: 0xB6B4C0)
-    static let tertiary = NSColor(hex: 0x9694A2)
+    static let graphite = Theme.textPrimary
+    static let secondary = Theme.textSecondary
+    static let tertiary = Theme.textTertiary
     /// Shared accessible ink & divider tokens reused across dark list/detail views.
     static let mutedInk = NSColor(hex: 0xA9A7B4)
     static let secondaryInk = NSColor(hex: 0xC0BEC9)
     static var hairline: NSColor { border.withAlphaComponent(0.65) }
 
-    static let violet = NSColor(hex: 0x6C52E8)
+    static let violet = Theme.raspberry
     /// Accent ink for text and glyphs (light lavender in dark mode).
-    static let violetDeep = NSColor(hex: 0xB9ABFF)
-    static let violetSoft = NSColor(hex: 0x2A2442)
-    static let violetBorder = NSColor(hex: 0x4A3F78)
+    static let violetDeep = Theme.raspberryDeep
+    static let violetSoft = Theme.raspberryTint
+    static let violetBorder = Theme.raspberryBorder
 
     // Replay sits apart on deep ink with warm highlights so its artwork
     // presentation stays consistent with the dark-only shell.
@@ -39,11 +39,11 @@ enum InsightPalette {
 
 enum InsightType {
     static func system(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: weight)
+        Typography.system(size, weight)
     }
 
     static func digits(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        Typography.digits(size, weight)
     }
 }
 
