@@ -160,6 +160,64 @@ final class SongsModelTests: XCTestCase {
         XCTAssertEqual(index.results(query: "", sort: .time).map(\.id), ["c", "a", "b"])
         XCTAssertEqual(index.results(query: "", sort: .skips).map(\.id), ["a", "c", "b"])
     }
+
+    func testSongExplorerIndexOrderMatchesPresentationSortForTies() {
+        func song(
+            _ id: String,
+            _ title: String,
+            artist: String? = "Artist",
+            plays: Int,
+            skips: Int,
+            ms: Int64
+        ) -> SongRecord {
+            SongRecord(
+                id: id,
+                title: title,
+                artist: artist,
+                months: [SongMonth(month: "2024-03", plays: plays, skips: skips, milliseconds: ms)]
+            )
+        }
+        let songs = [
+            song("a", "Alpha", artist: "Band", plays: 4, skips: 1, ms: 900),
+            song("b", "alpha", artist: "band", plays: 4, skips: 1, ms: 900),
+            song("c", "Beta", artist: "Band", plays: 4, skips: 2, ms: 900),
+            song("d", "Beta", artist: "Other", plays: 4, skips: 1, ms: 900),
+            song("e", "Gamma", artist: nil, plays: 5, skips: 1, ms: 100),
+            song("f", "Delta", artist: "Band", plays: 3, skips: 3, ms: 2000),
+            song("g", "Café", artist: "Band", plays: 4, skips: 1, ms: 1200)
+        ]
+        let index = SongExplorerIndex(songs)
+        for sort in SongSort.allCases {
+            XCTAssertEqual(
+                index.results(query: "", sort: sort).map(\.id),
+                SongsPresentation.sort(songs, by: sort).map(\.id),
+                "Sort \(sort) must keep canonical presentation order"
+            )
+        }
+    }
+
+
+    func testSongsNormalizationPreservesAlreadySortedMonths() throws {
+        let json = """
+        {"schemaVersion":1,"through":"2024-03-15","songs":[
+          {"id":"a","title":"Sorted","artist":null,"months":[
+            {"month":"2023-12","plays":1,"skips":0,"milliseconds":100},
+            {"month":"2024-03","plays":2,"skips":0,"milliseconds":200}
+          ]},
+          {"id":"b","title":"Unsorted","artist":null,"months":[
+            {"month":"2024-03","plays":2,"skips":0,"milliseconds":200},
+            {"month":"2023-12","plays":1,"skips":0,"milliseconds":100}
+          ]}
+        ]}
+        """
+        let archive = try XCTUnwrap(SongsArchive.decode(Data(json.utf8)))
+        XCTAssertEqual(archive.songs.map { $0.months.map(\.month) }, [
+            ["2023-12", "2024-03"],
+            ["2023-12", "2024-03"]
+        ])
+        XCTAssertEqual(archive.songs.map(\.totalPlays), [3, 3])
+        XCTAssertEqual(archive.songs.map(\.totalMilliseconds), [300, 300])
+    }
 }
 
 final class SongExplorerViewTests: XCTestCase {

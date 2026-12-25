@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import ListeningHistory
@@ -29,6 +30,11 @@ final class RobustnessRegressionTests: XCTestCase {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(value)
+    }
+
+    @MainActor
+    private func allSubviews(_ root: NSView) -> [NSView] {
+        root.subviews + root.subviews.flatMap { allSubviews($0) }
     }
 
     // MARK: - P0-1 Dashboard Int64 overflow
@@ -533,5 +539,61 @@ final class RobustnessRegressionTests: XCTestCase {
         XCTAssertNil(SongsArchive.load(beside: dashboard))
         XCTAssertNil(DayDetailArchive.load(beside: dashboard))
         XCTAssertNil(DiscoveryArchive.load(beside: dashboard))
+    }
+    @MainActor
+    func testCorruptSiblingFilesUseUnreadableWordingInsteadOfNotFound() async throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json")
+        for name in ["statistics.json", "discovery.json", "replay.json", "insights.json",
+                     "library_insights.json", "eras.json", "songs.json"] {
+            try Data("{not valid json".utf8).write(to: dir.appendingPathComponent(name))
+        }
+        let dashboardPath = dashboard.path
+
+        let statistics = StatisticsView(archive: nil, sourcePath: dashboardPath)
+        XCTAssertEqual(statistics.missingStateView?.titleText, "Statistics unavailable")
+        XCTAssertTrue(try XCTUnwrap(statistics.missingStateView).messageText.contains("could not be read"))
+
+        let discovery = DiscoveryView(snapshotPath: dashboardPath)
+        XCTAssertEqual(try XCTUnwrap(discovery.missingStateView).titleText, "Discovery unavailable")
+        XCTAssertTrue(try XCTUnwrap(discovery.missingStateView).messageText.contains("could not be read"))
+
+        let insights = InsightsView(archive: nil, insights: [], sourcePath: dashboardPath)
+        XCTAssertEqual(try XCTUnwrap(insights.missingStateView).titleText, "Replay archive could not be read")
+        XCTAssertTrue(try XCTUnwrap(insights.missingStateView).messageText.contains("could not be read"))
+
+        let library = LibraryInsightsView(snapshotPath: dashboardPath)
+        XCTAssertEqual(try XCTUnwrap(library.missingStateView).titleText, "Library insights unavailable")
+        XCTAssertTrue(try XCTUnwrap(library.missingStateView).messageText.contains("could not be read"))
+
+        let eras = ListeningErasView(
+            report: ListeningErasReport(eras: [], gaps: [], suppressedBlocks: [],
+                                        observedWeeks: nil, supportedWeeks: nil, unsupportedWeeks: nil),
+            siblingUnreadable: true
+        )
+        XCTAssertTrue(eras.siblingUnreadable)
+        XCTAssertNotNil(eras.emptyStateCard.superview)
+        XCTAssertGreaterThan(eras.emptyStateCard.fittingSize.height, 40)
+
+        let explorer = SongExplorerView(archive: nil, sourcePath: dashboardPath)
+        XCTAssertEqual(explorer.emptyStateTitleLabel.stringValue, "Song history unavailable")
+        XCTAssertTrue(explorer.emptyStateMessageLabel.stringValue.contains("could not be read"))
+
+        // Controller replay section picks up the corrupt replay.json wording.
+        let store = DashboardStore.load(path: dashboardPath)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        controller.navigation.select(.replay)
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let replaySettled = await InsightTestSupport.waitUntil { !controller.loadingSections.contains(.replay) }
+        XCTAssertTrue(replaySettled, "Replay missing state did not become ready before timeout")
+        content.layoutSubtreeIfNeeded()
+        let replayMissing = try XCTUnwrap(allSubviews(content).compactMap { $0 as? InsightMissingStateView }.first)
+        XCTAssertEqual(replayMissing.titleText, "Replay archive could not be read")
+        XCTAssertTrue(replayMissing.messageText.contains("could not be read"))
     }
 }

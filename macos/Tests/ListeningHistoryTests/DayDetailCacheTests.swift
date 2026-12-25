@@ -744,4 +744,89 @@ final class DayDetailCacheTests: XCTestCase {
         let finalStarts = await cache.decodeStartCount()
         XCTAssertEqual(finalStarts, 2)
     }
+
+    func testDayDetailArchiveValidationPreservesNilTitleAndRejectsControlChars() throws {
+        let valid = """
+        {"schemaVersion":1,"days":{"2024-03-15":[{"title":null,"album":"Alb","artist":null,"genre":"Pop","reason":"missing_title_or_album","milliseconds":120000}]}}
+        """
+        let decoded = try XCTUnwrap(DayDetailArchive.decode(Data(valid.utf8)))
+        let rows = try XCTUnwrap(decoded.rows(for: "2024-03-15"))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertNil(rows[0].title, "Missing titles must remain nil")
+        XCTAssertNil(rows[0].artist)
+        XCTAssertEqual(rows[0].milliseconds, 120_000)
+
+        // Control chars, zero/negative ms, bad ISO date, and wrong schema must fail validation.
+        let invalids = [
+            """
+            {"schemaVersion":2,"days":{}}
+            """,
+            """
+            {"schemaVersion":1,"days":{"2024-02-30":[]}}
+            """,
+            """
+            {"schemaVersion":1,"days":{"2024-03-15":[{"title":"Bad\\nTitle","album":null,"artist":null,"genre":null,"reason":null,"milliseconds":100}]}}
+            """,
+            """
+            {"schemaVersion":1,"days":{"2024-03-15":[{"title":"Zero","album":null,"artist":null,"genre":null,"reason":null,"milliseconds":0}]}}
+            """
+        ]
+        for payload in invalids {
+            XCTAssertNil(DayDetailArchive.decode(Data(payload.utf8)), "Invalid payload must be rejected")
+        }
+    }
+
+    func testDayDetailBuilderTotalsParityAndMismatchDetection() throws {
+        let dir = try DayDetailTestSupport.makeDirectory(includeDays: false)
+        defer { DayDetailTestSupport.remove(dir) }
+        let store = DayDetailTestSupport.store(in: dir)
+
+        // Find any real day present in the synthetic dashboard fixture.
+        guard let sampleEntry = store.entries.first else {
+            return XCTFail("Synthetic dashboard fixture must contain entries")
+        }
+        let targetDay = CivilDate.fromDayNumber(store.endDayNumber - sampleEntry.daysAgo)
+        let iso = targetDay.isoString
+        let dashboardDayTotal = store.entries
+            .filter { $0.daysAgo == sampleEntry.daysAgo }
+            .reduce(Int64(0)) { $0 + $1.milliseconds }
+
+        let matchingArchive = DayDetailArchive(days: [
+            iso: [
+                DayDetailRow(
+                    title: "Synth Track",
+                    album: "Synth Album",
+                    artist: store.artistNames[sampleEntry.artistIndex],
+                    genre: "Pop",
+                    reason: nil,
+                    milliseconds: dashboardDayTotal
+                )
+            ]
+        ])
+        let matched = try XCTUnwrap(
+            DayDetailBuilder.build(isoDay: iso, store: store, archive: matchingArchive, selectedArtistIndex: nil)
+        )
+        XCTAssertTrue(matched.totalsMatchDashboard)
+        XCTAssertEqual(matched.dayTotalMilliseconds, dashboardDayTotal)
+        XCTAssertEqual(matched.source, .daysFile)
+
+        let mismatchedArchive = DayDetailArchive(days: [
+            iso: [
+                DayDetailRow(
+                    title: "Synth Track",
+                    album: "Synth Album",
+                    artist: nil,
+                    genre: nil,
+                    reason: "not_in_library",
+                    milliseconds: max(1, dashboardDayTotal - 1)
+                )
+            ]
+        ])
+        let mismatched = try XCTUnwrap(
+            DayDetailBuilder.build(isoDay: iso, store: store, archive: mismatchedArchive, selectedArtistIndex: nil)
+        )
+        XCTAssertFalse(mismatched.totalsMatchDashboard)
+        XCTAssertEqual(mismatched.unassignedTotalMilliseconds, max(1, dashboardDayTotal - 1))
+        XCTAssertEqual(mismatched.unassignedReasons.first?.code, "not_in_library")
+    }
 }

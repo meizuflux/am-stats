@@ -464,35 +464,4 @@ final class DayDetailTests: XCTestCase {
         XCTAssertEqual(afterReplace, 2, "Atomic replacement must invalidate the cached days.json snapshot")
     }
 
-    // MARK: - Optional synthetic visual preview export
-
-    #if AM_STATS_PREVIEWS
-    @MainActor
-    func testCaptureSyntheticDayDetailVisualPreviews() throws {
-        guard let outputPath = ProcessInfo.processInfo.environment["VISUAL_PREVIEW_DIR"], !outputPath.isEmpty else {
-            throw XCTSkip("Set VISUAL_PREVIEW_DIR to capture synthetic day detail previews.")
-        }
-        _ = NSApplication.shared
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let (dashURL, _) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
-        let controller = DashboardWindowController(store: DashboardStore.load(path: dashURL.path))
-        controller.loadDayDetailArchiveSynchronouslyIfPresent()
-        let window = try XCTUnwrap(controller.window)
-        let content = try XCTUnwrap(window.contentView)
-        defer { window.close() }
-
-        let outURL = URL(fileURLWithPath: outputPath, isDirectory: true)
-        try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
-
-        XCTAssertTrue(controller.selectDay("2024-10-28"))
-        for size in [NSSize(width: 1140, height: 854), NSSize(width: 900, height: 660)] {
-            window.setContentSize(size)
-            content.layoutSubtreeIfNeeded()
-            content.displayIfNeeded()
-            let file = outURL.appendingPathComponent("synthetic-day-detail-\(Int(size.width))x\(Int(size.height)).png")
-            try SnapshotCapture.renderView(content, controller: controller, scale: 2.0, to: file)
-        }
-    }
-    #endif
 }

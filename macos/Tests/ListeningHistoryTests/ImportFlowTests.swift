@@ -1639,4 +1639,68 @@ final class WelcomeImportViewTests: XCTestCase {
         XCTAssertGreaterThan(view.titleLabel.frame.width, 100)
         XCTAssertEqual(view.stepRows.count, 3)
     }
+
+    private func configuredImportView() -> ImportView {
+        let view = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
+        view.configure(
+            steps: [
+                ImportView.Step(id: "dashboard", title: "Dashboard + days", isOptional: false),
+                ImportView.Step(id: "replay", title: "Replay archive", isOptional: false),
+                ImportView.Step(id: "discovery", title: "Discovery (optional)", isOptional: true)
+            ],
+            inputPath: "/tmp/export",
+            dataDir: "/tmp/data"
+        )
+        return view
+    }
+
+    func testImportFailedAndCancelledOfferRecoveryActionsAndCallbacks() throws {
+        _ = NSApplication.shared
+        let view = configuredImportView()
+        var events: [String] = []
+        view.onRetry = { events.append("retry") }
+        view.onChooseAnotherFolder = { events.append("choose") }
+        view.onBackToWelcome = { events.append("welcome") }
+
+        XCTAssertTrue(view.chooseFolderButton.isHidden)
+        XCTAssertTrue(view.backToWelcomeButton.isHidden)
+
+        view.setStep(ImportProgress(index: 0, total: 3, stepID: "dashboard", stepTitle: "Dashboard + days", isOptional: false))
+        XCTAssertTrue(view.chooseFolderButton.isHidden)
+        XCTAssertTrue(view.backToWelcomeButton.isHidden)
+        XCTAssertTrue(view.retryButton.isHidden)
+
+        view.apply(.failed(message: "Import failed.", details: "exit 1"))
+        XCTAssertFalse(view.retryButton.isHidden)
+        XCTAssertEqual(view.retryButton.title, "Retry Import")
+        XCTAssertFalse(view.chooseFolderButton.isHidden)
+        XCTAssertFalse(view.backToWelcomeButton.isHidden)
+        XCTAssertEqual(view.chooseFolderButton.title, "Choose Another Folder")
+        XCTAssertEqual(view.backToWelcomeButton.title, "Back to Welcome")
+        XCTAssertEqual(view.chooseFolderButton.accessibilityLabel(), "Choose Another Folder")
+        XCTAssertEqual(view.backToWelcomeButton.accessibilityLabel(), "Back to Welcome")
+        XCTAssertEqual(view.chooseFolderButton.toolTip, "Choose a different Apple Music export folder")
+        XCTAssertEqual(view.backToWelcomeButton.toolTip, "Return to the Welcome screen")
+        view.retryButton.performClick(nil)
+        view.chooseFolderButton.performClick(nil)
+        view.backToWelcomeButton.performClick(nil)
+        XCTAssertEqual(events, ["retry", "choose", "welcome"])
+
+        events.removeAll()
+        view.apply(.cancelled)
+        XCTAssertTrue(view.retryButton.isHidden, "Cancelled imports should not offer Retry Import")
+        XCTAssertFalse(view.chooseFolderButton.isHidden)
+        XCTAssertFalse(view.backToWelcomeButton.isHidden)
+        XCTAssertEqual(view.chooseFolderButton.title, "Choose Another Folder")
+        view.chooseFolderButton.performClick(nil)
+        view.backToWelcomeButton.performClick(nil)
+        XCTAssertEqual(events, ["choose", "welcome"])
+
+        view.apply(.succeeded(dataDir: "/tmp/data"))
+        XCTAssertTrue(view.chooseFolderButton.isHidden)
+        XCTAssertTrue(view.backToWelcomeButton.isHidden)
+        XCTAssertFalse(view.openFolderButton.isHidden)
+        XCTAssertFalse(view.openDashboardButton.isHidden)
+    }
+
 }

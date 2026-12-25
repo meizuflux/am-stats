@@ -397,4 +397,75 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(eraCalls, 2)
         XCTAssertEqual(replayCalls, 2)
     }
+
+    @MainActor
+    func testErasReplayCachesBoundLRUAndInvalidate() {
+        let cap = ErasReplayCache.maxCacheEntries
+        XCTAssertEqual(cap, 4)
+        XCTAssertEqual(cap, DashboardSectionLoader.maxDiscoveryCacheEntries)
+        let cache = ErasReplayCache()
+        cache.erasSyncLoader = { path, _ in Self.report(Int(path.dropFirst()) ?? -1) }
+        cache.replaySyncLoader = { path in
+            ErasReplayCache.ReplayLoad(archive: Self.archive(path),
+                insights: [Self.insight(path)], insightsReadable: true)
+        }
+
+        for index in 0..<(cap + 2) {
+            let source = "s\(index)"
+            let report = cache.erasReport(sourcePath: source, expectedRecordedMilliseconds: 100)
+            XCTAssertEqual(report?.observedWeeks, index)
+            XCTAssertLessThanOrEqual(entryCount(cache, "erasByKey"), cap)
+        }
+        XCTAssertEqual(entryCount(cache, "erasByKey"), cap)
+        XCTAssertEqual(cache.cachedErasReport(sourcePath: "s2", expectedRecordedMilliseconds: 100)?.observedWeeks, 2)
+        XCTAssertEqual(cache.erasReport(sourcePath: "s6", expectedRecordedMilliseconds: 100)?.observedWeeks, 6)
+        XCTAssertEqual(entryCount(cache, "erasByKey"), cap)
+        XCTAssertNotNil(cache.cachedErasReport(sourcePath: "s2", expectedRecordedMilliseconds: 100))
+        XCTAssertNil(cache.cachedErasReport(sourcePath: "s3", expectedRecordedMilliseconds: 100))
+
+        cache.recordPreloadedEras(Self.report(99), sourcePath: "pre",
+            expectedRecordedMilliseconds: 100, generation: cache.generation)
+        XCTAssertEqual(entryCount(cache, "erasByKey"), cap)
+        XCTAssertEqual(cache.erasReport(sourcePath: "s7", expectedRecordedMilliseconds: 100)?.observedWeeks, 7)
+        XCTAssertEqual(entryCount(cache, "erasByKey"), cap)
+        XCTAssertEqual(cache.cachedErasReport(sourcePath: "pre", expectedRecordedMilliseconds: 100)?.observedWeeks, 99)
+        XCTAssertNil(cache.cachedErasReport(sourcePath: "s5", expectedRecordedMilliseconds: 100))
+
+        for index in 0..<(cap + 2) {
+            let source = "r\(index)"
+            let result = cache.replaySources(sourcePath: source)
+            XCTAssertEqual(result.0?.through, source)
+            XCTAssertEqual(result.1.map(\.id), [source])
+            XCTAssertLessThanOrEqual(entryCount(cache, "replayBySourcePath"), cap)
+        }
+        XCTAssertEqual(entryCount(cache, "replayBySourcePath"), cap)
+        XCTAssertEqual(cache.cachedReplayLoad(sourcePath: "r2")?.archive?.through, "r2")
+        _ = cache.replaySources(sourcePath: "r6")
+        XCTAssertEqual(entryCount(cache, "replayBySourcePath"), cap)
+        XCTAssertNotNil(cache.cachedReplayLoad(sourcePath: "r2"))
+        XCTAssertNil(cache.cachedReplayLoad(sourcePath: "r3"))
+
+        cache.recordPreloadedReplay(Self.archive("pre"), insights: [Self.insight("pre")],
+            sourcePath: "pre", generation: cache.generation)
+        XCTAssertEqual(entryCount(cache, "replayBySourcePath"), cap)
+        _ = cache.replaySources(sourcePath: "r7")
+        XCTAssertEqual(entryCount(cache, "replayBySourcePath"), cap)
+        let preloaded = cache.cachedReplaySources(sourcePath: "pre")
+        XCTAssertEqual(preloaded?.0?.through, "pre")
+        XCTAssertEqual(preloaded?.1.map(\.id), ["pre"])
+        XCTAssertNil(cache.cachedReplayLoad(sourcePath: "r5"))
+
+        cache.invalidate()
+        XCTAssertEqual(entryCount(cache, "erasByKey"), 0)
+        XCTAssertEqual(entryCount(cache, "replayBySourcePath"), 0)
+        XCTAssertEqual(entryCount(cache, "erasOrder"), 0)
+        XCTAssertEqual(entryCount(cache, "replayOrder"), 0)
+        XCTAssertNil(cache.cachedErasReport(sourcePath: "pre", expectedRecordedMilliseconds: 100))
+        XCTAssertNil(cache.cachedReplayLoad(sourcePath: "pre"))
+    }
+}
+
+private func entryCount(_ object: Any, _ label: String) -> Int {
+    Mirror(reflecting: object).children.first { $0.label == label }
+        .map { Mirror(reflecting: $0.value).children.count } ?? -1
 }

@@ -5,17 +5,17 @@ import XCTest
 
 @MainActor
 final class MetalChartViewBehaviorTests: XCTestCase {
-    private func genre(_ key: String, _ name: String, _ milliseconds: Int64) -> GenreStat {
+    private func genre(_ key: String, _ name: String, _ milliseconds: Int64, share: Double = 0) -> GenreStat {
         GenreStat(
             index: 0,
             key: key,
             name: name,
             milliseconds: milliseconds,
             minutes: Int(milliseconds / 60_000),
-            share: 0,
+            share: share,
             windowMilliseconds: milliseconds,
             windowMinutes: Int(milliseconds / 60_000),
-            shareOfWindowGenre: 0,
+            shareOfWindowGenre: share,
             isOther: false,
             isUnknown: false,
             memberCount: 1
@@ -242,6 +242,57 @@ final class MetalChartViewBehaviorTests: XCTestCase {
         XCTAssertEqual(end.milliseconds, [120, 0])
         XCTAssertEqual(end.averageMilliseconds, 80)
         XCTAssertTrue(end.isFinished)
+    }
+
+    func testBarChartExposesSelectedAndTotalSummaryAndTracksKeyboardSelection() throws {
+        _ = NSApplication.shared
+        let bar = MetalBarChartView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        bar.animationsEnabledForTesting = false
+        bar.update(series: [bucket("a", 60_000), bucket("b", 120_000)],
+                   range: .days30, granularity: .day, selectedArtist: nil, dailyAverage: 2, yAxisUpperBound: 100)
+        XCTAssertTrue(bar.isAccessibilityElement())
+        XCTAssertEqual(bar.accessibilityRole(), .group)
+        XCTAssertEqual(bar.accessibilityLabel(), "Listening chart")
+        let initial = try XCTUnwrap(bar.accessibilityValue() as? String)
+        XCTAssertTrue(initial.contains("2 days"))
+        XCTAssertTrue(initial.contains("total"))
+
+        bar.setSelectedIndex(1, notify: false)
+        let selected = try XCTUnwrap(bar.accessibilityValue() as? String)
+        XCTAssertTrue(selected.contains("Selected Synthetic b"))
+        XCTAssertTrue(selected.contains("2m"))
+
+        bar.keyDown(with: keyEvent(keyCode: 123)) // Left arrow
+        XCTAssertEqual(bar.selectedIndex, 0)
+        let afterKey = try XCTUnwrap(bar.accessibilityValue() as? String)
+        XCTAssertTrue(afterKey.contains("Selected Synthetic a"))
+        XCTAssertTrue(afterKey.contains("1m"))
+
+        bar.keyDown(with: keyEvent(keyCode: 53)) // Escape
+        XCTAssertNil(bar.selectedIndex)
+        let cleared = try XCTUnwrap(bar.accessibilityValue() as? String)
+        XCTAssertFalse(cleared.contains("Selected"))
+    }
+
+    func testDonutChartAccessibilityValueDescribesTotalTopSlicesAndHover() {
+        _ = NSApplication.shared
+        let donut = MetalDonutChartView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+        donut.animationsEnabledForTesting = false
+        XCTAssertTrue(donut.isAccessibilityElement())
+        XCTAssertEqual(donut.accessibilityRole(), .group)
+        XCTAssertEqual(donut.accessibilityLabel(), "Genre breakdown")
+        let genres = [genre("metal", "Metal", 60_000, share: 1.0 / 3.0),
+                      genre("rock", "Rock", 120_000, share: 2.0 / 3.0)]
+        donut.update(genres: genres, totalMilliseconds: 180_000)
+        let totalValue = donut.accessibilityValue() as? String ?? ""
+        XCTAssertTrue(totalValue.contains("Total 3m"))
+        XCTAssertTrue(totalValue.contains("Top: Rock 66.7%, Metal 33.3%"))
+
+        donut.setHoveredGenre("rock", notify: false)
+        let hoverValue = donut.accessibilityValue() as? String ?? ""
+        XCTAssertTrue(hoverValue.contains("Rock"))
+        XCTAssertTrue(hoverValue.contains("2m"))
+        XCTAssertTrue(hoverValue.contains("of total 3m"))
     }
 
 }

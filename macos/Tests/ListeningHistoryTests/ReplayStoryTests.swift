@@ -985,58 +985,6 @@ final class ReplayViewInteractionTests: XCTestCase {
         XCTAssertEqual(view.chapterView?.revealProgress, 1)
     }
 
-    // Writes synthetic preview PNGs when REPLAY_WRITE_PREVIEWS=1.
-    #if AM_STATS_PREVIEWS
-    func testRenderSyntheticPreviewsWhenRequested() throws {
-        guard ProcessInfo.processInfo.environment["REPLAY_WRITE_PREVIEWS"] == "1" else {
-            throw XCTSkip("Set REPLAY_WRITE_PREVIEWS=1 to render layout previews.")
-        }
-        let envDir = ProcessInfo.processInfo.environment["REPLAY_PREVIEW_DIR"]
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let directory = envDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? root.appendingPathComponent("analysis/local/replay-previews")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let configs: [(String, String, [Int])] = [
-            ("708x660", "2024", Array(0..<9)),
-            ("900x660", "2024", Array(0..<9)),
-            ("1140x854", "2024", Array(0..<9)),
-            ("708x660-month", "2024-11", Array(0..<8)),
-            ("900x660-month", "2024-11", Array(0..<8)),
-            ("1140x854-month", "2024-11", Array(0..<8))
-        ]
-        let appearances: [(NSAppearance.Name, String)] = [(.darkAqua, "-dark")]
-        for (appearanceName, suffix) in appearances {
-            for (baseLabel, periodKey, chapters) in configs {
-                let label = baseLabel + suffix
-                let size: NSSize
-                if baseLabel.hasPrefix("1140") { size = NSSize(width: 1140, height: 854) }
-                else if baseLabel.hasPrefix("708") { size = NSSize(width: 708, height: 660) }
-                else { size = NSSize(width: 900, height: 660) }
-                let (view, window) = makeReplay(initialPeriod: periodKey, size: size)
-                view.reduceMotionOverride = true
-                window.appearance = NSAppearance(named: appearanceName)
-                view.selectPeriod(periodKey, animated: false)
-                view.finishAnimations()
-                for index in chapters {
-                    view.jumpToChapter(index)
-                    view.finishAnimations()
-                    view.layoutSubtreeIfNeeded()
-                    view.displayIfNeeded()
-                    guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
-                    view.cacheDisplay(in: view.bounds, to: rep)
-                    guard let data = rep.representation(using: .png, properties: [:]) else { continue }
-                    let name = String(format: "%@-%02d-%@.png", label, index + 1, view.currentChapter?.kind.rawValue ?? "chapter")
-                    try data.write(to: directory.appendingPathComponent(name))
-                }
-                window.orderOut(nil)
-            }
-        }
-        print("Synthetic previews written to \(directory.path)")
-    }
-    #endif
 
     @MainActor
     func testReplayPanelsShareClampedRevealProgress() {

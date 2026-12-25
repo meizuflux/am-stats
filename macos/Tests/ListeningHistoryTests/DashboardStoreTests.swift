@@ -637,4 +637,83 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertNil(MetalBarChartView.bucketIndex(atX: 120, minX: 100, width: 280, count: 0))
         XCTAssertNil(MetalBarChartView.bucketIndex(atX: 120, minX: 100, width: 0, count: 7))
     }
+
+    func testLoaderPreservesErrorPrecedenceWhenRowsAreMalformed() throws {
+        // Unsupported schema must win over malformed rows, as the header used to decode first.
+        try withTemporaryJSON("""
+        {"schemaVersion": 2, "endDate": "2024-03-15", "rows": "not-an-array"}
+        """) { path in
+            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
+                guard case let ListeningDataLoader.LoadError.unsupportedSchema(_, found) = error else {
+                    return XCTFail("Expected unsupportedSchema, got \(error)")
+                }
+                XCTAssertEqual(found, 2)
+            }
+            let msg = DashboardStore.load(path: path).loadError ?? ""
+            XCTAssertTrue(msg.contains("schemaVersion 2"))
+        }
+
+        // Invalid endDate must win over malformed rows too.
+        try withTemporaryJSON("""
+        {"schemaVersion": 1, "endDate": "2024-02-30", "rows": [{"date": 1}]}
+        """) { path in
+            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
+                guard case let ListeningDataLoader.LoadError.invalidEndDate(_, raw) = error else {
+                    return XCTFail("Expected invalidEndDate, got \(error)")
+                }
+                XCTAssertEqual(raw, "2024-02-30")
+            }
+        }
+
+        // A valid header followed by malformed rows is still invalidJSON.
+        try withTemporaryJSON("""
+        {"schemaVersion": 1, "endDate": "2024-03-15", "rows": [{"date": 1}]}
+        """) { path in
+            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
+                guard case ListeningDataLoader.LoadError.invalidJSON = error else {
+                    return XCTFail("Expected invalidJSON, got \(error)")
+                }
+            }
+        }
+
+        // Valid header and rows still produce the same document as direct decoding.
+        let json = """
+        {"schemaVersion": 1, "endDate": "2024-03-15", "rows": [
+          {"date": "2024-03-15", "artist": "A", "genre": "G", "milliseconds": 120000},
+          {"date": "2024-03-14", "artist": null, "genre": null, "milliseconds": 60000}
+        ]}
+        """
+        try withTemporaryJSON(json) { path in
+            let loaded = try ListeningDataLoader.load(atPath: path)
+            let direct = try JSONDecoder().decode(DashboardDocument.self, from: Data(json.utf8))
+            XCTAssertEqual(loaded.document, direct)
+            XCTAssertEqual(loaded.endDate.isoString, "2024-03-15")
+            XCTAssertEqual(loaded.url.path, path)
+        }
+    }
+
+
+    func testLoaderMissingHeaderFieldsStillReportInvalidJSON() throws {
+        try withTemporaryJSON("{\"endDate\": \"2024-03-15\", \"rows\": []}") { path in
+            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
+                guard case ListeningDataLoader.LoadError.invalidJSON = error else {
+                    return XCTFail("Expected invalidJSON, got \(error)")
+                }
+            }
+        }
+        try withTemporaryJSON("{\"schemaVersion\": 1, \"rows\": []}") { path in
+            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
+                guard case ListeningDataLoader.LoadError.invalidJSON = error else {
+                    return XCTFail("Expected invalidJSON, got \(error)")
+                }
+            }
+        }
+        try withTemporaryJSON("[]") { path in
+            XCTAssertThrowsError(try ListeningDataLoader.load(atPath: path)) { error in
+                guard case ListeningDataLoader.LoadError.invalidJSON = error else {
+                    return XCTFail("Expected invalidJSON, got \(error)")
+                }
+            }
+        }
+    }
 }

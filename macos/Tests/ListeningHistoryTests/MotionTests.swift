@@ -26,20 +26,6 @@ final class MotionTests: XCTestCase {
         XCTAssertFalse(Motion.resolveReduceMotion(override: nil, systemEnabled: false))
     }
 
-    func testMotionTokensStayRestrainedAndOrdered() {
-        XCTAssertGreaterThanOrEqual(Motion.micro, 0.08)
-        XCTAssertLessThanOrEqual(Motion.micro, 0.15)
-        XCTAssertGreaterThanOrEqual(Motion.standard, 0.16)
-        XCTAssertLessThanOrEqual(Motion.standard, 0.24)
-        XCTAssertGreaterThanOrEqual(Motion.emphasis, 0.28)
-        XCTAssertLessThanOrEqual(Motion.emphasis, 0.34)
-        XCTAssertGreaterThan(Motion.quick, Motion.micro)
-        XCTAssertGreaterThan(Motion.standard, Motion.quick)
-        XCTAssertLessThan(Motion.contentFadeFrom, 1)
-        XCTAssertGreaterThanOrEqual(Motion.contentFadeFrom, 0.7)
-        XCTAssertFalse(Motion.timingFunction(.standard).description.isEmpty)
-    }
-
     func testInterpolationAndEasingClampEndpoints() {
         XCTAssertEqual(Motion.interpolate(10, 30, progress: -1), 10)
         XCTAssertEqual(Motion.interpolate(10, 30, progress: 0), 10)

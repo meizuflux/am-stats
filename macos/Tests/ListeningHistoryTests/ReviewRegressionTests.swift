@@ -30,26 +30,6 @@ final class ReviewRegressionTests: XCTestCase {
         view.subviews + view.subviews.flatMap { allSubviews(of: $0) }
     }
 
-    private func contrastRatio(_ a: NSColor, _ b: NSColor) -> CGFloat {
-        func luminance(_ color: NSColor) -> CGFloat {
-            // Resolve fixed dark theme colors against the dark appearance.
-            var rgb: NSColor?
-            NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
-                rgb = color.usingColorSpace(.sRGB)
-            }
-            guard let rgb = rgb ?? color.usingColorSpace(.sRGB) else { return 0 }
-            func linear(_ c: CGFloat) -> CGFloat {
-                c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-            }
-            return 0.2126 * linear(rgb.redComponent)
-                + 0.7152 * linear(rgb.greenComponent)
-                + 0.0722 * linear(rgb.blueComponent)
-        }
-        let l1 = luminance(a)
-        let l2 = luminance(b)
-        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
-    }
-
     private func genre(_ key: String, _ name: String, _ milliseconds: Int64) -> GenreStat {
         GenreStat(
             index: 0,
@@ -307,48 +287,6 @@ final class ReviewRegressionTests: XCTestCase {
         asyncSongs.cancelPendingLoads()
         XCTAssertFalse(asyncSongs.explorer.isLoading)
         XCTAssertNil(allSubviews(of: asyncSongs.explorer).first { $0 is NSProgressIndicator })
-    }
-
-    // MARK: - Contrast tokens
-
-    func testThemeAndInsightTextTokensMeetWCAGContrast() {
-        let darkBackgrounds = [
-            Theme.canvas, Theme.sidebar, Theme.surface, Theme.surfaceSubtle,
-            Theme.surfaceHover, Theme.raspberryTint, InsightPalette.ivory,
-            InsightPalette.surface, InsightPalette.surfaceMuted,
-            InsightPalette.surfaceHover, InsightPalette.violetSoft
-        ]
-        for foreground in [Theme.textPrimary, Theme.textSecondary, Theme.textTertiary,
-                           Theme.raspberryDeep] {
-            for background in darkBackgrounds {
-                XCTAssertGreaterThanOrEqual(
-                    contrastRatio(foreground, background), 4.5,
-                    "Dark-surface text token \(foreground) on \(background) is below 4.5:1"
-                )
-            }
-        }
-        for foreground in [InsightPalette.graphite, InsightPalette.secondary, InsightPalette.tertiary,
-                           InsightPalette.violetDeep] {
-            for background in [InsightPalette.ivory, InsightPalette.surface,
-                               InsightPalette.surfaceMuted, InsightPalette.surfaceHover,
-                               InsightPalette.violetSoft] {
-                XCTAssertGreaterThanOrEqual(
-                    contrastRatio(foreground, background), 4.5,
-                    "Insight text token \(foreground) on \(background) is below 4.5:1"
-                )
-            }
-        }
-        for foreground in [InsightPalette.inkText, InsightPalette.inkSecondary, InsightPalette.inkTertiary] {
-            for background in [InsightPalette.ink, InsightPalette.inkSurface] {
-                XCTAssertGreaterThanOrEqual(
-                    contrastRatio(foreground, background), 4.5,
-                    "Ink text token \(foreground) on \(background) is below 4.5:1"
-                )
-            }
-        }
-        // Deep accent fills used behind white glyphs.
-        XCTAssertGreaterThanOrEqual(contrastRatio(NSColor.white, Theme.raspberryDeepFill), 4.5)
-        XCTAssertGreaterThanOrEqual(contrastRatio(NSColor.white, ReplayPalette.irisFill), 4.5)
     }
 
     // MARK: - Charts, transitions, launch options

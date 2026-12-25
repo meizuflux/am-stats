@@ -380,6 +380,87 @@ final class DiscoveryModelTests: XCTestCase {
         XCTAssertTrue(DiscoveryPresentation.forgottenFavoriteAccessibilityLabel(blankArtist).contains("Unknown artist"))
         XCTAssertEqual(DiscoveryPresentation.artistText("   "), "Unknown artist")
     }
+
+    func testDiscoverySearchMatchesAllFieldsAndRejectsEmptyQuery() {
+        let track = DiscoveryTrack(
+            id: "t1",
+            title: "Hold Me  Now",
+            artist: "The   Band",
+            album: "Wide  Album",
+            neighbors: []
+        )
+        XCTAssertTrue(DiscoveryPresentation.matches(track, query: "hold me now"))
+        XCTAssertTrue(DiscoveryPresentation.matches(track, query: "the band"))
+        XCTAssertTrue(DiscoveryPresentation.matches(track, query: "wide album"))
+        XCTAssertFalse(DiscoveryPresentation.matches(track, query: "   "))
+        XCTAssertTrue(DiscoveryPresentation.searchResults([track], query: " ").isEmpty)
+
+        let unknown = DiscoveryTrack(id: "t2", title: "No Artist", artist: nil, album: nil, neighbors: [])
+        XCTAssertTrue(DiscoveryPresentation.matches(unknown, query: "no artist"))
+        XCTAssertFalse(DiscoveryPresentation.matches(unknown, query: "unknown"))
+        XCTAssertEqual(DiscoveryPresentation.searchResults([track, unknown], query: "hold").map(\.id), ["t1"])
+    }
+
+
+    @MainActor
+    func testDiscoveryCacheRetainsLRUCapAndResets() async {
+        let cap = DashboardSectionLoader.maxDiscoveryCacheEntries
+        XCTAssertEqual(cap, 4)
+        let loader = DashboardSectionLoader()
+        let loads = RetentionCounter()
+        loader.discoveryLoader = { path in
+            await loads.increment()
+            return discoveryArchive(path)
+        }
+        let sources = (0..<(cap + 3)).map { "s\($0)" }
+        for source in sources {
+            let archive = await loader.loadDiscoveryArchive(sourcePath: source)
+            XCTAssertEqual(archive?.tracks.map(\.id), [source])
+            XCTAssertLessThanOrEqual(entryCount(loader, "discoveryCache"), cap)
+        }
+        XCTAssertEqual(entryCount(loader, "discoveryCache"), cap)
+
+        let newest = sources[cap + 2]
+        let beforeHit = await loads.count
+        let cachedNewest = await loader.loadDiscoveryArchive(sourcePath: newest)
+        XCTAssertEqual(cachedNewest?.tracks.map(\.id), [newest])
+        let afterHit = await loads.count
+        XCTAssertEqual(afterHit, beforeHit)
+
+        let reloadedOldest = await loader.loadDiscoveryArchive(sourcePath: sources[0])
+        XCTAssertEqual(reloadedOldest?.tracks.map(\.id), [sources[0]])
+        let afterReload = await loads.count
+        XCTAssertEqual(afterReload, afterHit + 1)
+        XCTAssertEqual(entryCount(loader, "discoveryCache"), cap)
+
+        let retained = sources[cap]
+        let cachedRetained = await loader.loadDiscoveryArchive(sourcePath: retained)
+        XCTAssertEqual(cachedRetained?.tracks.map(\.id), [retained])
+        let afterRetained = await loads.count
+        XCTAssertEqual(afterRetained, afterReload)
+
+        loader.resetDiscovery(sourcePath: retained)
+        XCTAssertEqual(entryCount(loader, "discoveryCache"), cap - 1)
+        XCTAssertEqual(entryCount(loader, "discoveryCacheOrder"), cap - 1)
+        XCTAssertFalse(loader.hasLoadedDiscovery(sourcePath: retained))
+        XCTAssertTrue(loader.hasLoadedDiscovery(sourcePath: sources[cap + 1]))
+
+        loader.resetDiscovery()
+        XCTAssertEqual(entryCount(loader, "discoveryCache"), 0)
+        XCTAssertEqual(entryCount(loader, "discoveryCacheOrder"), 0)
+        let nilLoads = RetentionCounter()
+        loader.discoveryLoader = { _ in
+            await nilLoads.increment()
+            return nil
+        }
+        _ = await loader.loadDiscoveryArchive(sourcePath: "missing")
+        _ = await loader.loadDiscoveryArchive(sourcePath: "missing")
+        let missingLoads = await nilLoads.count
+        XCTAssertEqual(missingLoads, 1)
+        XCTAssertTrue(loader.hasLoadedDiscovery(sourcePath: "missing"))
+        XCTAssertNil(loader.cachedDiscoveryArchive(sourcePath: "missing"))
+        XCTAssertEqual(entryCount(loader, "discoveryCache"), 1)
+    }
 }
 
 final class DiscoveryViewTests: XCTestCase {
@@ -936,4 +1017,20 @@ final class DiscoveryViewTests: XCTestCase {
         XCTAssertLessThanOrEqual(button.labelView.frame.maxX, button.summaryLabel.frame.minX)
         XCTAssertLessThanOrEqual(button.summaryLabel.frame.maxX, button.bounds.maxX + 0.5)
     }
+}
+
+private actor RetentionCounter {
+    private(set) var count = 0
+    func increment() { count += 1 }
+}
+
+private func entryCount(_ object: Any, _ label: String) -> Int {
+    Mirror(reflecting: object).children.first { $0.label == label }
+        .map { Mirror(reflecting: $0.value).children.count } ?? -1
+}
+
+private func discoveryArchive(_ path: String?) -> DiscoveryArchive {
+    DiscoveryArchive(schemaVersion: 1, tracks: [
+        DiscoveryTrack(id: path ?? "nil", title: "Track", artist: "Artist", neighbors: [])
+    ])
 }

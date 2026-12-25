@@ -207,56 +207,6 @@ final class InsightViewTests: XCTestCase {
         }
     }
 
-    // Writes synthetic preview PNGs when INSIGHTS_WRITE_PREVIEWS=1.
-    #if AM_STATS_PREVIEWS
-    @MainActor
-    func testRenderSyntheticPreviewsWhenRequested() throws {
-        guard ProcessInfo.processInfo.environment["INSIGHTS_WRITE_PREVIEWS"] == "1" else {
-            throw XCTSkip("Set INSIGHTS_WRITE_PREVIEWS=1 to render layout previews.")
-        }
-        let envDir = ProcessInfo.processInfo.environment["INSIGHTS_PREVIEW_DIR"]
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let directory = envDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? root.appendingPathComponent("analysis/local/insights-previews")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let dir = try InsightTestSupport.makeDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
-        let archive = try XCTUnwrap(ReplayArchive.load(beside: dashboard))
-        let insights = archive.insights(beside: dashboard)
-
-        func snapshot(_ view: NSView, size: NSSize, name: String) throws {
-            let (window, _) = InsightTestSupport.host(view, size: size)
-            defer { window.close() }
-            window.appearance = NSAppearance(named: .darkAqua)
-            view.layoutSubtreeIfNeeded()
-            view.displayIfNeeded()
-            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            guard let data = rep.representation(using: .png, properties: [:]) else { return }
-            try data.write(to: directory.appendingPathComponent(name))
-        }
-
-        for size in [NSSize(width: 708, height: 660), NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
-            let tag = "\(Int(size.width))x\(Int(size.height))"
-            let main = InsightsView(archive: archive, insights: insights, sourcePath: dashboard)
-            try snapshot(main, size: size, name: "insights-\(tag)-latest.png")
-
-            let emptyPeriod = InsightsView(archive: archive, insights: insights, sourcePath: dashboard)
-            emptyPeriod.selectPeriod(key: "2023-12")
-            try snapshot(emptyPeriod, size: size, name: "insights-\(tag)-empty-period.png")
-
-            if size.width == 900 || size.width == 708 {
-                let missing = InsightsView(archive: nil, insights: [], sourcePath: dashboard)
-                try snapshot(missing, size: size, name: "insights-\(tag)-missing.png")
-            }
-        }
-        print("Synthetic Insights previews written to \(directory.path)")
-    }
-    #endif
 
     @MainActor
     func testInsightsSidebarConstrainedWidthFiltersAndShortcuts() throws {
@@ -361,57 +311,6 @@ final class InsightViewTests: XCTestCase {
         XCTAssertFalse(partialCard.comparisonLabel?.stringValue.lowercased().contains("partial month") ?? false)
     }
 
-    #if AM_STATS_PREVIEWS
-    @MainActor
-    func testRenderPartialDeduplicationPreviewWhenRequested() throws {
-        guard ProcessInfo.processInfo.environment["INSIGHTS_WRITE_PREVIEWS"] == "1" else {
-            throw XCTSkip("Set INSIGHTS_WRITE_PREVIEWS=1 to render layout previews.")
-        }
-        let envDir = ProcessInfo.processInfo.environment["INSIGHTS_PREVIEW_DIR"]
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let directory = envDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? root.appendingPathComponent("analysis/local/insights-previews")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let days = (1...24).map { d in
-            ReplayDay(date: String(format: "2026-10-%02d", d), milliseconds: 1_800_000, plays: 8)
-        }
-        let oct = ReplayPeriod(
-            key: "2026-10", firstDay: "2026-10-01", lastDay: "2026-10-29", partial: true,
-            milliseconds: 43_200_000, plays: 192, skips: 12, activeDays: 24, artistCount: 18, songCount: 64,
-            streakDays: 9, streakStart: "2026-10-05", streakEnd: "2026-10-13",
-            artists: [ReplayRank(name: "Artist 01", milliseconds: 12_000_000, plays: 48)],
-            songs: [ReplayRank(name: "Song 01", milliseconds: 3_000_000, plays: 12)],
-            albums: [ReplayRank(name: "Album 01", milliseconds: 8_000_000, plays: nil)],
-            genres: [ReplayRank(name: "Indie", milliseconds: 20_000_000, plays: nil)],
-            daily: days, genreMilliseconds: 20_000_000
-        )
-        let archive = ReplayArchive(schemaVersion: 1, through: "2026-10-29", periods: [oct])
-        let insights = [
-            ListeningInsight(
-                id: "oct-1", kind: "artist_momentum", period: "2026-10",
-                title: "Artist 01 led October listening",
-                detail: "Share rose steadily across recorded sessions compared with September.",
-                evidence: "Partial month through October 29; active days only.",
-                score: 0.91, comparison: "+14% vs Sep | partial month"
-            )
-        ]
-        for size in [NSSize(width: 1140, height: 854), NSSize(width: 900, height: 660)] {
-            let view = InsightsView(archive: archive, insights: insights, sourcePath: "/tmp/dashboard.json")
-            let (window, _) = InsightTestSupport.host(view, size: size)
-            defer { window.close() }
-            window.appearance = NSAppearance(named: .darkAqua)
-            view.layoutSubtreeIfNeeded()
-            view.displayIfNeeded()
-            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            guard let data = rep.representation(using: .png, properties: [:]) else { continue }
-            try data.write(to: directory.appendingPathComponent("insights-partial-\(Int(size.width))x\(Int(size.height)).png"))
-        }
-    }
-    #endif
 
     @MainActor
     func testLegacyHighlightsChooseDistinctTopicsAndKeepFullArchiveAvailable() throws {
@@ -565,6 +464,70 @@ final class InsightViewTests: XCTestCase {
             XCTAssertEqual(view.coverageCard.coverage?.activeDaysText, "5 / 31")
         }
     }
+
+    func testInsightSignalPluralizationHelper() {
+        XCTAssertEqual(InsightPresentation.pluralized(0, singular: "signal"), "0 signals")
+        XCTAssertEqual(InsightPresentation.pluralized(1, singular: "signal"), "1 signal")
+        XCTAssertEqual(InsightPresentation.pluralized(2, singular: "signal"), "2 signals")
+        XCTAssertEqual(
+            InsightPresentation.sectionCountText(displayed: 1, total: 2, filterName: "Genre Concentration", title: "Oct 2026"),
+            "1 of 2 genre concentration signals for Oct 2026"
+        )
+        XCTAssertEqual(
+            InsightPresentation.sectionCountText(displayed: 1, total: 1, filterName: "Genre Concentration", title: "Oct 2026"),
+            "1 of 1 genre concentration signal for Oct 2026"
+        )
+        XCTAssertEqual(
+            InsightPresentation.sectionCountText(displayed: 0, total: 2, filterName: "Genre Concentration", title: "Oct 2026"),
+            "0 of 2 genre concentration signals for Oct 2026"
+        )
+        XCTAssertEqual(
+            InsightPresentation.sectionCountText(displayed: 0, total: 2, filterName: nil, title: "Oct 2026"),
+            "0 signals for Oct 2026"
+        )
+    }
+
+@MainActor
+    func testInsightsPeriodPickerReachesEveryMonthAndStepsAtBothEnds() throws {
+        _ = NSApplication.shared
+        func period(_ key: String) -> ReplayPeriod {
+            ReplayPeriod(
+                key: key, firstDay: "\(key)-01", lastDay: "\(key)-28", partial: false,
+                milliseconds: 60_000, plays: 1, skips: 0, activeDays: 1, artistCount: 1, songCount: 1,
+                streakDays: 1, streakStart: "\(key)-01", streakEnd: "\(key)-01",
+                artists: [], songs: [], albums: [], genres: [], daily: [], genreMilliseconds: 60_000
+            )
+        }
+        var periods: [ReplayPeriod] = []
+        for year in 2021...2024 {
+            for month in 1...12 {
+                periods.append(period(String(format: "%04d-%02d", year, month)))
+            }
+        }
+        let archive = ReplayArchive(schemaVersion: 1, through: "2024-12-28", periods: periods)
+        let insights = [
+            ListeningInsight(id: "i", kind: "daily_rhythm", period: "2024-12",
+                             title: "December signal", detail: "Detail.", evidence: "Evidence.", score: 0.5, comparison: nil)
+        ]
+        let view = InsightsView(archive: archive, insights: insights, sourcePath: "/tmp/dashboard.json")
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 708, height: 660))
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.periodButton.menuItems.count, 48)
+        XCTAssertEqual(view.selectedPeriodKey, "2024-12")
+        XCTAssertTrue(view.previousButton.isEnabled)
+        XCTAssertFalse(view.nextButton.isEnabled)
+        view.previousButton.performClick(nil)
+        XCTAssertEqual(view.selectedPeriodKey, "2024-11")
+        view.periodButton.onSelect?("2021-01")
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.selectedPeriodKey, "2021-01")
+        XCTAssertFalse(view.previousButton.isEnabled)
+        XCTAssertTrue(view.nextButton.isEnabled)
+        view.nextButton.performClick(nil)
+        XCTAssertEqual(view.selectedPeriodKey, "2021-02")
+        XCTAssertGreaterThan(view.periodButton.frame.width, 100)
+    }
 }
 
 private extension NSView {
@@ -576,4 +539,5 @@ private extension NSView {
         }
         return false
     }
+
 }
