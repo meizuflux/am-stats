@@ -203,6 +203,97 @@ final class YearCalendarHeatmapTests: XCTestCase {
     }
 
     @MainActor
+    func testAccessibilityTreeLeapYearValuesFocusAndPressActions() throws {
+        let view = YearCalendarHeatmapView(frame: NSRect(x: 0, y: 0, width: 820, height: 300))
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 820, height: 300))
+        defer { window.close() }
+        let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
+        let end = CivilDate(year: 2024, month: 12, day: 31).dayNumber
+        let leap = CivilDate(year: 2024, month: 2, day: 29).dayNumber
+        var selectedMonths: [(Int, Int)] = []
+        var selectedDays: [(String, Int, Int)] = []
+        view.onSelectMonth = { selectedMonths.append(($0, $1)) }
+        view.onSelectDay = { selectedDays.append(($0, $1, $2)) }
+        view.configure(year: 2024, dailyTotals: [leap: 3_600_000], validRange: start...end, selectedMonth: nil, selectedDayISO: nil, artistName: nil)
+        view.layoutSubtreeIfNeeded()
+        let grid = view.gridView
+        XCTAssertTrue(grid.isAccessibilityElement() && grid.acceptsFirstResponder)
+        XCTAssertEqual(grid.accessibilityRole(), .group)
+        let children = try XCTUnwrap(grid.accessibilityChildren()).compactMap { $0 as? YearCalendarAccessibilityElement }
+        XCTAssertEqual(children.count, 12 + 366)
+        let repeatChildren = try XCTUnwrap(grid.accessibilityChildren()).compactMap { $0 as? YearCalendarAccessibilityElement }
+        XCTAssertTrue(children[0] === repeatChildren[0] && children.last === repeatChildren.last)
+        XCTAssertTrue(children.allSatisfy { $0.accessibilityRole() == .button && $0.isAccessibilityEnabled() })
+        let feb = try XCTUnwrap(children.first { $0.accessibilityLabel() == "Feb 2024" })
+        let feb29 = try XCTUnwrap(children.first { ($0.accessibilityValue() as? String)?.contains("2024-02-29") == true })
+        XCTAssertTrue((feb29.accessibilityValue() as? String ?? "").contains("1h"))
+        XCTAssertGreaterThan(feb29.accessibilityFrame().width, 0)
+        XCTAssertTrue(feb.accessibilityPerformPress())
+        XCTAssertEqual(selectedMonths.map(\.1), [2])
+        XCTAssertTrue((grid.accessibilitySelectedChildren() as? [AnyObject])?.first === feb)
+        XCTAssertTrue(feb29.accessibilityPerformPress())
+        XCTAssertEqual(selectedDays.last?.0, "2024-02-29")
+        XCTAssertEqual(grid.focusedDayNumber, leap)
+        XCTAssertTrue(grid.accessibilityFocusedUIElement() as AnyObject? === feb29)
+        let selected = try XCTUnwrap(grid.accessibilitySelectedChildren()).compactMap { $0 as? YearCalendarAccessibilityElement }
+        XCTAssertTrue(selected.contains { $0 === feb29 })
+        XCTAssertTrue((grid.lastFocusAnnouncement ?? "").contains("Feb 29, 2024"))
+        grid.moveFocus(dayDelta: 1)
+        XCTAssertEqual(grid.focusedDayNumber, CivilDate(year: 2024, month: 3, day: 1).dayNumber)
+        XCTAssertTrue((grid.accessibilityValue() as? String ?? "").contains("Mar 1, 2024"))
+        XCTAssertTrue(grid.accessibilityPerformPress())
+        XCTAssertEqual(selectedDays.last?.0, "2024-03-01")
+    }
+
+    @MainActor
+    func testAccessibilityPartialLeapRangeChildrenActionsAndKeyboardParity() throws {
+        let view = YearCalendarHeatmapView(frame: NSRect(x: 0, y: 0, width: 820, height: 300))
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 820, height: 300))
+        defer { window.close() }
+        let start = CivilDate(year: 2024, month: 2, day: 28).dayNumber
+        let end = CivilDate(year: 2024, month: 3, day: 2).dayNumber
+        let totals: [Int: Int64] = [
+            CivilDate(year: 2024, month: 2, day: 29).dayNumber: 3_600_000,
+            CivilDate(year: 2024, month: 3, day: 1).dayNumber: 300_000,
+            CivilDate(year: 2024, month: 1, day: 1).dayNumber: 9_000_000_000
+        ]
+        var selectedMonths: [(Int, Int)] = []
+        var selectedDays: [(String, Int, Int)] = []
+        view.onSelectMonth = { selectedMonths.append(($0, $1)) }
+        view.onSelectDay = { selectedDays.append(($0, $1, $2)) }
+        view.configure(year: 2024, dailyTotals: totals, validRange: start...end, selectedMonth: nil, selectedDayISO: nil, artistName: nil)
+        view.layoutSubtreeIfNeeded()
+        let grid = view.gridView
+        let children = try XCTUnwrap(grid.accessibilityChildren()).compactMap { $0 as? YearCalendarAccessibilityElement }
+        XCTAssertEqual(children.count, 12 + 4)
+        let jan = try XCTUnwrap(children.first { $0.accessibilityLabel() == "Jan 2024" })
+        let feb = try XCTUnwrap(children.first { $0.accessibilityLabel() == "Feb 2024" })
+        let mar = try XCTUnwrap(children.first { $0.accessibilityLabel() == "Mar 2024" })
+        XCTAssertFalse(jan.isAccessibilityEnabled())
+        XCTAssertFalse(jan.accessibilityPerformPress())
+        XCTAssertTrue(feb.accessibilityPerformPress())
+        XCTAssertTrue(mar.accessibilityPerformPress())
+        XCTAssertEqual(selectedMonths.map(\.1), [2, 3])
+        func day(_ iso: String) throws -> YearCalendarAccessibilityElement {
+            try XCTUnwrap(children.first { ($0.accessibilityValue() as? String)?.contains(iso) == true })
+        }
+        XCTAssertNil(children.first { ($0.accessibilityValue() as? String)?.contains("2024-02-27") == true })
+        let leapDay = try day("2024-02-29")
+        XCTAssertTrue((leapDay.accessibilityValue() as? String ?? "").contains("1h"))
+        XCTAssertTrue((try day("2024-03-01").accessibilityValue() as? String ?? "").contains("5m"))
+        XCTAssertTrue(leapDay.accessibilityPerformPress())
+        XCTAssertEqual(selectedDays.last?.0, "2024-02-29")
+        XCTAssertEqual(grid.focusedDayNumber, start + 1)
+        grid.moveFocus(dayDelta: 1)
+        XCTAssertEqual(grid.focusedDayNumber, start + 2)
+        XCTAssertTrue((grid.accessibilityValue() as? String ?? "").contains("Mar 1, 2024"))
+        XCTAssertTrue(grid.accessibilityPerformPress())
+        XCTAssertEqual(selectedDays.last?.0, "2024-03-01")
+        grid.moveFocus(dayDelta: -1)
+        XCTAssertEqual(grid.focusedDayNumber, start + 1)
+    }
+
+    @MainActor
     private func mouseEvent(
         _ type: NSEvent.EventType,
         at point: NSPoint,

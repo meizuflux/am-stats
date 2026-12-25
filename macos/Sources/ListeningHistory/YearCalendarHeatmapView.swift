@@ -164,11 +164,46 @@ final class YearCalendarHeatmapView: NSView {
     }
 }
 
+final class YearCalendarAccessibilityElement: NSAccessibilityElement {
+    enum Kind: Equatable { case month(Int), day(Int) }
+
+    weak var owner: YearCalendarGridView?
+    let kind: Kind
+
+    init(owner: YearCalendarGridView, kind: Kind) {
+        self.owner = owner
+        self.kind = kind
+        super.init()
+        setAccessibilityRole(.button)
+        setAccessibilityElement(true)
+        setAccessibilityParent(owner)
+    }
+
+    override func accessibilityFrame() -> NSRect {
+        guard Thread.isMainThread, let owner else { return .zero }
+        return MainActor.assumeIsolated { [kind] in
+            guard let window = owner.window else { return .zero }
+            let rect: NSRect
+            switch kind {
+            case .month(let month): rect = owner.monthRect(month: month)
+            case .day(let dayNumber): rect = owner.dayRect(forDayNumber: dayNumber) ?? .zero
+            }
+            return window.convertToScreen(owner.convert(rect, to: nil))
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard Thread.isMainThread, let owner else { return false }
+        return MainActor.assumeIsolated { [kind] in owner.activateAccessibilityElement(kind) }
+    }
+}
+
 final class YearCalendarGridView: NSView {
     var onHoverText: ((String?) -> Void)?
     var onSelectMonth: ((Int, Int) -> Void)?
     var onSelectDay: ((String, Int, Int) -> Void)?
     var onEscape: (() -> Void)?
+    private(set) var lastFocusAnnouncement: String?
 
     private struct DayCell {
         let month: Int
@@ -191,10 +226,21 @@ final class YearCalendarGridView: NSView {
     private var hoveredKey: String?
     private var hoveredMonth: Int?
     private var trackingArea: NSTrackingArea?
+    private var monthAccessibilityElements: [YearCalendarAccessibilityElement] = []
+    private var dayAccessibilityElements: [YearCalendarAccessibilityElement] = []
 
     private let monthLabelWidth: CGFloat = 44
     private let dayHeaderHeight: CGFloat = 18
     private let cellGap: CGFloat = 3
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Year calendar")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -236,6 +282,7 @@ final class YearCalendarGridView: NSView {
         self.hoveredKey = nil
         self.hoveredMonth = nil
         onHoverText?(nil)
+        refreshAccessibility(rebuild: yearChanged)
         needsDisplay = true
     }
 
@@ -265,6 +312,10 @@ final class YearCalendarGridView: NSView {
         let g = geometry()
         let y = g.originY + CGFloat(month - 1) * (g.cellH + cellGap)
         return NSRect(x: 0, y: y, width: monthLabelWidth - 6, height: g.cellH)
+    }
+
+    func dayRect(forDayNumber dayNumber: Int) -> NSRect? {
+        cells().first { $0.dayNumber == dayNumber }?.rect
     }
 
     private func cells() -> [DayCell] {
@@ -404,6 +455,7 @@ final class YearCalendarGridView: NSView {
         }
         if let cell = cells().first(where: { $0.rect.contains(point) && $0.inRange }) {
             focusedDayNumber = cell.dayNumber
+            refreshAccessibility()
             onSelectDay?(cell.iso, year, cell.month)
         }
     }
@@ -422,11 +474,88 @@ final class YearCalendarGridView: NSView {
             moveFocus(monthDelta: 1)
         case 36, 76, 49: // Return / Enter / Space
             guard let num = focusedDayNumber, validRange.contains(num) else { return }
-            let date = CivilDate.fromDayNumber(num)
-            onSelectDay?(date.isoString, date.year, date.month)
+            activateAccessibilityElement(.day(num))
         default:
             super.keyDown(with: event)
         }
+    }
+
+    private func durationText(for cell: DayCell) -> String {
+        cell.milliseconds > 0 ? FormatSupport.formatDuration(milliseconds: cell.milliseconds) : "No listening"
+    }
+
+    private func refreshAccessibility(rebuild: Bool = false) {
+        if rebuild || monthAccessibilityElements.isEmpty || dayAccessibilityElements.isEmpty {
+            monthAccessibilityElements = (1...12).map { YearCalendarAccessibilityElement(owner: self, kind: .month($0)) }
+            dayAccessibilityElements = cells().map { YearCalendarAccessibilityElement(owner: self, kind: .day($0.dayNumber)) }
+        }
+        let cellsByDay = Dictionary(uniqueKeysWithValues: cells().map { ($0.dayNumber, $0) })
+        for element in dayAccessibilityElements {
+            guard case .day(let dayNumber) = element.kind, let cell = cellsByDay[dayNumber] else { continue }
+            element.setAccessibilityLabel(cell.tooltip)
+            element.setAccessibilityValue("\(cell.iso) · \(durationText(for: cell))")
+            element.setAccessibilityEnabled(cell.inRange)
+            element.setAccessibilitySelected(cell.iso == selectedDayISO)
+            element.setAccessibilityFocused(cell.dayNumber == focusedDayNumber)
+        }
+        for element in monthAccessibilityElements {
+            guard case .month(let month) = element.kind else { continue }
+            let inRange = isMonthInRange(month)
+            let name = "\(CivilDate.monthNames[month - 1]) \(year)"
+            element.setAccessibilityLabel(name)
+            element.setAccessibilityValue(inRange ? "Explore \(name)" : "\(name) · Outside export")
+            element.setAccessibilityEnabled(inRange)
+            element.setAccessibilitySelected(selectedMonth == month)
+        }
+        setAccessibilityLabel("\(year) calendar")
+        let focusValue = focusedDayNumber.flatMap { cellsByDay[$0] }.map { "\($0.tooltip) · \(durationText(for: $0))" }
+        setAccessibilityValue(focusValue ?? selectedMonth.map { "\(CivilDate.monthNames[$0 - 1]) \(year) selected" })
+    }
+
+    @discardableResult
+    func activateAccessibilityElement(_ kind: YearCalendarAccessibilityElement.Kind) -> Bool {
+        switch kind {
+        case .month(let month):
+            guard isMonthInRange(month) else { return false }
+            window?.makeFirstResponder(self)
+            selectedMonth = month
+            onSelectMonth?(year, month)
+            refreshAccessibility()
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+            return true
+        case .day(let dayNumber):
+            guard let cell = cells().first(where: { $0.dayNumber == dayNumber }), cell.inRange else { return false }
+            window?.makeFirstResponder(self)
+            focusedDayNumber = cell.dayNumber
+            selectedMonth = cell.month
+            selectedDayISO = cell.iso
+            onSelectDay?(cell.iso, year, cell.month)
+            refreshAccessibility()
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+            announceFocus("\(cell.tooltip) · \(durationText(for: cell))")
+            return true
+        }
+    }
+
+    private func announceFocus(_ text: String) {
+        lastFocusAnnouncement = text
+        guard let focusedDayNumber,
+              let element = dayAccessibilityElements.first(where: { $0.kind == .day(focusedDayNumber) }) else { return }
+        NSAccessibility.post(element: element, notification: .focusedUIElementChanged)
+        if let app = NSApp { NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue]) }
+    }
+
+    override func accessibilityChildren() -> [Any]? { monthAccessibilityElements + dayAccessibilityElements.filter { $0.isAccessibilityEnabled() } }
+
+    override func accessibilitySelectedChildren() -> [Any]? { monthAccessibilityElements.filter { $0.isAccessibilitySelected() } + dayAccessibilityElements.filter { $0.isAccessibilitySelected() } }
+
+    func accessibilityFocusedUIElement() -> Any? {
+        guard let focusedDayNumber else { return self }
+        return dayAccessibilityElements.first { $0.kind == .day(focusedDayNumber) } ?? self
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        focusedDayNumber.map { activateAccessibilityElement(.day($0)) } ?? false
     }
 
     func moveFocus(dayDelta: Int = 0, monthDelta: Int = 0) {
@@ -446,7 +575,10 @@ final class YearCalendarGridView: NSView {
         let date = CivilDate.fromDayNumber(target)
         let ms = dailyTotals[target] ?? 0
         let dur = ms > 0 ? FormatSupport.formatDuration(milliseconds: ms) : "No listening"
-        onHoverText?("\(date.tooltipLabel) · \(dur)")
+        let text = "\(date.tooltipLabel) · \(dur)"
+        onHoverText?(text)
+        refreshAccessibility()
+        announceFocus(text)
         needsDisplay = true
     }
 }
