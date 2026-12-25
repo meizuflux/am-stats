@@ -184,7 +184,7 @@ final class YearCalendarGridView: NSView {
     private var year = 2025
     private var dailyTotals: [Int: Int64] = [:]
     private var validRange: ClosedRange<Int> = 0...0
-    private var maxMilliseconds: Int64 = 1
+    private(set) var maxMilliseconds: Int64 = 1
     private var selectedMonth: Int?
     private var selectedDayISO: String?
     private(set) var focusedDayNumber: Int?
@@ -216,10 +216,21 @@ final class YearCalendarGridView: NSView {
         selectedMonth: Int?,
         selectedDayISO: String?
     ) {
+        let yearChanged = year != self.year
+        let rangeChanged = validRange != self.validRange
         self.year = year
         self.dailyTotals = dailyTotals
         self.validRange = validRange
-        self.maxMilliseconds = max(1, dailyTotals.values.max() ?? 1)
+        if yearChanged {
+            focusedDayNumber = nil
+        } else if rangeChanged, let focused = focusedDayNumber {
+            let yearStart = CivilDate(year: year, month: 1, day: 1).dayNumber
+            let yearEnd = CivilDate(year: year, month: 12, day: 31).dayNumber
+            let lower = max(validRange.lowerBound, yearStart)
+            let upper = min(validRange.upperBound, yearEnd)
+            focusedDayNumber = lower <= upper ? min(upper, max(lower, focused)) : nil
+        }
+        self.maxMilliseconds = max(1, dailyTotals.filter { validRange.contains($0.key) }.values.max() ?? 1)
         self.selectedMonth = selectedMonth
         self.selectedDayISO = selectedDayISO
         self.hoveredKey = nil
@@ -235,6 +246,13 @@ final class YearCalendarGridView: NSView {
             - CivilDate(year: year, month: month, day: 1).dayNumber
     }
 
+    func isMonthInRange(_ month: Int) -> Bool {
+        guard (1...12).contains(month), validRange.lowerBound <= validRange.upperBound else { return false }
+        let start = CivilDate(year: year, month: month, day: 1).dayNumber
+        let end = start + daysInMonth(year: year, month: month) - 1
+        return start <= validRange.upperBound && end >= validRange.lowerBound
+    }
+
     private func geometry() -> (cellW: CGFloat, cellH: CGFloat, originX: CGFloat, originY: CGFloat) {
         let usableW = max(100, bounds.width - monthLabelWidth - 4)
         let usableH = max(100, bounds.height - dayHeaderHeight - 2)
@@ -243,7 +261,7 @@ final class YearCalendarGridView: NSView {
         return (cellW, cellH, monthLabelWidth, dayHeaderHeight)
     }
 
-    private func monthRect(month: Int) -> NSRect {
+    func monthRect(month: Int) -> NSRect {
         let g = geometry()
         let y = g.originY + CGFloat(month - 1) * (g.cellH + cellGap)
         return NSRect(x: 0, y: y, width: monthLabelWidth - 6, height: g.cellH)
@@ -348,7 +366,7 @@ final class YearCalendarGridView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let newMonth = (1...12).first { monthRect(month: $0).contains(point) }
+        let newMonth = (1...12).first { isMonthInRange($0) && monthRect(month: $0).contains(point) }
         let hitCell = cells().first { $0.rect.contains(point) }
         let newKey = hitCell?.iso
         if newMonth != hoveredMonth || newKey != hoveredKey {
@@ -380,7 +398,7 @@ final class YearCalendarGridView: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         window?.makeFirstResponder(self)
-        if let month = (1...12).first(where: { monthRect(month: $0).contains(point) }) {
+        if let month = (1...12).first(where: { isMonthInRange($0) && monthRect(month: $0).contains(point) }) {
             onSelectMonth?(year, month)
             return
         }
