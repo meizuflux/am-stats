@@ -493,46 +493,40 @@ final class YearPeriodNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testSidebarArchiveSummaryShowsHoursArtistsSongsAndOpensAllTime() throws {
+    func testSidebarArchiveSummaryShowsStaticHoursArtistsSongs() throws {
         let (controller, window, content, dir) = try makeController()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
         content.layoutSubtreeIfNeeded()
         let nav = controller.navigation
 
         let expected = try XCTUnwrap(SidebarArchiveSummary.build(from: controller.store))
-        let summaryButton = try XCTUnwrap(nav.archiveSummaryButton)
-        XCTAssertEqual(summaryButton.summary, expected)
+        let summaryView = try XCTUnwrap(nav.archiveSummaryView)
+        XCTAssertEqual(summaryView.accessibilityRole(), .group, "Archive quick stats must be static")
+        XCTAssertNil(summaryView.toolTip)
+        XCTAssertTrue(summaryView.trackingAreas.isEmpty)
+        XCTAssertEqual(summaryView.summary, expected)
         XCTAssertGreaterThan(expected.totalMilliseconds, 0)
         XCTAssertEqual(expected.lines.count, 2)
         XCTAssertTrue(expected.lines[0].unit == "hour" || expected.lines[0].unit == "hours")
         XCTAssertTrue(expected.lines[1].unit == "artist" || expected.lines[1].unit == "artists")
-        XCTAssertFalse(summaryButton.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(summaryView.isHiddenOrHasHiddenAncestor)
 
         // Updating song count adds the third "songs" line.
         nav.updateArchiveSongCount(1234)
         content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(summaryButton.summary.lines.count, 3)
-        XCTAssertEqual(summaryButton.summary.lines[2].value, "1,234")
-        XCTAssertEqual(summaryButton.summary.lines[2].unit, "songs")
+        XCTAssertEqual(summaryView.summary.lines.count, 3)
+        XCTAssertEqual(summaryView.summary.lines[2].value, "1,234")
+        XCTAssertEqual(summaryView.summary.lines[2].unit, "songs")
 
         // Collapsing hides the archive block cleanly.
         nav.setSidebarCollapsed(true, animated: false)
         content.layoutSubtreeIfNeeded()
-        XCTAssertTrue(summaryButton.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(summaryView.isHiddenOrHasHiddenAncestor)
 
         // Expanding brings it back.
         nav.setSidebarCollapsed(false, animated: false)
         content.layoutSubtreeIfNeeded()
-        XCTAssertFalse(summaryButton.isHiddenOrHasHiddenAncestor)
-
-        // Clicking opens Overview -> All Time.
-        controller.navigation.select(.songs)
-        _ = controller.store.setRange(.days7)
-        summaryButton.sendAction(summaryButton.action, to: summaryButton.target)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(controller.currentSection, .overview)
-        XCTAssertEqual(controller.store.selectedRange, .allTime)
-        XCTAssertNil(controller.store.period)
+        XCTAssertFalse(summaryView.isHiddenOrHasHiddenAncestor)
     }
 
 }

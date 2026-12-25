@@ -154,9 +154,6 @@ extension DashboardWindowController {
         navigation.onSettings = { [weak self] in
             self?.openSettingsFromSidebar()
         }
-        navigation.onArchiveSummary = { [weak self] in
-            self?.setRange(.allTime)
-        }
         navigation.onSidebarCollapsedChanged = { [weak self] _ in
             self?.saveSessionState()
         }

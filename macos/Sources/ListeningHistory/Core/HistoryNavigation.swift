@@ -672,13 +672,10 @@ struct SidebarArchiveSummary: Equatable, Sendable {
     }
 }
 
-/// Clickable, quiet listening-history counts pinned above the sidebar footer.
-final class SidebarArchiveSummaryButton: NSButton {
+/// Static, quiet listening-history counts pinned above the sidebar footer.
+final class SidebarArchiveSummaryView: NSView {
     private(set) var summary: SidebarArchiveSummary
     private var heightConstraint: NSLayoutConstraint?
-    private var isHovered = false
-    private var isPressed = false
-    private var trackingArea: NSTrackingArea?
 
     init(summary: SidebarArchiveSummary) {
         self.summary = summary
@@ -686,14 +683,8 @@ final class SidebarArchiveSummaryButton: NSButton {
         wantsLayer = true
         clipsToBounds = true
         layer?.masksToBounds = true
-        isBordered = false
-        title = ""
-        focusRingType = .exterior
-        layer?.cornerRadius = 8
-        layer?.cornerCurve = .continuous
         translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityRole(.button)
-        setAccessibilityHelp("View All Time overview")
+        setAccessibilityRole(.group)
         heightConstraint = heightAnchor.constraint(equalToConstant: Self.height(for: summary))
         heightConstraint?.isActive = true
         syncAccessibility()
@@ -726,26 +717,16 @@ final class SidebarArchiveSummaryButton: NSButton {
 
     private func syncAccessibility() {
         setAccessibilityLabel(summary.accessibleSummary)
-        toolTip = "\(summary.accessibleSummary)\nView All Time overview"
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8)
-        if isPressed {
-            Theme.sidebarHover.setFill()
-            shape.fill()
-        } else if isHovered {
-            Theme.sidebarGlassHover.setFill()
-            shape.fill()
-        }
-
         let insetX: CGFloat = 10
         let drawWidth = max(bounds.width - insetX * 2, HistoryNavigation.expandedWidth - 18 - insetX * 2)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byClipping
 
-        let valueColor = isHovered ? Theme.textPrimary : Theme.textPrimary.withAlphaComponent(0.84)
-        let unitColor = isHovered ? Theme.textSecondary : Theme.textTertiary.withAlphaComponent(0.9)
+        let valueColor = Theme.textPrimary.withAlphaComponent(0.84)
+        let unitColor = Theme.textTertiary.withAlphaComponent(0.9)
 
         for (index, line) in summary.lines.enumerated() {
             let y = Self.verticalPadding + CGFloat(index) * (Self.lineHeight + Self.lineSpacing)
@@ -768,50 +749,6 @@ final class SidebarArchiveSummaryButton: NSButton {
             attr.draw(in: NSRect(x: insetX, y: y, width: drawWidth, height: Self.lineHeight))
         }
     }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        needsDisplay = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        isPressed = false
-        needsDisplay = true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        isPressed = true
-        needsDisplay = true
-        super.mouseDown(with: event)
-        isPressed = false
-        needsDisplay = true
-    }
-
-    override var focusRingMaskBounds: NSRect {
-        bounds.insetBy(dx: 1, dy: 1)
-    }
-
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 7, yRadius: 7).fill()
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
 }
 
 /// Collapsible native sidebar with pinned header, scrolling destinations, and pinned footer.
@@ -823,7 +760,7 @@ final class HistoryNavigation: NSView {
     private(set) var currentSection: HistorySection = .overview
     private(set) var isSidebarCollapsed = false
     private(set) var sectionButtons: [SidebarItemButton] = []
-    private(set) var archiveSummaryButton: SidebarArchiveSummaryButton?
+    private(set) var archiveSummaryView: SidebarArchiveSummaryView?
     private let archiveWrapper = NSView()
     private let footerColumn = NSStackView()
     private var widthConstraint: NSLayoutConstraint?
@@ -868,7 +805,6 @@ final class HistoryNavigation: NSView {
     var onArtist: ((Int) -> Void)?
     var onSection: ((HistorySection) -> Void)?
     var onSettings: (() -> Void)?
-    var onArchiveSummary: (() -> Void)?
     var onSidebarCollapsedChanged: ((Bool) -> Void)?
     /// Test hook: production follows the system Reduce Motion setting.
     var reduceMotionOverride: Bool?
@@ -1002,20 +938,18 @@ final class HistoryNavigation: NSView {
 
         navDocument.addSubview(groupsStack)
 
-        // Pinned footer column with optional archive stamp, hairline, and borderless Settings action
+        // Pinned footer column with optional static archive counts, hairline, and borderless Settings action
         archiveWrapper.translatesAutoresizingMaskIntoConstraints = false
         if let summary = SidebarArchiveSummary.build(from: store) {
-            let button = SidebarArchiveSummaryButton(summary: summary)
-            button.target = self
-            button.action = #selector(archiveSummaryPressed)
-            archiveWrapper.addSubview(button)
+            let summaryView = SidebarArchiveSummaryView(summary: summary)
+            archiveWrapper.addSubview(summaryView)
             NSLayoutConstraint.activate([
-                button.leadingAnchor.constraint(equalTo: archiveWrapper.leadingAnchor, constant: 9),
-                button.trailingAnchor.constraint(equalTo: archiveWrapper.trailingAnchor, constant: -9),
-                button.topAnchor.constraint(equalTo: archiveWrapper.topAnchor, constant: 6),
-                button.bottomAnchor.constraint(equalTo: archiveWrapper.bottomAnchor, constant: -8)
+                summaryView.leadingAnchor.constraint(equalTo: archiveWrapper.leadingAnchor, constant: 9),
+                summaryView.trailingAnchor.constraint(equalTo: archiveWrapper.trailingAnchor, constant: -9),
+                summaryView.topAnchor.constraint(equalTo: archiveWrapper.topAnchor, constant: 6),
+                summaryView.bottomAnchor.constraint(equalTo: archiveWrapper.bottomAnchor, constant: -8)
             ])
-            archiveSummaryButton = button
+            archiveSummaryView = summaryView
         } else {
             archiveWrapper.isHidden = true
         }
@@ -1109,7 +1043,7 @@ final class HistoryNavigation: NSView {
             header.textColor = Theme.textTertiary.withAlphaComponent(0.76)
         }
         for button in sectionButtons { button.refreshAppearance() }
-        archiveSummaryButton?.refreshAppearance()
+        archiveSummaryView?.refreshAppearance()
         settingsButton.refreshAppearance()
         artist.refreshAppearance()
     }
@@ -1144,16 +1078,12 @@ final class HistoryNavigation: NSView {
         onSettings?()
     }
 
-    @objc private func archiveSummaryPressed() {
-        onArchiveSummary?()
-    }
-
     func updateArchiveSongCount(_ count: Int?) {
-        guard let button = archiveSummaryButton,
+        guard let summaryView = archiveSummaryView,
               let updated = SidebarArchiveSummary.build(from: store, uniqueSongs: count) else {
             return
         }
-        button.update(summary: updated)
+        summaryView.update(summary: updated)
     }
 
     @objc private func toggleSidebarAction() {
@@ -1173,7 +1103,7 @@ final class HistoryNavigation: NSView {
         let shouldAnimate = animated
             && window?.isVisible == true
             && !Motion.reducedMotion(reduceMotionOverride)
-        let hasArchive = (archiveSummaryButton != nil)
+        let hasArchive = (archiveSummaryView != nil)
 
         func applyCollapsedState() {
             for header in self.sectionHeaders {
