@@ -696,6 +696,9 @@ struct ImportService: Sendable {
         var successful = Set<String>()
         let musicSnapshot = generation.directory.appendingPathComponent("music-library-temporary.json")
         defer { try? fm.removeItem(at: musicSnapshot) }
+        // The reconciliation overlay holds row-keyed private metadata and is not a published report.
+        let reconciliation = generation.directory.appendingPathComponent("reconciliation.json")
+        defer { try? fm.removeItem(at: reconciliation) }
         var availableMusicSnapshot: URL?
         if let musicLibraryExport {
             if runner.isCancelled { throw ImportFailure.cancelled }

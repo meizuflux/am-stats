@@ -1,0 +1,233 @@
+import XCTest
+@testable import ListeningHistory
+
+private let requiredSnapshotReports = [
+    "dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras"
+]
+
+private func snapshotTestDirectory(_ label: String = "snapshot-generation") throws -> URL {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("\(label)-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+private func snapshotFixtureURL() -> URL {
+    URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+}
+
+private func writeSnapshotJSON(_ object: [String: Any], to url: URL) throws {
+    let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    if FileManager.default.fileExists(atPath: url.path) {
+        try FileManager.default.removeItem(at: url)
+    }
+    try data.write(to: url)
+}
+
+private func syntheticTopographyReport() -> [String: Any] {
+    let zeros24 = Array(repeating: 0, count: 24)
+    return [
+        "schemaVersion": 1,
+        "throughDate": "2024-03-15",
+        "totalRowsRead": 0,
+        "validRows": 0,
+        "totalMs": 0,
+        "timezoneNote": "",
+        "byHour": zeros24,
+        "byWeekday": Array(repeating: 0, count: 7),
+        "byWeekdayHour": Array(repeating: zeros24, count: 7),
+        "byMonthHour": Array(repeating: zeros24, count: 12),
+        "byYear": [String: Any](),
+        "streaks": ["activeDays": 0, "currentStreak": 0, "longestStreak": 0],
+        "environment": [[String: Any]](),
+        "peaks": [
+            "peakHour": 0, "peakWeekday": 0, "peakMonth": 0,
+            "peakMonthHour": ["month": 0, "hour": 0, "ms": 0]
+        ]
+    ]
+}
+
+private func writeSyntheticSnapshotReports(
+    in directory: URL,
+    topography: [String: Any]? = nil,
+    discovery: Bool = true
+) throws {
+    let dashboard = directory.appendingPathComponent("dashboard.json")
+    if FileManager.default.fileExists(atPath: dashboard.path) {
+        try FileManager.default.removeItem(at: dashboard)
+    }
+    try FileManager.default.copyItem(at: snapshotFixtureURL(), to: dashboard)
+    let reports: [(String, [String: Any])] = [
+        ("days", ["schemaVersion": 1, "days": [String: Any]()]),
+        ("replay", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
+        ("insights", ["schemaVersion": 1, "through": "2024-03-15", "insights": [Any]()]),
+        ("statistics", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
+        ("songs", ["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()]),
+        ("song_behavior", ["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()]),
+        ("eras", ["schema_version": 1, "through": "2024-03-15", "primary": [String: Any]()]),
+        ("library_insights", ["schemaVersion": 1, "throughDate": "2024-03-15", "summary": [String: Any]()])
+    ]
+    for (name, object) in reports {
+        try writeSnapshotJSON(object, to: directory.appendingPathComponent("\(name).json"))
+    }
+    if let topography {
+        try writeSnapshotJSON(topography, to: directory.appendingPathComponent("topography.json"))
+    }
+    if discovery {
+        try writeSnapshotJSON(
+            ["schemaVersion": 1, "through": "2024-03-15", "tracks": [Any]()],
+            to: directory.appendingPathComponent("discovery.json")
+        )
+    }
+}
+
+final class SnapshotGenerationTests: XCTestCase {
+    func testTopographyIsPublishedAndTamperingInvalidatesDigest() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+        let generation = try SnapshotGeneration(root: root, input: input)
+        try writeSyntheticSnapshotReports(in: generation.directory, topography: syntheticTopographyReport())
+        let dashboard = try generation.publish(
+            successful: Set(requiredSnapshotReports + ["library_insights", "topography", "discovery"]),
+            cancelled: { false }
+        )
+        let directory = dashboard.deletingLastPathComponent()
+
+        XCTAssertEqual(try SnapshotGeneration.current(in: root, matching: input).standardizedFileURL.path,
+                       dashboard.standardizedFileURL.path)
+        XCTAssertEqual(try SnapshotGeneration.checkedDashboard(in: directory, matching: input).standardizedFileURL.path,
+                       dashboard.standardizedFileURL.path)
+        let manifestData = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
+        XCTAssertNotNil(reports["topography"])
+
+        let topographyURL = directory.appendingPathComponent("topography.json")
+        let original = try Data(contentsOf: topographyURL)
+        // Same byte count, different content must fail the digest check.
+        try Data(repeating: 32, count: original.count).write(to: topographyURL)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input)) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed, got \(error)")
+            }
+        }
+        try original.write(to: topographyURL)
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+    }
+
+    func testFailedOrInvalidTopographyOutputIsRemoved() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        let invalidRoot = try snapshotTestDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: invalidRoot)
+        }
+
+        // A failed optional step may leave partial output; it must not be published or retained.
+        let partialGeneration = try SnapshotGeneration(root: root, input: input)
+        try writeSyntheticSnapshotReports(in: partialGeneration.directory, discovery: false)
+        try Data("{\"schemaVersion\":1".utf8).write(
+            to: partialGeneration.directory.appendingPathComponent("topography.json")
+        )
+        let partialDashboard = try partialGeneration.publish(
+            successful: Set(requiredSnapshotReports + ["library_insights"]),
+            cancelled: { false }
+        )
+        let partialDirectory = partialDashboard.deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: partialDirectory.appendingPathComponent("topography.json").path
+        ))
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: partialDirectory, matching: input))
+
+        // A completed step with an invalid schema must also be dropped and removed.
+        let invalidGeneration = try SnapshotGeneration(root: invalidRoot, input: input)
+        try writeSyntheticSnapshotReports(in: invalidGeneration.directory, discovery: false)
+        try writeSnapshotJSON(
+            ["schemaVersion": 2, "byHour": [Int](), "byYear": [String: Any]()],
+            to: invalidGeneration.directory.appendingPathComponent("topography.json")
+        )
+        let invalidDashboard = try invalidGeneration.publish(
+            successful: Set(requiredSnapshotReports + ["library_insights", "topography"]),
+            cancelled: { false }
+        )
+        let invalidDirectory = invalidDashboard.deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: invalidDirectory.appendingPathComponent("topography.json").path
+        ))
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: invalidDirectory, matching: input))
+    }
+
+    func testLegacyManifestWithoutTopographyEntryStillValidates() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+        let generation = try SnapshotGeneration(root: root, input: input)
+        try writeSyntheticSnapshotReports(in: generation.directory)
+        let dashboard = try generation.publish(
+            successful: Set(requiredSnapshotReports + ["library_insights", "discovery"]),
+            cancelled: { false }
+        )
+        let directory = dashboard.deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("topography.json").path))
+        XCTAssertNoThrow(try SnapshotGeneration.current(in: root))
+        XCTAssertNoThrow(try SnapshotGeneration.current(in: root, matching: input))
+    }
+
+    func testImportRemovesPrivateReconciliationOverlay() throws {
+        let repo = try snapshotTestDirectory("repo")
+        let input = try snapshotTestDirectory("input")
+        let dataDir = try snapshotTestDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = ImportService(
+            repoRoot: repo,
+            python: .virtualEnvironment(python: repo.appendingPathComponent("analysis/.venv/bin/python")),
+            baseEnvironment: [:],
+            fallbackDirectories: []
+        )
+        final class Runner: ImportProcessRunning, @unchecked Sendable {
+            var isCancelled: Bool { false }
+            func cancel() {}
+            func run(
+                _ command: ImportCommand,
+                environment: [String: String],
+                onOutput: @escaping @Sendable (String) -> Void
+            ) throws -> Int32 {
+                if command.id == "dashboard",
+                   let index = command.arguments.firstIndex(of: "--output"),
+                   index + 1 < command.arguments.count {
+                    let destination = URL(fileURLWithPath: command.arguments[index + 1])
+                    try writeSyntheticSnapshotReports(
+                        in: destination.deletingLastPathComponent(),
+                        discovery: false
+                    )
+                    try Data("{\"rows\":{}}".utf8).write(to: destination)
+                }
+                return 0
+            }
+        }
+        let dashboard = try service.runPipeline(
+            input: input,
+            dataDir: dataDir,
+            skipDiscovery: true,
+            runner: Runner()
+        )
+        let directory = dashboard.deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("reconciliation.json").path))
+        XCTAssertNoThrow(try SnapshotGeneration.current(in: dataDir, matching: input))
+    }
+}

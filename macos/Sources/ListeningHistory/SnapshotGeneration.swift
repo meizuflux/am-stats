@@ -21,7 +21,7 @@ struct SnapshotGeneration {
     }
 
     private static let required = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras"]
-    private static let optional = ["library_insights", "discovery"]
+    private static let optional = ["library_insights", "topography", "discovery"]
     private let root: URL
     private let source: String
     private let id = UUID()
@@ -93,8 +93,10 @@ struct SnapshotGeneration {
             throw ImportFailure.validationFailed("Invalid \(name) schema.")
         }
         let arrays = ["dashboard": "rows", "replay": "periods", "statistics": "periods",
-                      "insights": "insights", "songs": "songs", "song_behavior": "songs", "discovery": "tracks"]
-        let objects = ["days": "days", "eras": "primary", "library_insights": "summary"]
+                      "insights": "insights", "songs": "songs", "song_behavior": "songs",
+                      "discovery": "tracks", "topography": "byHour"]
+        let objects = ["days": "days", "eras": "primary", "library_insights": "summary",
+                       "topography": "byYear"]
         if let key = arrays[name], !(json[key] is [Any]) {
             throw ImportFailure.validationFailed("Expected \(key) array in \(name).")
         }
