@@ -1,0 +1,528 @@
+import DuckDB
+import XCTest
+@testable import ListeningHistory
+
+final class ListeningDatabaseTests: XCTestCase {
+    private func makeTempDirectory(_ label: String = "listening-db") throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(label)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func writeDatabase(
+        to url: URL,
+        schemaVersion: Int = 1,
+        dailyAvailable: Bool = true,
+        includeActivity: Bool = true
+    ) throws {
+        let database = try Database(store: .file(at: url))
+        let connection = try database.connect()
+        try connection.execute("""
+            CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+            CREATE TABLE activity_duration (
+                local_date VARCHAR NOT NULL,
+                local_hour TINYINT NOT NULL,
+                artist_key VARCHAR,
+                artist_name VARCHAR,
+                song_key VARCHAR,
+                song_title VARCHAR,
+                duration_ms BIGINT NOT NULL
+            );
+            CREATE TABLE daily_song_plays (
+                local_date VARCHAR NOT NULL,
+                artist_key VARCHAR NOT NULL,
+                artist_name VARCHAR NOT NULL,
+                song_key VARCHAR NOT NULL,
+                song_title VARCHAR NOT NULL,
+                plays BIGINT NOT NULL,
+                skips BIGINT NOT NULL,
+                source VARCHAR NOT NULL
+            );
+            """)
+        let metadata: [(String, String)] = [
+            ("schema_version", "\(schemaVersion)"),
+            ("activity_start_date", "2024-01-31"),
+            ("activity_end_date", "2024-02-01"),
+            ("activity_event_count", "7"),
+            ("activity_total_ms", "340000"),
+            ("daily_tracks_available", dailyAvailable ? "1" : "0"),
+            ("daily_tracks_start_date", dailyAvailable ? "2024-01-31" : ""),
+            ("daily_tracks_through_date", dailyAvailable ? "2024-02-01" : "")
+        ]
+        for (key, value) in metadata {
+            try connection.execute("INSERT INTO metadata VALUES ('\(key)', '\(value)')")
+        }
+        if includeActivity {
+            try connection.execute("""
+                INSERT INTO activity_duration VALUES
+                ('2024-01-31', 22, 'sample f', 'Sample F', 'zeta', 'Zeta', 10000),
+                ('2024-01-31', 23, 'artist a', 'Artist A', 'alpha song', 'Alpha Song', 60000),
+                ('2024-02-01', 0, 'artist a', 'Artist A', 'alpha song', 'Alpha Song', 30000),
+                ('2024-02-01', 0, 'sample b', 'Sample B', 'beta song', 'Beta Song', 120000),
+                ('2024-02-01', 1, 'sample c', 'Sample C', 'gamma', 'Gamma', 50000),
+                ('2024-02-01', 2, 'sample d', 'Sample D', 'delta', 'Delta', 40000),
+                ('2024-02-01', 3, 'sample e', 'Sample E', 'epsilon', 'Epsilon', 30000);
+                """)
+        }
+        if dailyAvailable {
+            try connection.execute("""
+                INSERT INTO daily_song_plays VALUES
+                ('2024-01-31', 'artist a', 'Artist A', 'alpha song', 'Alpha Song', 2, 1, 'daily_tracks_exact'),
+                ('2024-01-31', 'sample f', 'Sample F', 'zeta', 'Zeta', 1, 0, 'daily_tracks_exact'),
+                ('2024-02-01', 'artist a', 'Artist A', 'alpha song', 'Alpha Song', 3, 0, 'daily_tracks_exact'),
+                ('2024-02-01', 'sample b', 'Sample B', 'beta song', 'Beta Song', 4, 0, 'daily_tracks_exact'),
+                ('2024-02-01', 'sample c', 'Sample C', 'gamma', 'Gamma', 6, 0, 'daily_tracks_exact'),
+                ('2024-02-01', 'sample d', 'Sample D', 'delta', 'Delta', 2, 0, 'daily_tracks_exact'),
+                ('2024-02-01', 'sample e', 'Sample E', 'epsilon', 'Epsilon', 7, 0, 'daily_tracks_exact');
+                """)
+        }
+        // Force deterministic release before tests open the file read-only.
+        _ = connection
+        _ = database
+    }
+
+    func testInclusiveRangeAcrossMonthBoundaryCountsRankingsDailyAndHeatmap() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+
+        let summary = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01")
+        )
+        XCTAssertEqual(summary.activityCoverage, .full)
+        XCTAssertEqual(summary.dailyTracksCoverage, .full)
+        XCTAssertEqual(summary.durationMilliseconds, 340_000)
+        XCTAssertEqual(summary.plays, 25)
+        XCTAssertEqual(summary.distinctArtists, 6)
+        XCTAssertEqual(summary.distinctSongs, 6)
+
+        // Top five songs by Daily Tracks plays, independent from duration.
+        XCTAssertEqual(summary.topSongs.map(\.title), ["Epsilon", "Gamma", "Alpha Song", "Beta Song", "Delta"])
+        XCTAssertEqual(summary.topSongs.map(\.plays), [7, 6, 5, 4, 2])
+        XCTAssertEqual(summary.topSongs.map(\.milliseconds), [30_000, 50_000, 90_000, 120_000, 40_000])
+        // Top five artists by listening duration.
+        XCTAssertEqual(summary.topArtists.map(\.title), ["Sample B", "Artist A", "Sample C", "Sample D", "Sample E"])
+        XCTAssertEqual(summary.topArtists.map(\.milliseconds), [120_000, 90_000, 50_000, 40_000, 30_000])
+        XCTAssertEqual(summary.topArtists.map(\.plays), [4, 5, 6, 2, 7])
+
+        XCTAssertEqual(summary.dailyActivity, [
+            ListeningDayActivity(date: "2024-01-31", milliseconds: 70_000, plays: 3),
+            ListeningDayActivity(date: "2024-02-01", milliseconds: 270_000, plays: 22)
+        ])
+
+        // 2024-01-31 was Wednesday (row 2), 2024-02-01 Thursday (row 3).
+        XCTAssertEqual(summary.heatmap.coverage, .full)
+        XCTAssertEqual(summary.heatmap.values.count, 7)
+        XCTAssertTrue(summary.heatmap.values.allSatisfy { $0.count == 24 })
+        XCTAssertEqual(summary.heatmap.values[2][23], 60_000)
+        XCTAssertEqual(summary.heatmap.values[2][22], 10_000)
+        XCTAssertEqual(summary.heatmap.values[3][0], 120_000 + 30_000)
+        XCTAssertEqual(summary.heatmap.values[3][1], 50_000)
+        XCTAssertEqual(summary.heatmap.values[3][2], 40_000)
+        XCTAssertEqual(summary.heatmap.values[3][3], 30_000)
+        XCTAssertEqual(summary.heatmap.values[0][0], 0)
+    }
+
+    func testArtistFilterAndSingleDayInclusiveBounds() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+        let summary = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01", artist: "Artist A")
+        )
+        XCTAssertEqual(summary.durationMilliseconds, 90_000)
+        XCTAssertEqual(summary.plays, 5)
+        XCTAssertEqual(summary.distinctArtists, 1)
+        XCTAssertEqual(summary.distinctSongs, 1)
+        XCTAssertEqual(summary.topSongs.count, 1)
+        XCTAssertEqual(summary.topSongs.first?.title, "Alpha Song")
+        XCTAssertEqual(summary.topArtists.map(\.title), ["Artist A"])
+        XCTAssertEqual(summary.dailyActivity.map(\.milliseconds), [60_000, 30_000])
+        XCTAssertEqual(summary.dailyActivity.map(\.plays), [2, 3])
+        XCTAssertEqual(summary.heatmap.values[2][23], 60_000)
+        XCTAssertEqual(summary.heatmap.values[3][0], 30_000)
+        XCTAssertEqual(summary.heatmap.values[3][1], 0)
+
+        let oneDay = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-01")
+        )
+        XCTAssertEqual(oneDay.durationMilliseconds, 270_000)
+        XCTAssertEqual(oneDay.plays, 22)
+        XCTAssertEqual(oneDay.dailyActivity.count, 1)
+    }
+
+    func testPartialAndMissingCoverageAreDistinctFromZero() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+
+        let partial = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-01-30", endDate: "2024-01-31")
+        )
+        XCTAssertEqual(partial.activityCoverage, .partial)
+        XCTAssertEqual(partial.dailyTracksCoverage, .partial)
+        XCTAssertEqual(partial.durationMilliseconds, 70_000)
+        XCTAssertEqual(partial.plays, 3)
+        XCTAssertEqual(partial.dailyActivity, [
+            ListeningDayActivity(date: "2024-01-30", milliseconds: nil, plays: nil),
+            ListeningDayActivity(date: "2024-01-31", milliseconds: 70_000, plays: 3)
+        ])
+
+        let missing = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-02-02", endDate: "2024-02-03")
+        )
+        XCTAssertEqual(missing.activityCoverage, .none)
+        XCTAssertEqual(missing.dailyTracksCoverage, .none)
+        XCTAssertNil(missing.durationMilliseconds)
+        XCTAssertNil(missing.plays)
+        XCTAssertNil(missing.distinctArtists)
+        XCTAssertNil(missing.distinctSongs)
+        XCTAssertTrue(missing.topSongs.isEmpty)
+        XCTAssertTrue(missing.topArtists.isEmpty)
+        XCTAssertEqual(missing.heatmap.coverage, .none)
+        XCTAssertTrue(missing.heatmap.values.flatMap { $0 }.allSatisfy { $0 == nil })
+        XCTAssertEqual(missing.dailyActivity.map(\.milliseconds), [nil, nil])
+        XCTAssertEqual(missing.dailyActivity.map(\.plays), [nil, nil])
+
+        let coveredZero = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-01", artist: "Nobody")
+        )
+        XCTAssertEqual(coveredZero.activityCoverage, .full)
+        XCTAssertEqual(coveredZero.durationMilliseconds, 0)
+        XCTAssertEqual(coveredZero.plays, 0)
+        XCTAssertEqual(coveredZero.topSongs, [])
+        XCTAssertEqual(coveredZero.dailyActivity.first?.milliseconds, 0)
+        XCTAssertEqual(coveredZero.dailyActivity.first?.plays, 0)
+        XCTAssertEqual(coveredZero.heatmap.coverage, .full)
+        XCTAssertEqual(coveredZero.heatmap.values[0][0], 0)
+    }
+
+    func testDailyTracksUnavailableNeverInfersPlaysFromDurationEvents() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url, dailyAvailable: false)
+
+        let summary = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01")
+        )
+        XCTAssertEqual(summary.activityCoverage, .full)
+        XCTAssertEqual(summary.dailyTracksCoverage, .none)
+        XCTAssertEqual(summary.durationMilliseconds, 340_000)
+        XCTAssertNil(summary.plays)
+        XCTAssertTrue(summary.dailyActivity.allSatisfy { $0.plays == nil })
+        XCTAssertTrue(summary.topSongs.allSatisfy { $0.plays == nil })
+        XCTAssertTrue(summary.topArtists.allSatisfy { $0.plays == nil })
+        XCTAssertFalse(summary.topSongs.isEmpty)
+    }
+
+    func testSchemaRangeAndMissingErrors() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let missing = dir.appendingPathComponent("missing.duckdb")
+        XCTAssertThrowsError(try ListeningDatabase.load(
+            at: missing,
+            query: ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01")
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .missingDatabase)
+        }
+
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url, schemaVersion: 2)
+        XCTAssertThrowsError(try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01")
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .unsupportedSchema(2))
+        }
+
+        let valid = dir.appendingPathComponent("valid.duckdb")
+        try writeDatabase(to: valid)
+        XCTAssertThrowsError(try ListeningDatabase.load(
+            at: valid,
+            query: ListeningQuery(startDate: "2024-02-02", endDate: "2024-02-01")
+        )) { error in
+            XCTAssertEqual(error as? ListeningDatabaseError, .invalidRange)
+        }
+    }
+
+    @MainActor
+    func testLegacySnapshotWithoutDatabaseFallsBackToExistingJSONHome() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+        let dashboard = dir.appendingPathComponent("dashboard.json")
+        try FileManager.default.copyItem(at: fixture, to: dashboard)
+
+        XCTAssertNil(ListeningDatabaseLocation.url(beside: dashboard.path))
+        let store = DashboardStore.load(path: dashboard.path)
+        XCTAssertNil(store.loadError)
+        XCTAssertEqual(store.snapshot.endDateISO, "2024-03-15")
+
+        let fallback = HomeMetricsBuilder.build(
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: nil,
+            scope: .all,
+            statsArchive: nil,
+            songsArchive: nil
+        )
+        XCTAssertNotEqual(fallback.listeningTime, "—")
+        XCTAssertGreaterThan(store.snapshot.totalMilliseconds, 0)
+
+        // A flat sibling database becomes discoverable without affecting the JSON store.
+        let sibling = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: sibling)
+        XCTAssertEqual(ListeningDatabaseLocation.url(beside: dashboard.path)?.path, sibling.path)
+    }
+
+    func testHomeRequestBuildsCurrentAndPriorRangesForRollingAndCalendarScopes() throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+        let store = DashboardStore.load(path: fixture.path)
+        let source = "/tmp/dashboard.json"
+
+        let rolling30 = try XCTUnwrap(HomeDatabaseRequest.make(
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: nil,
+            sourcePath: source
+        ))
+        XCTAssertEqual(rolling30.startDate, "2024-02-15")
+        XCTAssertEqual(rolling30.endDate, "2024-03-15")
+        XCTAssertEqual(rolling30.priorStartDate, "2024-01-16")
+        XCTAssertEqual(rolling30.priorEndDate, "2024-02-14")
+        XCTAssertEqual(rolling30.priorSuffix, "vs prior 30d")
+        XCTAssertNil(rolling30.artist)
+
+        store.setRange(.days7)
+        let rolling7 = try XCTUnwrap(HomeDatabaseRequest.make(
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: nil,
+            sourcePath: source
+        ))
+        XCTAssertEqual(rolling7.startDate, "2024-03-09")
+        XCTAssertEqual(rolling7.priorStartDate, "2024-03-02")
+        XCTAssertEqual(rolling7.priorEndDate, "2024-03-08")
+
+        let month = try XCTUnwrap(ListeningPeriod.month(year: 2024, month: 3, in: store))
+        store.selectPeriod(month)
+        let monthRequest = try XCTUnwrap(HomeDatabaseRequest.make(
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: store.period,
+            sourcePath: source
+        ))
+        XCTAssertEqual(monthRequest.startDate, "2024-03-01")
+        XCTAssertEqual(monthRequest.endDate, "2024-03-15")
+        XCTAssertEqual(monthRequest.priorStartDate, "2024-02-01")
+        XCTAssertEqual(monthRequest.priorEndDate, "2024-02-15")
+        XCTAssertEqual(monthRequest.priorLabel, "Feb 1–15, 2024")
+        XCTAssertEqual(monthRequest.priorSuffix, "vs Feb 1–15")
+
+        XCTAssertTrue(store.toggleArtist(named: "Artist 04"))
+        let filtered = try XCTUnwrap(HomeDatabaseRequest.make(
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: store.period,
+            sourcePath: source
+        ))
+        XCTAssertEqual(filtered.artist, "Artist 04")
+        XCTAssertEqual(filtered.currentQuery.artist, "Artist 04")
+        XCTAssertEqual(filtered.priorQuery?.artist, "Artist 04")
+
+        _ = store.clearArtistFilter()
+        store.setRange(.allTime)
+        let allTime = try XCTUnwrap(HomeDatabaseRequest.make(
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: nil,
+            sourcePath: source
+        ))
+        XCTAssertNil(allTime.priorStartDate)
+        XCTAssertNil(allTime.priorQuery)
+        XCTAssertNil(allTime.priorSuffix)
+    }
+
+    @MainActor
+    func testHomeMetricsAndChartsUseDatabaseCurrentAndPriorWithCoverage() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+        let current = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01")
+        )
+        let prior = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-01-31", endDate: "2024-01-31")
+        )
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+        let store = DashboardStore.load(path: fixture.path)
+        let request = HomeDatabaseRequest(
+            sourcePath: "/tmp/dashboard.json",
+            startDate: "2024-01-31",
+            endDate: "2024-02-01",
+            priorStartDate: "2024-01-31",
+            priorEndDate: "2024-01-31",
+            priorLabel: "Jan 31",
+            priorSuffix: "vs Jan 31",
+            artist: nil
+        )
+        let state = HomeDatabaseState(request: request, current: current, prior: prior)
+
+        let data = HomeMetricsBuilder.build(
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: nil,
+            scope: .all,
+            statsArchive: nil,
+            songsArchive: nil,
+            database: state
+        )
+        XCTAssertEqual(data.listeningTime, "6m")
+        XCTAssertEqual(data.totalPlays, "25")
+        XCTAssertEqual(data.uniqueArtists, "6")
+        XCTAssertEqual(data.uniqueSongs, "6")
+        XCTAssertEqual(data.listeningDelta?.direction, .up)
+        XCTAssertNotNil(data.playsDelta)
+        XCTAssertNotNil(data.artistsDelta)
+        XCTAssertNotNil(data.songsDelta)
+        XCTAssertTrue(data.playsAvailable)
+        XCTAssertTrue(data.songsAvailable)
+        XCTAssertTrue(data.listeningHelp.contains("Compared to Jan 31"))
+
+        // Missing coverage stays distinct from zero in Home metrics.
+        let missing = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-02-02", endDate: "2024-02-03")
+        )
+        let missingRequest = HomeDatabaseRequest(
+            sourcePath: "/tmp/dashboard.json",
+            startDate: "2024-02-02",
+            endDate: "2024-02-03",
+            priorStartDate: nil,
+            priorEndDate: nil,
+            priorLabel: nil,
+            priorSuffix: nil,
+            artist: nil
+        )
+        let missingData = HomeMetricsBuilder.build(
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: nil,
+            scope: .all,
+            statsArchive: nil,
+            songsArchive: nil,
+            database: HomeDatabaseState(request: missingRequest, current: missing, prior: nil)
+        )
+        XCTAssertEqual(missingData.listeningTime, "—")
+        XCTAssertEqual(missingData.totalPlays, "—")
+        XCTAssertEqual(missingData.uniqueArtists, "—")
+        XCTAssertEqual(missingData.uniqueSongs, "—")
+        XCTAssertFalse(missingData.playsAvailable)
+        XCTAssertFalse(missingData.songsAvailable)
+        XCTAssertNil(missingData.listeningDelta)
+        XCTAssertNil(missingData.playsDelta)
+        XCTAssertNil(missingData.artistsDelta)
+        XCTAssertNil(missingData.songsDelta)
+
+        // Daily activity series and rankings consume the same scoped summary.
+        let twoDayStore = DashboardStore(
+            rawRows: [
+                DashboardRow(date: "2024-01-31", artist: "Artist A", genre: "Rock", milliseconds: 70_000),
+                DashboardRow(date: "2024-02-01", artist: "Artist A", genre: "Rock", milliseconds: 270_000)
+            ],
+            endDate: try XCTUnwrap(CivilDate.parseISO("2024-02-01"))
+        )
+        twoDayStore.setCustomRange(days: 2)
+        let series = HomeActivitySeriesBuilder.build(
+            snapshot: twoDayStore.snapshot,
+            period: nil,
+            dailyActivity: current.dailyActivity
+        )
+        XCTAssertEqual(series.buckets.map(\.milliseconds), [70_000, 270_000])
+        XCTAssertEqual(series.buckets.map(\.isoStart), ["2024-01-31", "2024-02-01"])
+
+        _ = NSApplication.shared
+        let rankings = HomeRankings(frame: .zero)
+        rankings.configure(
+            scope: .all,
+            snapshot: store.snapshot,
+            catalog: nil,
+            covers: nil,
+            alwaysShow: true
+        )
+        rankings.applyDatabase(state)
+        let stacks = rankings.arrangedSubviews.compactMap { $0 as? NSStackView }
+        let columns = try XCTUnwrap(stacks.first { $0.arrangedSubviews.first is HomeRankingColumn })
+        let songs = try XCTUnwrap(columns.arrangedSubviews.first as? HomeRankingColumn)
+        let artists = try XCTUnwrap(columns.arrangedSubviews.last as? HomeRankingColumn)
+        let songRows = songs.arrangedSubviews.compactMap { $0 as? NSButton }
+        let artistRows = artists.arrangedSubviews.compactMap { $0 as? NSButton }
+        XCTAssertEqual(songRows.count, 5)
+        XCTAssertEqual(artistRows.count, 5)
+        XCTAssertTrue(songRows.first?.accessibilityLabel()?.contains("Epsilon") == true)
+        XCTAssertTrue(songRows.first?.accessibilityLabel()?.contains("7 plays") == true)
+        XCTAssertTrue(songRows.last?.accessibilityLabel()?.contains("Delta") == true)
+        XCTAssertTrue(artistRows.first?.accessibilityLabel()?.contains("Sample B") == true)
+    }
+
+    @MainActor
+    func testHomeDatabaseCoordinatorLoadsOffMainAndCaches() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+        let dashboard = dir.appendingPathComponent("dashboard.json")
+        try FileManager.default.copyItem(at: fixture, to: dashboard)
+        try writeDatabase(to: dir.appendingPathComponent("listening.duckdb"))
+        let store = DashboardStore.load(path: dashboard.path)
+        let coordinator = HomeDatabaseCoordinator()
+        let immediate = coordinator.resolve(
+            sourcePath: dashboard.path,
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: nil,
+            onChange: { _ in }
+        )
+        XCTAssertNil(immediate)
+        var loaded: HomeDatabaseState?
+        for _ in 0..<250 {
+            if let state = coordinator.state {
+                loaded = state
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let state = try XCTUnwrap(loaded)
+        XCTAssertEqual(state.request, coordinator.request)
+        let cached = coordinator.resolve(
+            sourcePath: dashboard.path,
+            store: store,
+            snapshot: store.snapshot,
+            effectivePeriod: nil,
+            onChange: { _ in }
+        )
+        XCTAssertEqual(cached, state)
+    }
+}

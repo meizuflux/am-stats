@@ -86,9 +86,33 @@ enum HomeActivitySeriesBuilder {
     static func build(
         snapshot: DashboardSnapshot,
         period: ListeningPeriod?,
-        trimLeadingSparse: Bool = true
+        trimLeadingSparse: Bool = true,
+        dailyActivity: [ListeningDayActivity]? = nil
     ) -> HomeActivitySeries {
-        let series = snapshot.dailySeries
+        let series: [DailyPoint]
+        if let dailyActivity {
+            let startDay = snapshot.windowStartDayNumber
+            series = dailyActivity.enumerated().map { offset, day in
+                let dayNum = startDay + offset
+                let civil = CivilDate.fromDayNumber(dayNum)
+                let ms = max(0, day.milliseconds ?? 0)
+                return DailyPoint(
+                    isoDay: day.date,
+                    shortLabel: civil.shortMonthDay,
+                    weekdayLabel: CivilDate.weekdayNames[civil.weekdayIndex],
+                    tooltipLabel: civil.tooltipLabel,
+                    milliseconds: ms,
+                    minutes: FormatSupport.roundedMinutes(milliseconds: ms),
+                    topArtist: nil,
+                    topArtistMilliseconds: 0,
+                    topArtistMinutes: 0,
+                    artistCount: 0,
+                    hasUnknownArtist: false
+                )
+            }
+        } else {
+            series = snapshot.dailySeries
+        }
         guard !series.isEmpty else { return .empty }
 
         let gran = granularity(for: snapshot, period: period)
@@ -1093,7 +1117,12 @@ final class HomeHeatmapView: NSView {
         onRequestAllTime?()
     }
 
-    func update(snapshot: DashboardSnapshot, period: ListeningPeriod?, archive: TopographyArchive?) {
+    func update(
+        snapshot: DashboardSnapshot,
+        period: ListeningPeriod?,
+        archive: TopographyArchive?,
+        database: HomeDatabaseState? = nil
+    ) {
         let nextSubtitle: String
         if let period {
             nextSubtitle = "\(period.title) · by day of week and local hour"
@@ -1104,6 +1133,30 @@ final class HomeHeatmapView: NSView {
         }
 
         let next: Availability
+        if let database {
+            let summary = database.current
+            let heat = summary.heatmap
+            guard heat.coverage != .none else {
+                next = .scopedUnavailable(
+                    reason: "No listening coverage in this range.",
+                    showAllTimeAction: snapshot.range != .allTime && period?.kind != .era
+                )
+                apply(availability: next, subtitle: nextSubtitle, partial: false)
+                return
+            }
+            let grid = heat.values.map { $0.map { $0 ?? 0 } }
+            guard grid.count == 7, grid.allSatisfy({ $0.count == 24 }) else {
+                next = .scopedUnavailable(
+                    reason: "Weekday × hour is unavailable for this range.",
+                    showAllTimeAction: false
+                )
+                apply(availability: next, subtitle: nextSubtitle, partial: false)
+                return
+            }
+            next = .available(grid, maxMs: heat.peakMilliseconds)
+            apply(availability: next, subtitle: nextSubtitle, partial: heat.coverage == .partial)
+            return
+        }
         if snapshot.selectedArtistIndex != nil {
             next = .scopedUnavailable(
                 reason: "Weekday × hour isn’t broken down by artist.",
@@ -1149,12 +1202,16 @@ final class HomeHeatmapView: NSView {
         } else {
             next = .missingArchive
         }
+        apply(availability: next, subtitle: nextSubtitle, partial: false)
+    }
 
+    private func apply(availability next: Availability, subtitle nextSubtitle: String, partial: Bool) {
+        let subtitle = partial ? "\(nextSubtitle) · partial coverage" : nextSubtitle
         let availabilityChanged = next != availability
-        let subtitleChanged = nextSubtitle != scopeSubtitle
+        let subtitleChanged = subtitle != scopeSubtitle
         guard availabilityChanged || subtitleChanged else { return }
 
-        scopeSubtitle = nextSubtitle
+        scopeSubtitle = subtitle
         if availabilityChanged {
             availability = next
             if case .scopedUnavailable(_, let showAction) = next {
@@ -1588,7 +1645,8 @@ final class HomeChartsPairView: NSView {
         let series = HomeActivitySeriesBuilder.build(
             snapshot: snapshot,
             period: lastPeriod,
-            trimLeadingSparse: trimLeadingSparse
+            trimLeadingSparse: trimLeadingSparse,
+            dailyActivity: dailyActivityOverride()
         )
         activityChart.update(
             series: series,
@@ -1599,6 +1657,7 @@ final class HomeChartsPairView: NSView {
     private var lastSnapshot: DashboardSnapshot?
     private var lastPeriod: ListeningPeriod?
     private var lastSelectedDayISO: String?
+    private var lastDatabaseState: HomeDatabaseState?
 
     private var wideConstraints: [NSLayoutConstraint] = []
     private var stackedConstraints: [NSLayoutConstraint] = []
@@ -1663,17 +1722,56 @@ final class HomeChartsPairView: NSView {
         }
     }
 
-    func update(snapshot: DashboardSnapshot, period: ListeningPeriod?, selectedDayISO: String?) {
+    private func dailyActivityOverride() -> [ListeningDayActivity]? {
+        guard let database = lastDatabaseState,
+              database.current.activityCoverage != .none,
+              database.current.dailyActivity.count == (lastSnapshot?.dayCount ?? -1) else {
+            return nil
+        }
+        return database.current.dailyActivity
+    }
+
+    func update(
+        snapshot: DashboardSnapshot,
+        period: ListeningPeriod?,
+        selectedDayISO: String?,
+        database: HomeDatabaseState? = nil
+    ) {
         lastSnapshot = snapshot
         lastPeriod = period
         lastSelectedDayISO = selectedDayISO
+        lastDatabaseState = database
         let series = HomeActivitySeriesBuilder.build(
             snapshot: snapshot,
             period: period,
-            trimLeadingSparse: trimLeadingSparse
+            trimLeadingSparse: trimLeadingSparse,
+            dailyActivity: dailyActivityOverride()
         )
         activityChart.update(series: series, selectedArtist: snapshot.selectedArtist, selectedKey: selectedDayISO)
-        heatmap.update(snapshot: snapshot, period: period, archive: topographyArchive)
+        heatmap.update(snapshot: snapshot, period: period, archive: topographyArchive, database: database)
+    }
+
+    func applyDatabase(_ state: HomeDatabaseState?) {
+        guard lastDatabaseState != state else { return }
+        lastDatabaseState = state
+        guard let snapshot = lastSnapshot else { return }
+        let series = HomeActivitySeriesBuilder.build(
+            snapshot: snapshot,
+            period: lastPeriod,
+            trimLeadingSparse: trimLeadingSparse,
+            dailyActivity: dailyActivityOverride()
+        )
+        activityChart.update(
+            series: series,
+            selectedArtist: snapshot.selectedArtist,
+            selectedKey: lastSelectedDayISO
+        )
+        heatmap.update(
+            snapshot: snapshot,
+            period: lastPeriod,
+            archive: topographyArchive,
+            database: state
+        )
     }
 
     func refreshAppearance() {

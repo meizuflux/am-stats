@@ -31,6 +31,7 @@ from typing import Any, Callable
 from amstats.reports import dashboard  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.identity import reconcile_dashboard  # noqa: E402
+from amstats.storage import duckdb_snapshot  # noqa: E402
 
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT = "analysis/local/reconciliation.json"
@@ -462,6 +463,29 @@ class Reconciler:
         # dashboard handoff. Observed rows keep dashboard final attribution;
         # only confirmed/probable fills update the missing fields.
         self.grouped: dict[tuple[str, str | None, str | None], int] = defaultdict(int)
+        # Optional normalized event sink used by the additive DuckDB snapshot.
+        self.on_normalized_event: Callable[[dict[str, Any]], None] | None = None
+
+    def _emit_normalized(
+        self,
+        date_iso: str,
+        title: str | None,
+        artist: str | None,
+        genre: str | None,
+        duration_ms: int,
+        event: dict[str, Any],
+    ) -> None:
+        if self.on_normalized_event is not None:
+            self.on_normalized_event(
+                {
+                    "date": date_iso,
+                    "local_hour": event.get("local_hour"),
+                    "title": title,
+                    "artist": artist,
+                    "genre": genre,
+                    "duration_ms": duration_ms,
+                }
+            )
 
     def resolve_query(self, query: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -523,11 +547,13 @@ class Reconciler:
             _add_pair(item_stats, "missingMetadata", duration_ms)
         else:
             self.grouped[(date_iso, artist, genre)] += duration_ms
+            self._emit_normalized(date_iso, title, artist, genre, duration_ms, event)
             return
 
         row = event.get("row")
         if isinstance(row, bool) or not isinstance(row, int):
             self.grouped[(date_iso, artist, genre)] += duration_ms
+            self._emit_normalized(date_iso, title, artist, genre, duration_ms, event)
             return
         query = build_query(event)
         resolution = self.resolve_query(query)
@@ -535,6 +561,14 @@ class Reconciler:
         self.grouped[
             (date_iso, applied["effectiveArtist"], applied["effectiveGenre"])
         ] += duration_ms
+        self._emit_normalized(
+            date_iso,
+            title,
+            applied["effectiveArtist"],
+            applied["effectiveGenre"],
+            duration_ms,
+            event,
+        )
 
         observed = {
             "row": row,
@@ -1030,130 +1064,172 @@ def run_reconciliation(
     infer_missing_artist: bool = True,
     infer_missing_genre: bool = True,
     days_output_path: str | os.PathLike[str] | None = None,
+    database_output_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     if auto_supplements:
         music_library_path, itunes_cache = discover_supplemental_paths(
             music_library_path, itunes_cache
         )
-    candidates = load_candidates(Path(input_path))
-    if music_library_path is not None or itunes_cache is not None:
-        candidates = candidates + load_supplemental(
+    if dashboard_output_path is None:
+        if dashboard_report_path is not None:
+            raise ReconciliationError("--dashboard-report requires --dashboard-output")
+        if days_output_path is not None:
+            raise ReconciliationError("--days-output requires --dashboard-output")
+        if database_output_path is not None:
+            raise ReconciliationError("--duckdb-output requires --dashboard-output")
+    database_destination: Path | None = None
+    if dashboard_output_path is not None:
+        database_destination = (
+            Path(database_output_path)
+            if database_output_path is not None
+            else Path(dashboard_output_path).with_name(duckdb_snapshot.SNAPSHOT_FILENAME)
+        )
+    builder = None
+    try:
+        candidates = load_candidates(Path(input_path))
+        if music_library_path is not None or itunes_cache is not None:
+            candidates = candidates + load_supplemental(
+                music_library_path=music_library_path,
+                itunes_cache=itunes_cache,
+            )
+        album_metadata = load_album_metadata(Path(input_path))
+        resolver = make_resolver(
+            candidates,
+            infer_missing_artist=infer_missing_artist,
+            infer_missing_genre=infer_missing_genre,
+            album_metadata=album_metadata,
+        )
+        reconciler = Reconciler(resolver, oct28_date=oct28_date)
+        if database_destination is not None:
+            builder = duckdb_snapshot.SnapshotDatabase(database_destination)
+            reconciler.on_normalized_event = builder.add_event
+        days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = (
+            {} if days_output_path is not None else None
+        )
+        _payload, dashboard_report = dashboard.analyze_export(
+            input_path,
             music_library_path=music_library_path,
             itunes_cache=itunes_cache,
+            event_callback=reconciler.on_event,
+            days_grouped=days_grouped,
         )
-    album_metadata = load_album_metadata(Path(input_path))
-    resolver = make_resolver(
-        candidates,
-        infer_missing_artist=infer_missing_artist,
-        infer_missing_genre=infer_missing_genre,
-        album_metadata=album_metadata,
-    )
-    reconciler = Reconciler(resolver, oct28_date=oct28_date)
-    days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = (
-        {} if days_output_path is not None else None
-    )
-    _payload, dashboard_report = dashboard.analyze_export(
-        input_path,
-        music_library_path=music_library_path,
-        itunes_cache=itunes_cache,
-        event_callback=reconciler.on_event,
-        days_grouped=days_grouped,
-    )
-    document = build_document(
-        reconciler, dashboard_report, candidates, album_metadata=album_metadata
-    )
-    if dashboard_report_path is not None and dashboard_output_path is None:
-        raise ReconciliationError(
-            "--dashboard-report requires --dashboard-output"
+        document = build_document(
+            reconciler, dashboard_report, candidates, album_metadata=album_metadata
         )
-    if days_output_path is not None and dashboard_output_path is None:
-        raise ReconciliationError("--days-output requires --dashboard-output")
-    outputs: list[tuple[str | os.PathLike[str], dict[str, Any]]] = [
-        (output_path, document)
-    ]
-    dashboard_payload: dict[str, Any] | None = None
-    summary: dict[str, Any] | None = None
-    dashboard_index = -1
-    report_index = -1
-    if dashboard_output_path is not None:
-        try:
-            dashboard_payload = reconcile_dashboard.build_dashboard_payload(
-                reconciler, dashboard_report
+        outputs: list[tuple[str | os.PathLike[str], dict[str, Any]]] = [
+            (output_path, document)
+        ]
+        dashboard_payload: dict[str, Any] | None = None
+        summary: dict[str, Any] | None = None
+        dashboard_index = -1
+        report_index = -1
+        if dashboard_output_path is not None:
+            try:
+                dashboard_payload = reconcile_dashboard.build_dashboard_payload(
+                    reconciler, dashboard_report
+                )
+                reconcile_dashboard.validate_dashboard_payload(dashboard_payload)
+            except ValueError as exc:
+                raise ReconciliationError("Invalid reconciled dashboard payload") from exc
+            summary = reconcile_dashboard.build_provenance_summary(
+                dashboard_payload, reconciler, dashboard_report, document
             )
-            reconcile_dashboard.validate_dashboard_payload(dashboard_payload)
-        except ValueError as exc:
-            raise ReconciliationError("Invalid reconciled dashboard payload") from exc
-        summary = reconcile_dashboard.build_provenance_summary(
-            dashboard_payload, reconciler, dashboard_report, document
-        )
-        if not summary["conservation"]["preserved"]:
-            raise ReconciliationError("Reconciled dashboard conservation failed")
-        dashboard_index = len(outputs)
-        outputs.append((dashboard_output_path, dashboard_payload))
-        report_index = len(outputs)
-        outputs.append(
-            (
-                dashboard_report_path
-                if dashboard_report_path is not None
-                else dashboard.report_path_for(dashboard_output_path),
-                summary,
+            if not summary["conservation"]["preserved"]:
+                raise ReconciliationError("Reconciled dashboard conservation failed")
+            dashboard_index = len(outputs)
+            outputs.append((dashboard_output_path, dashboard_payload))
+            report_index = len(outputs)
+            outputs.append(
+                (
+                    dashboard_report_path
+                    if dashboard_report_path is not None
+                    else dashboard.report_path_for(dashboard_output_path),
+                    summary,
+                )
             )
-        )
-    if days_grouped is not None:
-        for entry in reconciler.rows.values():
-            observed, inferred = entry["observed"], entry["inferred"]
-            artist, genre = inferred["effectiveArtist"], inferred["effectiveGenre"]
-            item_type = observed.get("item_type")
-            if artist is not None:
-                new_reason = None
-            elif item_type == "AGGREGATE_NON_CATALOG_PLAY_TIME":
-                new_reason = "non_catalog_aggregate"
-            elif item_type == "STREAM":
-                new_reason = "radio_stream"
-            else:
-                new_reason = observed["reason"]
-            if (artist, genre, new_reason) == (
-                observed["artist"],
-                observed["genre"],
-                observed["reason"],
-            ):
-                continue
-            bucket = days_grouped[observed["date"]]
-            old = (
-                observed["title"], observed["album"], observed["artist"],
-                observed["genre"], observed["reason"],
+        daily_records = None
+        daily_stats = None
+        daily_coverage = None
+        if days_grouped is not None or builder is not None:
+            activity_dir = dashboard.locate_activity_dir(input_path)
+            daily_records, daily_stats, daily_coverage = (
+                duckdb_snapshot.load_daily_tracks_records(
+                    activity_dir / library.DAILY_TRACKS_CSV
+                )
             )
-            new = (
-                observed["title"], observed["album"], artist, genre,
-                new_reason,
+        if days_grouped is not None:
+            for entry in reconciler.rows.values():
+                observed, inferred = entry["observed"], entry["inferred"]
+                artist, genre = inferred["effectiveArtist"], inferred["effectiveGenre"]
+                item_type = observed.get("item_type")
+                if artist is not None:
+                    new_reason = None
+                elif item_type == "AGGREGATE_NON_CATALOG_PLAY_TIME":
+                    new_reason = "non_catalog_aggregate"
+                elif item_type == "STREAM":
+                    new_reason = "radio_stream"
+                else:
+                    new_reason = observed["reason"]
+                if (artist, genre, new_reason) == (
+                    observed["artist"],
+                    observed["genre"],
+                    observed["reason"],
+                ):
+                    continue
+                bucket = days_grouped[observed["date"]]
+                old = (
+                    observed["title"], observed["album"], observed["artist"],
+                    observed["genre"], observed["reason"],
+                )
+                new = (
+                    observed["title"], observed["album"], artist, genre,
+                    new_reason,
+                )
+                ms = observed["duration_ms"]
+                if bucket.get(old, 0) < ms:
+                    raise ReconciliationError("Day reconciliation did not match observed events")
+                bucket[old] -= ms
+                if not bucket[old]:
+                    del bucket[old]
+                bucket[new] = bucket.get(new, 0) + ms
+            outputs.append(
+                (
+                    days_output_path,
+                    dashboard.build_days_payload(
+                        days_grouped,
+                        duckdb_snapshot.counts_by_key(daily_records or []),
+                        daily_stats,
+                    ),
+                )
             )
-            ms = observed["duration_ms"]
-            if bucket.get(old, 0) < ms:
-                raise ReconciliationError("Day reconciliation did not match observed events")
-            bucket[old] -= ms
-            if not bucket[old]:
-                del bucket[old]
-            bucket[new] = bucket.get(new, 0) + ms
-        activity_dir = dashboard.locate_activity_dir(input_path)
-        counts, coverage = dashboard.load_daily_tracks_day_counts(
-            activity_dir / library.DAILY_TRACKS_CSV
-        )
-        outputs.append(
-            (days_output_path, dashboard.build_days_payload(days_grouped, counts, coverage))
-        )
-    destinations = dashboard.write_json_outputs_atomic(outputs)
-    destination = destinations[0]
-    result: dict[str, Any] = {"document": document, "outputPath": destination}
-    if dashboard_payload is not None and summary is not None:
-        result.update(
-            {
-                "dashboard": dashboard_payload,
-                "dashboardOutputPath": destinations[dashboard_index],
-                "dashboardReportPath": destinations[report_index],
-                "dashboardSummary": summary,
-            }
-        )
-    return result
+        if builder is not None:
+            builder.add_daily_tracks(
+                daily_records or [],
+                daily_stats,
+                daily_coverage,
+            )
+            builder.close()
+        destinations = dashboard.write_json_outputs_atomic(outputs)
+        destination = destinations[0]
+        result: dict[str, Any] = {"document": document, "outputPath": destination}
+        if dashboard_payload is not None and summary is not None:
+            result.update(
+                {
+                    "dashboard": dashboard_payload,
+                    "dashboardOutputPath": destinations[dashboard_index],
+                    "dashboardReportPath": destinations[report_index],
+                    "dashboardSummary": summary,
+                }
+            )
+        if builder is not None:
+            builder.publish()
+            builder = None
+            result["duckdbOutputPath"] = database_destination
+        return result
+    except BaseException:
+        if builder is not None:
+            builder.abort()
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -1210,6 +1286,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Private aggregate provenance sidecar for --dashboard-output "
             "(default: <dashboard-output>-report.json next to it)"
+        ),
+    )
+    parser.add_argument(
+        "--duckdb-output",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Private versioned DuckDB snapshot path written with --dashboard-output "
+            "(default: listening.duckdb next to the dashboard output)"
         ),
     )
     return parser
@@ -1276,6 +1361,9 @@ def format_summary(result: dict[str, Any]) -> str:
             f"dashboard_output={result['dashboardOutputPath']} "
             f"dashboard_report={result['dashboardReportPath']}"
         )
+    database_output = result.get("duckdbOutputPath")
+    if database_output is not None:
+        summary += f" duckdb_output={database_output}"
     return summary
 
 
@@ -1292,6 +1380,7 @@ def main(argv: list[str] | None = None) -> int:
             auto_supplements=args.auto_supplements,
             infer_missing_artist=args.infer_missing_artist,
             days_output_path=args.days_output,
+            database_output_path=args.duckdb_output,
         )
     except (ReconciliationError, dashboard.DashboardError) as exc:
         print(f"reconciliation failed: {exc}", file=sys.stderr)

@@ -906,6 +906,7 @@ def stream_play_activity(
                     {
                         "row": row_index,
                         "date": date_iso,
+                        "local_hour": local_dt.hour,
                         "utc_date": utc_date,
                         "title": song,
                         "album": album,
@@ -1204,101 +1205,19 @@ DAILY_TRACKS_DAY_STATS_FIELDS = (
 def load_daily_tracks_day_counts(
     csv_path: str | os.PathLike[str] | None,
 ) -> tuple[dict[tuple[str, str, str], dict[str, int]], dict[str, Any]]:
-    """Build conservative (ISO day, normalized title, normalized artist) play/skip counts.
+    """Build conservative (ISO day, normalized title, normalized artist) counts.
 
-    Only AUDIO, non-radio Daily Tracks rows with a valid date and non-negative
-    Play Count/Skip Count and a single unambiguous ' - ' description are used.
-    A key that maps to more than one Track Identifier is treated as ambiguous
-    and excluded rather than summed across identities. Missing or unreadable
+    Normalization and identity rules are shared with the DuckDB snapshot:
+    only AUDIO, non-radio Daily Tracks rows with a valid date, non-negative
+    counters, and an unambiguous single ' - ' description are grouped in Polars
+    batches by date and stable title/artist keys. Keys mapping to more than one
+    Track Identifier stay ambiguous and are excluded. Missing or unreadable
     files degrade to an unavailable empty index plus aggregate coverage.
     """
-    stats: dict[str, Any] = {
-        "available": False,
-        "rowsScanned": 0,
-        "includedRows": 0,
-        "matchedKeys": 0,
-        "ambiguousKeys": 0,
-        "invalidRows": 0,
-    }
-    counts: dict[tuple[str, str, str], dict[str, int]] = {}
-    if not csv_path:
-        stats["unavailableReason"] = "missing_file"
-        return counts, stats
-    path = Path(csv_path)
-    if not path.is_file():
-        stats["unavailableReason"] = "missing_file"
-        return counts, stats
-    try:
-        handle = path.open("r", encoding="utf-8-sig", newline="")
-    except OSError:
-        stats["unavailableReason"] = "unreadable"
-        return counts, stats
+    from amstats.storage import duckdb_snapshot
 
-    by_key: dict[tuple[str, str, str], dict[str, dict[str, int]]] = defaultdict(dict)
-    through: str | None = None
-    try:
-        with handle:
-            reader = csv.DictReader(handle)
-            fieldnames = reader.fieldnames or []
-            if not fieldnames:
-                stats["unavailableReason"] = "empty_file"
-                return counts, stats
-            if "Track Description" not in fieldnames or "Date Played" not in fieldnames:
-                stats["unavailableReason"] = "missing_columns"
-                return counts, stats
-            stats["available"] = True
-            for raw in reader:
-                stats["rowsScanned"] += 1
-                if library.clean_display(raw.get("Media type")).upper() != "AUDIO":
-                    continue
-                description = library.clean_display(raw.get("Track Description"))
-                if description in _EXPLICIT_APPLE_RADIO_STATIONS:
-                    continue
-                day = parse_daily_date(raw.get("Date Played"))
-                plays = parse_nonnegative_daily_counter(raw.get("Play Count"))
-                skips = parse_nonnegative_daily_counter(raw.get("Skip Count"))
-                if day is None or plays is None or skips is None:
-                    stats["invalidRows"] += 1
-                    continue
-                parsed = split_artist_title(description)
-                track_id = library.clean_display(raw.get("Track Identifier"))
-                if parsed is None or not track_id:
-                    stats["invalidRows"] += 1
-                    continue
-                artist, title = parsed
-                title_key = library.normalize_text(title)
-                artist_key = library.normalize_text(artist)
-                if not title_key or not artist_key:
-                    stats["invalidRows"] += 1
-                    continue
-                key = (day, title_key, artist_key)
-                per_id = by_key[key]
-                bucket = per_id.get(track_id)
-                if bucket is None:
-                    bucket = {"plays": 0, "skips": 0}
-                    per_id[track_id] = bucket
-                bucket["plays"] += plays
-                bucket["skips"] += skips
-                stats["includedRows"] += 1
-                if through is None or day > through:
-                    through = day
-    except (UnicodeError, csv.Error):
-        stats["unavailableReason"] = "unreadable"
-        return {}, {**stats, "available": False}
-    except OSError:
-        stats["unavailableReason"] = "unreadable"
-        return {}, {**stats, "available": False}
-
-    for key, per_id in by_key.items():
-        if len(per_id) != 1:
-            stats["ambiguousKeys"] += 1
-            continue
-        bucket = next(iter(per_id.values()))
-        counts[key] = bucket
-    stats["matchedKeys"] = len(counts)
-    if through is not None:
-        stats["through"] = through
-    return counts, stats
+    records, stats, _coverage = duckdb_snapshot.load_daily_tracks_records(csv_path)
+    return duckdb_snapshot.counts_by_key(records), stats
 
 
 def parse_nonnegative_daily_counter(raw: Any) -> int | None:
@@ -1554,6 +1473,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--duckdb-output",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Optional private versioned DuckDB snapshot path (for example "
+            "analysis/local/listening.duckdb), built from normalized events "
+            "and Daily Tracks counts."
+        ),
+    )
+    parser.add_argument(
         "--baseline",
         action="store_true",
         help=(
@@ -1590,8 +1519,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    builder = None
     try:
-        from amstats.storage import export_cache
+        from amstats.storage import export_cache, duckdb_snapshot
 
         destination = Path(args.output)
         report_destination = Path(
@@ -1600,6 +1530,11 @@ def main(argv: list[str] | None = None) -> int:
         days_destination = (
             Path(args.days_output) if args.days_output is not None else None
         )
+        duckdb_destination = (
+            Path(args.duckdb_output) if args.duckdb_output is not None else None
+        )
+        cache_version = 2
+        cache_names = ["dashboard", "report", "days", "duckdb", "stdout"]
         key = None
         try:
             activity_dir = locate_activity_dir(args.input)
@@ -1614,20 +1549,20 @@ def main(argv: list[str] | None = None) -> int:
                 inputs.append(("catalog_metadata", args.catalog_metadata))
             if args.itunes_cache is not None:
                 inputs.append(("itunes_cache", args.itunes_cache))
-            modules = [sys.modules[__name__], library, music_metadata]
+            modules = [sys.modules[__name__], library, music_metadata, duckdb_snapshot]
             for optional_name in ("catalog_metadata", "itunes_metadata"):
                 optional_module = sys.modules.get(optional_name)
                 if optional_module is not None:
                     modules.append(optional_module)
             key = export_cache.compute_key(
                 "dashboard",
-                1,
+                cache_version,
                 inputs=inputs,
                 options=vars(args),
                 modules=modules,
             )
             cached = export_cache.load_cached(
-                "dashboard", 1, key, ["dashboard", "report", "days", "stdout"]
+                "dashboard", cache_version, key, cache_names
             )
             if cached is not None:
                 export_cache.write_atomic_bytes(destination, cached["dashboard"])
@@ -1638,6 +1573,10 @@ def main(argv: list[str] | None = None) -> int:
                     export_cache.write_atomic_bytes(
                         days_destination, cached["days"]
                     )
+                if duckdb_destination is not None and cached["duckdb"]:
+                    export_cache.write_atomic_bytes(
+                        duckdb_destination, cached["duckdb"]
+                    )
                 sys.stdout.write(cached["stdout"].decode("utf-8"))
                 return 0
         except export_cache.CacheError:
@@ -1645,6 +1584,10 @@ def main(argv: list[str] | None = None) -> int:
         days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None
         if args.days_output is not None:
             days_grouped = {}
+        event_callback = None
+        if duckdb_destination is not None:
+            builder = duckdb_snapshot.SnapshotDatabase(duckdb_destination)
+            event_callback = builder.add_event
         payload, report = analyze_export(
             args.input,
             enrich=not args.baseline,
@@ -1653,6 +1596,7 @@ def main(argv: list[str] | None = None) -> int:
             catalog_metadata_path=args.catalog_metadata,
             itunes_cache=args.itunes_cache,
             days_grouped=days_grouped,
+            event_callback=event_callback,
         )
         report_output = (
             args.report if args.report is not None else report_path_for(args.output)
@@ -1661,28 +1605,40 @@ def main(argv: list[str] | None = None) -> int:
             (args.output, payload),
             (report_output, build_report_sidecar(report)),
         ]
-        if args.days_output is not None:
+        if args.days_output is not None or builder is not None:
             activity_dir = locate_activity_dir(args.input)
-            day_counts, play_coverage = load_daily_tracks_day_counts(
-                activity_dir / library.DAILY_TRACKS_CSV
-            )
-            outputs.append(
-                (
-                    args.days_output,
-                    build_days_payload(
-                        days_grouped or {},
-                        day_play_counts=day_counts,
-                        play_coverage=play_coverage,
-                    ),
+            day_records, day_stats, day_coverage = (
+                duckdb_snapshot.load_daily_tracks_records(
+                    activity_dir / library.DAILY_TRACKS_CSV
                 )
             )
+            if builder is not None:
+                builder.add_daily_tracks(day_records, day_stats, day_coverage)
+            if args.days_output is not None:
+                outputs.append(
+                    (
+                        args.days_output,
+                        build_days_payload(
+                            days_grouped or {},
+                            day_play_counts=duckdb_snapshot.counts_by_key(day_records),
+                            play_coverage=day_stats,
+                        ),
+                    )
+                )
+        if builder is not None:
+            builder.close()
         destination, report_destination, *extra_destinations = write_json_outputs_atomic(
             outputs
         )
         days_destination = extra_destinations[0] if extra_destinations else None
+        if builder is not None:
+            builder.publish()
+            builder = None
         summary = format_summary(report, destination, report_destination)
         if days_destination is not None:
             summary += f"\nWrote {days_destination}"
+        if duckdb_destination is not None:
+            summary += f"\nWrote {duckdb_destination}"
         stdout_text = summary + "\n"
         sys.stdout.write(stdout_text)
         if key is not None:
@@ -1694,14 +1650,25 @@ def main(argv: list[str] | None = None) -> int:
                     if days_destination is not None
                     else b""
                 ),
+                "duckdb": (
+                    Path(duckdb_destination).read_bytes()
+                    if duckdb_destination is not None
+                    else b""
+                ),
                 "stdout": stdout_text.encode("utf-8"),
             }
-            export_cache.store_cached("dashboard", 1, key, cached_payload)
+            export_cache.store_cached(
+                "dashboard", cache_version, key, cached_payload
+            )
         return 0
     except DashboardError as exc:
+        if builder is not None:
+            builder.abort()
         print(f"Dashboard build failed: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # Avoid echoing raw values or paths from unexpected errors.
+        if builder is not None:
+            builder.abort()
         print(f"Dashboard build failed: {type(exc).__name__}", file=sys.stderr)
         return 1
 

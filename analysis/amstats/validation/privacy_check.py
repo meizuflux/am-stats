@@ -48,6 +48,7 @@ _FORBIDDEN_BASENAMES = {".DS_Store", ".env"}
 _FORBIDDEN_SUFFIXES = (
     ".log",
     ".db",
+    ".duckdb",
     ".sqlite",
     ".sqlite3",
     ".csv",
@@ -70,6 +71,7 @@ _PRIVATE_OUTPUT_NAMES = {
     "dashboard.json",
     "dashboard-report.json",
     "days.json",
+    "listening.duckdb",
     "discovery.json",
     "insights.json",
     "replay.json",
@@ -83,7 +85,10 @@ _PRIVATE_OUTPUT_NAMES = {
     "coverage.json",
     "cache.json",
 }
-_ALLOWED_JSON_PATH = "macos/Tests/ListeningHistoryTests/Fixtures/synthetic_snapshot.json"
+_ALLOWED_JSON_PATHS = frozenset({
+    "macos/Tests/ListeningHistoryTests/Fixtures/synthetic_snapshot.json",
+    "macos/Package.resolved",
+})
 _LARGE_FILE_BYTES = 512 * 1024
 _ALLOWED_LARGE_PATHS = frozenset({
     "macos/Resources/AppIcon.icns",
@@ -157,7 +162,7 @@ def check_tracked_paths(root: Path, files: list[str]) -> dict[str, int]:
         if any(path.name.endswith(suffix) for suffix in _FORBIDDEN_SUFFIXES):
             add("forbidden_suffix")
             continue
-        if path.suffix == ".json" and rel != _ALLOWED_JSON_PATH:
+        if path.suffix == ".json" and rel not in _ALLOWED_JSON_PATHS:
             add("fixture_like_json")
             continue
         try:

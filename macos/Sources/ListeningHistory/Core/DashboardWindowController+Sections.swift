@@ -25,10 +25,11 @@ extension DashboardWindowController {
             homeRhythm.update(store.snapshot, period: store.period)
         }
         homeChartsPair.topographyArchive = archive
-        homeChartsPair.heatmap.update(
+        homeChartsPair.update(
             snapshot: store.snapshot,
             period: effectiveHomePeriod(for: store.snapshot),
-            archive: archive
+            selectedDayISO: selectedDayISO,
+            database: currentHomeDatabaseState(for: store.snapshot)
         )
         guard let archive, archive.totalMs > 0 else {
             hasTopographyData = false

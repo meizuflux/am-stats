@@ -210,10 +210,23 @@ extension DashboardWindowController {
         // Only calendar periods can be ranked from the monthly song archive.
         let effectivePeriod = effectiveHomePeriod(for: s)
         let scope = currentHomeSongScope(for: s, effectivePeriod: effectivePeriod)
+        let databaseState = homeDatabaseCoordinator.resolve(
+            sourcePath: store.sourcePath,
+            store: store,
+            snapshot: s,
+            effectivePeriod: effectivePeriod
+        ) { [weak self] state in
+            self?.applyHomeDatabaseState(state)
+        }
         applyHomeOrCalendarChrome()
         updateHomeResponsiveSpacing()
-        updateHomeMetrics(for: s, scope: scope)
-        homeChartsPair.update(snapshot: s, period: effectivePeriod, selectedDayISO: selectedDayISO)
+        updateHomeMetrics(for: s, scope: scope, database: databaseState)
+        homeChartsPair.update(
+            snapshot: s,
+            period: effectivePeriod,
+            selectedDayISO: selectedDayISO,
+            database: databaseState
+        )
         if isHome {
             homeRhythm.isHidden = true
         } else {
@@ -221,6 +234,7 @@ extension DashboardWindowController {
         }
         homeRankings.recoveryActionTitle = homeYear.map { "Switch to \($0.title)" } ?? "Switch to All Time"
         homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers, alwaysShow: isHome)
+        homeRankings.applyDatabase(databaseState)
         breakdownSection.isHidden = false
         topographySection.isHidden = isHome || !hasTopographyData
 
@@ -565,7 +579,43 @@ extension DashboardWindowController {
         }
     }
 
-    func updateHomeMetrics(for s: DashboardSnapshot, scope: HomeSongScope?) {
+    func currentHomeDatabaseState(for s: DashboardSnapshot) -> HomeDatabaseState? {
+        guard let state = homeDatabaseCoordinator.state else { return nil }
+        let period = effectiveHomePeriod(for: s)
+        guard let request = HomeDatabaseRequest.make(
+            store: store,
+            snapshot: s,
+            effectivePeriod: period,
+            sourcePath: store.sourcePath
+        ), request == state.request else { return nil }
+        return state
+    }
+
+    func applyHomeDatabaseState(_ state: HomeDatabaseState?) {
+        let s = store.snapshot
+        let period = effectiveHomePeriod(for: s)
+        let scope = currentHomeSongScope(for: s, effectivePeriod: period)
+        var matched: HomeDatabaseState?
+        if let state,
+           let request = HomeDatabaseRequest.make(
+               store: store,
+               snapshot: s,
+               effectivePeriod: period,
+               sourcePath: store.sourcePath
+           ),
+           request == state.request {
+            matched = state
+        }
+        updateHomeMetrics(for: s, scope: scope, database: matched)
+        homeChartsPair.applyDatabase(matched)
+        homeRankings.applyDatabase(matched)
+    }
+
+    func updateHomeMetrics(
+        for s: DashboardSnapshot,
+        scope: HomeSongScope?,
+        database: HomeDatabaseState? = nil
+    ) {
         let effectivePeriod = effectiveHomePeriod(for: s)
         let title: String
         let span: String
@@ -593,6 +643,7 @@ extension DashboardWindowController {
             activeArtist: s.selectedArtist
         )
 
+        let activeDatabase = database ?? currentHomeDatabaseState(for: s)
         let data = HomeMetricsBuilder.build(
             store: store,
             snapshot: s,
@@ -600,7 +651,8 @@ extension DashboardWindowController {
             scope: scope,
             statsArchive: homeStatsArchive,
             songsArchive: homeSongsArchive,
-            songScopeIndex: homeSongScopeIndex.isEmpty ? nil : homeSongScopeIndex
+            songScopeIndex: homeSongScopeIndex.isEmpty ? nil : homeSongScopeIndex,
+            database: activeDatabase
         )
         homeMetricsRow.update(data: data)
     }

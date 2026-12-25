@@ -145,7 +145,8 @@ enum HomeMetricsBuilder {
         scope: HomeSongScope?,
         statsArchive: StatisticsArchive?,
         songsArchive: SongsArchive?,
-        songScopeIndex: [HomeSongScope: HomeSongScopeStats]? = nil
+        songScopeIndex: [HomeSongScope: HomeSongScopeStats]? = nil,
+        database: HomeDatabaseState? = nil
     ) -> HomeMetricsData {
         let listeningValue = formatGroupedDuration(milliseconds: s.totalMilliseconds)
         let dailyAvg = formatGroupedDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded()))
@@ -473,6 +474,158 @@ enum HomeMetricsBuilder {
         var artistsHelp = "Unique credited artists in this period. Click to browse Artists\(artistScopeNote)."
         if let priorDisplayLabel, artistsDelta != nil {
             artistsHelp += " Compared to \(priorDisplayLabel)."
+        }
+
+        if let database {
+            let current = database.current
+            let prior = database.prior
+            let priorActivity = prior?.activityCoverage ?? .none
+            let priorDaily = prior?.dailyTracksCoverage ?? .none
+            let activityDays = current.dailyActivity.filter { $0.milliseconds != nil }
+            let activeDays = activityDays.filter { ($0.milliseconds ?? 0) > 0 }.count
+            let playDays = current.dailyActivity.filter { $0.plays != nil }.count
+
+            func coverageNote(_ coverage: ListeningMetricCoverage) -> String {
+                switch coverage {
+                case .full: return ""
+                case .partial: return " Partial coverage."
+                case .none: return " Outside reported coverage."
+                }
+            }
+
+            let dbListening: String
+            let dbListeningFoot: String
+            let dbListeningDelta: HomeMetricDelta?
+            var dbListeningHelp: String
+            if let ms = current.durationMilliseconds {
+                dbListening = formatGroupedDuration(milliseconds: ms)
+                let avgMs = activityDays.isEmpty
+                    ? 0
+                    : Int64((Double(ms) / Double(activityDays.count)).rounded())
+                dbListeningFoot = "\(formatGroupedDuration(milliseconds: avgMs)) / day · \(FormatSupport.groupedInteger(activeDays)) active \(activeDays == 1 ? "day" : "days")\(current.activityCoverage == .partial ? " · partial" : "")"
+                dbListeningDelta = database.delta(
+                    current: ms,
+                    prior: prior?.durationMilliseconds,
+                    coverage: current.activityCoverage,
+                    priorCoverage: priorActivity
+                )
+                dbListeningHelp = "\(FormatSupport.formatMinutes(milliseconds: ms)) across \(activityDays.count) days from the private listening database. Play Activity coverage.\(coverageNote(current.activityCoverage))"
+                if let delta = dbListeningDelta, let label = database.priorLabel, let priorMs = prior?.durationMilliseconds {
+                    dbListeningHelp += " Compared to \(label) (\(formatGroupedDuration(milliseconds: priorMs))), \(delta.text)."
+                }
+            } else {
+                dbListening = "—"
+                dbListeningFoot = "Outside reported coverage"
+                dbListeningDelta = nil
+                dbListeningHelp = "Play Activity coverage is unavailable for this range."
+            }
+
+            let dbPlays: String
+            let dbPlaysFoot: String
+            let dbPlaysDelta: HomeMetricDelta?
+            let dbPlaysAvailable: Bool
+            var dbPlaysHelp: String
+            if let plays = current.plays, current.dailyTracksCoverage != .none {
+                dbPlays = FormatSupport.groupedInteger(Int(clamping: plays))
+                dbPlaysFoot = (playDays > 0
+                    ? formatRate(Double(plays) / Double(playDays), unit: "/ day")
+                    : "Open breakdown") + (current.dailyTracksCoverage == .partial ? " · partial" : "")
+                dbPlaysDelta = database.delta(
+                    current: plays,
+                    prior: prior?.plays,
+                    coverage: current.dailyTracksCoverage,
+                    priorCoverage: priorDaily
+                )
+                dbPlaysAvailable = true
+                dbPlaysHelp = "Total Daily Tracks plays for this range.\(coverageNote(current.dailyTracksCoverage))"
+                if let delta = dbPlaysDelta, let label = database.priorLabel, let priorPlays = prior?.plays {
+                    dbPlaysHelp += " Compared to \(label) (\(FormatSupport.groupedInteger(Int(clamping: priorPlays)))), \(delta.text)."
+                }
+            } else {
+                dbPlays = "—"
+                dbPlaysFoot = "Not covered"
+                dbPlaysDelta = nil
+                dbPlaysAvailable = false
+                dbPlaysHelp = "Daily Tracks coverage is unavailable for this range."
+            }
+
+            let dbArtists: String
+            let dbArtistsFoot: String
+            let dbArtistsDelta: HomeMetricDelta?
+            var dbArtistsHelp = "Unique credited artists from Play Activity durations in this range. Click to browse Artists."
+            if let artists = current.distinctArtists, current.activityCoverage != .none {
+                dbArtists = FormatSupport.groupedInteger(artists)
+                dbArtistsFoot = artistsFootnote + (current.activityCoverage == .partial ? " · partial" : "")
+                dbArtistsDelta = database.delta(
+                    current: Int64(artists),
+                    prior: prior?.distinctArtists.map(Int64.init),
+                    coverage: current.activityCoverage,
+                    priorCoverage: priorActivity
+                )
+                dbArtistsHelp += coverageNote(current.activityCoverage)
+                if let delta = dbArtistsDelta, let label = database.priorLabel, let priorArtists = prior?.distinctArtists {
+                    dbArtistsHelp += " Compared to \(label) (\(FormatSupport.groupedInteger(priorArtists))), \(delta.text)."
+                }
+            } else {
+                dbArtists = "—"
+                dbArtistsFoot = "Not covered"
+                dbArtistsDelta = nil
+                dbArtistsHelp = "Play Activity coverage is unavailable for this range."
+            }
+
+            let dbSongs: String
+            let dbSongsFoot: String
+            let dbSongsDelta: HomeMetricDelta?
+            let dbSongsAvailable: Bool
+            var dbSongsHelp = "Unique song identities from Play Activity durations in this range. Click to browse Songs."
+            if let songs = current.distinctSongs, current.activityCoverage != .none {
+                dbSongs = FormatSupport.groupedInteger(songs)
+                if let plays = current.plays, plays > 0, songs > 0 {
+                    dbSongsFoot = formatRate(Double(plays) / Double(songs), unit: "plays / song")
+                        + (current.activityCoverage == .partial || current.dailyTracksCoverage == .partial ? " · partial" : "")
+                } else {
+                    dbSongsFoot = "Open songs" + (current.activityCoverage == .partial ? " · partial" : "")
+                }
+                dbSongsDelta = database.delta(
+                    current: Int64(songs),
+                    prior: prior?.distinctSongs.map(Int64.init),
+                    coverage: current.activityCoverage,
+                    priorCoverage: priorActivity
+                )
+                dbSongsAvailable = true
+                dbSongsHelp += coverageNote(current.activityCoverage)
+                if let delta = dbSongsDelta, let label = database.priorLabel, let priorSongs = prior?.distinctSongs {
+                    dbSongsHelp += " Compared to \(label) (\(FormatSupport.groupedInteger(priorSongs))), \(delta.text)."
+                }
+            } else {
+                dbSongs = "—"
+                dbSongsFoot = "Not covered"
+                dbSongsDelta = nil
+                dbSongsAvailable = false
+                dbSongsHelp = "Play Activity coverage is unavailable for this range."
+            }
+
+            return HomeMetricsData(
+                listeningTime: dbListening,
+                listeningFootnote: dbListeningFoot,
+                listeningDelta: dbListeningDelta,
+                listeningHelp: dbListeningHelp,
+                totalPlays: dbPlays,
+                playsFootnote: dbPlaysFoot,
+                playsDelta: dbPlaysDelta,
+                playsAvailable: dbPlaysAvailable,
+                playsHelp: dbPlaysHelp,
+                uniqueArtists: dbArtists,
+                artistsFootnote: dbArtistsFoot,
+                artistsDelta: dbArtistsDelta,
+                artistsHelp: dbArtistsHelp,
+                uniqueSongs: dbSongs,
+                songsFootnote: dbSongsFoot,
+                songsDelta: dbSongsDelta,
+                songsAvailable: dbSongsAvailable,
+                songsHelp: dbSongsHelp,
+                activeArtistFilter: s.selectedArtist
+            )
         }
 
         return HomeMetricsData(

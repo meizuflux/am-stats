@@ -95,8 +95,10 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     private var alwaysShow = false
     private var resolved = false
     private var archive: SongsArchive?
+    private var databaseState: HomeDatabaseState?
     private var task: Task<Void, Never>?
     private var covers: CoverLibrary?
+    private var lastSnapshot: DashboardSnapshot?
     var onExpansionChange: (() -> Void)?
     private(set) var expanded: ListKind? { didSet { onExpansionChange?() } }
     var onOpen: ((MusicRoute) -> Void)?
@@ -201,11 +203,109 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     func load(_ archive: SongsArchive?) {
         resolved = true
         self.archive = archive
-        loadSongs()
+        if databaseState == nil {
+            loadSongs()
+        }
+    }
+
+    /// Applies DuckDB-backed top five rankings for the current Home scope.
+    /// Passing nil restores the existing SongsArchive / snapshot fallback.
+    func applyDatabase(_ state: HomeDatabaseState?) {
+        if databaseState == state { return }
+        let hadDatabase = databaseState != nil
+        databaseState = state
+        if let state {
+            task?.cancel()
+            task = nil
+            resolved = true
+            buildDatabaseItems(state)
+            let current = state.current
+            if current.dailyTracksCoverage == .none && current.activityCoverage != .none {
+                caption.stringValue = "Plays not covered in this range; songs ranked by recorded time."
+                caption.isHidden = false
+            } else {
+                caption.stringValue = ""
+                caption.isHidden = true
+            }
+            songs.setSubtitle(nil)
+            let range = "\(state.request.startDate) – \(state.request.endDate)"
+            let sourceHelp = "Top songs and artists from the private listening database for \(range). Song plays come only from Daily Tracks; unknown coverage stays unavailable."
+            songs.setAccessibilityHelp(sourceHelp)
+            artists.setAccessibilityHelp(sourceHelp)
+            caption.setAccessibilityHelp(sourceHelp)
+            refresh()
+        } else if hadDatabase {
+            loadSongs()
+        }
+    }
+
+    private func buildDatabaseItems(_ state: HomeDatabaseState) {
+        let current = state.current
+        let archiveSongs = archive?.songs ?? []
+        let covers = self.covers
+
+        let songMetric: (ListeningRankItem) -> Double = { item in
+            if let plays = item.plays { return Double(plays) }
+            return Double(item.milliseconds ?? 0)
+        }
+        let topSongMetric = max(1, current.topSongs.map(songMetric).max() ?? 1)
+        songItems = current.topSongs.enumerated().map { index, item in
+            let record = archiveSongs.first { song in
+                FormatSupport.fold(song.title) == FormatSupport.fold(item.title)
+                    && FormatSupport.fold(song.displayArtist ?? "") == FormatSupport.fold(item.artist ?? "")
+            }
+            let value: String
+            if let plays = item.plays {
+                value = "\(FormatSupport.groupedInteger(Int(clamping: plays))) \(plays == 1 ? "play" : "plays")"
+            } else if let ms = item.milliseconds {
+                value = FormatSupport.formatDuration(milliseconds: ms)
+            } else {
+                value = "—"
+            }
+            let route: MusicRoute = record.map {
+                .song(id: $0.id, title: $0.title, artist: $0.displayArtist)
+            } ?? .song(id: nil, title: item.title, artist: item.artist)
+            return HomeRankItem(
+                rank: index + 1,
+                title: item.title,
+                subtitle: item.artist,
+                value: value,
+                route: route,
+                song: record,
+                shareRatio: songMetric(item) / topSongMetric
+            )
+        }
+
+        let artistMetric: (ListeningRankItem) -> Double = { item in
+            if let ms = item.milliseconds { return Double(ms) }
+            return Double(item.plays ?? 0)
+        }
+        let topArtistMetric = max(1, current.topArtists.map(artistMetric).max() ?? 1)
+        artistItems = current.topArtists.enumerated().map { index, item in
+            let value: String
+            if let ms = item.milliseconds {
+                value = FormatSupport.formatDuration(milliseconds: ms)
+            } else if let plays = item.plays {
+                value = "\(FormatSupport.groupedInteger(Int(clamping: plays))) \(plays == 1 ? "play" : "plays")"
+            } else {
+                value = "—"
+            }
+            return HomeRankItem(
+                rank: index + 1,
+                title: item.title,
+                subtitle: nil,
+                value: value,
+                route: .artist(name: item.title),
+                song: nil,
+                shareRatio: artistMetric(item) / topArtistMetric
+            )
+        }
+        _ = covers
     }
 
     private func loadSongs() {
         task?.cancel()
+        if databaseState != nil { return }
         songItems = []
         let sourceHelp = "Song plays come from Daily Tracks. Artist time comes from Play Activity."
         caption.setAccessibilityHelp(sourceHelp)
@@ -228,7 +328,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         task = Task { [weak self] in
             let work = Task.detached(priority: .userInitiated) { scope.ranked(archive) }
             let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-            guard !Task.isCancelled, let self, self.scope == scope else { return }
+            guard !Task.isCancelled, let self, self.scope == scope, self.databaseState == nil else { return }
             songItems = result
             let date = CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through
             if result.isEmpty {
@@ -258,27 +358,31 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     ) {
         self.covers = covers
         self.alwaysShow = alwaysShow
+        lastSnapshot = snapshot
         isHidden = !alwaysShow && next == nil
         if next != scope || snapshot.endDateISO != scopeEnd {
             scopeEnd = snapshot.endDateISO
             scope = next
+            databaseState = nil
             expanded = nil
             search.stringValue = ""
             loadSongs()
         }
         guard alwaysShow || next != nil else { return }
-        let rankedArtists = snapshot.rankedArtists.filter { !$0.isUnknown }
-        let topArtistMs = max(1, rankedArtists.first?.milliseconds ?? 1)
-        artistItems = rankedArtists.prefix(100).map { artist in
-            HomeRankItem(
-                rank: artist.rank,
-                title: artist.name,
-                subtitle: nil,
-                value: FormatSupport.formatDuration(milliseconds: artist.milliseconds),
-                route: .artist(name: artist.name),
-                song: catalog?.resolve(title: nil, artist: artist.name),
-                shareRatio: Double(artist.milliseconds) / Double(topArtistMs)
-            )
+        if databaseState == nil {
+            let rankedArtists = snapshot.rankedArtists.filter { !$0.isUnknown }
+            let topArtistMs = max(1, rankedArtists.first?.milliseconds ?? 1)
+            artistItems = rankedArtists.prefix(100).map { artist in
+                HomeRankItem(
+                    rank: artist.rank,
+                    title: artist.name,
+                    subtitle: nil,
+                    value: FormatSupport.formatDuration(milliseconds: artist.milliseconds),
+                    route: .artist(name: artist.name),
+                    song: catalog?.resolve(title: nil, artist: artist.name),
+                    shareRatio: Double(artist.milliseconds) / Double(topArtistMs)
+                )
+            }
         }
         refresh()
     }
@@ -332,10 +436,32 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         updateColumnWidths(stacked: columns.orientation == .vertical)
 
         let songEmptyMessage: String? = {
+            if let databaseState {
+                let current = databaseState.current
+                if current.activityCoverage == .none && current.dailyTracksCoverage == .none {
+                    return "No listening coverage for this range."
+                }
+                if current.topSongs.isEmpty {
+                    return current.dailyTracksCoverage == .none && current.activityCoverage != .none
+                        ? "No recorded time in this period."
+                        : "No songs recorded in this period."
+                }
+                return nil
+            }
             if scope == nil { return "Song counts are available for All Time, years, and months (unfiltered)." }
             if !resolved { return "Loading song plays…" }
             if archive == nil { return "Song plays aren’t included in this snapshot." }
             return "No songs recorded in this period."
+        }()
+        let artistEmptyMessage: String? = {
+            if let databaseState {
+                let current = databaseState.current
+                if current.activityCoverage == .none && current.dailyTracksCoverage == .none {
+                    return "No listening coverage for this range."
+                }
+                return "No artists recorded in this period."
+            }
+            return "No artists recorded in this period."
         }()
         let isExpanded = expanded != nil
         func displayItems(_ source: [HomeRankItem]) -> [HomeRankItem] {
@@ -363,7 +489,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 items: displayItems(artistItems),
                 limit: isExpanded ? 100 : 5,
                 covers: covers,
-                emptyMessage: isExpanded ? nil : "No artists recorded in this period."
+                emptyMessage: isExpanded ? nil : artistEmptyMessage
             )
         }
     }

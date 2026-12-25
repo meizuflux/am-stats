@@ -18,10 +18,12 @@ struct SnapshotGeneration {
         let generatedAt: Date
         let source: String
         let reports: [String: Report]
+        let database: Report?
     }
 
     private static let required = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras"]
     private static let optional = ["library_insights", "topography", "discovery"]
+    private static let databaseFileName = "listening.duckdb"
     private let root: URL
     private let source: String
     private let id = UUID()
@@ -84,6 +86,20 @@ struct SnapshotGeneration {
                 throw ImportFailure.validationFailed("Unexpected \(name) report.")
             }
         }
+        let databaseFile = directory.appendingPathComponent(databaseFileName)
+        let databaseAttributes = try? FileManager.default.attributesOfItem(atPath: databaseFile.path)
+        if let database = manifest.database {
+            guard database.schemaVersion == 1,
+                  let attributes = databaseAttributes,
+                  attributes[.size] as? Int == database.bytes,
+                  database.bytes > 0,
+                  let contents = try? Data(contentsOf: databaseFile, options: .mappedIfSafe),
+                  Data(SHA256.hash(data: contents)) == database.digest else {
+                throw ImportFailure.validationFailed("Missing or changed listening database.")
+            }
+        } else if databaseAttributes != nil, manifest.version != 1 {
+            throw ImportFailure.validationFailed("Unexpected listening database.")
+        }
         return manifest
     }
 
@@ -98,6 +114,13 @@ struct SnapshotGeneration {
         guard let manifest = try? validatedManifest(in: directory, matching: nil),
               manifest.reports["topography"] != nil else { return nil }
         return directory.appendingPathComponent("topography.json")
+    }
+
+    /// Returns the verified private DuckDB snapshot URL when listed in the manifest.
+    static func verifiedListeningDatabase(in directory: URL) -> URL? {
+        guard let manifest = try? validatedManifest(in: directory, matching: nil),
+              manifest.database != nil else { return nil }
+        return directory.appendingPathComponent(databaseFileName)
     }
 
     private func inspect(_ name: String) throws -> Report {
@@ -127,6 +150,23 @@ struct SnapshotGeneration {
         return Report(schemaVersion: 1, bytes: data.count, digest: Data(SHA256.hash(data: data)), through: through)
     }
 
+    private func inspectDatabase(in directory: URL) throws -> Report? {
+        let url = directory.appendingPathComponent(Self.databaseFileName)
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        let size = attributes[.size] as? Int ?? 0
+        guard size > 0, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            throw ImportFailure.validationFailed("Invalid listening database asset.")
+        }
+        return Report(
+            schemaVersion: 1,
+            bytes: data.count,
+            digest: Data(SHA256.hash(data: data)),
+            through: nil
+        )
+    }
+
     func publish(successful: Set<String>, cancelled: () -> Bool) throws -> URL {
         let dashboard = directory.appendingPathComponent("dashboard.json")
         try SnapshotValidator.validate(dashboard)
@@ -151,7 +191,15 @@ struct SnapshotGeneration {
               reports["songs"]?.through == reports["song_behavior"]?.through else {
             throw ImportFailure.validationFailed("Dependent reports disagree on coverage.")
         }
-        let manifest = Manifest(version: 2, id: id, generatedAt: Date(), source: source, reports: reports)
+        let database = try inspectDatabase(in: directory)
+        let manifest = Manifest(
+            version: 2,
+            id: id,
+            generatedAt: Date(),
+            source: source,
+            reports: reports,
+            database: database
+        )
         let encoder = JSONEncoder()
         try encoder.encode(manifest).write(to: directory.appendingPathComponent("manifest.json"), options: .atomic)
         let pointer = root.appendingPathComponent("current.json")

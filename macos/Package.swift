@@ -9,9 +9,15 @@ let package = Package(
     products: [
         .executable(name: "ListeningHistory", targets: ["ListeningHistory"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/duckdb/duckdb-swift.git", exact: "1.1.3")
+    ],
     targets: [
         .executableTarget(
             name: "ListeningHistory",
+            dependencies: [
+                .product(name: "DuckDB", package: "duckdb-swift")
+            ],
             resources: [
                 .copy("Resources/ChartShaders.metal")
             ],
@@ -28,7 +34,10 @@ let package = Package(
         ),
         .testTarget(
             name: "ListeningHistoryTests",
-            dependencies: ["ListeningHistory"],
+            dependencies: [
+                "ListeningHistory",
+                .product(name: "DuckDB", package: "duckdb-swift")
+            ],
             exclude: ["Fixtures"],
             swiftSettings: [
                 .swiftLanguageMode(.v6)
