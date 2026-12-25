@@ -916,15 +916,30 @@ final class HomeHeatmapView: NSView {
                 reason: "Weekday × hour isn’t broken down by artist.",
                 showAllTimeAction: false
             )
-        } else if period != nil || snapshot.range != .allTime {
+        } else if let period, period.kind == .era {
             next = .scopedUnavailable(
-                reason: "Weekday × hour is available for All Time.",
+                reason: "Weekday × hour is available for All Time, years, and months.",
+                showAllTimeAction: true
+            )
+        } else if period == nil && snapshot.range != .allTime {
+            next = .scopedUnavailable(
+                reason: "Weekday × hour is available for All Time, years, and months.",
                 showAllTimeAction: true
             )
         } else if let archive, archive.hasUsableShape {
-            let maxMs = archive.byWeekdayHour.flatMap { $0 }.max() ?? 0
-            if maxMs > 0 {
-                next = .available(archive.byWeekdayHour, maxMs: maxMs)
+            let grid: [[Int64]]?
+            if let period {
+                grid = archive.weekdayHourGrid(for: period)
+            } else {
+                grid = archive.byWeekdayHour
+            }
+            if let grid, grid.count == 7, grid.allSatisfy({ $0.count == 24 }) {
+                let maxMs = grid.flatMap { $0 }.max() ?? 0
+                if maxMs > 0 {
+                    next = .available(grid, maxMs: maxMs)
+                } else {
+                    next = .missingArchive
+                }
             } else {
                 next = .missingArchive
             }

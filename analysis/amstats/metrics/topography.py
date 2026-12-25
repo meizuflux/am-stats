@@ -32,6 +32,7 @@ TIMEZONE_NOTE = (
     "timestamps or offsets are excluded."
 )
 ENVIRONMENT_TOP_N = 6
+EXPORT_CACHE_VERSION = 2
 
 
 def resolve_csv_path(input_path: Path) -> Path:
@@ -139,6 +140,14 @@ def empty_month_hour() -> list[list[int]]:
     return [[0] * 24 for _ in range(12)]
 
 
+def empty_weekday_hour() -> list[list[int]]:
+    return [[0] * 24 for _ in range(7)]
+
+
+def empty_month_weekday_hour() -> list[list[list[int]]]:
+    return [[[0] * 24 for _ in range(7)] for _ in range(12)]
+
+
 def argmax_index(values: list[int]) -> int:
     best_index = 0
     best_value = values[0] if values else 0
@@ -238,9 +247,16 @@ def build_export(csv_path: Path) -> dict:
 
             year_bucket = by_year.get(year_key)
             if year_bucket is None:
-                year_bucket = {"monthHour": empty_month_hour(), "totalMs": 0}
+                year_bucket = {
+                    "monthHour": empty_month_hour(),
+                    "weekdayHour": empty_weekday_hour(),
+                    "monthWeekdayHour": empty_month_weekday_hour(),
+                    "totalMs": 0,
+                }
                 by_year[year_key] = year_bucket
             year_bucket["monthHour"][month][hour] += duration_ms
+            year_bucket["weekdayHour"][weekday][hour] += duration_ms
+            year_bucket["monthWeekdayHour"][month][weekday][hour] += duration_ms
             year_bucket["totalMs"] += duration_ms
 
             environment_totals[environment_label(row)] += duration_ms
@@ -342,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         key = export_cache.compute_key(
             "topography",
-            1,
+            EXPORT_CACHE_VERSION,
             inputs=[("play_activity", csv_path)],
             options={"input": str(args.input)},
             modules=[
@@ -352,7 +368,9 @@ def main(argv: list[str] | None = None) -> int:
                 dashboard,
             ],
         )
-        cached = export_cache.load_cached("topography", 1, key, ["json"])
+        cached = export_cache.load_cached(
+            "topography", EXPORT_CACHE_VERSION, key, ["json"]
+        )
         if cached is not None:
             export_cache.write_atomic_bytes(args.output, cached["json"])
             return 0
@@ -363,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     if key is not None:
         export_cache.store_cached(
             "topography",
-            1,
+            EXPORT_CACHE_VERSION,
             key,
             {"json": Path(args.output).read_bytes()},
         )

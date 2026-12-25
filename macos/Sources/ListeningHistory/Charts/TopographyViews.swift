@@ -8,6 +8,34 @@ import SwiftUI
 struct TopographyYearSlice: Codable, Sendable, Equatable {
     let monthHour: [[Int64]]
     let totalMs: Int64
+    let weekdayHour: [[Int64]]?
+    let monthWeekdayHour: [[[Int64]]]?
+
+    init(
+        monthHour: [[Int64]],
+        totalMs: Int64,
+        weekdayHour: [[Int64]]? = nil,
+        monthWeekdayHour: [[[Int64]]]? = nil
+    ) {
+        self.monthHour = monthHour
+        self.totalMs = totalMs
+        self.weekdayHour = weekdayHour
+        self.monthWeekdayHour = monthWeekdayHour
+    }
+
+    var usableWeekdayHour: [[Int64]]? {
+        guard let weekdayHour, weekdayHour.count == 7,
+              weekdayHour.allSatisfy({ $0.count == 24 }) else { return nil }
+        return weekdayHour
+    }
+
+    var usableMonthWeekdayHour: [[[Int64]]]? {
+        guard let monthWeekdayHour, monthWeekdayHour.count == 12,
+              monthWeekdayHour.allSatisfy({ month in
+                  month.count == 7 && month.allSatisfy { $0.count == 24 }
+              }) else { return nil }
+        return monthWeekdayHour
+    }
 }
 
 struct TopographyStreaks: Codable, Sendable, Equatable {
@@ -65,6 +93,24 @@ struct TopographyArchive: Codable, Sendable, Equatable {
             && byYear.values.allSatisfy {
                 $0.monthHour.count == 12 && $0.monthHour.allSatisfy { $0.count == 24 }
             }
+    }
+
+    func weekdayHourGrid(for period: ListeningPeriod) -> [[Int64]]? {
+        let start = CivilDate.fromDayNumber(period.days.lowerBound)
+        let end = CivilDate.fromDayNumber(period.days.upperBound)
+        guard let through = throughDate.flatMap(CivilDate.parseISO),
+              through.dayNumber >= period.days.upperBound else { return nil }
+        switch period.kind {
+        case .year:
+            guard start.year == period.startYear, end.year == period.startYear else { return nil }
+            return byYear[String(period.startYear)]?.usableWeekdayHour
+        case .month:
+            guard start.year == period.startYear, start.month == period.startMonth,
+                  end.year == period.startYear, end.month == period.startMonth else { return nil }
+            return byYear[String(period.startYear)]?.usableMonthWeekdayHour?[period.startMonth - 1]
+        case .era:
+            return nil
+        }
     }
 
     static func decode(_ data: Data) -> TopographyArchive? {
