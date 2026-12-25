@@ -3,7 +3,7 @@
 
 Streams the CSV with ``csv.DictReader`` and emits aggregate-only JSON:
 hourly, weekday, weekday-hour, month-hour, and per-year month-hour duration
-totals plus active-day streaks, client-platform shares, and peak indices.
+totals plus active-day streaks, device/source environment shares, and peak indices.
 No identifiers, titles, or artist names are ever emitted.
 """
 
@@ -95,9 +95,69 @@ def parse_local_datetime(row: dict[str, str | None]) -> datetime | None:
     return utc_dt + timedelta(seconds=offset)
 
 
+SOURCE_TYPE_LABELS = {
+    "PLAYSTATION": "PlayStation",
+    "CHROMECAST": "Chromecast",
+    "GOOGLE_HOME": "Google Home",
+    "WEB_APP": "Web",
+}
+
+DEVICE_TYPE_LABELS = {
+    "IPHONE": "iPhone",
+    "IPAD": "iPad",
+    "MACINTOSH": "Mac",
+    "WINDOWS": "Windows",
+    "WATCH": "Apple Watch",
+    "ANDROID": "Android",
+    "APPLE_TV": "Apple TV",
+    "HOMEPOD": "HomePod",
+    "GAME_CONSOLE": "Game Console",
+}
+
+OS_NAME_LABELS = {
+    "ios": "iPhone",
+    "ipados": "iPad",
+    "macos": "Mac",
+    "macintosh": "Mac",
+    "windows": "Windows",
+    "watchos": "Apple Watch",
+    "android": "Android",
+    "chromeos": "ChromeOS",
+    "linux": "Linux",
+}
+
+OPAQUE_CLIENT_PLATFORMS = {"FUSE", "TILT"}
+
+
 def environment_label(row: dict[str, str | None]) -> str:
-    label = cell(row, "Client Platform") or cell(row, "Device OS Name")
-    return label or "Unknown"
+    """Map raw Apple Music playback fields to a readable device/source label."""
+    source_type = cell(row, "Source Type").upper()
+    if source_type in SOURCE_TYPE_LABELS:
+        return SOURCE_TYPE_LABELS[source_type]
+
+    device_type = cell(row, "Device Type").upper()
+    if device_type in DEVICE_TYPE_LABELS:
+        return DEVICE_TYPE_LABELS[device_type]
+
+    os_name = cell(row, "Device OS Name")
+    os_key = os_name.lower()
+    if os_key in OS_NAME_LABELS:
+        return OS_NAME_LABELS[os_key]
+    if "windows" in os_key:
+        return "Windows"
+    if "macos" in os_key or "macintosh" in os_key:
+        return "Mac"
+    if "chromeos" in os_key:
+        return "ChromeOS"
+    if "android" in os_key:
+        return "Android"
+    if os_name and os_key not in {"unidentified os", "unknown"}:
+        return os_name
+
+    client_platform = cell(row, "Client Platform")
+    if client_platform and client_platform.upper() not in OPAQUE_CLIENT_PLATFORMS:
+        return client_platform
+    return "Unknown"
 
 
 def empty_month_hour() -> list[list[int]]:

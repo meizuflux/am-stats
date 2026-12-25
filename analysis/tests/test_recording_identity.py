@@ -1168,6 +1168,48 @@ class MissingArtistInferenceTests(unittest.TestCase):
         preserved = with_genre.resolve({"artist": "Artist G", "title": "Unseen", "album": "Album G", "genre": "Electronic"})
         self.assertEqual(preserved["genre"], "Electronic")
 
+    def test_genre_alias_normalization_unifies_hip_hop_and_rap(self):
+        candidates = [
+            candidate(title="Track 1", artist="FutureTest", album="DS2", genre="Hip-Hop/Rap", catalog_id="1"),
+            candidate(title="Track 2", artist="FutureTest", album="DS2", genre="Rap", catalog_id="2"),
+            candidate(title="Track 3", artist="FutureTest", album="DS2", genre="Hip-Hop", catalog_id="3"),
+        ]
+        res = Resolver(candidates, infer_missing_artist=True, infer_missing_genre=True).resolve(
+            {"artist": "FutureTest", "title": "Unseen Track", "album": "DS2"}
+        )
+        self.assertEqual(res["status"], "probable")
+        self.assertEqual(res["genre"], "Hip-Hop/Rap")
+        self.assertIn("genre:artist_album_unique", res["evidence"])
+
+    def test_edition_suffixed_other_artist_marks_cover_ambiguous(self):
+        candidates = [
+            candidate(
+                title="sample track",
+                artist="Cover Artist",
+                album="Classic Album",
+                genre="Folk",
+                duration_ms=316257,
+                isrc=None,
+                catalog_id="1",
+            ),
+            candidate(
+                title="Sample Track (2010 Remaster)",
+                artist="Original Band",
+                album="Classic Album (2010 Remaster)",
+                genre="Alternative",
+                duration_ms=316091,
+                isrc=None,
+                catalog_id="2",
+            ),
+        ]
+        res = Resolver(candidates, infer_missing_artist=True, infer_missing_genre=True).resolve(
+            query(title="Sample Track", artist=None, album="Classic Album", duration_ms=316232)
+        )
+        self.assertEqual(res["status"], "ambiguous")
+        self.assertIsNone(res["artist"])
+        self.assertEqual(res["reason"], "ambiguous_artist")
+        self.assertIn("conflict:title_edition_artist", res["evidence"])
+
 
 if __name__ == "__main__":
     unittest.main()

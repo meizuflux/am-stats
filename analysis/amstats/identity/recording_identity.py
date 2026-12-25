@@ -122,6 +122,22 @@ _UNTRUSTED_GENRES = frozenset(
         "n/a",
     }
 )
+# Conservative spelling/parent-label equivalents used only for missing-genre
+# inference; known query genres are never rewritten.
+_GENRE_ALIASES = {
+    "hip-hop": ("hip-hop/rap", "Hip-Hop/Rap"),
+    "hip hop": ("hip-hop/rap", "Hip-Hop/Rap"),
+    "hip hop/rap": ("hip-hop/rap", "Hip-Hop/Rap"),
+    "hip-hop/rap": ("hip-hop/rap", "Hip-Hop/Rap"),
+    "rap": ("hip-hop/rap", "Hip-Hop/Rap"),
+}
+
+
+def _canonical_genre_pair(value: str) -> tuple[str, str]:
+    n = normalize_text(value)
+    if n in _GENRE_ALIASES:
+        return _GENRE_ALIASES[n]
+    return n, value
 
 
 def normalize_isrc(value: Any) -> str | None:
@@ -269,6 +285,7 @@ class Resolver:
         self._by_isrc: dict[str, list[_Candidate]] = {}
         self._by_artist_title: dict[tuple[str, str], list[_Candidate]] = {}
         self._by_title: dict[str, list[_Candidate]] = {}
+        self._by_title_base: dict[str, list[_Candidate]] = {}
         self._history_by_title: dict[str, dict[str, dict[str, Any]]] = {}
         self._known_album_artists: dict[str, dict[str, Counter[str]]] = {}
         self._known_album_titles: dict[str, dict[str, set[str]]] = {}
@@ -305,6 +322,9 @@ class Resolver:
                 self._by_artist_title.setdefault(key, []).append(candidate)
             if candidate.n_title:
                 self._by_title.setdefault(candidate.n_title, []).append(candidate)
+                title_base = _album_base(candidate.n_title)
+                if title_base:
+                    self._by_title_base.setdefault(title_base, []).append(candidate)
             if candidate.n_album:
                 if candidate.n_artist:
                     self._known_album_artists.setdefault(
@@ -320,22 +340,23 @@ class Resolver:
                         )
             n_genre = normalize_text(candidate.genre)
             if candidate.genre and n_genre and n_genre not in _UNTRUSTED_GENRES:
+                c_genre_key, c_genre_display = _canonical_genre_pair(candidate.genre)
                 if candidate.n_artist and candidate.n_title:
                     self._genres_by_artist_title.setdefault(
                         (candidate.n_artist, candidate.n_title), {}
-                    ).setdefault(n_genre, []).append(candidate.genre)
+                    ).setdefault(c_genre_key, []).append(c_genre_display)
                 if candidate.n_artist and candidate.n_album:
                     self._genres_by_artist_album.setdefault(
                         (candidate.n_artist, candidate.n_album), {}
-                    ).setdefault(n_genre, []).append(candidate.genre)
+                    ).setdefault(c_genre_key, []).append(c_genre_display)
                 if candidate.n_album:
                     self._genres_by_album.setdefault(
                         candidate.n_album, {}
-                    ).setdefault(n_genre, []).append(candidate.genre)
+                    ).setdefault(c_genre_key, []).append(c_genre_display)
                 if candidate.n_artist:
                     self._genres_by_artist.setdefault(
                         candidate.n_artist, {}
-                    ).setdefault(n_genre, []).append(candidate.genre)
+                    ).setdefault(c_genre_key, []).append(c_genre_display)
         self._album_metadata: dict[str, dict[str, Counter[str]]] = {}
         self._album_metadata_conflicted: set[str] = set()
         for raw in album_metadata or ():
@@ -806,6 +827,28 @@ class Resolver:
                 evidence=evidence,
             )
         chosen_norm = next(iter(artists))
+        # Edition-suffixed recordings by a different artist (for example, a
+        # remastered original vs an exact-titled cover on the same album base
+        # and duration) are not in self._by_title[query_title], so check the
+        # edition-stripped title index before accepting a unique artist.
+        query_title_base = _album_base(normalize_text(query_title))
+        if query_title_base:
+            for other in self._by_title_base.get(query_title_base, ()):
+                if not other.n_artist or other.n_artist == chosen_norm:
+                    continue
+                if _duration_compatible(query_duration, other.duration_ms) != "match":
+                    continue
+                other_arel = _album_relation(query_album, other.n_album)
+                if other_arel in ("exact", "edition_diff"):
+                    evidence.extend(["conflict:title_edition_artist", "conflict:artist"])
+                    return self._result(
+                        "ambiguous",
+                        artist=None,
+                        genre=query_genre or None,
+                        recording_key=None,
+                        reason="ambiguous_artist",
+                        evidence=evidence,
+                    )
         artist_out = self._choose_display(
             [c.artist for c, _, _ in eligible if c.n_artist == chosen_norm]
         )

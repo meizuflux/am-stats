@@ -29,6 +29,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from amstats.reports import dashboard  # noqa: E402
+from amstats.reports import library_extended  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 
@@ -871,6 +872,15 @@ def build_insights(
         "playlistItemReferences": playlist_summary["playlistItemReferences"],
         "playlistsWithItems": playlist_summary["playlistsWithItems"],
     }
+    extended = library_extended.build_extended_insights(
+        tracks=tracks,
+        playlists=playlists,
+        activity_rows=activity_rows,
+        favorites_section=favorites,
+        play_activity_path=export_dir / PLAY_ACTIVITY_CSV,
+        parse_dt=parse_datetime,
+        through_date_str=through_date,
+    )
     return {
         "schemaVersion": SCHEMA_VERSION,
         "throughDate": through_date,
@@ -880,6 +890,7 @@ def build_insights(
         "favorites": favorites,
         "activity": activity,
         "listening": listening,
+        "extended": extended,
         "limitations": limitations,
     }
 

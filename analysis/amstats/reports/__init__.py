@@ -9,6 +9,7 @@ __all__ = (
     "dashboard",
     "eras",
     "insights",
+    "library_extended",
     "library_insights",
     "local_recovery",
     "replay",

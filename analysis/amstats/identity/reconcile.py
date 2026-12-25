@@ -391,9 +391,14 @@ def apply_resolution(
     ):
         filled_artist = resolved_artist
     filled_genre = None
+    allow_ambiguous_release_genre = (
+        known_artist is not None
+        and resolution["status"] == "ambiguous"
+        and resolution["reason"] == "ambiguous_releases"
+    )
     if (
         known_genre is None
-        and can_apply
+        and (can_apply or allow_ambiguous_release_genre)
         and resolved_genre is not None
     ):
         filled_genre = resolved_genre

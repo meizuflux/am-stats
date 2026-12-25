@@ -378,6 +378,149 @@ class TestCli(unittest.TestCase):
             )
             self.assertEqual(seen, [["2222222222", "3333333333"]])
 
+    def test_fetch_by_containers_caches_songs_and_container_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "cache.json"
+            cache = itunes_lookup.ItunesLookupCache(cache_path)
+            cache.load()
+            clock = FakeClock()
+            payload = {
+                "resultCount": 3,
+                "results": [
+                    {"wrapperType": "collection", "collectionId": 555555, "collectionName": "Album X"},
+                    _item(7777771, trackName="Track 1", artistName="Artist X", collectionName="Album X", country="USA"),
+                    _item(7777772, trackName="Track 2", artistName="Artist X", collectionName="Album X", country="GBR"),
+                ],
+            }
+            http = FakeHttp([(200, {}, json.dumps(payload))])
+            client = itunes_lookup.ItunesLookupClient("us", http_get=http, sleep_fn=clock.sleep, clock=clock.time)
+            counts = client.fetch_by_containers(["555555", "555555", "bad"], cache)
+            cache.save()
+
+            self.assertEqual(counts["validContainers"], 1)
+            self.assertEqual(counts["containers_ok"], 1)
+            self.assertEqual(counts["songs_cached"], 1)
+            self.assertEqual(len(http.calls), 1)
+            self.assertIn("id=555555", http.calls[0][0])
+            self.assertIn("entity=song", http.calls[0][0])
+
+            from amstats.ingestion import recording_sources
+            loaded = recording_sources.load_supplemental(itunes_cache=cache_path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["title"], "Track 1")
+            self.assertEqual(loaded[0]["artist"], "Artist X")
+
+            # Second call hits container marker without making HTTP call.
+            counts2 = client.fetch_by_containers(["555555"], cache)
+            self.assertEqual(counts2["container_cache_hit"], 1)
+            self.assertEqual(len(http.calls), 1)
+
+    def test_search_missing_pairs_strict_matching_and_hashed_miss_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "cache.json"
+            cache = itunes_lookup.ItunesLookupCache(cache_path)
+            cache.load()
+            clock = FakeClock()
+
+            ok_payload = {
+                "results": [
+                    _item(
+                        8888881,
+                        trackName="Exact Song",
+                        artistName="Solo Artist",
+                        collectionName="Exact Album (Deluxe)",
+                        trackTimeMillis=200400,
+                        primaryGenreName="Pop",
+                        country="USA",
+                    )
+                ]
+            }
+            ambig_payload = {
+                "results": [
+                    _item(8888882, trackName="Dup Song", artistName="Artist One", collectionName="Dup Album", trackTimeMillis=180000, country="USA"),
+                    _item(8888883, trackName="Dup Song", artistName="Artist Two", collectionName="Dup Album", trackTimeMillis=180000, country="USA"),
+                ]
+            }
+            dur_miss_payload = {
+                "results": [
+                    _item(8888884, trackName="Wrong Dur", artistName="Artist Three", collectionName="WD Album", trackTimeMillis=240000, country="USA"),
+                ]
+            }
+            http = FakeHttp([
+                (200, {}, json.dumps(ok_payload)),
+                (200, {}, json.dumps(ambig_payload)),
+                (200, {}, json.dumps(dur_miss_payload)),
+            ])
+            client = itunes_lookup.ItunesLookupClient("us", http_get=http, sleep_fn=clock.sleep, clock=clock.time)
+            counts = client.search_missing_pairs(
+                [
+                    {"title": "Exact Song", "album": "Exact Album", "media_durations_ms": [200000]},
+                    {"title": "Dup Song", "album": "Dup Album", "media_durations_ms": [180000]},
+                    {"title": "Wrong Dur", "album": "WD Album", "media_durations_ms": [180000]},
+                ],
+                cache,
+            )
+            cache.save()
+            self.assertEqual(counts["search_matched"], 1)
+            self.assertEqual(counts["search_not_found"], 2)
+            self.assertEqual(counts["songs_cached"], 1)
+
+            raw = cache_path.read_text(encoding="utf-8")
+            # Negative cache entries must not leak titles/albums in keys or fields.
+            self.assertNotIn("Dup Song", raw)
+            self.assertNotIn("Wrong Dur", raw)
+            self.assertNotIn("WD Album", raw)
+
+            from amstats.ingestion import recording_sources
+            loaded = recording_sources.load_supplemental(itunes_cache=cache_path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["artist"], "Solo Artist")
+            self.assertEqual(loaded[0]["genre"], "Pop")
+
+    def test_containers_and_search_dry_run_make_no_network_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            act = _write_synthetic_export(Path(tmp) / "export")
+            rec_path = Path(tmp) / "reconciliation.json"
+            rec_path.write_text(json.dumps({
+                "overlay": {
+                    "rows": {
+                        "0": {
+                            "observed": {
+                                "item_type": "ITUNES_STORE_CONTENT",
+                                "title": "Mystery Song",
+                                "album": "Mystery Album",
+                                "duration_ms": 200000,
+                                "media_duration_ms": 200000,
+                            },
+                            "inferred": {"effectiveArtist": None},
+                        }
+                    }
+                }
+            }), encoding="utf-8")
+            cache_path = Path(tmp) / "cache.json"
+            http = FakeHttp([])
+            clock = FakeClock()
+
+            out_c = io.StringIO()
+            with redirect_stdout(out_c):
+                rc_c = itunes_lookup.main(
+                    ["--input", str(act.parent), "--cache", str(cache_path), "--containers-from", str(rec_path)],
+                    http_get=http, sleep_fn=clock.sleep, clock=clock.time,
+                )
+            self.assertEqual(rc_c, 0)
+            self.assertIn("mode=offline_container_dry_run", out_c.getvalue())
+
+            out_s = io.StringIO()
+            with redirect_stdout(out_s):
+                rc_s = itunes_lookup.main(
+                    ["--input", str(act.parent), "--cache", str(cache_path), "--search-missing-from", str(rec_path)],
+                    http_get=http, sleep_fn=clock.sleep, clock=clock.time,
+                )
+            self.assertEqual(rc_s, 0)
+            self.assertIn("mode=offline_search_dry_run", out_s.getvalue())
+            self.assertIn("search_cache_miss=1", out_s.getvalue())
+            self.assertEqual(http.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

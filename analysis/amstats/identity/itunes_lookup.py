@@ -12,13 +12,15 @@ Stdout contains aggregate counts only: no names, IDs, URLs, or credentials.
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
 import json
 import os
 import re
 import sys
 import time
 import urllib.parse
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,14 +31,17 @@ if str(_THIS_DIR) not in sys.path:
 from amstats.storage import private_io  # noqa: E402
 from amstats.identity import enrichment  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
+from amstats.identity import recording_identity  # noqa: E402
 
 CACHE_SCHEMA_VERSION = 1
 DEFAULT_INPUT = "temp"
 DEFAULT_CACHE_PATH = "analysis/local/itunes-lookup/cache.json"
 DEFAULT_COUNTRY = "us"
 ITUNES_LOOKUP_BASE = "https://itunes.apple.com/lookup"
+ITUNES_SEARCH_BASE = "https://itunes.apple.com/search"
 ITUNES_LOOKUP_BATCH_SIZE = 100
 ITUNES_MIN_INTERVAL_SECONDS = 3.2
+ITUNES_DURATION_TOLERANCE_MS = 1000
 OK_TTL_SECONDS = 30 * 86400
 NOT_FOUND_TTL_SECONDS = 7 * 86400
 ERROR_TTL_SECONDS = 3600
@@ -137,6 +142,16 @@ class ItunesLookupCache:
     def make_key(country: str, identifier: str) -> str:
         return f"itunes-lookup:{country}:{identifier}"
 
+    @staticmethod
+    def make_container_key(country: str, container_id: str) -> str:
+        return f"itunes-container:{country}:{container_id}"
+
+    @staticmethod
+    def make_search_key(country: str, title: str, album: str) -> str:
+        norm = f"{recording_identity.normalize_text(title)}\x1f{recording_identity.normalize_album(album)}"
+        digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
+        return f"itunes-search:{country}:{digest}"
+
     def load(self) -> None:
         if not self.path.is_file():
             self._entries = {}
@@ -178,6 +193,8 @@ class ItunesLookupCache:
         status: str,
         attributes: dict[str, Any] | None = None,
         note: str | None = None,
+        lookup_method: str = "itunes_lookup_batch_id",
+        endpoint: str = ITUNES_LOOKUP_BASE,
     ) -> dict[str, Any]:
         if status == "ok":
             ttl = OK_TTL_SECONDS
@@ -190,16 +207,16 @@ class ItunesLookupCache:
             "scope": country,
             "catalogId": identifier,
             "status": status,
-            "lookupMethod": "itunes_lookup_batch_id",
+            "lookupMethod": lookup_method,
             "fetchedAt": _utc_now_iso(self._clock()),
             "ttlSeconds": int(ttl),
             "provenance": {
                 "provider": "itunes-lookup",
                 "source": "iTunes Search API lookup",
-                "endpoint": ITUNES_LOOKUP_BASE,
+                "endpoint": endpoint,
                 "country": country,
-                "lookupMethod": "itunes_lookup_batch_id",
-                "batchSize": ITUNES_LOOKUP_BATCH_SIZE,
+                "lookupMethod": lookup_method,
+                "batchSize": ITUNES_LOOKUP_BATCH_SIZE if lookup_method == "itunes_lookup_batch_id" else 1,
             },
         }
         if attributes is not None:
@@ -366,6 +383,338 @@ class ItunesLookupClient:
                     counts["not_found"] += 1
         return dict(counts)
 
+    def fetch_by_containers(
+        self,
+        container_ids: list[str],
+        cache: ItunesLookupCache,
+        *,
+        max_containers: int | None = None,
+    ) -> dict[str, int]:
+        """Look up numeric album Container IDs with entity=song.
+
+        Valid US song results are stored under standard ``itunes-lookup:us:<id>``
+        keys so ``recording_sources`` ingests them without schema changes.
+        A companion ``itunes-container:us:<albumId>`` entry prevents repeats.
+        """
+        counts: Counter[str] = Counter()
+        valid_unique: list[str] = []
+        seen: set[str] = set()
+        for cid in container_ids:
+            if isinstance(cid, bool):
+                continue
+            text = library.canonical_id(cid)
+            if enrichment.is_valid_catalog_id(text) and text not in seen:
+                seen.add(text)
+                valid_unique.append(text)
+        valid_unique.sort()
+        counts["validContainers"] = len(valid_unique)
+
+        to_fetch: list[str] = []
+        for cid in valid_unique:
+            if cache.get(ItunesLookupCache.make_container_key(self.country, cid)) is not None:
+                counts["container_cache_hit"] += 1
+            else:
+                to_fetch.append(cid)
+        if max_containers is not None:
+            to_fetch = to_fetch[: max(0, max_containers)]
+
+        for cid in to_fetch:
+            counts["containers_queried"] += 1
+            query = urllib.parse.urlencode(
+                {"id": cid, "country": self.country, "entity": "song", "limit": "200"}
+            )
+            url = f"{ITUNES_LOOKUP_BASE}?{query}"
+            status, _headers, payload = self._get_json(url)
+            if status != 200 or payload is None or not isinstance(payload.get("results"), list):
+                counts["container_errors"] += 1
+                note = f"http_{status}" if status != 200 else "invalid_response"
+                cache.put(
+                    ItunesLookupCache.make_container_key(self.country, cid),
+                    country=self.country,
+                    identifier=cid,
+                    status="error",
+                    note=note,
+                    lookup_method="itunes_lookup_container_album",
+                )
+                continue
+
+            songs_added = 0
+            for raw_item in payload.get("results"):
+                if not isinstance(raw_item, dict):
+                    continue
+                if raw_item.get("wrapperType") != "track" or raw_item.get("kind") != "song":
+                    continue
+                sanitized = sanitize_itunes_item(raw_item)
+                if sanitized is None or sanitized.get("country") != "USA":
+                    continue
+                track_id = sanitized["trackId"]
+                cache.put(
+                    ItunesLookupCache.make_key(self.country, track_id),
+                    country=self.country,
+                    identifier=track_id,
+                    status="ok",
+                    attributes=sanitized,
+                    lookup_method="itunes_lookup_container_album",
+                )
+                songs_added += 1
+
+            if songs_added > 0:
+                counts["containers_ok"] += 1
+                counts["songs_cached"] += songs_added
+                cache.put(
+                    ItunesLookupCache.make_container_key(self.country, cid),
+                    country=self.country,
+                    identifier=cid,
+                    status="ok",
+                    lookup_method="itunes_lookup_container_album",
+                )
+            else:
+                counts["containers_not_found"] += 1
+                cache.put(
+                    ItunesLookupCache.make_container_key(self.country, cid),
+                    country=self.country,
+                    identifier=cid,
+                    status="not_found",
+                    lookup_method="itunes_lookup_container_album",
+                )
+        return dict(counts)
+
+    @staticmethod
+    def _match_search_results(
+        results: list[Any],
+        *,
+        title: str,
+        album: str,
+        media_durations_ms: set[int],
+    ) -> list[dict[str, Any]]:
+        """Conservatively filter iTunes Search songs to unambiguous matches."""
+        n_title = recording_identity.normalize_text(title)
+        n_album = recording_identity.normalize_album(album)
+        base_album = recording_identity._album_base(album)
+        if not n_title or not n_album or not media_durations_ms:
+            return []
+        exact_matches: list[dict[str, Any]] = []
+        edition_matches: list[dict[str, Any]] = []
+        for raw_item in results:
+            if not isinstance(raw_item, dict):
+                continue
+            if raw_item.get("wrapperType") != "track" or raw_item.get("kind") != "song":
+                continue
+            sanitized = sanitize_itunes_item(raw_item)
+            if sanitized is None or sanitized.get("country") != "USA":
+                continue
+            if recording_identity.normalize_text(sanitized.get("trackName")) != n_title:
+                continue
+            artist = sanitized.get("artistName")
+            if not artist:
+                continue
+            dur = sanitized.get("trackTimeMillis")
+            if not isinstance(dur, int) or dur <= 0:
+                continue
+            if not any(abs(dur - obs) <= ITUNES_DURATION_TOLERANCE_MS for obs in media_durations_ms):
+                continue
+            cand_album = recording_identity.normalize_album(sanitized.get("collectionName"))
+            if not cand_album:
+                continue
+            if cand_album == n_album:
+                exact_matches.append(sanitized)
+            elif base_album and recording_identity._album_base(cand_album) == base_album:
+                edition_matches.append(sanitized)
+        chosen = exact_matches if exact_matches else edition_matches
+        if not chosen:
+            return []
+        artists = {recording_identity.normalize_text(item.get("artistName")) for item in chosen}
+        if len(artists) != 1:
+            return []
+        return chosen
+
+    def search_missing_pairs(
+        self,
+        pairs: list[dict[str, Any]],
+        cache: ItunesLookupCache,
+        *,
+        max_searches: int | None = None,
+    ) -> dict[str, int]:
+        """Conservatively search missing (title, album, durations) via iTunes Search."""
+        counts: Counter[str] = Counter()
+        counts["pairs_considered"] = len(pairs)
+        to_query: list[dict[str, Any]] = []
+        for pair in pairs:
+            title = str(pair.get("title") or "").strip()
+            album = str(pair.get("album") or "").strip()
+            if not title or not album:
+                continue
+            skey = ItunesLookupCache.make_search_key(self.country, title, album)
+            if cache.get(skey) is not None:
+                counts["search_cache_hit"] += 1
+            else:
+                to_query.append(pair)
+        if max_searches is not None:
+            to_query = to_query[: max(0, max_searches)]
+
+        for pair in to_query:
+            title = str(pair["title"]).strip()
+            album = str(pair["album"]).strip()
+            media_durs = {
+                int(d) for d in (pair.get("media_durations_ms") or [])
+                if isinstance(d, int) and not isinstance(d, bool) and d > 0
+            }
+            skey = ItunesLookupCache.make_search_key(self.country, title, album)
+            digest = skey.rsplit(":", 1)[-1]
+            counts["searches_sent"] += 1
+            term = f"{title} {album}"
+            query = urllib.parse.urlencode(
+                {
+                    "term": term,
+                    "country": self.country,
+                    "media": "music",
+                    "entity": "song",
+                    "limit": "15",
+                }
+            )
+            url = f"{ITUNES_SEARCH_BASE}?{query}"
+            status, _headers, payload = self._get_json(url)
+            if status != 200 or payload is None or not isinstance(payload.get("results"), list):
+                counts["search_errors"] += 1
+                note = f"http_{status}" if status != 200 else "invalid_response"
+                cache.put(
+                    skey,
+                    country=self.country,
+                    identifier=digest,
+                    status="error",
+                    note=note,
+                    lookup_method="itunes_search_match",
+                    endpoint=ITUNES_SEARCH_BASE,
+                )
+                continue
+
+            matched = self._match_search_results(
+                payload["results"],
+                title=title,
+                album=album,
+                media_durations_ms=media_durs,
+            )
+            if matched:
+                for item in matched:
+                    track_id = item["trackId"]
+                    cache.put(
+                        ItunesLookupCache.make_key(self.country, track_id),
+                        country=self.country,
+                        identifier=track_id,
+                        status="ok",
+                        attributes=item,
+                        lookup_method="itunes_search_match",
+                        endpoint=ITUNES_SEARCH_BASE,
+                    )
+                    counts["songs_cached"] += 1
+                counts["search_matched"] += 1
+                cache.put(
+                    skey,
+                    country=self.country,
+                    identifier=digest,
+                    status="ok",
+                    lookup_method="itunes_search_match",
+                    endpoint=ITUNES_SEARCH_BASE,
+                )
+            else:
+                counts["search_not_found"] += 1
+                cache.put(
+                    skey,
+                    country=self.country,
+                    identifier=digest,
+                    status="not_found",
+                    lookup_method="itunes_search_match",
+                    endpoint=ITUNES_SEARCH_BASE,
+                )
+        return dict(counts)
+
+
+def _load_missing_itc_rows(reconciliation_path: str | os.PathLike[str]) -> dict[int, dict[str, Any]]:
+    try:
+        data = json.loads(Path(reconciliation_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ItunesLookupError("Reconciliation file is unreadable or invalid JSON")
+    rows = (data.get("overlay") or {}).get("rows")
+    if not isinstance(rows, dict):
+        raise ItunesLookupError("Reconciliation overlay rows missing")
+    out: dict[int, dict[str, Any]] = {}
+    for key, entry in rows.items():
+        if not isinstance(entry, dict):
+            continue
+        obs = entry.get("observed") or {}
+        inf = entry.get("inferred") or {}
+        if (
+            inf.get("effectiveArtist") is None
+            and obs.get("item_type") == "ITUNES_STORE_CONTENT"
+        ):
+            try:
+                out[int(key)] = entry
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def collect_missing_container_ids(
+    input_path: str | os.PathLike[str],
+    reconciliation_path: str | os.PathLike[str],
+) -> list[str]:
+    """Collect numeric ALBUM Container IDs for unresolved ITUNES_STORE_CONTENT rows."""
+    missing = _load_missing_itc_rows(reconciliation_path)
+    if not missing:
+        return []
+    root = Path(input_path)
+    play_csv = next(root.rglob(library.PLAY_ACTIVITY_CSV), None)
+    if play_csv is None:
+        raise ItunesLookupError("Play Activity CSV not found under input path")
+    cids: set[str] = set()
+    with play_csv.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        for idx, row in enumerate(reader):
+            if idx not in missing:
+                continue
+            ctype = (row.get("Container Type") or "").strip().upper()
+            cid = library.canonical_id(row.get("Container ID"))
+            if ctype == "ALBUM" and enrichment.is_valid_catalog_id(cid):
+                cids.add(cid)
+    return sorted(cids)
+
+
+def collect_missing_pairs(
+    reconciliation_path: str | os.PathLike[str],
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Collect distinct unresolved (title, album) pairs ranked by listening ms."""
+    missing = _load_missing_itc_rows(reconciliation_path)
+    grouped: dict[tuple[str, str], dict[str, Any]] = defaultdict(
+        lambda: {"title": "", "album": "", "ms": 0, "media_durations_ms": set()}
+    )
+    for entry in missing.values():
+        obs = entry.get("observed") or {}
+        title = library.clean_display(obs.get("title"))
+        album = library.clean_display(obs.get("album"))
+        if not title or not album:
+            continue
+        bucket = grouped[(title, album)]
+        bucket["title"] = title
+        bucket["album"] = album
+        bucket["ms"] += int(obs.get("duration_ms") or 0)
+        med = obs.get("media_duration_ms")
+        if isinstance(med, int) and not isinstance(med, bool) and med > 0:
+            bucket["media_durations_ms"].add(med)
+    ranked = sorted(grouped.values(), key=lambda item: (-item["ms"], item["title"], item["album"]))
+    if limit is not None:
+        ranked = ranked[: max(0, limit)]
+    return [
+        {
+            "title": item["title"],
+            "album": item["album"],
+            "ms": item["ms"],
+            "media_durations_ms": sorted(item["media_durations_ms"]),
+        }
+        for item in ranked
+    ]
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -384,6 +733,30 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Optional cap on batches sent in this run",
+    )
+    parser.add_argument(
+        "--containers-from",
+        default=None,
+        metavar="RECONCILIATION_JSON",
+        help="Look up numeric ALBUM Container IDs for unresolved rows in this reconciliation.json",
+    )
+    parser.add_argument(
+        "--max-containers",
+        type=int,
+        default=None,
+        help="Optional cap on album Container IDs queried in this run",
+    )
+    parser.add_argument(
+        "--search-missing-from",
+        default=None,
+        metavar="RECONCILIATION_JSON",
+        help="Conservatively search missing (title, album) pairs from this reconciliation.json",
+    )
+    parser.add_argument(
+        "--max-searches",
+        type=int,
+        default=100,
+        help="Optional cap on search queries sent in this run (default: 100)",
     )
     return parser
 
@@ -404,48 +777,104 @@ def main(
         cache = ItunesLookupCache(args.cache, clock=clock)
         cache.load()
 
-        eligible: list[str] = []
-
-        def _collect(ids: list[str]) -> None:
-            eligible.extend(ids)
-
-        unused_cache = Path(args.cache).with_name("__itunes_lookup_unused_enrichment_cache__.json")
-        enrichment.run_enrichment(
-            args.input,
-            cache_path=unused_cache,
-            storefront=country,
-            enable_network=False,
-            on_eligible_ids=_collect,
-        )
-
         counts: dict[str, int] = {}
-        if args.enable_network:
-            client = ItunesLookupClient(
-                country,
-                http_get=http_get,
-                sleep_fn=sleep_fn,
-                clock=clock,
-            )
-            counts = client.fetch_by_ids(eligible, cache, max_batches=args.max_batches)
-            cache.save()
-            mode = "online_itunes_lookup"
-            requests_made = client.requests_made
-        else:
-            valid = sorted(
-                {
-                    library.canonical_id(cid)
-                    for cid in eligible
-                    if enrichment.is_valid_catalog_id(library.canonical_id(cid))
+        eligible: list[str] = []
+        requests_made = 0
+
+        if args.containers_from:
+            container_ids = collect_missing_container_ids(args.input, args.containers_from)
+            if args.enable_network:
+                client = ItunesLookupClient(
+                    country,
+                    http_get=http_get,
+                    sleep_fn=sleep_fn,
+                    clock=clock,
+                )
+                counts = client.fetch_by_containers(
+                    container_ids, cache, max_containers=args.max_containers
+                )
+                cache.save()
+                mode = "online_itunes_container_lookup"
+                requests_made = client.requests_made
+            else:
+                hits = sum(
+                    1
+                    for cid in container_ids
+                    if cache.get(ItunesLookupCache.make_container_key(country, cid)) is not None
+                )
+                counts = {
+                    "validContainers": len(container_ids),
+                    "container_cache_hit": hits,
+                    "container_cache_miss": len(container_ids) - hits,
                 }
+                mode = "offline_container_dry_run"
+        elif args.search_missing_from:
+            pairs = collect_missing_pairs(args.search_missing_from)
+            if args.enable_network:
+                client = ItunesLookupClient(
+                    country,
+                    http_get=http_get,
+                    sleep_fn=sleep_fn,
+                    clock=clock,
+                )
+                counts = client.search_missing_pairs(
+                    pairs, cache, max_searches=args.max_searches
+                )
+                cache.save()
+                mode = "online_itunes_search"
+                requests_made = client.requests_made
+            else:
+                hits = sum(
+                    1
+                    for p in pairs
+                    if cache.get(ItunesLookupCache.make_search_key(country, p["title"], p["album"])) is not None
+                )
+                counts = {
+                    "pairs_considered": len(pairs),
+                    "search_cache_hit": hits,
+                    "search_cache_miss": len(pairs) - hits,
+                }
+                mode = "offline_search_dry_run"
+        else:
+            def _collect(ids: list[str]) -> None:
+                eligible.extend(ids)
+
+            unused_cache = Path(args.cache).with_name("__itunes_lookup_unused_enrichment_cache__.json")
+            enrichment.run_enrichment(
+                args.input,
+                cache_path=unused_cache,
+                storefront=country,
+                enable_network=False,
+                on_eligible_ids=_collect,
             )
-            for cid in valid:
-                if cache.get(ItunesLookupCache.make_key(country, cid)) is not None:
-                    counts["cache_hit"] = counts.get("cache_hit", 0) + 1
-                else:
-                    counts["cache_miss"] = counts.get("cache_miss", 0) + 1
-            counts["validIds"] = len(valid)
-            mode = "offline_dry_run"
-            requests_made = 0
+
+            if args.enable_network:
+                client = ItunesLookupClient(
+                    country,
+                    http_get=http_get,
+                    sleep_fn=sleep_fn,
+                    clock=clock,
+                )
+                counts = client.fetch_by_ids(eligible, cache, max_batches=args.max_batches)
+                cache.save()
+                mode = "online_itunes_lookup"
+                requests_made = client.requests_made
+            else:
+                valid = sorted(
+                    {
+                        library.canonical_id(cid)
+                        for cid in eligible
+                        if enrichment.is_valid_catalog_id(library.canonical_id(cid))
+                    }
+                )
+                for cid in valid:
+                    if cache.get(ItunesLookupCache.make_key(country, cid)) is not None:
+                        counts["cache_hit"] = counts.get("cache_hit", 0) + 1
+                    else:
+                        counts["cache_miss"] = counts.get("cache_miss", 0) + 1
+                counts["validIds"] = len(valid)
+                mode = "offline_dry_run"
+                requests_made = 0
 
         print(f"mode={mode}")
         print(f"country={country}")
@@ -454,8 +883,8 @@ def main(
         print(f"cacheHits={cache.hits}")
         print(f"cacheMisses={cache.misses}")
         print(f"requestsMade={requests_made}")
-        for key in ("validIds", "cache_hit", "cache_miss", "batches_sent", "fetched_ok", "not_found", "batch_errors"):
-            print(f"{key}={counts.get(key, 0)}")
+        for key in sorted(counts):
+            print(f"{key}={counts[key]}")
         return 0
     except ItunesLookupError as exc:
         print(f"iTunes lookup failed: {exc}", file=sys.stderr)

@@ -1415,6 +1415,9 @@ def _artist_dominance(period: dict[str, Any]) -> Candidate | None:
     if top_ms <= 0:
         return None
     share = clamp(top_ms / total)
+    # Skip unremarkable top-artist shares that merely restate the Overview list.
+    if share < 0.15:
+        return None
     label = period_label(key)
     name = top["name"].strip() or "Your top artist"
     title = f"{name} was your top artist in {label}, taking {format_pct(share, 0)} of your time"
@@ -1468,8 +1471,6 @@ def _artist_dominance(period: dict[str, Any]) -> Candidate | None:
         )
     if tie:
         drivers.append("The top spot is tied in listening time; alphabetical order picks the displayed artist.")
-    elif period.get("artistCount", 0) > len(artists):
-        drivers.append("The retained artist list is capped, while the share denominator is the full period total.")
     presentation = _presentation(
         kicker="Top artist",
         statement=f"{name} was your top artist, taking {format_pct(share, 0)} of listening time",

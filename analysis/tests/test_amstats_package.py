@@ -54,6 +54,7 @@ EXPECTED_AMSTATS = {
         "dashboard",
         "eras",
         "insights",
+        "library_extended",
         "library_insights",
         "local_recovery",
         "replay",
