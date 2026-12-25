@@ -727,59 +727,128 @@ final class MusicDetailIndexTests: XCTestCase {
         let store = MusicDetailTestSupport.store([
             MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)
         ])
-        let futureThrough = "2024-04-01"
-        let incompatibleDays = DayDetailArchive(
-            days: [
-                MusicDetailTestSupport.dayISO(0): [
-                    MusicDetailTestSupport.dayRow(title: "Track", album: "Album", artist: "Artist A", ms: 500)
-                ]
-            ],
-            playCoverage: DayPlayCoverage(
+        let futureDay = "2024-04-01"
+        let validDay = MusicDetailTestSupport.endISO
+        let earlierCutoff = "2024-03-01"
+        let laterCutoff = "2024-04-01"
+        let albumRoute = MusicRoute.album(title: "Album", artist: "Artist A", artistIsKnown: true)
+
+        func coverage(_ through: String?) -> DayPlayCoverage {
+            DayPlayCoverage(
                 available: true,
-                through: futureThrough,
+                through: through,
                 matchedDayRows: nil,
                 unmatchedDayRows: nil,
                 ambiguousKeys: nil,
                 unavailableReason: nil
             )
-        )
+        }
+        func archive(days: [String], coverage: DayPlayCoverage?) -> DayDetailArchive {
+            var map: [String: [DayDetailRow]] = [:]
+            for day in days {
+                map[day] = [
+                    MusicDetailTestSupport.dayRow(title: "Track", album: "Album", artist: "Artist A", ms: 500)
+                ]
+            }
+            return DayDetailArchive(days: map, playCoverage: coverage)
+        }
+        func loadedIndex(for archive: DayDetailArchive) async throws -> MusicDetailIndex? {
+            let dir = MusicDetailTestSupport.temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let snapshot = try MusicDetailTestSupport.writeSnapshot(
+                directory: dir,
+                rows: [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)],
+                songs: MusicDetailTestSupport.songs([]),
+                days: archive
+            )
+            let loadedStore = DashboardStore.load(path: snapshot.dashboardPath)
+            XCTAssertNil(loadedStore.loadError)
+            let result = await MusicDetailIndexCache().load(store: loadedStore, beside: snapshot.dashboardPath)
+            guard case .loaded(let index) = result else {
+                XCTFail("Expected index with days classified from day keys")
+                return nil
+            }
+            return index
+        }
 
-        let directIndex = MusicDetailTestSupport.index(
-            store: store,
-            songs: MusicDetailTestSupport.songs([]),
-            days: incompatibleDays
-        )
-        XCTAssertEqual(directIndex.daysStatus, .invalid)
-        XCTAssertNil(directIndex.daysThroughISO)
-        XCTAssertTrue(directIndex.scopeLabel.contains("days.json invalid"))
-        guard case .unavailable(let unavailableAlbum) = directIndex.page(for: .album(title: "Album", artist: "Artist A", artistIsKnown: true)) else {
-            return XCTFail("Expected unavailable album for invalid days source")
-        }
-        XCTAssertEqual(unavailableAlbum.reason, .sourcesUnavailable)
+        let cutoffs: [(String, DayPlayCoverage?)] = [
+            ("earlier cutoff", coverage(earlierCutoff)),
+            ("empty cutoff", coverage("")),
+            ("absent cutoff", nil),
+            ("later cutoff", coverage(laterCutoff))
+        ]
 
-        // A days file whose date coverage extends past the dashboard end date is invalid, not loaded partially.
-        let dir = MusicDetailTestSupport.temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let snapshot = try MusicDetailTestSupport.writeSnapshot(
-            directory: dir,
-            rows: [MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 1_000)],
-            songs: MusicDetailTestSupport.songs([]),
-            days: incompatibleDays
-        )
-        let loadedStore = DashboardStore.load(path: snapshot.dashboardPath)
-        XCTAssertNil(loadedStore.loadError)
-        let cache = MusicDetailIndexCache()
-        let result = await cache.load(store: loadedStore, beside: snapshot.dashboardPath)
-        guard case .loaded(let loadedIndex) = result else {
-            return XCTFail("Expected index with days marked invalid")
+        // Future day keys are invalid even when an earlier, empty or absent cutoff would mask them.
+        let rejected = [
+            ("future cutoff", archive(days: [futureDay], coverage: coverage(futureDay))),
+            ("earlier cutoff", archive(days: [futureDay], coverage: coverage(earlierCutoff))),
+            ("empty cutoff", archive(days: [futureDay], coverage: coverage(""))),
+            ("absent cutoff", archive(days: [futureDay], coverage: nil))
+        ]
+        for (name, incompatibleDays) in rejected {
+            let directIndex = MusicDetailTestSupport.index(
+                store: store,
+                songs: MusicDetailTestSupport.songs([]),
+                days: incompatibleDays
+            )
+            XCTAssertEqual(directIndex.daysStatus, .invalid, name)
+            XCTAssertNil(directIndex.daysThroughISO, name)
+            XCTAssertTrue(directIndex.scopeLabel.contains("days.json invalid"), name)
+            guard case .unavailable(let unavailableAlbum) = directIndex.page(for: albumRoute) else {
+                return XCTFail("Expected unavailable album for invalid days source (\(name))")
+            }
+            XCTAssertEqual(unavailableAlbum.reason, .sourcesUnavailable, name)
+
+            // A days file whose day coverage extends past the dashboard end date is invalid, not loaded partially.
+            let loadedIndex = try await loadedIndex(for: incompatibleDays)
+            XCTAssertEqual(loadedIndex?.songsStatus, .available, name)
+            XCTAssertEqual(loadedIndex?.daysStatus, .invalid, name)
+            XCTAssertNil(loadedIndex?.daysThroughISO, name)
+            guard case .unavailable(let loaderAlbum) = loadedIndex?.page(for: albumRoute) else {
+                return XCTFail("Expected album unavailable after invalid days rejection (\(name))")
+            }
+            XCTAssertTrue(loaderAlbum.message.contains("could not be read as a valid schema version 1 file"), name)
         }
-        XCTAssertEqual(loadedIndex.songsStatus, .available)
-        XCTAssertEqual(loadedIndex.daysStatus, .invalid)
-        XCTAssertNil(loadedIndex.daysThroughISO)
-        guard case .unavailable(let loaderAlbum) = loadedIndex.page(for: .album(title: "Album", artist: "Artist A", artistIsKnown: true)) else {
-            return XCTFail("Expected album unavailable after invalid days rejection")
+
+        // The independent Daily Tracks cutoff is metadata only; day keys decide coverage and label.
+        for (name, cutoff) in cutoffs {
+            let compatibleDays = archive(days: [validDay], coverage: cutoff)
+            let directIndex = MusicDetailTestSupport.index(
+                store: store,
+                songs: MusicDetailTestSupport.songs([]),
+                days: compatibleDays
+            )
+            XCTAssertEqual(directIndex.daysStatus, .available, name)
+            XCTAssertEqual(directIndex.daysThroughISO, validDay, name)
+            XCTAssertTrue(directIndex.scopeLabel.contains("Day detail through \(validDay)"), name)
+            XCTAssertFalse(directIndex.scopeLabel.contains(laterCutoff), name)
+            guard case .album = directIndex.page(for: albumRoute) else {
+                return XCTFail("Expected available album for valid day keys (\(name))")
+            }
+            let loadedIndex = try await loadedIndex(for: compatibleDays)
+            XCTAssertEqual(loadedIndex?.daysStatus, .available, name)
+            XCTAssertEqual(loadedIndex?.daysThroughISO, validDay, name)
+            XCTAssertTrue(loadedIndex?.scopeLabel.contains("Day detail through \(validDay)") == true, name)
+
+            let emptyDays = archive(days: [], coverage: cutoff)
+            let emptyIndex = MusicDetailTestSupport.index(
+                store: store,
+                songs: MusicDetailTestSupport.songs([]),
+                days: emptyDays
+            )
+            XCTAssertEqual(emptyIndex.daysStatus, .available, name)
+            XCTAssertNil(emptyIndex.daysThroughISO, name)
+            XCTAssertTrue(emptyIndex.scopeLabel.contains("Day detail available"), name)
+            XCTAssertFalse(emptyIndex.scopeLabel.contains("Day detail through"), name)
         }
-        XCTAssertTrue(loaderAlbum.message.contains("could not be read as a valid schema version 1 file"))
+        let emptyLoaded = try await loadedIndex(for: archive(days: [], coverage: coverage(laterCutoff)))
+        XCTAssertEqual(emptyLoaded?.daysStatus, .available)
+        XCTAssertNil(emptyLoaded?.daysThroughISO)
+        XCTAssertTrue(emptyLoaded?.scopeLabel.contains("Day detail available") == true)
+
+        // Decoder validation of a malformed cutoff is preserved even though the cutoff is metadata.
+        let malformed = Data(#"{"schemaVersion":1,"days":{},"playCoverage":{"through":"not-a-date"}}"#.utf8)
+        XCTAssertNil(DayDetailArchive.decode(malformed))
     }
 
     func testCancellingOneSharedLoadWaiterDoesNotAbortOtherWaiters() async throws {

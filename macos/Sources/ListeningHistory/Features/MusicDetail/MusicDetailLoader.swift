@@ -85,7 +85,7 @@ private enum MusicDetailFileLoader {
     }
 
     private static func daysThroughCompatible(_ archive: DayDetailArchive, inDirectoryOf url: URL) -> Bool {
-        let through = archive.playCoverage?.through ?? archive.days.keys.max()
+        let through = archive.days.keys.max()
         guard let through, !through.isEmpty else { return true }
         return HandoffContract.throughCompatibleWithDashboard(through, inDirectoryOf: url)
     }

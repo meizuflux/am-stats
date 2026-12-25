@@ -124,7 +124,7 @@ struct MusicDetailIndex: Sendable {
         var resolvedDaysStatus = daysStatus
         var normalizedDays: DayDetailArchive?
         if let days {
-            let through = days.playCoverage?.through ?? days.days.keys.max()
+            let through = days.days.keys.max()
             if Self.throughCompatible(
                 through,
                 dashboardEndDateISO: dashboardAvailable ? store.endDate.isoString : nil
@@ -140,7 +140,7 @@ struct MusicDetailIndex: Sendable {
         }
         self.daysStatus = resolvedDaysStatus
         if let normalizedDays {
-            self.daysThroughISO = normalizedDays.playCoverage?.through ?? normalizedDays.days.keys.max()
+            self.daysThroughISO = normalizedDays.days.keys.max()
         } else {
             self.daysThroughISO = nil
         }
