@@ -93,4 +93,50 @@ final class PeriodTests: XCTestCase {
         XCTAssertTrue(nav.previews.isHidden)
         XCTAssertEqual(nav.currentSection, .overview)
     }
+
+    @MainActor
+    func testEraBackRestoresOverviewContextAndClearsEra() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+        let file = dir.appendingPathComponent("dashboard.json")
+        try FileManager.default.copyItem(at: fixture, to: file)
+        let store = DashboardStore.load(path: file.path)
+        let total = store.computeTotalMilliseconds(for: .allTime)
+        let report = """
+        {"validation":{"actual_recorded_ms":\(total)},"primary":{"eras_compact":[
+        {"block_start_monday":"2023-12-11","start_monday":"2023-12-11","end_sunday":"2024-01-28","confidence":"low","supported_weeks":7},
+        {"block_start_monday":"2023-12-11","start_monday":"2024-01-29","end_sunday":"2024-03-17","confidence":"medium","supported_weeks":7}]}}
+        """
+        try report.write(to: dir.appendingPathComponent("eras.json"), atomically: true, encoding: .utf8)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 900, height: 680))
+        let content = try XCTUnwrap(window.contentView)
+        controller.setCustomRange(days: 14)
+        let artist = try XCTUnwrap(store.snapshot.rankedArtists.first)
+        controller.toggleArtist(index: artist.index)
+        controller.navigation.select(.eras)
+        content.layoutSubtreeIfNeeded()
+        let erasView = try XCTUnwrap(controller.erasView)
+        erasView.selectEra(at: 0, animated: false, notify: true)
+        XCTAssertEqual(controller.currentSection, .eras)
+        XCTAssertEqual(store.period?.title, "Era 1")
+        XCTAssertNil(store.selectedArtistIndex)
+
+        let escape = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        )!
+        window.keyDown(with: escape)
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertNil(store.period)
+        XCTAssertEqual(store.selectedRange, .custom)
+        XCTAssertEqual(store.customDayCount, 14)
+        XCTAssertEqual(store.selectedArtistIndex, artist.index)
+    }
 }

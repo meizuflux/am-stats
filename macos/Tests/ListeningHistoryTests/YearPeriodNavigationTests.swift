@@ -4,7 +4,10 @@ import XCTest
 
 final class YearPeriodNavigationTests: XCTestCase {
     @MainActor
-    private func makeController() throws -> (DashboardWindowController, NSWindow, NSView, URL) {
+    private func makeController(
+        sessionStore: SessionStateStore = .shared,
+        settings: AppSettings = .shared
+    ) throws -> (DashboardWindowController, NSWindow, NSView, URL) {
         _ = NSApplication.shared
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("year-period-nav-\(UUID().uuidString)", isDirectory: true)
@@ -28,7 +31,7 @@ final class YearPeriodNavigationTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: json).write(to: dir.appendingPathComponent("dashboard.json"))
         let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
         XCTAssertNil(store.loadError)
-        let controller = DashboardWindowController(store: store)
+        let controller = DashboardWindowController(store: store, sessionStore: sessionStore, settings: settings)
         let window = try XCTUnwrap(controller.window)
         window.setContentSize(NSSize(width: 1140, height: 854))
         let content = try XCTUnwrap(window.contentView)
@@ -206,5 +209,89 @@ final class YearPeriodNavigationTests: XCTestCase {
 
         window.keyDown(with: escape)
         XCTAssertNil(controller.store.snapshot.selectedArtist)
+    }
+
+    @MainActor
+    func testOverviewCustomRangeAndArtistRestoreAfterYearDrillBack() throws {
+        let (controller, window, content, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+
+        controller.setCustomRange(days: 1200)
+        controller.toggleArtist("Artist B")
+        XCTAssertEqual(controller.store.snapshot.chartGranularity, .year)
+        XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
+        let back = try periodBackButton(in: content)
+        let yearIdx = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023" })
+        controller.barChartView.onSelectBucket?(yearIdx)
+        XCTAssertEqual(controller.store.period?.title, "2023")
+        XCTAssertNil(controller.store.snapshot.selectedArtist)
+        XCTAssertFalse(back.isHidden)
+
+        back.performClick(nil)
+        XCTAssertNil(controller.store.period)
+        XCTAssertEqual(controller.store.selectedRange, .custom)
+        XCTAssertEqual(controller.store.customDayCount, 1200)
+        XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
+        XCTAssertEqual(controller.store.snapshot.totalMilliseconds, 300_000)
+        XCTAssertTrue(back.isHidden)
+    }
+
+    @MainActor
+    func testMonthDrillPersistsParentYearAcrossSessionRestore() throws {
+        let suite = "YearPeriodNavigationTests.session.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settingsSuite = "YearPeriodNavigationTests.settings.\(UUID().uuidString)"
+        let settingsDefaults = UserDefaults(suiteName: settingsSuite)!
+        defer { settingsDefaults.removePersistentDomain(forName: settingsSuite) }
+        let sessionStore = SessionStateStore(defaults: defaults)
+        let settings = AppSettings(defaults: settingsDefaults)
+
+        let (first, window, content, dir) = try makeController(sessionStore: sessionStore, settings: settings)
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        first.navigation.select(.years)
+        content.layoutSubtreeIfNeeded()
+        let calendar = try XCTUnwrap(descendants(of: content, as: YearCalendarHeatmapView.self).first)
+        calendar.onSelectMonth?(2024, 2)
+        XCTAssertEqual(first.store.period?.title, "Feb 2024")
+        let parent = try XCTUnwrap(ListeningPeriod.year(2024, in: first.store))
+        let state = try XCTUnwrap(first.currentSessionState())
+        XCTAssertEqual(state.overviewPeriod?.kind, "year")
+        XCTAssertEqual(state.overviewPeriod?.lowerDay, parent.days.lowerBound)
+        XCTAssertEqual(state.overviewPeriod?.upperDay, parent.days.upperBound)
+        first.saveSessionState()
+
+        let (second, secondWindow, _, secondDir) = try makeController(sessionStore: sessionStore, settings: settings)
+        defer { secondWindow.close(); try? FileManager.default.removeItem(at: secondDir) }
+        XCTAssertEqual(second.currentSection, .years)
+        XCTAssertEqual(second.store.period?.title, "2024")
+        XCTAssertEqual(second.store.period?.kind, .year)
+    }
+
+    @MainActor
+    func testRangeAndResetClearDrilledPeriodAndBackButton() throws {
+        let (controller, window, content, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+
+        controller.setRange(.allTime)
+        let back = try periodBackButton(in: content)
+        let yearIdx = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023" })
+        controller.barChartView.onSelectBucket?(yearIdx)
+        XCTAssertEqual(controller.store.period?.title, "2023")
+
+        controller.setRange(.days7)
+        XCTAssertNil(controller.store.period)
+        XCTAssertEqual(controller.store.selectedRange, .days7)
+        XCTAssertTrue(back.isHidden, "Range change leaked drilled-from-overview back state")
+
+        controller.setRange(.allTime)
+        controller.barChartView.onSelectBucket?(yearIdx)
+        let monthIdx = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023-02" })
+        controller.barChartView.onSelectBucket?(monthIdx)
+        XCTAssertEqual(controller.store.period?.title, "Feb 2023")
+        controller.resetView()
+        XCTAssertNil(controller.store.period)
+        XCTAssertEqual(controller.store.selectedRange, .days30)
+        XCTAssertTrue(back.isHidden)
     }
 }
