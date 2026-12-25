@@ -77,6 +77,24 @@ extension DashboardWindowController {
     func buildDashboardUI() {
         guard let content = window?.contentView else { return }
 
+        let topBar = UnifiedTopBarView(
+            backButton: navigation.backButton,
+            forwardButton: navigation.forwardButton,
+            collapseButton: navigation.collapseButton
+        )
+        populateTopBarDateMenu(topBar.dateButton)
+        topBar.onFilterButtonPressed = { [weak self] anchor in
+            self?.presentTopBarFilterMenu(from: anchor)
+        }
+        topBar.onSearchSubmit = { [weak self] query in
+            self?.openSongs(with: MusicSongsAction(songID: nil, query: query))
+        }
+        if let window {
+            topBar.attach(to: window)
+        }
+        content.addSubview(topBar.backdropView)
+        unifiedTopBar = topBar
+
         navigation.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(navigation)
         (window as? DashboardWindow)?.sidebarNavigation = navigation
@@ -88,14 +106,20 @@ extension DashboardWindowController {
         detailContainer.layer?.masksToBounds = true
         content.addSubview(detailContainer)
 
+        let topGuide = content.safeAreaLayoutGuide.topAnchor
         NSLayoutConstraint.activate([
+            topBar.backdropView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            topBar.backdropView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            topBar.backdropView.topAnchor.constraint(equalTo: content.topAnchor),
+            topBar.backdropView.bottomAnchor.constraint(equalTo: topGuide),
+
             navigation.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            navigation.topAnchor.constraint(equalTo: content.topAnchor),
+            navigation.topAnchor.constraint(equalTo: topGuide),
             navigation.bottomAnchor.constraint(equalTo: content.bottomAnchor),
 
             detailContainer.leadingAnchor.constraint(equalTo: navigation.trailingAnchor),
             detailContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            detailContainer.topAnchor.constraint(equalTo: content.topAnchor),
+            detailContainer.topAnchor.constraint(equalTo: topGuide),
             detailContainer.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
 
@@ -135,74 +159,9 @@ extension DashboardWindowController {
         navigation.onSettings = { [weak self] in
             self?.openSettingsFromSidebar()
         }
-        navigation.onSidebarCollapsedChanged = { [weak self] collapsed in
-            self?.collapseButtonLeadingConstraint?.constant = collapsed ? 32 : 14
+        navigation.onSidebarCollapsedChanged = { [weak self] _ in
             self?.saveSessionState()
         }
-
-        // Persistent top chrome bar across every screen:
-        // Left: sidebar toggle + Back / Forward. Right: disabled WIP Share button.
-        topChromeBar.translatesAutoresizingMaskIntoConstraints = false
-        topChromeBar.backgroundColorProvider = { Theme.canvas }
-        detailContainer.addSubview(topChromeBar)
-
-        topChromeBar.addSubview(navigation.collapseButton)
-        topChromeBar.addSubview(navigation.backButton)
-        topChromeBar.addSubview(navigation.forwardButton)
-
-        shareButtonHoverHost.translatesAutoresizingMaskIntoConstraints = false
-        shareButtonHoverHost.toolTip = "Share (WIP)"
-        shareButton.translatesAutoresizingMaskIntoConstraints = false
-        shareButton.isBordered = false
-        shareButton.title = ""
-        shareButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Share (WIP)")
-        shareButton.symbolConfiguration = .init(pointSize: 13.5, weight: .medium)
-        shareButton.contentTintColor = Theme.textTertiary
-        shareButton.isEnabled = false
-        shareButton.toolTip = "Share (WIP)"
-        shareButton.setAccessibilityRole(.button)
-        shareButton.setAccessibilityLabel("Share (WIP)")
-        shareButton.setAccessibilityHelp("Export and share are work in progress.")
-        shareButtonHoverHost.addSubview(shareButton)
-        topChromeBar.addSubview(shareButtonHoverHost)
-
-        let collapseLeading = navigation.collapseButton.leadingAnchor.constraint(
-            equalTo: topChromeBar.leadingAnchor,
-            constant: navigation.isSidebarCollapsed ? 32 : 14
-        )
-        collapseButtonLeadingConstraint = collapseLeading
-
-        NSLayoutConstraint.activate([
-            topChromeBar.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
-            topChromeBar.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
-            topChromeBar.topAnchor.constraint(equalTo: detailContainer.topAnchor),
-            topChromeBar.heightAnchor.constraint(equalToConstant: 40),
-
-            collapseLeading,
-            navigation.collapseButton.centerYAnchor.constraint(equalTo: topChromeBar.centerYAnchor, constant: 1),
-            navigation.collapseButton.widthAnchor.constraint(equalToConstant: 28),
-            navigation.collapseButton.heightAnchor.constraint(equalToConstant: 28),
-
-            navigation.backButton.leadingAnchor.constraint(equalTo: navigation.collapseButton.trailingAnchor, constant: 10),
-            navigation.backButton.centerYAnchor.constraint(equalTo: navigation.collapseButton.centerYAnchor),
-            navigation.backButton.widthAnchor.constraint(equalToConstant: 26),
-            navigation.backButton.heightAnchor.constraint(equalToConstant: 28),
-
-            navigation.forwardButton.leadingAnchor.constraint(equalTo: navigation.backButton.trailingAnchor, constant: 2),
-            navigation.forwardButton.centerYAnchor.constraint(equalTo: navigation.collapseButton.centerYAnchor),
-            navigation.forwardButton.widthAnchor.constraint(equalToConstant: 26),
-            navigation.forwardButton.heightAnchor.constraint(equalToConstant: 28),
-
-            shareButtonHoverHost.trailingAnchor.constraint(equalTo: topChromeBar.trailingAnchor, constant: -20),
-            shareButtonHoverHost.centerYAnchor.constraint(equalTo: navigation.collapseButton.centerYAnchor),
-            shareButtonHoverHost.widthAnchor.constraint(equalToConstant: 28),
-            shareButtonHoverHost.heightAnchor.constraint(equalToConstant: 28),
-
-            shareButton.leadingAnchor.constraint(equalTo: shareButtonHoverHost.leadingAnchor),
-            shareButton.trailingAnchor.constraint(equalTo: shareButtonHoverHost.trailingAnchor),
-            shareButton.topAnchor.constraint(equalTo: shareButtonHoverHost.topAnchor),
-            shareButton.bottomAnchor.constraint(equalTo: shareButtonHoverHost.bottomAnchor)
-        ])
 
         // Top utility bar for dashboard sections
         buildUtilityBar()
@@ -251,7 +210,7 @@ extension DashboardWindowController {
             NSLayoutConstraint.activate([
                 host.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
                 host.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
-                host.topAnchor.constraint(equalTo: topChromeBar.bottomAnchor),
+                host.topAnchor.constraint(equalTo: detailContainer.topAnchor),
                 host.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
             ])
         }
@@ -273,7 +232,7 @@ extension DashboardWindowController {
         NSLayoutConstraint.activate([
             musicDetailHost.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
             musicDetailHost.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
-            musicDetailHost.topAnchor.constraint(equalTo: topChromeBar.bottomAnchor),
+            musicDetailHost.topAnchor.constraint(equalTo: detailContainer.topAnchor),
             musicDetailHost.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
         ])
         musicDetailCoordinator.attach(hostView: musicDetailHost, covers: covers)
@@ -343,7 +302,7 @@ extension DashboardWindowController {
         dashboardConstraints = [
             utilityBar.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
             utilityBar.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
-            utilityBar.topAnchor.constraint(equalTo: topChromeBar.bottomAnchor),
+            utilityBar.topAnchor.constraint(equalTo: detailContainer.topAnchor),
             utilityBar.heightAnchor.constraint(equalToConstant: 48),
 
             scrollView.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),

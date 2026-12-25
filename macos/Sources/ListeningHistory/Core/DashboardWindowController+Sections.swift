@@ -193,8 +193,6 @@ extension DashboardWindowController {
         setHost(libraryHost, visible: section == .library)
         setHost(artistsHost, visible: section == .artists)
         setHost(albumsHost, visible: section == .albums)
-        topChromeBar.backgroundColorProvider = { section == .replay ? InsightPalette.ink : Theme.canvas }
-        topChromeBar.setLayerBackground(section == .replay ? InsightPalette.ink : Theme.canvas)
 
         switch section {
         case .overview, .years:

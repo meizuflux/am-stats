@@ -595,14 +595,9 @@ final class HistoryNavigation: NSView {
     private(set) var isSidebarCollapsed = false
     private(set) var sectionButtons: [SidebarItemButton] = []
     private var widthConstraint: NSLayoutConstraint?
-    private var brandLeadingConstraint: NSLayoutConstraint?
-    private var brandCenterXConstraint: NSLayoutConstraint?
-    private var brandTitleLeadingConstraint: NSLayoutConstraint?
-    private var brandTitleTrailingConstraint: NSLayoutConstraint?
     private var expandedFooterConstraints: [NSLayoutConstraint] = []
     private var collapsedFooterConstraints: [NSLayoutConstraint] = []
 
-    let headerView = NSView()
     let navScrollView = NSScrollView()
     let navDocument = FlippedView()
     let footerView = NSView()
@@ -619,8 +614,6 @@ final class HistoryNavigation: NSView {
         showsTitle: true
     )
 
-    private let brandBadge = BrandBadgeView()
-    private let brandTitle = NSTextField(labelWithString: "Listening")
     private let groupsStack = NSStackView()
     private var sectionHeaders: [NSTextField] = []
     private let rightRule = HairlineView(axis: .vertical, color: Theme.hairline)
@@ -683,24 +676,12 @@ final class HistoryNavigation: NSView {
         wConstraint.isActive = true
         widthConstraint = wConstraint
 
-        // Pinned header: calm brand row only (collapse & Back/Forward live in the top chrome bar)
-        headerView.translatesAutoresizingMaskIntoConstraints = false
-        brandBadge.translatesAutoresizingMaskIntoConstraints = false
-        brandTitle.font = FontSupport.system(size: 13.5, weight: .semibold)
-        brandTitle.textColor = Theme.textPrimary
-        brandTitle.lineBreakMode = .byTruncatingTail
-        brandTitle.translatesAutoresizingMaskIntoConstraints = false
-        headerView.addSubview(brandBadge)
-        headerView.addSubview(brandTitle)
-
+        // Window-level top bar hosts the brand mark, Back/Forward, and collapse toggle.
         collapseButton.isBordered = false
         collapseButton.bezelStyle = .inline
         collapseButton.focusRingType = .exterior
-        collapseButton.wantsLayer = true
-        collapseButton.layer?.cornerRadius = 7
-        collapseButton.layer?.cornerCurve = .continuous
         collapseButton.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Toggle sidebar")
-        collapseButton.symbolConfiguration = .init(pointSize: 13.5, weight: .medium)
+        collapseButton.symbolConfiguration = .init(pointSize: 13, weight: .medium)
         collapseButton.contentTintColor = Theme.textSecondary
         collapseButton.toolTip = "Toggle sidebar (⌘\\)"
         collapseButton.setAccessibilityLabel("Toggle sidebar")
@@ -711,7 +692,7 @@ final class HistoryNavigation: NSView {
         for (button, symbol, title, shortcut) in [(backButton, "chevron.left", "Back", "⌘["),
                                                    (forwardButton, "chevron.right", "Forward", "⌘]")] {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-            button.symbolConfiguration = .init(pointSize: 12.5, weight: .semibold)
+            button.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
             button.isBordered = false
             button.bezelStyle = .inline
             button.focusRingType = .exterior
@@ -821,21 +802,10 @@ final class HistoryNavigation: NSView {
         previews.spacing = 10
         previews.isHidden = true
 
-        addSubview(headerView)
         addSubview(navScrollView)
         addSubview(footerRule)
         addSubview(footerView)
         addSubview(rightRule)
-
-        let bLeading = brandBadge.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 15)
-        let bCenter = brandBadge.centerXAnchor.constraint(equalTo: headerView.centerXAnchor)
-        bCenter.isActive = false
-        brandLeadingConstraint = bLeading
-        brandCenterXConstraint = bCenter
-        let titleLeading = brandTitle.leadingAnchor.constraint(equalTo: brandBadge.trailingAnchor, constant: 9)
-        let titleTrailing = brandTitle.trailingAnchor.constraint(lessThanOrEqualTo: headerView.trailingAnchor, constant: -12)
-        brandTitleLeadingConstraint = titleLeading
-        brandTitleTrailingConstraint = titleTrailing
 
         let expandedFooter = [
             settingsButton.leadingAnchor.constraint(equalTo: footerView.leadingAnchor, constant: 9),
@@ -854,23 +824,9 @@ final class HistoryNavigation: NSView {
         NSLayoutConstraint.activate(expandedFooter)
 
         NSLayoutConstraint.activate([
-            headerView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            headerView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            headerView.topAnchor.constraint(equalTo: topAnchor),
-
-            bLeading,
-            brandBadge.topAnchor.constraint(equalTo: headerView.topAnchor, constant: NativeChrome.sidebarTopInset),
-            brandBadge.widthAnchor.constraint(equalToConstant: 24),
-            brandBadge.heightAnchor.constraint(equalToConstant: 24),
-            brandBadge.bottomAnchor.constraint(equalTo: headerView.bottomAnchor, constant: -14),
-
-            brandTitle.centerYAnchor.constraint(equalTo: brandBadge.centerYAnchor),
-            titleLeading,
-            titleTrailing,
-
             navScrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             navScrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            navScrollView.topAnchor.constraint(equalTo: headerView.bottomAnchor),
+            navScrollView.topAnchor.constraint(equalTo: topAnchor),
             navScrollView.bottomAnchor.constraint(equalTo: footerRule.topAnchor),
 
             navDocument.leadingAnchor.constraint(equalTo: navScrollView.contentView.leadingAnchor),
@@ -880,7 +836,7 @@ final class HistoryNavigation: NSView {
 
             groupsStack.leadingAnchor.constraint(equalTo: navDocument.leadingAnchor, constant: 9),
             groupsStack.trailingAnchor.constraint(equalTo: navDocument.trailingAnchor, constant: -9),
-            groupsStack.topAnchor.constraint(equalTo: navDocument.topAnchor, constant: 4),
+            groupsStack.topAnchor.constraint(equalTo: navDocument.topAnchor, constant: 14),
             groupsStack.bottomAnchor.constraint(equalTo: navDocument.bottomAnchor, constant: -12),
 
             footerRule.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -904,7 +860,6 @@ final class HistoryNavigation: NSView {
         collapseButton.contentTintColor = Theme.textSecondary
         backButton.contentTintColor = Theme.textSecondary
         forwardButton.contentTintColor = Theme.textSecondary
-        brandTitle.textColor = Theme.textPrimary
         for header in sectionHeaders {
             header.textColor = Theme.textTertiary
         }
@@ -957,17 +912,11 @@ final class HistoryNavigation: NSView {
             && window?.isVisible == true
             && !Motion.reducedMotion(reduceMotionOverride)
         func applyCollapsedState() {
-            self.brandBadge.isHidden = false
-            self.brandTitle.isHidden = true
             for header in self.sectionHeaders {
                 header.superview?.isHidden = true
                 header.alphaValue = 0
             }
             self.groupsStack.spacing = 10
-            self.brandTitleLeadingConstraint?.isActive = false
-            self.brandTitleTrailingConstraint?.isActive = false
-            self.brandLeadingConstraint?.isActive = false
-            self.brandCenterXConstraint?.isActive = true
             NSLayoutConstraint.deactivate(self.expandedFooterConstraints)
             NSLayoutConstraint.activate(self.collapsedFooterConstraints)
             for button in self.sectionButtons {
@@ -976,19 +925,13 @@ final class HistoryNavigation: NSView {
             self.settingsButton.isCollapsed = true
         }
         func applyExpandedState() {
-            self.brandBadge.isHidden = false
-            self.brandTitle.isHidden = false
             for header in self.sectionHeaders {
                 header.superview?.isHidden = false
                 header.alphaValue = 1
             }
             self.groupsStack.spacing = 16
-            self.brandCenterXConstraint?.isActive = false
-            self.brandLeadingConstraint?.isActive = true
             NSLayoutConstraint.deactivate(self.collapsedFooterConstraints)
             NSLayoutConstraint.activate(self.expandedFooterConstraints)
-            self.brandTitleLeadingConstraint?.isActive = true
-            self.brandTitleTrailingConstraint?.isActive = true
             for button in self.sectionButtons {
                 button.isCollapsed = false
             }
@@ -1012,7 +955,6 @@ final class HistoryNavigation: NSView {
             }
         } else {
             if shouldAnimate {
-                brandBadge.isHidden = false
                 for header in sectionHeaders {
                     header.superview?.isHidden = true
                     header.alphaValue = 0
@@ -1022,10 +964,6 @@ final class HistoryNavigation: NSView {
                     curve: .standard,
                     changes: { self.widthConstraint?.animator().constant = targetWidth },
                     settle: {
-                        // Width must already be expanded before the title
-                        // constraints activate, otherwise Auto Layout sees the
-                        // leading/trailing title pair inside a 56pt sidebar and
-                        // logs a conflict on the settle frame.
                         self.widthConstraint?.constant = targetWidth
                         self.superview?.layoutSubtreeIfNeeded()
                         applyExpandedState()
@@ -1033,8 +971,6 @@ final class HistoryNavigation: NSView {
                     }
                 )
             } else {
-                // Expand width and lay out first, then activate the title
-                // constraints so they never conflict with the collapsed width.
                 widthConstraint?.constant = targetWidth
                 superview?.layoutSubtreeIfNeeded()
                 applyExpandedState()

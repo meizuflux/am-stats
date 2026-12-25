@@ -125,6 +125,12 @@ final class DashboardWindow: NSWindow {
             return true
         }
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "f",
+           let topBar = (delegate as? DashboardWindowController)?.unifiedTopBar {
+            topBar.focusSearch()
+            return true
+        }
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers == "[", onNavigateBack?() == true {
             return true
         }
@@ -166,10 +172,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()
 
-    let shareButton = NSButton()
-    let shareButtonHoverHost = NSView()
-    let topChromeBar = LayerSurfaceView()
-    var collapseButtonLeadingConstraint: NSLayoutConstraint?
+    var unifiedTopBar: UnifiedTopBarView?
 
     // Compact top utility strip controls
     let utilityBar = LayerSurfaceView()
@@ -667,6 +670,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         rangeControl.refreshAppearance()
         navigation.refreshAppearance()
+        unifiedTopBar?.refreshAppearance()
         barChartView.refreshAppearance()
         donutChartView.refreshAppearance()
         dayDetailView.refreshAppearance()
@@ -825,7 +829,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         popover.delegate = self
         customRangeController = editor
         customRangePopover = popover
-        let anchor: NSView = dateMenu.isHidden ? rangeControl : dateMenu
+        let anchor: NSView = unifiedTopBar?.dateButton ?? (dateMenu.isHidden ? rangeControl : dateMenu)
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
     }
 
@@ -1430,6 +1434,74 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - Footer actions (never alter navigation history)
+
+    // MARK: - Unified top bar helpers
+
+    func populateTopBarDateMenu(_ button: NSPopUpButton) {
+        let menu = button.menu ?? NSMenu()
+        while menu.numberOfItems > 1 {
+            menu.removeItem(at: 1)
+        }
+        let all = NSMenuItem(title: "All Time", action: #selector(chooseDateRange(_:)), keyEquivalent: "")
+        all.target = self
+        all.tag = TimeRange.allTime.rawValue
+        menu.addItem(all)
+        for period in ListeningPeriod.years(in: store).reversed() {
+            let item = NSMenuItem(title: period.title, action: #selector(chooseHomeYear(_:)), keyEquivalent: "")
+            item.representedObject = period
+            item.target = self
+            item.tag = period.startYear
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        for range in [TimeRange.days7, .days30, .days90, .custom] {
+            let title = range == .custom ? "Custom Days…" : "Last " + range.label
+            let item = NSMenuItem(title: title, action: #selector(chooseDateRange(_:)), keyEquivalent: "")
+            item.tag = range.rawValue
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let calendar = NSMenuItem(title: "Browse Calendar…", action: #selector(browseCalendar), keyEquivalent: "")
+        calendar.target = self
+        calendar.tag = -1
+        menu.addItem(calendar)
+    }
+
+    func presentTopBarFilterMenu(from anchor: NSButton) {
+        let menu = NSMenu(title: "Controls")
+        for range in [TimeRange.days7, .days30, .days90, .allTime] {
+            let item = NSMenuItem(title: range == .allTime ? "All Time" : "Last \(range.label)", action: #selector(chooseDateRange(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = range.rawValue
+            item.state = (store.period == nil && store.selectedRange == range) ? .on : .off
+            menu.addItem(item)
+        }
+        let custom = NSMenuItem(title: "Custom Days…", action: #selector(chooseDateRange(_:)), keyEquivalent: "")
+        custom.target = self
+        custom.tag = TimeRange.custom.rawValue
+        menu.addItem(custom)
+        menu.addItem(.separator())
+        if store.selectedArtistIndex != nil {
+            let clear = NSMenuItem(title: "Clear Artist Filter", action: #selector(clearArtistAction(_:)), keyEquivalent: "")
+            clear.target = self
+            menu.addItem(clear)
+        }
+        let reset = NSMenuItem(title: "Reset View", action: #selector(resetAction(_:)), keyEquivalent: "")
+        reset.target = self
+        reset.isEnabled = isResetAvailable
+        menu.addItem(reset)
+        menu.addItem(.separator())
+        let sidebarTitle = navigation.isSidebarCollapsed ? "Show Sidebar" : "Hide Sidebar"
+        let toggle = NSMenuItem(title: sidebarTitle, action: #selector(toggleSidebarMenuAction), keyEquivalent: "")
+        toggle.target = self
+        menu.addItem(toggle)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+    }
+
+    @objc private func toggleSidebarMenuAction() {
+        toggleSidebar()
+    }
 
     @objc func openSettingsFromSidebar() {
         if let onShowSettings {

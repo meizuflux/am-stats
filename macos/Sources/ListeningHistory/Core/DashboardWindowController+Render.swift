@@ -34,6 +34,16 @@ extension DashboardWindowController {
         }
         rangeControl.isHidden = store.period != nil || (calendarScope && !dateMenu.isHidden)
 
+        let topDateTitle: String
+        if let period = store.period {
+            topDateTitle = period.title
+        } else if s.range == .allTime {
+            topDateTitle = "All Time"
+        } else {
+            topDateTitle = s.dateSpanLabel
+        }
+        unifiedTopBar?.updateDate(title: topDateTitle, activeTag: store.period?.startYear ?? s.range.rawValue)
+
         // Utility strip context
         let spanText: String
         let subtitleText: String
