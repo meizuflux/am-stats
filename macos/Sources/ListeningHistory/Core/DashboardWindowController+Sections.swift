@@ -635,6 +635,7 @@ extension DashboardWindowController {
         if usesSynchronousStatisticsCapture {
             view = DiscoveryView(
                 snapshotPath: sourcePath,
+                dashboardEndDate: store.endDate.isoString,
                 preloadedArchive: cachedDiscoveryArchive,
                 hasPreloadedArchive: true,
                 preloadedSongs: SongsArchive.load(beside: sourcePath),
@@ -643,6 +644,7 @@ extension DashboardWindowController {
         } else {
             view = DiscoveryView(
                 snapshotPath: sourcePath,
+                dashboardEndDate: store.endDate.isoString,
                 preloadedArchive: cachedDiscoveryArchive,
                 hasPreloadedArchive: true,
                 preloadedSongs: sectionLoader.preloadedSongsData?.archive,

@@ -858,26 +858,22 @@ final class DiscoveryViewTests: XCTestCase {
     }
 
     @MainActor
-    func testForgottenSubtitleAnchorsCutoffAndNotesDashboardLag() throws {
+    func testInjectedDashboardEndDateAnchorsCutoffAndNotesLagWithoutDisk() throws {
         let archive = DiscoveryArchive(schemaVersion: 1, tracks: [
             DiscoveryTrack(id: "a", title: "Neon Harbor", artist: "Aurora Lane", neighbors: [
                 DiscoveryNeighbor(id: "b", score: 0.8)
             ]),
             DiscoveryTrack(id: "b", title: "Paper Moons", artist: "Aurora Lane", neighbors: [])
         ])
-        let dir = try DiscoveryTestSupport.makeDirectory(archive: archive)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboardURL = dir.appendingPathComponent("dashboard.json")
-        var dashboard = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: dashboardURL)) as? [String: Any])
-        dashboard["endDate"] = "2024-05-20"
-        try JSONSerialization.data(withJSONObject: dashboard).write(to: dashboardURL)
         let songs = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
             SongRecord(id: "a", title: "Neon Harbor", artist: "Aurora Lane", months: [
                 SongMonth(month: "2023-08", plays: 12, skips: 0, milliseconds: 60_000)
             ])
         ])
+        // No snapshot path: the lag note can only come from the injected store cutoff.
         let view = DiscoveryView(
-            snapshotPath: dashboardURL.path,
+            snapshotPath: nil,
+            dashboardEndDate: "2024-05-20",
             preloadedArchive: archive,
             hasPreloadedArchive: true,
             preloadedSongs: songs,
@@ -889,6 +885,17 @@ final class DiscoveryViewTests: XCTestCase {
         XCTAssertTrue(view.forgottenSubtitleLabel.stringValue.contains("May 20, 2024"))
         XCTAssertTrue(view.forgottenSubtitleLabel.stringValue.localizedCaseInsensitiveContains("songs.json"))
         XCTAssertEqual(view.forgottenButtons.count, 1)
+
+        let fallback = DiscoveryView(
+            snapshotPath: nil,
+            preloadedArchive: archive,
+            hasPreloadedArchive: true,
+            preloadedSongs: songs,
+            hasPreloadedSongs: true
+        )
+        XCTAssertTrue(fallback.forgottenSubtitleLabel.stringValue.contains("Mar 15, 2024"))
+        XCTAssertFalse(fallback.forgottenSubtitleLabel.stringValue.contains("May 20, 2024"))
+        XCTAssertTrue(fallback.forgottenSubtitleLabel.stringValue.localizedCaseInsensitiveContains("songs.json cutoff"))
     }
 
     @MainActor

@@ -5,6 +5,7 @@ import AppKit
 @MainActor
 final class DiscoveryView: NSView, NSSearchFieldDelegate {
     let sourcePath: String?
+    let dashboardEndDate: String?
     private(set) var archive: DiscoveryArchive?
     var onOpenDetail: ((MusicRoute) -> Void)?
     private let searchIndex: DiscoverySearchIndex?
@@ -67,12 +68,14 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
     init(
         snapshotPath: String?,
+        dashboardEndDate: String? = nil,
         preloadedArchive: DiscoveryArchive? = nil,
         hasPreloadedArchive: Bool = false,
         preloadedSongs: SongsArchive? = nil,
         hasPreloadedSongs: Bool = false
     ) {
         self.sourcePath = snapshotPath
+        self.dashboardEndDate = dashboardEndDate
         let loaded = hasPreloadedArchive ? preloadedArchive : DiscoveryArchive.load(beside: snapshotPath)
         self.archive = loaded
         self.searchIndex = loaded.map { DiscoverySearchIndex(archive: $0) }
@@ -691,7 +694,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         guard let archive else { return }
         forgottenSubtitleLabel.stringValue = DiscoveryPresentation.forgottenFavoritesSubtitle(
             through: songs.through,
-            dashboardEndDate: HandoffContract.dashboardEndDate(besideDashboardPath: sourcePath)
+            dashboardEndDate: dashboardEndDate
         )
         let favorites = DiscoveryRevisit.forgottenFavorites(from: songs, in: archive)
         guard favorites != forgottenFavorites else { return }
