@@ -1487,5 +1487,50 @@ class DashboardDaysWindowParityTests(unittest.TestCase):
             )
 
 
+class DashboardLast30DaysBoundaryTests(unittest.TestCase):
+    def test_last30_days_inclusive_boundary_and_older_days_availability(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "export"
+            activity_dir = root / "Apple Music Activity"
+            activity_dir.mkdir(parents=True)
+            write_json_zip(
+                activity_dir / library.TRACKS_ZIP,
+                [{"Title": "Alpha", "Album": "Album A", "Artist": "Artist A", "Genre": "Rock"}],
+            )
+            write_json_zip(activity_dir / library.PLAYLISTS_ZIP, [])
+            rows = [
+                ("2024-01-16T12:00:00Z", "11000"),  # older than the 30-day window
+                ("2024-01-17T12:00:00Z", "13000"),  # exact inclusive start
+                ("2024-02-15T12:00:00Z", "17000"),  # exact inclusive end / max date
+            ]
+            write_rows(
+                activity_dir / library.PLAY_ACTIVITY_CSV,
+                [make_row(start=start, duration=ms, song="Alpha", album="Album A") for start, ms in rows],
+            )
+            days_grouped: dict[str, dict[tuple[object, ...], int]] = {}
+            payload, report = dashboard.analyze_export(root, days_grouped=days_grouped)
+            days = dashboard.build_days_payload(days_grouped)["days"]
+            sidecar = dashboard.build_report_sidecar(report)
+
+            self.assertEqual(payload["endDate"], "2024-02-15")
+            self.assertEqual(
+                [(row["date"], row["milliseconds"]) for row in payload["rows"]],
+                [("2024-01-16", 11000), ("2024-01-17", 13000), ("2024-02-15", 17000)],
+            )
+            self.assertEqual(
+                sidecar["last30DaysWindow"],
+                {"startDate": "2024-01-17", "endDate": "2024-02-15"},
+            )
+            self.assertEqual(report["attributionStats"]["allTime"]["total"], {"events": 3, "ms": 41000})
+            self.assertEqual(report["attributionStats"]["last30Days"]["total"], {"events": 2, "ms": 30000})
+            self.assertEqual(sidecar["allTime"]["total"], {"events": 3, "ms": 41000})
+            self.assertEqual(sidecar["last30Days"]["total"], {"events": 2, "ms": 30000})
+            self.assertEqual(list(days), ["2024-01-16", "2024-01-17", "2024-02-15"])
+            self.assertEqual(
+                {date_iso: sum(row["milliseconds"] for row in items) for date_iso, items in days.items()},
+                {"2024-01-16": 11000, "2024-01-17": 13000, "2024-02-15": 17000},
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
