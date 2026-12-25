@@ -792,6 +792,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             selectedDayISO = nil
             barChartView.setSelectedIndex(nil, notify: false)
             updateDayDetail(for: store.snapshot)
+            updateYearCalendar(for: store.snapshot)
             updateResetControlState()
             return true
         }
@@ -803,6 +804,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         selectedDayISO = isoDay
         barChartView.setSelectedIndex(idx, notify: false)
         updateDayDetail(for: s)
+        updateYearCalendar(for: s)
         updateResetControlState()
         return true
     }
@@ -854,19 +856,38 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         saveSessionState()
     }
 
-    @objc private func stepBackFromDrilledPeriod() {
-        selectedDayISO = nil
+    /// Clears a selected day first, then steps back from a drilled month or an
+    /// Overview year. Escape, the period back button and the calendar all share
+    /// this ordered back stack.
+    @discardableResult
+    private func stepBack() -> Bool {
+        if clearSelectedDay() {
+            return true
+        }
+        return stepBackFromDrilledPeriod()
+    }
+
+    @objc private func periodBackAction(_ sender: Any?) {
+        _ = stepBack()
+    }
+
+    /// Returns true when an active drilled period was left.
+    @discardableResult
+    private func stepBackFromDrilledPeriod() -> Bool {
         if let parent = drilledParentPeriod {
             drilledParentPeriod = nil
             store.selectPeriod(parent)
             render(store.snapshot)
             saveSessionState()
+            return true
         } else if drilledFromOverview {
             drilledFromOverview = false
             restoreOverviewContext()
             render(store.snapshot)
             saveSessionState()
+            return true
         }
+        return false
     }
 
     private func updateYearCalendar(for s: DashboardSnapshot) {
@@ -992,7 +1013,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             navigation.select(.overview)
             return true
         }
-        if clearSelectedDay() {
+        if stepBack() {
             return true
         }
         return clearArtistFilter()
@@ -1305,7 +1326,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             self.drillIntoMonth(year: year, month: month, selectDayISO: iso)
         }
         yearCalendarView.onEscape = { [weak self] in
-            self?.stepBackFromDrilledPeriod()
+            guard let self else { return }
+            _ = self.handleEscape()
         }
 
         let mainStack = NSStackView(views: [
@@ -1529,7 +1551,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
         periodBackButton.activeStyle = false
         periodBackButton.target = self
-        periodBackButton.action = #selector(stepBackFromDrilledPeriod)
+        periodBackButton.action = #selector(periodBackAction(_:))
+        periodBackButton.setAccessibilityLabel("Back to all years")
         periodBackButton.isHidden = true
 
         let titleRow = NSStackView(views: [periodBackButton, chartTitleLabel, chartSubtitleLabel])
@@ -2482,9 +2505,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         if chartSubtitleLabel.stringValue != chartSubtitle { chartSubtitleLabel.stringValue = chartSubtitle }
         if let parent = drilledParentPeriod {
             periodBackButton.title = "← \(parent.title)"
+            periodBackButton.setAccessibilityLabel("Back to \(parent.title)")
             periodBackButton.isHidden = false
         } else if drilledFromOverview {
             periodBackButton.title = "← All time"
+            periodBackButton.setAccessibilityLabel("Back to all time")
             periodBackButton.isHidden = false
         } else {
             periodBackButton.isHidden = true
