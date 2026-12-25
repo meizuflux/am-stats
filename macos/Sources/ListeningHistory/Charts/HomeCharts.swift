@@ -38,6 +38,8 @@ struct HomeActivitySeries: Sendable, Equatable {
     let granularity: HomeActivityGranularity
     let buckets: [HomeActivityBucket]
     let spanLabel: String
+    let trimmedNote: String?
+    let canTrimLeading: Bool
     let maxMilliseconds: Int64
     let yAxisMaxMinutes: Double
     let yAxisStepMinutes: Double
@@ -51,6 +53,8 @@ struct HomeActivitySeries: Sendable, Equatable {
         granularity: .day,
         buckets: [],
         spanLabel: "",
+        trimmedNote: nil,
+        canTrimLeading: false,
         maxMilliseconds: 0,
         yAxisMaxMinutes: 60,
         yAxisStepMinutes: 20,
@@ -79,7 +83,11 @@ enum HomeActivitySeriesBuilder {
         return snapshot.dayCount <= 1826 ? .month : .year
     }
 
-    static func build(snapshot: DashboardSnapshot, period: ListeningPeriod?) -> HomeActivitySeries {
+    static func build(
+        snapshot: DashboardSnapshot,
+        period: ListeningPeriod?,
+        trimLeadingSparse: Bool = true
+    ) -> HomeActivitySeries {
         let series = snapshot.dailySeries
         guard !series.isEmpty else { return .empty }
 
@@ -90,10 +98,10 @@ enum HomeActivitySeriesBuilder {
         let endCivil = CivilDate.fromDayNumber(endDay)
         let spansMultipleYears = startCivil.year != endCivil.year
 
-        let buckets: [HomeActivityBucket]
+        let rawBuckets: [HomeActivityBucket]
         switch gran {
         case .day:
-            buckets = series.enumerated().map { offset, pt in
+            rawBuckets = series.enumerated().map { offset, pt in
                 let dayNum = startDay + offset
                 let civil = CivilDate.fromDayNumber(dayNum)
                 return HomeActivityBucket(
@@ -111,10 +119,10 @@ enum HomeActivitySeriesBuilder {
             }
 
         case .week:
-            buckets = buildWeeklyBuckets(series: series, startDay: startDay, spansMultipleYears: spansMultipleYears)
+            rawBuckets = buildWeeklyBuckets(series: series, startDay: startDay, spansMultipleYears: spansMultipleYears)
 
         case .month:
-            buckets = buildCalendarBuckets(
+            rawBuckets = buildCalendarBuckets(
                 series: series,
                 startDay: startDay,
                 keyForDate: { String(format: "%04d-%02d", $0.year, $0.month) },
@@ -127,7 +135,7 @@ enum HomeActivitySeriesBuilder {
             )
 
         case .year:
-            buckets = buildCalendarBuckets(
+            rawBuckets = buildCalendarBuckets(
                 series: series,
                 startDay: startDay,
                 keyForDate: { String(format: "%04d", $0.year) },
@@ -135,16 +143,42 @@ enum HomeActivitySeriesBuilder {
             )
         }
 
+        // Detect sparse leading years/months (< 1% of total) so multi-year All Time
+        // views don't waste half the plot on empty history.
+        let trimStart = leadingSparseTrimIndex(buckets: rawBuckets, granularity: gran)
+        let canTrim = trimStart > 0
+        let activeTrim = canTrim && trimLeadingSparse
+        let buckets = activeTrim ? Array(rawBuckets.dropFirst(trimStart)) : rawBuckets
+
+        let trimmedNote: String? = {
+            guard canTrim else { return nil }
+            let earlierActive = rawBuckets.prefix(trimStart).filter { !$0.isGap }
+            if earlierActive.isEmpty {
+                return activeTrim ? "Empty earlier span trimmed" : nil
+            }
+            if gran == .year {
+                let labels = earlierActive.map(\.shortLabel)
+                let joined = labels.count <= 3 ? labels.joined(separator: ", ") : "\(labels.count) years"
+                return activeTrim ? "Earlier: \(joined)" : nil
+            }
+            return activeTrim ? "Earlier: \(earlierActive.count) quiet \(earlierActive.count == 1 ? "period" : "periods")" : nil
+        }()
+
+        let effStart = buckets.first.map { CivilDate.fromDayNumber($0.startDayNumber) } ?? startCivil
+        let effEnd = buckets.last.map { CivilDate.fromDayNumber($0.endDayNumber) } ?? endCivil
+        let effSpanLabel = activeTrim ? TimeRange.rangeLabel(start: effStart, end: effEnd) : snapshot.dateSpanLabel
         let maxMs = buckets.map(\.milliseconds).max() ?? 0
         let maxMins = max(0, Double(maxMs) / 60_000.0)
         let (yMax, yStep, useHours) = niceYAxis(maxMinutes: maxMins)
-        let firstLabel = formatEdgeDate(startCivil, includeYear: spansMultipleYears && gran != .year, granularity: gran)
-        let lastLabel = formatEdgeDate(endCivil, includeYear: spansMultipleYears && gran != .year, granularity: gran)
+        let firstLabel = formatEdgeDate(effStart, includeYear: effStart.year != effEnd.year && gran != .year, granularity: gran)
+        let lastLabel = formatEdgeDate(effEnd, includeYear: effStart.year != effEnd.year && gran != .year, granularity: gran)
 
         return HomeActivitySeries(
             granularity: gran,
             buckets: buckets,
-            spanLabel: snapshot.dateSpanLabel,
+            spanLabel: effSpanLabel,
+            trimmedNote: trimmedNote,
+            canTrimLeading: canTrim,
             maxMilliseconds: maxMs,
             yAxisMaxMinutes: yMax,
             yAxisStepMinutes: yStep,
@@ -154,6 +188,29 @@ enum HomeActivitySeriesBuilder {
             hasGaps: buckets.contains(where: \.isGap),
             hasAnyListening: maxMs > 0
         )
+    }
+
+    private static func leadingSparseTrimIndex(
+        buckets: [HomeActivityBucket],
+        granularity: HomeActivityGranularity
+    ) -> Int {
+        guard granularity == .year || granularity == .month, buckets.count >= 5 else { return 0 }
+        let total = buckets.reduce(Int64(0)) { SafeMath.saturatingAdd($0, $1.milliseconds) }
+        guard total > 0 else { return 0 }
+        let threshold = Double(total) * 0.015
+        let maxTrim = buckets.count - 3
+        var cumulative: Double = 0
+        var lastTrim = 0
+        for i in 0..<maxTrim {
+            cumulative += Double(buckets[i].milliseconds)
+            if cumulative <= threshold {
+                // Only trim when we actually gain meaningful horizontal room (at least 2 buckets).
+                lastTrim = i + 1
+            } else {
+                break
+            }
+        }
+        return lastTrim >= 2 ? lastTrim : 0
     }
 
     private static func formatEdgeDate(
@@ -317,6 +374,8 @@ enum HomeActivitySeriesBuilder {
 @MainActor
 final class HomeActivityChartView: NSView {
     var onSelectBucket: ((HomeActivityBucket) -> Void)?
+    var onOpenCalendar: (() -> Void)?
+    var onToggleTrim: (() -> Void)?
 
     private(set) var series: HomeActivitySeries = .empty
     private var activeIndex: Int?
@@ -324,6 +383,8 @@ final class HomeActivityChartView: NSView {
     private var selectedKey: String?
     private var trackingArea: NSTrackingArea?
     private var isKeyboardFocused = false
+    private let calendarButton = HomeLinkButton(title: "Calendar", target: nil, action: nil)
+    private let trimButton = HomeLinkButton(title: "Show all", target: nil, action: nil)
 
     private let plotInsets = NSEdgeInsets(top: 10, left: 48, bottom: 24, right: 12)
     private let headerHeight: CGFloat = 38
@@ -336,7 +397,44 @@ final class HomeActivityChartView: NSView {
         setAccessibilityRole(.group)
         setAccessibilityLabel("Listening activity chart")
         setAccessibilityHelp("Use Left and Right arrow keys to inspect periods, and Return to open in Calendar.")
+
+        calendarButton.isBordered = false
+        calendarButton.font = FontSupport.system(size: 12, weight: .medium)
+        calendarButton.contentTintColor = Theme.raspberryDeep
+        calendarButton.imagePosition = .imageTrailing
+        calendarButton.imageHugsTitle = true
+        calendarButton.focusRingType = .exterior
+        if let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold)) {
+            chevron.isTemplate = true
+            calendarButton.image = chevron
+        }
+        calendarButton.target = self
+        calendarButton.action = #selector(calendarPressed)
+        calendarButton.setAccessibilityLabel("Open Calendar")
+        calendarButton.translatesAutoresizingMaskIntoConstraints = false
+
+        trimButton.isBordered = false
+        trimButton.font = FontSupport.system(size: 11.5, weight: .medium)
+        trimButton.contentTintColor = Theme.textSecondary
+        trimButton.focusRingType = .exterior
+        trimButton.target = self
+        trimButton.action = #selector(trimPressed)
+        trimButton.isHidden = true
+        trimButton.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(trimButton)
+        addSubview(calendarButton)
+        NSLayoutConstraint.activate([
+            calendarButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            calendarButton.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            trimButton.trailingAnchor.constraint(equalTo: calendarButton.leadingAnchor, constant: -14),
+            trimButton.centerYAnchor.constraint(equalTo: calendarButton.centerYAnchor)
+        ])
     }
+
+    @objc private func calendarPressed() { onOpenCalendar?() }
+    @objc private func trimPressed() { onToggleTrim?() }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -499,7 +597,9 @@ final class HomeActivityChartView: NSView {
     }
 
     override func resetCursorRects() {
-        addCursorRect(plotRect(), cursor: .pointingHand)
+        if !series.buckets.isEmpty && series.hasAnyListening {
+            addCursorRect(plotRect(), cursor: .pointingHand)
+        }
     }
 
     private func updateAccessibilityValue() {
@@ -697,10 +797,21 @@ final class HomeActivityChartView: NSView {
             .font: FontSupport.system(size: 11.5, weight: .regular),
             .foregroundColor: Theme.textTertiary
         ]
-        let gapSuffix = series.hasGaps ? " · Gaps broken" : ""
-        let subtitleText = series.buckets.isEmpty ? "" : "\(subtitleBase)\(gapSuffix)"
+        var extras: [String] = []
+        if let trimmed = series.trimmedNote { extras.append(trimmed) }
+        if series.hasGaps { extras.append("Gaps broken") }
+        let suffix = extras.isEmpty ? "" : " · " + extras.joined(separator: " · ")
+        let subtitleText = series.buckets.isEmpty ? "" : "\(subtitleBase)\(suffix)"
 
         let inspected = hoveredIndex ?? (isKeyboardFocused ? activeIndex : nil)
+        let showingReadout = inspected.map { series.buckets.indices.contains($0) } ?? false
+        calendarButton.isHidden = showingReadout
+        trimButton.isHidden = showingReadout || !series.canTrimLeading
+        if series.canTrimLeading {
+            trimButton.title = series.trimmedNote != nil ? "Show all" : "Trim empty"
+            trimButton.setAccessibilityLabel(series.trimmedNote != nil ? "Show full time span" : "Trim empty leading years")
+        }
+
         var readoutWidth: CGFloat = 0
         if let idx = inspected, series.buckets.indices.contains(idx) {
             let b = series.buckets[idx]
@@ -715,19 +826,10 @@ final class HomeActivityChartView: NSView {
             let x = max(140, bounds.width - size.width)
             (readoutText as NSString).draw(at: NSPoint(x: x, y: 2), withAttributes: readoutAttrs)
         } else {
-            let hint = "Click to open in Calendar"
-            let hintAttrs: [NSAttributedString.Key: Any] = [
-                .font: FontSupport.system(size: 11, weight: .regular),
-                .foregroundColor: Theme.textTertiary
-            ]
-            let size = (hint as NSString).size(withAttributes: hintAttrs)
-            readoutWidth = size.width + 12
-            if bounds.width > 340 {
-                (hint as NSString).draw(at: NSPoint(x: bounds.width - size.width, y: 2), withAttributes: hintAttrs)
-            }
+            readoutWidth = calendarButton.intrinsicContentSize.width + (trimButton.isHidden ? 12 : trimButton.intrinsicContentSize.width + 24)
         }
 
-        let maxSubWidth = max(60, bounds.width - min(readoutWidth, bounds.width * 0.35))
+        let maxSubWidth = max(60, bounds.width - min(readoutWidth, bounds.width * 0.42))
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         var subAttrs = subtitleAttrs
@@ -808,16 +910,21 @@ final class HomeActivityChartView: NSView {
             (lastText as NSString).draw(at: NSPoint(x: lastX, y: plot.maxY + 7), withAttributes: xAttrs)
         }
 
-        // Fill sparse interior ticks only where there is comfortable horizontal clearance.
-        let minGap: CGFloat = 58
-        let targetCount = max(0, Int((plot.width / 82.0).rounded(.down)) - 1)
-        guard targetCount > 0, count > 2 else { return }
-        var placedRightEdge = firstX + firstSize.width + 14
-        let rightLimit = lastX - 14
-        let stride = max(1, Int((Double(count - 1) / Double(targetCount + 1)).rounded()))
-
-        var idx = stride
-        while idx < count - 1 {
+        // Compute evenly spaced interior ticks so spacing stays balanced right up to the last date.
+        guard count > 2 else { return }
+        let maxTicks = max(2, min(count, Int((plot.width / 84.0).rounded(.down)) + 1))
+        var chosenIntervals = maxTicks - 1
+        // Prefer exact divisors of (count - 1) for crisp uniform year/month labels (e.g., 2017, 2020, 2023, 2026).
+        for candidate in stride(from: maxTicks - 1, through: 2, by: -1) where (count - 1) % candidate == 0 {
+            chosenIntervals = candidate
+            break
+        }
+        guard chosenIntervals >= 2 else { return }
+        var placedRightEdge = firstX + firstSize.width + 16
+        let rightLimit = lastX - 16
+        for step in 1..<chosenIntervals {
+            let idx = Int((Double(step) * Double(count - 1) / Double(chosenIntervals)).rounded())
+            guard idx > 0, idx < count - 1 else { continue }
             let b = series.buckets[idx]
             let size = (b.shortLabel as NSString).size(withAttributes: xAttrs)
             let cx = xPosition(for: idx, in: plot)
@@ -825,15 +932,13 @@ final class HomeActivityChartView: NSView {
             let right = cx + size.width * 0.5
             if left >= placedRightEdge && right <= rightLimit {
                 (b.shortLabel as NSString).draw(at: NSPoint(x: left, y: plot.maxY + 7), withAttributes: xAttrs)
-                placedRightEdge = right + minGap * 0.45
-                // Faint tick mark on baseline
+                placedRightEdge = right + 18
                 ctx.setStrokeColor(resolvedCGColor(Theme.axisBaseline))
                 ctx.setLineWidth(0.75)
                 ctx.move(to: CGPoint(x: cx, y: plot.maxY))
                 ctx.addLine(to: CGPoint(x: cx, y: plot.maxY + 3.5))
                 ctx.strokePath()
             }
-            idx += stride
         }
     }
 
@@ -1344,6 +1449,10 @@ final class HomeChartsPairView: NSView {
     let activityChart = HomeActivityChartView(frame: .zero)
     let heatmap = HomeHeatmapView(frame: .zero)
     var topographyArchive: TopographyArchive?
+    private var trimLeadingSparse = true
+    private var lastSnapshot: DashboardSnapshot?
+    private var lastPeriod: ListeningPeriod?
+    private var lastSelectedDayISO: String?
 
     private var wideConstraints: [NSLayoutConstraint] = []
     private var stackedConstraints: [NSLayoutConstraint] = []
@@ -1356,6 +1465,20 @@ final class HomeChartsPairView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         activityChart.translatesAutoresizingMaskIntoConstraints = false
         heatmap.translatesAutoresizingMaskIntoConstraints = false
+        activityChart.onToggleTrim = { [weak self] in
+            guard let self, let snapshot = self.lastSnapshot else { return }
+            self.trimLeadingSparse.toggle()
+            let series = HomeActivitySeriesBuilder.build(
+                snapshot: snapshot,
+                period: self.lastPeriod,
+                trimLeadingSparse: self.trimLeadingSparse
+            )
+            self.activityChart.update(
+                series: series,
+                selectedArtist: snapshot.selectedArtist,
+                selectedKey: self.lastSelectedDayISO
+            )
+        }
         addSubview(activityChart)
         addSubview(heatmap)
 
@@ -1406,7 +1529,14 @@ final class HomeChartsPairView: NSView {
     }
 
     func update(snapshot: DashboardSnapshot, period: ListeningPeriod?, selectedDayISO: String?) {
-        let series = HomeActivitySeriesBuilder.build(snapshot: snapshot, period: period)
+        lastSnapshot = snapshot
+        lastPeriod = period
+        lastSelectedDayISO = selectedDayISO
+        let series = HomeActivitySeriesBuilder.build(
+            snapshot: snapshot,
+            period: period,
+            trimLeadingSparse: trimLeadingSparse
+        )
         activityChart.update(series: series, selectedArtist: snapshot.selectedArtist, selectedKey: selectedDayISO)
         heatmap.update(snapshot: snapshot, period: period, archive: topographyArchive)
     }

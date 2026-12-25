@@ -283,6 +283,9 @@ extension DashboardWindowController {
         homeChartsPair.activityChart.onSelectBucket = { [weak self] bucket in
             self?.openCalendar(for: bucket)
         }
+        homeChartsPair.activityChart.onOpenCalendar = { [weak self] in
+            self?.browseCalendar()
+        }
         homeChartsPair.heatmap.onRequestAllTime = { [weak self] in
             self?.setRange(.allTime)
         }

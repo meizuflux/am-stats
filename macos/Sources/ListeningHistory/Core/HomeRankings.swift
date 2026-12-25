@@ -7,6 +7,25 @@ struct HomeRankItem: Sendable, Equatable {
     let value: String
     let route: MusicRoute
     let song: SongRecord?
+    let shareRatio: Double
+
+    init(
+        rank: Int,
+        title: String,
+        subtitle: String?,
+        value: String,
+        route: MusicRoute,
+        song: SongRecord?,
+        shareRatio: Double = 0
+    ) {
+        self.rank = rank
+        self.title = title
+        self.subtitle = subtitle
+        self.value = value
+        self.route = route
+        self.song = song
+        self.shareRatio = shareRatio
+    }
 }
 
 /// Song counts come from Daily Tracks. Monthly buckets cannot answer rolling-day queries.
@@ -38,6 +57,7 @@ enum HomeSongScope: Hashable, Sendable {
             if $0.record.title != $1.record.title { return $0.record.title < $1.record.title }
             return $0.record.id < $1.record.id
         }
+        let topCount = max(1, rows.first?.count ?? 1)
         return rows.prefix(100).enumerated().map { index, row in
             let (song, count) = row
             return HomeRankItem(
@@ -46,7 +66,8 @@ enum HomeSongScope: Hashable, Sendable {
                 subtitle: song.artist,
                 value: "\(FormatSupport.groupedInteger(count)) \(count == 1 ? "play" : "plays")",
                 route: .song(id: song.id, title: song.title, artist: song.artist),
-                song: song
+                song: song,
+                shareRatio: Double(count) / Double(topCount)
             )
         }
     }
@@ -65,10 +86,10 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     private let genresRow = NSView()
     private let genresItemsStack = NSStackView()
     private let genresHeaderLabel = NSTextField(labelWithString: "TOP GENRES")
-    private let genre = NSButton(title: "Breakdown", target: nil, action: nil)
+    private let genre = HomeLinkButton(title: "Breakdown", target: nil, action: nil)
     private let emptySearch = NSTextField(labelWithString: "No matches in these rankings.")
     private let search = NSSearchField()
-    private let back = NSButton(title: "Show highlights", target: nil, action: nil)
+    private let back = HomeLinkButton(title: "Show highlights", target: nil, action: nil)
     private let tools = NSStackView()
     private var songItems: [HomeRankItem] = []
     private var artistItems: [HomeRankItem] = []
@@ -290,6 +311,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         caption.toolTip = sourceHelp
         caption.setAccessibilityHelp(sourceHelp)
         guard let archive, let scope else {
+            songs.setSubtitle(nil)
             caption.stringValue = ""
             caption.isHidden = true
             let note: String
@@ -311,12 +333,15 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             songItems = result
             let date = CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through
             if result.isEmpty {
+                songs.setSubtitle(nil)
                 caption.stringValue = "No songs in this period."
                 caption.isHidden = false
             } else if archive.through < scopeEnd {
-                caption.stringValue = "Song plays through \(date)"
-                caption.isHidden = false
+                songs.setSubtitle("Through \(CivilDate.parseISO(archive.through)?.shortMonthDay ?? date)")
+                caption.stringValue = ""
+                caption.isHidden = true
             } else {
+                songs.setSubtitle(nil)
                 caption.stringValue = ""
                 caption.isHidden = true
             }
@@ -345,14 +370,17 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             loadSongs()
         }
         guard alwaysShow || next != nil else { return }
-        artistItems = snapshot.rankedArtists.lazy.filter { !$0.isUnknown }.prefix(100).map { artist in
+        let rankedArtists = snapshot.rankedArtists.filter { !$0.isUnknown }
+        let topArtistMs = max(1, rankedArtists.first?.milliseconds ?? 1)
+        artistItems = rankedArtists.prefix(100).map { artist in
             HomeRankItem(
                 rank: artist.rank,
                 title: artist.name,
                 subtitle: nil,
                 value: FormatSupport.formatDuration(milliseconds: artist.milliseconds),
                 route: .artist(name: artist.name),
-                song: catalog?.resolve(title: nil, artist: artist.name)
+                song: catalog?.resolve(title: nil, artist: artist.name),
+                shareRatio: Double(artist.milliseconds) / Double(topArtistMs)
             )
         }
         rebuildGenreChips(snapshot.genreBreakdown)

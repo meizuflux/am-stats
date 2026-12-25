@@ -603,9 +603,9 @@ final class HistoryNavigation: NSView {
     let footerView = NSView()
     let footerRule = HairlineView(axis: .horizontal, color: Theme.hairline)
 
-    let collapseButton = NSButton()
-    let backButton = NSButton()
-    let forwardButton = NSButton()
+    let collapseButton: NSButton = HomeLinkButton()
+    let backButton: NSButton = HomeLinkButton()
+    let forwardButton: NSButton = HomeLinkButton()
     let settingsButton = SidebarFooterButton(
         title: "Settings",
         symbolName: "gearshape",

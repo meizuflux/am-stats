@@ -1,5 +1,25 @@
 import AppKit
 
+private final class PointerPopUpButton: NSPopUpButton {
+    override func resetCursorRects() {
+        if isEnabled && !isHidden {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override var isEnabled: Bool {
+        didSet {
+            if oldValue != isEnabled { window?.invalidateCursorRects(for: self) }
+        }
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if oldValue != isHidden { window?.invalidateCursorRects(for: self) }
+        }
+    }
+}
+
 /// Native unified macOS toolbar + matching dark backdrop strip:
 /// Traffic lights | Brand badge + "Listening History" | [< | >] [◧]   ...   [📅 Date ⌄] [≡] [🔍 Search listening history] [↑ WIP]
 ///
@@ -23,14 +43,14 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private let navDivider = HairlineView(axis: .vertical, color: Theme.borderSubtle)
     private let collapsePill = NSView()
     private let datePill = NSView()
-    let dateButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    let dateButton: NSPopUpButton = PointerPopUpButton(frame: .zero, pullsDown: true)
     private let filterPill = NSView()
-    let filterButton = NSButton()
+    let filterButton: NSButton = HomeLinkButton()
     private let searchPill = NSView()
     private let searchIcon = NSImageView()
     let searchField = NSTextField()
     private let sharePill = NSView()
-    let shareButton = NSButton()
+    let shareButton: NSButton = HomeLinkButton()
 
     private weak var hostWindow: NSWindow?
     var onSearchSubmit: ((String) -> Void)?

@@ -127,7 +127,11 @@ final class HomeMetricButton: NSControl {
             comparisonLabel.stringValue = ""
             comparisonLabel.isHidden = true
         }
+        let wasInteractive = isInteractive
         isInteractive = interactive
+        if wasInteractive != interactive {
+            window?.invalidateCursorRects(for: self)
+        }
         toolTip = help
         setAccessibilityRole(interactive ? .button : .staticText)
         let parts = [title, value, comparison, footnote].compactMap { $0 }.filter { !$0.isEmpty }

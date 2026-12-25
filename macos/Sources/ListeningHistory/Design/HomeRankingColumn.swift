@@ -1,12 +1,34 @@
 import AppKit
 
+/// Borderless button that shows a pointing-hand cursor when enabled and visible.
+final class HomeLinkButton: NSButton {
+    override func resetCursorRects() {
+        if isEnabled && !isHidden {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override var isEnabled: Bool {
+        didSet {
+            if oldValue != isEnabled { window?.invalidateCursorRects(for: self) }
+        }
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if oldValue != isHidden { window?.invalidateCursorRects(for: self) }
+        }
+    }
+}
+
 final class HomeRankingColumn: NSStackView {
     var onSelect: ((MusicRoute) -> Void)?
     var onSeeAll: (() -> Void)?
 
     private var visibleItems: [HomeRankItem] = []
     private var rowViews: [HomeRankButton] = []
-    private let seeAll = NSButton(title: "See all", target: nil, action: nil)
+    private let seeAll = HomeLinkButton(title: "See all", target: nil, action: nil)
+    private let subtitleLabel = NSTextField(labelWithString: "")
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let artworkStyle: AlbumArtView.CornerStyle
 
@@ -33,8 +55,15 @@ final class HomeRankingColumn: NSStackView {
         seeAll.setAccessibilityLabel("See all \(title)")
         seeAll.toolTip = "See all \(title)"
 
-        let header = NSStackView(views: [heading, NSView(), seeAll])
+        subtitleLabel.font = FontSupport.system(size: 11, weight: .regular)
+        subtitleLabel.textColor = Theme.textTertiary
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.isHidden = true
+        subtitleLabel.setContentCompressionResistancePriority(.init(100), for: .horizontal)
+
+        let header = NSStackView(views: [heading, subtitleLabel, NSView(), seeAll])
         header.alignment = .firstBaseline
+        header.spacing = 8
         header.setContentHuggingPriority(.required, for: .vertical)
         addArrangedSubview(header)
         header.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
@@ -53,6 +82,13 @@ final class HomeRankingColumn: NSStackView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func showAll() { onSeeAll?() }
+
+    func setSubtitle(_ text: String?) {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        subtitleLabel.stringValue = trimmed
+        subtitleLabel.toolTip = trimmed.isEmpty ? nil : trimmed
+        subtitleLabel.isHidden = trimmed.isEmpty
+    }
 
     func update(items: [HomeRankItem], limit: Int, covers: CoverLibrary?, emptyMessage: String? = nil) {
         seeAll.isHidden = items.count <= limit
@@ -85,11 +121,15 @@ final class HomeRankingColumn: NSStackView {
 
 private final class HomeRankButton: NSButton {
     let route: MusicRoute
+    private let shareRatio: CGFloat
+    private let isLeader: Bool
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
 
     init(rank: Int, item: HomeRankItem, artworkStyle: AlbumArtView.CornerStyle, covers: CoverLibrary?) {
         route = item.route
+        shareRatio = CGFloat(max(0, min(1, item.shareRatio)))
+        isLeader = rank == 1
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 7
@@ -210,9 +250,19 @@ private final class HomeRankButton: NSButton {
         if isHighlighted {
             Theme.raspberryTint.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
-        } else if isHovered {
+            return
+        }
+        if isHovered {
             Theme.surfaceHover.withAlphaComponent(0.75).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        }
+        // Subtle proportional share wash behind each row bridges wide columns and shows #1 dominance.
+        if shareRatio > 0.01 {
+            let fillWidth = max(24, bounds.width * shareRatio)
+            let barRect = NSRect(x: 0, y: 0, width: fillWidth, height: bounds.height)
+            let alpha: CGFloat = isLeader ? 0.10 : 0.055
+            Theme.raspberry.withAlphaComponent(isHovered ? alpha + 0.04 : alpha).setFill()
+            NSBezierPath(roundedRect: barRect, xRadius: 7, yRadius: 7).fill()
         }
     }
 }

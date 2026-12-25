@@ -583,8 +583,8 @@ final class AlbumArtView: NSView {
         }
         context.restoreGraphicsState()
 
-        // Hairline edge keeps artwork readable on dark surfaces.
-        Theme.borderSubtle.withAlphaComponent(0.65).setStroke()
+        // Hairline edge keeps dark artwork crisp against dark surfaces.
+        NSColor.white.withAlphaComponent(0.11).setStroke()
         let border = cornerPath(in: bounds.insetBy(dx: 0.5, dy: 0.5))
         border.lineWidth = 1
         border.stroke()
@@ -595,9 +595,9 @@ final class AlbumArtView: NSView {
         let seedSource = colorSeedText.isEmpty ? _monogram : colorSeedText
         let seed = Theme.stableHash(seedSource)
         let hue = CGFloat((Double(seed % 360) * 137.508).truncatingRemainder(dividingBy: 360.0) / 360.0)
-        // Opaque tonal fill in every mode; no materials or transparency needed.
-        let saturation: CGFloat = reduceTransparency ? 0.30 : 0.38
-        let brightness: CGFloat = 0.34
+        // Opaque tonal fill in every mode; muted so missing art blends beside real covers.
+        let saturation: CGFloat = reduceTransparency ? 0.22 : 0.26
+        let brightness: CGFloat = 0.28
         let fill = NSColor(
             calibratedHue: hue,
             saturation: saturation,
@@ -605,7 +605,7 @@ final class AlbumArtView: NSView {
             alpha: 1
         )
         let accent = NSColor(calibratedHue: (hue + 0.09).truncatingRemainder(dividingBy: 1),
-                             saturation: saturation + 0.16, brightness: 0.53, alpha: 1)
+                             saturation: saturation + 0.09, brightness: 0.39, alpha: 1)
         if let gradient = NSGradient(starting: accent, ending: fill) {
             gradient.draw(in: rect, angle: 55)
         } else {

@@ -531,9 +531,20 @@ extension DashboardWindowController {
         }
     }
 
+    private static func formatGroupedDuration(milliseconds: Int64) -> String {
+        let mins = FormatSupport.roundedMinutes(milliseconds: milliseconds)
+        if milliseconds > 0 && mins == 0 { return "<1m" }
+        let hours = mins / 60
+        let rem = mins % 60
+        if hours == 0 { return "\(rem)m" }
+        let groupedHours = FormatSupport.groupedInteger(hours)
+        if rem == 0 { return "\(groupedHours)h" }
+        return "\(groupedHours)h \(rem)m"
+    }
+
     func updateHomeMetrics(for s: DashboardSnapshot, scope: HomeSongScope?) {
-        let listeningValue = FormatSupport.formatDuration(milliseconds: s.totalMilliseconds)
-        let dailyAvg = FormatSupport.formatDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded()))
+        let listeningValue = Self.formatGroupedDuration(milliseconds: s.totalMilliseconds)
+        let dailyAvg = Self.formatGroupedDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded()))
         let listeningFootnote = "\(dailyAvg) / day · \(FormatSupport.groupedInteger(s.activeDaysCount)) active \(s.activeDaysCount == 1 ? "day" : "days")"
         let listeningHelp = "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(FormatSupport.groupedInteger(s.dayCount)) days. Play Activity through \(store.endDate.isoString)."
 
@@ -574,6 +585,12 @@ extension DashboardWindowController {
         let songsAvailable: Bool
         let songsHelp: String
 
+        func formatRate(_ value: Double, unit: String) -> String {
+            if value >= 100 { return "\(FormatSupport.groupedInteger(Int(value.rounded()))) \(unit)" }
+            if value >= 10 { return String(format: "%.0f %@", value, unit) }
+            return String(format: "%.1f %@", value, unit)
+        }
+
         if let scope {
             let statsKey: String
             switch scope {
@@ -581,14 +598,21 @@ extension DashboardWindowController {
             case .year(let y): statsKey = String(y)
             case .month(let y, let m): statsKey = String(format: "%04d-%02d", y, m)
             }
+            var resolvedPlaysCount: Int?
+            var resolvedPlaysThrough: String?
+            var resolvedPlaysDays: Int?
             if let statsPeriod = homeStatsArchive?.periods.first(where: { $0.key == statsKey }) {
+                resolvedPlaysCount = statsPeriod.plays
+                resolvedPlaysThrough = homeStatsArchive?.through
+                if let first = CivilDate.parseISO(statsPeriod.firstDay),
+                   let last = CivilDate.parseISO(statsPeriod.lastDay),
+                   last.dayNumber >= first.dayNumber {
+                    resolvedPlaysDays = last.dayNumber - first.dayNumber + 1
+                }
                 playsValue = FormatSupport.groupedInteger(statsPeriod.plays)
                 playsAvailable = true
-                let through = homeStatsArchive?.through ?? ""
-                playsFootnote = (!through.isEmpty && through < s.endDateISO)
-                    ? "Through \(CivilDate.parseISO(through)?.shortMonthDay ?? through)"
-                    : "Open breakdown"
-                playsHelp = "Total plays from Daily Tracks for \(statsKey == "all" ? "All Time" : statsKey). Click to open Statistics."
+                let throughNote = (resolvedPlaysThrough.map { $0 < s.endDateISO ? " (through \(CivilDate.parseISO($0)?.monthDayYear ?? $0))" : "" }) ?? ""
+                playsHelp = "Total plays from Daily Tracks for \(statsKey == "all" ? "All Time" : statsKey)\(throughNote). Click to open Statistics."
             } else if let archive = homeSongsArchive {
                 let prefix = scope.prefix
                 let totalPlays = archive.songs.reduce(0) { sum, song in
@@ -597,33 +621,56 @@ extension DashboardWindowController {
                     }
                     return sum + count
                 }
+                resolvedPlaysCount = totalPlays
+                resolvedPlaysThrough = archive.through
                 playsValue = FormatSupport.groupedInteger(totalPlays)
                 playsAvailable = true
-                playsFootnote = archive.through < s.endDateISO
-                    ? "Through \(CivilDate.parseISO(archive.through)?.shortMonthDay ?? archive.through)"
-                    : "Open breakdown"
-                playsHelp = "Sum of song plays from Daily Tracks. Click to open Songs."
+                let throughNote = archive.through < s.endDateISO
+                    ? " (through \(CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through))"
+                    : ""
+                playsHelp = "Sum of song plays from Daily Tracks\(throughNote). Click to open Songs."
             } else {
                 playsValue = "—"
                 playsAvailable = false
-                playsFootnote = "Not in snapshot"
                 playsHelp = "Accurate play counts are unavailable for this snapshot."
+            }
+
+            if let count = resolvedPlaysCount {
+                if let days = resolvedPlaysDays, days > 0 {
+                    playsFootnote = formatRate(Double(count) / Double(days), unit: "/ day")
+                } else if let through = resolvedPlaysThrough,
+                          let throughCivil = CivilDate.parseISO(through),
+                          throughCivil.dayNumber >= s.windowStartDayNumber {
+                    let coveredDays = min(throughCivil.dayNumber, s.endDayNumber) - s.windowStartDayNumber + 1
+                    playsFootnote = coveredDays > 0
+                        ? formatRate(Double(count) / Double(coveredDays), unit: "/ day")
+                        : "Open breakdown"
+                } else {
+                    playsFootnote = "Open breakdown"
+                }
+            } else {
+                playsFootnote = "Not in snapshot"
             }
 
             if let archive = homeSongsArchive {
                 let prefix = scope.prefix
-                let count = archive.songs.reduce(0) { sum, song in
+                let uniqueCount = archive.songs.reduce(0) { sum, song in
                     let played = prefix.isEmpty ? song.totalPlays > 0 : song.months.contains {
                         $0.month.hasPrefix(prefix) && $0.plays > 0
                     }
                     return sum + (played ? 1 : 0)
                 }
-                songsValue = FormatSupport.groupedInteger(count)
+                songsValue = FormatSupport.groupedInteger(uniqueCount)
                 songsAvailable = true
-                songsFootnote = archive.through < s.endDateISO
-                    ? "Through \(CivilDate.parseISO(archive.through)?.shortMonthDay ?? archive.through)"
-                    : "Open songs"
-                songsHelp = "Unique songs played in this period from Daily Tracks. Click to browse Songs."
+                let throughNote = archive.through < s.endDateISO
+                    ? " (through \(CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through))"
+                    : ""
+                songsHelp = "Unique songs played in this period from Daily Tracks\(throughNote). Click to browse Songs."
+                if uniqueCount > 0, let plays = resolvedPlaysCount {
+                    songsFootnote = formatRate(Double(plays) / Double(uniqueCount), unit: "plays / song")
+                } else {
+                    songsFootnote = "Open songs"
+                }
             } else {
                 songsValue = "—"
                 songsAvailable = false
