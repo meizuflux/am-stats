@@ -1,6 +1,42 @@
 # Implementation plan: roadmap audit
 
-Status: planning only. The main checkout contains substantial uncommitted work;
+## Active handoff · December 24, 20:03 EST
+
+Orca run `run_dd9656e7a940` at d7f43a5. R1P dispatched in topo-python
+(`ctx_81473fdd836e`), R1S in topo-swift (`ctx_d32c187cf1cd`). Await Swift.
+R1P integrated 2daa2a2 as 11caabf (27 focused tests passed per worker).
+README corrected in 3a023c9. In-memory rebuild from temp matched audited
+Dashboard 13,280,322,659 ms. just privacy passed with zero findings.
+Still need regenerated generation comparison, Helium review, gate and cleanup.
+Active Antigravity refreshed at 20:04 EST to 0% session / 0% weekly,
+Codex 11/44, Go 1/65 and 60% monthly. Stop all starts at 70%.
+Preserve dirty AGENTS.md and agent-evals/. Calendar and artwork edits landed
+separately in 293257e during R1. Review that baseline in R3.
+For R1G run the headless executable with --input "$PWD/temp" --import-only
+and --data-dir pointing to a private temporary directory. Resolve current.json
+there under snapshots/<id>, require manifest.reports.topography and compare
+topography.totalMs to the sum of dashboard.rows[].milliseconds. Leave the
+active pointer untouched. Record elapsed import time for R7.
+Eras, reset, atomic generations, Library/Discovery publication and artist,
+album and song browsing landed. Calendar is partial. The sequence below
+supersedes the historical order. Split each later gate into bounded tasks
+before dispatch. Astra integrates, Helium reviews, Flash implements.
+
+| Orca task | Depends on | Owner and acceptance |
+|---|---|---|
+| R1P task_e801f14a692c | quota | Flash Python shared audio play eligibility and mixed-event regression |
+| R1S task_094943384b23 | quota | Flash Swift optional Topography validation, cleanup, tamper and legacy tests |
+| R1G task_4cccc3258fdc | P + S | Helium diff review, Astra README and isolated regenerated Dashboard parity, bounded check and verify |
+| R2 task_806c68dadabd | R1G | Helium validates daily common cutoff, exclusions and unexplained remainder in Python report |
+| R3 task_6a63a26c34b9 | R2 | One Swift UI owner tests keyboard, VoiceOver, leap and partial months, back and compact layouts |
+| R4 task_289eff252caf | R3 | Swift controller and loader owner measures cold visits, tests rapid switching and stale results |
+| R5 task_536957a41d6a | R4 | Analysis then UI owners test equal windows, gaps, contributor drilldown, forgotten favorites and Discovery reasons |
+| R6 task_e9cff5dd4328 | R5 | Helium validates retention, milestones and session boundaries before T6 implementation |
+| R7 task_e19bd8107c44 | R6 | Astra decides T7/T8 from measured performance and user value, require rebuild equivalence |
+
+## Historical audit
+
+The main checkout contains substantial uncommitted work;
 preserve it and establish ownership before edits. Estimates and feature scope are
 not commitments. Keep private exports and generated records local.
 
