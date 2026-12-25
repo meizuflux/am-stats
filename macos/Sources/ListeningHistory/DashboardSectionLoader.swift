@@ -91,7 +91,9 @@ final class DashboardSectionLoader {
         guard !Task.isCancelled else { return nil }
         if discoveryTask == nil || discoveryTaskSource != sourcePath {
             cancelDiscoveryLoad()
-            beginDiscoveryLoad(sourcePath: sourcePath)
+            let priority: TaskPriority = Task.currentPriority <= .utility
+                ? Task.currentPriority : .userInitiated
+            beginDiscoveryLoad(sourcePath: sourcePath, priority: priority)
         }
         let generation = discoveryGeneration
         let waiterID = UUID()
@@ -110,10 +112,10 @@ final class DashboardSectionLoader {
         return generation == discoveryGeneration && !Task.isCancelled ? archive : nil
     }
 
-    private func beginDiscoveryLoad(sourcePath: String?) {
+    private func beginDiscoveryLoad(sourcePath: String?, priority: TaskPriority) {
         let generation = discoveryGeneration
         let loader = discoveryLoader
-        discoveryTask = Task.detached(priority: .utility) { [weak self] in
+        discoveryTask = Task.detached(priority: priority) { [weak self] in
             let archive = await loader(sourcePath)
             await MainActor.run {
                 self?.finishDiscoveryLoad(generation: generation, sourcePath: sourcePath, archive: archive)

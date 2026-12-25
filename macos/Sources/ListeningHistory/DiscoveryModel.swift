@@ -51,19 +51,12 @@ struct DiscoveryArchive: Codable, Equatable, Sendable {
               URL(fileURLWithPath: snapshotPath).lastPathComponent == "dashboard.json" else { return nil }
         let url = URL(fileURLWithPath: snapshotPath)
             .deletingLastPathComponent().appendingPathComponent(fileName)
-        let task = Task.detached(priority: .utility) { () -> DiscoveryArchive? in
-            guard !Task.isCancelled,
-                  let data = try? Data(contentsOf: url),
-                  !Task.isCancelled,
-                  let decoded = try? JSONDecoder().decode(DiscoveryArchive.self, from: data),
-                  !Task.isCancelled else { return nil }
-            return normalized(decoded)
-        }
-        return await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        guard !Task.isCancelled,
+              let data = try? Data(contentsOf: url),
+              !Task.isCancelled,
+              let decoded = try? JSONDecoder().decode(DiscoveryArchive.self, from: data),
+              !Task.isCancelled else { return nil }
+        return normalized(decoded)
     }
 
     /// Validates schema version 1 and returns a deterministic display order.
