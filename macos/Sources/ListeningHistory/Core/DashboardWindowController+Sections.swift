@@ -193,6 +193,8 @@ extension DashboardWindowController {
         setHost(libraryHost, visible: section == .library)
         setHost(artistsHost, visible: section == .artists)
         setHost(albumsHost, visible: section == .albums)
+        topChromeBar.backgroundColorProvider = { section == .replay ? InsightPalette.ink : Theme.canvas }
+        topChromeBar.setLayerBackground(section == .replay ? InsightPalette.ink : Theme.canvas)
 
         switch section {
         case .overview, .years:
@@ -389,6 +391,7 @@ extension DashboardWindowController {
             insightsReadable: load.insightsReadable
         )
         view.onOpenReplay = { [weak self] key in self?.openReplay(period: key) }
+        view.onOpenStatistics = { [weak self] in self?.navigation.select(.statistics) }
         view.onOpenArtist = { [weak self] route in self?.openMusicDetail(route) }
         pin(view, to: host); insightsView = view; insightsNeedsRetry = needsRetry
     }
@@ -490,6 +493,9 @@ extension DashboardWindowController {
         )
         view.onOpenReplay = { [weak self] key in
             self?.openReplay(period: key)
+        }
+        view.onOpenStatistics = { [weak self] in
+            self?.navigation.select(.statistics)
         }
         pin(view, to: host)
         insightsView = view

@@ -166,6 +166,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()
 
+    let shareButton = NSButton()
+    let shareButtonHoverHost = NSView()
+    let topChromeBar = LayerSurfaceView()
+    var collapseButtonLeadingConstraint: NSLayoutConstraint?
+
     // Compact top utility strip controls
     let utilityBar = LayerSurfaceView()
     let spanLabel = NSTextField(labelWithString: "")
@@ -235,6 +240,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     weak var resetMenuItem: NSMenuItem? {
         didSet { updateResetControlState() }
     }
+    var onShowSettings: (() -> Void)?
     var customRangePopover: NSPopover?
     private(set) var customRangeController: CustomRangePopoverController?
 
@@ -982,6 +988,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         navigation.backButton.isEnabled = musicDetailCoordinator.isVisible || canReturn || !priorSections.isEmpty
         navigation.forwardButton.isEnabled = musicDetailCoordinator.canGoForward || !nextSections.isEmpty
             || (calendar && (forwardRankings != nil || !forwardDates.isEmpty))
+        navigation.backButton.contentTintColor = navigation.backButton.isEnabled
+            ? Theme.textPrimary : Theme.textTertiary.withAlphaComponent(0.45)
+        navigation.forwardButton.contentTintColor = navigation.forwardButton.isEnabled
+            ? Theme.textPrimary : Theme.textTertiary.withAlphaComponent(0.45)
     }
 
     private enum ForwardStep { case date, music, rankings, section }
@@ -1018,6 +1028,18 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let artistsSort: Int?
         let albumsQuery: String?
         let albumsSort: Int?
+        let erasSelectedIndex: Int?
+        let erasScrollY: CGFloat?
+        let insightsPeriodKey: String?
+        let insightsFilter: String?
+        let insightsScrollY: CGFloat?
+        let statisticsPeriodKey: String?
+        let statisticsScrollY: CGFloat?
+        let replayPeriodKey: String?
+        let discoveryQuery: String?
+        let discoverySeedID: String?
+        let discoveryScrollY: CGFloat?
+        let libraryScrollY: CGFloat?
         let music: MusicDetailCoordinator.Location
     }
 
@@ -1038,7 +1060,29 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                      artistsSort: artistsView?.store.sortIndex,
                      albumsQuery: albumsView?.store.query,
                      albumsSort: albumsView?.store.sortIndex,
+                     erasSelectedIndex: erasView?.selectedIndex,
+                     erasScrollY: erasView?.scrollView.contentView.bounds.origin.y,
+                     insightsPeriodKey: insightsView?.selectedPeriodKey,
+                     insightsFilter: insightsView?.selectedKindFilter,
+                     insightsScrollY: insightsView?.scrollView.contentView.bounds.origin.y,
+                     statisticsPeriodKey: statisticsView?.selectedPeriodKey,
+                     statisticsScrollY: statisticsView?.scrollView.contentView.bounds.origin.y,
+                     replayPeriodKey: (replayView as? ReplayView)?.selectedPeriodKey,
+                     discoveryQuery: discoveryView?.searchField.stringValue,
+                     discoverySeedID: discoveryView?.selectedSeedID,
+                     discoveryScrollY: discoveryView?.scrollView.contentView.bounds.origin.y,
+                     libraryScrollY: libraryView?.scrollView.contentView.bounds.origin.y,
                      music: musicDetailCoordinator.location)
+    }
+
+    private func restoreVerticalScroll(_ scrollView: NSScrollView, y: CGFloat?) {
+        guard let y else { return }
+        scrollView.layoutSubtreeIfNeeded()
+        let clip = scrollView.contentView
+        let maxY = max(0, (scrollView.documentView?.bounds.height ?? 0) - clip.bounds.height)
+        let clamped = min(max(0, y), maxY)
+        clip.setBoundsOrigin(NSPoint(x: 0, y: clamped))
+        scrollView.reflectScrolledClipView(clip)
     }
 
     func recordSectionDeparture() {
@@ -1100,6 +1144,38 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         } else if target.section == .albums, let albums = albumsView {
             if let sort = target.albumsSort { albums.store.setSort(sort) }
             if let query = target.albumsQuery { albums.store.setQuery(query) }
+        } else if target.section == .eras, let eras = erasView {
+            if let index = target.erasSelectedIndex {
+                eras.selectEra(at: index, animated: false, notify: false)
+            }
+            restoreVerticalScroll(eras.scrollView, y: target.erasScrollY)
+        } else if target.section == .insights, let insights = insightsView {
+            if let periodKey = target.insightsPeriodKey {
+                insights.selectPeriod(key: periodKey)
+            }
+            if insights.selectedKindFilter != target.insightsFilter {
+                insights.setKindFilter(target.insightsFilter)
+            }
+            restoreVerticalScroll(insights.scrollView, y: target.insightsScrollY)
+        } else if target.section == .statistics, let stats = statisticsView {
+            if let periodKey = target.statisticsPeriodKey {
+                stats.selectPeriod(key: periodKey)
+            }
+            restoreVerticalScroll(stats.scrollView, y: target.statisticsScrollY)
+        } else if target.section == .replay, let replay = replayView as? ReplayView {
+            if let periodKey = target.replayPeriodKey, !periodKey.isEmpty {
+                replay.selectPeriod(periodKey, animated: false)
+            }
+        } else if target.section == .discovery, let discovery = discoveryView {
+            if let query = target.discoveryQuery {
+                discovery.setSearchQuery(query)
+            }
+            if let seedID = target.discoverySeedID, discovery.selectedSeedID != seedID {
+                discovery.selectSeed(id: seedID)
+            }
+            restoreVerticalScroll(discovery.scrollView, y: target.discoveryScrollY)
+        } else if target.section == .library, let library = libraryView {
+            restoreVerticalScroll(library.scrollView, y: target.libraryScrollY)
         }
         musicDetailCoordinator.restore(target.music)
         saveSessionState()
@@ -1351,6 +1427,16 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     func toggleSidebar(animated: Bool = true) {
         navigation.toggleSidebar(animated: animated)
+    }
+
+    // MARK: - Footer actions (never alter navigation history)
+
+    @objc func openSettingsFromSidebar() {
+        if let onShowSettings {
+            onShowSettings()
+            return
+        }
+        NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: NSApp.delegate, from: navigation.settingsButton)
     }
 
     // MARK: - Settings integration

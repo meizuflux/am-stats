@@ -40,6 +40,7 @@ private struct LibraryInsightsPage: View {
             VStack(alignment: .leading, spacing: 16) {
                 header(insights)
                 metricCard(insights)
+                playlistsCard(insights)
                 if let extended = insights.extended {
                     LibraryHistoryView(insights: extended)
                 } else {
@@ -47,11 +48,11 @@ private struct LibraryInsightsPage: View {
                 }
                 listeningCard(insights)
                 if insights.extended == nil {
-                    playlistsCard(insights); favoritesCard(insights); activityCard(insights)
+                    favoritesCard(insights); activityCard(insights)
                 } else {
-                    DisclosureGroup("Playlists, favorites and activity") {
+                    DisclosureGroup("Favorites and activity") {
                         VStack(alignment: .leading, spacing: 14) {
-                            playlistsCard(insights); favoritesCard(insights); activityCard(insights)
+                            favoritesCard(insights); activityCard(insights)
                         }
                         .padding(.top, 8)
                     }
@@ -86,7 +87,7 @@ private struct LibraryInsightsPage: View {
         let throughText = "Through \(through)"
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 12) {
-                Text("Library").font(libraryFont(InsightType.system(28, .bold)))
+                Text("Playlists").font(libraryFont(InsightType.system(28, .bold)))
                     .foregroundStyle(Color(nsColor: InsightPalette.graphite)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
                 Text(throughText).libraryText(InsightType.digits(11.5, .medium), InsightPalette.tertiary)
