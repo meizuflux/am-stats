@@ -100,7 +100,7 @@ final class YearPeriodNavigationTests: XCTestCase {
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
         first.chooseHomeYear(try XCTUnwrap(first.dateMenu.menu?.item(withTag: 2023)))
         XCTAssertEqual(first.dateMenu.item(at: 0)?.title, "2023")
-        XCTAssertTrue(first.navigation.button(for: .years)?.isHidden == true)
+        XCTAssertFalse(try XCTUnwrap(first.navigation.button(for: .years)).isHidden)
         let calendar = try XCTUnwrap(first.dateMenu.menu?.item(withTitle: "Browse Calendar…"))
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(calendar.action), to: calendar.target, from: calendar))
         XCTAssertEqual(first.currentSection, .years)
@@ -116,8 +116,8 @@ final class YearPeriodNavigationTests: XCTestCase {
         second.resetView()
         second.navigation.select(.years)
         second.navigation.select(.overview)
-        XCTAssertNil(second.store.period)
-        XCTAssertEqual(second.store.selectedRange, .days30)
+        XCTAssertEqual(second.store.period?.startYear, 2023)
+        XCTAssertEqual(second.store.selectedRange, .allTime)
     }
 
     @MainActor
@@ -160,19 +160,17 @@ final class YearPeriodNavigationTests: XCTestCase {
         let (controller, window, content, dir) = try makeController()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
 
-        controller.setRange(.allTime)
-        XCTAssertEqual(controller.store.snapshot.chartGranularity, .year)
-        let yearIdx = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023" })
-        controller.barChartView.onSelectBucket?(yearIdx)
+        // The legacy drill chart lives in Calendar; 2023 shows monthly buckets.
+        controller.navigation.select(.years, preferredYear: 2023)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .years)
         XCTAssertEqual(controller.store.period?.title, "2023")
-        let back = try periodBackButton(in: content)
-        XCTAssertFalse(back.isHidden)
-        XCTAssertEqual(back.title, "← All time")
-        XCTAssertEqual(back.accessibilityLabel(), "Back to all time")
-
+        XCTAssertEqual(controller.store.snapshot.chartGranularity, .month)
         let monthIdx = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023-02" })
         controller.barChartView.onSelectBucket?(monthIdx)
         XCTAssertEqual(controller.store.period?.title, "Feb 2023")
+        let back = try periodBackButton(in: content)
+        XCTAssertFalse(back.isHidden)
         XCTAssertEqual(back.title, "← 2023")
         XCTAssertEqual(back.accessibilityLabel(), "Back to 2023")
         XCTAssertTrue(controller.selectDay("2023-02-15"))
@@ -186,25 +184,18 @@ final class YearPeriodNavigationTests: XCTestCase {
 
         window.keyDown(with: escape)
         XCTAssertEqual(controller.store.period?.title, "2023")
-        XCTAssertEqual(back.title, "← All time")
-        XCTAssertFalse(back.isHidden)
-
-        window.keyDown(with: escape)
-        XCTAssertNil(controller.store.period)
-        XCTAssertEqual(controller.store.snapshot.range, .allTime)
         XCTAssertTrue(back.isHidden)
 
         // The back button follows the same day -> month -> year sequence.
-        controller.barChartView.onSelectBucket?(yearIdx)
-        let reDrilledMonth = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023-02" })
-        controller.barChartView.onSelectBucket?(reDrilledMonth)
+        controller.barChartView.onSelectBucket?(monthIdx)
+        XCTAssertEqual(controller.store.period?.title, "Feb 2023")
         XCTAssertTrue(controller.selectDay("2023-02-15"))
         back.performClick(nil)
         XCTAssertNil(controller.selectedDayISO)
         XCTAssertEqual(controller.store.period?.title, "Feb 2023")
         back.performClick(nil)
         XCTAssertEqual(controller.store.period?.title, "2023")
-        XCTAssertFalse(back.isHidden)
+        XCTAssertTrue(back.isHidden)
     }
 
     @MainActor
@@ -288,8 +279,8 @@ final class YearPeriodNavigationTests: XCTestCase {
 
         controller.toggleArtist("Artist A")
         XCTAssertTrue(controller.selectDay("2024-03-15"))
-        controller.navigation.select(.replay)
-        XCTAssertEqual(controller.currentSection, .replay)
+        controller.navigation.select(.songs)
+        XCTAssertEqual(controller.currentSection, .songs)
 
         let escape = escapeEvent(window: window)
         window.keyDown(with: escape)
@@ -306,28 +297,27 @@ final class YearPeriodNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testOverviewCustomRangeAndArtistRestoreAfterYearDrillBack() throws {
-        let (controller, window, content, dir) = try makeController()
+    func testOverviewCustomRangeAndArtistRestoreAfterCalendarVisit() throws {
+        let (controller, window, _, dir) = try makeController()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
 
         controller.setCustomRange(days: 1200)
         controller.toggleArtist("Artist B")
         XCTAssertEqual(controller.store.snapshot.chartGranularity, .year)
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
-        let back = try periodBackButton(in: content)
-        let yearIdx = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023" })
-        controller.barChartView.onSelectBucket?(yearIdx)
+
+        // Visiting Calendar switches to a year period where Artist B has no time.
+        controller.navigation.select(.years, preferredYear: 2023)
         XCTAssertEqual(controller.store.period?.title, "2023")
         XCTAssertNil(controller.store.snapshot.selectedArtist)
-        XCTAssertFalse(back.isHidden)
 
-        back.performClick(nil)
+        // Returning Home restores the custom range and artist filter intact.
+        controller.navigation.select(.overview)
         XCTAssertNil(controller.store.period)
         XCTAssertEqual(controller.store.selectedRange, .custom)
         XCTAssertEqual(controller.store.customDayCount, 1200)
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
         XCTAssertEqual(controller.store.snapshot.totalMilliseconds, 300_000)
-        XCTAssertTrue(back.isHidden)
     }
 
     @MainActor
@@ -384,8 +374,12 @@ final class YearPeriodNavigationTests: XCTestCase {
         controller.barChartView.onSelectBucket?(monthIdx)
         XCTAssertEqual(controller.store.period?.title, "Feb 2023")
         controller.resetView()
-        XCTAssertNil(controller.store.period)
-        XCTAssertEqual(controller.store.selectedRange, .days30)
+        if let homeYear = controller.homeYear {
+            XCTAssertEqual(controller.store.period, homeYear)
+        } else {
+            XCTAssertNil(controller.store.period)
+        }
+        XCTAssertEqual(controller.store.selectedRange, .allTime)
         XCTAssertTrue(back.isHidden)
     }
 
@@ -397,8 +391,8 @@ final class YearPeriodNavigationTests: XCTestCase {
 
         // Escape pops priorSections instead of jumping directly to Overview.
         controller.navigation.select(.songs)
-        controller.navigation.select(.replay)
-        XCTAssertEqual(controller.currentSection, .replay)
+        controller.navigation.select(.library)
+        XCTAssertEqual(controller.currentSection, .library)
         XCTAssertTrue(controller.handleEscape())
         XCTAssertEqual(controller.currentSection, .songs)
         XCTAssertTrue(controller.handleEscape())
@@ -428,7 +422,7 @@ final class YearPeriodNavigationTests: XCTestCase {
 
     @MainActor
     func testBackToDiscardedSongsViewReplaysQuerySortAndSelectionWhenArchiveLoads() async throws {
-        let dir = try InsightTestSupport.makeDirectory(replay: false, insights: false)
+        let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let archive = SongTestSupport.archive()
         try SongTestSupport.write(archive, to: dir)
@@ -461,4 +455,31 @@ final class YearPeriodNavigationTests: XCTestCase {
         XCTAssertEqual(rebuilt.explorer.query, "track 00")
         XCTAssertEqual(rebuilt.explorer.selectedSongID, targetID)
     }
+    @MainActor
+    func testWIPSidebarItemsAreDimmedNonNavigableAndAdvertiseWIP() throws {
+        let (controller, window, content, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        content.layoutSubtreeIfNeeded()
+        let nav = controller.navigation
+        let wipItems: [(HistorySection, String)] = [
+            (.eras, "Timeline"), (.discovery, "Discovery"),
+            (.insights, "Insights"), (.replay, "Replay")
+        ]
+        for (section, title) in wipItems {
+            let button = try XCTUnwrap(nav.button(for: section), "Missing sidebar item \(title)")
+            XCTAssertEqual(button.section.title, title)
+            XCTAssertTrue(button.toolTip?.contains("WIP") == true, "\(title) should advertise WIP in its tooltip")
+            let caption = InsightTestSupport.allViews(button).compactMap { $0 as? NSTextField }
+                .first { $0.stringValue == title }
+            XCTAssertNotNil(caption, "\(title) should have a caption")
+            XCTAssertLessThan(caption?.textColor?.alphaComponent ?? 1, 0.6, "\(title) should be dimmed")
+
+            button.sendAction(button.action, to: button.target)
+            nav.select(section)
+            content.layoutSubtreeIfNeeded()
+            XCTAssertEqual(controller.currentSection, .overview, "\(title) must not navigate")
+            XCTAssertEqual(nav.currentSection, .overview)
+        }
+    }
+
 }

@@ -357,10 +357,6 @@ enum Theme {
         }
     }
 
-    static func replayGenreColor(for name: String) -> NSColor {
-        genreColor(for: name).mixed(with: .white, fraction: 0.34)
-    }
-
     static func topographyRamp(_ t: CGFloat, alpha: CGFloat = 1) -> NSColor {
         let clamped = max(0, min(1, t))
         var lower = topographyRampStops[0], upper = topographyRampStops[topographyRampStops.count - 1]

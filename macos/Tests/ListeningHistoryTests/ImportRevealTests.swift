@@ -7,7 +7,7 @@ final class ImportRevealTests: XCTestCase {
     @MainActor
     func testFreshImportStartsInLatestYearAndSwitchesScopes() throws {
         _ = NSApplication.shared
-        let dir = try InsightTestSupport.makeDirectory(replay: false, insights: false)
+        let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
         let latest = try XCTUnwrap(ListeningPeriod.years(in: store).last)

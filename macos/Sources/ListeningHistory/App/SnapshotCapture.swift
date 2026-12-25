@@ -227,10 +227,6 @@ enum SnapshotCapture {
 
         let sections: [(HistorySection, String)] = [
             (.years, "years"),
-            (.eras, "eras"),
-            (.insights, "insights"),
-            (.statistics, "statistics"),
-            (.discovery, "discovery"),
             (.library, "library")
         ]
         for (section, name) in sections {
@@ -249,18 +245,6 @@ enum SnapshotCapture {
             let file = dirURL.appendingPathComponent("\(namePrefix)songs-\(Int(size.width))x\(Int(size.height)).png")
             try autoreleasepool {
                 try renderView(content, controller: controller, scale: 2.0, to: file)
-            }
-        }
-
-        // Replay contained inside the sidebar pane at both breakpoints.
-        for size in [sizes[0], sizes[1]] {
-            try snap("replay", at: size, section: .replay)
-            (controller.replayView as? ReplayView)?.finishAnimations()
-            content.layoutSubtreeIfNeeded()
-            content.displayIfNeeded()
-            let replayFile = dirURL.appendingPathComponent("\(namePrefix)replay-\(Int(size.width))x\(Int(size.height)).png")
-            try autoreleasepool {
-                try renderView(content, controller: controller, scale: 2.0, to: replayFile)
             }
         }
 

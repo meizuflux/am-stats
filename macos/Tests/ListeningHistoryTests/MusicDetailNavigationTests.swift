@@ -828,10 +828,10 @@ final class MusicDetailNavigationTests: XCTestCase {
                     XCTAssertEqual(view.songPageView.summaryLabel.textColor, Theme.textSecondary)
                     XCTAssertEqual(view.songPageView.notesLabel.textColor, Theme.textTertiary)
                 } else {
-                    XCTAssertEqual(view.entityPageView.titleLabel.textColor, InsightPalette.graphite)
-                    XCTAssertEqual(view.entityPageView.subtitleLabel.textColor, InsightPalette.secondary)
-                    XCTAssertEqual(view.entityPageView.notesLabel.textColor, InsightPalette.tertiary)
-                    XCTAssertEqual(view.entityPageView.eyebrowLabel.textColor, InsightPalette.tertiary)
+                    XCTAssertEqual(view.entityPageView.titleLabel.textColor, Theme.textPrimary)
+                    XCTAssertEqual(view.entityPageView.subtitleLabel.textColor, Theme.textSecondary)
+                    XCTAssertEqual(view.entityPageView.notesLabel.textColor, Theme.textTertiary)
+                    XCTAssertEqual(view.entityPageView.eyebrowLabel.textColor, Theme.textTertiary)
                 }
                 XCTAssertLessThanOrEqual(view.contentStack.frame.width, 980)
                 XCTAssertGreaterThan(view.scrollView.frame.width, 100)
@@ -950,6 +950,10 @@ final class MusicDetailNavigationTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertEqual(behaviorSection.behaviorArchive?.songs.map(\.id), ["s1"])
+        let monthlyView = view.songPageView.monthlyTableView
+        XCTAssertTrue(monthlyView.showsChart)
+        monthlyView.viewToggleButton.performClick(nil)
+        XCTAssertFalse(monthlyView.showsChart)
         view.layoutSubtreeIfNeeded()
         let twoMonthHeight = view.songPageView.recordContentView.frame.height
         XCTAssertGreaterThan(twoMonthHeight, 0)
@@ -957,9 +961,12 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertFalse(view.songPageView.hasAmbiguousLayout)
 
         view.show(index: index, route: .song(id: "s2", title: nil, artist: nil), canGoBack: true)
+        XCTAssertTrue(monthlyView.showsChart)
+        monthlyView.viewToggleButton.performClick(nil)
         view.layoutSubtreeIfNeeded()
         let tenMonthHeight = view.songPageView.recordContentView.frame.height
         view.show(index: index, route: .song(id: "s3", title: nil, artist: nil), canGoBack: true)
+        monthlyView.viewToggleButton.performClick(nil)
         view.layoutSubtreeIfNeeded()
         let twelveMonthHeight = view.songPageView.recordContentView.frame.height
         XCTAssertGreaterThan(tenMonthHeight, twoMonthHeight)

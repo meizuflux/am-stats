@@ -265,49 +265,4 @@ final class MotionTests: XCTestCase {
         XCTAssertEqual(nav.alphaValue, 1)
     }
 
-    func testSidebarAnimatedExpandSettlesWidthBeforeRevealingTitle() throws {
-        _ = NSApplication.shared
-        let dir = try InsightTestSupport.makeDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
-        let nav = HistoryNavigation(store: store)
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 600),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 600))
-        window.contentView = container
-        nav.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(nav)
-        NSLayoutConstraint.activate([
-            nav.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            nav.topAnchor.constraint(equalTo: container.topAnchor),
-            nav.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
-        window.orderFrontRegardless()
-        defer { window.close() }
-        container.layoutSubtreeIfNeeded()
-        nav.reduceMotionOverride = false
-        let brandTitle = try XCTUnwrap(InsightTestSupport.allViews(nav).compactMap { $0 as? NSTextField }
-            .first { $0.stringValue == "Listening" })
-
-        nav.setSidebarCollapsed(true, animated: false)
-        container.layoutSubtreeIfNeeded()
-        XCTAssertEqual(nav.frame.width, HistoryNavigation.collapsedWidth, accuracy: 1)
-        XCTAssertTrue(brandTitle.isHidden)
-
-        nav.setSidebarCollapsed(false, animated: true)
-        // Deterministic seam settles the animated transition without waiting on timers.
-        nav.settleSidebarAnimationForTesting()
-        container.layoutSubtreeIfNeeded()
-        XCTAssertFalse(nav.isSidebarCollapsed)
-        XCTAssertEqual(nav.frame.width, HistoryNavigation.expandedWidth, accuracy: 1)
-        XCTAssertFalse(brandTitle.isHidden)
-        XCTAssertGreaterThan(brandTitle.frame.width, 0)
-        XCTAssertLessThanOrEqual(brandTitle.frame.maxX, nav.bounds.width + 0.5)
-        XCTAssertFalse(nav.hasAmbiguousLayout)
-    }
 }

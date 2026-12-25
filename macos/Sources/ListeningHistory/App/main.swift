@@ -559,6 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if menuItem.action == #selector(navigateToSection(_:)) {
             guard let controller = windowController,
                   let section = HistorySection(rawValue: menuItem.tag),
+                  !section.isWorkInProgress,
                   let button = controller.navigation.button(for: section) else {
                 return false
             }
@@ -623,6 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func navigateToSection(_ sender: NSMenuItem) {
         guard let controller = windowController,
               let section = HistorySection(rawValue: sender.tag),
+              !section.isWorkInProgress,
               let button = controller.navigation.button(for: section),
               button.isEnabled else { return }
         controller.navigation.select(section)

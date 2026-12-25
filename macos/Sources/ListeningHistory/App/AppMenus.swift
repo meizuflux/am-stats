@@ -232,11 +232,15 @@ enum MainMenuBuilder {
             let item = makeItem(
                 spec.section.title,
                 action: #selector(AppDelegate.navigateToSection(_:)),
-                key: spec.keyEquivalent,
+                key: spec.section.isWorkInProgress ? "" : spec.keyEquivalent,
                 modifiers: shiftCommand,
                 target: target
             )
             item.tag = spec.section.rawValue
+            if spec.section.isWorkInProgress {
+                item.isEnabled = false
+                item.toolTip = "WIP"
+            }
             goMenu.addItem(item)
         }
         goMenu.addItem(.separator())
@@ -244,11 +248,15 @@ enum MainMenuBuilder {
             let item = makeItem(
                 spec.section.title,
                 action: #selector(AppDelegate.navigateToSection(_:)),
-                key: spec.keyEquivalent,
+                key: spec.section.isWorkInProgress ? "" : spec.keyEquivalent,
                 modifiers: shiftCommand,
                 target: target
             )
             item.tag = spec.section.rawValue
+            if spec.section.isWorkInProgress {
+                item.isEnabled = false
+                item.toolTip = "WIP"
+            }
             goMenu.addItem(item)
         }
         goMenuItem.submenu = goMenu

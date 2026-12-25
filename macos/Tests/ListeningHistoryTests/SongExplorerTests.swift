@@ -286,10 +286,6 @@ final class SongExplorerViewTests: XCTestCase {
 
     @MainActor
     func testSearchableBeyondTop100InOwnSongsDestination() throws {
-        let statistics = StatisticsView(archive: StatisticsTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
-        statistics.setSearchQuery("track 149")
-        XCTAssertTrue(statistics.displayedSongs.isEmpty)
-
         let view = SongsView(archive: SongTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
         defer { window.close() }
@@ -400,7 +396,7 @@ final class SongExplorerViewTests: XCTestCase {
     @MainActor
     func testSongsSectionNavigationUsesDedicatedViewAndCachesIt() async throws {
         _ = NSApplication.shared
-        let dir = try InsightTestSupport.makeDirectory(replay: false)
+        let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         try SongTestSupport.write(SongTestSupport.archive(), to: dir)
         let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
@@ -416,7 +412,6 @@ final class SongExplorerViewTests: XCTestCase {
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .songs)
         XCTAssertEqual(nav.currentSection, .songs)
-        XCTAssertNil(controller.statisticsView)
         let songsView = try XCTUnwrap(controller.songsView)
         XCTAssertFalse(songsView.scrollView.isHidden)
         let deadline = Date().addingTimeInterval(3)
@@ -426,7 +421,7 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertEqual(songsView.explorer.displayedSongs.count, 150)
         XCTAssertFalse(songsView.hasAmbiguousLayout)
 
-        nav.select(.statistics)
+        nav.select(.overview)
         content.layoutSubtreeIfNeeded()
         XCTAssertTrue(songsView.scrollView.isHidden || songsView.superview?.isHidden == true)
         nav.select(.songs)

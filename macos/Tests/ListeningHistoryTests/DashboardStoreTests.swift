@@ -462,7 +462,8 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(s.chartBuckets.last?.tooltipLabel, "Fri, Mar 15, 2024")
         XCTAssertEqual(s.chartBuckets.last?.milliseconds, 3_080_000)
         XCTAssertEqual(s.chartBuckets.last?.minutes, 51)
-        XCTAssertEqual(s.chartBuckets.last?.topArtist, "Unassigned artist")
+        // Top artist excludes the unassigned bucket, which is surfaced separately.
+        XCTAssertEqual(s.chartBuckets.last?.topArtist, "Artist 03")
         XCTAssertEqual(s.chartBuckets.last?.artistCount, 3)
         XCTAssertEqual(s.chartBuckets.last?.hasUnknownArtist, true)
         XCTAssertEqual(s.chartAverageMinutes, (7_409_000.0 / 60_000.0) / 91.0, accuracy: 1e-12)

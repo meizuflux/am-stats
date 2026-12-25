@@ -211,7 +211,7 @@ final class StatisticsSongCacheTests: XCTestCase {
         XCTAssertNotEqual(secondData.archive.songs.first?.title, first.archive.songs.first?.title)
     }
 
-    // MARK: - Statistics cache and views
+    // MARK: - Statistics cache
 
     private func syntheticStatistics(periods: Int = 6, ranks: Int = 100) -> StatisticsArchive {
         let periodCount = min(12, max(1, periods))
@@ -237,66 +237,6 @@ final class StatisticsSongCacheTests: XCTestCase {
             ))
         }
         return StatisticsArchive(schemaVersion: 1, through: "2024-12-31", periods: periodList)
-    }
-
-    @MainActor
-    func testStatisticsViewReusesSortedRankingsAndRowViewsAcrossInteractions() throws {
-        let archive = syntheticStatistics(periods: 5, ranks: 100)
-        let view = StatisticsView(archive: archive, sourcePath: "/tmp/dashboard.json")
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
-        defer { window.close() }
-        window.contentView?.layoutSubtreeIfNeeded()
-
-        // Progressive disclosure starts collapsed at top 20 per card; expanding shows all 100.
-        XCTAssertEqual(view.artistsCard.rows.count, 20)
-        XCTAssertEqual(view.songsCard.rows.count, 20)
-        view.setArtistsExpanded(true)
-        view.setSongsExpanded(true)
-        XCTAssertEqual(view.artistsCard.rows.count, 100)
-        XCTAssertEqual(view.songsCard.rows.count, 100)
-        XCTAssertLessThanOrEqual(view.artistsCard.rowViewCreationCount, 100)
-        let firstArtistRow = view.artistsCard.rows[0]
-        let firstSongRow = view.songsCard.rows[0]
-        var seenRows = Set<ObjectIdentifier>()
-
-        for periodKey in view.periodKeys {
-            view.selectPeriod(key: periodKey)
-            view.setArtistsExpanded(true)
-            view.setSongsExpanded(true)
-            for sort in StatisticsSort.allCases {
-                view.setSort(sort)
-                for query in ["", "same", "song 0", "café", "artist 1"] {
-                    view.setSearchQuery(query)
-                    let period = try XCTUnwrap(view.periods.first { $0.key == periodKey })
-                    let expectedArtists = StatisticsPresentation.sort(period.artists, by: sort)
-                        .filter { query.isEmpty || $0.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil }
-                    let expectedSongs = StatisticsPresentation.sort(period.songs, by: sort)
-                        .filter { query.isEmpty || $0.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil }
-                    XCTAssertEqual(view.displayedArtists.map(\.name), expectedArtists.map(\.name), "period=\(periodKey) sort=\(sort) query=\(query)")
-                    XCTAssertEqual(view.displayedSongs.map(\.name), expectedSongs.map(\.name), "period=\(periodKey) sort=\(sort) query=\(query)")
-                    XCTAssertEqual(view.artistsCard.rows.count, expectedArtists.count)
-                    XCTAssertEqual(view.songsCard.rows.count, expectedSongs.count)
-                    for row in view.artistsCard.rows { seenRows.insert(ObjectIdentifier(row)) }
-                    for row in view.songsCard.rows { seenRows.insert(ObjectIdentifier(row)) }
-                    XCTAssertLessThanOrEqual(view.artistsCard.rows.count + view.artistsCard.pooledRowCount, 100)
-                    XCTAssertLessThanOrEqual(view.songsCard.rows.count + view.songsCard.pooledRowCount, 100)
-                    XCTAssertLessThanOrEqual(view.artistsCard.rowViewCreationCount, 100)
-                    XCTAssertLessThanOrEqual(view.songsCard.rowViewCreationCount, 100)
-                }
-            }
-        }
-        view.clearSearch()
-        view.setSort(.plays)
-        view.selectPeriod(key: "all")
-        view.setArtistsExpanded(true)
-        view.setSongsExpanded(true)
-        XCTAssertTrue(view.artistsCard.rows.contains { $0 === firstArtistRow }, "existing row views should be reused in place")
-        XCTAssertTrue(view.songsCard.rows.contains { $0 === firstSongRow }, "existing row views should be reused in place")
-        XCTAssertLessThanOrEqual(seenRows.count, 200, "at most 100 row views per card")
-        XCTAssertGreaterThan(view.cachedRankingPeriodCount, 0)
-        XCTAssertLessThanOrEqual(view.cachedRankingPeriodCount, view.periods.count)
-        XCTAssertEqual(view.artistsCard.rowViewCreationCount, 100)
-        XCTAssertEqual(view.songsCard.rowViewCreationCount, 100)
     }
 
     func testStatisticsCacheColdWarmParityAtomicInvalidationCorruptMissingAndBounded() async throws {

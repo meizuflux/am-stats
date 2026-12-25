@@ -163,8 +163,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var isRestoringSession = false
     var lastWindowFrameSave = Date.distantPast
     /// Overview's own range and artist filter survive switching into Explore
-    /// sections (Insights, Replay, Statistics, Discovery) and period contexts
-    /// (Years / Listening eras). Only an explicit Reset / ⌘0 clears them.
+    /// sections and period contexts (Years). Only an explicit Reset / ⌘0 clears them.
     var periodNavigation = PeriodNavigationState()
     let homeHeaderView = HomeHeaderView()
     let homeMetricsRow = HomeMetricsRow(frame: .zero)
@@ -311,35 +310,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var pendingSongsAction: MusicSongsAction?
     var pendingSongsVisitRestore: SongsVisitRestore?
 
-    // Background preloads so opening Statistics or clicking a day never blocks UI.
+    // Background preloads so opening Songs or clicking a day never blocks UI.
     var dayArchiveLoadTask: Task<Void, Never>?
     var dayDetailLoadGeneration = 0
     var usesSynchronousDayArchive = false
     var usesSynchronousStatisticsCapture = false
     var statisticsPreloadTask: Task<Void, Never>?
     let sectionLoader = DashboardSectionLoader()
-    enum DiscoveryLoadState: Equatable {
-        case idle
-        case loading
-        case loaded
-        case unavailable
-    }
-
-    var sectionPreloadTask: Task<Void, Never>?
-    var sectionPreloadGeneration: UInt64 = 0
-    var loadingSections: Set<HistorySection> = []
-    var sectionLoadTasks: [HistorySection: Task<Void, Never>] = [:]
-    var sectionLoadGenerations: [HistorySection: UInt64] = [:]
-    var pendingFocusSection: HistorySection?
-    weak var pendingFocusBaseline: NSResponder?
-    var pendingFocusGeneration: UInt64 = 0
-    var pendingFocusSourcePath: String?
-    var insightsNeedsRetry = false
-    var discoveryLoadTask: Task<Void, Never>?
-    var discoveryLoadGeneration: UInt64 = 0
-    var discoveryLoadState: DiscoveryLoadState = .idle
-    var isDiscoveryLoading: Bool { discoveryLoadState == .loading }
-    var isDiscoveryUnavailable: Bool { discoveryLoadState == .unavailable }
     var artistsLoadTask: Task<Void, Never>?
     var albumsLoadTask: Task<Void, Never>?
     var artistsLoadGeneration = 0
@@ -349,13 +326,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var artworkCatalogTask: Task<Void, Never>?
 
     var currentSection: HistorySection = .overview
-    var erasView: ListeningErasView?
-    var insightsView: InsightsView?
-    var replayView: NSView?
-    var activeReplayInitialPeriod: String?
-    var statisticsView: StatisticsView?
     var songsView: SongsView?
-    var discoveryView: DiscoveryView?
     var libraryView: LibraryInsightsView?
     var artistsView: ArtistsBrowseView?
     var albumsView: AlbumsBrowseView?
@@ -368,18 +339,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var mainAreaTrailingToInspector: NSLayoutConstraint?
     static let musicInspectorWidth: CGFloat = 360
     static let musicInspectorDockMinWidth: CGFloat = 760
-    var erasHost: NSView?
-    var insightsHost: NSView?
-    var replayHost: NSView?
-    var statisticsHost: NSView?
     var songsHost: NSView?
-    var discoveryHost: NSView?
     var libraryHost: NSView?
     var artistsHost: NSView?
     var albumsHost: NSView?
     var sectionHostConstraints: [ObjectIdentifier: [NSLayoutConstraint]] = [:]
     var dashboardConstraints: [NSLayoutConstraint] = []
-    var pendingReplayPeriod: String?
 
     private(set) lazy var navigation = HistoryNavigation(store: store)
     let scrollView = NSScrollView()
@@ -575,13 +540,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
         }
-        if let section = state.resolvedSection, section != .overview {
+        if let section = state.resolvedSection, section != .overview, !section.isWorkInProgress {
             let available: Bool
             switch section {
             case .years:
                 available = !ListeningPeriod.years(in: store).isEmpty
-            case .eras:
-                available = !ListeningPeriod.eras(in: store).isEmpty
             default:
                 available = true
             }
@@ -710,20 +673,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         if genreNoteBox.layer != nil {
             genreNoteBox.setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
         }
-        if replayHost?.layer != nil {
-            replayHost?.setLayerBackground(Theme.ink)
-        }
         rangeControl.refreshAppearance()
         navigation.refreshAppearance()
         unifiedTopBar?.refreshAppearance()
         barChartView.refreshAppearance()
         donutChartView.refreshAppearance()
         dayDetailView.refreshAppearance()
-        erasView?.refreshAppearance()
-        insightsView?.refreshAppearance()
-        statisticsView?.refreshAppearance()
         songsView?.refreshAppearance()
-        discoveryView?.refreshAppearance()
         artistsView?.refreshAppearance()
         albumsView?.refreshAppearance()
         musicDetailCoordinator.refreshAppearance()
@@ -737,9 +693,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     deinit {
         topographyLoadTask?.cancel()
         dayArchiveLoadTask?.cancel()
-        sectionPreloadTask?.cancel()
-        sectionLoadTasks.values.forEach { $0.cancel() }
-        discoveryLoadTask?.cancel()
         statisticsPreloadTask?.cancel()
         artworkCatalogTask?.cancel()
         artistsLoadTask?.cancel()
@@ -1093,17 +1046,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let artistsSort: Int?
         let albumsQuery: String?
         let albumsSort: Int?
-        let erasSelectedIndex: Int?
-        let erasScrollY: CGFloat?
-        let insightsPeriodKey: String?
-        let insightsFilter: String?
-        let insightsScrollY: CGFloat?
-        let statisticsPeriodKey: String?
-        let statisticsScrollY: CGFloat?
-        let replayPeriodKey: String?
-        let discoveryQuery: String?
-        let discoverySeedID: String?
-        let discoveryScrollY: CGFloat?
         let libraryScrollY: CGFloat?
         let music: MusicDetailCoordinator.Location
     }
@@ -1125,17 +1067,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                      artistsSort: artistsView?.store.sortIndex,
                      albumsQuery: albumsView?.store.query,
                      albumsSort: albumsView?.store.sortIndex,
-                     erasSelectedIndex: erasView?.selectedIndex,
-                     erasScrollY: erasView?.scrollView.contentView.bounds.origin.y,
-                     insightsPeriodKey: insightsView?.selectedPeriodKey,
-                     insightsFilter: insightsView?.selectedKindFilter,
-                     insightsScrollY: insightsView?.scrollView.contentView.bounds.origin.y,
-                     statisticsPeriodKey: statisticsView?.selectedPeriodKey,
-                     statisticsScrollY: statisticsView?.scrollView.contentView.bounds.origin.y,
-                     replayPeriodKey: (replayView as? ReplayView)?.selectedPeriodKey,
-                     discoveryQuery: discoveryView?.searchField.stringValue,
-                     discoverySeedID: discoveryView?.selectedSeedID,
-                     discoveryScrollY: discoveryView?.scrollView.contentView.bounds.origin.y,
                      libraryScrollY: libraryView?.scrollView.contentView.bounds.origin.y,
                      music: musicDetailCoordinator.location)
     }
@@ -1209,36 +1140,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         } else if target.section == .albums, let albums = albumsView {
             if let sort = target.albumsSort { albums.store.setSort(sort) }
             if let query = target.albumsQuery { albums.store.setQuery(query) }
-        } else if target.section == .eras, let eras = erasView {
-            if let index = target.erasSelectedIndex {
-                eras.selectEra(at: index, animated: false, notify: false)
-            }
-            restoreVerticalScroll(eras.scrollView, y: target.erasScrollY)
-        } else if target.section == .insights, let insights = insightsView {
-            if let periodKey = target.insightsPeriodKey {
-                insights.selectPeriod(key: periodKey)
-            }
-            if insights.selectedKindFilter != target.insightsFilter {
-                insights.setKindFilter(target.insightsFilter)
-            }
-            restoreVerticalScroll(insights.scrollView, y: target.insightsScrollY)
-        } else if target.section == .statistics, let stats = statisticsView {
-            if let periodKey = target.statisticsPeriodKey {
-                stats.selectPeriod(key: periodKey)
-            }
-            restoreVerticalScroll(stats.scrollView, y: target.statisticsScrollY)
-        } else if target.section == .replay, let replay = replayView as? ReplayView {
-            if let periodKey = target.replayPeriodKey, !periodKey.isEmpty {
-                replay.selectPeriod(periodKey, animated: false)
-            }
-        } else if target.section == .discovery, let discovery = discoveryView {
-            if let query = target.discoveryQuery {
-                discovery.setSearchQuery(query)
-            }
-            if let seedID = target.discoverySeedID, discovery.selectedSeedID != seedID {
-                discovery.selectSeed(id: seedID)
-            }
-            restoreVerticalScroll(discovery.scrollView, y: target.discoveryScrollY)
         } else if target.section == .library, let library = libraryView {
             restoreVerticalScroll(library.scrollView, y: target.libraryScrollY)
         }
@@ -1420,44 +1321,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     /// Makes all section loaders synchronous so headless screenshot captures are deterministic.
     func prepareForScreenshotCapture() {
-        sectionPreloadTask?.cancel()
-        sectionPreloadTask = nil
-        sectionPreloadGeneration &+= 1
-        cancelSectionLoads()
-        discoveryLoadTask?.cancel()
-        discoveryLoadTask = nil
-        discoveryLoadGeneration &+= 1
-        sectionLoader.cancelDiscoveryLoad()
-        discoveryLoadState = .idle
         statisticsPreloadTask?.cancel()
         statisticsPreloadTask = nil
         usesSynchronousDayArchive = true
         usesSynchronousStatisticsCapture = true
         sectionLoader.resetPreloadedStatisticsAndSongs()
-        sectionLoader.invalidateErasAndReplay()
-        // Drop cached Eras/Insights/Replay state and detach their views so
-        // invalidated in-flight loads cannot remount stale content.
-        erasView = nil
-        insightsView = nil
-        insightsNeedsRetry = false
-        replayView = nil
-        activeReplayInitialPeriod = nil
-        pendingReplayPeriod = nil
-        for host in [erasHost, insightsHost, replayHost] {
-            if let host, let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
-                NSLayoutConstraint.deactivate(constraints)
-            }
-            for view in host?.subviews ?? [] { view.removeFromSuperview() }
-        }
         // Rebuild lazily loaded views so they pick up synchronous archives.
-        if let stats = statisticsView {
-            if let host = statisticsHost,
-               let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
-                NSLayoutConstraint.deactivate(constraints)
-            }
-            stats.removeFromSuperview()
-            statisticsView = nil
-        }
         if let songs = songsView {
             if let host = songsHost,
                let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
@@ -1466,15 +1335,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             songs.removeFromSuperview()
             songsView = nil
         }
-        if let discovery = discoveryView {
-            if let host = discoveryHost,
-               let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
-                NSLayoutConstraint.deactivate(constraints)
-            }
-            discovery.removeFromSuperview()
-            discoveryView = nil
-        }
-        for view in discoveryHost?.subviews ?? [] { view.removeFromSuperview() }
         dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
         isDayArchiveLoading = false
     }
@@ -1617,9 +1477,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func appSettingsDidChange(_ notification: Notification) {
         guard let changed = notification.object as? AppSettings, changed === AppSettings.shared else { return }
-        if let replay = replayView as? ReplayView {
-            replay.reduceMotionOverride = changed.replayReduceMotionOverride
-        }
         let range = changed.defaultRange
         guard store.selectedRange != range || store.period != nil else { return }
         if currentSection == .overview || currentSection == .years {
@@ -1755,12 +1612,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             clip.setBoundsOrigin(NSPoint(x: 0, y: scrollY))
             songs.scrollView.reflectScrolledClipView(clip)
         }
-    }
-
-    /// Opens Replay at a matching archive period, replacing the Replay view.
-    func openReplay(period: String? = nil) {
-        pendingReplayPeriod = period
-        navigation.select(.replay)
     }
 
     /// Forces synchronous GPU draw frames for verification screenshots.

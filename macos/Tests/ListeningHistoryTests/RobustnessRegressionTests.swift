@@ -32,11 +32,6 @@ final class RobustnessRegressionTests: XCTestCase {
         return try encoder.encode(value)
     }
 
-    @MainActor
-    private func allSubviews(_ root: NSView) -> [NSView] {
-        root.subviews + root.subviews.flatMap { allSubviews($0) }
-    }
-
     // MARK: - P0-1 Dashboard Int64 overflow
 
     func testDashboardOverflowRejectedWithCleanErrorAndSingleMaxRowLoads() throws {
@@ -279,118 +274,6 @@ final class RobustnessRegressionTests: XCTestCase {
 
     // MARK: - P2-2 Sibling validation
 
-    private func validReplayPeriod(
-        milliseconds: Int64 = 1000,
-        plays: Int = 1,
-        skips: Int = 0,
-        activeDays: Int = 1,
-        artistCount: Int = 1,
-        songCount: Int = 1,
-        streakDays: Int = 1,
-        artistMilliseconds: Int64 = 500,
-        artistPlays: Int? = 1,
-        dailyMilliseconds: Int64 = 1000,
-        dailyPlays: Int = 1,
-        genreMilliseconds: Int64 = 200,
-        lastDay: String = "2024-03-15"
-    ) -> ReplayPeriod {
-        ReplayPeriod(
-            key: "2024-03",
-            firstDay: "2024-03-01",
-            lastDay: lastDay,
-            partial: true,
-            milliseconds: milliseconds,
-            plays: plays,
-            skips: skips,
-            activeDays: activeDays,
-            artistCount: artistCount,
-            songCount: songCount,
-            streakDays: streakDays,
-            streakStart: lastDay,
-            streakEnd: lastDay,
-            artists: [ReplayRank(name: "Artist", milliseconds: artistMilliseconds, plays: artistPlays)],
-            songs: [ReplayRank(name: "Song", milliseconds: 500, plays: 1)],
-            albums: [ReplayRank(name: "Album", milliseconds: 500, plays: nil)],
-            genres: [ReplayRank(name: "Genre", milliseconds: 200, plays: nil)],
-            daily: [ReplayDay(date: lastDay, milliseconds: dailyMilliseconds, plays: dailyPlays)],
-            genreMilliseconds: genreMilliseconds
-        )
-    }
-
-    func testReplayThroughCompatibilityAndNegativeCountersRejected() throws {
-        let dir = try makeTempDir("replay-validation")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dashboard = try writeDashboard(to: dir)
-        let replayURL = dir.appendingPathComponent("replay.json")
-
-        func writeReplay(_ archive: ReplayArchive) throws {
-            try encode(archive).write(to: replayURL, options: .atomic)
-        }
-
-        let valid = ReplayArchive(schemaVersion: 1, through: "2024-03-15", periods: [validReplayPeriod()])
-        try writeReplay(valid)
-        XCTAssertNotNil(ReplayArchive.load(beside: dashboard))
-
-        // Daily Tracks may end before the dashboard's Play Activity endDate.
-        let earlier = ReplayArchive(
-            schemaVersion: 1,
-            through: "2024-03-14",
-            periods: [validReplayPeriod(lastDay: "2024-03-14")]
-        )
-        try writeReplay(earlier)
-        XCTAssertNotNil(ReplayArchive.load(beside: dashboard))
-
-        // Future or malformed through dates remain incompatible.
-        try writeReplay(ReplayArchive(schemaVersion: 1, through: "2024-03-16", periods: [validReplayPeriod()]))
-        XCTAssertNil(ReplayArchive.load(beside: dashboard))
-        try writeReplay(ReplayArchive(schemaVersion: 1, through: "2024-02-30", periods: [validReplayPeriod()]))
-        XCTAssertNil(ReplayArchive.load(beside: dashboard))
-        try writeReplay(ReplayArchive(schemaVersion: 2, through: "2024-03-15", periods: [validReplayPeriod()]))
-        XCTAssertNil(ReplayArchive.load(beside: dashboard))
-
-        let invalidPeriods: [ReplayPeriod] = [
-            validReplayPeriod(milliseconds: -1),
-            validReplayPeriod(plays: -1),
-            validReplayPeriod(skips: -1),
-            validReplayPeriod(activeDays: -1),
-            validReplayPeriod(artistCount: -1),
-            validReplayPeriod(songCount: -1),
-            validReplayPeriod(streakDays: -1),
-            validReplayPeriod(artistMilliseconds: -1),
-            validReplayPeriod(artistPlays: -1),
-            validReplayPeriod(dailyMilliseconds: -1),
-            validReplayPeriod(dailyPlays: -1),
-            validReplayPeriod(genreMilliseconds: -1)
-        ]
-        for period in invalidPeriods {
-            try writeReplay(ReplayArchive(schemaVersion: 1, through: "2024-03-15", periods: [period]))
-            XCTAssertNil(ReplayArchive.load(beside: dashboard))
-        }
-
-        // Valid archive must still reject mismatched insights and accept matching ones.
-        try writeReplay(valid)
-        let insightsURL = dir.appendingPathComponent("insights.json")
-        let insight = ListeningInsight(
-            id: "i1", kind: "kind", period: "2024-03", title: "Title", detail: "Detail",
-            evidence: "Evidence", score: 0.5, comparison: nil
-        )
-        let matchingInsights = InsightArchive(schemaVersion: 1, through: "2024-03-15", insights: [insight])
-        try encode(matchingInsights).write(to: insightsURL, options: .atomic)
-        let loaded = try XCTUnwrap(ReplayArchive.load(beside: dashboard))
-        XCTAssertEqual(loaded.insights(beside: dashboard).map(\.id), ["i1"])
-
-        let mismatchedInsights = InsightArchive(schemaVersion: 1, through: "2024-03-14", insights: [insight])
-        try encode(mismatchedInsights).write(to: insightsURL, options: .atomic)
-        XCTAssertTrue(loaded.insights(beside: dashboard).isEmpty)
-
-        // Insights may share an earlier replay cutoff, but must stay aligned with replay.
-        try writeReplay(earlier)
-        let earlierInsights = InsightArchive(schemaVersion: 1, through: "2024-03-14", insights: [insight])
-        try encode(earlierInsights).write(to: insightsURL, options: .atomic)
-        let earlierLoaded = try XCTUnwrap(ReplayArchive.load(beside: dashboard))
-        XCTAssertEqual(earlierLoaded.insights(beside: dashboard).map(\.id), ["i1"])
-    }
-
     func testStatisticsThroughCompatibilityAndCachePrepared() async throws {
         let dir = try makeTempDir("stats-through")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -460,64 +343,6 @@ final class RobustnessRegressionTests: XCTestCase {
         XCTAssertNil(SongsArchive.load(beside: dashboard))
     }
 
-    func testDiscoveryControlCharactersAndErasNegativeOrInvalidNumbersRejected() throws {
-        func discovery(_ archive: DiscoveryArchive) -> DiscoveryArchive? {
-            DiscoveryArchive.normalized(archive)
-        }
-        let cleanNeighbor = DiscoveryNeighbor(id: "y", score: 0.5)
-        let trackWithNULID = DiscoveryArchive(schemaVersion: 1, tracks: [
-            DiscoveryTrack(id: "x\u{0}", title: "Song", artist: nil, neighbors: []),
-            DiscoveryTrack(id: "y", title: "Other", artist: nil, neighbors: [])
-        ])
-        XCTAssertNil(discovery(trackWithNULID))
-
-        for (id, title, artist, album, neighborID) in [
-            ("x", "Song\u{0}", nil as String?, nil as String?, "y"),
-            ("x", "Song", "Artist\u{0}", nil, "y"),
-            ("x", "Song", "Artist", "Album\nName", "y"),
-            ("x", "Song", "Artist", nil, "y\u{0}")
-        ] {
-            let archive = DiscoveryArchive(schemaVersion: 1, tracks: [
-                DiscoveryTrack(id: id, title: title, artist: artist, album: album, neighbors: [
-                    DiscoveryNeighbor(id: neighborID, score: 0.5)
-                ]),
-                DiscoveryTrack(id: "y", title: "Other", artist: nil, neighbors: [])
-            ])
-            XCTAssertNil(discovery(archive))
-        }
-        let valid = DiscoveryArchive(schemaVersion: 1, tracks: [
-            DiscoveryTrack(id: "x", title: "Song", artist: "Artist", neighbors: [cleanNeighbor]),
-            DiscoveryTrack(id: "y", title: "Other", artist: nil, neighbors: [])
-        ])
-        XCTAssertNotNil(discovery(valid))
-
-        let validEras = """
-        {"validation":{"actual_recorded_ms":1000},"primary":{"eras_compact":[
-          {"block_start_monday":"2024-03-01","start_monday":"2024-03-01","end_sunday":"2024-03-15",
-           "confidence":"high","supported_weeks":2,"plays":1,"duration_ms":1000}
-        ]}}
-        """
-        XCTAssertNotNil(ListeningErasReport.decode(Data(validEras.utf8)))
-
-        let invalidEras: [String] = [
-            validEras.replacingOccurrences(of: "\"supported_weeks\":2", with: "\"supported_weeks\":-1"),
-            validEras.replacingOccurrences(of: "\"plays\":1", with: "\"plays\":-1"),
-            validEras.replacingOccurrences(of: "\"duration_ms\":1000", with: "\"duration_ms\":-1"),
-            validEras.replacingOccurrences(of: "\"actual_recorded_ms\":1000", with: "\"actual_recorded_ms\":-1"),
-            validEras.replacingOccurrences(
-                of: "\"confidence\":\"high\"",
-                with: "\"confidence\":\"high\",\"uncertainty\":{\"metrics\":{\"effective_artists\":{\"low\":5.0,\"high\":1.0}}}"
-            ),
-            validEras.replacingOccurrences(
-                of: "\"confidence\":\"high\"",
-                with: "\"confidence\":\"high\",\"artist_concentration\":{\"top1_known_share\":-0.2}"
-            )
-        ]
-        for payload in invalidEras {
-            XCTAssertNil(ListeningErasReport.decode(Data(payload.utf8)), "Expected rejection for \(payload)")
-        }
-    }
-
     func testMissingAndCorruptSiblingsFallBackCleanly() throws {
         let dir = try makeTempDir("siblings-fallback")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -525,75 +350,35 @@ final class RobustnessRegressionTests: XCTestCase {
         let store = DashboardStore.load(path: dashboard)
         XCTAssertNil(store.loadError)
 
-        XCTAssertNil(ReplayArchive.load(beside: dashboard))
         XCTAssertNil(StatisticsArchive.load(beside: dashboard))
         XCTAssertNil(SongsArchive.load(beside: dashboard))
         XCTAssertNil(DayDetailArchive.load(beside: dashboard))
-        XCTAssertNil(DiscoveryArchive.load(beside: dashboard))
 
-        for name in ["replay.json", "statistics.json", "songs.json", "days.json", "discovery.json"] {
+        for name in ["statistics.json", "songs.json", "days.json"] {
             try write("{not json", to: dir.appendingPathComponent(name))
         }
-        XCTAssertNil(ReplayArchive.load(beside: dashboard))
         XCTAssertNil(StatisticsArchive.load(beside: dashboard))
         XCTAssertNil(SongsArchive.load(beside: dashboard))
         XCTAssertNil(DayDetailArchive.load(beside: dashboard))
-        XCTAssertNil(DiscoveryArchive.load(beside: dashboard))
     }
+
     @MainActor
     func testCorruptSiblingFilesUseUnreadableWordingInsteadOfNotFound() async throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let dashboard = dir.appendingPathComponent("dashboard.json")
-        for name in ["statistics.json", "discovery.json", "replay.json", "insights.json",
-                     "library_insights.json", "eras.json", "songs.json"] {
+        for name in ["library_insights.json", "songs.json"] {
             try Data("{not valid json".utf8).write(to: dir.appendingPathComponent(name))
         }
         let dashboardPath = dashboard.path
-
-        let statistics = StatisticsView(archive: nil, sourcePath: dashboardPath)
-        XCTAssertEqual(statistics.missingStateView?.titleText, "Statistics unavailable")
-        XCTAssertTrue(try XCTUnwrap(statistics.missingStateView).messageText.contains("could not be read"))
-
-        let discovery = DiscoveryView(snapshotPath: dashboardPath)
-        XCTAssertEqual(try XCTUnwrap(discovery.missingStateView).titleText, "Discovery unavailable")
-        XCTAssertTrue(try XCTUnwrap(discovery.missingStateView).messageText.contains("could not be read"))
-
-        let insights = InsightsView(archive: nil, insights: [], sourcePath: dashboardPath)
-        XCTAssertEqual(try XCTUnwrap(insights.missingStateView).titleText, "Replay archive could not be read")
-        XCTAssertTrue(try XCTUnwrap(insights.missingStateView).messageText.contains("could not be read"))
 
         let library = LibraryInsightsView(snapshotPath: dashboardPath)
         XCTAssertEqual(try XCTUnwrap(library.missingStateView).titleText, "Library insights unavailable")
         XCTAssertTrue(try XCTUnwrap(library.missingStateView).messageText.contains("could not be read"))
 
-        let eras = ListeningErasView(
-            report: ListeningErasReport(eras: [], gaps: [], suppressedBlocks: [],
-                                        observedWeeks: nil, supportedWeeks: nil, unsupportedWeeks: nil),
-            siblingUnreadable: true
-        )
-        XCTAssertTrue(eras.siblingUnreadable)
-        XCTAssertNotNil(eras.emptyStateCard.superview)
-        XCTAssertGreaterThan(eras.emptyStateCard.fittingSize.height, 40)
-
         let explorer = SongExplorerView(archive: nil, sourcePath: dashboardPath)
         XCTAssertEqual(explorer.emptyStateTitleLabel.stringValue, "Song history unavailable")
         XCTAssertTrue(explorer.emptyStateMessageLabel.stringValue.contains("could not be read"))
-
-        // Controller replay section picks up the corrupt replay.json wording.
-        let store = DashboardStore.load(path: dashboardPath)
-        let controller = DashboardWindowController(store: store)
-        let window = try XCTUnwrap(controller.window)
-        defer { window.close() }
-        controller.navigation.select(.replay)
-        let content = try XCTUnwrap(window.contentView)
-        content.layoutSubtreeIfNeeded()
-        let replaySettled = await InsightTestSupport.waitUntil { !controller.loadingSections.contains(.replay) }
-        XCTAssertTrue(replaySettled, "Replay missing state did not become ready before timeout")
-        content.layoutSubtreeIfNeeded()
-        let replayMissing = try XCTUnwrap(allSubviews(content).compactMap { $0 as? InsightMissingStateView }.first)
-        XCTAssertEqual(replayMissing.titleText, "Replay archive could not be read")
-        XCTAssertTrue(replayMissing.messageText.contains("could not be read"))
     }
 }

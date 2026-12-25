@@ -37,7 +37,7 @@ final class SessionStateTests: XCTestCase {
 
         let state = SessionState(
             windowFrame: SessionState.Frame(x: 140, y: 120, width: 1040, height: 720),
-            section: HistorySection.statistics.rawValue,
+            section: HistorySection.songs.rawValue,
             sidebarCollapsed: true,
             overviewRange: TimeRange.days90.rawValue,
             overviewPeriod: SessionState.Period(kind: "year", lowerDay: 100, upperDay: 200)
@@ -46,7 +46,7 @@ final class SessionStateTests: XCTestCase {
 
         let reloaded = SessionStateStore(defaults: defaults).load()
         XCTAssertEqual(reloaded, state)
-        XCTAssertEqual(reloaded?.resolvedSection, .statistics)
+        XCTAssertEqual(reloaded?.resolvedSection, .songs)
         XCTAssertEqual(reloaded?.resolvedRange, .days90)
 
         store.clear()
@@ -195,14 +195,14 @@ final class SessionStateTests: XCTestCase {
         )
         defer { first.window?.close() }
         first.setRange(.days90)
-        first.navigation.select(.statistics)
+        first.navigation.select(.songs)
         first.navigation.toggleSidebar(animated: false)
         let requestedFrame = NSRect(x: 120, y: 120, width: 1000, height: 700)
         first.window?.setFrame(requestedFrame, display: false)
         first.saveSessionState()
 
         let persisted = try XCTUnwrap(sessionStore.load())
-        XCTAssertEqual(persisted.section, HistorySection.statistics.rawValue)
+        XCTAssertEqual(persisted.section, HistorySection.songs.rawValue)
         XCTAssertEqual(persisted.overviewRange, TimeRange.days90.rawValue)
         XCTAssertEqual(persisted.sidebarCollapsed, true)
         XCTAssertEqual(persisted.windowFrame, SessionState.Frame(rect: requestedFrame))
@@ -220,7 +220,7 @@ final class SessionStateTests: XCTestCase {
         )
         defer { second.window?.close() }
 
-        XCTAssertEqual(second.currentSection, .statistics)
+        XCTAssertEqual(second.currentSection, .songs)
         XCTAssertEqual(second.store.selectedRange, .days90)
         XCTAssertTrue(second.navigation.isSidebarCollapsed)
         let expectedFrame = SessionFrameClamp.resolve(
@@ -314,7 +314,7 @@ final class SessionStateTests: XCTestCase {
     }
 
     @MainActor
-    func testRestoringMissingReplayAndNoDashboardStateDoesNotCrash() throws {
+    func testRestoringWIPSectionFallsBackAndNoDashboardStateDoesNotOverwrite() throws {
         _ = NSApplication.shared
         let dir = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -326,18 +326,18 @@ final class SessionStateTests: XCTestCase {
 
         sessionStore.save(SessionState(
             section: HistorySection.replay.rawValue,
-            sidebarCollapsed: false,
+            sidebarCollapsed: true,
             overviewRange: TimeRange.days7.rawValue
         ))
-        let replay = DashboardWindowController(
+        let restored = DashboardWindowController(
             store: DashboardStore.load(path: snapshotPath),
             sessionStore: sessionStore,
             settings: settings
         )
-        defer { replay.window?.close() }
-        XCTAssertEqual(replay.currentSection, .replay)
-        XCTAssertEqual(replay.store.selectedRange, .days7)
-        XCTAssertNil(replay.replayView)
+        defer { restored.window?.close() }
+        XCTAssertEqual(restored.currentSection, .overview)
+        XCTAssertEqual(restored.store.selectedRange, .days7)
+        XCTAssertTrue(restored.navigation.isSidebarCollapsed)
 
         // A dashboard that failed to load must not crash or overwrite state.
         let badStore = DashboardStore.load(path: dir.appendingPathComponent("missing.json").path)
@@ -349,7 +349,9 @@ final class SessionStateTests: XCTestCase {
         )
         defer { broken.window?.close() }
         broken.saveSessionState()
-        XCTAssertEqual(sessionStore.load()?.section, HistorySection.replay.rawValue)
+        let persisted = try XCTUnwrap(sessionStore.load())
+        XCTAssertEqual(persisted.sidebarCollapsed, true)
+        XCTAssertEqual(persisted.overviewRange, TimeRange.days7.rawValue)
     }
 
     @MainActor
@@ -375,11 +377,17 @@ final class SessionStateTests: XCTestCase {
         controller.setRange(.days90)
         controller.resetView()
 
-        XCTAssertEqual(controller.store.selectedRange, .days30)
+        // Home resets to its saved home year (latest year when available), or All Time.
+        if let homeYear = controller.homeYear {
+            XCTAssertEqual(controller.store.period, homeYear)
+        } else {
+            XCTAssertNil(controller.store.period)
+        }
+        XCTAssertEqual(controller.store.selectedRange, .allTime)
         let saved = try XCTUnwrap(sessionStore.load())
         XCTAssertEqual(saved.windowFrame, SessionState.Frame(rect: requestedFrame))
         XCTAssertEqual(saved.sidebarCollapsed, true)
-        XCTAssertEqual(saved.overviewRange, TimeRange.days30.rawValue)
+        XCTAssertEqual(saved.overviewRange, TimeRange.allTime.rawValue)
         XCTAssertEqual(saved.section, HistorySection.overview.rawValue)
     }
 }

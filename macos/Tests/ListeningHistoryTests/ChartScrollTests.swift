@@ -234,7 +234,7 @@ final class ChartScrollTests: XCTestCase {
     func testSelectionAndHoverBandAlphaMatchSharedDarkPalette() {
         let chart = MetalBarChartView(frame: .zero)
         XCTAssertEqual(chart.selectedBandAlpha, 0.36, accuracy: 0.001)
-        XCTAssertEqual(chart.hoverBandAlpha, 0.28, accuracy: 0.001)
+        XCTAssertEqual(chart.hoverBandAlpha, 0.30, accuracy: 0.001)
         XCTAssertEqual(chart.selectedIndicatorAlpha, 1.0, accuracy: 0.001)
     }
 

@@ -44,6 +44,15 @@ enum HistorySection: Int, CaseIterable, Sendable {
 
     var isSecondary: Bool { self == .statistics }
 
+    /// Retired destinations kept visible in the sidebar as disabled WIP entries
+    /// while their polished replacements are still in development.
+    var isWorkInProgress: Bool {
+        switch self {
+        case .eras, .discovery, .insights, .replay, .statistics: return true
+        case .overview, .years, .songs, .artists, .albums, .library: return false
+        }
+    }
+
     var isDashboard: Bool { self == .overview || self == .years }
 
     var title: String {
@@ -238,6 +247,12 @@ final class SidebarItemButton: NSButton {
         setAccessibilityRole(.button)
         setAccessibilityLabel(section.title)
         toolTip = section.toolTipText
+        if section.isWorkInProgress {
+            toolTip = "\(section.title) — WIP"
+            setAccessibilityLabel("\(section.title), work in progress")
+            setAccessibilityValue("Work in progress")
+            setAccessibilityEnabled(false)
+        }
 
         let symbol = NSImage(systemSymbolName: section.symbolName, accessibilityDescription: nil)
             ?? NSImage(systemSymbolName: "circle", accessibilityDescription: nil)
@@ -288,7 +303,11 @@ final class SidebarItemButton: NSButton {
         captionTrailingConstraint?.isActive = !isCollapsed
         iconLeadingConstraint?.isActive = !isCollapsed
         iconCenterXConstraint?.isActive = isCollapsed
-        toolTip = isCollapsed ? section.title : section.toolTipText
+        if section.isWorkInProgress {
+            toolTip = "\(section.title) — WIP"
+        } else {
+            toolTip = isCollapsed ? section.title : section.toolTipText
+        }
     }
 
     func refreshAppearance() {
@@ -297,6 +316,17 @@ final class SidebarItemButton: NSButton {
 
     private func updateAppearance() {
         let appearance = effectiveAppearance
+        if section.isWorkInProgress {
+            applyBackground(NSColor.clear)
+            layer?.borderColor = nil
+            layer?.borderWidth = 0
+            let muted = Theme.textTertiary.withAlphaComponent(0.42)
+            iconView.contentTintColor = muted
+            captionLabel.textColor = muted
+            captionLabel.font = FontSupport.system(size: 13, weight: .regular)
+            setAccessibilitySelected(false)
+            return
+        }
         if !isEnabled {
             applyBackground(NSColor.clear)
             layer?.borderColor = nil
@@ -374,7 +404,7 @@ final class SidebarItemButton: NSButton {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard isEnabled else { return }
+        guard isEnabled, !section.isWorkInProgress else { return }
         isHovered = true
         updateAppearance()
     }
@@ -386,6 +416,7 @@ final class SidebarItemButton: NSButton {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard !section.isWorkInProgress else { return }
         isPressed = true
         updateAppearance()
         super.mouseDown(with: event)
@@ -402,7 +433,7 @@ final class SidebarItemButton: NSButton {
     }
 
     override func resetCursorRects() {
-        if isEnabled {
+        if isEnabled && !section.isWorkInProgress {
             addCursorRect(bounds, cursor: .pointingHand)
         }
     }
@@ -757,10 +788,6 @@ final class HistoryNavigation: NSView {
                     button.isEnabled = false
                     button.toolTip = "No dated records available yet."
                 }
-                if section == .eras && eras.isEmpty {
-                    button.isEnabled = false
-                    button.toolTip = "No listening eras available yet."
-                }
                 sectionButtons.append(button)
                 groupStack.addArrangedSubview(button)
                 button.widthAnchor.constraint(equalTo: groupStack.widthAnchor).isActive = true
@@ -880,12 +907,16 @@ final class HistoryNavigation: NSView {
     }
 
     func select(_ section: HistorySection, preferredYear: Int?) {
+        if section.isWorkInProgress {
+            select(.overview, preferredYear: preferredYear)
+            return
+        }
         currentSection = section
         switchSection(preferredYear: preferredYear)
     }
 
     @objc private func sectionButtonPressed(_ sender: SidebarItemButton) {
-        guard sender.isEnabled else { return }
+        guard sender.isEnabled, !sender.section.isWorkInProgress else { return }
         select(sender.section)
     }
 

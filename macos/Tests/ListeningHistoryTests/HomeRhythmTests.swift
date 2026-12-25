@@ -4,7 +4,7 @@ import XCTest
 
 final class HomeRhythmTests: XCTestCase {
     private func fixture() throws -> (URL, DashboardStore, TopographyArchive) {
-        let dir = try InsightTestSupport.makeDirectory(replay: false, insights: false)
+        let dir = try InsightTestSupport.makeDirectory()
         var rows: [[String:Any]] = []
         for year in 2017...2026 {
             for i in 0..<24 {

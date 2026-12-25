@@ -127,6 +127,8 @@ final class DayDetailTests: XCTestCase {
         XCTAssertNil(store.loadError)
         let controller = DashboardWindowController(store: store)
         controller.loadDayDetailArchiveSynchronouslyIfPresent()
+        controller.navigation.select(.years)
+        controller.drillIntoMonth(year: 2024, month: 10)
         let window = try XCTUnwrap(controller.window)
         window.setContentSize(NSSize(width: 1140, height: 854))
         window.contentView?.layoutSubtreeIfNeeded()
@@ -184,9 +186,16 @@ final class DayDetailTests: XCTestCase {
         XCTAssertTrue(controller.dayDetailView.isHidden)
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist Alpha")
 
-        // Second Escape clears the artist filter.
+        // Calendar back steps out of the drilled month before clearing the filter.
+        window.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window))
+        XCTAssertEqual(controller.store.period?.title, "2024")
+        XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist Alpha")
+
+        // Next Escape clears the artist filter.
         window.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window))
         XCTAssertNil(controller.store.snapshot.selectedArtist)
+        controller.drillIntoMonth(year: 2024, month: 10)
+        window.contentView?.layoutSubtreeIfNeeded()
 
         // Keyboard arrows step days and Escape on chart clears selected day.
         XCTAssertTrue(controller.selectDay("2024-10-28"))
@@ -220,6 +229,8 @@ final class DayDetailTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let (dashURL, _) = try writeSyntheticDashboardAndDays(to: dir, includeDays: false)
         let controller = DashboardWindowController(store: DashboardStore.load(path: dashURL.path))
+        controller.navigation.select(.years)
+        controller.drillIntoMonth(year: 2024, month: 10)
         let window = try XCTUnwrap(controller.window)
         window.setContentSize(NSSize(width: 1140, height: 854))
         window.contentView?.layoutSubtreeIfNeeded()
@@ -253,14 +264,19 @@ final class DayDetailTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let dashURL = try writeLongSpanDashboard(to: dir)
         let controller = DashboardWindowController(store: DashboardStore.load(path: dashURL.path))
+        controller.navigation.select(.years)
+        controller.drillIntoMonth(year: 2024, month: 10)
         let window = try XCTUnwrap(controller.window)
         window.setContentSize(NSSize(width: 1140, height: 854))
         window.contentView?.layoutSubtreeIfNeeded()
         defer { window.close() }
 
-        // Select a day in 30D, then switch to All Time (monthly granularity).
+        // Select a day on the daily month chart, then switch to the monthly year chart.
         XCTAssertTrue(controller.selectDay("2024-10-28"))
-        controller.setRange(.allTime)
+        controller.drillIntoYear(2024)
+        controller.navigation.select(.years)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.currentSection, .years)
         XCTAssertEqual(controller.store.snapshot.chartGranularity, .month)
         XCTAssertNil(controller.selectedDayISO)
         XCTAssertNil(controller.barChartView.selectedIndex)
@@ -331,63 +347,6 @@ final class DayDetailTests: XCTestCase {
         XCTAssertGreaterThan(donut.drawCount, donutDrawsBefore)
     }
 
-    // MARK: - Rapid switches, Replay containment, Statistics caching
-
-    @MainActor
-    func testRapidSwitchesReplayContainmentAndStatisticsCaching() async throws {
-        let dir = try InsightTestSupport.makeDirectory()
-        let statsData = try JSONEncoder().encode(StatisticsTestSupport.archive())
-        try statsData.write(to: dir.appendingPathComponent(StatisticsArchive.fileName), options: .atomic)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let controller = DashboardWindowController(store: DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path))
-        let window = try XCTUnwrap(controller.window)
-        let content = try XCTUnwrap(window.contentView)
-        window.setContentSize(NSSize(width: 900, height: 660))
-        content.layoutSubtreeIfNeeded()
-        defer { window.close() }
-
-        // Rapid range switches keep bar chart valid and clean.
-        for range in [TimeRange.days7, .days90, .allTime, .days30, .days7, .days30] {
-            controller.setRange(range)
-        }
-        XCTAssertEqual(controller.store.snapshot.range, .days30)
-
-        // Replay strictly contained inside sidebar pane when expanded AND collapsed.
-        controller.navigation.select(.replay)
-        content.layoutSubtreeIfNeeded()
-        let replayReady = await InsightTestSupport.waitUntil { controller.replayView != nil }
-        XCTAssertTrue(replayReady, "Replay did not become ready before timeout")
-        content.layoutSubtreeIfNeeded()
-        let replay = try XCTUnwrap(controller.replayView)
-        let replayHost = try XCTUnwrap(replay.superview)
-        XCTAssertTrue(replayHost.clipsToBounds)
-        XCTAssertEqual(replayHost.convert(replayHost.bounds, to: content).minX, controller.navigation.frame.maxX, accuracy: 1)
-
-        controller.toggleSidebar(animated: false)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(controller.navigation.frame.width, HistoryNavigation.collapsedWidth, accuracy: 1)
-        XCTAssertEqual(replayHost.convert(replayHost.bounds, to: content).minX, controller.navigation.frame.maxX, accuracy: 1)
-        XCTAssertEqual(replay.frame, replayHost.bounds)
-        controller.toggleSidebar(animated: false)
-
-        // Escape exits Replay back to Overview.
-        window.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window))
-        content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(controller.currentSection, .overview)
-
-        // Statistics view is cached and reused across tab switches (zero rebuild!).
-        controller.navigation.select(.statistics)
-        content.layoutSubtreeIfNeeded()
-        let firstStats = try XCTUnwrap(controller.statisticsView)
-        controller.navigation.select(.overview)
-        content.layoutSubtreeIfNeeded()
-        controller.navigation.select(.statistics)
-        content.layoutSubtreeIfNeeded()
-        let secondStats = try XCTUnwrap(controller.statisticsView)
-        XCTAssertTrue(firstStats === secondStats)
-    }
-
     // MARK: - Lazy async DayDetailCache controller wiring
 
     @MainActor
@@ -413,6 +372,8 @@ final class DayDetailTests: XCTestCase {
         let cache = DayDetailLoadCache(maxSnapshots: 2)
         let controller = DashboardWindowController(store: store)
         controller.dayDetailView.loadCache = cache
+        controller.navigation.select(.years)
+        controller.drillIntoMonth(year: 2024, month: 10)
         let window = try XCTUnwrap(controller.window)
         window.setContentSize(NSSize(width: 1140, height: 854))
         window.contentView?.layoutSubtreeIfNeeded()

@@ -33,7 +33,7 @@ final class MenuBarTests: XCTestCase {
         let (result, delegate) = buildMenus()
         _ = delegate
         let titles = result.mainMenu.items.map(\.title)
-        XCTAssertEqual(titles, ["Listening History", "File", "Edit", "Time Range", "View", "Window", "Help"])
+        XCTAssertEqual(titles, ["Listening History", "File", "Edit", "Time Range", "View", "Go", "Window", "Help"])
         for item in result.mainMenu.items {
             XCTAssertNotNil(item.submenu, "Top-level item \(item.title) must own a submenu")
         }
@@ -147,7 +147,7 @@ final class MenuBarTests: XCTestCase {
     }
 
     @MainActor
-    func testViewMenuSectionsAndExistingShortcuts() throws {
+    func testViewMenuAndGoMenuSections() throws {
         let (result, delegate) = buildMenus()
         let view = try menu(named: "View", in: result)
 
@@ -156,25 +156,44 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(sidebar.keyEquivalent, "\\")
         XCTAssertEqual(sidebar.keyEquivalentModifierMask, [.command])
 
-        let expectedSections: [(HistorySection, String)] = [
-            (.overview, "1"), (.years, "2"), (.eras, "3"), (.insights, "4"),
-            (.replay, "5"), (.statistics, "6"), (.songs, "7"), (.discovery, "8"), (.library, "9")
-        ]
-        for (section, key) in expectedSections {
-            let item = try XCTUnwrap(view.items.first { $0.title == section.title }, "Missing section \(section.title)")
-            XCTAssertEqual(item.action, #selector(AppDelegate.navigateToSection(_:)))
-            XCTAssertEqual(item.tag, section.rawValue)
-            XCTAssertEqual(item.keyEquivalent, key)
-            XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
-            XCTAssertTrue(item.target is AppDelegate)
-            XCTAssertTrue(delegate.responds(to: #selector(AppDelegate.navigateToSection(_:))))
-        }
-
         let fullScreen = try XCTUnwrap(view.items.first { $0.title == "Enter Full Screen" })
         XCTAssertEqual(fullScreen.action, #selector(NSWindow.toggleFullScreen(_:)))
         XCTAssertEqual(fullScreen.keyEquivalent, "f")
         XCTAssertEqual(fullScreen.keyEquivalentModifierMask, [.command, .control])
         XCTAssertNil(fullScreen.target)
+
+        let go = try menu(named: "Go", in: result)
+        XCTAssertEqual(go.items.first { $0.title == "Back" }?.keyEquivalent, "[")
+        XCTAssertEqual(go.items.first { $0.title == "Forward" }?.keyEquivalent, "]")
+
+        let activeSections: [(HistorySection, String)] = [
+            (.overview, "1"), (.years, "2"), (.songs, "7"),
+            (.artists, ""), (.albums, ""), (.library, "9")
+        ]
+        for (section, key) in activeSections {
+            let item = try XCTUnwrap(go.items.first { $0.title == section.title }, "Missing section \(section.title)")
+            XCTAssertTrue(item.isEnabled, "\(section.title) should be enabled")
+            XCTAssertEqual(item.action, #selector(AppDelegate.navigateToSection(_:)))
+            XCTAssertEqual(item.tag, section.rawValue)
+            XCTAssertEqual(item.keyEquivalent, key)
+            if !key.isEmpty {
+                XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+            }
+            XCTAssertTrue(item.target is AppDelegate)
+            XCTAssertTrue(delegate.responds(to: #selector(AppDelegate.navigateToSection(_:))))
+        }
+
+        let wipSections: [(HistorySection, String)] = [
+            (.eras, "Timeline"), (.discovery, "Discovery"),
+            (.insights, "Insights"), (.replay, "Replay")
+        ]
+        for (section, title) in wipSections {
+            let item = try XCTUnwrap(go.items.first { $0.title == title }, "Missing WIP section \(title)")
+            XCTAssertFalse(item.isEnabled, "\(title) should be disabled while WIP")
+            XCTAssertTrue(item.toolTip?.contains("WIP") == true, "\(title) should advertise WIP in its tooltip")
+            XCTAssertEqual(item.tag, section.rawValue)
+            XCTAssertEqual(item.keyEquivalent, "")
+        }
 
         let range = try menu(named: "Time Range", in: result)
         let rangeTitles = range.items.filter { !$0.isSeparatorItem }.map(\.title)

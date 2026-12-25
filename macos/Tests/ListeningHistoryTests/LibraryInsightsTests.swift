@@ -925,7 +925,7 @@ final class LibraryInsightsViewTests: XCTestCase {
             view.appearance = appearance
             settle(view)
 
-            XCTAssertEqual(view.layer?.backgroundColor, InsightPalette.ivory.cgColor)
+            XCTAssertEqual(view.layer?.backgroundColor, Theme.canvas.cgColor)
             XCTAssertFalse(view.hasAmbiguousLayout)
             XCTAssertFalse(view.document.hasAmbiguousLayout)
         }
@@ -938,155 +938,9 @@ final class LibraryInsightsViewTests: XCTestCase {
         defer { missingWindow.close() }
         missing.appearance = dark
         settle(missing)
-        XCTAssertEqual(missing.layer?.backgroundColor, InsightPalette.ivory.cgColor)
+        XCTAssertEqual(missing.layer?.backgroundColor, Theme.canvas.cgColor)
         XCTAssertFalse(missing.hasAmbiguousLayout)
     }
 
 
-}
-
-// MARK: - Sidebar / controller integration
-
-final class LibraryNavigationTests: XCTestCase {
-    @MainActor
-    private func makeController(directory: URL, size: NSSize = NSSize(width: 1140, height: 854)) throws
-        -> (DashboardWindowController, NSWindow, NSView, HistoryNavigation, NSScrollView) {
-        _ = NSApplication.shared
-        let store = DashboardStore.load(path: directory.appendingPathComponent("dashboard.json").path)
-        XCTAssertNil(store.loadError)
-        let controller = DashboardWindowController(store: store)
-        let window = try XCTUnwrap(controller.window)
-        window.setContentSize(size)
-        let content = try XCTUnwrap(window.contentView)
-        content.layoutSubtreeIfNeeded()
-        let nav = try XCTUnwrap(content.subviews.compactMap { $0 as? HistoryNavigation }.first)
-        let scroll = try XCTUnwrap((window as? DashboardWindow)?.dashboardScrollView)
-        return (controller, window, content, nav, scroll)
-    }
-
-    @MainActor
-    func testLibrarySectionWireUpLayoutAndViewReuse() async throws {
-        let dir = try LibraryInsightsTestSupport.makeDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let (controller, window, content, nav, scroll) = try makeController(directory: dir)
-        defer { window.close() }
-
-        XCTAssertEqual(nav.sectionButtons.count, 11)
-        XCTAssertEqual(nav.sectionButtons.map(\.section), HistorySection.allCases)
-        XCTAssertEqual(HistorySection.library.rawValue, 7)
-        XCTAssertEqual(HistorySection.songs.rawValue, 8)
-        XCTAssertEqual(HistorySection.library.title, "Library")
-        XCTAssertEqual(HistorySection.songs.title, "Songs")
-        XCTAssertEqual(HistorySection.overview.rawValue, 0)
-        XCTAssertEqual(HistorySection.years.rawValue, 1)
-        XCTAssertEqual(HistorySection.eras.rawValue, 2)
-        XCTAssertEqual(HistorySection.insights.rawValue, 3)
-        XCTAssertEqual(HistorySection.replay.rawValue, 4)
-        XCTAssertEqual(HistorySection.statistics.rawValue, 5)
-        XCTAssertEqual(HistorySection.discovery.rawValue, 6)
-        XCTAssertEqual(nav.sectionButtons.map { $0.section.title }, [
-            "Home", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Songs", "Discovery", "Library", "Artists", "Albums"
-        ])
-        let button = try XCTUnwrap(nav.button(for: .library))
-        XCTAssertEqual(button.section, .library)
-        XCTAssertEqual(button.accessibilityLabel(), "Library")
-        XCTAssertTrue(button.isEnabled)
-        XCTAssertTrue(button.toolTip?.contains("Saved library") ?? false)
-        XCTAssertEqual(nav.button(for: .discovery)?.section.rawValue, 6)
-
-        nav.select(.library)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(controller.currentSection, .library)
-        XCTAssertEqual(nav.currentSection, .library)
-        XCTAssertTrue(scroll.isHidden)
-        XCTAssertTrue(nav.artist.isHidden)
-        XCTAssertTrue(nav.previews.isHidden)
-
-        let view = try XCTUnwrap(controller.libraryView)
-        XCTAssertNil(view.missingStateView)
-        let host = try XCTUnwrap(view.superview)
-        XCTAssertFalse(host.isHidden)
-        XCTAssertEqual(host.frame.width, content.bounds.width - nav.frame.width, accuracy: 1)
-        XCTAssertEqual(host.frame.height, content.bounds.height, accuracy: 1)
-        XCTAssertEqual(host.convert(host.bounds, to: content).minX, nav.frame.maxX, accuracy: 1)
-        XCTAssertEqual(view.frame, host.bounds)
-        XCTAssertFalse(view.hasAmbiguousLayout)
-
-        for size in [NSSize(width: 900, height: 660), NSSize(width: 708, height: 660), NSSize(width: 1140, height: 854)] {
-            window.setContentSize(size)
-            content.layoutSubtreeIfNeeded()
-            view.layoutSubtreeIfNeeded()
-            content.layoutSubtreeIfNeeded()
-            XCTAssertEqual(controller.currentSection, .library)
-            XCTAssertEqual(nav.currentSection, .library)
-            XCTAssertEqual(host.frame.width, content.bounds.width - nav.frame.width, accuracy: 1)
-            XCTAssertEqual(host.frame.height, content.bounds.height, accuracy: 1)
-            XCTAssertEqual(view.frame, host.bounds)
-            XCTAssertFalse(view.hasAmbiguousLayout, "ambiguous at \(size)")
-            XCTAssertNotNil(view.store.insights)
-            XCTAssertGreaterThan(view.scrollView.frame.width, 400)
-        }
-
-        // Switching away hides the host; returning reuses the cached instance.
-        nav.select(.insights)
-        content.layoutSubtreeIfNeeded()
-        let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
-        XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
-        content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(controller.currentSection, .insights)
-        XCTAssertTrue(host.isHidden)
-        XCTAssertNotNil(controller.insightsView)
-
-        nav.select(.library)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertTrue(controller.libraryView === view)
-        XCTAssertFalse(host.isHidden)
-        XCTAssertEqual(controller.currentSection, .library)
-
-        // Existing dashboard behavior remains intact.
-        nav.select(.overview)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertFalse(scroll.isHidden)
-        XCTAssertFalse(nav.artist.isHidden)
-        XCTAssertTrue(host.isHidden)
-        XCTAssertEqual(controller.currentSection, .overview)
-
-        nav.select(.years)
-        XCTAssertEqual(controller.store.period?.title, "2024")
-        nav.select(.library)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(controller.currentSection, .library)
-        XCTAssertTrue(controller.libraryView === view)
-        XCTAssertTrue(controller.libraryView?.missingStateView == nil)
-    }
-
-    @MainActor
-    func testMissingLibraryStateThroughSidebarAndCachedReuse() throws {
-        let dir = try LibraryInsightsTestSupport.makeDirectory(json: nil)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let (controller, window, content, nav, _) = try makeController(directory: dir)
-        defer { window.close() }
-
-        nav.select(.library)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(controller.currentSection, .library)
-        let view = try XCTUnwrap(controller.libraryView)
-        let state = try XCTUnwrap(view.missingStateView)
-        XCTAssertEqual(state.commandLabel.stringValue, "just library-insights")
-        XCTAssertTrue(state.commandLabel.accessibilityLabel()?.contains("just library-insights") ?? false)
-        XCTAssertNil(view.insights)
-        let host = try XCTUnwrap(view.superview)
-        XCTAssertFalse(host.isHidden)
-        XCTAssertEqual(view.frame, host.bounds)
-        XCTAssertGreaterThan(view.frame.width, 400)
-
-        nav.select(.overview)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertTrue(host.isHidden)
-        nav.select(.library)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertTrue(controller.libraryView === view)
-        XCTAssertFalse(host.isHidden)
-        XCTAssertNotNil(controller.libraryView?.missingStateView)
-    }
 }

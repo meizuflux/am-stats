@@ -180,7 +180,13 @@ enum StatisticsSort: Int, CaseIterable, Sendable {
 enum StatisticsPresentation {
     static func periodTitle(for key: String) -> String {
         if key == "all" { return "All time" }
-        return InsightPresentation.periodTitle(for: key)
+        let parts = key.split(separator: "-", omittingEmptySubsequences: false)
+        if parts.count == 1, key.count == 4, Int(key) != nil { return key }
+        if parts.count == 2, key.count == 7, Int(parts[0]) != nil, let month = Int(parts[1]),
+           (1...12).contains(month) {
+            return "\(CivilDate.monthNames[month - 1]) \(parts[0])"
+        }
+        return key
     }
 
     static func rangeLabel(for period: StatisticsPeriod) -> String {

@@ -161,7 +161,7 @@ private struct MotionSettingsSection: View {
             }
             .pickerStyle(.radioGroup)
             .accessibilityLabel("Reduce motion")
-            .accessibilityHint("Controls animations across charts, navigation, and Replay.")
+            .accessibilityHint("Controls animations across charts, navigation, and transitions.")
 
             Text(settings.reduceMotionPolicy.detail)
                 .font(.callout)

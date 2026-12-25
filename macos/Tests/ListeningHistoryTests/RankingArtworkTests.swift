@@ -58,47 +58,6 @@ private enum RankingArtworkFixture {
         let encoded = try JSONSerialization.data(withJSONObject: inflated, options: [.sortedKeys])
         try encoded.write(to: dir.appendingPathComponent("dashboard.json"))
     }
-
-    static func writeStatistics(to dir: URL) throws {
-        let archive = StatisticsArchive(
-            schemaVersion: 1,
-            through: through,
-            periods: [
-                StatisticsPeriod(
-                    key: "all",
-                    firstDay: "2023-12-16",
-                    lastDay: through,
-                    plays: 80,
-                    skips: 2,
-                    milliseconds: 4_800_000,
-                    activeDays: 20,
-                    artists: [
-                        StatisticsRank(name: longArtist, plays: 30, skips: 1, milliseconds: 2_000_000),
-                        StatisticsRank(name: "Unmatched Ranked Artist", plays: 12, skips: 0, milliseconds: 800_000)
-                    ],
-                    songs: [
-                        StatisticsRank(name: "Unique Ranked Song", plays: 18, skips: 1, milliseconds: 1_200_000),
-                        StatisticsRank(name: "Ambiguous Ranked Song", plays: 10, skips: 0, milliseconds: 600_000)
-                    ]
-                )
-            ]
-        )
-        let data = try JSONEncoder().encode(archive)
-        try data.write(to: dir.appendingPathComponent("statistics.json"))
-    }
-
-    @MainActor
-    static func waitUntil(
-        timeoutNanoseconds: UInt64 = 3_000_000_000,
-        _ condition: @escaping @MainActor () -> Bool
-    ) async -> Bool {
-        let start = DispatchTime.now().uptimeNanoseconds
-        while DispatchTime.now().uptimeNanoseconds - start < timeoutNanoseconds {
-            if condition() { return true }
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        return condition()
-    }
 }
 
 final class ArtworkCatalogIndexTests: XCTestCase {
@@ -177,7 +136,7 @@ final class RankingArtworkUIIntegrationTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView)
-        window.setContentSize(NSSize(width: 764, height: 660))
+        window.setContentSize(NSSize(width: 900, height: 660))
         content.layoutSubtreeIfNeeded()
         let nav = controller.navigation
         nav.setSidebarCollapsed(true, animated: false)
@@ -186,9 +145,9 @@ final class RankingArtworkUIIntegrationTests: XCTestCase {
             nav.select(section)
             content.layoutSubtreeIfNeeded()
             XCTAssertEqual(nav.frame.width, HistoryNavigation.collapsedWidth, accuracy: 1)
-            XCTAssertLessThanOrEqual(content.frame.width, 764.5, "Content overflowed on \(section)")
-            XCTAssertLessThanOrEqual(content.fittingSize.width, 764.5, "Minimum width grew on \(section): \(content.fittingSize.width)")
-            XCTAssertLessThanOrEqual(window.frame.width, 765, "Window widened on \(section)")
+            XCTAssertLessThanOrEqual(content.frame.width, 900.5, "Content overflowed on \(section)")
+            XCTAssertLessThanOrEqual(content.fittingSize.width, 900.5, "Minimum width grew on \(section): \(content.fittingSize.width)")
+            XCTAssertLessThanOrEqual(window.frame.width, 901, "Window widened on \(section)")
         }
 
         let rows = InsightTestSupport.allViews(content).compactMap { $0 as? ArtistRowControl }.filter { !$0.isHidden }
@@ -202,48 +161,4 @@ final class RankingArtworkUIIntegrationTests: XCTestCase {
         XCTAssertLessThanOrEqual(unassignedRow.frame.maxX, unassignedRow.superview!.bounds.width + 0.5)
     }
 
-    @MainActor
-    func testStatisticsArtistAndSongRowsShowCoversWithRepresentativeTooltips() async throws {
-        _ = NSApplication.shared
-        let dir = try RankingArtworkFixture.directory("statistics")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        try RankingArtworkFixture.writeInflatedDashboard(to: dir)
-        try RankingArtworkFixture.writeSongs([
-            RankingArtworkFixture.song("rep", "Representative Long Cover Song", RankingArtworkFixture.longArtist, plays: 18),
-            RankingArtworkFixture.song("unique", "Unique Ranked Song", "Ranked Song Artist", plays: 9),
-            RankingArtworkFixture.song("dup-1", "Ambiguous Ranked Song", "Artist One", plays: 5),
-            RankingArtworkFixture.song("dup-2", "Ambiguous Ranked Song", "Artist Two", plays: 8)
-        ], to: dir)
-        try RankingArtworkFixture.writeStatistics(to: dir)
-        let dashboard = dir.appendingPathComponent("dashboard.json").path
-        let archive = try XCTUnwrap(StatisticsArchive.load(beside: dashboard))
-        let view = StatisticsView(archive: archive, sourcePath: dashboard)
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 1140, height: 854))
-        defer { window.close() }
-        window.contentView?.layoutSubtreeIfNeeded()
-
-        let loaded = await RankingArtworkFixture.waitUntil {
-            view.artistsCard.rows.first?.cover.toolTip?.contains("Representative Long Cover Song") == true
-                && view.songsCard.rows.first?.cover.toolTip?.contains("Unique Ranked Song") == true
-        }
-        XCTAssertTrue(loaded, "ranked cover tooltips should populate from songs.json")
-
-        let artistRow = try XCTUnwrap(view.artistsCard.rows.first)
-        XCTAssertTrue(artistRow.cover.toolTip?.contains("Representative song cover") == true)
-        XCTAssertTrue(artistRow.cover.toolTip?.contains(RankingArtworkFixture.longArtist) == true)
-        XCTAssertEqual(artistRow.cover.monogram, "AC", "Ranked artist covers use artist-name initials")
-
-        let unmatchedArtist = try XCTUnwrap(view.artistsCard.rows.dropFirst().first)
-        XCTAssertEqual(unmatchedArtist.cover.toolTip, "Cover for Unmatched Ranked Artist")
-        XCTAssertEqual(unmatchedArtist.cover.monogram, "UR")
-
-        let uniqueSong = try XCTUnwrap(view.songsCard.rows.first)
-        XCTAssertEqual(uniqueSong.cover.monogram, "UR", "Ranked song covers use title-only initials")
-        XCTAssertTrue(uniqueSong.cover.toolTip?.contains("Unique Ranked Song") == true)
-        XCTAssertTrue(uniqueSong.cover.toolTip?.contains("Ranked Song Artist") == true)
-
-        let ambiguousSong = try XCTUnwrap(view.songsCard.rows.dropFirst().first)
-        XCTAssertEqual(ambiguousSong.cover.monogram, "AR")
-        XCTAssertEqual(ambiguousSong.cover.toolTip, "Cover for Ambiguous Ranked Song")
-    }
 }

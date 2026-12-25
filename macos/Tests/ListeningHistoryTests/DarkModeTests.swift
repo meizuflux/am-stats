@@ -298,7 +298,7 @@ final class DarkModeTests: XCTestCase {
         assertNear(CGFloat(donutClear.red), darkCanvas.r, accuracy: 0.01)
         assertNear(CGFloat(donutClear.blue), darkCanvas.b, accuracy: 0.01)
 
-        let insight = InsightSurfaceView(frame: NSRect(x: 0, y: 0, width: 200, height: 120))
+        let insight = AppSurfaceView(frame: NSRect(x: 0, y: 0, width: 200, height: 120))
         insight.fillColor = Theme.surface
         insight.appearance = aqua
         insight.layoutSubtreeIfNeeded()

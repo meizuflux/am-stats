@@ -134,8 +134,8 @@ final class AppSettings: ObservableObject {
         return reduceMotionPolicy.shouldReduceMotion(systemSetting: system)
     }
 
-    /// Override suitable for `ReplayView.reduceMotionOverride`: `nil` follows
-    /// system, otherwise forces the resolved value.
+    /// Override suitable for views that accept a reduce-motion override:
+    /// `nil` follows system, otherwise forces the resolved value.
     var replayReduceMotionOverride: Bool? {
         switch reduceMotionPolicy {
         case .followSystem: return nil
