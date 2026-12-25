@@ -1304,6 +1304,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             self.drillIntoMonth(year: year, month: month, selectDayISO: iso)
         }
+        yearCalendarView.onEscape = { [weak self] in
+            self?.stepBackFromDrilledPeriod()
+        }
 
         let mainStack = NSStackView(views: [
             navigation.previews,
@@ -2175,7 +2178,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let initial = requested.flatMap { key in
             archive.periods.contains(where: { $0.key == key }) ? key : nil
         }
-        let view = ReplayView(archive: archive, insights: insights, initialPeriod: initial)
+        let view = ReplayView(archive: archive, insights: insights, initialPeriod: initial, sourcePath: store.sourcePath)
         view.reduceMotionOverride = AppSettings.shared.replayReduceMotionOverride
         pin(view, to: host)
         replayView = view

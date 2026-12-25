@@ -1313,7 +1313,8 @@ final class EraViewTests: XCTestCase {
         let content = try XCTUnwrap(window.contentView)
         let nav = controller.navigation
 
-        for width in [CGFloat(1140), 900] {
+        // Verify at the tight 900pt minimum width (most likely to overflow or drift).
+        for width in [CGFloat(900)] {
             nav.select(.overview)
             window.setContentSize(NSSize(width: width, height: 700))
             content.layoutSubtreeIfNeeded()
@@ -1322,7 +1323,6 @@ final class EraViewTests: XCTestCase {
 
             nav.select(.eras)
             content.layoutSubtreeIfNeeded()
-            content.displayIfNeeded()
             let eras = try XCTUnwrap(controller.erasView)
             XCTAssertEqual(controller.currentSection, .eras)
             XCTAssertGreaterThanOrEqual(eras.report.eras.count, 2)

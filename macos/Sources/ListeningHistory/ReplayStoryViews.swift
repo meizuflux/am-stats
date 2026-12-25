@@ -405,6 +405,7 @@ final class ReplayChapterView: FlippedView {
     let story: ReplayStory
     let index: Int
     let total: Int
+    let sourcePath: String?
     private(set) var revealProgress: Double = 0
 
     private let folioView: ReplayTextView
@@ -433,11 +434,12 @@ final class ReplayChapterView: FlippedView {
     private var revealStartedAt: CFTimeInterval = 0
     private let revealDuration: CFTimeInterval = 0.6
 
-    init(chapter: ReplayChapter, story: ReplayStory, index: Int, total: Int) {
+    init(chapter: ReplayChapter, story: ReplayStory, index: Int, total: Int, sourcePath: String? = nil) {
         self.chapter = chapter
         self.story = story
         self.index = index
         self.total = total
+        self.sourcePath = sourcePath
         folioView = ReplayTextView(String(format: "%02d", index + 1),
                                    font: ReplayType.digits(14, .semibold), color: ReplayPalette.iris, maxLines: 1)
         kickerView = ReplayTextView(chapter.kicker, font: ReplayType.font(13, .semibold),
@@ -505,7 +507,7 @@ final class ReplayChapterView: FlippedView {
             }
             factViews = ranking.facts.map { ReplayFactView(fact: $0, style: .inline) }
             for view in factViews { addSubview(view) }
-            let panel = ReplayRankPanel(ranking: ranking, kind: chapter.kind)
+            let panel = ReplayRankPanel(ranking: ranking, kind: chapter.kind, sourcePath: sourcePath)
             addSubview(panel); rankPanel = panel; rightView = panel
         case .genres(let genres):
             let lede = ReplayTextView(chapter.lede, font: ReplayType.font(14, .regular), color: ReplayPalette.secondary,

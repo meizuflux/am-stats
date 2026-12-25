@@ -7,6 +7,7 @@ final class ReplayView: NSView {
     let archive: ReplayArchive
     let insights: [ListeningInsight]
     let periodIndex: ReplayPeriodIndex
+    let sourcePath: String?
 
     private(set) var selectedPeriodKey = ""
     private(set) var selectedYear = 0
@@ -32,9 +33,10 @@ final class ReplayView: NSView {
     /// reading direction; a period switch settles vertically in place.
     private enum PageTurn { case forward, backward, period }
 
-    init(archive: ReplayArchive, insights: [ListeningInsight], initialPeriod: String? = nil) {
+    init(archive: ReplayArchive, insights: [ListeningInsight], initialPeriod: String? = nil, sourcePath: String? = nil) {
         self.archive = archive
         self.insights = insights
+        self.sourcePath = sourcePath
         let index = ReplayPeriodIndex(periods: archive.periods)
         self.periodIndex = index
         let initialKey = index.resolveInitial(initialPeriod) ?? archive.periods.first?.key ?? ""
@@ -257,7 +259,7 @@ final class ReplayView: NSView {
         let previous = chapterView
         previous?.cancelReveal()
 
-        let newView = ReplayChapterView(chapter: chapter, story: story, index: chapterIndex, total: story.chapters.count)
+        let newView = ReplayChapterView(chapter: chapter, story: story, index: chapterIndex, total: story.chapters.count, sourcePath: sourcePath)
         newView.wantsLayer = true
         newView.frame = stageRect
         addSubview(newView, positioned: .below, relativeTo: footer)

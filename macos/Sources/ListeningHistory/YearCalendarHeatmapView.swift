@@ -6,11 +6,12 @@ import AppKit
 final class YearCalendarHeatmapView: NSView {
     var onSelectMonth: ((Int, Int) -> Void)?
     var onSelectDay: ((String, Int, Int) -> Void)?
+    var onEscape: (() -> Void)?
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "Click any month or day to explore")
     private let hoverLabel = NSTextField(labelWithString: "")
-    private let gridView = YearCalendarGridView()
+    let gridView = YearCalendarGridView()
     private let legendLabel = NSTextField(labelWithString: "Less")
     private let legendMoreLabel = NSTextField(labelWithString: "More")
     private var legendSwatches: [NSView] = []
@@ -95,6 +96,9 @@ final class YearCalendarHeatmapView: NSView {
         gridView.onSelectDay = { [weak self] iso, year, month in
             self?.onSelectDay?(iso, year, month)
         }
+        gridView.onEscape = { [weak self] in
+            self?.onEscape?()
+        }
 
         header.translatesAutoresizingMaskIntoConstraints = false
         addSubview(header)
@@ -136,7 +140,8 @@ final class YearCalendarHeatmapView: NSView {
             selectedMonth: selectedMonth,
             selectedDayISO: selectedDayISO
         )
-        setAccessibilityLabel("\(year) listening calendar. Click any month or day to explore.")
+        let activeDays = dailyTotals.filter { validRange.contains($0.key) && $0.value > 0 }.count
+        setAccessibilityLabel("\(year) listening calendar, \(activeDays) active \(activeDays == 1 ? "day" : "days"). Use arrow keys and Return to explore months or days, Escape to step back.")
     }
 
     func refreshAppearance() {
@@ -159,10 +164,11 @@ final class YearCalendarHeatmapView: NSView {
     }
 }
 
-private final class YearCalendarGridView: NSView {
+final class YearCalendarGridView: NSView {
     var onHoverText: ((String?) -> Void)?
     var onSelectMonth: ((Int, Int) -> Void)?
     var onSelectDay: ((String, Int, Int) -> Void)?
+    var onEscape: (() -> Void)?
 
     private struct DayCell {
         let month: Int
@@ -181,6 +187,7 @@ private final class YearCalendarGridView: NSView {
     private var maxMilliseconds: Int64 = 1
     private var selectedMonth: Int?
     private var selectedDayISO: String?
+    private(set) var focusedDayNumber: Int?
     private var hoveredKey: String?
     private var hoveredMonth: Int?
     private var trackingArea: NSTrackingArea?
@@ -221,7 +228,7 @@ private final class YearCalendarGridView: NSView {
         needsDisplay = true
     }
 
-    private func daysInMonth(year: Int, month: Int) -> Int {
+    func daysInMonth(year: Int, month: Int) -> Int {
         let nextYear = month == 12 ? year + 1 : year
         let nextMonth = month == 12 ? 1 : month + 1
         return CivilDate(year: nextYear, month: nextMonth, day: 1).dayNumber
@@ -303,15 +310,16 @@ private final class YearCalendarGridView: NSView {
 
         for cell in cells() {
             let isSelectedDay = cell.iso == selectedDayISO
+            let isFocusedDay = cell.dayNumber == focusedDayNumber
             let isHoveredDay = cell.iso == hoveredKey
             let intensity = cell.milliseconds > 0 ? CGFloat(cell.milliseconds) / CGFloat(maxMilliseconds) : 0
             let path = NSBezierPath(roundedRect: cell.rect, xRadius: 3.5, yRadius: 3.5)
             Self.color(forIntensity: intensity, inRange: cell.inRange).setFill()
             path.fill()
 
-            if isSelectedDay {
+            if isSelectedDay || isFocusedDay {
                 Theme.textPrimary.setStroke()
-                path.lineWidth = 1.75
+                path.lineWidth = isFocusedDay ? 2.0 : 1.75
                 path.stroke()
             } else if isHoveredDay {
                 Theme.textPrimary.withAlphaComponent(0.85).setStroke()
@@ -371,12 +379,56 @@ private final class YearCalendarGridView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        window?.makeFirstResponder(self)
         if let month = (1...12).first(where: { monthRect(month: $0).contains(point) }) {
             onSelectMonth?(year, month)
             return
         }
         if let cell = cells().first(where: { $0.rect.contains(point) && $0.inRange }) {
+            focusedDayNumber = cell.dayNumber
             onSelectDay?(cell.iso, year, cell.month)
         }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 53: // Escape
+            onEscape?()
+        case 123: // Left
+            moveFocus(dayDelta: -1)
+        case 124: // Right
+            moveFocus(dayDelta: 1)
+        case 126: // Up (previous month)
+            moveFocus(monthDelta: -1)
+        case 125: // Down (next month)
+            moveFocus(monthDelta: 1)
+        case 36, 76, 49: // Return / Enter / Space
+            guard let num = focusedDayNumber, validRange.contains(num) else { return }
+            let date = CivilDate.fromDayNumber(num)
+            onSelectDay?(date.isoString, date.year, date.month)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    func moveFocus(dayDelta: Int = 0, monthDelta: Int = 0) {
+        guard validRange.lowerBound <= validRange.upperBound else { return }
+        let current = focusedDayNumber ?? validRange.lowerBound
+        var target = current
+        if dayDelta != 0 {
+            target = min(validRange.upperBound, max(validRange.lowerBound, current + dayDelta))
+        } else if monthDelta != 0 {
+            let date = CivilDate.fromDayNumber(current)
+            let nextMonth = max(1, min(12, date.month + monthDelta))
+            let maxDay = daysInMonth(year: year, month: nextMonth)
+            let clamped = CivilDate(year: year, month: nextMonth, day: min(date.day, maxDay)).dayNumber
+            target = min(validRange.upperBound, max(validRange.lowerBound, clamped))
+        }
+        focusedDayNumber = target
+        let date = CivilDate.fromDayNumber(target)
+        let ms = dailyTotals[target] ?? 0
+        let dur = ms > 0 ? FormatSupport.formatDuration(milliseconds: ms) : "No listening"
+        onHoverText?("\(date.tooltipLabel) · \(dur)")
+        needsDisplay = true
     }
 }

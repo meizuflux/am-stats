@@ -228,8 +228,10 @@ private extension ReplayStoryFormat {
 final class ReplayRankPanel: ReplayPanelView {
     let ranking: ReplayRanking
     let kind: ReplayChapterKind
+    private var albumImages: [Int: NSImage] = [:]
+    private var artworkTask: Task<Void, Never>?
 
-    init(ranking: ReplayRanking, kind: ReplayChapterKind) {
+    init(ranking: ReplayRanking, kind: ReplayChapterKind, sourcePath: String? = nil) {
         self.ranking = ranking
         self.kind = kind
         super.init(frame: .zero)
@@ -256,6 +258,62 @@ final class ReplayRankPanel: ReplayPanelView {
         } else {
             setAccessibilityLabel("\(heading). \(summary)")
             toolTip = ranking.items.map { "\($0.rank). \($0.name) — \($0.durationText)" }.joined(separator: "\n")
+        }
+        if isAlbums, let sourcePath {
+            loadAlbumArtwork(sourcePath: sourcePath)
+        }
+    }
+
+    deinit {
+        artworkTask?.cancel()
+    }
+
+    private func loadAlbumArtwork(sourcePath: String) {
+        let items = Array(ranking.items.prefix(8))
+        guard !items.isEmpty else { return }
+        artworkTask = Task { @MainActor [weak self] in
+            guard let covers = CoverLibrary(sourcePath: sourcePath) else { return }
+            let catalog = await ArtworkCatalogIndex.load(beside: sourcePath)
+            // Build a lightweight album -> first matching title/artist map from days.json if present.
+            let albumLookup: [String: (title: String, artist: String?)] = await Task.detached(priority: .utility) {
+                let dashURL = URL(fileURLWithPath: sourcePath)
+                let daysURL = dashURL.deletingLastPathComponent().appendingPathComponent("days.json")
+                guard let data = try? Data(contentsOf: daysURL, options: [.mappedIfSafe]),
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let days = root["days"] as? [String: [[String: Any]]] else {
+                    return [:]
+                }
+                var best: [String: (title: String, artist: String?, ms: Int64)] = [:]
+                for rows in days.values {
+                    for row in rows {
+                        guard let album = row["album"] as? String, !album.isEmpty,
+                              let title = row["title"] as? String, !title.isEmpty else { continue }
+                        let key = FormatSupport.fold(album)
+                        let ms = (row["milliseconds"] as? NSNumber)?.int64Value ?? 0
+                        if let existing = best[key], existing.ms >= ms { continue }
+                        best[key] = (title, row["artist"] as? String, ms)
+                    }
+                }
+                return best.mapValues { ($0.title, $0.artist) }
+            }.value
+            guard !Task.isCancelled else { return }
+            for (index, item) in items.enumerated() {
+                guard !Task.isCancelled, let self else { return }
+                let rep = albumLookup[FormatSupport.fold(item.name)]
+                let resolvedID = catalog?.resolveCatalogID(title: rep?.title ?? item.name, artist: rep?.artist)
+                var image = await covers.localImage(id: resolvedID, title: rep?.title ?? item.name, artist: rep?.artist, album: item.name)
+                if image == nil, let resolvedID {
+                    image = await covers.cachedRemoteImage(catalogID: resolvedID)
+                }
+                if image == nil, let resolvedID, covers.canFetchRemotely {
+                    image = await covers.fetchRemoteImage(catalogID: resolvedID, priority: index * 60)
+                }
+                guard !Task.isCancelled else { return }
+                if let image {
+                    self.albumImages[index] = image
+                    self.needsDisplay = true
+                }
+            }
         }
     }
 
@@ -317,7 +375,10 @@ final class ReplayRankPanel: ReplayPanelView {
         let maxMs = max(1, items[0].milliseconds)
         let trailingW: CGFloat = isAlbums ? Self.albumTrailingWidth(panelWidth: w) : min(108, max(78, w * 0.22))
         let rankW: CGFloat = 26
-        let nameX = pad + rankW
+        let showThumb = isAlbums && w >= 360
+        let thumbSize: CGFloat = showThumb ? min(32, max(22, rowH - 16)) : 0
+        let thumbGap: CGFloat = showThumb ? 10 : 0
+        let nameX = pad + rankW + thumbSize + thumbGap
         let nameW = max(60, w - nameX - trailingW - pad - 12)
         let ease = 1 - pow(1 - CGFloat(revealProgress), 3)
         let albumLineFont = ReplayType.font(10.5, .medium)
@@ -350,6 +411,35 @@ final class ReplayRankPanel: ReplayPanelView {
             ReplayDraw.drawLine(String(format: "%02d", item.rank), font: ReplayType.digits(11.5, .medium),
                                 color: isTop ? ReplayPalette.iris : ReplayPalette.tertiary,
                                 in: CGRect(x: pad, y: contentTop + 1, width: rankW, height: 16), alignment: .left)
+
+            if showThumb {
+                let thumbRect = CGRect(
+                    x: pad + rankW,
+                    y: rowY + floor((rowH - 1 - thumbSize) * 0.5),
+                    width: thumbSize,
+                    height: thumbSize
+                )
+                let clip = NSBezierPath(roundedRect: thumbRect, xRadius: 5, yRadius: 5)
+                if let image = albumImages[index] {
+                    NSGraphicsContext.saveGraphicsState()
+                    clip.addClip()
+                    image.draw(in: thumbRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+                    NSGraphicsContext.restoreGraphicsState()
+                } else {
+                    ReplayPalette.irisTint.setFill()
+                    clip.fill()
+                    let monogram = item.name.split(whereSeparator: \.isWhitespace).prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
+                    let monoFont = ReplayType.font(max(9, thumbSize * 0.36), .semibold)
+                    let monoSize = ReplayDraw.textSize(monogram, font: monoFont, maxWidth: thumbSize)
+                    ReplayDraw.drawLine(
+                        monogram,
+                        font: monoFont,
+                        color: ReplayPalette.irisDeep,
+                        in: CGRect(x: thumbRect.minX, y: thumbRect.midY - monoSize.height / 2, width: thumbSize, height: monoSize.height),
+                        alignment: .center
+                    )
+                }
+            }
 
             ReplayDraw.draw(nameAttrs, in: CGRect(x: nameX, y: contentTop, width: nameW, height: usedNameH + 2), truncates: true)
 
