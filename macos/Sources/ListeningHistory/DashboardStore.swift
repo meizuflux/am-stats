@@ -692,6 +692,18 @@ final class DashboardStore: @unchecked Sendable {
         FormatSupport.roundedMinutes(milliseconds: computeTotalMilliseconds(for: range))
     }
 
+    /// Per-day totals keyed by civil dayNumber inside `range`, optionally filtered to one artist.
+    func dailyTotals(in range: ClosedRange<Int>, artistIndex: Int?) -> [Int: Int64] {
+        var totals: [Int: Int64] = [:]
+        for entry in entries where entry.daysAgo >= 0 {
+            if let artistIndex, entry.artistIndex != artistIndex { continue }
+            let dayNum = endDayNumber - entry.daysAgo
+            guard range.contains(dayNum) else { continue }
+            totals[dayNum] = SafeMath.saturatingAdd(totals[dayNum] ?? 0, entry.milliseconds)
+        }
+        return totals
+    }
+
     func selectPeriod(_ value: ListeningPeriod) {
         guard value.days.lowerBound >= allTimeStartDayNumber, value.days.upperBound <= endDayNumber else { return }
         if value == period && selectedRange == .allTime { return }

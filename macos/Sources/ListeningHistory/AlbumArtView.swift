@@ -36,7 +36,7 @@ final class CoverLibrary {
         self.scrollDebounce = max(0, scrollDebounce)
         self.catalogIDResolver = catalogIDResolver ?? { title, artist in
             guard let index = await ArtworkCatalogIndex.load(beside: sourcePath) else { return nil }
-            return index.resolve(title: title, artist: artist)?.id
+            return index.resolveCatalogID(title: title, artist: artist)
         }
         self.settingsObserver = NotificationCenter.default.addObserver(
             forName: .appSettingsDidChange,
@@ -126,9 +126,9 @@ final class CoverLibrary {
         return await fetcher.image(forCatalogID: catalogID, allowNetwork: false)
     }
 
-    func fetchRemoteImage(catalogID: String) async -> NSImage? {
+    func fetchRemoteImage(catalogID: String, priority: Int = Int.max / 2) async -> NSImage? {
         guard canFetchRemotely, let fetcher = remoteFetcher else { return nil }
-        return await fetcher.image(forCatalogID: catalogID, allowNetwork: true)
+        return await fetcher.image(forCatalogID: catalogID, allowNetwork: true, priority: priority)
     }
 }
 
@@ -296,7 +296,14 @@ final class AlbumArtView: NSView {
         if let active = request {
             library.registerRemoteTask(active, for: self)
         }
-        let remote = await library.fetchRemoteImage(catalogID: catalogID)
+        let priority: Int
+        if let window {
+            let topOffset = window.frame.height - convert(bounds, to: nil).maxY
+            priority = max(0, Int(topOffset.rounded()))
+        } else {
+            priority = Int.max / 2
+        }
+        let remote = await library.fetchRemoteImage(catalogID: catalogID, priority: priority)
         guard !Task.isCancelled,
               requestGeneration == generation,
               library.canFetchRemotely,

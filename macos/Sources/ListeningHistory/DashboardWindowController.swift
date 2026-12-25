@@ -189,7 +189,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     // Chart header
     private let chartTitleLabel = NSTextField(labelWithString: "Daily listening")
     private let chartSubtitleLabel = NSTextField(labelWithString: "")
+    private let periodBackButton = AccentButton(title: "← All years")
     private let avgLegendLabel = NSTextField(labelWithString: "Avg 0m")
+    private let yearCalendarView = YearCalendarHeatmapView()
+    private var drilledParentPeriod: ListeningPeriod?
+    private var drilledFromOverview = false
 
     // Ranked artists section
     private let artistsSubtitleLabel = NSTextField(labelWithString: "Click to filter")
@@ -482,11 +486,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let frame = window.map { SessionState.Frame(rect: $0.frame) }
         var period: SessionState.Period?
         if let active = store.period, currentSection == .years || currentSection == .eras || currentSection == .overview {
-            period = SessionState.Period(
-                kind: active.kind == .year ? "year" : "era",
-                lowerDay: active.days.lowerBound,
-                upperDay: active.days.upperBound
-            )
+            let persistable = active.kind == .month ? drilledParentPeriod : active
+            if let persistable {
+                period = SessionState.Period(
+                    kind: persistable.kind == .year ? "year" : "era",
+                    lowerDay: persistable.days.lowerBound,
+                    upperDay: persistable.days.upperBound
+                )
+            }
         }
         return SessionState(
             windowFrame: frame,
@@ -561,6 +568,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         topographyView.refreshAppearance()
         weeklyRhythmView.refreshAppearance()
         environmentView.refreshAppearance()
+        yearCalendarView.refreshAppearance()
     }
 
     deinit {
@@ -727,6 +735,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let wasOverview = currentSection == .overview
         let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
         selectedDayISO = nil
+        drilledParentPeriod = nil
+        drilledFromOverview = false
         barChartView.setSelectedIndex(nil, notify: false)
         let storeChanged = store.reset()
         overviewRange = .days30
@@ -813,6 +823,85 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let next = idx + delta
         guard s.chartBuckets.indices.contains(next) else { return false }
         return selectDay(s.chartBuckets[next].key)
+    }
+
+    private func drillIntoYear(_ year: Int) {
+        guard let period = ListeningPeriod.year(year, in: store) else { return }
+        if currentSection == .overview && store.period == nil {
+            captureOverviewContextIfNeeded()
+            drilledFromOverview = true
+        }
+        drilledParentPeriod = nil
+        selectedDayISO = nil
+        store.selectPeriod(period)
+        render(store.snapshot)
+        saveSessionState()
+    }
+
+    private func drillIntoMonth(year: Int, month: Int, selectDayISO: String? = nil) {
+        guard let monthPeriod = ListeningPeriod.month(year: year, month: month, in: store) else { return }
+        if let existing = store.period, existing.kind == .year {
+            drilledParentPeriod = existing
+        } else if drilledParentPeriod?.startYear != year {
+            drilledParentPeriod = ListeningPeriod.year(year, in: store)
+        }
+        selectedDayISO = selectDayISO
+        store.selectPeriod(monthPeriod)
+        render(store.snapshot)
+        if let selectDayISO {
+            _ = selectDay(selectDayISO)
+        }
+        saveSessionState()
+    }
+
+    @objc private func stepBackFromDrilledPeriod() {
+        selectedDayISO = nil
+        if let parent = drilledParentPeriod {
+            drilledParentPeriod = nil
+            store.selectPeriod(parent)
+            render(store.snapshot)
+            saveSessionState()
+        } else if drilledFromOverview {
+            drilledFromOverview = false
+            restoreOverviewContext()
+            render(store.snapshot)
+            saveSessionState()
+        }
+    }
+
+    private func updateYearCalendar(for s: DashboardSnapshot) {
+        guard currentSection == .years, let activePeriod = store.period else {
+            yearCalendarView.isHidden = true
+            return
+        }
+        let yearPeriod: ListeningPeriod?
+        let activeMonth: Int?
+        switch activePeriod.kind {
+        case .year:
+            yearPeriod = activePeriod
+            activeMonth = nil
+        case .month:
+            yearPeriod = drilledParentPeriod ?? ListeningPeriod.year(activePeriod.startYear, in: store)
+            activeMonth = activePeriod.startMonth
+        case .era:
+            yearPeriod = nil
+            activeMonth = nil
+        }
+        guard let yearPeriod else {
+            yearCalendarView.isHidden = true
+            return
+        }
+        let year = yearPeriod.startYear
+        let totals = store.dailyTotals(in: yearPeriod.days, artistIndex: store.selectedArtistIndex)
+        yearCalendarView.isHidden = false
+        yearCalendarView.configure(
+            year: year,
+            dailyTotals: totals,
+            validRange: yearPeriod.days,
+            selectedMonth: activeMonth,
+            selectedDayISO: selectedDayISO,
+            artistName: s.selectedArtist
+        )
     }
 
     /// Injects a validated day archive synchronously (used by synthetic tests & verification).
@@ -1075,6 +1164,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
         navigation.onPeriod = { [weak self] period in
             guard let self else { return }
+            self.drilledParentPeriod = nil
+            self.drilledFromOverview = false
             if let period {
                 // Entering a period context from Overview (Years / Eras) keeps
                 // Overview's own range + artist filter saved for when we return.
@@ -1206,12 +1297,21 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let breakdownSection = makeBreakdownSection()
         let topographySection = makeTopographySection()
 
+        yearCalendarView.onSelectMonth = { [weak self] year, month in
+            self?.drillIntoMonth(year: year, month: month)
+        }
+        yearCalendarView.onSelectDay = { [weak self] iso, year, month in
+            guard let self else { return }
+            self.drillIntoMonth(year: year, month: month, selectDayISO: iso)
+        }
+
         let mainStack = NSStackView(views: [
             navigation.previews,
             navigation.insight,
             heroBand,
             chartSection,
             dayDetailView,
+            yearCalendarView,
             sectionDivider,
             breakdownSection,
             topographySection
@@ -1259,6 +1359,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             heroBand.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             chartSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             dayDetailView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            yearCalendarView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             sectionDivider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             breakdownSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             topographySection.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
@@ -1267,17 +1368,28 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         barChartView.onSelectBucket = { [weak self] index in
             guard let self else { return }
             let s = self.store.snapshot
-            guard s.chartGranularity == .day,
-                  let index,
-                  s.chartBuckets.indices.contains(index) else {
+            guard let index, s.chartBuckets.indices.contains(index) else {
                 self.selectedDayISO = nil
                 self.updateDayDetail(for: s)
                 self.updateResetControlState()
                 return
             }
-            self.selectedDayISO = s.chartBuckets[index].key
-            self.updateDayDetail(for: s)
-            self.updateResetControlState()
+            let bucket = s.chartBuckets[index]
+            switch s.chartGranularity {
+            case .day:
+                self.selectedDayISO = bucket.key
+                self.updateDayDetail(for: s)
+                self.updateYearCalendar(for: s)
+                self.updateResetControlState()
+            case .month:
+                if let start = CivilDate.parseISO(bucket.isoStart) {
+                    self.drillIntoMonth(year: start.year, month: start.month)
+                }
+            case .year:
+                if let start = CivilDate.parseISO(bucket.isoStart) {
+                    self.drillIntoYear(start.year)
+                }
+            }
         }
 
         let fillWidth = mainStack.widthAnchor.constraint(equalTo: scrollDocument.widthAnchor, constant: -56)
@@ -1412,7 +1524,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         chartSubtitleLabel.lineBreakMode = .byTruncatingTail
         chartSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let titleRow = NSStackView(views: [chartTitleLabel, chartSubtitleLabel])
+        periodBackButton.activeStyle = false
+        periodBackButton.target = self
+        periodBackButton.action = #selector(stepBackFromDrilledPeriod)
+        periodBackButton.isHidden = true
+
+        let titleRow = NSStackView(views: [periodBackButton, chartTitleLabel, chartSubtitleLabel])
         titleRow.orientation = .horizontal
         titleRow.alignment = .firstBaseline
         titleRow.spacing = 10
@@ -2249,7 +2366,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let spanText: String
         let subtitleText: String
         if let period = store.period {
-            spanText = period.kind == .year ? "Your \(period.title) · \(period.span)" : "\(period.title) · \(period.span)"
+            switch period.kind {
+            case .year:
+                spanText = "Your \(period.title) · \(period.span)"
+            case .month:
+                spanText = "\(period.title) · \(period.span)"
+            case .era:
+                spanText = "\(period.title) · \(period.span)"
+            }
             subtitleText = period.note
         } else {
             spanText = s.dateSpanLabel
@@ -2282,7 +2406,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         if let artist = s.selectedArtist {
             heroEyebrow = s.selectedArtistIsUnknown ? "UNASSIGNED TIME" : artist.uppercased()
         } else if let period = store.period {
-            heroEyebrow = period.kind == .year ? "YEAR \(period.title)" : "\(period.title.uppercased()) · EXPLORATORY"
+            switch period.kind {
+            case .year:
+                heroEyebrow = "YEAR \(period.title)"
+            case .month:
+                heroEyebrow = period.title.uppercased()
+            case .era:
+                heroEyebrow = "\(period.title.uppercased()) · EXPLORATORY"
+            }
         } else {
             heroEyebrow = nil
         }
@@ -2336,10 +2467,26 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let chartBaseTitle = "\(s.chartGranularity.titleAdjective) listening"
         let chartTitle = s.selectedArtist.map { "\(chartBaseTitle) · \($0)" } ?? chartBaseTitle
         if chartTitleLabel.stringValue != chartTitle { chartTitleLabel.stringValue = chartTitle }
-        let chartSubtitle = s.chartGranularity == .day
-            ? "Hover for preview · Click any day for details"
-            : "Hover any \(s.chartGranularity.noun) for details"
+        let chartSubtitle: String
+        switch s.chartGranularity {
+        case .day:
+            chartSubtitle = "Hover for preview · Click any day for details"
+        case .month:
+            chartSubtitle = "Hover for preview · Click any month to explore"
+        case .year:
+            chartSubtitle = "Hover for preview · Click any year to explore"
+        }
         if chartSubtitleLabel.stringValue != chartSubtitle { chartSubtitleLabel.stringValue = chartSubtitle }
+        if let parent = drilledParentPeriod {
+            periodBackButton.title = "← \(parent.title)"
+            periodBackButton.isHidden = false
+        } else if drilledFromOverview {
+            periodBackButton.title = "← All time"
+            periodBackButton.isHidden = false
+        } else {
+            periodBackButton.isHidden = true
+        }
+        updateYearCalendar(for: s)
         let avgRounded = FormatSupport.roundedMinutes(milliseconds: s.chartAverageMinutes * 60_000.0)
         let avgText = s.chartGranularity == .day
             ? "Avg \(FormatSupport.formatDuration(minutes: avgRounded))"

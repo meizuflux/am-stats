@@ -169,8 +169,9 @@ actor AppleArtworkFetcher {
     private var backoffUntil: Date?
     private var inFlight: [String: SharedFetch] = [:]
     private var nextFetchToken: UInt64 = 0
+    private var nextQueueSeq: UInt64 = 0
     private var isQueueBusy = false
-    private var queueWaiters: [CheckedContinuation<Void, Never>] = []
+    private var queueWaiters: [(priority: Int, seq: UInt64, continuation: CheckedContinuation<Void, Never>)] = []
 
     private final class SharedFetch {
         let token: UInt64
@@ -348,7 +349,7 @@ actor AppleArtworkFetcher {
     /// Returns cached image (memory or private disk) or fetches via Apple iTunes Lookup.
     /// Deduplicates concurrent requests for the same catalog ID and cancels only when
     /// all callers for that ID have cancelled.
-    func image(forCatalogID rawID: String?, allowNetwork: Bool = true) async -> NSImage? {
+    func image(forCatalogID rawID: String?, allowNetwork: Bool = true, priority: Int = Int.max / 2) async -> NSImage? {
         guard let id = Self.validatedCatalogID(rawID),
               let keyHash = ArtworkKeyHasher.catalogID(id) else { return nil }
         if let cached = memoryCache.get(keyHash) { return cached }
@@ -373,7 +374,7 @@ actor AppleArtworkFetcher {
             let token = nextFetchToken
             let task = Task<Data?, Never> { [weak self] in
                 guard let self else { return nil }
-                return await self.performSerializedFetch(catalogID: id, keyHash: keyHash)
+                return await self.performSerializedFetch(catalogID: id, keyHash: keyHash, priority: priority)
             }
             shared = SharedFetch(token: token, task: task)
             inFlight[id] = shared
@@ -406,13 +407,15 @@ actor AppleArtworkFetcher {
 
     // MARK: Serialized rate-limited fetch
 
-    private func acquireQueueSlot() async -> Bool {
+    private func acquireQueueSlot(priority: Int) async -> Bool {
         guard isQueueBusy else {
             isQueueBusy = true
             return !Task.isCancelled
         }
+        nextQueueSeq &+= 1
+        let seq = nextQueueSeq
         await withCheckedContinuation { continuation in
-            queueWaiters.append(continuation)
+            queueWaiters.append((priority: priority, seq: seq, continuation: continuation))
         }
         return !Task.isCancelled
     }
@@ -421,13 +424,22 @@ actor AppleArtworkFetcher {
         if queueWaiters.isEmpty {
             isQueueBusy = false
         } else {
-            let next = queueWaiters.removeFirst()
-            next.resume()
+            var bestIndex = 0
+            for index in 1..<queueWaiters.count {
+                let candidate = queueWaiters[index]
+                let best = queueWaiters[bestIndex]
+                if candidate.priority < best.priority
+                    || (candidate.priority == best.priority && candidate.seq < best.seq) {
+                    bestIndex = index
+                }
+            }
+            let next = queueWaiters.remove(at: bestIndex)
+            next.continuation.resume()
         }
     }
 
-    private func performSerializedFetch(catalogID id: String, keyHash: String) async -> Data? {
-        guard await acquireQueueSlot() else {
+    private func performSerializedFetch(catalogID id: String, keyHash: String, priority: Int) async -> Data? {
+        guard await acquireQueueSlot(priority: priority) else {
             releaseQueueSlot()
             return nil
         }

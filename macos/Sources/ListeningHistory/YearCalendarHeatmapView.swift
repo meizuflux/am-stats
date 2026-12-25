@@ -1,0 +1,382 @@
+import AppKit
+
+/// Interactive 12×31 calendar heatmap for exploring a calendar year by month or day.
+/// Clicking a month label zooms into that month's daily bars; clicking a day tile
+/// jumps into that month and selects the day so Day Detail opens immediately.
+final class YearCalendarHeatmapView: NSView {
+    var onSelectMonth: ((Int, Int) -> Void)?
+    var onSelectDay: ((String, Int, Int) -> Void)?
+
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let subtitleLabel = NSTextField(labelWithString: "Click any month or day to explore")
+    private let hoverLabel = NSTextField(labelWithString: "")
+    private let gridView = YearCalendarGridView()
+    private let legendLabel = NSTextField(labelWithString: "Less")
+    private let legendMoreLabel = NSTextField(labelWithString: "More")
+    private var legendSwatches: [NSView] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Year calendar heatmap")
+
+        titleLabel.font = FontSupport.system(size: 13.5, weight: .semibold)
+        titleLabel.textColor = Theme.textPrimary
+
+        subtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
+        subtitleLabel.textColor = Theme.textTertiary
+
+        hoverLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        hoverLabel.textColor = Theme.textSecondary
+        hoverLabel.alignment = .right
+        hoverLabel.lineBreakMode = .byTruncatingTail
+
+        legendLabel.font = FontSupport.system(size: 10.5, weight: .regular)
+        legendLabel.textColor = Theme.textTertiary
+        legendMoreLabel.font = FontSupport.system(size: 10.5, weight: .regular)
+        legendMoreLabel.textColor = Theme.textTertiary
+
+        let legendStack = NSStackView()
+        legendStack.orientation = .horizontal
+        legendStack.alignment = .centerY
+        legendStack.spacing = 4
+        legendStack.addArrangedSubview(legendLabel)
+        for level in 0...4 {
+            let swatch = NSView()
+            swatch.wantsLayer = true
+            swatch.layer?.cornerRadius = 2.5
+            swatch.layer?.backgroundColor = YearCalendarGridView.color(forIntensity: CGFloat(level) / 4.0, inRange: true).cgColor
+            swatch.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                swatch.widthAnchor.constraint(equalToConstant: 10),
+                swatch.heightAnchor.constraint(equalToConstant: 10)
+            ])
+            legendSwatches.append(swatch)
+            legendStack.addArrangedSubview(swatch)
+        }
+        legendStack.addArrangedSubview(legendMoreLabel)
+
+        let leftHeader = NSStackView(views: [titleLabel, subtitleLabel])
+        leftHeader.orientation = .horizontal
+        leftHeader.alignment = .firstBaseline
+        leftHeader.spacing = 10
+
+        let rightHeader = NSStackView(views: [hoverLabel, legendStack])
+        rightHeader.orientation = .horizontal
+        rightHeader.alignment = .centerY
+        rightHeader.spacing = 14
+
+        let header = NSView()
+        leftHeader.translatesAutoresizingMaskIntoConstraints = false
+        rightHeader.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(leftHeader)
+        header.addSubview(rightHeader)
+        NSLayoutConstraint.activate([
+            leftHeader.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            leftHeader.topAnchor.constraint(equalTo: header.topAnchor),
+            leftHeader.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+            rightHeader.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            rightHeader.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            rightHeader.leadingAnchor.constraint(greaterThanOrEqualTo: leftHeader.trailingAnchor, constant: 12)
+        ])
+
+        gridView.translatesAutoresizingMaskIntoConstraints = false
+        gridView.onHoverText = { [weak self] text in
+            guard let self else { return }
+            self.hoverLabel.stringValue = text ?? ""
+        }
+        gridView.onSelectMonth = { [weak self] year, month in
+            self?.onSelectMonth?(year, month)
+        }
+        gridView.onSelectDay = { [weak self] iso, year, month in
+            self?.onSelectDay?(iso, year, month)
+        }
+
+        header.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(header)
+        addSubview(gridView)
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 14),
+
+            gridView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            gridView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            gridView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+            gridView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
+            gridView.heightAnchor.constraint(equalToConstant: 244)
+        ])
+
+        refreshAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(
+        year: Int,
+        dailyTotals: [Int: Int64],
+        validRange: ClosedRange<Int>,
+        selectedMonth: Int?,
+        selectedDayISO: String?,
+        artistName: String?
+    ) {
+        if let artistName, !artistName.isEmpty {
+            titleLabel.stringValue = "\(year) calendar · \(artistName)"
+        } else {
+            titleLabel.stringValue = "\(year) calendar"
+        }
+        gridView.update(
+            year: year,
+            dailyTotals: dailyTotals,
+            validRange: validRange,
+            selectedMonth: selectedMonth,
+            selectedDayISO: selectedDayISO
+        )
+        setAccessibilityLabel("\(year) listening calendar. Click any month or day to explore.")
+    }
+
+    func refreshAppearance() {
+        layer?.backgroundColor = Theme.surface.cgColor
+        layer?.borderColor = Theme.borderSubtle.cgColor
+        titleLabel.textColor = Theme.textPrimary
+        subtitleLabel.textColor = Theme.textTertiary
+        hoverLabel.textColor = Theme.textSecondary
+        legendLabel.textColor = Theme.textTertiary
+        legendMoreLabel.textColor = Theme.textTertiary
+        for (idx, swatch) in legendSwatches.enumerated() {
+            swatch.layer?.backgroundColor = YearCalendarGridView.color(forIntensity: CGFloat(idx) / 4.0, inRange: true).cgColor
+        }
+        gridView.needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
+    }
+}
+
+private final class YearCalendarGridView: NSView {
+    var onHoverText: ((String?) -> Void)?
+    var onSelectMonth: ((Int, Int) -> Void)?
+    var onSelectDay: ((String, Int, Int) -> Void)?
+
+    private struct DayCell {
+        let month: Int
+        let day: Int
+        let dayNumber: Int
+        let iso: String
+        let tooltip: String
+        let milliseconds: Int64
+        let inRange: Bool
+        let rect: NSRect
+    }
+
+    private var year = 2025
+    private var dailyTotals: [Int: Int64] = [:]
+    private var validRange: ClosedRange<Int> = 0...0
+    private var maxMilliseconds: Int64 = 1
+    private var selectedMonth: Int?
+    private var selectedDayISO: String?
+    private var hoveredKey: String?
+    private var hoveredMonth: Int?
+    private var trackingArea: NSTrackingArea?
+
+    private let monthLabelWidth: CGFloat = 44
+    private let dayHeaderHeight: CGFloat = 18
+    private let cellGap: CGFloat = 3
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    static func color(forIntensity raw: CGFloat, inRange: Bool) -> NSColor {
+        guard inRange else { return NSColor.white.withAlphaComponent(0.025) }
+        let t = max(0, min(1, raw))
+        if t <= 0 { return NSColor(white: 1.0, alpha: 0.055) }
+        let base = Theme.raspberrySoft.usingColorSpace(.sRGB) ?? Theme.raspberrySoft
+        // Smooth perceptually distinct steps so light days remain clearly visible.
+        let alpha = 0.24 + 0.72 * pow(t, 0.72)
+        return base.withAlphaComponent(alpha)
+    }
+
+    func update(
+        year: Int,
+        dailyTotals: [Int: Int64],
+        validRange: ClosedRange<Int>,
+        selectedMonth: Int?,
+        selectedDayISO: String?
+    ) {
+        self.year = year
+        self.dailyTotals = dailyTotals
+        self.validRange = validRange
+        self.maxMilliseconds = max(1, dailyTotals.values.max() ?? 1)
+        self.selectedMonth = selectedMonth
+        self.selectedDayISO = selectedDayISO
+        self.hoveredKey = nil
+        self.hoveredMonth = nil
+        onHoverText?(nil)
+        needsDisplay = true
+    }
+
+    private func daysInMonth(year: Int, month: Int) -> Int {
+        let nextYear = month == 12 ? year + 1 : year
+        let nextMonth = month == 12 ? 1 : month + 1
+        return CivilDate(year: nextYear, month: nextMonth, day: 1).dayNumber
+            - CivilDate(year: year, month: month, day: 1).dayNumber
+    }
+
+    private func geometry() -> (cellW: CGFloat, cellH: CGFloat, originX: CGFloat, originY: CGFloat) {
+        let usableW = max(100, bounds.width - monthLabelWidth - 4)
+        let usableH = max(100, bounds.height - dayHeaderHeight - 2)
+        let cellW = max(6, (usableW - cellGap * 30) / 31)
+        let cellH = max(8, (usableH - cellGap * 11) / 12)
+        return (cellW, cellH, monthLabelWidth, dayHeaderHeight)
+    }
+
+    private func monthRect(month: Int) -> NSRect {
+        let g = geometry()
+        let y = g.originY + CGFloat(month - 1) * (g.cellH + cellGap)
+        return NSRect(x: 0, y: y, width: monthLabelWidth - 6, height: g.cellH)
+    }
+
+    private func cells() -> [DayCell] {
+        let g = geometry()
+        var result: [DayCell] = []
+        result.reserveCapacity(366)
+        for month in 1...12 {
+            let count = daysInMonth(year: year, month: month)
+            let y = g.originY + CGFloat(month - 1) * (g.cellH + cellGap)
+            for day in 1...count {
+                let date = CivilDate(year: year, month: month, day: day)
+                let num = date.dayNumber
+                let x = g.originX + CGFloat(day - 1) * (g.cellW + cellGap)
+                result.append(DayCell(
+                    month: month,
+                    day: day,
+                    dayNumber: num,
+                    iso: date.isoString,
+                    tooltip: date.tooltipLabel,
+                    milliseconds: dailyTotals[num] ?? 0,
+                    inRange: validRange.contains(num),
+                    rect: NSRect(x: x, y: y, width: g.cellW, height: g.cellH)
+                ))
+            }
+        }
+        return result
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let g = geometry()
+
+        let headerAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.monospacedDigit(size: 9.5, weight: .medium),
+            .foregroundColor: Theme.textTertiary
+        ]
+        for day in [1, 5, 10, 15, 20, 25, 30] {
+            let s = "\(day)" as NSString
+            let size = s.size(withAttributes: headerAttrs)
+            let x = g.originX + CGFloat(day - 1) * (g.cellW + cellGap) + (g.cellW - size.width) / 2
+            s.draw(at: NSPoint(x: x, y: 2), withAttributes: headerAttrs)
+        }
+
+        for month in 1...12 {
+            let rect = monthRect(month: month)
+            let isSelected = selectedMonth == month
+            let isHovered = hoveredMonth == month
+            if isSelected || isHovered {
+                let bg = NSBezierPath(roundedRect: rect.insetBy(dx: 0, dy: 1), xRadius: 4, yRadius: 4)
+                (isSelected ? Theme.raspberrySoft.withAlphaComponent(0.22) : NSColor.white.withAlphaComponent(0.08)).setFill()
+                bg.fill()
+            }
+            let name = CivilDate.monthNames[month - 1] as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: FontSupport.system(size: 11, weight: isSelected ? .semibold : .medium),
+                .foregroundColor: isSelected ? Theme.raspberryDeep : (isHovered ? Theme.textPrimary : Theme.textSecondary)
+            ]
+            let size = name.size(withAttributes: attrs)
+            name.draw(at: NSPoint(x: rect.minX + 6, y: rect.midY - size.height / 2), withAttributes: attrs)
+        }
+
+        for cell in cells() {
+            let isSelectedDay = cell.iso == selectedDayISO
+            let isHoveredDay = cell.iso == hoveredKey
+            let intensity = cell.milliseconds > 0 ? CGFloat(cell.milliseconds) / CGFloat(maxMilliseconds) : 0
+            let path = NSBezierPath(roundedRect: cell.rect, xRadius: 3.5, yRadius: 3.5)
+            Self.color(forIntensity: intensity, inRange: cell.inRange).setFill()
+            path.fill()
+
+            if isSelectedDay {
+                Theme.textPrimary.setStroke()
+                path.lineWidth = 1.75
+                path.stroke()
+            } else if isHoveredDay {
+                Theme.textPrimary.withAlphaComponent(0.85).setStroke()
+                path.lineWidth = 1.25
+                path.stroke()
+            } else if selectedMonth == cell.month && cell.inRange {
+                Theme.raspberrySoft.withAlphaComponent(0.32).setStroke()
+                path.lineWidth = 0.75
+                path.stroke()
+            }
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let newMonth = (1...12).first { monthRect(month: $0).contains(point) }
+        let hitCell = cells().first { $0.rect.contains(point) }
+        let newKey = hitCell?.iso
+        if newMonth != hoveredMonth || newKey != hoveredKey {
+            hoveredMonth = newMonth
+            hoveredKey = newKey
+            if let hitCell {
+                let dur = hitCell.milliseconds > 0
+                    ? FormatSupport.formatDuration(milliseconds: hitCell.milliseconds)
+                    : (hitCell.inRange ? "No listening" : "Outside export")
+                onHoverText?("\(hitCell.tooltip) · \(dur)")
+            } else if let newMonth {
+                onHoverText?("Explore \(CivilDate.monthNames[newMonth - 1]) \(year)")
+            } else {
+                onHoverText?(nil)
+            }
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredKey != nil || hoveredMonth != nil {
+            hoveredKey = nil
+            hoveredMonth = nil
+            onHoverText?(nil)
+            needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let month = (1...12).first(where: { monthRect(month: $0).contains(point) }) {
+            onSelectMonth?(year, month)
+            return
+        }
+        if let cell = cells().first(where: { $0.rect.contains(point) && $0.inRange }) {
+            onSelectDay?(cell.iso, year, cell.month)
+        }
+    }
+}
