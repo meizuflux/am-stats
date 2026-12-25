@@ -66,8 +66,8 @@ enum DarkAppearance {
 enum Theme {
     // Editorial calm surfaces (dark graphite)
     static let canvas = NSColor(hex: 0x141416)
-    static let sidebar = NSColor(hex: 0x1D1D20)
-    static let sidebarHover = NSColor(hex: 0x28282B)
+    static let sidebar = NSColor(hex: 0x111113)
+    static let sidebarHover = NSColor(hex: 0x1E1E22)
     static let sidebarActive = NSColor(hex: 0x3A2229)
     static let surface = NSColor(hex: 0x242427)
     static let surfaceSubtle = NSColor(hex: 0x2A2A2D)
@@ -85,9 +85,10 @@ enum Theme {
     static let successFill = NSColor(hex: 0x1C3226)
 
     // Shell materials and control surfaces
-    static let sidebarGlassTint = NSColor(hex: 0x2C2C2F, alpha: 0.55)
-    static let sidebarGlassSelected = NSColor(hex: 0x45242D, alpha: 0.88)
-    static let sidebarGlassHover = NSColor(hex: 0x38383B, alpha: 0.72)
+    static let sidebarGlassTint = NSColor(hex: 0x101012, alpha: 0.72)
+    static let sidebarGlassSelected = NSColor(hex: 0xFA3857, alpha: 0.14)
+    static let sidebarGlassHover = NSColor(hex: 0xFFFFFF, alpha: 0.055)
+    static let sidebarDivider = NSColor(hex: 0xFFFFFF, alpha: 0.06)
     static let controlSurface = NSColor(hex: 0x2E2E31)
     static let controlSurfaceHover = NSColor(hex: 0x36363A)
     static let controlSurfacePressed = NSColor(hex: 0x3E3E42)

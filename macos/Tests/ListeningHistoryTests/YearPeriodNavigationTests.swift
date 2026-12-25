@@ -429,11 +429,28 @@ final class YearPeriodNavigationTests: XCTestCase {
         XCTAssertEqual(rebuilt.explorer.selectedSongID, targetID)
     }
     @MainActor
-    func testWIPSidebarItemsAreDimmedNonNavigableAndAdvertiseWIP() throws {
+    func testSidebarGroupsShowWIPItemsAndReserveAccentForSelection() throws {
         let (controller, window, content, dir) = try makeController()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
         content.layoutSubtreeIfNeeded()
         let nav = controller.navigation
+
+        // Experience groups: History (Overview, Calendar, Timeline), Library (Songs, Artists, Albums, Playlists),
+        // and Explore (Discovery, Insights, Replay) kept visible as dimmed WIP entries for now.
+        XCTAssertEqual(HistorySection.sidebarGroups.map(\.title), ["History", "Library", "Explore"])
+        XCTAssertEqual(HistorySection.sidebarGroups[0].sections, [.overview, .years, .eras])
+        XCTAssertEqual(HistorySection.sidebarGroups[1].sections, [.songs, .artists, .albums, .library])
+        XCTAssertEqual(HistorySection.overview.title, "Overview")
+        XCTAssertEqual(nav.sectionButtons.map(\.section), HistorySection.sidebarOrder)
+
+        let headerLabels = InsightTestSupport.allViews(nav)
+            .compactMap { $0 as? NSTextField }
+            .map(\.stringValue)
+        XCTAssertTrue(headerLabels.contains("History"))
+        XCTAssertTrue(headerLabels.contains("Library"))
+        XCTAssertTrue(headerLabels.contains("Explore"))
+        XCTAssertFalse(headerLabels.contains("Your Music"))
+
         let wipItems: [(HistorySection, String)] = [
             (.eras, "Timeline"), (.discovery, "Discovery"),
             (.insights, "Insights"), (.replay, "Replay")
@@ -453,6 +470,26 @@ final class YearPeriodNavigationTests: XCTestCase {
             XCTAssertEqual(controller.currentSection, .overview, "\(title) must not navigate")
             XCTAssertEqual(nav.currentSection, .overview)
         }
+
+        // Accent color is reserved for the selected destination; unselected icons stay monochrome.
+        let overviewButton = try XCTUnwrap(nav.button(for: .overview))
+        let songsButton = try XCTUnwrap(nav.button(for: .songs))
+        let selectedIcon = try XCTUnwrap(InsightTestSupport.allViews(overviewButton).compactMap { $0 as? NSImageView }.first)
+        let unselectedIcon = try XCTUnwrap(InsightTestSupport.allViews(songsButton).compactMap { $0 as? NSImageView }.first)
+        let selectedLabel = try XCTUnwrap(InsightTestSupport.allViews(overviewButton).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Overview" })
+        let unselectedLabel = try XCTUnwrap(InsightTestSupport.allViews(songsButton).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Songs" })
+        let settingsIcon = try XCTUnwrap(InsightTestSupport.allViews(nav.settingsButton).compactMap { $0 as? NSImageView }.first)
+
+        XCTAssertEqual(selectedIcon.contentTintColor, Theme.raspberryDeep)
+        XCTAssertEqual(selectedLabel.textColor, Theme.raspberryDeep)
+        XCTAssertEqual(unselectedIcon.contentTintColor, Theme.textSecondary)
+        XCTAssertEqual(settingsIcon.contentTintColor, Theme.textSecondary)
+        XCTAssertEqual(unselectedLabel.textColor, Theme.textPrimary.withAlphaComponent(0.88))
+
+        // Darker sidebar sits below canvas luminance.
+        let sidebarRGB = Theme.sidebar.usingColorSpace(.sRGB)!
+        let canvasRGB = Theme.canvas.usingColorSpace(.sRGB)!
+        XCTAssertLessThan(sidebarRGB.brightnessComponent, canvasRGB.brightnessComponent)
     }
 
 }

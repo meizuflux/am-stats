@@ -23,8 +23,8 @@ enum HistorySection: Int, CaseIterable, Sendable {
 
     /// Single ordered destination list shared by the sidebar and Go menu.
     static let sidebarGroups: [SidebarGroup] = [
-        SidebarGroup(title: nil, sections: [.overview, .years, .eras]),
-        SidebarGroup(title: "Your Music", sections: [.songs, .artists, .albums, .library]),
+        SidebarGroup(title: "History", sections: [.overview, .years, .eras]),
+        SidebarGroup(title: "Library", sections: [.songs, .artists, .albums, .library]),
         SidebarGroup(title: "Explore", sections: [.discovery, .insights, .replay])
     ]
 
@@ -44,8 +44,8 @@ enum HistorySection: Int, CaseIterable, Sendable {
 
     var isSecondary: Bool { self == .statistics }
 
-    /// Retired destinations kept visible in the sidebar as disabled WIP entries
-    /// while their polished replacements are still in development.
+    /// Unavailable destinations kept visible as dimmed WIP entries for now
+    /// while their views are still in development.
     var isWorkInProgress: Bool {
         switch self {
         case .eras, .discovery, .insights, .replay, .statistics: return true
@@ -57,7 +57,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .overview: return "Home"
+        case .overview: return "Overview"
         case .years: return "Calendar"
         case .eras: return "Timeline"
         case .insights: return "Insights"
@@ -73,7 +73,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
 
     var symbolName: String {
         switch self {
-        case .overview: return "house"
+        case .overview: return "square.grid.2x2"
         case .years: return "calendar"
         case .eras: return "clock.arrow.circlepath"
         case .insights: return "sparkles"
@@ -256,6 +256,7 @@ final class SidebarItemButton: NSButton {
 
         let symbol = NSImage(systemSymbolName: section.symbolName, accessibilityDescription: nil)
             ?? NSImage(systemSymbolName: "circle", accessibilityDescription: nil)
+        symbol?.isTemplate = true
         iconView.image = symbol
         iconView.symbolConfiguration = .init(pointSize: 13, weight: .medium)
         iconView.translatesAutoresizingMaskIntoConstraints = false
@@ -315,7 +316,6 @@ final class SidebarItemButton: NSButton {
     }
 
     private func updateAppearance() {
-        let appearance = effectiveAppearance
         if section.isWorkInProgress {
             applyBackground(NSColor.clear)
             layer?.borderColor = nil
@@ -338,32 +338,28 @@ final class SidebarItemButton: NSButton {
             return
         }
         setAccessibilitySelected(isSelectedItem)
+        layer?.borderColor = nil
+        layer?.borderWidth = 0
         if isSelectedItem {
             let background = isPressed
-                ? Theme.raspberryBorder.withAlphaComponent(0.75)
+                ? Theme.raspberry.withAlphaComponent(0.22)
                 : Theme.sidebarGlassSelected
             applyBackground(background)
-            layer?.borderColor = appearance.resolvedCGColor(Theme.raspberryBorder.withAlphaComponent(0.9))
-            layer?.borderWidth = 0.75
             iconView.contentTintColor = Theme.raspberryDeep
             captionLabel.textColor = Theme.raspberryDeep
             captionLabel.font = FontSupport.system(size: 13, weight: .semibold)
         } else if isHovered || isPressed {
             let background = isPressed
-                ? Theme.sidebarHover.withAlphaComponent(0.95)
+                ? Theme.sidebarHover
                 : Theme.sidebarGlassHover
             applyBackground(background)
-            layer?.borderColor = nil
-            layer?.borderWidth = 0
-            iconView.contentTintColor = Theme.raspberrySoft
+            iconView.contentTintColor = Theme.textPrimary.withAlphaComponent(0.9)
             captionLabel.textColor = Theme.textPrimary
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         } else {
             applyBackground(NSColor.clear)
-            layer?.borderColor = nil
-            layer?.borderWidth = 0
-            iconView.contentTintColor = Theme.raspberry.withAlphaComponent(0.88)
-            captionLabel.textColor = Theme.textSecondary
+            iconView.contentTintColor = Theme.textSecondary
+            captionLabel.textColor = Theme.textPrimary.withAlphaComponent(0.88)
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         }
     }
@@ -478,7 +474,9 @@ final class SidebarFooterButton: NSButton {
         setAccessibilityLabel(accessibilityLabel)
         toolTip = toolTipText
 
-        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+        let icon = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+        icon?.isTemplate = true
+        iconView.image = icon
         iconView.symbolConfiguration = .init(pointSize: 13, weight: .medium)
         iconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(iconView)
@@ -535,14 +533,14 @@ final class SidebarFooterButton: NSButton {
             return
         }
         if isHovered || isPressed {
-            let color = isPressed ? Theme.sidebarHover.withAlphaComponent(0.95) : Theme.sidebarGlassHover
+            let color = isPressed ? Theme.sidebarHover : Theme.sidebarGlassHover
             applyBackground(color)
-            iconView.contentTintColor = Theme.raspberrySoft
+            iconView.contentTintColor = Theme.textPrimary.withAlphaComponent(0.9)
             captionLabel.textColor = Theme.textPrimary
         } else {
             applyBackground(.clear)
-            iconView.contentTintColor = Theme.raspberry.withAlphaComponent(0.88)
-            captionLabel.textColor = Theme.textSecondary
+            iconView.contentTintColor = Theme.textSecondary
+            captionLabel.textColor = Theme.textPrimary.withAlphaComponent(0.74)
         }
     }
 
@@ -632,7 +630,7 @@ final class HistoryNavigation: NSView {
     let navScrollView = NSScrollView()
     let navDocument = FlippedView()
     let footerView = NSView()
-    let footerRule = HairlineView(axis: .horizontal, color: Theme.hairline)
+    let footerRule = HairlineView(axis: .horizontal, color: Theme.sidebarDivider)
 
     let collapseButton: NSButton = HomeLinkButton()
     let backButton: NSButton = HomeLinkButton()
@@ -647,7 +645,7 @@ final class HistoryNavigation: NSView {
 
     private let groupsStack = NSStackView()
     private var sectionHeaders: [NSTextField] = []
-    private let rightRule = HairlineView(axis: .vertical, color: Theme.hairline)
+    private let rightRule = HairlineView(axis: .vertical, color: Theme.sidebarDivider)
     private let backdrop = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
         cornerRadius: 0,
@@ -747,7 +745,7 @@ final class HistoryNavigation: NSView {
 
         groupsStack.orientation = .vertical
         groupsStack.alignment = .width
-        groupsStack.spacing = 16
+        groupsStack.spacing = 18
         groupsStack.translatesAutoresizingMaskIntoConstraints = false
 
         for group in HistorySection.sidebarGroups {
@@ -760,7 +758,7 @@ final class HistoryNavigation: NSView {
             if let groupTitle = group.title {
                 let header = NSTextField(labelWithString: groupTitle)
                 header.font = FontSupport.system(size: 10.5, weight: .medium)
-                header.textColor = Theme.textTertiary
+                header.textColor = Theme.textTertiary.withAlphaComponent(0.76)
                 header.lineBreakMode = .byTruncatingTail
                 header.setAccessibilityRole(.staticText)
                 header.setAccessibilityLabel(groupTitle)
@@ -888,7 +886,7 @@ final class HistoryNavigation: NSView {
         backButton.contentTintColor = Theme.textSecondary
         forwardButton.contentTintColor = Theme.textSecondary
         for header in sectionHeaders {
-            header.textColor = Theme.textTertiary
+            header.textColor = Theme.textTertiary.withAlphaComponent(0.76)
         }
         for button in sectionButtons { button.refreshAppearance() }
         settingsButton.refreshAppearance()
@@ -960,7 +958,7 @@ final class HistoryNavigation: NSView {
                 header.superview?.isHidden = false
                 header.alphaValue = 1
             }
-            self.groupsStack.spacing = 16
+            self.groupsStack.spacing = 18
             NSLayoutConstraint.deactivate(self.collapsedFooterConstraints)
             NSLayoutConstraint.activate(self.expandedFooterConstraints)
             for button in self.sectionButtons {
