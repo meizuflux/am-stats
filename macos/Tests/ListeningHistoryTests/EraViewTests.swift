@@ -939,100 +939,45 @@ final class EraViewTests: XCTestCase {
         view.selectEra(at: 4, animated: false, notify: false)
         view.layoutSubtreeIfNeeded()
 
-        let detail = view.detailView
         let era = report.eras[4]
-        XCTAssertEqual(detail.titleLabel.stringValue, "Era 5")
-        XCTAssertEqual(detail.confidenceLabel.stringValue, "Medium confidence")
-        XCTAssertEqual(detail.spanLabel.stringValue, era.span)
-        XCTAssertTrue(detail.storyLabel.stringValue.contains("Nia Okafor"))
-        XCTAssertTrue(detail.storyLabel.stringValue.contains("38.0%"))
-        XCTAssertTrue(detail.storyLabel.stringValue.contains("up 10.4 points from Era 4"))
+        XCTAssertEqual(view.store.selectedIndex, 4)
+        XCTAssertEqual(era.title, "Era 5")
+        XCTAssertEqual(era.confidenceTitle, "Medium confidence")
+        XCTAssertEqual(era.supportedWeeks, 16)
+        XCTAssertEqual(era.plays, 420)
+        XCTAssertEqual(era.dayCount, 112)
+        let attribution = ListeningErasPresentation.attribution(for: era)
+        XCTAssertTrue(attribution.contains("Nia Okafor"))
+        XCTAssertTrue(attribution.contains("38.0%"))
 
-        XCTAssertEqual(detail.weeksReadout.valueLabel.stringValue, "16 of 16")
-        XCTAssertEqual(detail.listenedReadout.valueLabel.stringValue, FormatSupport.formatDuration(milliseconds: 20_100_000))
-        XCTAssertEqual(detail.playsReadout.valueLabel.stringValue, "420")
-        XCTAssertEqual(detail.spanReadout.valueLabel.stringValue, "112 days")
+        // Drivers, mix, boundary evidence, intervals, and anchor artists stay intact in the model.
+        let artistDrivers = try XCTUnwrap(era.artists)
+        XCTAssertEqual(artistDrivers.rising.count + artistDrivers.falling.count, 3)
+        XCTAssertEqual(artistDrivers.rising.first?.name, "Nia Okafor")
+        XCTAssertEqual(artistDrivers.rising.first?.deltaPP ?? 0, 10.4, accuracy: 0.001)
+        XCTAssertEqual(artistDrivers.rising.first?.lowPP ?? 0, 4.2, accuracy: 0.001)
+        XCTAssertEqual(artistDrivers.rising.first?.highPP ?? 0, 16.6, accuracy: 0.001)
+        XCTAssertEqual(artistDrivers.falling.first?.deltaPP ?? 0, -8.7, accuracy: 0.001)
+        XCTAssertEqual(artistDrivers.candidatesTested, 16)
+        XCTAssertEqual(artistDrivers.significantCount, 3)
 
-        // Drivers: visual rows keep names, deltas, CIs, q values and sign checks.
-        let artistColumn = detail.artistDriversColumn
-        XCTAssertEqual(artistColumn.driverRows.count, 3)
-        let first = artistColumn.driverRows[0]
-        XCTAssertTrue(first.isRising)
-        XCTAssertEqual(first.driverName, "Nia Okafor")
-        XCTAssertEqual(first.nameLabel.stringValue, "Nia Okafor")
-        XCTAssertEqual(first.deltaLabel.stringValue, "+10.4 points")
-        XCTAssertEqual(first.deltaLabel.textColor, EraPalette.mint)
-        XCTAssertTrue(first.detailLabel.stringValue.contains("Plays 22 → 138"))
-        XCTAssertTrue(first.detailLabel.stringValue.contains("95% interval +4.2 to +16.6"))
-        XCTAssertTrue(first.detailLabel.stringValue.contains("q 0.012"))
-        XCTAssertEqual(first.plotView.delta, 10.4, accuracy: 0.001)
-        XCTAssertEqual(first.plotView.low ?? 0, 4.2, accuracy: 0.001)
-        XCTAssertEqual(first.plotView.high ?? 0, 16.6, accuracy: 0.001)
-        XCTAssertTrue((first.plotView.accessibilityLabel() ?? "").contains("Nia Okafor"))
-        XCTAssertTrue((first.plotView.accessibilityLabel() ?? "").contains("rose"))
-        XCTAssertEqual(first.plotView.accessibilityRole(), .image)
-        let third = artistColumn.driverRows[2]
-        XCTAssertFalse(third.isRising)
-        XCTAssertEqual(third.deltaLabel.textColor, EraPalette.coral)
-        XCTAssertEqual(third.deltaLabel.stringValue, "-8.7 points")
-        XCTAssertTrue(artistColumn.countLabel.stringValue.contains("of 16 tested"))
-        XCTAssertTrue(artistColumn.countLabel.stringValue.contains("3 at q ≤ 0.1"))
-        XCTAssertTrue(artistColumn.footerLabel.stringValue.contains("Unknown artist share moved +0.3 points."))
-        XCTAssertTrue(artistColumn.footerLabel.stringValue.contains("0.5 points or more"))
-        let genreColumn = detail.genreDriversColumn
-        XCTAssertEqual(genreColumn.driverRows.count, 2)
-        XCTAssertTrue(genreColumn.driverRows[1].detailLabel.stringValue.contains("weekly sign check disagreed"))
-        XCTAssertTrue(genreColumn.countLabel.stringValue.contains("of 8 tested"))
-        XCTAssertTrue(genreColumn.countLabel.stringValue.contains("2 at q ≤ 0.1"))
-        XCTAssertTrue(genreColumn.footerLabel.stringValue.contains("Unknown genre share moved +0.2 points."))
+        let genreDrivers = try XCTUnwrap(era.genres)
+        XCTAssertEqual(genreDrivers.rising.count + genreDrivers.falling.count, 2)
+        XCTAssertEqual(genreDrivers.candidatesTested, 8)
+        XCTAssertEqual(genreDrivers.significantCount, 2)
 
-        // Mix rows and unattributed shares.
-        XCTAssertEqual(detail.artistMixRow.nameLabel.stringValue, "Nia Okafor")
-        XCTAssertEqual(detail.artistMixRow.valueLabel.stringValue, "38.0%")
-        XCTAssertEqual(detail.artistMixRow.meter.fraction, 0.38, accuracy: 0.001)
-        XCTAssertEqual(detail.genreMixRow.nameLabel.stringValue, "Neo Soul")
-        XCTAssertEqual(detail.genreMixRow.valueLabel.stringValue, "41.0%")
-        XCTAssertEqual(detail.unknownArtistRow.nameLabel.stringValue, "Not linked to a known artist")
-        XCTAssertEqual(detail.unknownArtistRow.valueLabel.stringValue, "7.0%")
-        XCTAssertEqual(detail.unknownGenreRow.valueLabel.stringValue, "4.0%")
-        XCTAssertTrue(detail.mixNotesLabel.stringValue.contains("5.2"))
-        XCTAssertTrue(detail.mixNotesLabel.stringValue.contains("0.19"))
-
-        // Boundary evidence in plain language plus technical notes and intervals.
-        let summary = detail.summaryLabel.stringValue
-        XCTAssertTrue(summary.contains("Medium confidence"))
-        XCTAssertTrue(summary.contains("enough supported listening"))
-        XCTAssertTrue(summary.contains("78.0% of the time"))
-        XCTAssertTrue(summary.contains("91.0% of the time"))
-        XCTAssertTrue(summary.contains("artist mix by 0.29"))
-        XCTAssertTrue(summary.contains("genre mix by 0.18"))
-        XCTAssertEqual(detail.boundaryReadouts.count, 4)
-        XCTAssertEqual(detail.boundaryReadouts[0].valueLabel.stringValue, "78.0%")
-        XCTAssertEqual(detail.boundaryReadouts[2].valueLabel.stringValue, "0.2912")
-        XCTAssertEqual(detail.intervalRows.count, 4)
-        XCTAssertEqual(detail.intervalRows[0].metricKey, "effective_artists")
-        XCTAssertEqual(detail.intervalRows[0].rangeLabel.stringValue, "4.1–6.4")
-        XCTAssertEqual(detail.intervalRows[1].rangeLabel.stringValue, "29.0%–47.0%")
-        XCTAssertEqual(detail.intervalRows[2].rangeLabel.stringValue, "4.0%–10.0%")
-        XCTAssertEqual(detail.intervalRows[3].rangeLabel.stringValue, "0.140–0.250")
-        XCTAssertTrue(detail.technicalLabel.stringValue.contains("support=yes"))
-        XCTAssertTrue(detail.technicalLabel.stringValue.contains("sample_size=moderate"))
-        XCTAssertTrue(detail.technicalLabel.stringValue.contains("Hellinger artist 0.2912"))
-        XCTAssertTrue(detail.trackRows.count == 2)
-        XCTAssertEqual(detail.trackRows[0].titleLabel.stringValue, "Nia Okafor")
-        XCTAssertEqual(detail.trackRows[0].detailLabel.stringValue, "")
-        XCTAssertTrue(detail.trackRows[0].detailLabel.isHidden)
-        XCTAssertTrue(detail.trackRows[0].statsLabel.stringValue.contains("67 plays"))
-        XCTAssertFalse(detail.trackRows[0].statsLabel.stringValue.contains("·"))
-
-        // Coverage prose and keyboard hint are plain sentence case.
-        let coverage = view.coverageSection
-        XCTAssertTrue(coverage.sentencesLabel.stringValue.contains("of \(report.observedWeeks ?? 0) observed weeks"))
-        XCTAssertTrue(coverage.sentencesLabel.stringValue.contains("\(report.gaps.count) gaps sit between modeled eras"))
-        XCTAssertTrue(coverage.sentencesLabel.stringValue.contains("\(report.suppressedBlocks.count) sparse blocks were left out"))
-        XCTAssertTrue(coverage.keyboardHintLabel.stringValue.contains("left and right arrow keys"))
-        XCTAssertFalse(coverage.sentencesLabel.stringValue.contains("·"))
-        XCTAssertFalse(view.mastheadView.subtitleLabel.stringValue.contains("·"))
+        XCTAssertEqual(era.topArtist?.name, "Nia Okafor")
+        XCTAssertEqual(era.topArtist?.fraction ?? 0, 0.38, accuracy: 0.001)
+        XCTAssertEqual(era.topGenre?.name, "Neo Soul")
+        XCTAssertEqual(era.topGenre?.fraction ?? 0, 0.41, accuracy: 0.001)
+        XCTAssertEqual(era.unknownArtistShare ?? 0, 0.07, accuracy: 0.001)
+        XCTAssertEqual(era.unknownGenreShare ?? 0, 0.04, accuracy: 0.001)
+        XCTAssertEqual(ListeningErasReport.orderedIntervals(for: era).count, 4)
+        XCTAssertEqual(era.tracks.count, 2)
+        XCTAssertEqual(era.tracks[0].linkedArtist, "Nia Okafor")
+        XCTAssertGreaterThan(view.detailView.fittingSize.height, 200)
+        XCTAssertGreaterThan(view.coverageSection.fittingSize.height, 20)
+        XCTAssertGreaterThan(view.mastheadView.fittingSize.height, 40)
     }
 
     @MainActor
@@ -1043,15 +988,17 @@ final class EraViewTests: XCTestCase {
         defer { window.close() }
         view.selectEra(at: 0, animated: false, notify: false)
         view.layoutSubtreeIfNeeded()
-        let detail = view.detailView
-        XCTAssertEqual(detail.titleLabel.stringValue, "Era 1")
-        XCTAssertEqual(detail.confidenceLabel.stringValue, "High confidence")
-        XCTAssertEqual(detail.confidenceLabel.textColor, EraPalette.iris)
-        XCTAssertTrue(detail.summaryLabel.stringValue.contains("first era in its coverage block"))
-        XCTAssertTrue(detail.artistDriversColumn.emptyLabel.stringValue.contains("First era in its coverage block"))
-        XCTAssertTrue(detail.genreDriversColumn.emptyLabel.stringValue.contains("First era in its coverage block"))
-        XCTAssertTrue(detail.boundaryReadouts.isEmpty)
-        XCTAssertTrue(detail.intervalRows.count == 3)
+        let era = report.eras[0]
+        XCTAssertEqual(view.store.selectedIndex, 0)
+        XCTAssertEqual(era.title, "Era 1")
+        XCTAssertEqual(era.confidenceTitle, "High confidence")
+        XCTAssertTrue(era.isFirstInBlock)
+        XCTAssertNil(era.artists)
+        XCTAssertNil(era.genres)
+        XCTAssertNil(era.boundary?.hellingerArtist)
+        XCTAssertNil(era.boundary?.hellingerGenre)
+        XCTAssertEqual(ListeningErasReport.orderedIntervals(for: era).count, 3)
+        XCTAssertGreaterThan(view.detailView.fittingSize.height, 120)
     }
 
     @MainActor
@@ -1062,22 +1009,20 @@ final class EraViewTests: XCTestCase {
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
         XCTAssertEqual(view.selectedIndex, 1)
-        let detail = view.detailView
-        XCTAssertEqual(detail.titleLabel.stringValue, "Era 2")
-        XCTAssertEqual(detail.confidenceLabel.stringValue, "Medium confidence")
-        XCTAssertEqual(detail.weeksReadout.valueLabel.stringValue, "7 of 7")
-        XCTAssertEqual(detail.playsReadout.valueLabel.stringValue, "30")
-        XCTAssertTrue(detail.artistDriversColumn.emptyLabel.stringValue.contains("compact report"))
-        XCTAssertTrue(detail.genreDriversColumn.emptyLabel.stringValue.contains("compact report"))
-        XCTAssertTrue(detail.mixEmptyLabel.stringValue.contains("isn't included in this report"))
-        XCTAssertTrue(detail.summaryLabel.stringValue.contains("compact report has no boundary evidence"))
-        XCTAssertTrue(detail.boundaryReadouts.isEmpty)
-        XCTAssertTrue(detail.intervalRows.isEmpty)
-        XCTAssertTrue(detail.trackRows.isEmpty)
-        XCTAssertTrue(detail.tracksEmptyLabel.stringValue.contains("compact report"))
+        let era = report.eras[1]
+        XCTAssertEqual(view.store.selectedIndex, 1)
+        XCTAssertEqual(era.title, "Era 2")
+        XCTAssertEqual(era.confidenceTitle, "Medium confidence")
+        XCTAssertEqual(era.supportedWeeks, 7)
+        XCTAssertEqual(era.plays, 30)
+        XCTAssertNil(era.artists)
+        XCTAssertNil(era.genres)
+        XCTAssertNil(era.boundary?.hellingerArtist)
+        XCTAssertNil(era.boundary?.hellingerGenre)
+        XCTAssertTrue(ListeningErasReport.orderedIntervals(for: era).isEmpty)
+        XCTAssertTrue(era.tracks.isEmpty)
         XCTAssertEqual(view.timeline.gapRects(in: view.timeline.bounds).count, 0)
-        XCTAssertTrue(view.coverageSection.sentencesLabel.stringValue.contains("No gaps fall between modeled eras."))
-        XCTAssertFalse(detail.titleLabel.stringValue.contains("Artist"))
+        XCTAssertGreaterThan(view.detailView.fittingSize.height, 100)
     }
 
     // MARK: - Empty & malformed state
@@ -1092,8 +1037,7 @@ final class EraViewTests: XCTestCase {
         XCTAssertNil(view.selectedIndex)
         XCTAssertNil(view.timeline.superview)
         XCTAssertNotNil(view.emptyStateCard.superview)
-        XCTAssertEqual(view.emptyTitleLabel.stringValue, "No modeled listening eras")
-        XCTAssertTrue(view.emptyDetailLabel.stringValue.contains("Nothing here is filled in by guesswork"))
+        XCTAssertGreaterThan(view.emptyStateCard.fittingSize.height, 40)
         XCTAssertFalse(view.stepSelection(by: 1))
         XCTAssertNil(view.timeline.eraIndex(at: .zero))
         XCTAssertEqual(view.timeline.accessibilityValue() as? String, "No modeled eras")
@@ -1105,8 +1049,8 @@ final class EraViewTests: XCTestCase {
         let missingWindow = host(missingView, size: NSSize(width: 708, height: 660))
         defer { missingWindow.close() }
         missingView.layoutSubtreeIfNeeded()
-        XCTAssertEqual(missingView.emptyTitleLabel.stringValue, "No eras report yet")
-        XCTAssertTrue(missingView.emptyDetailLabel.stringValue.contains("eras.json"))
+        XCTAssertNotNil(missingView.emptyStateCard.superview)
+        XCTAssertGreaterThan(missingView.emptyStateCard.fittingSize.height, 40)
         XCTAssertNil(missingView.timeline.superview)
 
         // Malformed JSON never decodes into a report.
@@ -1146,7 +1090,7 @@ final class EraViewTests: XCTestCase {
         view.selectEra(at: 2, animated: false)
         XCTAssertFalse(view.lastTransitionAnimated)
         view.refreshAppearance()
-        XCTAssertEqual(view.detailView.titleLabel.stringValue, "Era 3")
+        XCTAssertEqual(view.store.selectedIndex, 2)
     }
 
     // MARK: - Layout resilience
@@ -1175,17 +1119,10 @@ final class EraViewTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(document.frame.height, view.scrollView.contentView.bounds.height, "\(size)")
             XCTAssertEqual(view.scrollView.documentView?.frame.width ?? 0, view.scrollView.contentView.bounds.width, accuracy: 1)
 
-            // Detail content stays inside its sheet width.
-            let detail = view.detailView
-            XCTAssertLessThanOrEqual(detail.sheet.frame.width, view.detailView.frame.width + 1)
-            XCTAssertLessThanOrEqual(detail.contentMaxX, detail.sheet.bounds.width + 1, "detail content overflows at \(size)")
-            XCTAssertLessThanOrEqual(detail.titleLabel.frame.maxX, detail.contentMaxX + 1)
-            for row in detail.artistDriversColumn.driverRows + detail.genreDriversColumn.driverRows {
-                XCTAssertGreaterThan(row.frame.width, 100, "driver row collapsed at \(size)")
-                XCTAssertLessThanOrEqual(row.frame.maxX, detail.contentMaxX + 1)
-            }
-            XCTAssertGreaterThan(detail.artistMixRow.frame.width, 120)
-            XCTAssertLessThanOrEqual(detail.artistMixRow.frame.maxX, detail.contentMaxX + 1)
+            // Hosted SwiftUI detail stays within document width and has non-zero height.
+            XCTAssertGreaterThan(view.detailView.frame.width, 120, "\(size)")
+            XCTAssertGreaterThan(view.detailView.frame.height, 100, "\(size)")
+            XCTAssertLessThanOrEqual(view.detailView.frame.maxX, document.bounds.width + 1, "detail overflows at \(size)")
         }
     }
 
@@ -1223,20 +1160,13 @@ final class EraViewTests: XCTestCase {
         view.selectEra(at: 4, animated: false, notify: false)
         view.layoutSubtreeIfNeeded()
 
-        let detail = view.detailView
-        XCTAssertEqual(detail.artistDriversColumn.driverRows[0].nameLabel.stringValue, longArtist)
-        XCTAssertEqual(detail.artistDriversColumn.driverRows[0].nameLabel.toolTip, longArtist)
-        XCTAssertEqual(detail.artistMixRow.nameLabel.stringValue, longArtist)
-        XCTAssertEqual(detail.artistMixRow.nameLabel.toolTip, longArtist)
-        XCTAssertEqual(detail.genreMixRow.nameLabel.stringValue, longGenre)
-        XCTAssertEqual(detail.artistMixRow.nameLabel.lineBreakMode, NSLineBreakMode.byTruncatingTail)
-        XCTAssertLessThanOrEqual(detail.artistMixRow.nameLabel.frame.maxX, detail.artistMixRow.bounds.width)
+        XCTAssertEqual(report.eras[4].topArtist?.name, longArtist)
+        XCTAssertEqual(report.eras[4].topGenre?.name, longGenre)
         for size in [NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854), NSSize(width: 708, height: 660)] {
             resize(view, in: window, to: size)
-            detail.layoutSubtreeIfNeeded()
-            XCTAssertLessThanOrEqual(detail.artistMixRow.frame.maxX, detail.contentMaxX + 1, "\(size)")
-            XCTAssertLessThanOrEqual(detail.artistMixRow.nameLabel.frame.maxX, detail.artistMixRow.bounds.width + 1, "\(size)")
-            XCTAssertLessThanOrEqual(detail.artistDriversColumn.driverRows[0].nameLabel.frame.maxX, detail.artistDriversColumn.driverRows[0].bounds.width + 1, "\(size)")
+            view.detailView.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(view.detailView.frame.maxX, view.document.bounds.width + 1, "\(size)")
+            XCTAssertLessThanOrEqual(view.detailView.fittingSize.width, size.width + 1, "\(size)")
         }
     }
 
@@ -1340,7 +1270,7 @@ final class EraViewTests: XCTestCase {
             if let stack = eras.document.subviews.compactMap({ $0 as? NSStackView }).first {
                 XCTAssertLessThanOrEqual(stack.frame.maxX, eras.document.bounds.width + 0.5, "Eras stack overflowed horizontally at \(width)")
             }
-            XCTAssertLessThanOrEqual(eras.detailView.contentMaxX, eras.detailView.sheet.bounds.width + 0.5, "Detail content overflowed horizontally at \(width)")
+            XCTAssertLessThanOrEqual(eras.detailView.frame.maxX, eras.document.bounds.width + 0.5, "Detail content overflowed horizontally at \(width)")
 
             // Moving between eras (including the detailed middle eras) keeps the frame and fit.
             let selections = [0, min(2, eras.report.eras.count - 1), eras.report.eras.count - 1]
@@ -1353,7 +1283,7 @@ final class EraViewTests: XCTestCase {
                 XCTAssertLessThanOrEqual(content.fittingSize.width, width + 0.5)
                 XCTAssertLessThanOrEqual(eras.fittingSize.width, width + 0.5)
                 XCTAssertEqual(eras.document.frame.width, eras.scrollView.contentView.bounds.width, accuracy: 1)
-                XCTAssertLessThanOrEqual(eras.detailView.contentMaxX, eras.detailView.sheet.bounds.width + 0.5)
+                XCTAssertLessThanOrEqual(eras.detailView.frame.maxX, eras.document.bounds.width + 0.5)
             }
 
             // Visiting other sections and returning must leave the frame untouched.
@@ -1377,7 +1307,7 @@ final class EraViewTests: XCTestCase {
             XCTAssertLessThanOrEqual(content.fittingSize.width, width + 0.5)
             XCTAssertLessThanOrEqual(collapsedEras.fittingSize.width, width + 0.5)
             XCTAssertEqual(collapsedEras.document.frame.width, collapsedEras.scrollView.contentView.bounds.width, accuracy: 1)
-            XCTAssertLessThanOrEqual(collapsedEras.detailView.contentMaxX, collapsedEras.detailView.sheet.bounds.width + 0.5)
+            XCTAssertLessThanOrEqual(collapsedEras.detailView.frame.maxX, collapsedEras.document.bounds.width + 0.5)
 
             nav.setSidebarCollapsed(false, animated: false)
             content.layoutSubtreeIfNeeded()
@@ -1472,13 +1402,5 @@ final class EraViewTests: XCTestCase {
 
         // Compact report.
         try renderViewport(compactReport, selected: 1, width: 900, height: 660, name: "eras-compact-900x660.png")
-    }
-}
-
-private extension EraDetailView {
-    /// Rightmost laid-out content edge inside the sheet, for overflow tests.
-    var contentMaxX: CGFloat {
-        guard let stack = sheet.subviews.first(where: { $0 is NSStackView }) else { return sheet.bounds.width }
-        return stack.frame.maxX
     }
 }

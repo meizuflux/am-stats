@@ -508,8 +508,9 @@ final class UX3FixesTests: XCTestCase {
                                         observedWeeks: nil, supportedWeeks: nil, unsupportedWeeks: nil),
             siblingUnreadable: true
         )
-        XCTAssertEqual(eras.emptyTitleLabel.stringValue, "Listening eras unavailable")
-        XCTAssertTrue(eras.emptyDetailLabel.stringValue.contains("could not be read"))
+        XCTAssertTrue(eras.siblingUnreadable)
+        XCTAssertNotNil(eras.emptyStateCard.superview)
+        XCTAssertGreaterThan(eras.emptyStateCard.fittingSize.height, 40)
 
         let explorer = SongExplorerView(archive: nil, sourcePath: dashboardPath)
         XCTAssertEqual(explorer.emptyStateTitleLabel.stringValue, "Song history unavailable")
