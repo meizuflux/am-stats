@@ -21,14 +21,20 @@ final class ErasReplayCache {
         let archive: ReplayArchive
         let insights: [ListeningInsight]
     }
-    private struct InFlight<Value: Sendable> {
+    private final class InFlight<Value: Sendable> {
         let generation: UInt64
         let token: UInt64
         let task: Task<Value, Never>
+        var waiters = 0
+        init(generation: UInt64, token: UInt64, task: Task<Value, Never>) {
+            self.generation = generation; self.token = token; self.task = task
+        }
     }
 
-    typealias ErasLoader = @Sendable (String, Int64?) -> ListeningErasReport?
-    typealias ReplayLoader = @Sendable (String) -> ReplayLoad
+    typealias ErasLoader = @Sendable (String, Int64?) async -> ListeningErasReport?
+    typealias ReplayLoader = @Sendable (String) async -> ReplayLoad
+    typealias SyncErasLoader = @Sendable (String, Int64?) -> ListeningErasReport?
+    typealias SyncReplayLoader = @Sendable (String) -> ReplayLoad
 
     private var erasByKey: [ErasKey: ListeningErasReport] = [:]
     private var replayBySourcePath: [String: ReplayEntry] = [:]
@@ -36,20 +42,53 @@ final class ErasReplayCache {
     private var replayInFlight: [String: InFlight<ReplayLoad>] = [:]
     private var nextLoadToken: UInt64 = 0
     private(set) var generation: UInt64 = 0
+    private(set) var activeErasWaiters = 0
+    private(set) var activeReplayWaiters = 0
 
-    var erasLoader: ErasLoader = { sourcePath, expectedRecordedMilliseconds in
+    nonisolated private static func loadEras(
+        _ sourcePath: String,
+        _ expectedRecordedMilliseconds: Int64?
+    ) -> ListeningErasReport? {
         ListeningErasReport.load(
             beside: sourcePath,
             expectedRecordedMilliseconds: expectedRecordedMilliseconds
         )
     }
 
-    var replayLoader: ReplayLoader = { sourcePath in
+    nonisolated private static func loadReplay(_ sourcePath: String) -> ReplayLoad {
         guard let archive = ReplayArchive.load(beside: sourcePath) else {
             return ReplayLoad(archive: nil, insights: [], insightsReadable: false)
         }
         let loaded = archive.loadInsights(beside: sourcePath)
         return ReplayLoad(archive: archive, insights: loaded.insights, insightsReadable: loaded.isReadable)
+    }
+
+    var erasLoader: ErasLoader = { sourcePath, expectedRecordedMilliseconds in
+        loadEras(sourcePath, expectedRecordedMilliseconds)
+    }
+
+    var replayLoader: ReplayLoader = { sourcePath in
+        loadReplay(sourcePath)
+    }
+
+    var erasSyncLoader: SyncErasLoader = { sourcePath, expectedRecordedMilliseconds in
+        loadEras(sourcePath, expectedRecordedMilliseconds)
+    }
+
+    var replaySyncLoader: SyncReplayLoader = { sourcePath in
+        loadReplay(sourcePath)
+    }
+
+    func erasInFlightWaiters(
+        sourcePath: String,
+        expectedRecordedMilliseconds: Int64?
+    ) -> Int? {
+        let key = ErasKey(sourcePath: sourcePath, expectedRecordedMilliseconds: expectedRecordedMilliseconds)
+        return erasInFlight[key]?.waiters
+    }
+
+    func replayInFlightWaiters(sourcePath: String) -> Int? {
+        replayInFlight[sourcePath]?.waiters
     }
 
     func cachedErasReport(sourcePath: String?, expectedRecordedMilliseconds: Int64?) -> ListeningErasReport? {
@@ -69,7 +108,7 @@ final class ErasReplayCache {
         guard let sourcePath else { return nil }
         let key = ErasKey(sourcePath: sourcePath, expectedRecordedMilliseconds: expectedRecordedMilliseconds)
         if let cached = erasByKey[key] { return cached }
-        guard let report = erasLoader(sourcePath, expectedRecordedMilliseconds) else { return nil }
+        guard let report = erasSyncLoader(sourcePath, expectedRecordedMilliseconds) else { return nil }
         erasByKey[key] = report
         return report
     }
@@ -86,14 +125,18 @@ final class ErasReplayCache {
         } else {
             let loader = erasLoader
             let task = Task.detached(priority: .utility) {
-                loader(sourcePath, expectedRecordedMilliseconds)
+                await loader(sourcePath, expectedRecordedMilliseconds)
             }
             nextLoadToken &+= 1
             pending = InFlight(generation: generation, token: nextLoadToken, task: task)
             erasInFlight[key] = pending
         }
         // Awaiting the shared task lets an interactive caller escalate its utility preload.
+        pending.waiters += 1
+        activeErasWaiters += 1
         let report = await pending.task.value
+        pending.waiters -= 1
+        activeErasWaiters -= 1
         if erasInFlight[key]?.token == pending.token { erasInFlight.removeValue(forKey: key) }
         guard generation == self.generation, !Task.isCancelled, let report else { return nil }
         if let cached = erasByKey[key] { return cached }
@@ -106,7 +149,7 @@ final class ErasReplayCache {
             return ReplayLoad(archive: nil, insights: [], insightsReadable: false)
         }
         if let cached = cachedReplayLoad(sourcePath: sourcePath) { return cached }
-        return storeReplayLoad(replayLoader(sourcePath), sourcePath: sourcePath)
+        return storeReplayLoad(replaySyncLoader(sourcePath), sourcePath: sourcePath)
     }
 
     func replaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight]) {
@@ -128,12 +171,16 @@ final class ErasReplayCache {
             pending = existing
         } else {
             let loader = replayLoader
-            let task = Task.detached(priority: .utility) { loader(sourcePath) }
+            let task = Task.detached(priority: .utility) { await loader(sourcePath) }
             nextLoadToken &+= 1
             pending = InFlight(generation: generation, token: nextLoadToken, task: task)
             replayInFlight[sourcePath] = pending
         }
+        pending.waiters += 1
+        activeReplayWaiters += 1
         let loaded = await pending.task.value
+        pending.waiters -= 1
+        activeReplayWaiters -= 1
         if replayInFlight[sourcePath]?.token == pending.token {
             replayInFlight.removeValue(forKey: sourcePath)
         }

@@ -11,38 +11,46 @@ private final class Locked<Value>: @unchecked Sendable {
         return body(&storage)
     }
 }
-private final class BlockingProbe<Value>: @unchecked Sendable {
-    private let lock = NSLock()
+private actor BlockingProbe<Value> {
     private let responses: [Value]
     private var calls = 0
-    private let release = DispatchSemaphore(value: 0)
+    private var startWaiters: [(call: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var released = false
     private var startLoadPriority: TaskPriority?
     private var finalLoadPriority: TaskPriority?
     init(_ responses: [Value]) { self.responses = responses }
-    func next() -> Value {
+    func next() async -> Value {
         let priority = Task.currentPriority
-        lock.lock()
-        let index = calls
         calls += 1
-        let response = responses[min(index, responses.count - 1)]
+        let index = calls - 1
         if index == 0 { startLoadPriority = priority }
-        lock.unlock()
-        if index == 0 {
-            release.wait()
-            lock.lock()
-            finalLoadPriority = Task.currentPriority
-            lock.unlock()
+        let ready = startWaiters.filter { $0.call <= calls }
+        startWaiters.removeAll { $0.call <= calls }
+        for waiter in ready { waiter.continuation.resume() }
+        if index == 0 && !released {
+            await withCheckedContinuation { continuation in
+                if released { continuation.resume() } else { releaseWaiters.append(continuation) }
+            }
         }
-        return response
+        if index == 0 { finalLoadPriority = Task.currentPriority }
+        return responses[min(index, responses.count - 1)]
     }
-    var callCount: Int { lock.lock(); defer { lock.unlock() }; return calls }
+    func waitForStart(call: Int = 1) async {
+        guard calls < call else { return }
+        await withCheckedContinuation { startWaiters.append((call, $0)) }
+    }
+    var callCount: Int { calls }
     var firstLoadPriorities: (start: TaskPriority, final: TaskPriority)? {
-        lock.lock()
-        defer { lock.unlock() }
         guard let startLoadPriority, let finalLoadPriority else { return nil }
         return (startLoadPriority, finalLoadPriority)
     }
-    func releaseFirst() { release.signal() }
+    func releaseFirst() {
+        released = true
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
 }
 final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
     private static func report(_ observedWeeks: Int) -> ListeningErasReport {
@@ -72,11 +80,11 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
         let cache = ErasReplayCache()
         let eraCalls = Locked<[String]>([])
         let replayCalls = Locked<[String]>([])
-        cache.erasLoader = { path, _ in
+        cache.erasSyncLoader = { path, _ in
             eraCalls.withLock { $0.append(path) }
             return Self.report(path == "a" ? 1 : 2)
         }
-        cache.replayLoader = { path in
+        cache.replaySyncLoader = { path in
             replayCalls.withLock { $0.append(path) }
             return Self.load(path, insights: [Self.insight(path)])
         }
@@ -92,7 +100,7 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
     @MainActor func testChangedExpectedTotalUsesNewKeyAndReloads() {
         let cache = ErasReplayCache()
         let expectedValues = Locked<[Int64?]>([])
-        cache.erasLoader = { _, expected in
+        cache.erasSyncLoader = { _, expected in
             expectedValues.withLock { $0.append(expected) }
             return Self.report(Int(expected ?? 0))
         }
@@ -103,8 +111,8 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
     }
     @MainActor func testLatePreloadFromOlderGenerationIsDeclined() {
         let cache = ErasReplayCache()
-        cache.erasLoader = { _, _ in Self.report(2) }
-        cache.replayLoader = { _ in Self.load("fresh", insights: [Self.insight("fresh")]) }
+        cache.erasSyncLoader = { _, _ in Self.report(2) }
+        cache.replaySyncLoader = { _ in Self.load("fresh", insights: [Self.insight("fresh")]) }
         let stale = cache.generation
         cache.invalidate()
         let current = cache.generation
@@ -127,11 +135,11 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
         let cache = ErasReplayCache()
         let eraAttempts = Locked(0)
         let replayAttempts = Locked(0)
-        cache.erasLoader = { _, _ in
+        cache.erasSyncLoader = { _, _ in
             eraAttempts.withLock { $0 += 1 }
             return eraAttempts.withLock { $0 } == 1 ? nil : Self.report(7)
         }
-        cache.replayLoader = { _ in
+        cache.replaySyncLoader = { _ in
             replayAttempts.withLock { $0 += 1 }
             return replayAttempts.withLock { $0 } == 1
                 ? Self.load(nil, readable: false)
@@ -180,19 +188,19 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
     @MainActor func testInvalidateDiscardsInFlightMissesAndReloadsFreshResults() async {
         let cache = ErasReplayCache()
         let erasProbe = BlockingProbe<ListeningErasReport?>([Self.report(1), Self.report(2)])
-        cache.erasLoader = { _, _ in erasProbe.next() }
+        cache.erasLoader = { _, _ in await erasProbe.next() }
         let replayProbe = BlockingProbe<ErasReplayCache.ReplayLoad>([
             Self.load("old", insights: [Self.insight("old")]),
             Self.load("new", insights: [Self.insight("new")])
         ])
-        cache.replayLoader = { _ in replayProbe.next() }
+        cache.replayLoader = { _ in await replayProbe.next() }
         let pendingEras = Task { await cache.loadErasReport(sourcePath: "a", expectedRecordedMilliseconds: 100) }
         let pendingReplay = Task { await cache.loadReplaySources(sourcePath: "a") }
-        let started = await waitUntil { erasProbe.callCount == 1 && replayProbe.callCount == 1 }
-        XCTAssertTrue(started)
+        await erasProbe.waitForStart()
+        await replayProbe.waitForStart()
         cache.invalidate()
-        erasProbe.releaseFirst()
-        replayProbe.releaseFirst()
+        await erasProbe.releaseFirst()
+        await replayProbe.releaseFirst()
         let staleEras = await pendingEras.value
         let staleReplay = await pendingReplay.value
         XCTAssertNil(staleEras)
@@ -203,8 +211,10 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(freshEras?.observedWeeks, 2)
         XCTAssertEqual(freshReplay.0?.through, "new")
         XCTAssertEqual(freshReplay.1.map(\.id), ["new"])
-        XCTAssertEqual(erasProbe.callCount, 2)
-        XCTAssertEqual(replayProbe.callCount, 2)
+        let eraCalls = await erasProbe.callCount
+        let replayCalls = await replayProbe.callCount
+        XCTAssertEqual(eraCalls, 2)
+        XCTAssertEqual(replayCalls, 2)
     }
     @MainActor func testFailedInsightsAreNotCachedButValidEmptyIs() {
         let cache = ErasReplayCache()
@@ -214,7 +224,7 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
             Self.load("empty")
         ])
         let calls = Locked(0)
-        cache.replayLoader = { _ in
+        cache.replaySyncLoader = { _ in
             calls.withLock { $0 += 1 }
             return responses.withLock { $0.removeFirst() }
         }
@@ -237,8 +247,8 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
         let loader = DashboardSectionLoader()
         let eraWeeks = Locked(1)
         let replayThrough = Locked("first")
-        loader.erasReplayCache.erasLoader = { _, _ in Self.report(eraWeeks.withLock { $0 }) }
-        loader.erasReplayCache.replayLoader = { _ in
+        loader.erasReplayCache.erasSyncLoader = { _, _ in Self.report(eraWeeks.withLock { $0 }) }
+        loader.erasReplayCache.replaySyncLoader = { _ in
             let through = replayThrough.withLock { $0 }
             return Self.load(through, insights: [Self.insight(through)])
         }
@@ -257,17 +267,23 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
         let cache = ErasReplayCache()
         let erasProbe = BlockingProbe<ListeningErasReport?>([Self.report(4)])
         let replayProbe = BlockingProbe<ErasReplayCache.ReplayLoad>([Self.load("same", insights: [Self.insight("same")])])
-        cache.erasLoader = { _, _ in erasProbe.next() }
-        cache.replayLoader = { _ in replayProbe.next() }
+        cache.erasLoader = { _, _ in await erasProbe.next() }
+        cache.replayLoader = { _ in await replayProbe.next() }
         let eras = (0..<3).map { _ in Task { await cache.loadErasReport(sourcePath: "a", expectedRecordedMilliseconds: 100) } }
         let replays = (0..<3).map { _ in Task { await cache.loadReplaySources(sourcePath: "a") } }
-        let started = await waitUntil { erasProbe.callCount == 1 && replayProbe.callCount == 1 }
-        XCTAssertTrue(started)
-        try? await Task.sleep(nanoseconds: 30_000_000)
-        XCTAssertEqual(erasProbe.callCount, 1)
-        XCTAssertEqual(replayProbe.callCount, 1)
-        erasProbe.releaseFirst()
-        replayProbe.releaseFirst()
+        await erasProbe.waitForStart()
+        await replayProbe.waitForStart()
+        let attached = await waitUntil {
+            cache.erasInFlightWaiters(sourcePath: "a", expectedRecordedMilliseconds: 100) == 3
+                && cache.replayInFlightWaiters(sourcePath: "a") == 3
+        }
+        XCTAssertTrue(attached)
+        let eraCalls = await erasProbe.callCount
+        let replayCalls = await replayProbe.callCount
+        XCTAssertEqual(eraCalls, 1)
+        XCTAssertEqual(replayCalls, 1)
+        await erasProbe.releaseFirst()
+        await replayProbe.releaseFirst()
         for task in eras {
             let report = await task.value
             XCTAssertEqual(report?.observedWeeks, 4)
@@ -283,20 +299,25 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
     @MainActor func testUtilityPreloadEscalatesOnlyForInteractiveWaiter() async {
         let cache = ErasReplayCache()
         let probe = BlockingProbe<ListeningErasReport?>([Self.report(3)])
-        cache.erasLoader = { _, _ in probe.next() }
+        cache.erasLoader = { _, _ in await probe.next() }
         let preload = Task.detached(priority: .utility) { await cache.loadErasReport(sourcePath: "a", expectedRecordedMilliseconds: 100) }
-        let started = await waitUntil { probe.callCount == 1 }
-        XCTAssertTrue(started)
+        await probe.waitForStart()
+        XCTAssertEqual(cache.erasInFlightWaiters(sourcePath: "a", expectedRecordedMilliseconds: 100), 1)
         let interactive = Task.detached(priority: .userInitiated) { await cache.loadErasReport(sourcePath: "a", expectedRecordedMilliseconds: 100) }
-        try? await Task.sleep(nanoseconds: 30_000_000)
-        XCTAssertEqual(probe.callCount, 1)
-        probe.releaseFirst()
+        let attached = await waitUntil {
+            cache.erasInFlightWaiters(sourcePath: "a", expectedRecordedMilliseconds: 100) == 2
+        }
+        XCTAssertTrue(attached)
+        let calls = await probe.callCount
+        XCTAssertEqual(calls, 1)
+        await probe.releaseFirst()
         let preloaded = await preload.value
         let interacted = await interactive.value
         XCTAssertEqual(preloaded?.observedWeeks, 3)
         XCTAssertEqual(interacted?.observedWeeks, 3)
-        XCTAssertEqual(probe.firstLoadPriorities?.start, .utility)
-        XCTAssertEqual(probe.firstLoadPriorities?.final, .userInitiated)
+        let priorities = await probe.firstLoadPriorities
+        XCTAssertEqual(priorities?.start, .utility)
+        XCTAssertEqual(priorities?.final, .userInitiated)
     }
     @MainActor func testFailedInsightsNeverCrossPairCacheOrRetainFailure() async {
         let cache = ErasReplayCache()
@@ -304,22 +325,26 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
             Self.load("failed", readable: false), Self.load("failed", readable: false),
             Self.load("ok", insights: [Self.insight("ok")])
         ])
-        cache.replayLoader = { _ in probe.next() }
+        cache.replayLoader = { _ in await probe.next() }
         let first = Task { await cache.loadReplaySources(sourcePath: "a") }
         let second = Task { await cache.loadReplaySources(sourcePath: "a") }
-        let started = await waitUntil { probe.callCount == 1 }
-        XCTAssertTrue(started)
-        try? await Task.sleep(nanoseconds: 30_000_000)
-        XCTAssertEqual(probe.callCount, 1)
+        await probe.waitForStart()
+        let attached = await waitUntil {
+            cache.replayInFlightWaiters(sourcePath: "a") == 2
+        }
+        XCTAssertTrue(attached)
+        let calls = await probe.callCount
+        XCTAssertEqual(calls, 1)
         cache.recordPreloadedReplay(Self.archive("preloaded"), insights: [Self.insight("preloaded")], sourcePath: "a", generation: cache.generation)
-        probe.releaseFirst()
+        await probe.releaseFirst()
         let firstResult = await first.value
         let secondResult = await second.value
         for result in [firstResult, secondResult] {
             XCTAssertEqual(result.0?.through, "preloaded")
             XCTAssertEqual(result.1.map(\.id), ["preloaded"])
         }
-        XCTAssertEqual(probe.callCount, 1)
+        let callsAfterJoin = await probe.callCount
+        XCTAssertEqual(callsAfterJoin, 1)
         cache.recordPreloadedReplay(Self.archive("late"), insights: [], sourcePath: "a", generation: cache.generation, insightsReadable: false)
         let preserved = cache.cachedReplaySources(sourcePath: "a")
         XCTAssertEqual(preserved?.0?.through, "preloaded")
@@ -332,7 +357,8 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
         let retried = await cache.loadReplaySources(sourcePath: "a")
         XCTAssertEqual(retried.0?.through, "ok")
         XCTAssertEqual(retried.1.map(\.id), ["ok"])
-        XCTAssertEqual(probe.callCount, 3)
+        let totalCalls = await probe.callCount
+        XCTAssertEqual(totalCalls, 3)
         XCTAssertEqual(cache.cachedReplaySources(sourcePath: "a")?.0?.through, "ok")
     }
     @MainActor func testStaleFailureAfterInvalidationDoesNotClobberFreshGeneration() async {
@@ -341,20 +367,20 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
         let replayProbe = BlockingProbe<ErasReplayCache.ReplayLoad>([
             .init(archive: nil, insights: [], insightsReadable: false), Self.load("fresh", insights: [Self.insight("fresh")])
         ])
-        cache.erasLoader = { _, _ in erasProbe.next() }
-        cache.replayLoader = { _ in replayProbe.next() }
+        cache.erasLoader = { _, _ in await erasProbe.next() }
+        cache.replayLoader = { _ in await replayProbe.next() }
         let staleEras = Task { await cache.loadErasReport(sourcePath: "a", expectedRecordedMilliseconds: 100) }
         let staleReplay = Task { await cache.loadReplaySources(sourcePath: "a") }
-        let started = await waitUntil { erasProbe.callCount == 1 && replayProbe.callCount == 1 }
-        XCTAssertTrue(started)
+        await erasProbe.waitForStart()
+        await replayProbe.waitForStart()
         cache.invalidate()
         let freshEras = await cache.loadErasReport(sourcePath: "a", expectedRecordedMilliseconds: 100)
         let freshReplay = await cache.loadReplaySources(sourcePath: "a")
         XCTAssertEqual(freshEras?.observedWeeks, 2)
         XCTAssertEqual(freshReplay.0?.through, "fresh")
         XCTAssertEqual(freshReplay.1.map(\.id), ["fresh"])
-        erasProbe.releaseFirst()
-        replayProbe.releaseFirst()
+        await erasProbe.releaseFirst()
+        await replayProbe.releaseFirst()
         let staleEraResult = await staleEras.value
         let staleReplayResult = await staleReplay.value
         XCTAssertNil(staleEraResult)
@@ -366,7 +392,9 @@ final class ErasReplayCacheTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(cachedReplay?.1.map(\.id), ["fresh"])
         _ = await cache.loadErasReport(sourcePath: "a", expectedRecordedMilliseconds: 100)
         _ = await cache.loadReplaySources(sourcePath: "a")
-        XCTAssertEqual(erasProbe.callCount, 2)
-        XCTAssertEqual(replayProbe.callCount, 2)
+        let eraCalls = await erasProbe.callCount
+        let replayCalls = await replayProbe.callCount
+        XCTAssertEqual(eraCalls, 2)
+        XCTAssertEqual(replayCalls, 2)
     }
 }

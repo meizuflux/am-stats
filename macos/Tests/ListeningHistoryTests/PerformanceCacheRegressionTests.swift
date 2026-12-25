@@ -322,8 +322,8 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         defer { window.close() }
         let report = ListeningErasReport(eras: [], gaps: [], suppressedBlocks: [], observedWeeks: 1, supportedWeeks: nil, unsupportedWeeks: nil)
         let replayLoad = ErasReplayCache.ReplayLoad(archive: InsightTestSupport.archive(), insights: InsightTestSupport.insights(), insightsReadable: true)
-        controller.sectionLoader.erasReplayCache.erasLoader = { _, _ in report }
-        controller.sectionLoader.erasReplayCache.replayLoader = { _ in replayLoad }
+        controller.sectionLoader.erasReplayCache.erasSyncLoader = { _, _ in report }
+        controller.sectionLoader.erasReplayCache.replaySyncLoader = { _ in replayLoad }
         controller.prepareForScreenshotCapture()
         controller.navigation.select(.eras)
         XCTAssertEqual(controller.erasView?.report.observedWeeks, 1)
@@ -349,7 +349,8 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         let report = ListeningErasReport(eras: [], gaps: [], suppressedBlocks: [], observedWeeks: 1, supportedWeeks: nil, unsupportedWeeks: nil)
         let archive = InsightTestSupport.archive()
         let replayLoad = ErasReplayCache.ReplayLoad(archive: archive, insights: InsightTestSupport.insights(), insightsReadable: true)
-        controller.sectionLoader.erasReplayCache.erasLoader = { _, _ in report }
+        controller.sectionLoader.erasReplayCache.erasSyncLoader = { _, _ in report }
+        controller.sectionLoader.erasReplayCache.replaySyncLoader = { _ in replayLoad }
         controller.sectionLoader.erasReplayCache.recordPreloadedEras(
             report,
             sourcePath: store.sourcePath,
@@ -380,8 +381,13 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         XCTAssertNil(controller.insightsView)
         XCTAssertNil(controller.replayView)
         XCTAssertTrue(controller.loadingSections.isEmpty)
+        XCTAssertEqual(controller.sectionLoader.erasReplayCache.activeReplayWaiters, 1)
         replayProbe.releaseFirst()
-        try? await Task.sleep(nanoseconds: 80_000_000)
+        let staleCompleted = await waitUntil {
+            controller.sectionLoader.erasReplayCache.activeReplayWaiters == 0
+        }
+        XCTAssertTrue(staleCompleted)
+        await Task.yield()
         XCTAssertNil(controller.erasView)
         XCTAssertNil(controller.insightsView)
         XCTAssertNil(controller.replayView)
