@@ -142,11 +142,6 @@ final class YearPeriodNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func periodBackButton(in content: NSView) throws -> AccentButton {
-        try XCTUnwrap(descendants(of: content, as: AccentButton.self).first { $0.title.hasPrefix("←") })
-    }
-
-    @MainActor
     private func escapeEvent(window: NSWindow) -> NSEvent {
         NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -160,42 +155,34 @@ final class YearPeriodNavigationTests: XCTestCase {
         let (controller, window, content, dir) = try makeController()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
 
-        // The legacy drill chart lives in Calendar; 2023 shows monthly buckets.
         controller.navigation.select(.years, preferredYear: 2023)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .years)
         XCTAssertEqual(controller.store.period?.title, "2023")
-        XCTAssertEqual(controller.store.snapshot.chartGranularity, .month)
-        let monthIdx = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023-02" })
-        controller.barChartView.onSelectBucket?(monthIdx)
+        XCTAssertFalse(controller.calendarJournalView.isHidden)
+        controller.calendarJournalView.onSelectMonth?(2023, 2)
         XCTAssertEqual(controller.store.period?.title, "Feb 2023")
-        let back = try periodBackButton(in: content)
-        XCTAssertFalse(back.isHidden)
-        XCTAssertEqual(back.title, "← 2023")
-        XCTAssertEqual(back.accessibilityLabel(), "Back to 2023")
         XCTAssertTrue(controller.selectDay("2023-02-15"))
-        XCTAssertFalse(controller.dayDetailView.isHidden)
+        XCTAssertTrue(controller.calendarJournalView.isInspectorOpen)
 
         let escape = escapeEvent(window: window)
         window.keyDown(with: escape)
         XCTAssertNil(controller.selectedDayISO)
-        XCTAssertTrue(controller.dayDetailView.isHidden)
+        XCTAssertFalse(controller.calendarJournalView.inspectorView.selectedDayISO != nil)
         XCTAssertEqual(controller.store.period?.title, "Feb 2023")
 
         window.keyDown(with: escape)
         XCTAssertEqual(controller.store.period?.title, "2023")
-        XCTAssertTrue(back.isHidden)
 
-        // The back button follows the same day -> month -> year sequence.
-        controller.barChartView.onSelectBucket?(monthIdx)
+        // Stepping back via controller shares the same day -> month -> year sequence.
+        controller.calendarJournalView.onSelectMonth?(2023, 2)
         XCTAssertEqual(controller.store.period?.title, "Feb 2023")
         XCTAssertTrue(controller.selectDay("2023-02-15"))
-        back.performClick(nil)
+        XCTAssertTrue(controller.stepBack())
         XCTAssertNil(controller.selectedDayISO)
         XCTAssertEqual(controller.store.period?.title, "Feb 2023")
-        back.performClick(nil)
+        XCTAssertTrue(controller.stepBack())
         XCTAssertEqual(controller.store.period?.title, "2023")
-        XCTAssertTrue(back.isHidden)
     }
 
     @MainActor
@@ -206,30 +193,25 @@ final class YearPeriodNavigationTests: XCTestCase {
         controller.navigation.select(.years)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .years)
-        let calendar = try XCTUnwrap(descendants(of: content, as: YearCalendarHeatmapView.self).first)
-        let back = try periodBackButton(in: content)
-        XCTAssertTrue(back.isHidden)
+        let journal = controller.calendarJournalView
 
-        calendar.onSelectMonth?(2024, 2)
+        journal.onSelectMonth?(2024, 2)
         XCTAssertEqual(controller.store.period?.title, "Feb 2024")
-        XCTAssertEqual(back.title, "← 2024")
-        XCTAssertEqual(back.accessibilityLabel(), "Back to 2024")
         XCTAssertTrue(controller.selectDay("2024-02-15"))
         controller.toggleArtist("Artist A")
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist A")
 
         let escape = escapeEvent(window: window)
-        calendar.gridView.keyDown(with: escape)
+        journal.metalView.keyDown(with: escape)
         XCTAssertNil(controller.selectedDayISO)
         XCTAssertEqual(controller.store.period?.title, "Feb 2024")
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist A")
 
-        calendar.gridView.keyDown(with: escape)
+        journal.metalView.keyDown(with: escape)
         XCTAssertEqual(controller.store.period?.title, "2024")
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist A")
-        XCTAssertTrue(back.isHidden)
 
-        calendar.gridView.keyDown(with: escape)
+        journal.metalView.keyDown(with: escape)
         XCTAssertNil(controller.store.snapshot.selectedArtist)
         XCTAssertEqual(controller.currentSection, .years)
         XCTAssertEqual(controller.store.period?.title, "2024")
@@ -242,34 +224,29 @@ final class YearPeriodNavigationTests: XCTestCase {
 
         controller.navigation.select(.years)
         content.layoutSubtreeIfNeeded()
-        let calendar = try XCTUnwrap(descendants(of: content, as: YearCalendarHeatmapView.self).first)
-        let back = try periodBackButton(in: content)
+        let journal = controller.calendarJournalView
 
-        calendar.onSelectMonth?(2024, 2)
+        journal.onSelectMonth?(2024, 2)
         controller.toggleArtist("Artist B")
         XCTAssertEqual(controller.store.period?.title, "Feb 2024")
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
         content.layoutSubtreeIfNeeded()
 
         // Artist B has no listening in January; the filter and calendar context stay.
-        calendar.onSelectMonth?(2024, 1)
+        journal.onSelectMonth?(2024, 1)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.store.period?.title, "Jan 2024")
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
         XCTAssertEqual(controller.store.snapshot.totalMilliseconds, 0)
-        XCTAssertEqual(back.title, "← 2024")
-        let title = try XCTUnwrap(descendants(of: calendar, as: NSTextField.self).first { $0.stringValue.contains("calendar") })
-        XCTAssertEqual(title.stringValue, "2024 calendar · Artist B")
-        XCTAssertEqual(title.toolTip, title.stringValue)
+        XCTAssertEqual(journal.dataset.artistName, "Artist B")
 
-        back.performClick(nil)
+        XCTAssertTrue(controller.stepBack())
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.store.period?.title, "2024")
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
         XCTAssertGreaterThan(controller.store.snapshot.totalMilliseconds, 0)
-        XCTAssertTrue(back.isHidden)
-        XCTAssertEqual(title.stringValue, "2024 calendar · Artist B")
-        XCTAssertGreaterThan(calendar.gridView.maxMilliseconds, 0)
+        XCTAssertEqual(journal.dataset.artistName, "Artist B")
+        XCTAssertGreaterThan(journal.dataset.scale.maxMilliseconds, 0)
     }
 
     @MainActor
@@ -335,8 +312,7 @@ final class YearPeriodNavigationTests: XCTestCase {
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
         first.navigation.select(.years)
         content.layoutSubtreeIfNeeded()
-        let calendar = try XCTUnwrap(descendants(of: content, as: YearCalendarHeatmapView.self).first)
-        calendar.onSelectMonth?(2024, 2)
+        first.calendarJournalView.onSelectMonth?(2024, 2)
         XCTAssertEqual(first.store.period?.title, "Feb 2024")
         let parent = try XCTUnwrap(ListeningPeriod.year(2024, in: first.store))
         let state = try XCTUnwrap(first.currentSessionState())
@@ -354,24 +330,21 @@ final class YearPeriodNavigationTests: XCTestCase {
 
     @MainActor
     func testRangeAndResetClearDrilledPeriodAndBackButton() throws {
-        let (controller, window, content, dir) = try makeController()
+        let (controller, window, _, dir) = try makeController()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
 
         controller.setRange(.allTime)
-        let back = try periodBackButton(in: content)
-        let yearIdx = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023" })
-        controller.barChartView.onSelectBucket?(yearIdx)
+        controller.drillIntoYear(2023)
         XCTAssertEqual(controller.store.period?.title, "2023")
 
         controller.setRange(.days7)
         XCTAssertNil(controller.store.period)
         XCTAssertEqual(controller.store.selectedRange, .days7)
-        XCTAssertTrue(back.isHidden, "Range change leaked drilled-from-overview back state")
+        XCTAssertFalse(controller.periodNavigation.drilledFromOverview)
 
         controller.setRange(.allTime)
-        controller.barChartView.onSelectBucket?(yearIdx)
-        let monthIdx = try XCTUnwrap(controller.store.snapshot.chartBuckets.firstIndex { $0.key == "2023-02" })
-        controller.barChartView.onSelectBucket?(monthIdx)
+        controller.drillIntoYear(2023)
+        controller.drillIntoMonth(year: 2023, month: 2)
         XCTAssertEqual(controller.store.period?.title, "Feb 2023")
         controller.resetView()
         if let homeYear = controller.homeYear {
@@ -380,7 +353,7 @@ final class YearPeriodNavigationTests: XCTestCase {
             XCTAssertNil(controller.store.period)
         }
         XCTAssertEqual(controller.store.selectedRange, .allTime)
-        XCTAssertTrue(back.isHidden)
+        XCTAssertFalse(controller.periodNavigation.drilledFromOverview)
     }
 
     @MainActor

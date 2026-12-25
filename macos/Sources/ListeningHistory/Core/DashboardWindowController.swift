@@ -41,74 +41,18 @@ enum DashboardShortcuts {
 
 final class DashboardWindow: NSWindow {
     weak var dashboardScrollView: NSScrollView?
-    weak var dashboardBarChartView: MetalBarChartView?
     weak var sidebarNavigation: HistoryNavigation?
 
-    private enum ScrollRoute {
-        case dashboard
-        case chart
-    }
-    private var activeScrollRoute: ScrollRoute?
-
-    // The dashboard has one vertical scrolling surface, except that horizontal
-    // wheel/swipe gestures over the scrollable daily chart belong to the chart.
-    // Latch the chosen target through the gesture and its momentum phase so a
-    // swipe cannot bounce between the page and the chart.
+    // The dashboard has one vertical scrolling surface on Home.
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .scrollWheel {
-            switch scrollRoute(for: event) {
-            case .chart:
-                dashboardBarChartView?.scrollWheel(with: event)
-                return
-            case .dashboard:
-                if let scroll = dashboardScrollView {
-                    scroll.scrollWheel(with: event)
-                    return
-                }
-            case nil:
-                break
-            }
+        if event.type == .scrollWheel,
+           let scroll = dashboardScrollView,
+           !scroll.isHidden, scroll.alphaValue > 0.01,
+           scroll.bounds.contains(scroll.convert(event.locationInWindow, from: nil)) {
+            scroll.scrollWheel(with: event)
+            return
         }
         super.sendEvent(event)
-    }
-
-    private func scrollRoute(for event: NSEvent) -> ScrollRoute? {
-        guard let scroll = dashboardScrollView,
-              !scroll.isHidden, scroll.alphaValue > 0.01,
-              scroll.bounds.contains(scroll.convert(event.locationInWindow, from: nil)) else {
-            activeScrollRoute = nil
-            return nil
-        }
-        let phase = event.phase
-        let momentum = event.momentumPhase
-        let continuous = !phase.isEmpty || !momentum.isEmpty
-        if !continuous || phase.contains(.began) || phase.contains(.mayBegin) {
-            activeScrollRoute = nil
-        }
-        if activeScrollRoute == nil, event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
-            activeScrollRoute = chartHandlesScroll(event) ? .chart : .dashboard
-        }
-        let route = activeScrollRoute ?? .dashboard
-        if momentum.contains(.ended) || momentum.contains(.cancelled) || phase.contains(.cancelled) {
-            activeScrollRoute = nil
-        }
-        return route
-    }
-
-    private func chartHandlesScroll(_ event: NSEvent) -> Bool {
-        guard let chart = dashboardBarChartView,
-              !chart.isHiddenOrHasHiddenAncestor,
-              chart.isScrollable else {
-            return false
-        }
-        let local = chart.convert(event.locationInWindow, from: nil)
-        guard chart.bounds.contains(local) else { return false }
-        let dx = event.scrollingDeltaX
-        let dy = event.scrollingDeltaY
-        if abs(dx) > abs(dy), abs(dx) > 0 { return true }
-        // Shift + wheel maps a vertical wheel to horizontal chart browsing.
-        if event.modifierFlags.contains(.shift), abs(dy) > 0 { return true }
-        return false
     }
 
     var onNavigateForward: (() -> Bool)?
@@ -168,22 +112,18 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let homeHeaderView = HomeHeaderView()
     let homeMetricsRow = HomeMetricsRow(frame: .zero)
     let homeChartsPair = HomeChartsPairView(frame: .zero)
-    let homeRhythm = HomeRhythmView(frame: .zero)
     let homeRankings = HomeRankings(frame: .zero)
     let homeDatabaseCoordinator = HomeDatabaseCoordinator()
     private(set) lazy var breakdownSection = makeBreakdownSection()
     var breakdownSplitView: BreakdownSplitView?
     var genreContentView: GenreBreakdownContentView?
-    let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()
     var homeSongsArchive: SongsArchive?
     var homeSongScopeIndex: [HomeSongScope: HomeSongScopeStats] = [:]
     var homeStatsArchive: StatisticsArchive?
-    var hasTopographyData = false
     var calendarNeedsRefresh = false
     var utilityBarHeightConstraint: NSLayoutConstraint?
     var homeOnlyViews: [NSView] = []
-    var calendarOnlyViews: [NSView] = []
     weak var mainStackRef: NSStackView?
     var mainStackTopConstraint: NSLayoutConstraint?
     var mainStackBottomConstraint: NSLayoutConstraint?
@@ -218,28 +158,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         groupingSpacing: 8
     ))
 
-    // Editorial hero & quiet inline supporting metrics
-    let heroTotal = HeroTotalView()
-    let metricArtists = QuietMetricView(title: "ARTISTS")
-    let metricAverage = QuietMetricView(title: "DAILY AVG")
-    let metricPeak = QuietMetricView(title: "PEAK DAY")
-    var heroBandView: HeroBandView?
-
-    // Chart header
-    let chartTitleLabel = NSTextField(labelWithString: "Daily listening")
-    let chartSubtitleLabel = NSTextField(labelWithString: "")
-    let periodBackButton = AccentButton(title: "← All years")
-    let avgLegendLabel = NSTextField(labelWithString: "Avg 0m")
-    let yearCalendarView = YearCalendarHeatmapView()
-
-    // Ranked artists section
-    let artistsSubtitleLabel = NSTextField(labelWithString: "Click to filter")
-    let showAllButton = AccentButton(title: "Show all")
-    let artistsListStack = NSStackView()
-    let unassignedSection = NSStackView()
-    let unassignedRow = UnassignedArtistRowControl()
-    let unassignedNoteLabel = NSTextField(wrappingLabelWithString: "")
-    var artistRowViews: [ArtistRowControl] = []
+    // Physical scrollable Metal Calendar journal (replaces legacy Years chrome)
+    let calendarJournalView = CalendarJournalView()
 
     // Genre section
     let genreSubtitleLabel = NSTextField(labelWithString: "")
@@ -247,13 +167,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let genreNoteBox = LayerSurfaceView()
     let genreNoteLabel = NSTextField(wrappingLabelWithString: "")
     var genreRowViews: [GenreRowView] = []
-
-    // Topography cards (topography.json beside dashboard.json)
-    let topographyView = ListeningTopographyView()
-    let weeklyRhythmView = WeeklyRhythmCardView()
-    let environmentView = ListeningEnvironmentCardView()
-    let topographySection = NSStackView()
-    var topographyLoadTask: Task<Void, Never>?
 
     // Menu hook to keep Reset menu item enabled state synced
     weak var resetMenuItem: NSMenuItem? {
@@ -277,20 +190,18 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 || store.selectedArtistIndex != nil
                 || store.snapshot.selectedArtistIsUnknown
                 || selectedDayISO != nil
-                || barChartView.selectedIndex != nil
         }
-        return !store.isDefaultState || selectedDayISO != nil || barChartView.selectedIndex != nil
+        return !store.isDefaultState || selectedDayISO != nil
     }
 
     var isCustomRangeEditorPresented: Bool {
         customRangePopover?.isShown == true
     }
 
-    // Native day drilldown
-    let dayDetailView = DayDetailView()
+    // Selected day ISO (inspected inside CalendarJournalView's docked Day Inspector drawer)
     var selectedDayISO: String?
     private(set) var dayDetailArchive: DayDetailArchive?
-    var isDayArchiveLoading = false
+    var usesSynchronousDayArchive = false
 
     // All-history music detail flow. One shared overlay host sits above every
     // section so artist, album and song pages keep the source view untouched.
@@ -310,10 +221,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var pendingSongsAction: MusicSongsAction?
     var pendingSongsVisitRestore: SongsVisitRestore?
 
-    // Background preloads so opening Songs or clicking a day never blocks UI.
-    var dayArchiveLoadTask: Task<Void, Never>?
-    var dayDetailLoadGeneration = 0
-    var usesSynchronousDayArchive = false
+    // Background preloads so opening Songs never blocks UI.
     var usesSynchronousStatisticsCapture = false
     var statisticsPreloadTask: Task<Void, Never>?
     let sectionLoader = DashboardSectionLoader()
@@ -339,6 +247,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var mainAreaTrailingToInspector: NSLayoutConstraint?
     static let musicInspectorWidth: CGFloat = 360
     static let musicInspectorDockMinWidth: CGFloat = 760
+    var calendarHost: NSView?
     var songsHost: NSView?
     var libraryHost: NSView?
     var artistsHost: NSView?
@@ -676,23 +585,16 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         rangeControl.refreshAppearance()
         navigation.refreshAppearance()
         unifiedTopBar?.refreshAppearance()
-        barChartView.refreshAppearance()
         donutChartView.refreshAppearance()
-        dayDetailView.refreshAppearance()
+        calendarJournalView.refreshAppearance()
         songsView?.refreshAppearance()
         artistsView?.refreshAppearance()
         albumsView?.refreshAppearance()
         musicDetailCoordinator.refreshAppearance()
-        topographyView.refreshAppearance()
-        weeklyRhythmView.refreshAppearance()
-        environmentView.refreshAppearance()
-        yearCalendarView.refreshAppearance()
         homeChartsPair.refreshAppearance()
     }
 
     deinit {
-        topographyLoadTask?.cancel()
-        dayArchiveLoadTask?.cancel()
         statisticsPreloadTask?.cancel()
         artworkCatalogTask?.cancel()
         artistsLoadTask?.cancel()
@@ -727,14 +629,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         clearArtistFilter()
     }
 
-    /// Clears any selected chart day / Day Detail drilldown. Called whenever
+    /// Clears any selected chart day / Day Inspector drilldown. Called whenever
     /// the active time range changes so stale day selection never survives.
     @discardableResult
     func clearDaySelectionForRangeChange() -> Bool {
-        let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
+        let hadDay = selectedDayISO != nil
         guard hadDay else { return false }
         selectedDayISO = nil
-        barChartView.setSelectedIndex(nil, notify: false)
+        calendarJournalView.updateSelectedDay(nil, openInspector: false)
         updateResetControlState()
         return true
     }
@@ -886,10 +788,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         discardForwardDates()
         dismissCustomRangeEditor(syncSelection: false)
         let wasOverview = currentSection == .overview
-        let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
+        let hadDay = selectedDayISO != nil
         selectedDayISO = nil
         let hadDrill = periodNavigation.reset()
-        barChartView.setSelectedIndex(nil, notify: false)
+        calendarJournalView.updateSelectedDay(nil, openInspector: false)
         let storeChanged: Bool
         if let homeYear {
             let hadFilter = store.clearArtistFilter()
@@ -951,29 +853,26 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
     }
 
-    /// Selects a daily bar by ISO date (or clears selection when nil).
-    /// Returns false when not on a daily chart or when the date is not in the active window.
+    /// Selects a day by ISO date (or clears selection when nil) inside the
+    /// Calendar journal and updates the docked Day Inspector drawer.
     @discardableResult
     func selectDay(_ isoDay: String?) -> Bool {
         guard let isoDay else {
             guard selectedDayISO != nil else { return false }
             selectedDayISO = nil
-            barChartView.setSelectedIndex(nil, notify: false)
-            updateDayDetail(for: store.snapshot)
-            updateYearCalendar(for: store.snapshot)
+            calendarJournalView.updateSelectedDay(nil, openInspector: false)
             updateResetControlState()
             return true
         }
-        let s = store.snapshot
-        guard s.chartGranularity == .day,
-              let idx = s.chartBuckets.firstIndex(where: { $0.key == isoDay }) else {
+        guard let civil = CivilDate.parseISO(isoDay),
+              civil.dayNumber >= store.allTimeStartDayNumber,
+              civil.dayNumber <= store.endDayNumber else {
             return false
         }
         discardForwardDates()
         selectedDayISO = isoDay
-        barChartView.setSelectedIndex(idx, notify: false)
-        updateDayDetail(for: s)
-        updateYearCalendar(for: s)
+        calendarJournalView.updateSelectedDay(isoDay, openInspector: true)
+        loadCalendarInspector(for: isoDay)
         updateResetControlState()
         return true
     }
@@ -985,15 +884,19 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     @discardableResult
     func stepSelectedDay(_ delta: Int) -> Bool {
-        let s = store.snapshot
-        guard s.chartGranularity == .day,
-              let current = selectedDayISO,
-              let idx = s.chartBuckets.firstIndex(where: { $0.key == current }) else {
+        guard let current = selectedDayISO,
+              let civil = CivilDate.parseISO(current) else {
             return false
         }
-        let next = idx + delta
-        guard s.chartBuckets.indices.contains(next) else { return false }
-        return selectDay(s.chartBuckets[next].key)
+        let nextDayNum = civil.dayNumber + delta
+        guard nextDayNum >= store.allTimeStartDayNumber,
+              nextDayNum <= store.endDayNumber else {
+            return false
+        }
+        let nextISO = CivilDate.fromDayNumber(nextDayNum).isoString
+        guard selectDay(nextISO) else { return false }
+        calendarJournalView.scrollToDay(iso: nextISO)
+        return true
     }
 
     @objc private func navigateBack() { _ = (window as? DashboardWindow)?.onNavigateBack?() }
@@ -1219,10 +1122,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         selectedDayISO = selectDayISO
         store.selectPeriod(monthPeriod)
         render(store.snapshot)
-        restoreScroll(.zero)
-        if let selectDayISO, selectDay(selectDayISO) {
-            scrollView.layoutSubtreeIfNeeded()
-            dayDetailView.scrollToVisible(NSRect(x: 0, y: 0, width: 1, height: min(260, dayDetailView.bounds.height)))
+        updateCalendarJournal(for: store.snapshot)
+        calendarJournalView.scrollToMonth(year: year, month: month)
+        if let selectDayISO {
+            _ = selectDay(selectDayISO)
+            calendarJournalView.scrollToDay(iso: selectDayISO)
         }
         saveSessionState()
     }
@@ -1272,51 +1176,63 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
-    func updateYearCalendar(for s: DashboardSnapshot) {
-        guard currentSection == .years, let activePeriod = store.period else {
-            yearCalendarView.isHidden = true
-            return
+    func updateCalendarJournal(for s: DashboardSnapshot) {
+        let years = ListeningPeriod.years(in: store).map(\.startYear)
+        let fullRange = store.allTimeStartDayNumber...store.endDayNumber
+        let totals = store.dailyTotals(in: fullRange, artistIndex: store.selectedArtistIndex)
+        let activeYear: Int?
+        if let period = store.period, period.kind == .year || period.kind == .month {
+            activeYear = period.startYear
+        } else {
+            activeYear = nil
         }
-        let yearPeriod: ListeningPeriod?
-        let activeMonth: Int?
-        switch activePeriod.kind {
-        case .year:
-            yearPeriod = activePeriod
-            activeMonth = nil
-        case .month:
-            yearPeriod = periodNavigation.drilledParentPeriod
-                ?? ListeningPeriod.year(activePeriod.startYear, in: store)
-            activeMonth = activePeriod.startMonth
-        case .era:
-            yearPeriod = nil
-            activeMonth = nil
-        }
-        guard let yearPeriod else {
-            yearCalendarView.isHidden = true
-            return
-        }
-        let year = yearPeriod.startYear
-        let totals = store.dailyTotals(in: yearPeriod.days, artistIndex: store.selectedArtistIndex)
-        yearCalendarView.isHidden = false
-        yearCalendarView.configure(
-            year: year,
+        calendarJournalView.configure(
+            years: years,
+            activeYear: activeYear,
             dailyTotals: totals,
-            validRange: yearPeriod.days,
-            selectedMonth: activeMonth,
+            validRange: fullRange,
             selectedDayISO: selectedDayISO,
-            artistName: s.selectedArtist
+            artistName: s.selectedArtist,
+            descendingMonths: true
+        )
+        if let selectedDayISO {
+            loadCalendarInspector(for: selectedDayISO)
+        } else {
+            calendarJournalView.inspectorView.clear()
+        }
+    }
+
+    func loadCalendarInspector(for isoDay: String) {
+        guard let civil = CivilDate.parseISO(isoDay) else { return }
+        let canPrev = civil.dayNumber > store.allTimeStartDayNumber
+        let canNext = civil.dayNumber < store.endDayNumber
+        if usesSynchronousDayArchive,
+           let summary = DayDetailBuilder.build(
+               isoDay: isoDay,
+               store: store,
+               archive: dayDetailArchive,
+               isArchiveLoading: false,
+               selectedArtistIndex: store.selectedArtistIndex
+           ) {
+            calendarJournalView.inspectorView.apply(summary: summary)
+            return
+        }
+        calendarJournalView.inspectorView.load(
+            isoDay: isoDay,
+            store: store,
+            selectedArtistIndex: store.selectedArtistIndex,
+            canStepPrevious: canPrev,
+            canStepNext: canNext
         )
     }
 
     /// Injects a validated day archive synchronously (used by synthetic tests & verification).
     func setDayDetailArchiveForTesting(_ archive: DayDetailArchive?) {
-        dayDetailLoadGeneration &+= 1
-        dayArchiveLoadTask?.cancel()
-        dayArchiveLoadTask = nil
         usesSynchronousDayArchive = true
         dayDetailArchive = archive
-        isDayArchiveLoading = false
-        updateDayDetail(for: store.snapshot)
+        if let selectedDayISO {
+            loadCalendarInspector(for: selectedDayISO)
+        }
     }
 
     /// Makes all section loaders synchronous so headless screenshot captures are deterministic.
@@ -1336,18 +1252,15 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             songsView = nil
         }
         dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
-        isDayArchiveLoading = false
     }
 
     /// Loads sibling `days.json` synchronously on demand (used by headless verification captures).
     func loadDayDetailArchiveSynchronouslyIfPresent() {
-        dayDetailLoadGeneration &+= 1
-        dayArchiveLoadTask?.cancel()
-        dayArchiveLoadTask = nil
         usesSynchronousDayArchive = true
         dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
-        isDayArchiveLoading = false
-        updateDayDetail(for: store.snapshot)
+        if let selectedDayISO {
+            loadCalendarInspector(for: selectedDayISO)
+        }
     }
 
     func toggleSidebar(animated: Bool = true) {
@@ -1540,8 +1453,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     /// Forces synchronous GPU draw frames for verification screenshots.
     func redrawChartsNow() {
-        barChartView.redrawNow()
         donutChartView.redrawNow()
+        if currentSection == .years {
+            calendarJournalView.metalView.redrawNow()
+        }
     }
 }
 

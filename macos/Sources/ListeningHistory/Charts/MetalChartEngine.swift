@@ -53,6 +53,45 @@ struct RibbonInstance {
     var params: SIMD4<Float>
 }
 
+// MARK: - Physical Calendar Journal GPU structs (matching ChartShaders.metal)
+
+struct CalendarDayFlags {
+    static let inRange: UInt32    = 1 << 0
+    static let focused: UInt32    = 1 << 3
+    static let gapStretch: UInt32 = 1 << 4
+    static let peakDay: UInt32    = 1 << 5
+    static let dimmed: UInt32     = 1 << 6
+    static let weekend: UInt32    = 1 << 7
+}
+
+struct CalendarUniforms {
+    var viewportSize: SIMD2<Float>
+    var scrollOffset: SIMD2<Float>
+    var shimmerPhase: Float
+    var scrollVelocity: Float
+    var timeSeconds: Float
+    var reducedMotion: Float
+}
+
+struct CalendarDayInstance {
+    var rect: SIMD4<Float>    // x, y, width, height in document-space logical points
+    var metrics: SIMD4<Float> // x = rawIntensity, y = logPercentile, z = cornerRadius, w = flags
+    var colors: SIMD4<Float>  // xyz = accent RGB, w = hoverBlend
+    var extra: SIMD4<Float>   // x = selectionBlend, y = shimmerAmount, z = gapHatchPhase, w = seed
+}
+
+struct CalendarGapInstance {
+    var rect: SIMD4<Float>    // x, y, width, height in document-space logical points
+    var color: SIMD4<Float>   // straight sRGB RGBA
+    var params: SIMD4<Float>  // x = tickSpacing, y = tickWidth, z = cornerRadius, w = softEdgeFade
+}
+
+struct CalendarStreakUniforms {
+    var viewportSize: SIMD2<Float>
+    var velocity: Float
+    var reducedMotion: Float
+}
+
 /// Shared Metal GPU context (single device, queue, library, and pipelines) to minimize memory and startup overhead.
 @MainActor
 final class MetalChartEngine {
@@ -67,6 +106,9 @@ final class MetalChartEngine {
     let importPipeline: MTLRenderPipelineState?
     let contourPipeline: MTLRenderPipelineState?
     let ribbonPipeline: MTLRenderPipelineState
+    let calendarDayPipeline: MTLRenderPipelineState?
+    let calendarGapPipeline: MTLRenderPipelineState?
+    let calendarStreakPipeline: MTLRenderPipelineState?
 
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -127,6 +169,24 @@ final class MetalChartEngine {
             contourPipeline = makePremultipliedPipeline(vertex: vertex, fragment: fragment, label: "ListeningContours")
         } else {
             contourPipeline = nil
+        }
+        if let vertex = library.makeFunction(name: "calendarDayVertex"),
+           let fragment = library.makeFunction(name: "calendarDayFragment") {
+            calendarDayPipeline = makePremultipliedPipeline(vertex: vertex, fragment: fragment, label: "CalendarDayPipeline")
+        } else {
+            calendarDayPipeline = nil
+        }
+        if let vertex = library.makeFunction(name: "calendarGapVertex"),
+           let fragment = library.makeFunction(name: "calendarGapFragment") {
+            calendarGapPipeline = makePremultipliedPipeline(vertex: vertex, fragment: fragment, label: "CalendarGapPipeline")
+        } else {
+            calendarGapPipeline = nil
+        }
+        if let vertex = library.makeFunction(name: "calendarStreakVertex"),
+           let fragment = library.makeFunction(name: "calendarStreakFragment") {
+            calendarStreakPipeline = makePremultipliedPipeline(vertex: vertex, fragment: fragment, label: "CalendarStreakPipeline")
+        } else {
+            calendarStreakPipeline = nil
         }
         self.device = device
         self.commandQueue = queue

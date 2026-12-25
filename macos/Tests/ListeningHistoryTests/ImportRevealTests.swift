@@ -25,7 +25,15 @@ final class ImportRevealTests: XCTestCase {
         controller.navigation.select(.years)
         controller.navigation.select(.overview)
         XCTAssertEqual(store.period, latest)
-        let chart = controller.barChartView
+        let chart = MetalBarChartView(frame: NSRect(x: 0, y: 0, width: 640, height: 220))
+        chart.update(
+            series: store.snapshot.chartBuckets,
+            range: store.snapshot.range,
+            granularity: store.snapshot.chartGranularity,
+            selectedArtist: nil,
+            dailyAverage: store.snapshot.chartAverageMinutes,
+            yAxisUpperBound: store.snapshot.yAxisUpperBound
+        )
         chart.animationsEnabledForTesting = true
         chart.reduceMotionProvider = { false }
         chart.revealImportedSeries()

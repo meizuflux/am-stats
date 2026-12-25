@@ -17,7 +17,7 @@ final class ScrollingTests: XCTestCase {
         let document = try XCTUnwrap(scroll.documentView)
         let clip = scroll.contentView
         XCTAssertEqual(scroll.horizontalScrollElasticity, .none)
-        let chart = controller.barChartView
+        let chart = controller.homeChartsPair.activityChart
         chart.updateTrackingAreas()
         let areas = chart.trackingAreas
         XCTAssertFalse(areas.isEmpty)

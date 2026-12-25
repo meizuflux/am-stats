@@ -175,7 +175,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         if afterImport {
-            controller.barChartView.revealImportedSeries()
             Motion.pulse(controller.detailContainer, duration: Motion.emphasis)
             controller.saveSessionState()
         }
