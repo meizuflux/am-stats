@@ -305,4 +305,71 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         XCTAssertFalse(view.neighborRows.isEmpty)
         XCTAssertFalse(view.neighborsStack.isHidden)
     }
+
+    @MainActor
+    func testNilSourceDiscoveryShowsUnavailableStateWithoutReloadLoop() async throws {
+        _ = NSApplication.shared
+        let rows = [DashboardRow(date: "2024-03-14", artist: "A", genre: "Pop", milliseconds: 1000)]
+        let store = DashboardStore(rawRows: rows, endDate: CivilDate(year: 2024, month: 3, day: 14))
+        XCTAssertNil(store.sourcePath)
+        let probe = DiscoveryLoadProbe(archive: DiscoveryTestSupport.archive())
+        let controller = DashboardWindowController(store: store)
+        controller.sectionLoader.discoveryLoader = { await probe.load($0) }
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+
+        controller.navigation.select(.discovery)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let calls = await probe.callCount
+        XCTAssertEqual(calls, 0)
+        XCTAssertFalse(controller.isDiscoveryLoading)
+        XCTAssertTrue(controller.isDiscoveryUnavailable)
+        XCTAssertEqual(controller.discoveryLoadState, .unavailable)
+        let view = try XCTUnwrap(controller.discoveryView)
+        XCTAssertNil(view.archive)
+        XCTAssertNotNil(view.missingStateView)
+
+        controller.navigation.select(.overview)
+        controller.navigation.select(.discovery)
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        let callsAfterReentry = await probe.callCount
+        XCTAssertEqual(callsAfterReentry, 0)
+        XCTAssertTrue(controller.discoveryView === view)
+    }
+
+    @MainActor
+    func testScreenshotCaptureCancelsInFlightDiscoveryLoad() async throws {
+        _ = NSApplication.shared
+        let dir = try DiscoveryTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        let probe = DiscoveryLoadProbe(archive: DiscoveryTestSupport.archive())
+        let controller = DashboardWindowController(store: store)
+        controller.sectionLoader.discoveryLoader = { await probe.load($0) }
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+
+        controller.navigation.select(.discovery)
+        await probe.waitForStart()
+        XCTAssertEqual(controller.discoveryLoadState, .loading)
+        XCTAssertTrue(controller.isDiscoveryLoading)
+        XCTAssertNil(controller.discoveryView)
+
+        controller.prepareForScreenshotCapture()
+        XCTAssertFalse(controller.isDiscoveryLoading)
+        XCTAssertEqual(controller.discoveryLoadState, .idle)
+        XCTAssertEqual(controller.sectionLoader.discoveryWaiterCount, 0)
+        await probe.releaseAll()
+
+        controller.navigation.select(.overview)
+        controller.navigation.select(.discovery)
+        content.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(controller.discoveryView)
+        XCTAssertEqual(view.archive?.tracks.map(\.id), ["a", "b", "c", "d"])
+        XCTAssertNil(view.missingStateView)
+        XCTAssertEqual(controller.discoveryLoadState, .loaded)
+        let calls = await probe.callCount
+        XCTAssertEqual(calls, 1)
+    }
 }

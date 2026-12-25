@@ -259,10 +259,20 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private var usesSynchronousStatisticsCapture = false
     private var statisticsPreloadTask: Task<Void, Never>?
     let sectionLoader = DashboardSectionLoader()
+    enum DiscoveryLoadState: Equatable {
+        case idle
+        case loading
+        case loaded
+        case unavailable
+    }
+
     private var sectionPreloadTask: Task<Void, Never>?
     private var sectionPreloadGeneration: UInt64 = 0
     private var discoveryLoadTask: Task<Void, Never>?
     private var discoveryLoadGeneration: UInt64 = 0
+    private(set) var discoveryLoadState: DiscoveryLoadState = .idle
+    var isDiscoveryLoading: Bool { discoveryLoadState == .loading }
+    var isDiscoveryUnavailable: Bool { discoveryLoadState == .unavailable }
     private var artistsLoadTask: Task<Void, Never>?
     private var albumsLoadTask: Task<Void, Never>?
     private var artistsLoadGeneration = 0
@@ -949,6 +959,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         discoveryLoadTask?.cancel()
         discoveryLoadTask = nil
         discoveryLoadGeneration &+= 1
+        sectionLoader.cancelDiscoveryLoad()
+        discoveryLoadState = .idle
         statisticsPreloadTask?.cancel()
         statisticsPreloadTask = nil
         usesSynchronousDayArchive = true
@@ -979,6 +991,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             discovery.removeFromSuperview()
             discoveryView = nil
         }
+        for view in discoveryHost?.subviews ?? [] { view.removeFromSuperview() }
         dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
         isDayArchiveLoading = false
     }
@@ -1903,11 +1916,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             guard !Task.isCancelled else { return }
             let insights = replay?.insights(beside: sourcePath) ?? []
             guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self, self.sectionPreloadGeneration == preloadGeneration else { return }
+            let shouldLoadDiscovery = await MainActor.run {
+                guard let self, self.sectionPreloadGeneration == preloadGeneration,
+                      !self.usesSynchronousStatisticsCapture else { return false }
                 self.sectionLoader.recordPreloaded(eras: eras, replay: replay, insights: insights)
+                return true
             }
-            guard !Task.isCancelled else { return }
+            guard shouldLoadDiscovery, !Task.isCancelled else { return }
             _ = await loader.loadDiscoveryArchive(sourcePath: sourcePath)
         }
 
@@ -2281,17 +2296,23 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         // selected seed survive section switches without rebuilding.
         if let existing = discoveryView, existing.superview === host { return }
         let sourcePath = store.sourcePath
-        if !usesSynchronousStatisticsCapture, !sectionLoader.hasLoadedDiscovery(sourcePath: sourcePath) {
+        if !usesSynchronousStatisticsCapture, sourcePath != nil,
+           !sectionLoader.hasLoadedDiscovery(sourcePath: sourcePath) {
             guard discoveryLoadTask == nil else { return }
+            discoveryLoadState = .loading
+            showDiscoveryLoadingState(in: host)
             discoveryLoadGeneration &+= 1
             let generation = discoveryLoadGeneration
             discoveryLoadTask = Task { [weak self, loader = sectionLoader] in
-                _ = await loader.loadDiscoveryArchive(sourcePath: sourcePath)
+                let archive = await loader.loadDiscoveryArchive(sourcePath: sourcePath)
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self, self.discoveryLoadGeneration == generation else { return }
                     self.discoveryLoadTask = nil
-                    guard self.store.sourcePath == sourcePath, self.currentSection == .discovery else { return }
+                    guard !self.usesSynchronousStatisticsCapture,
+                          self.store.sourcePath == sourcePath else { return }
+                    self.discoveryLoadState = archive == nil ? .unavailable : .loaded
+                    guard self.currentSection == .discovery else { return }
                     self.loadDiscoveryView()
                 }
             }
@@ -2299,10 +2320,17 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         discoveryLoadTask?.cancel()
         discoveryLoadTask = nil
+        discoveryLoadGeneration &+= 1
         for view in host.subviews { view.removeFromSuperview() }
-        let cachedDiscoveryArchive = usesSynchronousStatisticsCapture
-            ? sectionLoader.synchronousDiscoveryArchive(sourcePath: sourcePath)
-            : sectionLoader.cachedDiscoveryArchive(sourcePath: sourcePath)
+        let cachedDiscoveryArchive: DiscoveryArchive?
+        if sourcePath == nil {
+            cachedDiscoveryArchive = nil
+        } else if usesSynchronousStatisticsCapture {
+            cachedDiscoveryArchive = sectionLoader.synchronousDiscoveryArchive(sourcePath: sourcePath)
+        } else {
+            cachedDiscoveryArchive = sectionLoader.cachedDiscoveryArchive(sourcePath: sourcePath)
+        }
+        discoveryLoadState = cachedDiscoveryArchive == nil ? .unavailable : .loaded
         let view: DiscoveryView
         if usesSynchronousStatisticsCapture {
             view = DiscoveryView(
@@ -2326,6 +2354,20 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         pin(view, to: host)
         discoveryView = view
+    }
+
+    private func showDiscoveryLoadingState(in host: NSView) {
+        for view in host.subviews { view.removeFromSuperview() }
+        let label = NSTextField(labelWithString: "Loading Discovery…")
+        label.font = FontSupport.system(size: 13, weight: .medium)
+        label.textColor = Theme.textSecondary
+        label.setAccessibilityLabel("Loading Discovery")
+        label.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: host.centerYAnchor)
+        ])
     }
 
     private func loadLibraryView() {
