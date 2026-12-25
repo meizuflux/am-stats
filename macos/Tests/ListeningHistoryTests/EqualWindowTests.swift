@@ -14,7 +14,7 @@ final class EqualWindowTests: XCTestCase {
         _ milliseconds: Int64,
         partial: Bool = false
     ) -> EqualWindow.Observation {
-        EqualWindow.Observation(day: date(iso), milliseconds: milliseconds, isPartial: partial)
+        EqualWindow.Observation(day: date(iso), milliseconds: milliseconds, isPartial: partial)!
     }
 
     private func isoDays(_ window: EqualWindow.Window) -> [String] {
@@ -34,7 +34,7 @@ final class EqualWindowTests: XCTestCase {
                 observed("2024-01-05", 2000),
                 observed("2024-01-06", 2500)
             ]
-        )
+        )!
 
         XCTAssertEqual(isoDays(window.current), ["2024-01-04", "2024-01-05", "2024-01-06"])
         let prior = try XCTUnwrap(window.prior)
@@ -72,7 +72,7 @@ final class EqualWindowTests: XCTestCase {
                 // 2024-01-04 is unobserved, not zero.
                 observed("2024-01-05", 2000)
             ]
-        )
+        )!
 
         XCTAssertFalse(window.current.days[1].isObserved)
         XCTAssertNil(window.current.days[1].milliseconds)
@@ -98,7 +98,7 @@ final class EqualWindowTests: XCTestCase {
                 observed("2024-01-03", 0),
                 observed("2024-01-04", 0)
             ]
-        )
+        )!
 
         XCTAssertEqual(window.current.days.map(\.milliseconds), [0, 0])
         XCTAssertEqual(window.current.unobservedDayCount, 0)
@@ -122,7 +122,7 @@ final class EqualWindowTests: XCTestCase {
                 observed("2024-01-04", 1000),
                 observed("2024-01-05", 1000)
             ]
-        )
+        )!
 
         XCTAssertEqual(explicitPartial.prior?.totalMilliseconds, 2000)
         XCTAssertEqual(explicitPartial.prior?.containsPartialObservation, true)
@@ -142,14 +142,14 @@ final class EqualWindowTests: XCTestCase {
                 observed("2024-01-05", 1000),
                 observed("2024-01-06", 1000)
             ]
-        )
+        )!
 
         XCTAssertEqual(isoDays(try XCTUnwrap(truncatedHistory.prior)),
                        ["2024-01-01", "2024-01-02", "2024-01-03"])
         XCTAssertEqual(truncatedHistory.prior?.unobservedDayCount, 1)
         XCTAssertNil(truncatedHistory.prior?.totalMilliseconds)
         XCTAssertNil(truncatedHistory.comparison)
-        XCTAssertEqual(truncatedHistory.suppressionReason, .partialPrior)
+        XCTAssertEqual(truncatedHistory.suppressionReason, .unobservedPrior)
     }
 
     func testLastObservationMayBePartialWhileComparisonRemainsAvailable() throws {
@@ -162,11 +162,12 @@ final class EqualWindowTests: XCTestCase {
                 observed("2024-03-04", 1000),
                 observed("2024-03-05", 500, partial: true)
             ]
-        )
+        )!
 
         XCTAssertEqual(window.current.days.last?.milliseconds, 500)
         XCTAssertEqual(window.current.days.last?.isPartial, true)
         XCTAssertEqual(window.current.containsPartialObservation, true)
+        XCTAssertEqual(window.current.hasInteriorPartialObservation, false)
         XCTAssertEqual(window.current.isComplete, false)
         XCTAssertEqual(window.current.isFullyObserved, true)
         XCTAssertEqual(window.current.totalMilliseconds, 1500)
@@ -190,7 +191,7 @@ final class EqualWindowTests: XCTestCase {
                 observed("2024-01-05", 2000),
                 observed("2024-01-10", 3000, partial: true)
             ]
-        )
+        )!
 
         XCTAssertNil(window.prior)
         XCTAssertNil(window.comparison)
@@ -214,7 +215,7 @@ final class EqualWindowTests: XCTestCase {
                 observed("2024-01-01", 750),
                 observed("2024-01-02", 1500)
             ]
-        )
+        )!
 
         XCTAssertEqual(isoDays(oneDay.current), ["2024-01-02"])
         XCTAssertEqual(oneDay.prior.map(isoDays), ["2024-01-01"])
@@ -230,7 +231,7 @@ final class EqualWindowTests: XCTestCase {
                 observed("2024-01-04", 500),
                 observed("2024-01-05", 500)
             ]
-        )
+        )!
 
         XCTAssertEqual(isoDays(twoDays.current), ["2024-01-04", "2024-01-05"])
         XCTAssertEqual(twoDays.prior.map(isoDays), ["2024-01-02", "2024-01-03"])
@@ -247,7 +248,7 @@ final class EqualWindowTests: XCTestCase {
             observed("2024-03-10", 500),
             observed("2024-03-11", 600)
         ]
-        let window = EqualWindow(scope: .equalDays(3), endingOn: date("2024-03-11"), observations: observations)
+        let window = EqualWindow(scope: .equalDays(3), endingOn: date("2024-03-11"), observations: observations)!
 
         XCTAssertEqual(isoDays(window.current), ["2024-03-09", "2024-03-10", "2024-03-11"])
         XCTAssertEqual(window.prior.map(isoDays), ["2024-03-06", "2024-03-07", "2024-03-08"])
@@ -267,7 +268,7 @@ final class EqualWindowTests: XCTestCase {
             observed("2024-11-03", 500),
             observed("2024-11-04", 600)
         ]
-        let window = EqualWindow(scope: .equalDays(3), endingOn: date("2024-11-04"), observations: observations)
+        let window = EqualWindow(scope: .equalDays(3), endingOn: date("2024-11-04"), observations: observations)!
 
         XCTAssertEqual(isoDays(window.current), ["2024-11-02", "2024-11-03", "2024-11-04"])
         XCTAssertEqual(window.prior.map(isoDays), ["2024-10-30", "2024-10-31", "2024-11-01"])
@@ -289,7 +290,7 @@ final class EqualWindowTests: XCTestCase {
             observed("2024-02-29", 700),
             observed("2024-03-01", 800)
         ]
-        let window = EqualWindow(scope: .equalDays(4), endingOn: date("2024-03-01"), observations: observations)
+        let window = EqualWindow(scope: .equalDays(4), endingOn: date("2024-03-01"), observations: observations)!
 
         XCTAssertEqual(isoDays(window.current), ["2024-02-27", "2024-02-28", "2024-02-29", "2024-03-01"])
         XCTAssertEqual(window.prior.map(isoDays), ["2024-02-23", "2024-02-24", "2024-02-25", "2024-02-26"])
@@ -310,13 +311,104 @@ final class EqualWindowTests: XCTestCase {
                 observed("2024-01-02", 1000),
                 observed("2024-01-03", 1000)
             ]
-        )
+        )!
 
         XCTAssertEqual(window.current.totalMilliseconds, 3000)
         XCTAssertEqual(window.prior?.observedDayCount, 0)
         XCTAssertEqual(window.prior?.unobservedDayCount, 3)
         XCTAssertNil(window.prior?.totalMilliseconds)
         XCTAssertNil(window.comparison)
-        XCTAssertEqual(window.suppressionReason, .partialPrior)
+        XCTAssertEqual(window.suppressionReason, .unobservedPrior)
+    }
+
+    func testRejectsInvalidInputsUnsupportedDatesLengthsAndSpans() {
+        XCTAssertNil(EqualWindow.Observation(dayNumber: date("2024-01-01").dayNumber, milliseconds: -1))
+        XCTAssertNil(EqualWindow.Observation(day: CivilDate(year: 1899, month: 12, day: 31), milliseconds: 1))
+        XCTAssertNil(EqualWindow.Observation(
+            dayNumber: CivilDate(year: 2101, month: 1, day: 1).dayNumber,
+            milliseconds: 1
+        ))
+
+        let end = date("2024-01-10")
+        XCTAssertNil(EqualWindow(scope: .allTime, endingOn: CivilDate(year: 1899, month: 12, day: 31), observations: []))
+        XCTAssertNil(EqualWindow(scope: .equalDays(0), endingOn: end, observations: []))
+        XCTAssertNil(EqualWindow(scope: .equalDays(-1), endingOn: end, observations: []))
+        XCTAssertNil(EqualWindow(scope: .equalDays(Int.max), endingOn: end, observations: []))
+        XCTAssertNil(EqualWindow(
+            scope: .equalDays(CivilDate.maximumSupportedSpanDays / 2 + 1),
+            endingOn: end,
+            observations: []
+        ))
+        XCTAssertNil(EqualWindow(scope: .equalDays(1), endingOn: date("1900-01-01"), observations: []))
+        XCTAssertNil(EqualWindow(
+            scope: .allTime,
+            endingOn: date("2100-12-31"),
+            observations: [observed("1900-01-01", 1)]
+        ))
+    }
+
+    func testOverflowIsRejectedWithoutClamping() {
+        let duplicateOverflow = EqualWindow(
+            scope: .equalDays(2),
+            endingOn: date("2024-01-04"),
+            observations: [
+                observed("2024-01-01", 1),
+                observed("2024-01-02", 1),
+                observed("2024-01-03", Int64.max),
+                observed("2024-01-03", 1),
+                observed("2024-01-04", 1)
+            ]
+        )
+        XCTAssertNil(duplicateOverflow)
+
+        let windowSumOverflow = EqualWindow(
+            scope: .equalDays(2),
+            endingOn: date("2024-01-04"),
+            observations: [
+                observed("2024-01-01", Int64.max),
+                observed("2024-01-02", 1),
+                observed("2024-01-03", 1),
+                observed("2024-01-04", 1)
+            ]
+        )
+        XCTAssertNil(windowSumOverflow)
+    }
+
+    func testInteriorPartialCurrentIsSuppressedSeparatelyFromTrailingCutoff() {
+        let interior = EqualWindow(
+            scope: .equalDays(3),
+            endingOn: date("2024-01-06"),
+            observations: [
+                observed("2024-01-01", 1000),
+                observed("2024-01-02", 1000),
+                observed("2024-01-03", 1000),
+                observed("2024-01-04", 500, partial: true),
+                observed("2024-01-05", 1000),
+                observed("2024-01-06", 1000)
+            ]
+        )
+
+        XCTAssertEqual(interior?.current.totalMilliseconds, 2500)
+        XCTAssertEqual(interior?.current.hasInteriorPartialObservation, true)
+        XCTAssertEqual(interior?.current.containsPartialObservation, true)
+        XCTAssertNil(interior?.comparison)
+        XCTAssertEqual(interior?.suppressionReason, .partialCurrent)
+
+        let trailing = EqualWindow(
+            scope: .equalDays(2),
+            endingOn: date("2024-01-05"),
+            observations: [
+                observed("2024-01-02", 1000),
+                observed("2024-01-03", 1000),
+                observed("2024-01-04", 1000),
+                observed("2024-01-05", 500, partial: true),
+                observed("2024-01-06", Int64.max)
+            ]
+        )
+
+        XCTAssertEqual(trailing?.current.hasInteriorPartialObservation, false)
+        XCTAssertEqual(trailing?.comparison?.currentIsPartial, true)
+        XCTAssertEqual(trailing?.suppressionReason, nil)
+        XCTAssertEqual(trailing?.comparison?.deltaMilliseconds, -500)
     }
 }

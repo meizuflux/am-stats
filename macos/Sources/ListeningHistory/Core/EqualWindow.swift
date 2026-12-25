@@ -8,19 +8,32 @@ import Foundation
 /// days therefore never add or remove slots. Missing answers stay `nil` and are
 /// never converted into zero milliseconds.
 struct EqualWindow: Equatable, Sendable {
+    private static let earliestSupportedDayNumber =
+        CivilDate(year: CivilDate.supportedYears.lowerBound, month: 1, day: 1).dayNumber
+    private static let latestSupportedDayNumber =
+        CivilDate(year: CivilDate.supportedYears.upperBound, month: 12, day: 31).dayNumber
+
+    private static func isSupported(dayNumber: Int) -> Bool {
+        dayNumber >= earliestSupportedDayNumber && dayNumber <= latestSupportedDayNumber
+    }
+
     /// One observed local day. `milliseconds == 0` is a real observed zero;
     /// an absent observation is represented by omitting the day entirely.
+    /// Invalid observations return `nil` instead of trapping or clamping.
     struct Observation: Equatable, Sendable {
         let dayNumber: Int
         let milliseconds: Int64
         let isPartial: Bool
 
-        init(day: CivilDate, milliseconds: Int64, isPartial: Bool = false) {
-            self.init(dayNumber: day.dayNumber, milliseconds: milliseconds, isPartial: isPartial)
+        init?(day: CivilDate, milliseconds: Int64, isPartial: Bool = false) {
+            guard CivilDate.isSupported(day), milliseconds >= 0 else { return nil }
+            self.dayNumber = day.dayNumber
+            self.milliseconds = milliseconds
+            self.isPartial = isPartial
         }
 
-        init(dayNumber: Int, milliseconds: Int64, isPartial: Bool = false) {
-            precondition(milliseconds >= 0, "Observed milliseconds must be non-negative")
+        init?(dayNumber: Int, milliseconds: Int64, isPartial: Bool = false) {
+            guard EqualWindow.isSupported(dayNumber: dayNumber), milliseconds >= 0 else { return nil }
             self.dayNumber = dayNumber
             self.milliseconds = milliseconds
             self.isPartial = isPartial
@@ -67,6 +80,11 @@ struct EqualWindow: Equatable, Sendable {
 
         /// Every slot has a complete, non-partial observation.
         var isComplete: Bool { unobservedDayCount == 0 && !containsPartialObservation }
+
+        /// A partial day before the final day cannot be a trailing cutoff.
+        var hasInteriorPartialObservation: Bool {
+            days.dropLast().contains(where: \.isPartial)
+        }
     }
 
     struct Comparison: Equatable, Sendable {
@@ -88,11 +106,14 @@ struct EqualWindow: Equatable, Sendable {
 
     enum SuppressionReason: Equatable, Sendable {
         case allTime
-        /// The left/prior window lacks a complete baseline (unobserved or
-        /// explicitly partial days), so comparison is suppressed.
+        /// The left/prior window has unobserved (missing/truncated) days.
+        case unobservedPrior
+        /// The left/prior window is fully observed but has partial days.
         case partialPrior
         /// The current window has an unobserved gap, so its total is unknown.
         case unobservedCurrent
+        /// The current window has a partial day before its trailing day.
+        case partialCurrent
     }
 
     let scope: Scope
@@ -102,52 +123,63 @@ struct EqualWindow: Equatable, Sendable {
     /// `nil` when comparison is available; otherwise why it was suppressed.
     let suppressionReason: SuppressionReason?
 
-    init(scope: Scope, endingOn endDay: CivilDate, observations: [Observation]) {
+    init?(scope: Scope, endingOn endDay: CivilDate, observations: [Observation]) {
+        guard CivilDate.isSupported(endDay) else { return nil }
         self.init(scope: scope, endingOn: endDay.dayNumber, observations: observations)
     }
 
-    init(scope: Scope, endingOn endDayNumber: Int, observations: [Observation]) {
-        var byDay: [Int: (milliseconds: Int64, isPartial: Bool)] = [:]
-        for observation in observations {
-            if let existing = byDay[observation.dayNumber] {
-                byDay[observation.dayNumber] = (
-                    SafeMath.saturatingAdd(existing.milliseconds, observation.milliseconds),
-                    existing.isPartial || observation.isPartial
-                )
-            } else {
-                byDay[observation.dayNumber] = (observation.milliseconds, observation.isPartial)
-            }
-        }
-
+    init?(scope: Scope, endingOn endDayNumber: Int, observations: [Observation]) {
+        guard Self.isSupported(dayNumber: endDayNumber) else { return nil }
         self.scope = scope
 
         switch scope {
         case .allTime:
-            let earliest = byDay.keys.filter { $0 <= endDayNumber }.min() ?? endDayNumber
-            let window = Self.makeWindow(range: earliest...endDayNumber, byDay: byDay)
+            let relevant = observations.filter { $0.dayNumber <= endDayNumber }
+            let earliest = relevant.map(\.dayNumber).min() ?? endDayNumber
+            guard endDayNumber - earliest + 1 <= CivilDate.maximumSupportedSpanDays,
+                  let byDay = Self.aggregate(relevant),
+                  let window = Self.makeWindow(range: earliest...endDayNumber, byDay: byDay) else {
+                return nil
+            }
             current = window
             prior = nil
             comparison = nil
             suppressionReason = .allTime
 
         case let .equalDays(length):
-            precondition(length > 0, "Equal window length must be at least one local day")
-            let currentRange = (endDayNumber - length + 1)...endDayNumber
-            let priorRange = (endDayNumber - 2 * length + 1)...(endDayNumber - length)
-            let currentWindow = Self.makeWindow(range: currentRange, byDay: byDay)
-            let priorWindow = Self.makeWindow(range: priorRange, byDay: byDay)
+            guard length > 0,
+                  length <= CivilDate.maximumSupportedSpanDays / 2 else { return nil }
+            let priorEnd = endDayNumber - length
+            let priorStart = endDayNumber - 2 * length + 1
+            guard priorStart >= Self.earliestSupportedDayNumber else { return nil }
+            let currentRange = (priorEnd + 1)...endDayNumber
+            let priorRange = priorStart...priorEnd
+            let relevant = observations.filter {
+                currentRange.contains($0.dayNumber) || priorRange.contains($0.dayNumber)
+            }
+            guard let byDay = Self.aggregate(relevant),
+                  let currentWindow = Self.makeWindow(range: currentRange, byDay: byDay),
+                  let priorWindow = Self.makeWindow(range: priorRange, byDay: byDay) else {
+                return nil
+            }
             current = currentWindow
             prior = priorWindow
 
-            if !priorWindow.isComplete {
+            if priorWindow.unobservedDayCount > 0 {
+                comparison = nil
+                suppressionReason = .unobservedPrior
+            } else if priorWindow.containsPartialObservation {
                 comparison = nil
                 suppressionReason = .partialPrior
             } else if !currentWindow.isFullyObserved {
                 comparison = nil
                 suppressionReason = .unobservedCurrent
+            } else if currentWindow.hasInteriorPartialObservation {
+                comparison = nil
+                suppressionReason = .partialCurrent
             } else {
-                let currentMilliseconds = currentWindow.totalMilliseconds!
-                let priorMilliseconds = priorWindow.totalMilliseconds!
+                guard let currentMilliseconds = currentWindow.totalMilliseconds,
+                      let priorMilliseconds = priorWindow.totalMilliseconds else { return nil }
                 let delta = currentMilliseconds - priorMilliseconds
                 let fractional: Double? = priorMilliseconds == 0
                     ? nil
@@ -163,17 +195,37 @@ struct EqualWindow: Equatable, Sendable {
                     fractionalChange: fractional,
                     percentChange: percent,
                     ratio: ratio,
-                    currentIsPartial: currentWindow.containsPartialObservation
+                    currentIsPartial: currentWindow.days.last?.isPartial ?? false
                 )
                 suppressionReason = nil
             }
         }
     }
 
+    private static func aggregate(
+        _ observations: [Observation]
+    ) -> [Int: (milliseconds: Int64, isPartial: Bool)]? {
+        var byDay: [Int: (milliseconds: Int64, isPartial: Bool)] = [:]
+        for observation in observations {
+            if let existing = byDay[observation.dayNumber] {
+                guard let total = SafeMath.adding(existing.milliseconds, observation.milliseconds) else {
+                    return nil
+                }
+                byDay[observation.dayNumber] = (
+                    total,
+                    existing.isPartial || observation.isPartial
+                )
+            } else {
+                byDay[observation.dayNumber] = (observation.milliseconds, observation.isPartial)
+            }
+        }
+        return byDay
+    }
+
     private static func makeWindow(
         range: ClosedRange<Int>,
         byDay: [Int: (milliseconds: Int64, isPartial: Bool)]
-    ) -> Window {
+    ) -> Window? {
         var days: [Window.Day] = []
         days.reserveCapacity(range.count)
         var observedDayCount = 0
@@ -183,13 +235,16 @@ struct EqualWindow: Equatable, Sendable {
 
         for dayNumber in range {
             if let observation = byDay[dayNumber] {
+                guard let total = SafeMath.adding(observedMilliseconds, observation.milliseconds) else {
+                    return nil
+                }
+                observedMilliseconds = total
                 days.append(Window.Day(
                     dayNumber: dayNumber,
                     milliseconds: observation.milliseconds,
                     isPartial: observation.isPartial
                 ))
                 observedDayCount += 1
-                observedMilliseconds = SafeMath.saturatingAdd(observedMilliseconds, observation.milliseconds)
                 containsPartialObservation = containsPartialObservation || observation.isPartial
             } else {
                 days.append(Window.Day(dayNumber: dayNumber, milliseconds: nil, isPartial: false))
