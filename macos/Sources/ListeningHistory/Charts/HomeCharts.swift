@@ -392,7 +392,7 @@ final class HomeActivityChartView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        focusRingType = .exterior
+        focusRingType = .none
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Listening activity chart")
@@ -440,11 +440,6 @@ final class HomeActivityChartView: NSView {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-
-    override var focusRingMaskBounds: NSRect { plotRect().insetBy(dx: -2, dy: -2) }
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 6, yRadius: 6).fill()
-    }
 
     override func becomeFirstResponder() -> Bool {
         isKeyboardFocused = true
@@ -985,7 +980,7 @@ final class HomeHeatmapView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        focusRingType = .exterior
+        focusRingType = .none
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("When you listen heatmap")
@@ -1097,11 +1092,6 @@ final class HomeHeatmapView: NSView {
 
     func refreshAppearance() {
         needsDisplay = true
-    }
-
-    override var focusRingMaskBounds: NSRect { gridRect().insetBy(dx: -2, dy: -2) }
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 5, yRadius: 5).fill()
     }
 
     override func becomeFirstResponder() -> Bool {
