@@ -225,8 +225,11 @@ final class YearCalendarHeatmapTests: XCTestCase {
         XCTAssertTrue(children[0] === repeatChildren[0] && children.last === repeatChildren.last)
         XCTAssertTrue(children.allSatisfy { $0.accessibilityRole() == .button && $0.isAccessibilityEnabled() })
         let feb = try XCTUnwrap(children.first { $0.accessibilityLabel() == "Feb 2024" })
-        let feb29 = try XCTUnwrap(children.first { ($0.accessibilityValue() as? String)?.contains("2024-02-29") == true })
+        let feb29 = try XCTUnwrap(children.first { $0.accessibilityIdentifier() == "2024-02-29" })
+        XCTAssertEqual(feb.accessibilityIdentifier(), "2024-02")
+        XCTAssertTrue((feb29.accessibilityValue() as? String ?? "").contains("Feb 29, 2024"))
         XCTAssertTrue((feb29.accessibilityValue() as? String ?? "").contains("1h"))
+        XCTAssertFalse((feb29.accessibilityValue() as? String ?? "").contains("2024-02-29"))
         XCTAssertGreaterThan(feb29.accessibilityFrame().width, 0)
         XCTAssertTrue(feb.accessibilityPerformPress())
         XCTAssertEqual(selectedMonths.map(\.1), [2])
@@ -234,12 +237,19 @@ final class YearCalendarHeatmapTests: XCTestCase {
         XCTAssertTrue(feb29.accessibilityPerformPress())
         XCTAssertEqual(selectedDays.last?.0, "2024-02-29")
         XCTAssertEqual(grid.focusedDayNumber, leap)
-        XCTAssertTrue(grid.accessibilityFocusedUIElement() as AnyObject? === feb29)
+        XCTAssertTrue(window.firstResponder === grid)
+        XCTAssertTrue(grid.accessibilityFocusedUIElement as AnyObject? === feb29)
         let selected = try XCTUnwrap(grid.accessibilitySelectedChildren()).compactMap { $0 as? YearCalendarAccessibilityElement }
         XCTAssertTrue(selected.contains { $0 === feb29 })
+        XCTAssertTrue((grid.accessibilityValue() as? String ?? "").contains("Feb 29, 2024"))
+        XCTAssertFalse((grid.accessibilityValue() as? String ?? "").contains("2024-02-29"))
         XCTAssertTrue((grid.lastFocusAnnouncement ?? "").contains("Feb 29, 2024"))
         grid.moveFocus(dayDelta: 1)
         XCTAssertEqual(grid.focusedDayNumber, CivilDate(year: 2024, month: 3, day: 1).dayNumber)
+        let mar1 = try XCTUnwrap(children.first { $0.accessibilityIdentifier() == "2024-03-01" })
+        XCTAssertTrue(grid.accessibilityFocusedUIElement as AnyObject? === mar1)
+        XCTAssertFalse(feb29.isAccessibilityFocused())
+        XCTAssertTrue(mar1.isAccessibilityFocused())
         XCTAssertTrue((grid.accessibilityValue() as? String ?? "").contains("Mar 1, 2024"))
         XCTAssertTrue(grid.accessibilityPerformPress())
         XCTAssertEqual(selectedDays.last?.0, "2024-03-01")
@@ -254,7 +264,7 @@ final class YearCalendarHeatmapTests: XCTestCase {
         let end = CivilDate(year: 2024, month: 3, day: 2).dayNumber
         let totals: [Int: Int64] = [
             CivilDate(year: 2024, month: 2, day: 29).dayNumber: 3_600_000,
-            CivilDate(year: 2024, month: 3, day: 1).dayNumber: 300_000,
+            CivilDate(year: 2024, month: 3, day: 1).dayNumber: 5_000_000,
             CivilDate(year: 2024, month: 1, day: 1).dayNumber: 9_000_000_000
         ]
         var selectedMonths: [(Int, Int)] = []
@@ -275,22 +285,49 @@ final class YearCalendarHeatmapTests: XCTestCase {
         XCTAssertTrue(mar.accessibilityPerformPress())
         XCTAssertEqual(selectedMonths.map(\.1), [2, 3])
         func day(_ iso: String) throws -> YearCalendarAccessibilityElement {
-            try XCTUnwrap(children.first { ($0.accessibilityValue() as? String)?.contains(iso) == true })
+            try XCTUnwrap(children.first { $0.accessibilityIdentifier() == iso })
         }
-        XCTAssertNil(children.first { ($0.accessibilityValue() as? String)?.contains("2024-02-27") == true })
+        XCTAssertNil(children.first { $0.accessibilityIdentifier() == "2024-02-27" })
         let leapDay = try day("2024-02-29")
+        let mar1 = try day("2024-03-01")
+        XCTAssertTrue((leapDay.accessibilityValue() as? String ?? "").contains("Feb 29, 2024"))
         XCTAssertTrue((leapDay.accessibilityValue() as? String ?? "").contains("1h"))
-        XCTAssertTrue((try day("2024-03-01").accessibilityValue() as? String ?? "").contains("5m"))
+        XCTAssertTrue((mar1.accessibilityValue() as? String ?? "").contains("Mar 1, 2024"))
+        XCTAssertTrue((mar1.accessibilityValue() as? String ?? "").contains("1h 23m"))
         XCTAssertTrue(leapDay.accessibilityPerformPress())
         XCTAssertEqual(selectedDays.last?.0, "2024-02-29")
         XCTAssertEqual(grid.focusedDayNumber, start + 1)
+        XCTAssertTrue(window.firstResponder === grid)
+        XCTAssertTrue(grid.accessibilityFocusedUIElement as AnyObject? === leapDay)
+        XCTAssertTrue(leapDay.isAccessibilityFocused())
         grid.moveFocus(dayDelta: 1)
         XCTAssertEqual(grid.focusedDayNumber, start + 2)
+        XCTAssertTrue(grid.accessibilityFocusedUIElement as AnyObject? === mar1)
+        XCTAssertFalse(leapDay.isAccessibilityFocused())
+        XCTAssertTrue(mar1.isAccessibilityFocused())
         XCTAssertTrue((grid.accessibilityValue() as? String ?? "").contains("Mar 1, 2024"))
-        XCTAssertTrue(grid.accessibilityPerformPress())
+        XCTAssertTrue((grid.accessibilityValue() as? String ?? "").contains("1h 23m"))
+        func press(_ code: UInt16, _ chars: String) {
+            grid.keyDown(with: NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code
+            )!)
+        }
+        press(36, "\r")
         XCTAssertEqual(selectedDays.last?.0, "2024-03-01")
+        XCTAssertTrue((grid.lastFocusAnnouncement ?? "").contains("Mar 1, 2024"))
+        XCTAssertTrue((grid.lastFocusAnnouncement ?? "").contains("1h 23m"))
+        XCTAssertTrue(grid.accessibilityFocusedUIElement as AnyObject? === mar1)
         grid.moveFocus(dayDelta: -1)
         XCTAssertEqual(grid.focusedDayNumber, start + 1)
+        XCTAssertTrue(grid.accessibilityFocusedUIElement as AnyObject? === leapDay)
+        XCTAssertFalse(mar1.isAccessibilityFocused())
+        press(49, " ")
+        XCTAssertEqual(selectedDays.last?.0, "2024-02-29")
+        XCTAssertTrue((grid.lastFocusAnnouncement ?? "").contains("Feb 29, 2024"))
+        XCTAssertTrue((grid.accessibilityValue() as? String ?? "").contains("Feb 29, 2024"))
+        XCTAssertTrue(grid.accessibilityFocusedUIElement as AnyObject? === leapDay)
     }
 
     @MainActor

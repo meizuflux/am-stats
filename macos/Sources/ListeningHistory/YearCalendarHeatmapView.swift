@@ -492,8 +492,9 @@ final class YearCalendarGridView: NSView {
         let cellsByDay = Dictionary(uniqueKeysWithValues: cells().map { ($0.dayNumber, $0) })
         for element in dayAccessibilityElements {
             guard case .day(let dayNumber) = element.kind, let cell = cellsByDay[dayNumber] else { continue }
+            element.setAccessibilityIdentifier(cell.iso)
             element.setAccessibilityLabel(cell.tooltip)
-            element.setAccessibilityValue("\(cell.iso) · \(durationText(for: cell))")
+            element.setAccessibilityValue("\(cell.tooltip) · \(durationText(for: cell))")
             element.setAccessibilityEnabled(cell.inRange)
             element.setAccessibilitySelected(cell.iso == selectedDayISO)
             element.setAccessibilityFocused(cell.dayNumber == focusedDayNumber)
@@ -502,6 +503,7 @@ final class YearCalendarGridView: NSView {
             guard case .month(let month) = element.kind else { continue }
             let inRange = isMonthInRange(month)
             let name = "\(CivilDate.monthNames[month - 1]) \(year)"
+            element.setAccessibilityIdentifier(String(format: "%04d-%02d", year, month))
             element.setAccessibilityLabel(name)
             element.setAccessibilityValue(inRange ? "Explore \(name)" : "\(name) · Outside export")
             element.setAccessibilityEnabled(inRange)
@@ -549,7 +551,7 @@ final class YearCalendarGridView: NSView {
 
     override func accessibilitySelectedChildren() -> [Any]? { monthAccessibilityElements.filter { $0.isAccessibilitySelected() } + dayAccessibilityElements.filter { $0.isAccessibilitySelected() } }
 
-    func accessibilityFocusedUIElement() -> Any? {
+    override var accessibilityFocusedUIElement: Any? {
         guard let focusedDayNumber else { return self }
         return dayAccessibilityElements.first { $0.kind == .day(focusedDayNumber) } ?? self
     }
