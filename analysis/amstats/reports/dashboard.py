@@ -33,6 +33,12 @@ if str(_THIS_DIR) not in sys.path:
 
 from amstats.storage import private_io  # noqa: E402
 from amstats import common  # noqa: E402
+from amstats.eligibility import (  # noqa: E402
+    AUDIO_PLAY_END,
+    NON_AUDIO_PLAY_END,
+    OTHER_EVENT,
+    classify_play_activity_row,
+)
 from amstats.ingestion import library  # noqa: E402
 from amstats.ingestion import music_metadata  # noqa: E402
 
@@ -682,14 +688,16 @@ def stream_play_activity(
 
         for row_index, row in enumerate(reader):
             rows_scanned += 1
-            event_type = library.clean_display(cell(row, "Event Type"))
-            media_type = library.clean_display(cell(row, "Media Type"))
-            if event_type != "PLAY_END":
+            classification = classify_play_activity_row(
+                cell(row, "Event Type"), cell(row, "Media Type")
+            )
+            if classification == OTHER_EVENT:
                 other_rows += 1
                 continue
-            if media_type != "AUDIO":
+            if classification == NON_AUDIO_PLAY_END:
                 non_audio_play_end_rows += 1
                 continue
+            assert classification == AUDIO_PLAY_END
             audio_play_end_rows += 1
 
             raw_duration = cell(row, "Play Duration Milliseconds")

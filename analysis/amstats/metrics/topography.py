@@ -12,9 +12,16 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+_ANALYSIS_DIR = Path(__file__).resolve().parents[2]
+if str(_ANALYSIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_ANALYSIS_DIR))
+
+from amstats.eligibility import is_audio_play_end  # noqa: E402
 
 CSV_FILENAME = "Apple Music Play Activity.csv"
 TIMEZONE_NOTE = "Converted to local time using UTC Offset In Seconds when present."
@@ -237,6 +244,10 @@ def build_export(csv_path: Path) -> dict:
         reader = csv.DictReader(handle)
         for row in reader:
             total_rows_read += 1
+            if not is_audio_play_end(
+                cell(row, "Event Type"), cell(row, "Media Type")
+            ):
+                continue
             duration_ms = parse_duration_ms(cell(row, "Play Duration Milliseconds"))
             if duration_ms is None:
                 continue
