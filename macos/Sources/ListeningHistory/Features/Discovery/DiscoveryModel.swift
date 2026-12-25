@@ -206,11 +206,13 @@ enum DiscoveryRevisit {
             }
         }
 
-        // Track the latest active month across every SongRecord resolving to
-        // the same discovery track so a recently played duplicate row (even
-        // below minimumPlays) disqualifies older entries from looking forgotten.
-        var resolvedSongs: [(song: SongRecord, track: DiscoveryTrack)] = []
+        // Track the latest active month by discovery track ID and by normalized
+        // artist/title key across every SongRecord before minimumPlays filtering,
+        // so a recently played duplicate row (even low-play or another ID)
+        // disqualifies older entries from looking forgotten.
+        var resolvedSongs: [(song: SongRecord, track: DiscoveryTrack, key: String)] = []
         var latestByTrackID: [String: (index: Int, month: String)] = [:]
+        var latestByKey: [String: (index: Int, month: String)] = [:]
         for song in songs.songs {
             guard let artist = knownArtist(song.artist) else { continue }
             let key = exactKey(title: song.title, artist: artist)
@@ -230,21 +232,21 @@ enum DiscoveryRevisit {
                 latestMonth = entry.month
             }
             guard let latestIndex, let latestMonth else { continue }
-            if let existing = latestByTrackID[track.id] {
-                if latestIndex > existing.index || (latestIndex == existing.index && latestMonth > existing.month) {
-                    latestByTrackID[track.id] = (latestIndex, latestMonth)
-                }
-            } else {
+            if isNewer((latestIndex, latestMonth), than: latestByTrackID[track.id]) {
                 latestByTrackID[track.id] = (latestIndex, latestMonth)
             }
+            if isNewer((latestIndex, latestMonth), than: latestByKey[key]) {
+                latestByKey[key] = (latestIndex, latestMonth)
+            }
             if song.totalPlays >= minimumPlays {
-                resolvedSongs.append((song, track))
+                resolvedSongs.append((song, track, key))
             }
         }
 
         var candidates: [DiscoveryForgottenFavorite] = []
-        for (song, track) in resolvedSongs {
-            guard let latest = latestByTrackID[track.id] else { continue }
+        for (song, track, key) in resolvedSongs {
+            guard var latest = latestByTrackID[track.id] else { continue }
+            if let keyLatest = latestByKey[key], isNewer(keyLatest, than: latest) { latest = keyLatest }
             let inactiveMonths = throughIndex - latest.index
             guard inactiveMonths >= minimumInactiveMonths else { continue }
             candidates.append(DiscoveryForgottenFavorite(
@@ -282,6 +284,11 @@ enum DiscoveryRevisit {
         let foldedTitle = DiscoveryPresentation.normalizedKeyComponent(title)
         let foldedArtist = DiscoveryPresentation.normalizedKeyComponent(artist)
         return "artist:\(foldedArtist)|title:\(foldedTitle)"
+    }
+
+    private static func isNewer(_ latest: (index: Int, month: String), than existing: (index: Int, month: String)?) -> Bool {
+        guard let existing else { return true }
+        return latest.index > existing.index || (latest.index == existing.index && latest.month > existing.month)
     }
 
     private static func isPreferredTrack(_ lhs: DiscoveryTrack, over rhs: DiscoveryTrack) -> Bool {
@@ -666,7 +673,23 @@ enum DiscoveryPresentation {
     }
 
     static let forgottenFavoritesTitle = "Forgotten favorites"
-    static let forgottenFavoritesSubtitle = "Songs you played at least five times but haven't heard in six months or more."
+    static let forgottenFavoritesSubtitle = "Songs you played at least five times, with last listening six or more monthly buckets before the songs.json cutoff."
+
+    /// Anchors inactivity to month buckets ending at `songs.through`, never exact
+    /// days or current inactivity, and notes when dashboard data runs later.
+    static func forgottenFavoritesSubtitle(through: String?, dashboardEndDate: String?) -> String {
+        guard let through, !through.isEmpty else { return forgottenFavoritesSubtitle }
+        let throughDay = CivilDate.parseISO(through)
+        let throughText = throughDay?.monthDayYear ?? through
+        var text = "Songs you played at least five times, with last listening in six or more monthly buckets before the songs.json cutoff (\(throughText)). Month buckets are not exact days or current inactivity."
+        if let dashboardEndDate,
+           let dashboardDay = CivilDate.parseISO(dashboardEndDate),
+           let throughDay,
+           dashboardDay.dayNumber > throughDay.dayNumber {
+            text += " Dashboard listening runs through \(dashboardDay.monthDayYear); newer activity is not in songs.json."
+        }
+        return text
+    }
 
     static func monthLabel(_ month: String) -> String {
         FormatSupport.monthLabel(month)

@@ -287,6 +287,67 @@ final class DiscoveryModelTests: XCTestCase {
         )
     }
 
+    func testForgottenFavoritesMonthBucketsCrossIDDuplicateMissingArtistAndLagCopy() {
+        let archive = DiscoveryArchive(schemaVersion: 1, tracks: [
+            DiscoveryTrack(id: "bucket", title: "Bucket Song", artist: "Artist Bucket", neighbors: [
+                DiscoveryNeighbor(id: "bridge", score: 0.8)
+            ]),
+            DiscoveryTrack(id: "stale-id", title: "Old Favorite", artist: "Artist One", neighbors: [
+                DiscoveryNeighbor(id: "bridge", score: 0.8)
+            ]),
+            DiscoveryTrack(id: "recent-id", title: "old favorite", artist: "artist one", neighbors: [
+                DiscoveryNeighbor(id: "bridge", score: 0.7)
+            ]),
+            DiscoveryTrack(id: "missing-credit", title: "Missing Credit", artist: "Artist Known", neighbors: [
+                DiscoveryNeighbor(id: "bridge", score: 0.6)
+            ]),
+            DiscoveryTrack(id: "bridge", title: "Bridge", artist: "Artist One", neighbors: [])
+        ])
+        let bucket = SongRecord(id: "bucket", title: "Bucket Song", artist: "Artist Bucket", months: [
+            SongMonth(month: "2024-06", plays: 6, skips: 0, milliseconds: 1_000),
+            SongMonth(month: "2024-11", plays: 0, skips: 4, milliseconds: 0)
+        ])
+        let stale = SongRecord(id: "stale-id", title: "Old Favorite", artist: "Artist One", months: [
+            SongMonth(month: "2023-08", plays: 10, skips: 0, milliseconds: 1_000)
+        ])
+        let lowPlayDuplicate = SongRecord(id: "recent-id", title: "Old Favorite", artist: "Artist One", months: [
+            SongMonth(month: "2024-02", plays: 1, skips: 0, milliseconds: 500)
+        ])
+        let missingArtist = SongRecord(id: "missing", title: "Missing Credit", artist: nil, months: [
+            SongMonth(month: "2022-01", plays: 50, skips: 0, milliseconds: 5_000)
+        ])
+
+        func selected(through: String, songs: [SongRecord]) -> [String] {
+            DiscoveryRevisit.forgottenFavorites(
+                from: SongsArchive(schemaVersion: 1, through: through, songs: songs),
+                in: archive
+            ).map(\.track.id)
+        }
+
+        // June bucket to Dec 1 is six buckets; Nov 30 is five; Nov skip-only is not listening.
+        XCTAssertEqual(selected(through: "2024-12-01", songs: [bucket]), ["bucket"])
+        XCTAssertTrue(selected(through: "2024-11-30", songs: [bucket]).isEmpty)
+        // Recent low-play duplicate under another track ID disqualifies the stale same-key candidate.
+        XCTAssertTrue(selected(through: "2024-03-15", songs: [stale, lowPlayDuplicate]).isEmpty)
+        // Missing song artist is never matched by title alone, even with many old plays.
+        XCTAssertTrue(selected(through: "2024-03-15", songs: [missingArtist]).isEmpty)
+        XCTAssertEqual(selected(through: "2024-12-01", songs: [bucket, missingArtist]), ["bucket"])
+
+        let lagged = DiscoveryPresentation.forgottenFavoritesSubtitle(
+            through: "2024-03-15",
+            dashboardEndDate: "2024-05-20"
+        )
+        XCTAssertTrue(lagged.contains("monthly buckets"))
+        XCTAssertTrue(lagged.contains("Mar 15, 2024"))
+        XCTAssertTrue(lagged.contains("May 20, 2024"))
+        XCTAssertTrue(lagged.localizedCaseInsensitiveContains("not in songs.json"))
+        XCTAssertFalse(lagged.localizedCaseInsensitiveContains("haven't heard"))
+        XCTAssertFalse(lagged.localizedCaseInsensitiveContains("full months"))
+        let noLag = DiscoveryPresentation.forgottenFavoritesSubtitle(through: "2024-03-15", dashboardEndDate: "2024-03-15")
+        XCTAssertTrue(noLag.contains("Mar 15, 2024"))
+        XCTAssertFalse(noLag.contains("May 20, 2024"))
+    }
+
     func testForgottenFavoritePresentationSummaries() {
         let favorite = DiscoveryForgottenFavorite(
             track: DiscoveryTrack(id: "a", title: "Neon Harbor", artist: "Aurora Lane", neighbors: []),
@@ -794,6 +855,40 @@ final class DiscoveryViewTests: XCTestCase {
         XCTAssertTrue(view.forgottenCard.isHidden)
         view.setSearchQuery("")
         XCTAssertFalse(view.forgottenCard.isHidden)
+    }
+
+    @MainActor
+    func testForgottenSubtitleAnchorsCutoffAndNotesDashboardLag() throws {
+        let archive = DiscoveryArchive(schemaVersion: 1, tracks: [
+            DiscoveryTrack(id: "a", title: "Neon Harbor", artist: "Aurora Lane", neighbors: [
+                DiscoveryNeighbor(id: "b", score: 0.8)
+            ]),
+            DiscoveryTrack(id: "b", title: "Paper Moons", artist: "Aurora Lane", neighbors: [])
+        ])
+        let dir = try DiscoveryTestSupport.makeDirectory(archive: archive)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboardURL = dir.appendingPathComponent("dashboard.json")
+        var dashboard = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: dashboardURL)) as? [String: Any])
+        dashboard["endDate"] = "2024-05-20"
+        try JSONSerialization.data(withJSONObject: dashboard).write(to: dashboardURL)
+        let songs = SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: [
+            SongRecord(id: "a", title: "Neon Harbor", artist: "Aurora Lane", months: [
+                SongMonth(month: "2023-08", plays: 12, skips: 0, milliseconds: 60_000)
+            ])
+        ])
+        let view = DiscoveryView(
+            snapshotPath: dashboardURL.path,
+            preloadedArchive: archive,
+            hasPreloadedArchive: true,
+            preloadedSongs: songs,
+            hasPreloadedSongs: true
+        )
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
+        defer { window.close() }
+        XCTAssertTrue(view.forgottenSubtitleLabel.stringValue.contains("Mar 15, 2024"))
+        XCTAssertTrue(view.forgottenSubtitleLabel.stringValue.contains("May 20, 2024"))
+        XCTAssertTrue(view.forgottenSubtitleLabel.stringValue.localizedCaseInsensitiveContains("songs.json"))
+        XCTAssertEqual(view.forgottenButtons.count, 1)
     }
 
     @MainActor

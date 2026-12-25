@@ -689,6 +689,10 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
     func applySongsArchive(_ songs: SongsArchive) {
         guard let archive else { return }
+        forgottenSubtitleLabel.stringValue = DiscoveryPresentation.forgottenFavoritesSubtitle(
+            through: songs.through,
+            dashboardEndDate: HandoffContract.dashboardEndDate(besideDashboardPath: sourcePath)
+        )
         let favorites = DiscoveryRevisit.forgottenFavorites(from: songs, in: archive)
         guard favorites != forgottenFavorites else { return }
         forgottenFavorites = favorites
