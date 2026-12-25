@@ -121,4 +121,4 @@ active. `just verify` resolves the active generation, or the legacy flat snapsho
   Both checks allow a one-second difference in track length. The catalog check requires
   matching artist, title, album and ID. Aggregate non-catalog rows are excluded.
 
-See `analysis/README.md`, `analysis/methods.md`, and `macos/README.md` for method and app details.
+See `analysis/README.md`, `analysis/docs/methods.md`, and `macos/README.md` for method and app details.

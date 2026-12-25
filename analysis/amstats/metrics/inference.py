@@ -3,7 +3,7 @@
 
 This module consumes the shared frozen ``events.Event`` table and reconstructed
 ``sessions.Play`` objects (duck-typed), applies the pre-specified protocol in
-``analysis/inference-review.md``, and writes only aggregate or private outputs
+``analysis/docs/inference-review.md``, and writes only aggregate or private outputs
 under ``analysis/local/``.  It never re-reads raw CSV files downstream.
 
 Protocol reconciliation

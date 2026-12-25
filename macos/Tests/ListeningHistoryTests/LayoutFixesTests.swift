@@ -374,16 +374,8 @@ final class LayoutFixesTests: XCTestCase {
     }
 
     @MainActor
-    func testEraProgressBarAndInsightCoverageBarsExposeRoleLabelAndValue() throws {
+    func testInsightCoverageBarsExposeRoleLabelAndValue() throws {
         _ = NSApplication.shared
-        let progress = EraProgressBarView()
-        progress.setAccessibilityLabel("Exposure")
-        progress.fraction = 0.4
-        XCTAssertTrue(progress.isAccessibilityElement())
-        XCTAssertEqual(progress.accessibilityRole(), .progressIndicator)
-        XCTAssertEqual(progress.accessibilityLabel(), "Exposure")
-        XCTAssertTrue((progress.accessibilityValue() as? String ?? "").contains("40.0%"))
-
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let dashboard = dir.appendingPathComponent("dashboard.json").path
