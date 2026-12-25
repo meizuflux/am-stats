@@ -479,7 +479,7 @@ final class UX3FixesTests: XCTestCase {
 
     // MARK: Optional P6 - corrupt siblings distinguish unreadable from missing
 
-    func testCorruptSiblingFilesUseUnreadableWordingInsteadOfNotFound() throws {
+    func testCorruptSiblingFilesUseUnreadableWordingInsteadOfNotFound() async throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -526,6 +526,9 @@ final class UX3FixesTests: XCTestCase {
         defer { window.close() }
         controller.navigation.select(.replay)
         let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let replaySettled = await InsightTestSupport.waitUntil { !controller.loadingSections.contains(.replay) }
+        XCTAssertTrue(replaySettled, "Replay missing state did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         let replayMissing = try XCTUnwrap(allSubviews(content).compactMap { $0 as? InsightMissingStateView }.first)
         XCTAssertEqual(replayMissing.titleText, "Replay archive could not be read")

@@ -35,6 +35,25 @@ private actor DiscoveryLoadProbe {
     var callCount: Int { calls }
 }
 
+private final class DelayedErasReplayProbe<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let responses: [Value]
+    private let release = DispatchSemaphore(value: 0)
+    private var calls = 0
+    init(_ responses: [Value]) { self.responses = responses }
+    func next() -> Value {
+        lock.lock(); let index = calls; calls += 1; lock.unlock()
+        if index == 0 { release.wait() }
+        return responses[min(index, responses.count - 1)]
+    }
+    var callCount: Int { lock.lock(); defer { lock.unlock() }; return calls }
+    func releaseFirst() { release.signal() }
+}
+
+private final class FocusProbeView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
 /// Regression coverage for the performance-focused caches, indexes, and
 /// view-reuse paths. Synthetic fixtures only; no private listening data.
 final class PerformanceCacheRegressionTests: XCTestCase {
@@ -128,7 +147,7 @@ final class PerformanceCacheRegressionTests: XCTestCase {
     }
 
     @MainActor
-    func testCachedInsightsAndErasViewsPreserveStateOnReentry() throws {
+    func testCachedInsightsAndErasViewsPreserveStateOnReentry() async throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -150,6 +169,7 @@ final class PerformanceCacheRegressionTests: XCTestCase {
 
         controller.navigation.select(.insights)
         content.layoutSubtreeIfNeeded()
+        _ = await waitUntil { controller.insightsView != nil }
         let insights = try XCTUnwrap(controller.insightsView)
         let firstInsights = insights
         insights.selectPeriod(key: "2024-01")
@@ -163,6 +183,7 @@ final class PerformanceCacheRegressionTests: XCTestCase {
 
         controller.navigation.select(.eras)
         content.layoutSubtreeIfNeeded()
+        _ = await waitUntil { controller.erasView != nil }
         let erasView = try XCTUnwrap(controller.erasView)
         XCTAssertEqual(erasView.selectedIndex, 1)
         erasView.selectEra(at: 0, animated: false, notify: true)
@@ -176,6 +197,210 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         XCTAssertEqual(store.period?.title, "Era 1")
     }
 
+    @MainActor
+    func testColdInteractiveErasReplayAndInsightsLoadAsyncAndRejectStaleMounts() async throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cold = dir.appendingPathComponent("cold.json")
+        try FileManager.default.copyItem(at: dir.appendingPathComponent("dashboard.json"), to: cold)
+        let store = DashboardStore.load(path: cold.path)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let total = store.computeTotalMilliseconds(for: .allTime)
+        let report = ListeningErasReport(eras: [], gaps: [], suppressedBlocks: [], observedWeeks: 3, supportedWeeks: nil, unsupportedWeeks: nil)
+        let erasProbe = DelayedErasReplayProbe<ListeningErasReport?>([report])
+        controller.sectionLoader.erasReplayCache.erasLoader = { _, _ in erasProbe.next() }
+        controller.navigation.select(.eras)
+        XCTAssertTrue(controller.loadingSections.contains(.eras))
+        XCTAssertNil(controller.erasView)
+        await expect { erasProbe.callCount == 1 }
+        controller.navigation.select(.overview)
+        erasProbe.releaseFirst()
+        await expect { controller.sectionLoader.cachedErasReport(sourcePath: store.sourcePath, expectedRecordedMilliseconds: total) != nil }
+        XCTAssertNil(controller.erasView)
+        XCTAssertFalse(controller.loadingSections.contains(.eras))
+        controller.navigation.select(.eras)
+        XCTAssertEqual(controller.erasView?.report.observedWeeks, 3)
+        XCTAssertEqual(erasProbe.callCount, 1)
+
+        let replayLoad = ErasReplayCache.ReplayLoad(archive: InsightTestSupport.archive(), insights: InsightTestSupport.insights(), insightsReadable: true)
+        let replayProbe = DelayedErasReplayProbe<ErasReplayCache.ReplayLoad>([replayLoad])
+        controller.sectionLoader.erasReplayCache.replayLoader = { _ in replayProbe.next() }
+        controller.navigation.select(.overview)
+        controller.navigation.select(.replay)
+        XCTAssertTrue(controller.loadingSections.contains(.replay))
+        XCTAssertNil(controller.replayView)
+        await expect { replayProbe.callCount == 1 }
+        controller.navigation.select(.overview)
+        replayProbe.releaseFirst()
+        await expect { controller.sectionLoader.cachedReplaySources(sourcePath: store.sourcePath) != nil }
+        XCTAssertNil(controller.replayView)
+        controller.navigation.select(.replay)
+        XCTAssertTrue(controller.replayView is ReplayView)
+        XCTAssertEqual(replayProbe.callCount, 1)
+
+        let retryProbe = DelayedErasReplayProbe<ErasReplayCache.ReplayLoad>([
+            .init(archive: nil, insights: [], insightsReadable: false), replayLoad
+        ])
+        controller.sectionLoader.erasReplayCache.replayLoader = { _ in retryProbe.next() }
+        controller.sectionLoader.invalidateErasAndReplay()
+        controller.navigation.select(.overview)
+        controller.navigation.select(.insights)
+        XCTAssertTrue(controller.loadingSections.contains(.insights))
+        await expect { retryProbe.callCount == 1 }
+        retryProbe.releaseFirst()
+        await expect { !controller.loadingSections.contains(.insights) && retryProbe.callCount == 1 }
+        XCTAssertNotNil(controller.insightsView?.missingStateView)
+        controller.navigation.select(.overview)
+        controller.navigation.select(.insights)
+        await expect { !controller.loadingSections.contains(.insights) && retryProbe.callCount == 2 }
+        XCTAssertNotNil(controller.insightsView)
+        XCTAssertNil(controller.insightsView?.missingStateView)
+    }
+
+    @MainActor
+    func testAsyncMountsDoNotStealChangedFocusAndInsightsStaysUnfocused() async throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cold = dir.appendingPathComponent("cold.json")
+        try FileManager.default.copyItem(at: dir.appendingPathComponent("dashboard.json"), to: cold)
+        let store = DashboardStore.load(path: cold.path)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        let moved = FocusProbeView(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
+        content.addSubview(moved)
+        let total = store.computeTotalMilliseconds(for: .allTime)
+        let erasJSON = #"{"validation":{"actual_recorded_ms":TOTAL},"primary":{"eras_compact":[{"block_start_monday":"2023-12-11","start_monday":"2023-12-11","end_sunday":"2024-01-28","confidence":"low","supported_weeks":7},{"block_start_monday":"2023-12-11","start_monday":"2024-01-29","end_sunday":"2024-03-17","confidence":"medium","supported_weeks":7}]}}"#
+        let report = try XCTUnwrap(ListeningErasReport.decode(Data(erasJSON.replacingOccurrences(of: "TOTAL", with: "\(total)").utf8), expectedRecordedMilliseconds: total))
+
+        let erasProbe = DelayedErasReplayProbe<ListeningErasReport?>([report])
+        controller.sectionLoader.erasReplayCache.erasLoader = { _, _ in erasProbe.next() }
+        controller.navigation.select(.eras)
+        XCTAssertTrue(controller.loadingSections.contains(.eras))
+        await expect { erasProbe.callCount == 1 }
+        XCTAssertTrue(window.makeFirstResponder(moved))
+        erasProbe.releaseFirst()
+        await expect { controller.erasView != nil }
+        XCTAssertTrue(window.firstResponder === moved, "Async Eras mount stole changed focus")
+
+        controller.sectionLoader.invalidateErasAndReplay()
+        let replayLoad = ErasReplayCache.ReplayLoad(archive: InsightTestSupport.archive(), insights: InsightTestSupport.insights(), insightsReadable: true)
+        let replayProbe = DelayedErasReplayProbe<ErasReplayCache.ReplayLoad>([replayLoad])
+        controller.sectionLoader.erasReplayCache.replayLoader = { _ in replayProbe.next() }
+        controller.navigation.select(.replay)
+        XCTAssertTrue(controller.loadingSections.contains(.replay))
+        await expect { replayProbe.callCount == 1 }
+        XCTAssertTrue(window.makeFirstResponder(moved))
+        replayProbe.releaseFirst()
+        await expect { controller.replayView != nil }
+        XCTAssertTrue(window.firstResponder === moved, "Async Replay mount stole changed focus")
+
+        controller.sectionLoader.invalidateErasAndReplay()
+        let insightsProbe = DelayedErasReplayProbe<ErasReplayCache.ReplayLoad>([replayLoad])
+        controller.sectionLoader.erasReplayCache.replayLoader = { _ in insightsProbe.next() }
+        controller.navigation.select(.insights)
+        XCTAssertTrue(controller.loadingSections.contains(.insights))
+        await expect { insightsProbe.callCount == 1 }
+        insightsProbe.releaseFirst()
+        await expect { controller.insightsView != nil }
+        XCTAssertFalse(window.firstResponder === controller.insightsView, "Async Insights mount took focus")
+    }
+
+    @MainActor
+    func testScreenshotCaptureKeepsErasReplayAndInsightsSynchronous() throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let report = ListeningErasReport(eras: [], gaps: [], suppressedBlocks: [], observedWeeks: 1, supportedWeeks: nil, unsupportedWeeks: nil)
+        let replayLoad = ErasReplayCache.ReplayLoad(archive: InsightTestSupport.archive(), insights: InsightTestSupport.insights(), insightsReadable: true)
+        controller.sectionLoader.erasReplayCache.erasLoader = { _, _ in report }
+        controller.sectionLoader.erasReplayCache.replayLoader = { _ in replayLoad }
+        controller.prepareForScreenshotCapture()
+        controller.navigation.select(.eras)
+        XCTAssertEqual(controller.erasView?.report.observedWeeks, 1)
+        controller.navigation.select(.replay)
+        XCTAssertTrue(controller.replayView is ReplayView)
+        controller.navigation.select(.insights)
+        XCTAssertNotNil(controller.insightsView)
+        XCTAssertNil(controller.insightsView?.missingStateView)
+        XCTAssertTrue(controller.loadingSections.isEmpty)
+    }
+
+    @MainActor
+    func testScreenshotCaptureResetsAsyncSectionStateAndRejectsStaleRemount() async throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cold = dir.appendingPathComponent("cold.json")
+        try FileManager.default.copyItem(at: dir.appendingPathComponent("dashboard.json"), to: cold)
+        let store = DashboardStore.load(path: cold.path)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let report = ListeningErasReport(eras: [], gaps: [], suppressedBlocks: [], observedWeeks: 1, supportedWeeks: nil, unsupportedWeeks: nil)
+        let archive = InsightTestSupport.archive()
+        let replayLoad = ErasReplayCache.ReplayLoad(archive: archive, insights: InsightTestSupport.insights(), insightsReadable: true)
+        controller.sectionLoader.erasReplayCache.erasLoader = { _, _ in report }
+        controller.sectionLoader.erasReplayCache.recordPreloadedEras(
+            report,
+            sourcePath: store.sourcePath,
+            expectedRecordedMilliseconds: store.computeTotalMilliseconds(for: .allTime),
+            generation: controller.sectionLoader.erasReplayGeneration
+        )
+        let insightsProbe = DelayedErasReplayProbe<ErasReplayCache.ReplayLoad>([
+            .init(archive: archive, insights: [], insightsReadable: false)
+        ])
+        controller.sectionLoader.erasReplayCache.replayLoader = { _ in insightsProbe.next() }
+        controller.navigation.select(.eras)
+        XCTAssertNotNil(controller.erasView)
+        controller.navigation.select(.insights)
+        await expect { insightsProbe.callCount == 1 }
+        insightsProbe.releaseFirst()
+        await expect { controller.insightsView != nil && controller.loadingSections.isEmpty }
+        XCTAssertNotNil(controller.insightsView?.missingStateView)
+
+        let replayProbe = DelayedErasReplayProbe<ErasReplayCache.ReplayLoad>([replayLoad, replayLoad])
+        controller.sectionLoader.erasReplayCache.replayLoader = { _ in replayProbe.next() }
+        controller.navigation.select(.replay)
+        await expect { replayProbe.callCount == 1 }
+        controller.openReplay(period: "2024-03")
+        XCTAssertTrue(controller.loadingSections.contains(.replay))
+
+        controller.prepareForScreenshotCapture()
+        XCTAssertNil(controller.erasView)
+        XCTAssertNil(controller.insightsView)
+        XCTAssertNil(controller.replayView)
+        XCTAssertTrue(controller.loadingSections.isEmpty)
+        replayProbe.releaseFirst()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertNil(controller.erasView)
+        XCTAssertNil(controller.insightsView)
+        XCTAssertNil(controller.replayView)
+
+        controller.navigation.select(.replay)
+        XCTAssertEqual((controller.replayView as? ReplayView)?.selectedPeriodKey, "2023")
+        controller.navigation.select(.eras)
+        XCTAssertEqual(controller.erasView?.report.observedWeeks, 1)
+        controller.navigation.select(.insights)
+        XCTAssertNotNil(controller.insightsView)
+        XCTAssertNil(controller.insightsView?.missingStateView)
+        XCTAssertTrue(controller.loadingSections.isEmpty)
+    }
+
+    @MainActor
+    private func expect(_ condition: @escaping @MainActor () -> Bool) async {
+        let passed = await waitUntil(condition)
+        XCTAssertTrue(passed)
+    }
     @MainActor
     private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async -> Bool {
         for _ in 0..<150 {

@@ -1049,7 +1049,7 @@ final class LibraryNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testLibrarySectionWireUpLayoutAndViewReuse() throws {
+    func testLibrarySectionWireUpLayoutAndViewReuse() async throws {
         let dir = try LibraryInsightsTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
@@ -1113,6 +1113,9 @@ final class LibraryNavigationTests: XCTestCase {
 
         // Switching away hides the host; returning reuses the cached instance.
         nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+        XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .insights)
         XCTAssertTrue(host.isHidden)

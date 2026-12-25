@@ -198,6 +198,24 @@ final class PerformanceBenchmarkTests: XCTestCase {
         try encoder.encode(songsArchive).write(to: dir.appendingPathComponent("songs.json"))
 
         // Replay archive: 3 years + 24 months, 100 ranks each, daily points.
+        func dailySeries(_ prefix: String, milliseconds totalMilliseconds: Int64, plays totalPlays: Int) -> [ReplayDay] {
+            let count = 28
+            let msVariation = (0..<count).map { Int64($0) * 30_000 }
+            let msRemaining = totalMilliseconds - msVariation.reduce(0, +)
+            let msBase = msRemaining / Int64(count)
+            let msRemainder = msRemaining % Int64(count)
+            let playVariation = (0..<count).reduce(0, +)
+            let playRemaining = totalPlays - playVariation
+            let playBase = playRemaining / count
+            let playRemainder = playRemaining % count
+            return (0..<count).map { d in
+                ReplayDay(
+                    date: String(format: "%@-%02d", prefix, d + 1),
+                    milliseconds: msBase + msVariation[d] + (d == count - 1 ? msRemainder : 0),
+                    plays: playBase + d + (d == count - 1 ? playRemainder : 0)
+                )
+            }
+        }
         var replayPeriods: [ReplayPeriod] = []
         for year in [2023, 2024, 2025] {
             func ranks(_ base: String, _ count: Int) -> [ReplayRank] {
@@ -205,32 +223,34 @@ final class PerformanceBenchmarkTests: XCTestCase {
                     ReplayRank(name: "\(base) \(String(format: "%03d", i))", milliseconds: Int64((count - i) * 120_000), plays: count - i)
                 }
             }
-            let daily = (0..<28).map { d in
-                ReplayDay(date: String(format: "%04d-01-%02d", year, d + 1), milliseconds: Int64(300_000 + d * 30_000), plays: 12 + d)
-            }
+            let yearDaily = dailySeries("\(year)-01", milliseconds: 300_000_000, plays: 50_000)
             let yearPeriod = ReplayPeriod(
                 key: "\(year)", firstDay: "\(year)-01-01", lastDay: min("\(year)-12-31", dates.last!), partial: false,
-                milliseconds: 300_000_000, plays: 50_000, skips: 2000, activeDays: 320,
+                milliseconds: yearDaily.reduce(0) { $0 + $1.milliseconds }, plays: yearDaily.reduce(0) { $0 + $1.plays }, skips: 2000, activeDays: yearDaily.count,
                 artistCount: 300, songCount: 2500, streakDays: 30, streakStart: nil, streakEnd: nil,
                 artists: ranks("Artist", 100), songs: ranks("Song", 100), albums: ranks("Album", 100), genres: ranks("Genre", 40),
-                daily: daily, genreMilliseconds: 200_000_000
+                daily: yearDaily, genreMilliseconds: 200_000_000
             )
             replayPeriods.append(yearPeriod)
             for month in 1...12 {
                 let key = String(format: "%04d-%02d", year, month)
                 let firstDay = "\(key)-01"
                 guard firstDay >= dates.first!, firstDay <= dates.last! else { continue }
+                let monthDaily = dailySeries(key, milliseconds: 20_000_000, plays: 4000)
                 replayPeriods.append(ReplayPeriod(
                     key: key, firstDay: firstDay, lastDay: min("\(key)-28", dates.last!), partial: false,
-                    milliseconds: 20_000_000, plays: 4000, skips: 150, activeDays: 26,
+                    milliseconds: monthDaily.reduce(0) { $0 + $1.milliseconds }, plays: monthDaily.reduce(0) { $0 + $1.plays }, skips: 150, activeDays: monthDaily.count,
                     artistCount: 120, songCount: 800, streakDays: 12, streakStart: nil, streakEnd: nil,
                     artists: ranks("Artist", 100), songs: ranks("Song", 100), albums: ranks("Album", 100), genres: ranks("Genre", 40),
-                    daily: daily, genreMilliseconds: 13_000_000
+                    daily: monthDaily, genreMilliseconds: 13_000_000
                 ))
             }
         }
         let replayArchive = ReplayArchive(schemaVersion: 1, through: endDate.isoString, periods: replayPeriods)
-        try encoder.encode(replayArchive).write(to: dir.appendingPathComponent("replay.json"))
+        let replayPath = dir.appendingPathComponent("replay.json")
+        try encoder.encode(replayArchive).write(to: replayPath)
+        let dashboardPath = dir.appendingPathComponent("dashboard.json").path
+        _ = try XCTUnwrap(ReplayArchive.load(beside: dashboardPath), "Replay benchmark fixture failed ReplayArchive validation")
 
         // Insights: 40 per recent period.
         var insights: [ListeningInsight] = []
@@ -349,8 +369,10 @@ final class PerformanceBenchmarkTests: XCTestCase {
         _ condition: @MainActor () -> Bool
     ) async -> Bool {
         let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-        while !condition(), DispatchTime.now().uptimeNanoseconds < deadline {
-            try? await Task.sleep(nanoseconds: 1_000_000)
+        while !condition() {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline, !Task.isCancelled else { break }
+            try? await Task.sleep(nanoseconds: min(1_000_000, deadline - now))
         }
         return condition()
     }
@@ -359,6 +381,41 @@ final class PerformanceBenchmarkTests: XCTestCase {
         controller.showWindow(nil)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
         controller.window?.displayIfNeeded()
+    }
+
+    private struct SectionSwitchTiming {
+        let ack: Double
+        let ready: Double
+    }
+
+    private func timeSectionSwitch(
+        _ name: String, section: HistorySection, in controller: DashboardWindowController
+    ) async -> SectionSwitchTiming {
+        let origin = DispatchTime.now().uptimeNanoseconds
+        controller.navigation.select(section)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        controller.window?.displayIfNeeded()
+        let ack = Double(DispatchTime.now().uptimeNanoseconds - origin) / 1_000_000
+        let ready = await waitUntil {
+            InsightTestSupport.isSectionReady(section, in: controller)
+        }
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        controller.window?.displayIfNeeded()
+        let total = Double(DispatchTime.now().uptimeNanoseconds - origin) / 1_000_000
+        XCTAssertTrue(ready, "\(name) did not become content-ready before benchmark timeout")
+        XCTAssertGreaterThanOrEqual(total, ack, "\(name) content-ready total preceded select ack")
+        return SectionSwitchTiming(ack: ack, ready: total)
+    }
+
+    private func printSectionTimings(_ name: String, _ timings: [SectionSwitchTiming]) {
+        let acks = timings.map(\.ack)
+        let readies = timings.map(\.ready)
+        let ackDetail = String(format: "%.2f", Self.median(acks))
+        let readyDetail = String(format: "%.2f", Self.median(readies))
+        let ackSpread = acks.map { String(format: "%.2f", $0) }.joined(separator: ", ")
+        let readySpread = readies.map { String(format: "%.2f", $0) }.joined(separator: ", ")
+        print("BENCH \(name)\t\(ackDetail) ms\t[\(ackSpread)]")
+        print("BENCH \(name)_content_ready\t\(readyDetail) ms\t[\(readySpread)]")
     }
 
     @MainActor
@@ -425,13 +482,14 @@ final class PerformanceBenchmarkTests: XCTestCase {
             ("replay", .replay), ("statistics", .statistics), ("discovery", .discovery)
         ]
         for (name, section) in sections where section != .overview && section != .discovery {
-            measure("cold_section_\(name)", trials: 2) {
+            var timings: [SectionSwitchTiming] = []
+            for _ in 0..<3 {
                 let controller = makeController()
-                controller.navigation.select(section)
-                controller.window?.contentView?.layoutSubtreeIfNeeded()
-                controller.window?.displayIfNeeded()
+                let timing = await timeSectionSwitch("cold_section_\(name)", section: section, in: controller)
+                timings.append(timing)
                 controller.window?.close()
             }
+            printSectionTimings("cold_section_\(name)", timings)
         }
         var coldDiscovery: [Double] = []
         var coldDiscoverySelect: [Double] = []
@@ -451,10 +509,16 @@ final class PerformanceBenchmarkTests: XCTestCase {
         // Warm section switches on one controller (after first visits).
         let controller = makeController()
         defer { controller.window?.close() }
-        for (_, section) in sections {
+        for (name, section) in sections {
             controller.navigation.select(section)
             controller.window?.contentView?.layoutSubtreeIfNeeded()
             controller.window?.displayIfNeeded()
+            if section != .discovery {
+                let ready = await waitUntil {
+                    InsightTestSupport.isSectionReady(section, in: controller)
+                }
+                XCTAssertTrue(ready, "\(name) did not become ready during warmup")
+            }
         }
         let discoveryWarmed = await waitUntil { self.isMountedDiscoveryReady(controller) }
         XCTAssertTrue(discoveryWarmed, "Discovery did not become ready during first visit")
@@ -463,13 +527,15 @@ final class PerformanceBenchmarkTests: XCTestCase {
             controller.window?.displayIfNeeded()
         }
         for (name, section) in sections where section != .overview && section != .discovery {
-            measure("warm_section_\(name)", trials: 3) {
+            var timings: [SectionSwitchTiming] = []
+            for _ in 0..<3 {
                 controller.navigation.select(.overview)
                 controller.window?.contentView?.layoutSubtreeIfNeeded()
-                controller.navigation.select(section)
-                controller.window?.contentView?.layoutSubtreeIfNeeded()
                 controller.window?.displayIfNeeded()
+                let timing = await timeSectionSwitch("warm_section_\(name)", section: section, in: controller)
+                timings.append(timing)
             }
+            printSectionTimings("warm_section_\(name)", timings)
         }
         var warmDiscovery: [Double] = []
         var warmDiscoverySelect: [Double] = []
@@ -596,41 +662,43 @@ final class PerformanceBenchmarkTests: XCTestCase {
         // Replay interactions.
         controller.navigation.select(.replay)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
-        if let replay = controller.replayView as? ReplayView {
-            replay.reduceMotionOverride = true
-            let replayKeys = replay.periodIndex.periodKeys
-            measure("replay_chapter_next", trials: 5) {
-                replay.jumpToChapter(0)
+        let replayReady = await waitUntil { controller.replayView != nil }
+        XCTAssertTrue(replayReady, "Replay did not become ready before benchmark timeout")
+        let replay = try XCTUnwrap(controller.replayView as? ReplayView)
+        replay.reduceMotionOverride = true
+        let replayKeys = replay.periodIndex.periodKeys
+        measure("replay_chapter_next", trials: 5) {
+            replay.jumpToChapter(0)
+            replay.finishAnimations()
+            replay.nextChapter()
+            replay.finishAnimations()
+            replay.nextChapter()
+            replay.finishAnimations()
+        }
+        if replayKeys.count > 6 {
+            let k1 = replayKeys[replayKeys.count - 2]
+            let k2 = replayKeys[replayKeys.count - 5]
+            measure("replay_period_switch", trials: 3) {
+                replay.selectPeriod(k1, animated: false)
                 replay.finishAnimations()
-                replay.nextChapter()
+                replay.selectPeriod(k2, animated: false)
                 replay.finishAnimations()
-                replay.nextChapter()
-                replay.finishAnimations()
-            }
-            if replayKeys.count > 6 {
-                let k1 = replayKeys[replayKeys.count - 2]
-                let k2 = replayKeys[replayKeys.count - 5]
-                measure("replay_period_switch", trials: 3) {
-                    replay.selectPeriod(k1, animated: false)
-                    replay.finishAnimations()
-                    replay.selectPeriod(k2, animated: false)
-                    replay.finishAnimations()
-                }
             }
         }
 
         // Insights interactions.
         controller.navigation.select(.insights)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
-        if let insights = controller.insightsView {
-            let keys = insights.periodKeys
-            if keys.count > 3 {
-                measure("insights_period_nav", trials: 5) {
-                    insights.selectPeriod(key: keys[keys.count - 2])
-                    controller.window?.contentView?.layoutSubtreeIfNeeded()
-                    insights.selectPeriod(key: keys[0])
-                    controller.window?.contentView?.layoutSubtreeIfNeeded()
-                }
+        let insightsReady = await waitUntil { controller.insightsView != nil }
+        XCTAssertTrue(insightsReady, "Insights did not become ready before benchmark timeout")
+        let insights = try XCTUnwrap(controller.insightsView)
+        let keys = insights.periodKeys
+        if keys.count > 3 {
+            measure("insights_period_nav", trials: 5) {
+                insights.selectPeriod(key: keys[keys.count - 2])
+                controller.window?.contentView?.layoutSubtreeIfNeeded()
+                insights.selectPeriod(key: keys[0])
+                controller.window?.contentView?.layoutSubtreeIfNeeded()
             }
         }
 
@@ -660,13 +728,14 @@ final class PerformanceBenchmarkTests: XCTestCase {
         // Eras interaction.
         controller.navigation.select(.eras)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
-        if let eras = controller.erasView {
-            measure("eras_select_cycle", trials: 5) {
-                eras.selectEra(at: 1, animated: false)
-                controller.window?.contentView?.layoutSubtreeIfNeeded()
-                eras.selectEra(at: 5, animated: false)
-                controller.window?.contentView?.layoutSubtreeIfNeeded()
-            }
+        let erasReady = await waitUntil { controller.erasView != nil }
+        XCTAssertTrue(erasReady, "Eras did not become ready before benchmark timeout")
+        let eras = try XCTUnwrap(controller.erasView)
+        measure("eras_select_cycle", trials: 5) {
+            eras.selectEra(at: 1, animated: false)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            eras.selectEra(at: 5, animated: false)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
         }
 
         // Repeat section switch latency after everything is cached.

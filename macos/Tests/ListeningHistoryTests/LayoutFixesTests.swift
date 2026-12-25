@@ -565,7 +565,7 @@ final class LayoutFixesTests: XCTestCase {
     }
 
     @MainActor
-    func testErasAndYearsFit900AndHiddenHostsDoNotPoisonLaterSections() throws {
+    func testErasAndYearsFit900AndHiddenHostsDoNotPoisonLaterSections() async throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -600,6 +600,16 @@ final class LayoutFixesTests: XCTestCase {
         for section in [HistorySection.eras, .insights, .replay, .statistics, .discovery, .overview, .years, .eras] {
             nav.select(section)
             content.layoutSubtreeIfNeeded()
+            if [.eras, .insights, .replay].contains(section) {
+                let ready: Bool
+                switch section {
+                case .eras: ready = await InsightTestSupport.waitUntil { controller.erasView != nil }
+                case .insights: ready = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+                default: ready = await InsightTestSupport.waitUntil { controller.replayView != nil }
+                }
+                XCTAssertTrue(ready, "\(section) did not become ready before timeout")
+                content.layoutSubtreeIfNeeded()
+            }
             XCTAssertEqual(nav.frame.width, HistoryNavigation.expandedWidth, accuracy: 1)
             XCTAssertLessThanOrEqual(window.frame.width, 901, "Window widened on \(section)")
             XCTAssertLessThanOrEqual(content.frame.width, 900.5, "Content overflow on \(section)")

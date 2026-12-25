@@ -46,7 +46,7 @@ final class InsightNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testNavigationIndicesAndPersistentInsightsSection() throws {
+    func testNavigationIndicesAndPersistentInsightsSection() async throws {
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
@@ -74,6 +74,9 @@ final class InsightNavigationTests: XCTestCase {
         XCTAssertEqual(nav.frame.width, HistoryNavigation.expandedWidth, accuracy: 1)
 
         nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+        XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .insights)
         XCTAssertEqual(nav.currentSection, .insights)
@@ -116,7 +119,7 @@ final class InsightNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testOpenReplayAtCorrespondingPeriodAndCacheInstanceOnEntry() throws {
+    func testOpenReplayAtCorrespondingPeriodAndCacheInstanceOnEntry() async throws {
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
@@ -124,9 +127,15 @@ final class InsightNavigationTests: XCTestCase {
 
         nav.select(.insights)
         content.layoutSubtreeIfNeeded()
+        let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+        XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
+        content.layoutSubtreeIfNeeded()
         let insights = try XCTUnwrap(controller.insightsView)
         insights.selectPeriod(key: "2024-02")
         insights.openReplayButton.performClick(nil)
+        content.layoutSubtreeIfNeeded()
+        let replayReady = await InsightTestSupport.waitUntil { controller.replayView != nil }
+        XCTAssertTrue(replayReady, "Replay did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
 
         XCTAssertEqual(controller.currentSection, .replay)
@@ -177,13 +186,16 @@ final class InsightNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testMissingReplayAndInsightsShowJustReplayCommand() throws {
+    func testMissingReplayAndInsightsShowJustReplayCommand() async throws {
         let dir = try InsightTestSupport.makeDirectory(replay: false)
         defer { try? FileManager.default.removeItem(at: dir) }
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
         nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+        XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         let insights = try XCTUnwrap(controller.insightsView)
         let insightMissing = try XCTUnwrap(insights.missingStateView)
@@ -192,6 +204,9 @@ final class InsightNavigationTests: XCTestCase {
         XCTAssertGreaterThan(insightMissing.frame.width, 800)
 
         nav.select(.replay)
+        content.layoutSubtreeIfNeeded()
+        let replaySettled = await InsightTestSupport.waitUntil { !controller.loadingSections.contains(.replay) }
+        XCTAssertTrue(replaySettled, "Replay missing state did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         XCTAssertNil(controller.replayView)
         XCTAssertNil(controller.activeReplayInitialPeriod)
@@ -210,12 +225,15 @@ final class InsightNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testArchiveWithoutInsightsShowsMissingState() throws {
+    func testArchiveWithoutInsightsShowsMissingState() async throws {
         let dir = try InsightTestSupport.makeDirectory(includeInsights: false)
         defer { try? FileManager.default.removeItem(at: dir) }
         let (controller, window, content, nav, _) = try makeController(directory: dir)
         defer { window.close() }
         nav.select(.insights)
+        content.layoutSubtreeIfNeeded()
+        let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+        XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         let insights = try XCTUnwrap(controller.insightsView)
         XCTAssertEqual(insights.missingStateView?.commandLabel.stringValue, "just replay")
@@ -287,7 +305,7 @@ final class InsightNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testReplayAndInsightsLayoutAtMinimumAndDefaultWindowSizes() throws {
+    func testReplayAndInsightsLayoutAtMinimumAndDefaultWindowSizes() async throws {
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         for size in [NSSize(width: 900, height: 660), NSSize(width: 1140, height: 854)] {
@@ -300,6 +318,9 @@ final class InsightNavigationTests: XCTestCase {
             XCTAssertEqual(nav.frame.height, content.bounds.height, accuracy: 1)
 
             nav.select(.insights)
+            content.layoutSubtreeIfNeeded()
+            let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+            XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
             content.layoutSubtreeIfNeeded()
             let insights = try XCTUnwrap(controller.insightsView)
             let insightHost = try XCTUnwrap(insights.superview)
@@ -320,6 +341,9 @@ final class InsightNavigationTests: XCTestCase {
 
             nav.select(.replay)
             content.layoutSubtreeIfNeeded()
+            let replayReady = await InsightTestSupport.waitUntil { controller.replayView != nil }
+            XCTAssertTrue(replayReady, "Replay did not become ready before timeout")
+            content.layoutSubtreeIfNeeded()
             let replay = try XCTUnwrap(controller.replayView)
             let replayHost = try XCTUnwrap(replay.superview)
             XCTAssertEqual(replayHost.convert(replayHost.bounds, to: content).minX, nav.frame.maxX, accuracy: 1)
@@ -336,17 +360,22 @@ final class InsightNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testInsightCardOpensItsOwnPeriodEvenAfterBrowsing() throws {
+    func testInsightCardOpensItsOwnPeriodEvenAfterBrowsing() async throws {
         let dir = try InsightTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (controller, window, content, nav, _) = try makeController(directory: dir)
         defer { window.close() }
         nav.select(.insights)
         content.layoutSubtreeIfNeeded()
+        let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+        XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
+        content.layoutSubtreeIfNeeded()
         let view = try XCTUnwrap(controller.insightsView)
         view.selectPeriod(key: "2024-02")
         XCTAssertEqual(view.cards.map(\.insight.period), ["2024-02"])
         view.cards[0].openButton.performClick(nil)
+        let replayReady = await InsightTestSupport.waitUntil { controller.replayView != nil }
+        XCTAssertTrue(replayReady, "Replay did not become ready before timeout")
         XCTAssertEqual(controller.currentSection, .replay)
         XCTAssertEqual(controller.activeReplayInitialPeriod, "2024-02")
     }
@@ -372,6 +401,9 @@ final class InsightNavigationTests: XCTestCase {
         // Explore each section and give it its own mutable state.
         nav.select(.insights)
         content.layoutSubtreeIfNeeded()
+        let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
+        XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
+        content.layoutSubtreeIfNeeded()
         let insights = try XCTUnwrap(controller.insightsView)
         insights.selectPeriod(key: "2024-02")
         XCTAssertEqual(insights.selectedPeriodKey, "2024-02")
@@ -385,6 +417,9 @@ final class InsightNavigationTests: XCTestCase {
         XCTAssertEqual(discovery.selectedSeedID, "a")
 
         nav.select(.replay)
+        content.layoutSubtreeIfNeeded()
+        let replayReady = await InsightTestSupport.waitUntil { controller.replayView != nil }
+        XCTAssertTrue(replayReady, "Replay did not become ready before timeout")
         content.layoutSubtreeIfNeeded()
         let replay = try XCTUnwrap(controller.replayView as? ReplayView)
         replay.selectPeriod("2024-03", animated: false)
