@@ -312,22 +312,31 @@ final class MusicDetailNavigationTests: XCTestCase {
         albumTrackButton.performClick(nil)
         XCTAssertEqual(navigated.last, .song(id: "s1", title: "Track 1", artist: "Artist A"))
 
-        // Song page: reuses SongDetailView, observes day-detail albums, explicit Songs action.
+        // Song page: dedicated SongDetailPageView, observes day-detail albums, visible artist & Songs controls directly.
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
-        XCTAssertFalse(view.songDetailView.isHidden)
-        XCTAssertEqual(view.songDetailView.song?.id, "s1")
-        XCTAssertTrue(view.kpiRow.isHidden, "The song summary already supplies plays, skips and duration")
-        XCTAssertFalse(view.songDetailView.summaryLabel.stringValue.isEmpty)
-        let calendar = try XCTUnwrap(view.songCalendarView)
+        XCTAssertTrue(view.isShowingSongPage)
+        XCTAssertEqual(view.contentStack.arrangedSubviews.count, 1)
+        XCTAssertTrue(view.contentStack.arrangedSubviews.first === view.songPageView)
+        XCTAssertFalse(view.songPageView.recordContentView.isHidden)
+        XCTAssertEqual(view.songPageView.song?.id, "s1")
+        XCTAssertFalse(view.songPageView.summaryLabel.stringValue.isEmpty)
+        let calendar = try XCTUnwrap(view.songPageView.calendarView)
         view.layoutSubtreeIfNeeded()
         XCTAssertGreaterThan(calendar.bounds.height, 180)
         XCTAssertEqual(view.displayedTitle, "Track 1")
-        XCTAssertTrue(view.heroCard.isHidden)
-        XCTAssertFalse(view.songPageLayout.isHidden)
-        XCTAssertNotNil(view.navigationButtons.first { $0.route == .artist(name: "Artist A") })
+        XCTAssertNil(view.entityPageView.superview)
+        let songArtistButton = try XCTUnwrap(view.navigationButtons.first { $0.route == .artist(name: "Artist A") })
+        XCTAssertFalse(songArtistButton.isHidden)
+        XCTAssertTrue(songArtistButton === view.songPageView.artistButton)
+        songArtistButton.performClick(nil)
+        XCTAssertEqual(navigated.last, .artist(name: "Artist A"))
         let observedAlbum = try XCTUnwrap(view.navigationButtons.first { $0.route == .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true) })
+        XCTAssertFalse(observedAlbum.isHidden)
         observedAlbum.performClick(nil)
         XCTAssertEqual(navigated.last, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+        XCTAssertEqual(view.actionButtons.count, 1)
+        XCTAssertFalse(view.actionButtons[0].isHidden)
+        XCTAssertTrue(view.actionButtons[0] === view.songPageView.openSongsButton)
         view.actionButtons[0].performClick(nil)
         XCTAssertEqual(songsActions.last, MusicSongsAction(songID: "s1", query: "Track 1"))
 
@@ -620,12 +629,12 @@ final class MusicDetailNavigationTests: XCTestCase {
             return XCTFail("Expected unavailable page")
         }
         XCTAssertEqual(ghostPage.reason, .notFound)
-        XCTAssertEqual(view.titleLabel.stringValue, "Artist not found")
-        XCTAssertTrue(view.subtitleLabel.stringValue.contains("Ghost"))
+        XCTAssertEqual(view.entityPageView.titleLabel.stringValue, "Artist not found")
+        XCTAssertTrue(view.entityPageView.subtitleLabel.stringValue.contains("Ghost"))
         XCTAssertTrue(view.navigationButtons.isEmpty)
         XCTAssertTrue(view.candidateButtons.isEmpty)
         XCTAssertTrue(view.actionButtons.isEmpty)
-        XCTAssertTrue(view.cover.isHidden)
+        XCTAssertTrue(view.entityPageView.cover.isHidden)
 
         // Album unavailable when days.json is missing.
         view.show(index: missingIndex, route: .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true), canGoBack: true)
@@ -633,8 +642,8 @@ final class MusicDetailNavigationTests: XCTestCase {
             return XCTFail("Expected unavailable album")
         }
         XCTAssertEqual(albumUnavailable.reason, .sourcesUnavailable)
-        XCTAssertEqual(view.titleLabel.stringValue, "Album unavailable")
-        XCTAssertTrue(view.subtitleLabel.stringValue.contains("days.json is missing"))
+        XCTAssertEqual(view.entityPageView.titleLabel.stringValue, "Album unavailable")
+        XCTAssertTrue(view.entityPageView.subtitleLabel.stringValue.contains("days.json is missing"))
         XCTAssertTrue(view.navigationButtons.isEmpty)
 
         // Album with no credited artist: no artist link, explicit "Artist not credited".
@@ -662,15 +671,19 @@ final class MusicDetailNavigationTests: XCTestCase {
         }
         XCTAssertTrue(partialSong.isPartial)
         XCTAssertNil(partialSong.record)
-        XCTAssertTrue(view.songDetailView.isHidden)
-        XCTAssertFalse(view.songDayOnlyHero.isHidden)
+        XCTAssertTrue(view.songPageView.recordContentView.isHidden)
+        XCTAssertFalse(view.songPageView.dayOnlyHero.isHidden)
         XCTAssertEqual(view.displayedTitle, "Only In Days")
-        XCTAssertTrue(view.subtitleLabel.stringValue.contains("observed in day detail only"))
-        XCTAssertTrue(view.notesLabel.stringValue.contains("not in songs.json"))
+        XCTAssertTrue(view.songPageView.dayOnlyStats.stringValue.contains("Observed in day detail only"))
+        XCTAssertTrue(view.songPageView.notesLabel.stringValue.contains("not in songs.json"))
+        let dayOnlyArtist = try XCTUnwrap(view.navigationButtons.first { $0.route == .artist(name: "Artist A") })
+        XCTAssertTrue(dayOnlyArtist === view.songPageView.dayOnlyArtistButton)
+        XCTAssertFalse(dayOnlyArtist.isHidden)
         XCTAssertTrue(view.navigationButtons.contains { $0.route == .album(title: "Basement Tapes", artist: "Artist A", artistIsKnown: true) })
         var opened: [MusicSongsAction] = []
         view.onOpenSongs = { opened.append($0) }
         let openSongs = try XCTUnwrap(view.actionButtons.first)
+        XCTAssertTrue(openSongs === view.songPageView.openSongsButton)
         openSongs.performClick(nil)
         XCTAssertEqual(opened.last, MusicSongsAction(songID: nil, query: "Only In Days"))
     }
@@ -727,27 +740,27 @@ final class MusicDetailNavigationTests: XCTestCase {
 
         // Album A prefers its own album cover (24x24), not the colliding title's B cover (32x32).
         view.show(index: index, route: .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true), canGoBack: true)
-        if let request = view.cover.request { await request.value }
-        XCTAssertEqual(view.cover.artwork?.size, NSSize(width: 24, height: 24))
-        XCTAssertTrue(view.cover.toolTip?.contains("Artist A") == true)
+        if let request = view.entityPageView.cover.request { await request.value }
+        XCTAssertEqual(view.entityPageView.cover.artwork?.size, NSSize(width: 24, height: 24))
+        XCTAssertTrue(view.entityPageView.cover.toolTip?.contains("Artist A") == true)
         guard case .album(let albumA)? = view.currentPage else { return XCTFail("Expected album A") }
         XCTAssertEqual(albumA.artist, "Artist A")
         XCTAssertEqual(albumA.tracks.map(\.title), ["Track 1", "Track 2"])
 
         // Album B gets its own distinct cover (32x32); identity remains B with only B's track.
         view.show(index: index, route: .album(title: "Greatest Hits", artist: "Artist B", artistIsKnown: true), canGoBack: true)
-        if let request = view.cover.request { await request.value }
-        XCTAssertEqual(view.cover.artwork?.size, NSSize(width: 32, height: 32))
+        if let request = view.entityPageView.cover.request { await request.value }
+        XCTAssertEqual(view.entityPageView.cover.artwork?.size, NSSize(width: 32, height: 32))
         guard case .album(let albumB)? = view.currentPage else { return XCTFail("Expected album B") }
         XCTAssertEqual(albumB.artist, "Artist B")
         XCTAssertEqual(albumB.tracks.map(\.title), ["Other Track"])
 
         // Artist representative cover uses the most-played resolved song, labelled as representative.
         view.show(index: index, route: .artist(name: "Solo"), canGoBack: true)
-        if let request = view.cover.request { await request.value }
-        XCTAssertEqual(view.cover.artwork?.size, NSSize(width: 20, height: 20))
-        XCTAssertTrue(view.cover.toolTip?.contains("Representative song cover: Solo Song") == true)
-        XCTAssertTrue(view.cover.accessibilityText?.contains("Representative song cover for Solo Song") == true)
+        if let request = view.entityPageView.cover.request { await request.value }
+        XCTAssertEqual(view.entityPageView.cover.artwork?.size, NSSize(width: 20, height: 20))
+        XCTAssertTrue(view.entityPageView.cover.toolTip?.contains("Representative song cover: Solo Song") == true)
+        XCTAssertTrue(view.entityPageView.cover.accessibilityText?.contains("Representative song cover for Solo Song") == true)
         XCTAssertTrue(view.navigationButtons.contains { $0.route == .song(id: "solo1", title: "Solo Song", artist: "Solo") })
         XCTAssertFalse(view.navigationButtons.contains { $0.route == .song(id: "s1", title: "Track 1", artist: "Artist A") })
 
@@ -763,9 +776,9 @@ final class MusicDetailNavigationTests: XCTestCase {
             days: noArtDays
         )
         view.show(index: noArtIndex, route: .album(title: "No Art Album", artist: "Artist N", artistIsKnown: true), canGoBack: true)
-        if let request = view.cover.request { await request.value }
-        XCTAssertNil(view.cover.artwork)
-        XCTAssertTrue(view.cover.toolTip?.contains("No Art Album") == true)
+        if let request = view.entityPageView.cover.request { await request.value }
+        XCTAssertNil(view.entityPageView.cover.artwork)
+        XCTAssertTrue(view.entityPageView.cover.toolTip?.contains("No Art Album") == true)
         XCTAssertFalse(covers.canFetchRemotely)
         guard case .album(let noArtAlbum)? = view.currentPage else { return XCTFail("Expected no-art album") }
         XCTAssertEqual(noArtAlbum.artist, "Artist N")
@@ -773,8 +786,8 @@ final class MusicDetailNavigationTests: XCTestCase {
 
         // CoverLibrary without local entries at all still renders placeholder with zero links broken.
         view.show(index: index, route: .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true), canGoBack: true)
-        if let request = view.cover.request { await request.value }
-        XCTAssertNotNil(view.cover.artwork) // local artwork still wins when remote opt-out is on
+        if let request = view.entityPageView.cover.request { await request.value }
+        XCTAssertNotNil(view.entityPageView.cover.artwork) // local artwork still wins when remote opt-out is on
     }
 
     // MARK: Dark appearance and layout
@@ -809,10 +822,17 @@ final class MusicDetailNavigationTests: XCTestCase {
                 view.refreshAppearance()
                 view.layoutSubtreeIfNeeded()
                 XCTAssertFalse(view.hasAmbiguousLayout)
-                XCTAssertEqual(view.titleLabel.textColor, InsightPalette.graphite)
-                XCTAssertEqual(view.subtitleLabel.textColor, InsightPalette.secondary)
-                XCTAssertEqual(view.notesLabel.textColor, InsightPalette.tertiary)
-                XCTAssertEqual(view.eyebrowLabel.textColor, InsightPalette.tertiary)
+                XCTAssertEqual(view.contentStack.arrangedSubviews.count, 1)
+                if view.isShowingSongPage {
+                    XCTAssertEqual(view.songPageView.titleLabel.textColor, Theme.textPrimary)
+                    XCTAssertEqual(view.songPageView.summaryLabel.textColor, Theme.textSecondary)
+                    XCTAssertEqual(view.songPageView.notesLabel.textColor, Theme.textTertiary)
+                } else {
+                    XCTAssertEqual(view.entityPageView.titleLabel.textColor, InsightPalette.graphite)
+                    XCTAssertEqual(view.entityPageView.subtitleLabel.textColor, InsightPalette.secondary)
+                    XCTAssertEqual(view.entityPageView.notesLabel.textColor, InsightPalette.tertiary)
+                    XCTAssertEqual(view.entityPageView.eyebrowLabel.textColor, InsightPalette.tertiary)
+                }
                 XCTAssertLessThanOrEqual(view.contentStack.frame.width, 980)
                 XCTAssertGreaterThan(view.scrollView.frame.width, 100)
             }
@@ -921,31 +941,32 @@ final class MusicDetailNavigationTests: XCTestCase {
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
         // The behavior file must not be decoded synchronously on main during render,
         // and the in-flight state must not flash the missing-file placeholder.
-        XCTAssertNil(view.songDetailView.behaviorArchive)
-        XCTAssertEqual(view.songDetailView.behaviorSummaryLabel.stringValue, "Loading behavior data…")
-        XCTAssertFalse(view.songDetailView.behaviorSummaryLabel.stringValue.contains("just song-behavior"))
+        let behaviorSection = view.songPageView.behaviorSectionView
+        XCTAssertNil(behaviorSection.behaviorArchive)
+        XCTAssertEqual(behaviorSection.summaryLabel.stringValue, "Loading behavior data…")
+        XCTAssertFalse(behaviorSection.summaryLabel.stringValue.contains("just song-behavior"))
         for _ in 0..<200 {
-            if view.songDetailView.behaviorArchive != nil { break }
+            if behaviorSection.behaviorArchive != nil { break }
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
-        XCTAssertEqual(view.songDetailView.behaviorArchive?.songs.map(\.id), ["s1"])
+        XCTAssertEqual(behaviorSection.behaviorArchive?.songs.map(\.id), ["s1"])
         view.layoutSubtreeIfNeeded()
-        let twoMonthHeight = view.songDetailView.frame.height
+        let twoMonthHeight = view.songPageView.recordContentView.frame.height
         XCTAssertGreaterThan(twoMonthHeight, 0)
         XCTAssertFalse(view.hasAmbiguousLayout)
-        XCTAssertFalse(view.songDetailView.hasAmbiguousLayout)
+        XCTAssertFalse(view.songPageView.hasAmbiguousLayout)
 
         view.show(index: index, route: .song(id: "s2", title: nil, artist: nil), canGoBack: true)
         view.layoutSubtreeIfNeeded()
-        let tenMonthHeight = view.songDetailView.frame.height
+        let tenMonthHeight = view.songPageView.recordContentView.frame.height
         view.show(index: index, route: .song(id: "s3", title: nil, artist: nil), canGoBack: true)
         view.layoutSubtreeIfNeeded()
-        let twelveMonthHeight = view.songDetailView.frame.height
+        let twelveMonthHeight = view.songPageView.recordContentView.frame.height
         XCTAssertGreaterThan(tenMonthHeight, twoMonthHeight)
         // A fixed height capped at six months used to make these identical.
         XCTAssertGreaterThan(twelveMonthHeight, tenMonthHeight)
         XCTAssertFalse(view.hasAmbiguousLayout)
-        XCTAssertFalse(view.songDetailView.hasAmbiguousLayout)
+        XCTAssertFalse(view.songPageView.hasAmbiguousLayout)
     }
 
     @MainActor
@@ -954,10 +975,10 @@ final class MusicDetailNavigationTests: XCTestCase {
         let index = makeIndex()
         let view = MusicDetailView()
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
-        XCTAssertFalse(view.songDetailView.showsOpenHistoryAction)
-        XCTAssertTrue(view.songDetailView.openHistoryButton.isHidden)
-        XCTAssertFalse(view.songDetailView.openHistoryButton.isEnabled)
-        XCTAssertNil(view.songDetailView.onOpenHistory)
+        XCTAssertEqual(view.actionButtons.count, 1)
+        XCTAssertTrue(view.actionButtons.first === view.songPageView.openSongsButton)
+        XCTAssertFalse(view.songPageView.openSongsButton.isHidden)
+        XCTAssertEqual(view.songPageView.openSongsButton.title, "View in Songs")
 
         var opened = false
         let row = LibraryArtistRow(rank: 1, name: "Artist A", milliseconds: 60_000, maxMilliseconds: 60_000) {
@@ -999,20 +1020,20 @@ final class MusicDetailNavigationTests: XCTestCase {
         view.cancelPendingBehaviorLoad()
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
         for _ in 0..<200 {
-            if view.songDetailView.behaviorArchive != nil { break }
+            if view.songPageView.behaviorSectionView.behaviorArchive != nil { break }
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
-        XCTAssertEqual(view.songDetailView.behaviorArchive?.songs.map(\.id), ["s1"])
+        XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["s1"])
 
         // Atomic replacement changes inode/stamp and triggers reload on next song render.
         let v2 = #"{"schemaVersion":1,"through":"2024-03-15","songs":[{"id":"s2","months":[{"month":"2024-03","plays":2,"skips":0,"milliseconds":1000}]}]}"#
         try Data(v2.utf8).write(to: behaviorURL, options: .atomic)
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
         for _ in 0..<200 {
-            if view.songDetailView.behaviorArchive?.songs.map(\.id) == ["s2"] { break }
+            if view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id) == ["s2"] { break }
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
-        XCTAssertEqual(view.songDetailView.behaviorArchive?.songs.map(\.id), ["s2"])
+        XCTAssertEqual(view.songPageView.behaviorSectionView.behaviorArchive?.songs.map(\.id), ["s2"])
     }
 
     @MainActor
@@ -1324,14 +1345,14 @@ final class MusicDetailNavigationTests: XCTestCase {
         let view = MusicDetailView()
         view.isSidebarMode = true
         view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: feb, originScope: feb, store: store, canGoBack: true)
-        XCTAssertFalse(view.songScopeBar.isHidden)
-        XCTAssertEqual(view.songScopeLabel.stringValue, "Showing Feb 2024")
-        XCTAssertTrue(view.songExploreButton.isHidden)
-        XCTAssertEqual(view.songOpenSongsButton.title, "View in Songs")
-        XCTAssertTrue(view.songInspectorStack.arrangedSubviews.last === view.songOpenSongsButton)
+        XCTAssertFalse(view.songPageView.scopeBar.isHidden)
+        XCTAssertEqual(view.songPageView.scopeLabel.stringValue, "Showing Feb 2024")
+        XCTAssertTrue(view.songPageView.exploreButton.isHidden)
+        XCTAssertEqual(view.songPageView.openSongsButton.title, "View in Songs")
+        XCTAssertTrue(view.songPageView.inspectorStack.arrangedSubviews.last === view.songPageView.openSongsButton)
 
         view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: .allTime, originScope: .allTime, store: store, canGoBack: true)
-        XCTAssertTrue(view.songScopeBar.isHidden)
+        XCTAssertTrue(view.songPageView.scopeBar.isHidden)
 
         // Real regression check: calendar day buttons must have full 28pt height and visible red fill on active days.
         let calendar = SongListeningCalendar(
