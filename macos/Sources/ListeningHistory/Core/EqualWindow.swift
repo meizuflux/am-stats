@@ -40,11 +40,59 @@ struct EqualWindow: Equatable, Sendable {
         }
     }
 
+    /// Converts dashboard rows to observations. Silent days are omitted, never
+    /// invented as zeros; malformed dates or non-positive rows fail the whole
+    /// conversion. A cutoff marks only the final day when it has a row.
+    static func observations(
+        rows: [DashboardRow],
+        endingOn endDay: CivilDate,
+        cutoffIsPartial: Bool = false
+    ) -> [Observation]? {
+        guard CivilDate.isSupported(endDay) else { return nil }
+        var result: [Observation] = []
+        result.reserveCapacity(rows.count)
+        for row in rows {
+            guard row.milliseconds > 0, let day = CivilDate.parseISO(row.date),
+                  let observation = Observation(
+                      day: day,
+                      milliseconds: row.milliseconds,
+                      isPartial: cutoffIsPartial && day == endDay
+                  ) else { return nil }
+            result.append(observation)
+        }
+        return result
+    }
+
     enum Scope: Equatable, Sendable {
         /// Two adjacent windows of `equalDays` local calendar days each.
         case equalDays(Int)
         /// The current observation window with no prior baseline.
         case allTime
+
+        /// Maps dashboard ranges to equal windows. `.custom` uses the same
+        /// minimum-one-day clamp as `TimeRange`; callers must resolve
+        /// `DashboardStore.period` first so variable-length drilldowns are
+        /// never mistaken for `.allTime`.
+        init?(range: TimeRange, customDayCount: Int? = nil) {
+            switch range {
+            case .days7: self = .equalDays(7)
+            case .days30: self = .equalDays(30)
+            case .days90: self = .equalDays(90)
+            case .custom: self = .equalDays(max(1, customDayCount ?? 30))
+            case .allTime: self = .allTime
+            }
+        }
+
+        /// Resolves store state after refusing period drilldowns, and clamps
+        /// custom windows to the available history like the store snapshot.
+        init?(store: DashboardStore) {
+            guard store.period == nil else { return nil }
+            guard let scope = store.selectedRange == .custom
+                ? EqualWindow.Scope(range: .custom, customDayCount: store.windowDayCount(for: .custom))
+                : EqualWindow.Scope(range: store.selectedRange, customDayCount: store.customDayCount)
+            else { return nil }
+            self = scope
+        }
     }
 
     /// A contiguous span of local calendar days. Each slot keeps its own

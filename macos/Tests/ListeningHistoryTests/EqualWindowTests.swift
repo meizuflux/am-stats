@@ -21,6 +21,10 @@ final class EqualWindowTests: XCTestCase {
         window.days.map(\.isoDay)
     }
 
+    private func row(_ iso: String, _ milliseconds: Int64) -> DashboardRow {
+        DashboardRow(date: iso, artist: "A", genre: "Pop", milliseconds: milliseconds)
+    }
+
     func testAdjacentEqualLengthWindowsAndComparisonMath() throws {
         let window = EqualWindow(
             scope: .equalDays(3),
@@ -410,5 +414,151 @@ final class EqualWindowTests: XCTestCase {
         XCTAssertEqual(trailing?.comparison?.currentIsPartial, true)
         XCTAssertEqual(trailing?.suppressionReason, nil)
         XCTAssertEqual(trailing?.comparison?.deltaMilliseconds, -500)
+    }
+
+    func testDashboardRangeScopePresetsAndCustom() throws {
+        XCTAssertEqual(EqualWindow.Scope(range: .days7), .equalDays(7))
+        XCTAssertEqual(EqualWindow.Scope(range: .days30), .equalDays(30))
+        XCTAssertEqual(EqualWindow.Scope(range: .days90), .equalDays(90))
+        XCTAssertEqual(EqualWindow.Scope(range: .allTime), .allTime)
+        XCTAssertEqual(EqualWindow.Scope(range: .custom, customDayCount: 3), .equalDays(3))
+        XCTAssertEqual(EqualWindow.Scope(range: .custom, customDayCount: 0), .equalDays(1))
+        XCTAssertEqual(EqualWindow.Scope(range: .custom), .equalDays(30))
+        let start = date("2023-01-01")
+        let rows = (0..<500).map { row(CivilDate.fromDayNumber(start.dayNumber + $0).isoString, 1000) }
+        let end = CivilDate.fromDayNumber(start.dayNumber + 499)
+        let observations = try XCTUnwrap(EqualWindow.observations(rows: rows, endingOn: end))
+        for (range, count) in [(TimeRange.days7, 7), (.days30, 30), (.days90, 90)] {
+            let scope = try XCTUnwrap(EqualWindow.Scope(range: range))
+            let result = try XCTUnwrap(EqualWindow(scope: scope, endingOn: end, observations: observations))
+            XCTAssertEqual(result.current.length, count)
+            XCTAssertEqual(result.prior?.length, count)
+            XCTAssertEqual(result.prior?.endDayNumber, result.current.startDayNumber - 1)
+            XCTAssertEqual(result.comparison?.percentChange, 0)
+            XCTAssertEqual(result.comparison?.ratio, 1)
+        }
+        let custom = try XCTUnwrap(EqualWindow(
+            scope: EqualWindow.Scope(range: .custom, customDayCount: 3)!,
+            endingOn: end, observations: observations
+        ))
+        XCTAssertEqual(isoDays(custom.current), [
+            CivilDate.fromDayNumber(end.dayNumber - 2).isoString,
+            CivilDate.fromDayNumber(end.dayNumber - 1).isoString,
+            end.isoString
+        ])
+        XCTAssertEqual(custom.comparison?.deltaMilliseconds, 0)
+    }
+
+    func testDashboardRowsAdapterAggregatesMultiRowDaysWithoutInferredZeros() throws {
+        let rows = [
+            row("2024-01-01", 1000), row("2024-01-02", 1000), row("2024-01-03", 1000),
+            row("2024-01-04", 1000), row("2024-01-04", 500),
+            row("2024-01-05", 2000), row("2024-01-05", 500)
+        ]
+        let end = date("2024-01-05")
+        let observations = try XCTUnwrap(EqualWindow.observations(rows: rows, endingOn: end))
+        let result = try XCTUnwrap(EqualWindow(
+            scope: EqualWindow.Scope(range: .custom, customDayCount: 2)!,
+            endingOn: end, observations: observations
+        ))
+        XCTAssertEqual(result.current.totalMilliseconds, 4000)
+        XCTAssertEqual(result.prior?.totalMilliseconds, 2000)
+        XCTAssertEqual(result.comparison?.deltaMilliseconds, 2000)
+        XCTAssertEqual(result.comparison?.percentChange ?? 0, 100, accuracy: 0.0001)
+        XCTAssertEqual(result.comparison?.ratio ?? 0, 2, accuracy: 0.0001)
+        XCTAssertEqual(result.comparison?.currentIsPartial, false)
+        XCTAssertNil(result.suppressionReason)
+        let gapEnd = date("2024-01-06")
+        let sparse = try XCTUnwrap(EqualWindow.observations(rows: [
+            row("2024-01-01", 1000), row("2024-01-02", 1000), row("2024-01-03", 1000),
+            row("2024-01-04", 1000), row("2024-01-06", 2000)
+        ], endingOn: gapEnd))
+        XCTAssertEqual(sparse.count, 5)
+        let gap = try XCTUnwrap(EqualWindow(scope: .equalDays(3), endingOn: gapEnd, observations: sparse))
+        XCTAssertEqual(gap.current.days.map(\.milliseconds), [1000, nil, 2000])
+        XCTAssertEqual(gap.suppressionReason, .unobservedCurrent)
+        let mixed = try XCTUnwrap(EqualWindow(scope: .equalDays(1), endingOn: end, observations: [
+            observed("2024-01-04", 1000), observed("2024-01-05", 1000),
+            observed("2024-01-05", 500, partial: true)
+        ]))
+        XCTAssertEqual(mixed.current.totalMilliseconds, 1500)
+        XCTAssertEqual(mixed.current.containsPartialObservation, true)
+        XCTAssertEqual(mixed.comparison?.currentIsPartial, true)
+        XCTAssertNil(EqualWindow.observations(rows: [row("2024-01-05", 0)], endingOn: end))
+        XCTAssertNil(EqualWindow.observations(rows: [row("not-a-date", 1)], endingOn: end))
+    }
+
+    func testPositiveCurrentAgainstObservedZeroPrior() throws {
+        let window = try XCTUnwrap(EqualWindow(
+            scope: .equalDays(2), endingOn: date("2024-01-04"),
+            observations: [
+                observed("2024-01-01", 0), observed("2024-01-02", 0),
+                observed("2024-01-03", 500), observed("2024-01-04", 1000)
+            ]
+        ))
+        XCTAssertEqual(window.prior?.totalMilliseconds, 0)
+        let comparison = try XCTUnwrap(window.comparison)
+        XCTAssertEqual(comparison.currentMilliseconds, 1500)
+        XCTAssertEqual(comparison.priorMilliseconds, 0)
+        XCTAssertEqual(comparison.deltaMilliseconds, 1500)
+        XCTAssertNil(comparison.percentChange)
+        XCTAssertNil(comparison.fractionalChange)
+        XCTAssertNil(comparison.ratio)
+        XCTAssertEqual(comparison.hasZeroDenominator, true)
+    }
+    func testDashboardCutoffPartialOnEqualDaysAndAllTime() throws {
+        let rows = [
+            row("2024-03-01", 1000), row("2024-03-02", 1000),
+            row("2024-03-03", 1000), row("2024-03-04", 500)
+        ]
+        let end = date("2024-03-04")
+        let cutoff = try XCTUnwrap(EqualWindow.observations(rows: rows, endingOn: end, cutoffIsPartial: true))
+        let window = try XCTUnwrap(EqualWindow(scope: .equalDays(2), endingOn: end, observations: cutoff))
+        XCTAssertEqual(window.current.totalMilliseconds, 1500)
+        XCTAssertEqual(window.current.containsPartialObservation, true)
+        XCTAssertEqual(window.current.isComplete, false)
+        XCTAssertEqual(window.prior?.isComplete, true)
+        XCTAssertEqual(window.comparison?.deltaMilliseconds, -500)
+        XCTAssertEqual(window.comparison?.percentChange ?? 0, -25, accuracy: 0.0001)
+        XCTAssertEqual(window.comparison?.currentIsPartial, true)
+        XCTAssertNil(window.suppressionReason)
+
+        let allTime = try XCTUnwrap(EqualWindow(scope: .allTime, endingOn: end, observations: cutoff))
+        XCTAssertNil(allTime.prior)
+        XCTAssertNil(allTime.comparison)
+        XCTAssertEqual(allTime.suppressionReason, .allTime)
+        XCTAssertEqual(allTime.current.length, 4)
+        XCTAssertEqual(allTime.current.totalMilliseconds, 3500)
+        XCTAssertEqual(allTime.current.containsPartialObservation, true)
+    }
+
+    func testStoreScopeRefusesPeriodDrilldownAndClampsCustomToHistory() throws {
+        let start = date("2024-01-01")
+        let rows = (0..<10).map { row(CivilDate.fromDayNumber(start.dayNumber + $0).isoString, 1000) }
+        let store = DashboardStore(rawRows: rows, endDate: date("2024-01-10"))
+        XCTAssertEqual(EqualWindow.Scope(store: store), .equalDays(30))
+        XCTAssertTrue(store.setRange(.allTime))
+        XCTAssertEqual(EqualWindow.Scope(store: store), .allTime)
+        XCTAssertTrue(store.setCustomRange(days: 999))
+        XCTAssertEqual(EqualWindow.Scope(store: store), .equalDays(store.snapshot.dayCount))
+        let period = try XCTUnwrap(ListeningPeriod.month(year: 2024, month: 1, in: store))
+        store.selectPeriod(period)
+        XCTAssertEqual(store.selectedRange, .allTime)
+        XCTAssertNotNil(store.period)
+        XCTAssertNil(EqualWindow.Scope(store: store))
+    }
+
+    func testObservationsAfterEndAreIgnoredAndEmptyWindowStaysUnobserved() throws {
+        let end = date("2024-01-04")
+        let after = try XCTUnwrap(EqualWindow(scope: .equalDays(2), endingOn: end, observations: [
+            observed("2024-01-01", 1000), observed("2024-01-02", 1000),
+            observed("2024-01-03", 1000), observed("2024-01-04", 2000),
+            observed("2024-01-05", Int64.max)
+        ]))
+        XCTAssertEqual(after.comparison?.deltaMilliseconds, 1000)
+        let empty = try XCTUnwrap(EqualWindow(scope: .allTime, endingOn: end, observations: []))
+        XCTAssertEqual(isoDays(empty.current), ["2024-01-04"])
+        XCTAssertEqual(empty.current.unobservedDayCount, 1)
+        XCTAssertNil(empty.current.totalMilliseconds)
     }
 }
