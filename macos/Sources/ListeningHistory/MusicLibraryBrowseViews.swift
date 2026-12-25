@@ -117,9 +117,9 @@ final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
     @Published private(set) var items: [Item] = []
     @Published private(set) var visible: [Item] = []
     @Published private(set) var displayLimit = browsePageSize
-    private let matches: (Item, String) -> Bool
-    private let order: (Item, Item, Int) -> Bool
-    init(items: [Item] = [], matches: @escaping (Item, String) -> Bool, order: @escaping (Item, Item, Int) -> Bool) {
+    private let matches: @MainActor (Item, String) -> Bool
+    private let order: @MainActor (Item, Item, Int) -> Bool
+    init(items: [Item] = [], matches: @escaping @MainActor (Item, String) -> Bool, order: @escaping @MainActor (Item, Item, Int) -> Bool) {
         self.items = items
         self.matches = matches
         self.order = order

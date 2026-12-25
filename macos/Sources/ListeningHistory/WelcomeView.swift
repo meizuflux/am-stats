@@ -1,5 +1,5 @@
 import AppKit
-import QuartzCore
+import SwiftUI
 
 // MARK: - Onboarding palette (dark-only)
 
@@ -88,14 +88,14 @@ final class RecentSourcesStore {
 
 // MARK: - Welcome view
 
-@MainActor
-final class WelcomeView: NSView {
-    enum State: Equatable {
-        case idle
-        case error(String)
-        case working(String)
-    }
+@MainActor final class WelcomeStore: ObservableObject {
+    @Published var state: WelcomeView.State = .idle
+    @Published var recentSources: [RecentSource] = []
+    @Published var showsUseExistingLocal = false
+}
 
+@MainActor final class WelcomeView: NSView {
+    enum State: Equatable { case idle, error(String), working(String) }
     var onImportFolder: (() -> Void)?
     var onOpenSnapshot: (() -> Void)?
     var onUseExistingLocal: (() -> Void)?
@@ -104,325 +104,106 @@ final class WelcomeView: NSView {
     var onDropSnapshot: ((URL) -> Void)?
     var onToggleFetchArtwork: ((Bool) -> Void)?
 
-    private(set) var state: State = .idle
-    private(set) var recentSources: [RecentSource] = []
-    private(set) var showsUseExistingLocal = false
+    private let store = WelcomeStore()
+    private var hostingView: NSHostingView<WelcomeRootView>!
+
+    var state: State { store.state }; var recentSources: [RecentSource] { store.recentSources }
+    var showsUseExistingLocal: Bool { store.showsUseExistingLocal }
 
     let titleLabel = NSTextField(labelWithString: "Your listening, held locally.")
-    let subtitleLabel = NSTextField(wrappingLabelWithString: "")
-    let privacyLabel = NSTextField(labelWithString: "Private by design  ·  Local-only analysis  ·  No listening data is bundled")
+    let brandBadge = BrandBadgeView(frame: .zero)
     let dropZone = WelcomeDropZoneView()
-    let dropTitleLabel = NSTextField(labelWithString: "Drop an Apple Music export folder or dashboard.json here")
-    let dropDetailLabel = NSTextField(wrappingLabelWithString: "Everything is analyzed offline on this Mac. Nothing leaves your computer.")
     let importButton = NSButton(title: "Import Apple Music Export Folder…", target: nil, action: nil)
     let openSnapshotButton = NSButton(title: "Open Dashboard Snapshot…", target: nil, action: nil)
     let existingLocalButton = NSButton(title: "Use existing analysis/local", target: nil, action: nil)
     let fetchArtworkCheckbox = NSButton(checkboxWithTitle: ArtworkPrivacyCopy.toggleTitle, target: nil, action: nil)
     let fetchArtworkDisclosure = NSTextField(wrappingLabelWithString: ArtworkPrivacyCopy.shortDisclosure)
-    let statusLabel = NSTextField(wrappingLabelWithString: "")
     let errorBox = NSView()
     let errorLabel = NSTextField(wrappingLabelWithString: "")
-    let recentHeading = NSTextField(labelWithString: "Recent sources")
     let recentStack = NSStackView()
     let recentEmptyLabel = NSTextField(labelWithString: "No recent sources yet.")
     private(set) var recentRowButtons: [NSButton] = []
-    let contentStack = NSStackView()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         build()
-        registerForDraggedTypes([.fileURL])
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func applyAppearanceColors() {
-        wantsLayer = true
-        layer?.backgroundColor = Theme.canvas.cgColor
-        errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.cgColor
-        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.cgColor
-        errorBox.layer?.borderWidth = 0.75
-        errorLabel.textColor = OnboardingPalette.errorText
-        titleLabel.textColor = Theme.textPrimary
-        subtitleLabel.textColor = Theme.textSecondary
-        privacyLabel.textColor = Theme.textTertiary
-        dropTitleLabel.textColor = Theme.textPrimary
-        dropDetailLabel.textColor = Theme.textSecondary
-        statusLabel.textColor = Theme.textSecondary
-        recentHeading.textColor = Theme.textSecondary
-        recentEmptyLabel.textColor = Theme.textTertiary
-        importButton.bezelColor = Theme.raspberry
-        openSnapshotButton.contentTintColor = Theme.textPrimary
-        existingLocalButton.contentTintColor = Theme.textPrimary
-        dropZone.applyAppearance()
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func build() {
         wantsLayer = true
-        translatesAutoresizingMaskIntoConstraints = true
-
-        let brandRow = NSStackView()
-        brandRow.orientation = .horizontal
-        brandRow.alignment = .centerY
-        brandRow.spacing = 10
-        brandRow.translatesAutoresizingMaskIntoConstraints = false
-        let badge = BrandBadgeView(frame: .zero)
-        badge.translatesAutoresizingMaskIntoConstraints = false
-        badge.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        badge.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let eyebrow = NSTextField(labelWithString: "LISTENING HISTORY")
-        eyebrow.font = FontSupport.system(size: 11, weight: .semibold)
-        eyebrow.textColor = Theme.raspberryDeep
-        brandRow.addArrangedSubview(badge)
-        brandRow.addArrangedSubview(eyebrow)
-
-        titleLabel.font = FontSupport.system(size: 34, weight: .semibold)
-        titleLabel.textColor = Theme.textPrimary
-        titleLabel.maximumNumberOfLines = 2
-
-        subtitleLabel.stringValue = "A private listening observatory for your own Apple Music history. Explore time, artists, eras, and discovery — all computed on this Mac."
-        subtitleLabel.font = FontSupport.system(size: 14.5)
-        subtitleLabel.textColor = Theme.textSecondary
-        subtitleLabel.maximumNumberOfLines = 0
-
-        privacyLabel.font = FontSupport.system(size: 11.5, weight: .medium)
-        privacyLabel.textColor = Theme.textTertiary
-        privacyLabel.maximumNumberOfLines = 1
-
-        // Drop zone
-        dropZone.translatesAutoresizingMaskIntoConstraints = false
-        dropZone.wantsLayer = true
-        dropZone.layer?.cornerRadius = 14
-        dropZone.layer?.cornerCurve = .continuous
-        dropZone.heightAnchor.constraint(greaterThanOrEqualToConstant: 104).isActive = true
-
-        dropTitleLabel.font = FontSupport.system(size: 14, weight: .semibold)
-        dropTitleLabel.textColor = Theme.textPrimary
-        dropTitleLabel.alignment = .center
-        dropDetailLabel.font = FontSupport.system(size: 12)
-        dropDetailLabel.textColor = Theme.textSecondary
-        dropDetailLabel.alignment = .center
-        dropDetailLabel.maximumNumberOfLines = 0
-
-        let dropStack = NSStackView(views: [dropTitleLabel, dropDetailLabel])
-        dropStack.orientation = .vertical
-        dropStack.alignment = .centerX
-        dropStack.spacing = 6
-        dropStack.translatesAutoresizingMaskIntoConstraints = false
-        dropZone.addSubview(dropStack)
-        NSLayoutConstraint.activate([
-            dropStack.centerXAnchor.constraint(equalTo: dropZone.centerXAnchor),
-            dropStack.centerYAnchor.constraint(equalTo: dropZone.centerYAnchor),
-            dropStack.leadingAnchor.constraint(greaterThanOrEqualTo: dropZone.leadingAnchor, constant: 18),
-            dropStack.trailingAnchor.constraint(lessThanOrEqualTo: dropZone.trailingAnchor, constant: -18),
-            dropStack.topAnchor.constraint(greaterThanOrEqualTo: dropZone.topAnchor, constant: 16),
-            dropStack.bottomAnchor.constraint(lessThanOrEqualTo: dropZone.bottomAnchor, constant: -16)
-        ])
-
-        // Action buttons
-        stylePrimaryButton(importButton)
-        importButton.target = self
-        importButton.action = #selector(importFolderClicked)
-        importButton.setAccessibilityIdentifier("welcome.importFolder")
-
-        styleSecondaryButton(openSnapshotButton)
-        openSnapshotButton.target = self
-        openSnapshotButton.action = #selector(openSnapshotClicked)
-        openSnapshotButton.setAccessibilityIdentifier("welcome.openSnapshot")
-
-        styleSecondaryButton(existingLocalButton)
-        existingLocalButton.target = self
-        existingLocalButton.action = #selector(useExistingLocalClicked)
-        existingLocalButton.setAccessibilityIdentifier("welcome.useExistingLocal")
-        existingLocalButton.isHidden = true
-
-        let actions = NSStackView(views: [importButton, openSnapshotButton, existingLocalButton])
-        actions.orientation = .horizontal
-        actions.alignment = .centerY
-        actions.spacing = 10
-        actions.translatesAutoresizingMaskIntoConstraints = false
-
-        fetchArtworkCheckbox.state = .on
-        fetchArtworkCheckbox.font = FontSupport.system(size: 12.5, weight: .medium)
-        fetchArtworkCheckbox.target = self
-        fetchArtworkCheckbox.action = #selector(fetchArtworkToggled(_:))
+        layer?.backgroundColor = Theme.canvas.cgColor
+        dropZone.applyAppearance()
+        titleLabel.font = FontSupport.system(size: 34, weight: .semibold); titleLabel.textColor = Theme.textPrimary
+        titleLabel.maximumNumberOfLines = 2; titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        configure(importButton, #selector(importFolderClicked), "welcome.importFolder", primary: true)
+        configure(openSnapshotButton, #selector(openSnapshotClicked), "welcome.openSnapshot")
+        configure(existingLocalButton, #selector(useExistingLocalClicked), "welcome.useExistingLocal")
+        fetchArtworkCheckbox.state = .on; fetchArtworkCheckbox.font = FontSupport.system(size: 12.5, weight: .medium)
+        fetchArtworkCheckbox.target = self; fetchArtworkCheckbox.action = #selector(fetchArtworkToggled(_:))
         fetchArtworkCheckbox.setAccessibilityIdentifier("welcome.fetchArtwork")
         fetchArtworkCheckbox.setAccessibilityHelp(ArtworkPrivacyCopy.disclosure)
-
-        fetchArtworkDisclosure.font = FontSupport.system(size: 11)
-        fetchArtworkDisclosure.textColor = Theme.textTertiary
+        fetchArtworkDisclosure.font = FontSupport.system(size: 11); fetchArtworkDisclosure.textColor = Theme.textTertiary
         fetchArtworkDisclosure.maximumNumberOfLines = 2
         fetchArtworkDisclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let artworkOptionStack = NSStackView(views: [fetchArtworkCheckbox, fetchArtworkDisclosure])
-        artworkOptionStack.orientation = .vertical
-        artworkOptionStack.alignment = .leading
-        artworkOptionStack.spacing = 3
-        artworkOptionStack.translatesAutoresizingMaskIntoConstraints = false
-
-        // Status / error
-        statusLabel.font = FontSupport.system(size: 12, weight: .medium)
-        statusLabel.textColor = Theme.textSecondary
-        statusLabel.isHidden = true
-        statusLabel.maximumNumberOfLines = 0
-
-        errorBox.wantsLayer = true
-        errorBox.layer?.cornerRadius = 10
-        errorBox.layer?.cornerCurve = .continuous
-        errorBox.layer?.borderWidth = 0.75
-        errorBox.translatesAutoresizingMaskIntoConstraints = false
-        errorBox.isHidden = true
-        errorBox.setAccessibilityIdentifier("welcome.errorBox")
-
-        errorLabel.font = FontSupport.system(size: 12.5, weight: .semibold)
-        errorLabel.maximumNumberOfLines = 0
-        errorLabel.isSelectable = true
-        errorLabel.translatesAutoresizingMaskIntoConstraints = false
-        errorBox.addSubview(errorLabel)
-        NSLayoutConstraint.activate([
-            errorLabel.leadingAnchor.constraint(equalTo: errorBox.leadingAnchor, constant: 12),
-            errorLabel.trailingAnchor.constraint(equalTo: errorBox.trailingAnchor, constant: -12),
-            errorLabel.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 10),
-            errorLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -10)
-        ])
-
-        // Recent sources
-        recentHeading.font = FontSupport.system(size: 12, weight: .semibold)
-        recentHeading.textColor = Theme.textSecondary
-        recentEmptyLabel.font = FontSupport.system(size: 12)
-        recentEmptyLabel.textColor = Theme.textTertiary
+        errorLabel.font = FontSupport.system(size: 12.5, weight: .semibold); errorLabel.textColor = OnboardingPalette.errorText
+        errorLabel.maximumNumberOfLines = 0; errorLabel.isSelectable = true
+        errorBox.wantsLayer = true; errorBox.layer?.cornerRadius = 10; errorBox.layer?.cornerCurve = .continuous
+        errorBox.layer?.borderWidth = 0.75; errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.cgColor
+        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.cgColor
+        errorBox.isHidden = true; errorBox.setAccessibilityIdentifier("welcome.errorBox")
         recentEmptyLabel.isHidden = true
-        recentStack.orientation = .vertical
-        recentStack.alignment = .leading
-        recentStack.spacing = 6
-        recentStack.translatesAutoresizingMaskIntoConstraints = false
-
-        contentStack.orientation = .vertical
-        contentStack.alignment = .leading
-        contentStack.spacing = 15
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.addArrangedSubview(brandRow)
-        contentStack.addArrangedSubview(titleLabel)
-        contentStack.addArrangedSubview(subtitleLabel)
-        contentStack.addArrangedSubview(privacyLabel)
-        contentStack.addArrangedSubview(dropZone)
-        contentStack.addArrangedSubview(actions)
-        contentStack.addArrangedSubview(artworkOptionStack)
-        contentStack.addArrangedSubview(statusLabel)
-        contentStack.addArrangedSubview(errorBox)
-        contentStack.addArrangedSubview(recentHeading)
-        contentStack.addArrangedSubview(recentStack)
-        contentStack.addArrangedSubview(recentEmptyLabel)
-        let footer = NSTextField(labelWithString: "No account. Analysis runs offline; optional Apple artwork lookup applies only to displayed items.")
-        footer.font = FontSupport.system(size: 11.5)
-        footer.textColor = Theme.textTertiary
-        contentStack.addArrangedSubview(footer)
-
-        addSubview(contentStack)
-        NSLayoutConstraint.activate([
-            contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 36),
-            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -36),
-            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
-            dropZone.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            artworkOptionStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            fetchArtworkDisclosure.widthAnchor.constraint(equalTo: artworkOptionStack.widthAnchor),
-            errorBox.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            subtitleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            privacyLabel.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor)
-        ])
-        contentStack.setCustomSpacing(22, after: privacyLabel)
-        contentStack.setCustomSpacing(10, after: dropZone)
-        contentStack.setCustomSpacing(10, after: actions)
-        contentStack.setCustomSpacing(18, after: artworkOptionStack)
-        contentStack.setCustomSpacing(18, after: recentStack)
-        setContentHuggingPriority(.defaultLow, for: .vertical)
-        applyAppearanceColors()
+        registerForDraggedTypes([.fileURL])
+        hostingView = NSHostingView(rootView: WelcomeRootView(store: store, owner: self))
+        hostingView.pin(to: self)
         applyStateAppearance()
     }
 
-    private func stylePrimaryButton(_ button: NSButton) {
-        button.bezelStyle = .rounded
-        button.controlSize = .large
-        button.font = FontSupport.system(size: 13, weight: .semibold)
+    private func configure(_ button: NSButton, _ action: Selector, _ id: String, primary: Bool = false) {
+        button.bezelStyle = .rounded; button.controlSize = .large
+        button.font = FontSupport.system(size: 13, weight: primary ? .semibold : .medium)
         button.setContentHuggingPriority(.required, for: .horizontal)
-    }
-
-    private func styleSecondaryButton(_ button: NSButton) {
-        button.bezelStyle = .rounded
-        button.controlSize = .large
-        button.font = FontSupport.system(size: 13, weight: .medium)
-        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.target = self; button.action = action
+        button.setAccessibilityIdentifier(id)
+        button.contentTintColor = Theme.textPrimary
+        if primary { button.bezelColor = Theme.raspberry }
     }
 
     // MARK: State
 
-    func setState(_ newState: State) {
-        state = newState
-        applyStateAppearance()
-    }
+    func setState(_ newState: State) { store.state = newState; applyStateAppearance() }
 
     func setRecentSources(_ sources: [RecentSource]) {
-        recentSources = sources
+        store.recentSources = sources
         recentRowButtons.forEach { $0.removeFromSuperview() }
-        recentRowButtons = []
-        for (index, source) in sources.enumerated() {
+        recentRowButtons = sources.enumerated().map { index, source in
             let button = NSButton(title: "\(source.displayName)   —   \(source.detail)", target: self, action: #selector(recentClicked(_:)))
-            button.tag = index
-            button.bezelStyle = .rounded
-            button.isBordered = false
-            button.alignment = .left
+            button.tag = index; button.isBordered = false; button.alignment = .left
             button.font = FontSupport.system(size: 12.5, weight: .medium)
             button.contentTintColor = Theme.raspberryDeep
             button.toolTip = source.path
             button.setAccessibilityLabel("Open recent \(source.displayName)")
-            recentRowButtons.append(button)
-            recentStack.addArrangedSubview(button)
+            return button
         }
-        recentStack.isHidden = sources.isEmpty
-        recentEmptyLabel.isHidden = !sources.isEmpty
-        recentHeading.isHidden = false
+        recentStack.isHidden = sources.isEmpty; recentEmptyLabel.isHidden = !sources.isEmpty
     }
 
-    func setFetchArtworkEnabled(_ enabled: Bool) {
-        fetchArtworkCheckbox.state = enabled ? .on : .off
-    }
-
-    func setUseExistingLocalAvailable(_ available: Bool) {
-        showsUseExistingLocal = available
-        existingLocalButton.isHidden = !available
-        applyStateAppearance()
-    }
+    func setFetchArtworkEnabled(_ enabled: Bool) { fetchArtworkCheckbox.state = enabled ? .on : .off }
+    func setUseExistingLocalAvailable(_ available: Bool) { store.showsUseExistingLocal = available; applyStateAppearance() }
 
     private func applyStateAppearance() {
-        let enabled: Bool
-        switch state {
+        let working: Bool
+        switch store.state {
         case .idle:
-            enabled = true
-            errorBox.isHidden = true
-            errorLabel.stringValue = ""
-            statusLabel.isHidden = true
-            statusLabel.stringValue = ""
-            dropZone.isHighlighted = false
+            errorLabel.stringValue = ""; errorBox.isHidden = true; dropZone.isHighlighted = false; working = false
         case .error(let message):
-            enabled = true
-            errorLabel.stringValue = message
-            errorBox.isHidden = message.isEmpty
-            statusLabel.isHidden = true
-            dropZone.isHighlighted = false
-        case .working(let message):
-            enabled = false
-            errorBox.isHidden = true
-            statusLabel.stringValue = message
-            statusLabel.isHidden = message.isEmpty
+            errorLabel.stringValue = message; errorBox.isHidden = message.isEmpty; dropZone.isHighlighted = false; working = false
+        case .working:
+            errorBox.isHidden = true; working = true
         }
-        importButton.isEnabled = enabled
-        openSnapshotButton.isEnabled = enabled
-        existingLocalButton.isEnabled = enabled
-        existingLocalButton.isHidden = !showsUseExistingLocal
+        importButton.isEnabled = !working; openSnapshotButton.isEnabled = !working
+        existingLocalButton.isEnabled = !working; existingLocalButton.isHidden = !store.showsUseExistingLocal
     }
 
     // MARK: Actions
@@ -430,12 +211,10 @@ final class WelcomeView: NSView {
     @objc private func importFolderClicked() { onImportFolder?() }
     @objc private func openSnapshotClicked() { onOpenSnapshot?() }
     @objc private func useExistingLocalClicked() { onUseExistingLocal?() }
-    @objc private func fetchArtworkToggled(_ sender: NSButton) {
-        onToggleFetchArtwork?(sender.state == .on)
-    }
+    @objc private func fetchArtworkToggled(_ sender: NSButton) { onToggleFetchArtwork?(sender.state == .on) }
     @objc private func recentClicked(_ sender: NSButton) {
-        guard sender.tag >= 0, sender.tag < recentSources.count else { return }
-        onOpenRecent?(recentSources[sender.tag])
+        guard sender.tag >= 0, sender.tag < store.recentSources.count else { return }
+        onOpenRecent?(store.recentSources[sender.tag])
     }
 
     /// Shared drop validation so tests can exercise it without a drag session.
@@ -444,31 +223,21 @@ final class WelcomeView: NSView {
         guard let url = urls.first else { return false }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            setState(.error("That item could not be found. Choose an Apple Music export folder or a dashboard .json snapshot."))
-            return false
+            setState(.error("That item could not be found. Choose an Apple Music export folder or a dashboard .json snapshot.")); return false
         }
-        if isDirectory.boolValue {
-            onDropExportFolder?(url)
-            return true
-        }
-        if url.pathExtension.lowercased() == "json" {
-            onDropSnapshot?(url)
-            return true
-        }
+        if isDirectory.boolValue { onDropExportFolder?(url); return true }
+        if url.pathExtension.lowercased() == "json" { onDropSnapshot?(url); return true }
         setState(.error("That file isn't an Apple Music export folder or a dashboard .json snapshot. Drop a folder or a .json file to continue."))
         return false
     }
 
     private func droppedFileURLs(from sender: any NSDraggingInfo) -> [URL] {
-        let pasteboard = sender.draggingPasteboard
         let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
-        let objects = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL]
-        return objects ?? []
+        return sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let urls = droppedFileURLs(from: sender)
-        guard let url = urls.first else { return [] }
+        guard let url = droppedFileURLs(from: sender).first else { return [] }
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
         let acceptable = exists && (isDirectory.boolValue || url.pathExtension.lowercased() == "json")
@@ -476,17 +245,9 @@ final class WelcomeView: NSView {
         return acceptable ? .copy : []
     }
 
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        draggingEntered(sender)
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        dropZone.isHighlighted = false
-    }
-
-    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        true
-    }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { dropZone.isHighlighted = false }
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { true }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         dropZone.isHighlighted = false
@@ -494,29 +255,106 @@ final class WelcomeView: NSView {
     }
 }
 
-@MainActor
-final class WelcomeDropZoneView: NSView {
-    var isHighlighted = false {
-        didSet { applyAppearance() }
-    }
+@MainActor final class WelcomeDropZoneView: NSView {
+    var isHighlighted = false { didSet { applyAppearance() } }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.cornerCurve = .continuous
+        wantsLayer = true; layer?.cornerRadius = 14; layer?.cornerCurve = .continuous
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func applyAppearance() {
         wantsLayer = true
-        let borderColor = isHighlighted ? Theme.raspberry : Theme.border
-        let backgroundColor = isHighlighted ? Theme.raspberryTint : Theme.surface
-        layer?.borderColor = borderColor.cgColor
-        layer?.backgroundColor = backgroundColor.cgColor
+        layer?.borderColor = (isHighlighted ? Theme.raspberry : Theme.border).cgColor
+        layer?.backgroundColor = (isHighlighted ? Theme.raspberryTint : Theme.surface).cgColor
         layer?.borderWidth = isHighlighted ? 2 : 1.5
+    }
+}
+
+// MARK: - SwiftUI content
+@MainActor private struct WelcomeAppKitView<V: NSView>: NSViewRepresentable {
+    let view: V
+    func makeNSView(context: Context) -> V { view }
+    func updateNSView(_ nsView: V, context: Context) {}
+}
+@MainActor private struct WelcomeWrappingLabel: NSViewRepresentable {
+    let label: NSTextField
+    func makeNSView(context: Context) -> NSTextField { label }
+    func updateNSView(_ nsView: NSTextField, context: Context) { nsView.needsLayout = true }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let rect = nsView.attributedStringValue.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
+        return CGSize(width: width, height: ceil(rect.height))
+    }
+}
+@MainActor private extension View {
+    func welcomeFont(_ size: CGFloat, _ weight: Font.Weight = .regular, color: NSColor) -> some View {
+        font(.system(size: size, weight: weight)).foregroundStyle(Color(nsColor: color))
+    }
+}
+@MainActor private struct WelcomeRootView: View {
+    @ObservedObject var store: WelcomeStore
+    unowned let owner: WelcomeView
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 10) {
+                WelcomeAppKitView(view: owner.brandBadge).frame(width: 28, height: 28)
+                Text("LISTENING HISTORY").welcomeFont(11, .semibold, color: Theme.raspberryDeep)
+            }
+            WelcomeAppKitView(view: owner.titleLabel)
+            Text("A private listening observatory for your own Apple Music history. Explore time, artists, eras, and discovery — all computed on this Mac.")
+                .welcomeFont(14.5, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            Text("Private by design  ·  Local-only analysis  ·  No listening data is bundled")
+                .welcomeFont(11.5, .medium, color: Theme.textTertiary).padding(.bottom, 7)
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(spacing: 6) {
+                    Text("Drop an Apple Music export folder or dashboard.json here").welcomeFont(14, .semibold, color: Theme.textPrimary)
+                    Text("Everything is analyzed offline on this Mac. Nothing leaves your computer.").welcomeFont(12, color: Theme.textSecondary)
+                }
+                .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.vertical, 16)
+                .frame(maxWidth: .infinity, minHeight: 104)
+                .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
+                HStack(spacing: 10) {
+                    WelcomeAppKitView(view: owner.importButton).fixedSize()
+                    WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
+                    if store.showsUseExistingLocal { WelcomeAppKitView(view: owner.existingLocalButton).fixedSize() }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    WelcomeAppKitView(view: owner.fetchArtworkCheckbox).fixedSize()
+                    WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.bottom, 3)
+            if case .working(let message) = store.state, !message.isEmpty {
+                Text(message).welcomeFont(12, .medium, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if case .error(let message) = store.state, !message.isEmpty {
+                WelcomeWrappingLabel(label: owner.errorLabel).padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WelcomeAppKitView(view: owner.errorBox).frame(maxWidth: .infinity, maxHeight: .infinity))
+            }
+            Text("Recent sources").welcomeFont(12, .semibold, color: Theme.textSecondary)
+            if store.recentSources.isEmpty {
+                Text("No recent sources yet.").welcomeFont(12, color: Theme.textTertiary)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(store.recentSources.enumerated()), id: \.offset) { _, source in
+                        Button { owner.onOpenRecent?(source) } label: {
+                            Text("\(source.displayName)   —   \(source.detail)").welcomeFont(12.5, .medium, color: Theme.raspberryDeep)
+                                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).help(source.path).accessibilityLabel("Open recent \(source.displayName)")
+                    }
+                }
+            }
+            Text("No account. Analysis runs offline; optional Apple artwork lookup applies only to displayed items.")
+                .welcomeFont(11.5, color: Theme.textTertiary)
+        }
+        .frame(maxWidth: 720, alignment: .leading)
+        .padding(.horizontal, 36)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .background(Color(nsColor: Theme.canvas))
     }
 }
