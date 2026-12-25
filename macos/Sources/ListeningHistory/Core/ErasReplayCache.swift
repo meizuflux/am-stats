@@ -48,10 +48,8 @@ final class ErasReplayCache {
         guard let archive = ReplayArchive.load(beside: sourcePath) else {
             return ReplayLoad(archive: nil, insights: [], insightsReadable: false)
         }
-        let insightsReadable = ReplayArchive.insightsFileIsReadable(
-            beside: sourcePath, matchingThrough: archive.through)
-        let insights = insightsReadable ? archive.insights(beside: sourcePath) : []
-        return ReplayLoad(archive: archive, insights: insights, insightsReadable: insightsReadable)
+        let loaded = archive.loadInsights(beside: sourcePath)
+        return ReplayLoad(archive: archive, insights: loaded.insights, insightsReadable: loaded.isReadable)
     }
 
     func cachedErasReport(sourcePath: String?, expectedRecordedMilliseconds: Int64?) -> ListeningErasReport? {
@@ -59,9 +57,13 @@ final class ErasReplayCache {
         return erasByKey[ErasKey(sourcePath: sourcePath, expectedRecordedMilliseconds: expectedRecordedMilliseconds)]
     }
 
-    func cachedReplaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight])? {
+    func cachedReplayLoad(sourcePath: String?) -> ReplayLoad? {
         guard let sourcePath, let cached = replayBySourcePath[sourcePath] else { return nil }
-        return (cached.archive, cached.insights)
+        return ReplayLoad(archive: cached.archive, insights: cached.insights, insightsReadable: true)
+    }
+    func cachedReplaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight])? {
+        guard let load = cachedReplayLoad(sourcePath: sourcePath) else { return nil }
+        return (load.archive, load.insights)
     }
     func erasReport(sourcePath: String?, expectedRecordedMilliseconds: Int64?) -> ListeningErasReport? {
         guard let sourcePath else { return nil }
@@ -99,20 +101,27 @@ final class ErasReplayCache {
         return report
     }
 
-    func replaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight]) {
-        guard let sourcePath else { return (nil, []) }
-        if let cached = replayBySourcePath[sourcePath] {
-            return (cached.archive, cached.insights)
+    func replayLoad(sourcePath: String?) -> ReplayLoad {
+        guard let sourcePath else {
+            return ReplayLoad(archive: nil, insights: [], insightsReadable: false)
         }
+        if let cached = cachedReplayLoad(sourcePath: sourcePath) { return cached }
         return storeReplayLoad(replayLoader(sourcePath), sourcePath: sourcePath)
     }
 
-    func loadReplaySources(sourcePath: String?) async -> (ReplayArchive?, [ListeningInsight]) {
-        guard let sourcePath else { return (nil, []) }
-        if let cached = replayBySourcePath[sourcePath] {
-            return (cached.archive, cached.insights)
+    func replaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight]) {
+        let load = replayLoad(sourcePath: sourcePath)
+        return (load.archive, load.insights)
+    }
+
+    func loadReplayLoad(sourcePath: String?) async -> ReplayLoad {
+        guard let sourcePath else {
+            return ReplayLoad(archive: nil, insights: [], insightsReadable: false)
         }
-        guard !Task.isCancelled else { return (nil, []) }
+        if let cached = cachedReplayLoad(sourcePath: sourcePath) { return cached }
+        guard !Task.isCancelled else {
+            return ReplayLoad(archive: nil, insights: [], insightsReadable: false)
+        }
         let generation = self.generation
         let pending: InFlight<ReplayLoad>
         if let existing = replayInFlight[sourcePath], existing.generation == generation {
@@ -128,26 +137,30 @@ final class ErasReplayCache {
         if replayInFlight[sourcePath]?.token == pending.token {
             replayInFlight.removeValue(forKey: sourcePath)
         }
-        guard generation == self.generation, !Task.isCancelled else { return (nil, []) }
+        guard generation == self.generation, !Task.isCancelled else {
+            return ReplayLoad(archive: nil, insights: [], insightsReadable: false)
+        }
         return storeReplayLoad(loaded, sourcePath: sourcePath)
     }
 
-    private func storeReplayLoad(_ loaded: ReplayLoad, sourcePath: String)
-        -> (ReplayArchive?, [ListeningInsight]) {
-        if let cached = replayBySourcePath[sourcePath] {
-            return (cached.archive, cached.insights)
-        }
+    func loadReplaySources(sourcePath: String?) async -> (ReplayArchive?, [ListeningInsight]) {
+        let load = await loadReplayLoad(sourcePath: sourcePath)
+        return (load.archive, load.insights)
+    }
+
+    private func storeReplayLoad(_ loaded: ReplayLoad, sourcePath: String) -> ReplayLoad {
+        if let cached = cachedReplayLoad(sourcePath: sourcePath) { return cached }
         guard let archive = loaded.archive else {
             replayBySourcePath.removeValue(forKey: sourcePath)
-            return (nil, [])
+            return ReplayLoad(archive: nil, insights: [], insightsReadable: false)
         }
         guard loaded.insightsReadable else {
             // Failed insights reads are never cached or paired with older insights.
             replayBySourcePath.removeValue(forKey: sourcePath)
-            return (archive, [])
+            return ReplayLoad(archive: archive, insights: [], insightsReadable: false)
         }
         replayBySourcePath[sourcePath] = ReplayEntry(archive: archive, insights: loaded.insights)
-        return (archive, loaded.insights)
+        return ReplayLoad(archive: archive, insights: loaded.insights, insightsReadable: true)
     }
 
     func invalidate() {

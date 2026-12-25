@@ -30,6 +30,9 @@ final class DashboardSectionLoader {
     func cachedErasReport(sourcePath: String?, expectedRecordedMilliseconds: Int64?) -> ListeningErasReport? {
         erasReplayCache.cachedErasReport(sourcePath: sourcePath, expectedRecordedMilliseconds: expectedRecordedMilliseconds)
     }
+    func cachedReplayLoad(sourcePath: String?) -> ErasReplayCache.ReplayLoad? {
+        erasReplayCache.cachedReplayLoad(sourcePath: sourcePath)
+    }
     func cachedReplaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight])? {
         erasReplayCache.cachedReplaySources(sourcePath: sourcePath)
     }
@@ -51,10 +54,16 @@ final class DashboardSectionLoader {
         )
     }
 
+    func replayLoad(sourcePath: String?) -> ErasReplayCache.ReplayLoad {
+        erasReplayCache.replayLoad(sourcePath: sourcePath)
+    }
     func replaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight]) {
         erasReplayCache.replaySources(sourcePath: sourcePath)
     }
 
+    func loadReplayLoad(sourcePath: String?) async -> ErasReplayCache.ReplayLoad {
+        await erasReplayCache.loadReplayLoad(sourcePath: sourcePath)
+    }
     func loadReplaySources(sourcePath: String?) async -> (ReplayArchive?, [ListeningInsight]) {
         await erasReplayCache.loadReplaySources(sourcePath: sourcePath)
     }

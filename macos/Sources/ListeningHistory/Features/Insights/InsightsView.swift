@@ -62,7 +62,7 @@ final class InsightsView: NSView {
     private var stripTopConstraint: NSLayoutConstraint?
     private var stripBottomConstraint: NSLayoutConstraint?
 
-    init(archive: ReplayArchive?, insights: [ListeningInsight], sourcePath: String?) {
+    init(archive: ReplayArchive?, insights: [ListeningInsight], sourcePath: String?, insightsReadable: Bool? = nil) {
         self.archive = archive
         self.allInsights = insights
         self.sourcePath = sourcePath
@@ -81,9 +81,11 @@ final class InsightsView: NSView {
                     message = "Generate the Replay archive and ranked insights beside dashboard.json. Run this from the repository root:"
                 }
             } else {
-                if let archive,
+                let readable = insightsReadable
+                    ?? archive.map { $0.loadInsights(beside: sourcePath).isReadable } ?? false
+                if archive != nil,
                    HandoffContract.siblingExists("insights.json", beside: sourcePath),
-                   !ReplayArchive.insightsFileIsReadable(beside: sourcePath, matchingThrough: archive.through) {
+                   !readable {
                     title = "Ranked insights unavailable"
                     message = "insights.json beside dashboard.json could not be read or has no matching entries. Rebuild the archive and insights from the repository root:"
                 } else {

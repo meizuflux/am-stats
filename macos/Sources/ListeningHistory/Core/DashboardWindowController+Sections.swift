@@ -349,9 +349,14 @@ extension DashboardWindowController {
         pin(view, to: host); erasView = needsRetry ? nil : view
         applyPendingSectionFocus(to: view.timeline, section: .eras)
     }
-    private func mountInsightsView(_ archive: ReplayArchive?, insights: [ListeningInsight], needsRetry: Bool, host: NSView) {
+    private func mountInsightsView(_ load: ErasReplayCache.ReplayLoad, needsRetry: Bool, host: NSView) {
         for view in host.subviews { view.removeFromSuperview() }
-        let view = InsightsView(archive: archive, insights: insights, sourcePath: store.sourcePath)
+        let view = InsightsView(
+            archive: load.archive,
+            insights: load.insights,
+            sourcePath: store.sourcePath,
+            insightsReadable: load.insightsReadable
+        )
         view.onOpenReplay = { [weak self] key in self?.openReplay(period: key) }
         pin(view, to: host); insightsView = view; insightsNeedsRetry = needsRetry
     }
@@ -424,24 +429,29 @@ extension DashboardWindowController {
         if let existing = insightsView, existing.superview === host, !insightsNeedsRetry { return }
         if !usesSynchronousStatisticsCapture {
             let sourcePath = store.sourcePath
-            if let cached = sectionLoader.cachedReplaySources(sourcePath: sourcePath) {
-                cancelSectionLoads(); mountInsightsView(cached.0, insights: cached.1, needsRetry: false, host: host); return
+            if let cached = sectionLoader.cachedReplayLoad(sourcePath: sourcePath) {
+                cancelSectionLoads(); mountInsightsView(cached, needsRetry: false, host: host); return
             }
             guard sectionLoadTasks[.insights] == nil else { return }
             insightsView = nil; insightsNeedsRetry = false
             startSectionLoad(.insights, host: host, title: "Loading Insights…", sourcePath: sourcePath, fetch: { [loader = sectionLoader] in
-                await loader.loadReplaySources(sourcePath: sourcePath)
+                await loader.loadReplayLoad(sourcePath: sourcePath)
             }, mount: { [weak self] result in
                 guard let self else { return }
-                let full = self.sectionLoader.cachedReplaySources(sourcePath: sourcePath) != nil
-                self.mountInsightsView(result.0, insights: result.1, needsRetry: !full, host: host)
+                let full = self.sectionLoader.cachedReplayLoad(sourcePath: sourcePath) != nil
+                self.mountInsightsView(result, needsRetry: !full, host: host)
             })
             return
         }
         cancelSectionLoads(); insightsNeedsRetry = false
         for view in host.subviews { view.removeFromSuperview() }
-        let (archive, insights) = replaySources()
-        let view = InsightsView(archive: archive, insights: insights, sourcePath: store.sourcePath)
+        let load = sectionLoader.replayLoad(sourcePath: store.sourcePath)
+        let view = InsightsView(
+            archive: load.archive,
+            insights: load.insights,
+            sourcePath: store.sourcePath,
+            insightsReadable: load.insightsReadable
+        )
         view.onOpenReplay = { [weak self] key in
             self?.openReplay(period: key)
         }
