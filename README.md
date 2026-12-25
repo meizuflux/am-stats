@@ -103,8 +103,12 @@ active. `just verify` resolves the active generation, or the legacy flat snapsho
   the local media fallback. Reopen the dashboard after updating the artwork cache.
   Song Explorer, Discovery and daily song rows show local covers when matched.
   The app prefers catalog IDs, then tries title and artist or album and artist.
-  A colored monogram means no matching cover loaded. The app never fetches
-  artwork while browsing.
+  A colored monogram means no matching cover loaded.
+- **Fetch missing artwork from Apple** is on by default. While browsing,
+  displayed items without local covers can send their numeric Apple Music
+  catalog IDs to itunes.apple.com and download covers from mzstatic.com.
+  These requests can reveal listening interests. For offline browsing, turn
+  this option off in **Settings → Privacy**.
 - `just artwork-fetch` is a separate, explicit opt-in fallback that sends numeric catalog
   IDs to Apple's iTunes Lookup service and downloads artwork. It can reveal listening
   interests; only use it if you accept that tradeoff and local artwork is insufficient.
