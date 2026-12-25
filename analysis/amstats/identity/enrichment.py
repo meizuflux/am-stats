@@ -1099,188 +1099,294 @@ def _build_library_ta_to_catalog_ids(tracks: list[dict[str, Any]]) -> dict[tuple
     return dict(mapping)
 
 
-def run_enrichment(
-    input_path: str | os.PathLike[str],
-    *,
-    cache_path: str | os.PathLike[str] = DEFAULT_CACHE_PATH,
-    storefront: str = DEFAULT_STOREFRONT,
-    enable_network: bool = False,
-    provider: str = "apple-music",
-    include_date_hour_dur: bool = False,
-    batch_size: int = DEFAULT_BATCH_SIZE,
-    max_batches: int | None = None,
-    duration_tolerance_ms: int = DEFAULT_DURATION_TOLERANCE_MS,
-    window_days: int = DEFAULT_WINDOW_DAYS,
-    apple_client: AppleMusicCatalogClient | None = None,
-    on_eligible_ids: Callable[[list[str]], None] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Build a separate enriched overlay payload plus aggregate-only report.
+@dataclass
+class _EnrichmentInputs:
+    activity_dir: Path
+    base_index: Any
+    lib_ta_ids: dict[tuple[str, str], set[str]]
+    daily_index: DailyTrackIndex
+    cache: EnrichmentCache
 
-    Never modifies input files or analysis/local/dashboard.json.
-    """
-    sf = storefront.strip().lower()
-    if not is_valid_storefront(sf):
-        raise EnrichmentError("Storefront must be a 2-letter lowercase ISO code")
 
+@dataclass(frozen=True)
+class _ActivityColumns:
+    i_et: int
+    i_mt: int
+    i_dur: int
+    i_mdur: int | None
+    i_song: int
+    i_album: int
+    i_start: int
+    i_off: int
+    i_item: int | None
+
+
+def _load_enrichment_inputs(
+    input_path: str | os.PathLike[str], cache_path: str | os.PathLike[str]
+) -> _EnrichmentInputs:
     activity_dir = library.locate_activity_dir(input_path)
     tracks = library.load_json_zip(activity_dir / library.TRACKS_ZIP)
     base_index = library.build_track_index(tracks)
     lib_ta_ids = _build_library_ta_to_catalog_ids(tracks)
-
     daily_csv = activity_dir / library.DAILY_TRACKS_CSV
     daily_index = build_daily_track_id_index(daily_csv)
-
     cache = EnrichmentCache(cache_path)
     cache.load()
+    return _EnrichmentInputs(
+        activity_dir=activity_dir,
+        base_index=base_index,
+        lib_ta_ids=lib_ta_ids,
+        daily_index=daily_index,
+        cache=cache,
+    )
 
-    # Pass 1: stream Play Activity once to discover eligible catalog IDs & endDate.
-    csv_path = activity_dir / library.PLAY_ACTIVITY_CSV
-    events_cache_rows: list[tuple[str, str, str, int, str | None, str | None, str, str, int | None, DailyTrackLink | None, str]] = []
-    # Tuple: (date_iso, export_match_state, export_genre_state, dur_ms, base_artist, base_genre, song, album, media_ms, link, link_reason)
 
-    total_events = 0
-    total_ms = 0
-    baseline_unk_artist_events = 0
-    baseline_unk_artist_ms = 0
-    baseline_unk_genre_events = 0
-    baseline_unk_genre_ms = 0
-    eligible_ids_all: set[str] = set()
-    eligible_ids_by_method: dict[str, set[str]] = defaultdict(set)
-    ambiguous_with_lib_ids_events = 0
-    ambiguous_with_lib_ids_ms = 0
+def _parse_activity_columns(header: list[str]) -> _ActivityColumns:
+    ci = {name: idx for idx, name in enumerate(header)}
+    missing = [name for name in dashboard.REQUIRED_COLUMNS if name not in ci]
+    if missing:
+        raise EnrichmentError("Missing required CSV column(s): " + ", ".join(missing))
+    return _ActivityColumns(
+        i_et=ci["Event Type"],
+        i_mt=ci["Media Type"],
+        i_dur=ci["Play Duration Milliseconds"],
+        i_mdur=ci.get("Media Duration In Milliseconds"),
+        i_song=ci["Song Name"],
+        i_album=ci["Album Name"],
+        i_start=ci["Event Start Timestamp"],
+        i_off=ci["UTC Offset In Seconds"],
+        i_item=ci.get("Item Type"),
+    )
+
+
+def _row_cell(row: list[str], idx: int | None) -> str:
+    if idx is None or idx >= len(row):
+        return ""
+    return row[idx]
+
+
+def _classify_baseline_match(
+    base_index: Any, song: str, album: str
+) -> tuple[str, str, str | None, str | None, str, str]:
+    status, match_reason, artist_key, genre_key = library.classify_match(
+        song, album, base_index
+    )
+    if status == "unique":
+        base_artist = dashboard._display_or_none(
+            base_index, "artist_display", artist_key
+        )
+        base_genre = dashboard._display_or_none(
+            base_index, "genre_display", genre_key
+        )
+    else:
+        base_artist = None
+        base_genre = None
+    export_match_state, export_genre_state = classify_export_states(
+        status, match_reason, base_genre
+    )
+    return (
+        status,
+        match_reason,
+        base_artist,
+        base_genre,
+        export_match_state,
+        export_genre_state,
+    )
+
+
+def _parse_event_utc_datetime(ts_raw: str) -> dt.datetime:
+    norm_ts = ts_raw[:-1] + "+00:00" if ts_raw.endswith(("Z", "z")) else ts_raw
+    return dt.datetime.fromisoformat(norm_ts).astimezone(dt.timezone.utc)
+
+
+@dataclass
+class _DiscoveryAccumulator:
+    events_cache_rows: list[
+        tuple[
+            str,
+            str,
+            str,
+            int,
+            str | None,
+            str | None,
+            str,
+            str,
+            int | None,
+            DailyTrackLink | None,
+            str,
+        ]
+    ] = field(default_factory=list)
+    total_events: int = 0
+    total_ms: int = 0
+    baseline_unk_artist_events: int = 0
+    baseline_unk_artist_ms: int = 0
+    baseline_unk_genre_events: int = 0
+    baseline_unk_genre_ms: int = 0
+    eligible_ids_all: set[str] = field(default_factory=set)
+    eligible_ids_by_method: dict[str, set[str]] = field(
+        default_factory=lambda: defaultdict(set)
+    )
+    ambiguous_with_lib_ids_events: int = 0
+    ambiguous_with_lib_ids_ms: int = 0
     end_date_iso: str | None = None
 
+
+def _discover_event_row(
+    acc: _DiscoveryAccumulator,
+    row: list[str],
+    columns: _ActivityColumns,
+    *,
+    base_index: Any,
+    lib_ta_ids: dict[tuple[str, str], set[str]],
+    daily_index: DailyTrackIndex,
+    include_date_hour_dur: bool,
+) -> None:
+    if library.clean_display(_row_cell(row, columns.i_et)) != "PLAY_END":
+        return
+    if library.clean_display(_row_cell(row, columns.i_mt)) != "AUDIO":
+        return
+    dur_ms, _ = library.parse_duration_ms(_row_cell(row, columns.i_dur))
+    if dur_ms is None:
+        return
+    local_dt, _ = dashboard.parse_local_event_start(
+        _row_cell(row, columns.i_start), _row_cell(row, columns.i_off)
+    )
+    if local_dt is None:
+        return
+
+    date_iso = local_dt.date().isoformat()
+    if acc.end_date_iso is None or date_iso > acc.end_date_iso:
+        acc.end_date_iso = date_iso
+
+    acc.total_events += 1
+    acc.total_ms += dur_ms
+
+    song = library.clean_display(_row_cell(row, columns.i_song))
+    album = library.clean_display(_row_cell(row, columns.i_album))
+    (
+        status,
+        match_reason,
+        base_artist,
+        base_genre,
+        export_match_state,
+        export_genre_state,
+    ) = _classify_baseline_match(base_index, song, album)
+
+    if base_artist is None:
+        acc.baseline_unk_artist_events += 1
+        acc.baseline_unk_artist_ms += dur_ms
+    if base_genre is None:
+        acc.baseline_unk_genre_events += 1
+        acc.baseline_unk_genre_ms += dur_ms
+
+    # Only unattributed rows are eligible for enrichment.
+    if base_artist is not None and base_genre is not None:
+        acc.events_cache_rows.append(
+            (
+                date_iso,
+                export_match_state,
+                export_genre_state,
+                dur_ms,
+                base_artist,
+                base_genre,
+                song,
+                album,
+                None,
+                None,
+                "baseline_complete",
+            )
+        )
+        return
+
+    sn = library.normalize_text(song)
+    an = library.normalize_text(album)
+    if status == "ambiguous" and lib_ta_ids.get((sn, an)):
+        acc.ambiguous_with_lib_ids_events += 1
+        acc.ambiguous_with_lib_ids_ms += dur_ms
+
+    ts_raw = _row_cell(row, columns.i_start).strip()
+    utc_dt = _parse_event_utc_datetime(ts_raw)
+    item_type = library.clean_display(_row_cell(row, columns.i_item))
+    media_ms, _ = library.parse_duration_ms(_row_cell(row, columns.i_mdur))
+
+    link, link_reason = link_event_to_catalog_id(
+        utc_date=utc_dt.date().isoformat(),
+        utc_hour=utc_dt.hour,
+        song_name=song,
+        duration_ms=dur_ms,
+        item_type=item_type,
+        daily_index=daily_index,
+        include_date_hour_dur=include_date_hour_dur,
+    )
+    if link is not None:
+        acc.eligible_ids_all.add(link.catalog_id)
+        acc.eligible_ids_by_method[link.link_method].add(link.catalog_id)
+
+    acc.events_cache_rows.append(
+        (
+            date_iso,
+            export_match_state,
+            export_genre_state,
+            dur_ms,
+            base_artist,
+            base_genre,
+            song,
+            album,
+            media_ms,
+            link,
+            link_reason,
+        )
+    )
+
+
+def _discover_events(
+    activity_dir: Path,
+    *,
+    base_index: Any,
+    lib_ta_ids: dict[tuple[str, str], set[str]],
+    daily_index: DailyTrackIndex,
+    include_date_hour_dur: bool,
+) -> _DiscoveryAccumulator:
+    # Pass 1: stream Play Activity once to discover eligible catalog IDs & endDate.
+    acc = _DiscoveryAccumulator()
+    csv_path = activity_dir / library.PLAY_ACTIVITY_CSV
     with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.reader(handle)
         header = next(reader)
-        ci = {name: idx for idx, name in enumerate(header)}
-        missing = [name for name in dashboard.REQUIRED_COLUMNS if name not in ci]
-        if missing:
-            raise EnrichmentError("Missing required CSV column(s): " + ", ".join(missing))
-
-        i_et = ci["Event Type"]
-        i_mt = ci["Media Type"]
-        i_dur = ci["Play Duration Milliseconds"]
-        i_mdur = ci.get("Media Duration In Milliseconds")
-        i_song = ci["Song Name"]
-        i_album = ci["Album Name"]
-        i_start = ci["Event Start Timestamp"]
-        i_off = ci["UTC Offset In Seconds"]
-        i_item = ci.get("Item Type")
-
+        columns = _parse_activity_columns(header)
         for row in reader:
-            if library.clean_display(row[i_et] if i_et < len(row) else "") != "PLAY_END":
-                continue
-            if library.clean_display(row[i_mt] if i_mt < len(row) else "") != "AUDIO":
-                continue
-            dur_ms, _ = library.parse_duration_ms(row[i_dur] if i_dur < len(row) else "")
-            if dur_ms is None:
-                continue
-            local_dt, _ = dashboard.parse_local_event_start(
-                row[i_start] if i_start < len(row) else "",
-                row[i_off] if i_off < len(row) else "",
-            )
-            if local_dt is None:
-                continue
-
-            date_iso = local_dt.date().isoformat()
-            if end_date_iso is None or date_iso > end_date_iso:
-                end_date_iso = date_iso
-
-            total_events += 1
-            total_ms += dur_ms
-
-            song = library.clean_display(row[i_song] if i_song < len(row) else "")
-            album = library.clean_display(row[i_album] if i_album < len(row) else "")
-            status, match_reason, artist_key, genre_key = library.classify_match(song, album, base_index)
-            if status == "unique":
-                base_artist = dashboard._display_or_none(base_index, "artist_display", artist_key)
-                base_genre = dashboard._display_or_none(base_index, "genre_display", genre_key)
-            else:
-                base_artist = None
-                base_genre = None
-            export_match_state, export_genre_state = classify_export_states(
-                status, match_reason, base_genre
-            )
-
-            if base_artist is None:
-                baseline_unk_artist_events += 1
-                baseline_unk_artist_ms += dur_ms
-            if base_genre is None:
-                baseline_unk_genre_events += 1
-                baseline_unk_genre_ms += dur_ms
-
-            # Only unattributed rows are eligible for enrichment.
-            if base_artist is not None and base_genre is not None:
-                events_cache_rows.append(
-                    (
-                        date_iso,
-                        export_match_state,
-                        export_genre_state,
-                        dur_ms,
-                        base_artist,
-                        base_genre,
-                        song,
-                        album,
-                        None,
-                        None,
-                        "baseline_complete",
-                    )
-                )
-                continue
-
-            sn = library.normalize_text(song)
-            an = library.normalize_text(album)
-            if status == "ambiguous" and lib_ta_ids.get((sn, an)):
-                ambiguous_with_lib_ids_events += 1
-                ambiguous_with_lib_ids_ms += dur_ms
-
-            ts_raw = (row[i_start] if i_start < len(row) else "").strip()
-            norm_ts = ts_raw[:-1] + "+00:00" if ts_raw.endswith(("Z", "z")) else ts_raw
-            utc_dt = dt.datetime.fromisoformat(norm_ts).astimezone(dt.timezone.utc)
-            item_type = library.clean_display(row[i_item] if i_item is not None and i_item < len(row) else "")
-            media_ms, _ = library.parse_duration_ms(
-                row[i_mdur] if i_mdur is not None and i_mdur < len(row) else ""
-            )
-
-            link, link_reason = link_event_to_catalog_id(
-                utc_date=utc_dt.date().isoformat(),
-                utc_hour=utc_dt.hour,
-                song_name=song,
-                duration_ms=dur_ms,
-                item_type=item_type,
+            _discover_event_row(
+                acc,
+                row,
+                columns,
+                base_index=base_index,
+                lib_ta_ids=lib_ta_ids,
                 daily_index=daily_index,
                 include_date_hour_dur=include_date_hour_dur,
             )
-            if link is not None:
-                eligible_ids_all.add(link.catalog_id)
-                eligible_ids_by_method[link.link_method].add(link.catalog_id)
+    return acc
 
-            events_cache_rows.append(
-                (
-                    date_iso,
-                    export_match_state,
-                    export_genre_state,
-                    dur_ms,
-                    base_artist,
-                    base_genre,
-                    song,
-                    album,
-                    media_ms,
-                    link,
-                    link_reason,
-                )
-            )
 
+def _resolve_window_start(end_date_iso: str | None, window_days: int) -> str:
     if end_date_iso is None:
-        raise EnrichmentError("No included AUDIO PLAY_END rows with valid local date")
-
+        raise EnrichmentError(
+            "No included AUDIO PLAY_END rows with valid local date"
+        )
     end_date = dt.date.fromisoformat(end_date_iso)
-    window_start_iso = (end_date - dt.timedelta(days=max(1, window_days) - 1)).isoformat()
+    return (end_date - dt.timedelta(days=max(1, window_days) - 1)).isoformat()
 
-    if on_eligible_ids is not None:
-        on_eligible_ids(sorted(eligible_ids_all))
 
+def _run_optional_catalog_fetch(
+    *,
+    enable_network: bool,
+    provider: str,
+    sf: str,
+    apple_client: AppleMusicCatalogClient | None,
+    batch_size: int,
+    max_batches: int | None,
+    eligible_ids_all: set[str],
+    cache: EnrichmentCache,
+) -> tuple[dict[str, int], set[str], str]:
     # Optional live Apple Music fetch (strictly gated by enable_network=True).
     fetch_counts: dict[str, int] = {}
     live_fetched_ids: set[str] = set()
@@ -1299,71 +1405,322 @@ def run_enrichment(
             raise EnrichmentError(
                 f"Live network mode for provider '{provider}' is not enabled in batch pipeline; use explicit client adapter"
             )
+    return fetch_counts, live_fetched_ids, mode
 
-    # Pass 2: build separate overlay rows + aggregate coverage comparison.
-    grouped_rows: dict[tuple[Any, ...], int] = defaultdict(int)
-    overlay_status_events: Counter[str] = Counter()
-    overlay_status_ms: Counter[str] = Counter()
-    link_method_events: Counter[str] = Counter()
-    link_method_ms: Counter[str] = Counter()
-    rejection_events: Counter[str] = Counter()
-    rejection_ms: Counter[str] = Counter()
 
-    export_match_ev: Counter[str] = Counter()
-    export_match_ms: Counter[str] = Counter()
-    export_genre_ev: Counter[str] = Counter()
-    export_genre_ms: Counter[str] = Counter()
-    cat_lookup_ev: Counter[str] = Counter()
-    cat_lookup_ms: Counter[str] = Counter()
-    cat_genre_ev: Counter[str] = Counter()
-    cat_genre_ms: Counter[str] = Counter()
-    cat_source_ev: Counter[str] = Counter()
-    cat_source_ms: Counter[str] = Counter()
-    cross_tab_ev: Counter[str] = Counter()
-    cross_tab_ms: Counter[str] = Counter()
+@dataclass
+class _OverlayAccumulator:
+    grouped_rows: dict[tuple[Any, ...], int] = field(
+        default_factory=lambda: defaultdict(int)
+    )
+    overlay_status_events: Counter[str] = field(default_factory=Counter)
+    overlay_status_ms: Counter[str] = field(default_factory=Counter)
+    link_method_events: Counter[str] = field(default_factory=Counter)
+    link_method_ms: Counter[str] = field(default_factory=Counter)
+    rejection_events: Counter[str] = field(default_factory=Counter)
+    rejection_ms: Counter[str] = field(default_factory=Counter)
 
-    w30_export_match_ev: Counter[str] = Counter()
-    w30_export_match_ms: Counter[str] = Counter()
-    w30_export_genre_ev: Counter[str] = Counter()
-    w30_export_genre_ms: Counter[str] = Counter()
-    w30_cat_lookup_ev: Counter[str] = Counter()
-    w30_cat_lookup_ms: Counter[str] = Counter()
-    w30_cat_genre_ev: Counter[str] = Counter()
-    w30_cat_genre_ms: Counter[str] = Counter()
-    w30_cat_source_ev: Counter[str] = Counter()
-    w30_cat_source_ms: Counter[str] = Counter()
+    export_match_ev: Counter[str] = field(default_factory=Counter)
+    export_match_ms: Counter[str] = field(default_factory=Counter)
+    export_genre_ev: Counter[str] = field(default_factory=Counter)
+    export_genre_ms: Counter[str] = field(default_factory=Counter)
+    cat_lookup_ev: Counter[str] = field(default_factory=Counter)
+    cat_lookup_ms: Counter[str] = field(default_factory=Counter)
+    cat_genre_ev: Counter[str] = field(default_factory=Counter)
+    cat_genre_ms: Counter[str] = field(default_factory=Counter)
+    cat_source_ev: Counter[str] = field(default_factory=Counter)
+    cat_source_ms: Counter[str] = field(default_factory=Counter)
+    cross_tab_ev: Counter[str] = field(default_factory=Counter)
+    cross_tab_ms: Counter[str] = field(default_factory=Counter)
 
-    all_cached_ids = 0
-    all_uncached_ids = 0
-    for cid in eligible_ids_all:
-        if cache.get(cache.make_key("apple-music", sf, cid)) is not None:
-            all_cached_ids += 1
-        else:
-            all_uncached_ids += 1
+    w30_export_match_ev: Counter[str] = field(default_factory=Counter)
+    w30_export_match_ms: Counter[str] = field(default_factory=Counter)
+    w30_export_genre_ev: Counter[str] = field(default_factory=Counter)
+    w30_export_genre_ms: Counter[str] = field(default_factory=Counter)
+    w30_cat_lookup_ev: Counter[str] = field(default_factory=Counter)
+    w30_cat_lookup_ms: Counter[str] = field(default_factory=Counter)
+    w30_cat_genre_ev: Counter[str] = field(default_factory=Counter)
+    w30_cat_genre_ms: Counter[str] = field(default_factory=Counter)
+    w30_cat_source_ev: Counter[str] = field(default_factory=Counter)
+    w30_cat_source_ms: Counter[str] = field(default_factory=Counter)
 
-    # Reset cache read counters for clean pass-2 reporting.
-    eligible_ids_30d: set[str] = set()
-    w30_total_events = 0
-    w30_total_ms = 0
-    w30_base_unk_art_ev = 0
-    w30_base_unk_art_ms = 0
-    w30_base_unk_gen_ev = 0
-    w30_base_unk_gen_ms = 0
-    w30_enr_unk_art_ev = 0
-    w30_enr_unk_art_ms = 0
-    w30_enr_unk_gen_ev = 0
-    w30_enr_unk_gen_ms = 0
-    w30_eligible_ev = 0
-    w30_eligible_ms = 0
+    eligible_ids_30d: set[str] = field(default_factory=set)
+    w30_total_events: int = 0
+    w30_total_ms: int = 0
+    w30_base_unk_artist_events: int = 0
+    w30_base_unk_artist_ms: int = 0
+    w30_base_unk_genre_events: int = 0
+    w30_base_unk_genre_ms: int = 0
+    w30_enr_unk_artist_events: int = 0
+    w30_enr_unk_artist_ms: int = 0
+    w30_enr_unk_genre_events: int = 0
+    w30_enr_unk_genre_ms: int = 0
+    w30_eligible_events: int = 0
+    w30_eligible_ms: int = 0
 
-    all_enr_unk_art_ev = 0
-    all_enr_unk_art_ms = 0
-    all_enr_unk_gen_ev = 0
-    all_enr_unk_gen_ms = 0
-    all_eligible_ev = 0
-    all_eligible_ms = 0
+    all_enr_unk_artist_events: int = 0
+    all_enr_unk_artist_ms: int = 0
+    all_enr_unk_genre_events: int = 0
+    all_enr_unk_genre_ms: int = 0
+    all_eligible_events: int = 0
+    all_eligible_ms: int = 0
 
-    for (
+
+@dataclass
+class _OverlayEventOutcome:
+    enriched_artist: str | None
+    enriched_genre: str | None
+    enr_status: str = "baseline_attributed"
+    apple_lookup_state: str = "not_needed_baseline_complete"
+    apple_genre_state: str = "not_applicable"
+    apple_source: str = "none"
+    prov_provider: str | None = None
+    prov_method: str | None = None
+    prov_catalog_id: str | None = None
+    prov_tier: int | None = None
+    reject_reason: str | None = None
+
+
+def _bump_state(
+    ev: Counter[str], ms: Counter[str], key: str, dur_ms: int
+) -> None:
+    ev[key] += 1
+    ms[key] += dur_ms
+
+
+def _resolve_overlay_event(
+    acc: _OverlayAccumulator,
+    *,
+    in_window: bool,
+    dur_ms: int,
+    base_artist: str | None,
+    base_genre: str | None,
+    link: DailyTrackLink | None,
+    link_reason: str,
+    song: str,
+    media_ms: int | None,
+    cache: EnrichmentCache,
+    sf: str,
+    live_fetched_ids: set[str],
+    duration_tolerance_ms: int,
+) -> _OverlayEventOutcome:
+    outcome = _OverlayEventOutcome(
+        enriched_artist=base_artist,
+        enriched_genre=base_genre,
+    )
+    if base_artist is not None and base_genre is not None:
+        return outcome
+    if link is None:
+        outcome.enr_status = f"unlinked:{link_reason}"
+        outcome.apple_lookup_state = (
+            "no_link_missing_song_name"
+            if link_reason == "missing_song_name"
+            else "no_link_no_daily_id"
+        )
+        return outcome
+
+    acc.all_eligible_events += 1
+    acc.all_eligible_ms += dur_ms
+    acc.link_method_events[link.link_method] += 1
+    acc.link_method_ms[link.link_method] += dur_ms
+    if in_window:
+        acc.w30_eligible_events += 1
+        acc.w30_eligible_ms += dur_ms
+        acc.eligible_ids_30d.add(link.catalog_id)
+
+    cache_entry = cache.get(cache.make_key("apple-music", sf, link.catalog_id))
+    if cache_entry is None:
+        outcome.enr_status = "eligible_uncached"
+        outcome.apple_lookup_state = "unchecked_uncached"
+        return outcome
+    outcome.apple_source = (
+        "live" if link.catalog_id in live_fetched_ids else "cache"
+    )
+    c_status = cache_entry.get("status")
+    if c_status == "not_found":
+        outcome.enr_status = "cache_not_found"
+        outcome.apple_lookup_state = "storefront_miss"
+        return outcome
+    if c_status != "ok":
+        outcome.enr_status = f"cache_{c_status}"
+        outcome.apple_lookup_state = "failed_lookup"
+        return outcome
+    accepted, reject_reason, normalized = validate_catalog_song_response(
+        cache_entry.get("attributes"),
+        local_song=song,
+        local_media_ms=media_ms,
+        expected_artist_norm=link.expected_artist_norm,
+        duration_tolerance_ms=duration_tolerance_ms,
+    )
+    if not accepted or normalized is None:
+        outcome.enr_status = "collision_rejected"
+        outcome.apple_lookup_state = "inconclusive_collision"
+        outcome.reject_reason = reject_reason
+        return outcome
+    outcome.enr_status = "enriched_apple_music"
+    outcome.apple_lookup_state = "returned_record"
+    outcome.apple_genre_state = (
+        "returned_genre"
+        if normalized["genre"] is not None
+        else "returned_no_usable_genre"
+    )
+    if outcome.enriched_artist is None:
+        outcome.enriched_artist = normalized["artistName"]
+    if outcome.enriched_genre is None:
+        outcome.enriched_genre = normalized["genre"]
+    outcome.prov_provider = "apple-music"
+    outcome.prov_method = link.link_method
+    outcome.prov_catalog_id = link.catalog_id
+    outcome.prov_tier = link.tier
+    return outcome
+
+
+def _record_overlay_outcome(
+    acc: _OverlayAccumulator,
+    outcome: _OverlayEventOutcome,
+    *,
+    date_iso: str,
+    export_match_state: str,
+    export_genre_state: str,
+    dur_ms: int,
+    base_artist: str | None,
+    base_genre: str | None,
+    in_window: bool,
+) -> None:
+    if outcome.reject_reason is not None:
+        acc.rejection_events[outcome.reject_reason] += 1
+        acc.rejection_ms[outcome.reject_reason] += dur_ms
+    _bump_state(
+        acc.overlay_status_events,
+        acc.overlay_status_ms,
+        outcome.enr_status,
+        dur_ms,
+    )
+    _bump_state(
+        acc.export_match_ev,
+        acc.export_match_ms,
+        export_match_state,
+        dur_ms,
+    )
+    _bump_state(
+        acc.export_genre_ev,
+        acc.export_genre_ms,
+        export_genre_state,
+        dur_ms,
+    )
+    _bump_state(
+        acc.cat_lookup_ev,
+        acc.cat_lookup_ms,
+        outcome.apple_lookup_state,
+        dur_ms,
+    )
+    _bump_state(
+        acc.cat_genre_ev,
+        acc.cat_genre_ms,
+        outcome.apple_genre_state,
+        dur_ms,
+    )
+    _bump_state(
+        acc.cat_source_ev,
+        acc.cat_source_ms,
+        outcome.apple_source,
+        dur_ms,
+    )
+    ct_key = (
+        f"{export_match_state}|{export_genre_state}|"
+        f"{outcome.apple_lookup_state}|{outcome.apple_genre_state}|"
+        f"{outcome.apple_source}"
+    )
+    _bump_state(acc.cross_tab_ev, acc.cross_tab_ms, ct_key, dur_ms)
+    if in_window:
+        _bump_state(
+            acc.w30_export_match_ev,
+            acc.w30_export_match_ms,
+            export_match_state,
+            dur_ms,
+        )
+        _bump_state(
+            acc.w30_export_genre_ev,
+            acc.w30_export_genre_ms,
+            export_genre_state,
+            dur_ms,
+        )
+        _bump_state(
+            acc.w30_cat_lookup_ev,
+            acc.w30_cat_lookup_ms,
+            outcome.apple_lookup_state,
+            dur_ms,
+        )
+        _bump_state(
+            acc.w30_cat_genre_ev,
+            acc.w30_cat_genre_ms,
+            outcome.apple_genre_state,
+            dur_ms,
+        )
+        _bump_state(
+            acc.w30_cat_source_ev,
+            acc.w30_cat_source_ms,
+            outcome.apple_source,
+            dur_ms,
+        )
+
+    if outcome.enriched_artist is None:
+        acc.all_enr_unk_artist_events += 1
+        acc.all_enr_unk_artist_ms += dur_ms
+        if in_window:
+            acc.w30_enr_unk_artist_events += 1
+            acc.w30_enr_unk_artist_ms += dur_ms
+    if outcome.enriched_genre is None:
+        acc.all_enr_unk_genre_events += 1
+        acc.all_enr_unk_genre_ms += dur_ms
+        if in_window:
+            acc.w30_enr_unk_genre_events += 1
+            acc.w30_enr_unk_genre_ms += dur_ms
+
+    group_key = (
+        date_iso,
+        base_artist,
+        base_genre,
+        outcome.enriched_artist,
+        outcome.enriched_genre,
+        outcome.enr_status,
+        export_match_state,
+        export_genre_state,
+        outcome.apple_lookup_state,
+        outcome.apple_genre_state,
+        outcome.apple_source,
+        outcome.prov_provider,
+        outcome.prov_method,
+        outcome.prov_catalog_id,
+        outcome.prov_tier,
+    )
+    acc.grouped_rows[group_key] += dur_ms
+
+
+def _process_overlay_event(
+    acc: _OverlayAccumulator,
+    event: tuple[
+        str,
+        str,
+        str,
+        int,
+        str | None,
+        str | None,
+        str,
+        str,
+        int | None,
+        DailyTrackLink | None,
+        str,
+    ],
+    *,
+    cache: EnrichmentCache,
+    sf: str,
+    live_fetched_ids: set[str],
+    duration_tolerance_ms: int,
+    window_start_iso: str,
+    end_date_iso: str | None,
+) -> None:
+    (
         date_iso,
         export_match_state,
         export_genre_state,
@@ -1375,150 +1732,63 @@ def run_enrichment(
         media_ms,
         link,
         link_reason,
-    ) in events_cache_rows:
-        in_window = window_start_iso <= date_iso <= end_date_iso
-        if in_window:
-            w30_total_events += 1
-            w30_total_ms += dur_ms
-            if base_artist is None:
-                w30_base_unk_art_ev += 1
-                w30_base_unk_art_ms += dur_ms
-            if base_genre is None:
-                w30_base_unk_gen_ev += 1
-                w30_base_unk_gen_ms += dur_ms
+    ) = event
+    in_window = window_start_iso <= date_iso <= end_date_iso
+    if in_window:
+        acc.w30_total_events += 1
+        acc.w30_total_ms += dur_ms
+        if base_artist is None:
+            acc.w30_base_unk_artist_events += 1
+            acc.w30_base_unk_artist_ms += dur_ms
+        if base_genre is None:
+            acc.w30_base_unk_genre_events += 1
+            acc.w30_base_unk_genre_ms += dur_ms
 
-        enriched_artist = base_artist
-        enriched_genre = base_genre
-        enr_status = "baseline_attributed"
-        apple_lookup_state = "not_needed_baseline_complete"
-        apple_genre_state = "not_applicable"
-        apple_source = "none"
-        prov_provider: str | None = None
-        prov_method: str | None = None
-        prov_catalog_id: str | None = None
-        prov_tier: int | None = None
+    outcome = _resolve_overlay_event(
+        acc,
+        in_window=in_window,
+        dur_ms=dur_ms,
+        base_artist=base_artist,
+        base_genre=base_genre,
+        link=link,
+        link_reason=link_reason,
+        song=song,
+        media_ms=media_ms,
+        cache=cache,
+        sf=sf,
+        live_fetched_ids=live_fetched_ids,
+        duration_tolerance_ms=duration_tolerance_ms,
+    )
+    _record_overlay_outcome(
+        acc,
+        outcome,
+        date_iso=date_iso,
+        export_match_state=export_match_state,
+        export_genre_state=export_genre_state,
+        dur_ms=dur_ms,
+        base_artist=base_artist,
+        base_genre=base_genre,
+        in_window=in_window,
+    )
 
-        if base_artist is None or base_genre is None:
-            if link is None:
-                enr_status = f"unlinked:{link_reason}"
-                apple_lookup_state = (
-                    "no_link_missing_song_name"
-                    if link_reason == "missing_song_name"
-                    else "no_link_no_daily_id"
-                )
-            else:
-                all_eligible_ev += 1
-                all_eligible_ms += dur_ms
-                link_method_events[link.link_method] += 1
-                link_method_ms[link.link_method] += dur_ms
-                if in_window:
-                    w30_eligible_ev += 1
-                    w30_eligible_ms += dur_ms
-                    eligible_ids_30d.add(link.catalog_id)
 
-                cache_entry = cache.get(cache.make_key("apple-music", sf, link.catalog_id))
-                if cache_entry is None:
-                    enr_status = "eligible_uncached"
-                    apple_lookup_state = "unchecked_uncached"
-                else:
-                    apple_source = "live" if link.catalog_id in live_fetched_ids else "cache"
-                    c_status = cache_entry.get("status")
-                    if c_status == "not_found":
-                        enr_status = "cache_not_found"
-                        apple_lookup_state = "storefront_miss"
-                    elif c_status != "ok":
-                        enr_status = f"cache_{c_status}"
-                        apple_lookup_state = "failed_lookup"
-                    else:
-                        accepted, reject_reason, normalized = validate_catalog_song_response(
-                            cache_entry.get("attributes"),
-                            local_song=song,
-                            local_media_ms=media_ms,
-                            expected_artist_norm=link.expected_artist_norm,
-                            duration_tolerance_ms=duration_tolerance_ms,
-                        )
-                        if not accepted or normalized is None:
-                            enr_status = "collision_rejected"
-                            apple_lookup_state = "inconclusive_collision"
-                            rejection_events[reject_reason] += 1
-                            rejection_ms[reject_reason] += dur_ms
-                        else:
-                            enr_status = "enriched_apple_music"
-                            apple_lookup_state = "returned_record"
-                            apple_genre_state = (
-                                "returned_genre"
-                                if normalized["genre"] is not None
-                                else "returned_no_usable_genre"
-                            )
-                            if enriched_artist is None:
-                                enriched_artist = normalized["artistName"]
-                            if enriched_genre is None:
-                                enriched_genre = normalized["genre"]
-                            prov_provider = "apple-music"
-                            prov_method = link.link_method
-                            prov_catalog_id = link.catalog_id
-                            prov_tier = link.tier
+def _count_eligible_cache_status(
+    eligible_ids_all: set[str], cache: EnrichmentCache, sf: str
+) -> tuple[int, int]:
+    all_cached_ids = 0
+    all_uncached_ids = 0
+    for cid in eligible_ids_all:
+        if cache.get(cache.make_key("apple-music", sf, cid)) is not None:
+            all_cached_ids += 1
+        else:
+            all_uncached_ids += 1
+    return all_cached_ids, all_uncached_ids
 
-        overlay_status_events[enr_status] += 1
-        overlay_status_ms[enr_status] += dur_ms
-        export_match_ev[export_match_state] += 1
-        export_match_ms[export_match_state] += dur_ms
-        export_genre_ev[export_genre_state] += 1
-        export_genre_ms[export_genre_state] += dur_ms
-        cat_lookup_ev[apple_lookup_state] += 1
-        cat_lookup_ms[apple_lookup_state] += dur_ms
-        cat_genre_ev[apple_genre_state] += 1
-        cat_genre_ms[apple_genre_state] += dur_ms
-        cat_source_ev[apple_source] += 1
-        cat_source_ms[apple_source] += dur_ms
-        ct_key = f"{export_match_state}|{export_genre_state}|{apple_lookup_state}|{apple_genre_state}|{apple_source}"
-        cross_tab_ev[ct_key] += 1
-        cross_tab_ms[ct_key] += dur_ms
-        if in_window:
-            w30_export_match_ev[export_match_state] += 1
-            w30_export_match_ms[export_match_state] += dur_ms
-            w30_export_genre_ev[export_genre_state] += 1
-            w30_export_genre_ms[export_genre_state] += dur_ms
-            w30_cat_lookup_ev[apple_lookup_state] += 1
-            w30_cat_lookup_ms[apple_lookup_state] += dur_ms
-            w30_cat_genre_ev[apple_genre_state] += 1
-            w30_cat_genre_ms[apple_genre_state] += dur_ms
-            w30_cat_source_ev[apple_source] += 1
-            w30_cat_source_ms[apple_source] += dur_ms
 
-        if enriched_artist is None:
-            all_enr_unk_art_ev += 1
-            all_enr_unk_art_ms += dur_ms
-            if in_window:
-                w30_enr_unk_art_ev += 1
-                w30_enr_unk_art_ms += dur_ms
-        if enriched_genre is None:
-            all_enr_unk_gen_ev += 1
-            all_enr_unk_gen_ms += dur_ms
-            if in_window:
-                w30_enr_unk_gen_ev += 1
-                w30_enr_unk_gen_ms += dur_ms
-
-        group_key = (
-            date_iso,
-            base_artist,
-            base_genre,
-            enriched_artist,
-            enriched_genre,
-            enr_status,
-            export_match_state,
-            export_genre_state,
-            apple_lookup_state,
-            apple_genre_state,
-            apple_source,
-            prov_provider,
-            prov_method,
-            prov_catalog_id,
-            prov_tier,
-        )
-        grouped_rows[group_key] += dur_ms
-
-    rows_out = [
+def _build_overlay_rows(
+    acc: _OverlayAccumulator, sf: str
+) -> list[dict[str, Any]]:
+    return [
         {
             "date": k[0],
             "baselineArtist": k[1],
@@ -1546,7 +1816,7 @@ def run_enrichment(
             "milliseconds": ms,
         }
         for k, ms in sorted(
-            grouped_rows.items(),
+            acc.grouped_rows.items(),
             key=lambda item: (
                 item[0][0],
                 item[0][3] is None,
@@ -1560,13 +1830,145 @@ def run_enrichment(
         )
     ]
 
-    def _state_map(ev: Counter[str], ms: Counter[str]) -> dict[str, dict[str, int]]:
-        return {k: {"events": ev[k], "ms": ms[k]} for k in sorted(ev)}
 
-    def _pct(part: int, whole: int) -> float:
-        return round(100.0 * part / whole, 4) if whole else 0.0
+def _overlay_state_map(
+    ev: Counter[str], ms: Counter[str]
+) -> dict[str, dict[str, int]]:
+    return {k: {"events": ev[k], "ms": ms[k]} for k in sorted(ev)}
 
-    report: dict[str, Any] = {
+
+def _overlay_pct(part: int, whole: int) -> float:
+    return round(100.0 * part / whole, 4) if whole else 0.0
+
+
+def _build_eligible_catalog_summary(
+    discovery: _DiscoveryAccumulator,
+    overlay: _OverlayAccumulator,
+    all_cached_ids: int,
+    all_uncached_ids: int,
+) -> dict[str, Any]:
+    return {
+        "allTimeUniqueIds": len(discovery.eligible_ids_all),
+        "windowUniqueIds": len(overlay.eligible_ids_30d),
+        "byMethodUniqueIds": {
+            k: len(v)
+            for k, v in sorted(discovery.eligible_ids_by_method.items())
+        },
+        "cachedIds": all_cached_ids,
+        "uncachedIds": all_uncached_ids,
+        "batchesAt100": (all_uncached_ids + 99) // 100,
+        "batchesAt300": (all_uncached_ids + 299) // 300,
+        "ambiguousWithLibraryIdsEvents": discovery.ambiguous_with_lib_ids_events,
+        "ambiguousWithLibraryIdsMs": discovery.ambiguous_with_lib_ids_ms,
+    }
+
+
+def _build_all_time_coverage(
+    discovery: _DiscoveryAccumulator, overlay: _OverlayAccumulator
+) -> dict[str, Any]:
+    return {
+        "totalEvents": discovery.total_events,
+        "totalMs": discovery.total_ms,
+        "baselineUnknownArtistEvents": discovery.baseline_unk_artist_events,
+        "baselineUnknownArtistMs": discovery.baseline_unk_artist_ms,
+        "baselineUnknownArtistPct": _overlay_pct(
+            discovery.baseline_unk_artist_ms, discovery.total_ms
+        ),
+        "baselineUnknownGenreEvents": discovery.baseline_unk_genre_events,
+        "baselineUnknownGenreMs": discovery.baseline_unk_genre_ms,
+        "eligibleEvents": overlay.all_eligible_events,
+        "eligibleMs": overlay.all_eligible_ms,
+        "eligibleShareOfUnknownPct": _overlay_pct(
+            overlay.all_eligible_ms, discovery.baseline_unk_artist_ms
+        ),
+        "enrichedUnknownArtistEvents": overlay.all_enr_unk_artist_events,
+        "enrichedUnknownArtistMs": overlay.all_enr_unk_artist_ms,
+        "enrichedUnknownArtistPct": _overlay_pct(
+            overlay.all_enr_unk_artist_ms, discovery.total_ms
+        ),
+        "enrichedUnknownGenreEvents": overlay.all_enr_unk_genre_events,
+        "enrichedUnknownGenreMs": overlay.all_enr_unk_genre_ms,
+        "recoveredArtistMs": discovery.baseline_unk_artist_ms
+        - overlay.all_enr_unk_artist_ms,
+        "recoveredGenreMs": discovery.baseline_unk_genre_ms
+        - overlay.all_enr_unk_genre_ms,
+    }
+
+
+def _build_last_window_coverage(overlay: _OverlayAccumulator) -> dict[str, Any]:
+    return {
+        "totalEvents": overlay.w30_total_events,
+        "totalMs": overlay.w30_total_ms,
+        "baselineUnknownArtistEvents": overlay.w30_base_unk_artist_events,
+        "baselineUnknownArtistMs": overlay.w30_base_unk_artist_ms,
+        "baselineUnknownArtistPct": _overlay_pct(
+            overlay.w30_base_unk_artist_ms, overlay.w30_total_ms
+        ),
+        "baselineUnknownGenreEvents": overlay.w30_base_unk_genre_events,
+        "baselineUnknownGenreMs": overlay.w30_base_unk_genre_ms,
+        "eligibleEvents": overlay.w30_eligible_events,
+        "eligibleMs": overlay.w30_eligible_ms,
+        "eligibleShareOfUnknownPct": _overlay_pct(
+            overlay.w30_eligible_ms, overlay.w30_base_unk_artist_ms
+        ),
+        "enrichedUnknownArtistEvents": overlay.w30_enr_unk_artist_events,
+        "enrichedUnknownArtistMs": overlay.w30_enr_unk_artist_ms,
+        "enrichedUnknownArtistPct": _overlay_pct(
+            overlay.w30_enr_unk_artist_ms, overlay.w30_total_ms
+        ),
+        "enrichedUnknownGenreEvents": overlay.w30_enr_unk_genre_events,
+        "enrichedUnknownGenreMs": overlay.w30_enr_unk_genre_ms,
+        "recoveredArtistMs": overlay.w30_base_unk_artist_ms
+        - overlay.w30_enr_unk_artist_ms,
+        "recoveredGenreMs": overlay.w30_base_unk_genre_ms
+        - overlay.w30_enr_unk_genre_ms,
+    }
+
+
+def _build_last_window_state_breakdowns(
+    overlay: _OverlayAccumulator,
+) -> dict[str, Any]:
+    return {
+        "exportMatchState": _overlay_state_map(
+            overlay.w30_export_match_ev, overlay.w30_export_match_ms
+        ),
+        "exportGenreState": _overlay_state_map(
+            overlay.w30_export_genre_ev, overlay.w30_export_genre_ms
+        ),
+        "appleCatalogLookupState": _overlay_state_map(
+            overlay.w30_cat_lookup_ev, overlay.w30_cat_lookup_ms
+        ),
+        "appleCatalogGenreState": _overlay_state_map(
+            overlay.w30_cat_genre_ev, overlay.w30_cat_genre_ms
+        ),
+        "appleCatalogSource": _overlay_state_map(
+            overlay.w30_cat_source_ev, overlay.w30_cat_source_ms
+        ),
+    }
+
+
+def _build_overlay_report(
+    *,
+    mode: str,
+    provider: str,
+    sf: str,
+    end_date_iso: str | None,
+    window_start_iso: str,
+    window_days: int,
+    include_date_hour_dur: bool,
+    batch_size: int,
+    duration_tolerance_ms: int,
+    daily_index: DailyTrackIndex,
+    cache: EnrichmentCache,
+    fetch_counts: dict[str, int],
+    discovery: _DiscoveryAccumulator,
+    overlay: _OverlayAccumulator,
+    rows_out: list[dict[str, Any]],
+    all_cached_ids: int,
+    all_uncached_ids: int,
+) -> dict[str, Any]:
+    overlay_sum_ms = sum(r["milliseconds"] for r in rows_out)
+    return {
         "schemaVersion": OVERLAY_SCHEMA_VERSION,
         "mode": mode,
         "provider": provider,
@@ -1591,100 +1993,65 @@ def run_enrichment(
         "cache": cache.stats(),
         "fetchCounts": fetch_counts,
         "conservation": {
-            "totalEvents": total_events,
-            "totalMs": total_ms,
-            "overlaySumMs": sum(r["milliseconds"] for r in rows_out),
-            "exactMatch": total_ms == sum(r["milliseconds"] for r in rows_out),
+            "totalEvents": discovery.total_events,
+            "totalMs": discovery.total_ms,
+            "overlaySumMs": overlay_sum_ms,
+            "exactMatch": discovery.total_ms == overlay_sum_ms,
         },
-        "eligibleCatalogIds": {
-            "allTimeUniqueIds": len(eligible_ids_all),
-            "windowUniqueIds": len(eligible_ids_30d),
-            "byMethodUniqueIds": {k: len(v) for k, v in sorted(eligible_ids_by_method.items())},
-            "cachedIds": all_cached_ids,
-            "uncachedIds": all_uncached_ids,
-            "batchesAt100": (all_uncached_ids + 99) // 100,
-            "batchesAt300": (all_uncached_ids + 299) // 300,
-            "ambiguousWithLibraryIdsEvents": ambiguous_with_lib_ids_events,
-            "ambiguousWithLibraryIdsMs": ambiguous_with_lib_ids_ms,
-        },
-        "allTime": {
-            "totalEvents": total_events,
-            "totalMs": total_ms,
-            "baselineUnknownArtistEvents": baseline_unk_artist_events,
-            "baselineUnknownArtistMs": baseline_unk_artist_ms,
-            "baselineUnknownArtistPct": _pct(baseline_unk_artist_ms, total_ms),
-            "baselineUnknownGenreEvents": baseline_unk_genre_events,
-            "baselineUnknownGenreMs": baseline_unk_genre_ms,
-            "eligibleEvents": all_eligible_ev,
-            "eligibleMs": all_eligible_ms,
-            "eligibleShareOfUnknownPct": _pct(all_eligible_ms, baseline_unk_artist_ms),
-            "enrichedUnknownArtistEvents": all_enr_unk_art_ev,
-            "enrichedUnknownArtistMs": all_enr_unk_art_ms,
-            "enrichedUnknownArtistPct": _pct(all_enr_unk_art_ms, total_ms),
-            "enrichedUnknownGenreEvents": all_enr_unk_gen_ev,
-            "enrichedUnknownGenreMs": all_enr_unk_gen_ms,
-            "recoveredArtistMs": baseline_unk_artist_ms - all_enr_unk_art_ms,
-            "recoveredGenreMs": baseline_unk_genre_ms - all_enr_unk_gen_ms,
-        },
-        "lastWindow": {
-            "totalEvents": w30_total_events,
-            "totalMs": w30_total_ms,
-            "baselineUnknownArtistEvents": w30_base_unk_art_ev,
-            "baselineUnknownArtistMs": w30_base_unk_art_ms,
-            "baselineUnknownArtistPct": _pct(w30_base_unk_art_ms, w30_total_ms),
-            "baselineUnknownGenreEvents": w30_base_unk_gen_ev,
-            "baselineUnknownGenreMs": w30_base_unk_gen_ms,
-            "eligibleEvents": w30_eligible_ev,
-            "eligibleMs": w30_eligible_ms,
-            "eligibleShareOfUnknownPct": _pct(w30_eligible_ms, w30_base_unk_art_ms),
-            "enrichedUnknownArtistEvents": w30_enr_unk_art_ev,
-            "enrichedUnknownArtistMs": w30_enr_unk_art_ms,
-            "enrichedUnknownArtistPct": _pct(w30_enr_unk_art_ms, w30_total_ms),
-            "enrichedUnknownGenreEvents": w30_enr_unk_gen_ev,
-            "enrichedUnknownGenreMs": w30_enr_unk_gen_ms,
-            "recoveredArtistMs": w30_base_unk_art_ms - w30_enr_unk_art_ms,
-            "recoveredGenreMs": w30_base_unk_gen_ms - w30_enr_unk_gen_ms,
-        },
+        "eligibleCatalogIds": _build_eligible_catalog_summary(
+            discovery, overlay, all_cached_ids, all_uncached_ids
+        ),
+        "allTime": _build_all_time_coverage(discovery, overlay),
+        "lastWindow": _build_last_window_coverage(overlay),
         "semanticNote": (
             "Export match/genre states and Apple catalog lookup/genre states are "
             "independent. storefront_miss means not returned by the queried "
             "storefront API only; it never implies global Apple Music catalog "
             "absence, availability in other storefronts, or local download status."
         ),
-        "exportMatchStateBreakdown": _state_map(export_match_ev, export_match_ms),
-        "exportGenreStateBreakdown": _state_map(export_genre_ev, export_genre_ms),
-        "appleCatalogLookupStateBreakdown": _state_map(cat_lookup_ev, cat_lookup_ms),
-        "appleCatalogGenreStateBreakdown": _state_map(cat_genre_ev, cat_genre_ms),
-        "appleCatalogSourceBreakdown": _state_map(cat_source_ev, cat_source_ms),
-        "stateCrossTab": _state_map(cross_tab_ev, cross_tab_ms),
-        "lastWindowStateBreakdowns": {
-            "exportMatchState": _state_map(w30_export_match_ev, w30_export_match_ms),
-            "exportGenreState": _state_map(w30_export_genre_ev, w30_export_genre_ms),
-            "appleCatalogLookupState": _state_map(w30_cat_lookup_ev, w30_cat_lookup_ms),
-            "appleCatalogGenreState": _state_map(w30_cat_genre_ev, w30_cat_genre_ms),
-            "appleCatalogSource": _state_map(w30_cat_source_ev, w30_cat_source_ms),
-        },
-        "statusBreakdown": {
-            k: {"events": overlay_status_events[k], "ms": overlay_status_ms[k]}
-            for k in sorted(overlay_status_events)
-        },
-        "linkMethodBreakdown": {
-            k: {"events": link_method_events[k], "ms": link_method_ms[k]}
-            for k in sorted(link_method_events)
-        },
-        "collisionRejections": {
-            k: {"events": rejection_events[k], "ms": rejection_ms[k]}
-            for k in sorted(rejection_events)
-        },
+        "exportMatchStateBreakdown": _overlay_state_map(
+            overlay.export_match_ev, overlay.export_match_ms
+        ),
+        "exportGenreStateBreakdown": _overlay_state_map(
+            overlay.export_genre_ev, overlay.export_genre_ms
+        ),
+        "appleCatalogLookupStateBreakdown": _overlay_state_map(
+            overlay.cat_lookup_ev, overlay.cat_lookup_ms
+        ),
+        "appleCatalogGenreStateBreakdown": _overlay_state_map(
+            overlay.cat_genre_ev, overlay.cat_genre_ms
+        ),
+        "appleCatalogSourceBreakdown": _overlay_state_map(
+            overlay.cat_source_ev, overlay.cat_source_ms
+        ),
+        "stateCrossTab": _overlay_state_map(
+            overlay.cross_tab_ev, overlay.cross_tab_ms
+        ),
+        "lastWindowStateBreakdowns": _build_last_window_state_breakdowns(
+            overlay
+        ),
+        "statusBreakdown": _overlay_state_map(
+            overlay.overlay_status_events, overlay.overlay_status_ms
+        ),
+        "linkMethodBreakdown": _overlay_state_map(
+            overlay.link_method_events, overlay.link_method_ms
+        ),
+        "collisionRejections": _overlay_state_map(
+            overlay.rejection_events, overlay.rejection_ms
+        ),
         "groupedRows": len(rows_out),
     }
 
-    payload: dict[str, Any] = {
+
+def _build_overlay_payload(
+    report: dict[str, Any], rows_out: list[dict[str, Any]]
+) -> dict[str, Any]:
+    return {
         "schemaVersion": OVERLAY_SCHEMA_VERSION,
-        "mode": mode,
-        "provider": provider,
-        "storefront": sf,
-        "endDate": end_date_iso,
+        "mode": report["mode"],
+        "provider": report["provider"],
+        "storefront": report["storefront"],
+        "endDate": report["endDate"],
         "semanticNote": report["semanticNote"],
         "baselineConservation": report["conservation"],
         "aggregateCoverage": {
@@ -1693,8 +2060,12 @@ def run_enrichment(
             "eligibleCatalogIds": report["eligibleCatalogIds"],
             "exportMatchStateBreakdown": report["exportMatchStateBreakdown"],
             "exportGenreStateBreakdown": report["exportGenreStateBreakdown"],
-            "appleCatalogLookupStateBreakdown": report["appleCatalogLookupStateBreakdown"],
-            "appleCatalogGenreStateBreakdown": report["appleCatalogGenreStateBreakdown"],
+            "appleCatalogLookupStateBreakdown": report[
+                "appleCatalogLookupStateBreakdown"
+            ],
+            "appleCatalogGenreStateBreakdown": report[
+                "appleCatalogGenreStateBreakdown"
+            ],
             "appleCatalogSourceBreakdown": report["appleCatalogSourceBreakdown"],
             "stateCrossTab": report["stateCrossTab"],
             "lastWindowStateBreakdowns": report["lastWindowStateBreakdowns"],
@@ -1702,6 +2073,92 @@ def run_enrichment(
         },
         "rows": rows_out,
     }
+
+
+def run_enrichment(
+    input_path: str | os.PathLike[str],
+    *,
+    cache_path: str | os.PathLike[str] = DEFAULT_CACHE_PATH,
+    storefront: str = DEFAULT_STOREFRONT,
+    enable_network: bool = False,
+    provider: str = "apple-music",
+    include_date_hour_dur: bool = False,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    max_batches: int | None = None,
+    duration_tolerance_ms: int = DEFAULT_DURATION_TOLERANCE_MS,
+    window_days: int = DEFAULT_WINDOW_DAYS,
+    apple_client: AppleMusicCatalogClient | None = None,
+    on_eligible_ids: Callable[[list[str]], None] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build a separate enriched overlay payload plus aggregate-only report.
+
+    Never modifies input files or analysis/local/dashboard.json.
+    """
+    sf = storefront.strip().lower()
+    if not is_valid_storefront(sf):
+        raise EnrichmentError("Storefront must be a 2-letter lowercase ISO code")
+
+    inputs = _load_enrichment_inputs(input_path, cache_path)
+    discovery = _discover_events(
+        inputs.activity_dir,
+        base_index=inputs.base_index,
+        lib_ta_ids=inputs.lib_ta_ids,
+        daily_index=inputs.daily_index,
+        include_date_hour_dur=include_date_hour_dur,
+    )
+    window_start_iso = _resolve_window_start(discovery.end_date_iso, window_days)
+
+    if on_eligible_ids is not None:
+        on_eligible_ids(sorted(discovery.eligible_ids_all))
+
+    fetch_counts, live_fetched_ids, mode = _run_optional_catalog_fetch(
+        enable_network=enable_network,
+        provider=provider,
+        sf=sf,
+        apple_client=apple_client,
+        batch_size=batch_size,
+        max_batches=max_batches,
+        eligible_ids_all=discovery.eligible_ids_all,
+        cache=inputs.cache,
+    )
+
+    # Pass 2: build separate overlay rows + aggregate coverage comparison.
+    overlay = _OverlayAccumulator()
+    all_cached_ids, all_uncached_ids = _count_eligible_cache_status(
+        discovery.eligible_ids_all, inputs.cache, sf
+    )
+    for event in discovery.events_cache_rows:
+        _process_overlay_event(
+            overlay,
+            event,
+            cache=inputs.cache,
+            sf=sf,
+            live_fetched_ids=live_fetched_ids,
+            duration_tolerance_ms=duration_tolerance_ms,
+            window_start_iso=window_start_iso,
+            end_date_iso=discovery.end_date_iso,
+        )
+    rows_out = _build_overlay_rows(overlay, sf)
+    report = _build_overlay_report(
+        mode=mode,
+        provider=provider,
+        sf=sf,
+        end_date_iso=discovery.end_date_iso,
+        window_start_iso=window_start_iso,
+        window_days=window_days,
+        include_date_hour_dur=include_date_hour_dur,
+        batch_size=batch_size,
+        duration_tolerance_ms=duration_tolerance_ms,
+        daily_index=inputs.daily_index,
+        cache=inputs.cache,
+        fetch_counts=fetch_counts,
+        discovery=discovery,
+        overlay=overlay,
+        rows_out=rows_out,
+        all_cached_ids=all_cached_ids,
+        all_uncached_ids=all_uncached_ids,
+    )
+    payload = _build_overlay_payload(report, rows_out)
     return payload, report
 
 
