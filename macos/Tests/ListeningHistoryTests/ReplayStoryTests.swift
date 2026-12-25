@@ -943,6 +943,7 @@ final class ReplayViewInteractionTests: XCTestCase {
     }
 
     // Writes synthetic preview PNGs when REPLAY_WRITE_PREVIEWS=1.
+    #if AM_STATS_PREVIEWS
     func testRenderSyntheticPreviewsWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["REPLAY_WRITE_PREVIEWS"] == "1" else {
             throw XCTSkip("Set REPLAY_WRITE_PREVIEWS=1 to render layout previews.")
@@ -992,6 +993,7 @@ final class ReplayViewInteractionTests: XCTestCase {
         }
         print("Synthetic previews written to \(directory.path)")
     }
+    #endif
 
     @MainActor
     func testReplayPanelsShareClampedRevealProgress() {

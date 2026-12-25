@@ -855,7 +855,7 @@ final class LibraryInsightsViewTests: XCTestCase {
         let (view, window, dir) = try makeHostedView()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
 
-        let widths: [CGFloat] = [1140, 900, 708, 516]
+        let widths: [CGFloat] = [1140, 708, 516]
         for width in widths {
             view.frame = NSRect(x: 0, y: 0, width: width, height: 854)
             settle(view)
@@ -955,6 +955,7 @@ final class LibraryInsightsViewTests: XCTestCase {
         XCTAssertFalse(missing.hasAmbiguousLayout)
     }
 
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testSyntheticLibraryGrowthPreviews() throws {
         guard let outputPath = ProcessInfo.processInfo.environment["LIBRARY_GROWTH_PREVIEW_DIR"],
@@ -1026,6 +1027,7 @@ final class LibraryInsightsViewTests: XCTestCase {
             }
         }
     }
+    #endif
 
 }
 

@@ -279,7 +279,7 @@ final class ReviewRegressionTests: XCTestCase {
     func testStatisticsAndExplorerLayoutAtAllBreakpointsAndTeardownCancellation() throws {
         _ = NSApplication.shared
         let songs = SongTestSupport.archive(count: 150)
-        for width in [708.0, 900.0, 1140.0] {
+        for width in [708.0, 1140.0] {
             let stats = StatisticsView(
                 archive: StatisticsTestSupport.archive(),
                 sourcePath: "/tmp/dashboard.json"

@@ -460,6 +460,7 @@ final class DayDetailTests: XCTestCase {
 
     // MARK: - Optional synthetic visual preview export
 
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testCaptureSyntheticDayDetailVisualPreviews() throws {
         guard let outputPath = ProcessInfo.processInfo.environment["VISUAL_PREVIEW_DIR"], !outputPath.isEmpty else {
@@ -487,4 +488,5 @@ final class DayDetailTests: XCTestCase {
             try SnapshotCapture.renderView(content, controller: controller, scale: 2.0, to: file)
         }
     }
+    #endif
 }

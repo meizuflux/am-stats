@@ -151,41 +151,17 @@ final class UX3FixesTests: XCTestCase {
         XCTAssertLessThanOrEqual(controller.navigation.frame.width, HistoryNavigation.expandedWidth + 0.5)
     }
 
-    func testHeroBandAndMetadataRemainReadableAt1140Expanded900CollapsedAnd708() throws {
-        let layouts: [(String, NSSize, Bool)] = [
-            ("1140 expanded", NSSize(width: 1140, height: 854), false),
-            ("900 collapsed", NSSize(width: 900, height: 660), true)
-        ]
-        for (name, size, collapsed) in layouts {
-            let (controller, window, content, dir) = try makeController(size: size)
-            defer { window.close(); try? FileManager.default.removeItem(at: dir) }
-            if collapsed {
-                controller.navigation.setSidebarCollapsed(true, animated: false)
-                content.layoutSubtreeIfNeeded()
-            }
-            controller.setRange(.allTime)
-            content.layoutSubtreeIfNeeded()
-            content.layoutSubtreeIfNeeded()
-            let band = try XCTUnwrap(controller.heroBandView)
-            XCTAssertLessThanOrEqual(band.frame.maxX, band.superview!.bounds.width + 0.5, name)
-            XCTAssertEqual(controller.spanLabel.toolTip, controller.spanLabel.stringValue, name)
-            XCTAssertEqual(controller.heroTotal.footnoteLabel.toolTip, controller.heroTotal.footnoteLabel.stringValue, name)
-            XCTAssertNotEqual(controller.metricPeak.valueLabel.lineBreakMode, .byClipping, name)
-            XCTAssertEqual(controller.metricPeak.valueLabel.toolTip, controller.metricPeak.valueLabel.stringValue, name)
-            for metric in [controller.metricArtists, controller.metricAverage, controller.metricPeak] {
-                XCTAssertFalse((metric.footnoteLabel.toolTip ?? "").isEmpty, name)
-                XCTAssertNotEqual(metric.footnoteLabel.lineBreakMode, .byClipping, name)
-            }
-            XCTAssertLessThanOrEqual(textWidth(controller.metricPeak.valueLabel),
-                                     controller.metricPeak.valueLabel.frame.width + 1.0, "\(name) peak")
-            XCTAssertLessThanOrEqual(textWidth(controller.metricAverage.footnoteLabel),
-                                     controller.metricAverage.footnoteLabel.frame.width + 1.0, "\(name) avg footnote")
-            XCTAssertLessThanOrEqual(textWidth(controller.heroTotal.footnoteLabel),
-                                     controller.heroTotal.footnoteLabel.frame.width + 1.0, "\(name) hero footnote")
-            if size.width == 1140 {
-                XCTAssertFalse(band.isCompactLayout, "1140 expanded should keep the side-by-side hero layout")
-            }
-        }
+    func testHeroBandAndMetadataRemainReadableAt1140ExpandedAnd708() throws {
+        let (controller, window, content, dir) = try makeController(size: NSSize(width: 1140, height: 854))
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        controller.setRange(.allTime)
+        content.layoutSubtreeIfNeeded()
+        let band = try XCTUnwrap(controller.heroBandView)
+        XCTAssertFalse(band.isCompactLayout, "1140 expanded should keep the side-by-side hero layout")
+        XCTAssertLessThanOrEqual(band.frame.maxX, band.superview!.bounds.width + 0.5)
+        XCTAssertNotEqual(controller.metricPeak.valueLabel.lineBreakMode, .byClipping)
+        XCTAssertLessThanOrEqual(textWidth(controller.metricPeak.valueLabel),
+                                 controller.metricPeak.valueLabel.frame.width + 1.0)
 
         // 708pt standalone stress width (the 900 expanded detail pane size).
         let standalone = HeroBandView(

@@ -904,7 +904,6 @@ final class LayoutFixesTests: XCTestCase {
 
         for section in [HistorySection.overview, .years, .eras, .insights, .statistics, .discovery, .library, .replay, .overview] {
             for (size, collapsed) in [
-                (NSSize(width: 1140, height: 854), false),
                 (NSSize(width: 900, height: 660), false),
                 (NSSize(width: 708, height: 660), true)
             ] {

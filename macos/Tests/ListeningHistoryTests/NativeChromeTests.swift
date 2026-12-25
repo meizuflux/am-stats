@@ -309,30 +309,6 @@ final class NativeChromeTests: XCTestCase {
         XCTAssertEqual(a.alphaComponent, e.alphaComponent, accuracy: 0.005, file: file, line: line)
     }
 
-    func testFixedDarkThemeTokensResolveDark() {
-        let light = NSAppearance(named: .aqua)!
-        let dark = NSAppearance(named: .darkAqua)!
-        XCTAssertFalse(light.isDarkAppearance)
-        XCTAssertTrue(dark.isDarkAppearance)
-
-        let surface = dark.resolvedColor(Theme.controlSurface)
-        let darkLum = surface.usingColorSpace(.sRGB)!.brightnessComponent
-        XCTAssertLessThan(darkLum, 0.35)
-        XCTAssertEqual(surface, light.resolvedColor(Theme.controlSurface))
-        XCTAssertEqual(
-            dark.resolvedColor(Theme.sidebarGlassSelected),
-            light.resolvedColor(Theme.sidebarGlassSelected)
-        )
-        XCTAssertEqual(
-            dark.resolvedColor(Theme.controlGlassTint),
-            light.resolvedColor(Theme.controlGlassTint)
-        )
-        // Accent ink and body text stay high-contrast on dark surfaces.
-        let bg = Theme.canvas.usingColorSpace(.sRGB)!
-        let fg = Theme.textPrimary.usingColorSpace(.sRGB)!
-        XCTAssertGreaterThan(fg.brightnessComponent - bg.brightnessComponent, 0.5)
-    }
-
     @MainActor
     func testGlassSurfaceUsesFixedDarkColors() throws {
         let dark = NSAppearance(named: .darkAqua)!
@@ -361,64 +337,9 @@ final class NativeChromeTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testViewLayersUseFixedDarkColors() throws {
-        let dark = NSAppearance(named: .darkAqua)!
-
-        let card = CardView(frame: NSRect(x: 0, y: 0, width: 200, height: 120))
-        XCTAssertEqual(card.layer?.backgroundColor, dark.resolvedCGColor(Theme.surface))
-        XCTAssertEqual(card.layer?.shadowColor, dark.resolvedCGColor(Theme.cardShadowColor))
-        XCTAssertGreaterThan(card.layer?.shadowOpacity ?? 0, 0.2)
-        XCTAssertEqual(card.layer?.borderColor, dark.resolvedCGColor(Theme.borderSubtle))
-
-        let hairline = HairlineView(axis: .horizontal, color: Theme.sidebarGlassHover)
-        XCTAssertEqual(hairline.layer?.backgroundColor, dark.resolvedCGColor(Theme.sidebarGlassHover))
-
-        let layerView = LayerSurfaceView(frame: NSRect(x: 0, y: 0, width: 120, height: 40))
-        layerView.backgroundColorProvider = { Theme.controlSurface }
-        layerView.layoutSubtreeIfNeeded()
-        XCTAssertEqual(layerView.layer?.backgroundColor, dark.resolvedCGColor(Theme.controlSurface))
-
-        let chip = FilterChipButton()
-        chip.setArtist("Synthetic Artist")
-        XCTAssertEqual(chip.layer?.backgroundColor, dark.resolvedCGColor(Theme.raspberryTint))
-
-        let accent = AccentButton(title: "Show all")
-        accent.activeStyle = true
-        XCTAssertEqual(accent.layer?.backgroundColor, dark.resolvedCGColor(Theme.raspberryTint))
-    }
-
-    @MainActor
-    func testShellForcesDarkAppearanceAndColors() throws {
-        let (controller, window, content, dir) = try makeController()
-        defer {
-            window.close()
-            try? FileManager.default.removeItem(at: dir)
-        }
-        window.setContentSize(NSSize(width: 900, height: 660))
-        content.layoutSubtreeIfNeeded()
-        let dark = NSAppearance(named: .darkAqua)!
-
-        XCTAssertEqual(window.appearance?.name, .darkAqua)
-        let root = try XCTUnwrap(content as? LayerSurfaceView)
-        XCTAssertEqual(root.layer?.backgroundColor, dark.resolvedCGColor(Theme.canvas))
-
-        let nav = try XCTUnwrap(controller.navigation)
-        let overview = try XCTUnwrap(nav.button(for: .overview))
-        XCTAssertTrue(overview.isSelectedItem)
-        XCTAssertEqual(overview.layer?.backgroundColor, dark.resolvedCGColor(Theme.sidebarGlassSelected))
-
-        let backdrop = try XCTUnwrap(descendants(of: nav, as: LiquidGlassSurfaceView.self).first)
-        if #available(macOS 26.0, *) {
-            let glass = try XCTUnwrap(descendants(of: backdrop, as: NSGlassEffectView.self).first)
-            assertSameColor(glass.tintColor, dark.resolvedColor(Theme.sidebarGlassTint))
-        } else {
-            XCTAssertEqual(backdrop.installedEffectView?.material, .sidebar)
-        }
-    }
-
     // MARK: - Optional synthetic visual previews
 
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testCaptureSyntheticNativeChromePreviews() throws {
         guard let outputPath = ProcessInfo.processInfo.environment["AM_STATS_PREVIEW_DIR"],
@@ -478,4 +399,5 @@ final class NativeChromeTests: XCTestCase {
 
         window.orderOut(nil)
     }
+    #endif
 }

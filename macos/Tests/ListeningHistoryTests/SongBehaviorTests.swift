@@ -340,6 +340,7 @@ final class SongBehaviorViewTests: XCTestCase {
         XCTAssertFalse(view.hasAmbiguousLayout)
     }
 
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testOptionalSyntheticPreviewCapture() throws {
         guard let outputPath = ProcessInfo.processInfo.environment["SONG_BEHAVIOR_PREVIEW_DIR"],
@@ -471,4 +472,5 @@ final class SongBehaviorViewTests: XCTestCase {
         ])
         try render(fallbackHost, size: sizes[0], name: "day-detail-songs-uncovered-1140x854.png")
     }
+    #endif
 }

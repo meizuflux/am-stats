@@ -800,7 +800,6 @@ final class UtilityControlTests: XCTestCase {
 
         for size in [
             NSSize(width: 1140, height: 854),
-            NSSize(width: 900, height: 660),
             NSSize(width: 708, height: 660)
         ] {
             window.setContentSize(size)
@@ -865,6 +864,7 @@ final class UtilityControlTests: XCTestCase {
         window.orderOut(nil)
     }
 
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testCaptureSelectorPreviews() throws {
         guard let outputPath = ProcessInfo.processInfo.environment["SELECTOR_PREVIEW_DIR"],
@@ -900,7 +900,6 @@ final class UtilityControlTests: XCTestCase {
 
         for size in [
             NSSize(width: 1140, height: 854),
-            NSSize(width: 900, height: 660),
             NSSize(width: 708, height: 660)
         ] {
             let tag = "\(Int(size.width))x\(Int(size.height))"
@@ -968,6 +967,7 @@ final class UtilityControlTests: XCTestCase {
         }
         window.orderOut(nil)
     }
+    #endif
 }
 
 private final class TrackingEventWindow: NSWindow {

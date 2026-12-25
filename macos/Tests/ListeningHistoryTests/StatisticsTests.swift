@@ -687,6 +687,7 @@ final class StatisticsViewTests: XCTestCase {
     }
 
     // Writes synthetic preview PNGs when VISUAL_PREVIEW_DIR is set.
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testRenderSyntheticVisualPreviewsWhenRequested() throws {
         guard let outputPath = ProcessInfo.processInfo.environment["VISUAL_PREVIEW_DIR"], !outputPath.isEmpty else {
@@ -869,4 +870,5 @@ final class StatisticsViewTests: XCTestCase {
         }
         print("Synthetic visual previews written to \(outputDir.path)")
     }
+    #endif
 }

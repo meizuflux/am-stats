@@ -1282,6 +1282,7 @@ final class MetalInsightTests: XCTestCase {
 
     // MARK: - Synthetic previews
 
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testRenderMetalInsightPreviewsWhenRequested() throws {
         guard let rawDir = ProcessInfo.processInfo.environment["METAL_INSIGHTS_PREVIEW_DIR"], !rawDir.isEmpty else {
@@ -1340,6 +1341,7 @@ final class MetalInsightTests: XCTestCase {
             XCTAssertGreaterThan(bytes, 10_000, "Preview too small: \(url.lastPathComponent)")
         }
     }
+    #endif
 
     @MainActor
     private final class PreviewContainerView: NSView {

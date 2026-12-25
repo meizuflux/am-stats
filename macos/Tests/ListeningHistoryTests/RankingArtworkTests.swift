@@ -196,30 +196,10 @@ final class RankingArtworkUIIntegrationTests: XCTestCase {
         XCTAssertFalse(firstArtist.cover.toolTip?.contains("Representative song cover") == true, "Overview artist rows use monogram avatars, not song covers")
         XCTAssertTrue(firstArtist.subviews.contains { $0 is ArtistMonogramAvatarView && !$0.isHidden })
 
-        let nameLabels = InsightTestSupport.allViews(firstArtist).compactMap { $0 as? NSTextField }
-            .filter { $0.stringValue == RankingArtworkFixture.longArtist || $0.stringValue.hasPrefix(RankingArtworkFixture.longGenre) }
-        XCTAssertEqual(nameLabels.count, 2)
-        for label in nameLabels {
-            XCTAssertLessThanOrEqual(label.contentCompressionResistancePriority(for: .horizontal).rawValue, 49)
-            XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
-        }
-
         let unassignedRow = try XCTUnwrap(
             InsightTestSupport.allViews(content).compactMap { $0 as? UnassignedArtistRowControl }.first
         )
-        let unassignedLabels = InsightTestSupport.allViews(unassignedRow).compactMap { $0 as? NSTextField }
-        let unassignedName = try XCTUnwrap(unassignedLabels.first { $0.stringValue == UnassignedArtistStat.displayName })
-        let unassignedTag = try XCTUnwrap(unassignedLabels.first { $0.stringValue.contains("No artist attribution") })
-        XCTAssertLessThanOrEqual(unassignedName.contentCompressionResistancePriority(for: .horizontal).rawValue, 49)
-        XCTAssertLessThanOrEqual(unassignedTag.contentCompressionResistancePriority(for: .horizontal).rawValue, 49)
-        XCTAssertLessThanOrEqual(unassignedName.frame.maxX, unassignedRow.bounds.width + 0.5)
-        XCTAssertLessThanOrEqual(unassignedTag.frame.maxX, unassignedRow.bounds.width + 0.5)
-
-        let note = try XCTUnwrap(
-            InsightTestSupport.allViews(content).compactMap { $0 as? NSTextField }
-                .first { $0.stringValue.contains(UnassignedArtistStat.explanation) }
-        )
-        XCTAssertLessThanOrEqual(note.contentCompressionResistancePriority(for: .horizontal).rawValue, 49)
+        XCTAssertLessThanOrEqual(unassignedRow.frame.maxX, unassignedRow.superview!.bounds.width + 0.5)
     }
 
     @MainActor

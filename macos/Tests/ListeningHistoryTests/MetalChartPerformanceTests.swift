@@ -1,3 +1,4 @@
+#if AM_STATS_BENCHMARKS
 import AppKit
 import XCTest
 @testable import ListeningHistory
@@ -231,3 +232,4 @@ final class MetalChartPerformanceTests: XCTestCase {
         print("BENCH donutSample2000_ms=\(String(format: "%.3f", donutSamplingMs))")
     }
 }
+#endif

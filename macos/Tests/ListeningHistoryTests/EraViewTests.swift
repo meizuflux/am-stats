@@ -1335,6 +1335,7 @@ final class EraViewTests: XCTestCase {
 
     // MARK: - Preview rendering (ignored output directory)
 
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testRenderSyntheticErasPreviewsWhenRequested() throws {
         guard let outputPath = ProcessInfo.processInfo.environment["VISUAL_PREVIEW_DIR"], !outputPath.isEmpty else {
@@ -1419,4 +1420,5 @@ final class EraViewTests: XCTestCase {
         // Compact report.
         try renderViewport(compactReport, selected: 1, width: 900, height: 660, name: "eras-compact-900x660.png")
     }
+    #endif
 }

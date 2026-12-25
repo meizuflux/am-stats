@@ -489,6 +489,7 @@ final class InsightStoryTests: XCTestCase {
 // MARK: - Opt-in synthetic previews
 
 extension InsightStoryTests {
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testRenderInsightStoryPreviewsWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["INSIGHTS_STORY_WRITE_PREVIEWS"] == "1" else {
@@ -585,4 +586,5 @@ extension InsightStoryTests {
         }
         print("Synthetic insight story previews written to \(outputDir.path)")
     }
+    #endif
 }

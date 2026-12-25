@@ -201,6 +201,7 @@ final class InsightViewTests: XCTestCase {
     }
 
     // Writes synthetic preview PNGs when INSIGHTS_WRITE_PREVIEWS=1.
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testRenderSyntheticPreviewsWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["INSIGHTS_WRITE_PREVIEWS"] == "1" else {
@@ -248,6 +249,7 @@ final class InsightViewTests: XCTestCase {
         }
         print("Synthetic Insights previews written to \(directory.path)")
     }
+    #endif
 
     @MainActor
     func testInsightsSidebarConstrainedWidthFiltersAndShortcuts() throws {
@@ -352,6 +354,7 @@ final class InsightViewTests: XCTestCase {
         XCTAssertFalse(partialCard.comparisonLabel?.stringValue.lowercased().contains("partial month") ?? false)
     }
 
+    #if AM_STATS_PREVIEWS
     @MainActor
     func testRenderPartialDeduplicationPreviewWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["INSIGHTS_WRITE_PREVIEWS"] == "1" else {
@@ -401,6 +404,7 @@ final class InsightViewTests: XCTestCase {
             try data.write(to: directory.appendingPathComponent("insights-partial-\(Int(size.width))x\(Int(size.height)).png"))
         }
     }
+    #endif
 
     @MainActor
     func testNineFilterKindsWrapWithoutClippingOrGrowingWindow() throws {

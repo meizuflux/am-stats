@@ -1,3 +1,4 @@
+#if AM_STATS_BENCHMARKS
 import AppKit
 import XCTest
 @testable import ListeningHistory
@@ -752,3 +753,4 @@ final class PerformanceBenchmarkTests: XCTestCase {
         }
     }
 }
+#endif
