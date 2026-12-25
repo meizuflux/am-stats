@@ -2,6 +2,36 @@ import AppKit
 import XCTest
 @testable import ListeningHistory
 
+private actor DiscoveryLoadProbe {
+    private let archive: DiscoveryArchive?
+    private var calls = 0
+    private var startWaiter: CheckedContinuation<Void, Never>?
+    private var releaseWaiter: CheckedContinuation<Void, Never>?
+    private var released = false
+    init(archive: DiscoveryArchive?) { self.archive = archive }
+    func load(_ path: String?) async -> DiscoveryArchive? {
+        calls += 1
+        startWaiter?.resume()
+        startWaiter = nil
+        if !released {
+            await withCheckedContinuation { continuation in
+                if released { continuation.resume() } else { releaseWaiter = continuation }
+            }
+        }
+        return archive
+    }
+    func waitForStart() async {
+        guard calls == 0 else { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+    func releaseAll() {
+        released = true
+        releaseWaiter?.resume()
+        releaseWaiter = nil
+    }
+    var callCount: Int { calls }
+}
+
 /// Regression coverage for the performance-focused caches, indexes, and
 /// view-reuse paths. Synthetic fixtures only; no private listening data.
 final class PerformanceCacheRegressionTests: XCTestCase {
@@ -144,7 +174,77 @@ final class PerformanceCacheRegressionTests: XCTestCase {
     }
 
     @MainActor
-    func testCachedDiscoveryViewReusesInstanceAndPreservesState() throws {
+    private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async -> Bool {
+        for _ in 0..<150 {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return condition()
+    }
+
+    @MainActor
+    func testDiscoveryLoaderCancellationCacheReuseAndSourceInvalidation() async throws {
+        let probe = DiscoveryLoadProbe(archive: DiscoveryTestSupport.archive())
+        let loader = DashboardSectionLoader()
+        loader.discoveryLoader = { await probe.load($0) }
+        let source = "/tmp/dashboard.json"
+        let pending = Task { await loader.loadDiscoveryArchive(sourcePath: source) }
+        await probe.waitForStart()
+        loader.cancelDiscoveryLoad()
+        await probe.releaseAll()
+        let cancelled = await pending.value
+        XCTAssertNil(cancelled)
+        XCTAssertFalse(loader.hasLoadedDiscovery(sourcePath: source))
+        let first = await loader.loadDiscoveryArchive(sourcePath: source)
+        let second = await loader.loadDiscoveryArchive(sourcePath: source)
+        XCTAssertEqual(first?.tracks.map(\.id), ["a", "b", "c", "d"])
+        XCTAssertEqual(second, first)
+        let calls = await probe.callCount
+        XCTAssertEqual(calls, 2)
+        let dirA = try DiscoveryTestSupport.makeDirectory()
+        let dirB = try DiscoveryTestSupport.makeDirectory(archive: DiscoveryArchive(schemaVersion: 1, tracks: [
+            DiscoveryTrack(id: "z", title: "Only B", artist: "Solo", neighbors: [])
+        ]))
+        defer { try? FileManager.default.removeItem(at: dirA); try? FileManager.default.removeItem(at: dirB) }
+        let pathA = dirA.appendingPathComponent("dashboard.json").path
+        let pathB = dirB.appendingPathComponent("dashboard.json").path
+        loader.discoveryLoader = { await DiscoveryArchive.loadPrepared(beside: $0) }
+        let a = await loader.loadDiscoveryArchive(sourcePath: pathA)
+        let b = await loader.loadDiscoveryArchive(sourcePath: pathB)
+        XCTAssertEqual(a?.tracks.map(\.id), ["a", "b", "c", "d"])
+        XCTAssertEqual(b?.tracks.map(\.id), ["z"])
+        loader.resetDiscovery(sourcePath: pathA)
+        XCTAssertFalse(loader.hasLoadedDiscovery(sourcePath: pathA))
+        XCTAssertTrue(loader.hasLoadedDiscovery(sourcePath: pathB))
+    }
+
+    @MainActor
+    func testInactiveDiscoveryCompletionDoesNotMountUntilSelected() async throws {
+        _ = NSApplication.shared
+        let dir = try DiscoveryTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        let probe = DiscoveryLoadProbe(archive: DiscoveryTestSupport.archive())
+        let controller = DashboardWindowController(store: store)
+        controller.sectionLoader.discoveryLoader = { await probe.load($0) }
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        controller.navigation.select(.discovery)
+        await probe.waitForStart()
+        controller.navigation.select(.overview)
+        await probe.releaseAll()
+        let cached = await waitUntil {
+            controller.sectionLoader.hasLoadedDiscovery(sourcePath: store.sourcePath)
+        }
+        XCTAssertTrue(cached)
+        XCTAssertNil(controller.discoveryView)
+        controller.navigation.select(.discovery)
+        let view = try XCTUnwrap(controller.discoveryView)
+        XCTAssertEqual(view.archive?.tracks.map(\.id), ["a", "b", "c", "d"])
+    }
+
+    @MainActor
+    func testCachedDiscoveryViewReusesInstanceAndPreservesState() async throws {
         _ = NSApplication.shared
         let dir = try DiscoveryTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -153,9 +253,9 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
         let content = try XCTUnwrap(window.contentView)
         defer { window.close() }
-
         controller.navigation.select(.discovery)
         content.layoutSubtreeIfNeeded()
+        _ = await waitUntil { controller.discoveryView != nil }
         let view = try XCTUnwrap(controller.discoveryView)
         view.setSearchQuery("aurora")
         view.selectSeed(id: "a")

@@ -260,6 +260,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private var statisticsPreloadTask: Task<Void, Never>?
     let sectionLoader = DashboardSectionLoader()
     private var sectionPreloadTask: Task<Void, Never>?
+    private var sectionPreloadGeneration: UInt64 = 0
+    private var discoveryLoadTask: Task<Void, Never>?
+    private var discoveryLoadGeneration: UInt64 = 0
     private var artistsLoadTask: Task<Void, Never>?
     private var albumsLoadTask: Task<Void, Never>?
     private var artistsLoadGeneration = 0
@@ -574,6 +577,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     deinit {
         topographyLoadTask?.cancel()
         dayArchiveLoadTask?.cancel()
+        sectionPreloadTask?.cancel()
+        discoveryLoadTask?.cancel()
         statisticsPreloadTask?.cancel()
         artworkCatalogTask?.cancel()
         artistsLoadTask?.cancel()
@@ -938,6 +943,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     /// Makes all section loaders synchronous so headless screenshot captures are deterministic.
     func prepareForScreenshotCapture() {
+        sectionPreloadTask?.cancel()
+        sectionPreloadTask = nil
+        sectionPreloadGeneration &+= 1
+        discoveryLoadTask?.cancel()
+        discoveryLoadTask = nil
+        discoveryLoadGeneration &+= 1
         statisticsPreloadTask?.cancel()
         statisticsPreloadTask = nil
         usesSynchronousDayArchive = true
@@ -1878,6 +1889,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         // Idle-time preload of the remaining sibling handoffs once the first
         // frame has settled; cancelled automatically if the window goes away.
+        sectionPreloadTask?.cancel()
+        sectionPreloadGeneration &+= 1
+        let preloadGeneration = sectionPreloadGeneration
+        let loader = sectionLoader
         let expectedTotal = store.computeTotalMilliseconds(for: .allTime)
         sectionPreloadTask = Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(nanoseconds: 600_000_000)
@@ -1888,17 +1903,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             guard !Task.isCancelled else { return }
             let insights = replay?.insights(beside: sourcePath) ?? []
             guard !Task.isCancelled else { return }
-            let discovery = DiscoveryArchive.load(beside: sourcePath)
-            guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let self else { return }
-                self.sectionLoader.recordPreloaded(
-                    eras: eras,
-                    replay: replay,
-                    insights: insights,
-                    discovery: discovery
-                )
+                guard let self, self.sectionPreloadGeneration == preloadGeneration else { return }
+                self.sectionLoader.recordPreloaded(eras: eras, replay: replay, insights: insights)
             }
+            guard !Task.isCancelled else { return }
+            _ = await loader.loadDiscoveryArchive(sourcePath: sourcePath)
         }
 
         // Preload Statistics and Song Explorer archives off main actor so opening
@@ -2270,20 +2280,41 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         // Reuse the cached DiscoveryView so search query, grouping expansion and
         // selected seed survive section switches without rebuilding.
         if let existing = discoveryView, existing.superview === host { return }
+        let sourcePath = store.sourcePath
+        if !usesSynchronousStatisticsCapture, !sectionLoader.hasLoadedDiscovery(sourcePath: sourcePath) {
+            guard discoveryLoadTask == nil else { return }
+            discoveryLoadGeneration &+= 1
+            let generation = discoveryLoadGeneration
+            discoveryLoadTask = Task { [weak self, loader = sectionLoader] in
+                _ = await loader.loadDiscoveryArchive(sourcePath: sourcePath)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.discoveryLoadGeneration == generation else { return }
+                    self.discoveryLoadTask = nil
+                    guard self.store.sourcePath == sourcePath, self.currentSection == .discovery else { return }
+                    self.loadDiscoveryView()
+                }
+            }
+            return
+        }
+        discoveryLoadTask?.cancel()
+        discoveryLoadTask = nil
         for view in host.subviews { view.removeFromSuperview() }
-        let cachedDiscoveryArchive = sectionLoader.discoveryArchive(sourcePath: store.sourcePath)
+        let cachedDiscoveryArchive = usesSynchronousStatisticsCapture
+            ? sectionLoader.synchronousDiscoveryArchive(sourcePath: sourcePath)
+            : sectionLoader.cachedDiscoveryArchive(sourcePath: sourcePath)
         let view: DiscoveryView
         if usesSynchronousStatisticsCapture {
             view = DiscoveryView(
-                snapshotPath: store.sourcePath,
+                snapshotPath: sourcePath,
                 preloadedArchive: cachedDiscoveryArchive,
                 hasPreloadedArchive: true,
-                preloadedSongs: SongsArchive.load(beside: store.sourcePath),
+                preloadedSongs: SongsArchive.load(beside: sourcePath),
                 hasPreloadedSongs: true
             )
         } else {
             view = DiscoveryView(
-                snapshotPath: store.sourcePath,
+                snapshotPath: sourcePath,
                 preloadedArchive: cachedDiscoveryArchive,
                 hasPreloadedArchive: true,
                 preloadedSongs: sectionLoader.preloadedSongsData?.archive,

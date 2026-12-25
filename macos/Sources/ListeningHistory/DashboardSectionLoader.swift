@@ -2,6 +2,13 @@ import Foundation
 
 @MainActor
 final class DashboardSectionLoader {
+    typealias DiscoveryLoader = @Sendable (String?) async -> DiscoveryArchive?
+
+    var discoveryLoader: DiscoveryLoader = { await DiscoveryArchive.loadPrepared(beside: $0) }
+    private var discoveryCache: [String: DiscoveryArchive?] = [:]
+    private var discoveryTask: Task<DiscoveryArchive?, Never>?
+    private var discoveryTaskSource: String?
+    private var discoveryGeneration: UInt64 = 0
     private(set) var preloadedSongsData: SongExplorerPreparedData?
     private var preloadedStatisticsLoaded = false
     private var preloadedStatisticsArchive: StatisticsArchive?
@@ -10,8 +17,6 @@ final class DashboardSectionLoader {
     private var didLoadReplaySources = false
     private var cachedReplayArchive: ReplayArchive?
     private var cachedReplayInsights: [ListeningInsight] = []
-    private var didLoadDiscoveryArchive = false
-    private var cachedDiscoveryArchive: DiscoveryArchive?
     private var unassignedBreakdownLoaded = false
     private var unassignedBreakdownSummary: String?
 
@@ -44,12 +49,64 @@ final class DashboardSectionLoader {
         return (cachedReplayArchive, cachedReplayInsights)
     }
 
-    func discoveryArchive(sourcePath: String?) -> DiscoveryArchive? {
-        if !didLoadDiscoveryArchive {
-            didLoadDiscoveryArchive = true
-            cachedDiscoveryArchive = DiscoveryArchive.load(beside: sourcePath)
+    func hasLoadedDiscovery(sourcePath: String?) -> Bool {
+        guard let sourcePath else { return false }
+        return discoveryCache[sourcePath] != nil
+    }
+
+    func cachedDiscoveryArchive(sourcePath: String?) -> DiscoveryArchive? {
+        guard let sourcePath else { return nil }
+        return discoveryCache[sourcePath] ?? nil
+    }
+
+    func synchronousDiscoveryArchive(sourcePath: String?) -> DiscoveryArchive? {
+        cancelDiscoveryLoad()
+        let archive = DiscoveryArchive.load(beside: sourcePath)
+        if let sourcePath { discoveryCache.updateValue(archive, forKey: sourcePath) }
+        return archive
+    }
+
+    func cancelDiscoveryLoad() {
+        discoveryGeneration &+= 1
+        discoveryTask?.cancel()
+        discoveryTask = nil
+        discoveryTaskSource = nil
+    }
+
+    func resetDiscovery(sourcePath: String? = nil) {
+        if let sourcePath { discoveryCache.removeValue(forKey: sourcePath) } else { discoveryCache.removeAll() }
+        if sourcePath == nil || discoveryTaskSource == sourcePath { cancelDiscoveryLoad() }
+    }
+
+    func loadDiscoveryArchive(sourcePath: String?) async -> DiscoveryArchive? {
+        if let sourcePath, let entry = discoveryCache[sourcePath] { return entry }
+        guard !Task.isCancelled else { return nil }
+        if let task = discoveryTask, discoveryTaskSource == sourcePath {
+            let generation = discoveryGeneration
+            let archive = await awaitCancellable(task)
+            return generation == discoveryGeneration && !Task.isCancelled ? archive : nil
         }
-        return cachedDiscoveryArchive
+        discoveryTask?.cancel()
+        discoveryGeneration &+= 1
+        let generation = discoveryGeneration
+        let loader = discoveryLoader
+        let task = Task.detached(priority: .utility) { await loader(sourcePath) }
+        discoveryTask = task
+        discoveryTaskSource = sourcePath
+        let archive = await awaitCancellable(task)
+        guard generation == discoveryGeneration, !Task.isCancelled else { return nil }
+        discoveryTask = nil
+        discoveryTaskSource = nil
+        if let sourcePath { discoveryCache.updateValue(archive, forKey: sourcePath) }
+        return archive
+    }
+
+    private func awaitCancellable(_ task: Task<DiscoveryArchive?, Never>) async -> DiscoveryArchive? {
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func statisticsArchive(sourcePath: String?) -> StatisticsArchive? {
@@ -92,8 +149,7 @@ final class DashboardSectionLoader {
     func recordPreloaded(
         eras: ListeningErasReport?,
         replay: ReplayArchive?,
-        insights: [ListeningInsight],
-        discovery: DiscoveryArchive?
+        insights: [ListeningInsight]
     ) {
         if !didLoadErasReport {
             didLoadErasReport = true
@@ -103,10 +159,6 @@ final class DashboardSectionLoader {
             didLoadReplaySources = true
             cachedReplayArchive = replay
             cachedReplayInsights = insights
-        }
-        if !didLoadDiscoveryArchive {
-            didLoadDiscoveryArchive = true
-            cachedDiscoveryArchive = discovery
         }
     }
 
