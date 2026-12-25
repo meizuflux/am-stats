@@ -163,10 +163,21 @@ extension DashboardWindowController {
             self?.saveSessionState()
         }
 
+        mainAreaContainer.translatesAutoresizingMaskIntoConstraints = false
+        detailContainer.addSubview(mainAreaContainer)
+        let trailingToDetail = mainAreaContainer.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor)
+        mainAreaTrailingToDetail = trailingToDetail
+        NSLayoutConstraint.activate([
+            mainAreaContainer.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
+            trailingToDetail,
+            mainAreaContainer.topAnchor.constraint(equalTo: detailContainer.topAnchor),
+            mainAreaContainer.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
+        ])
+
         // Top utility bar for dashboard sections
         buildUtilityBar()
         utilityBar.translatesAutoresizingMaskIntoConstraints = false
-        detailContainer.addSubview(utilityBar)
+        mainAreaContainer.addSubview(utilityBar)
 
         // Single Overview scroll surface
         scrollView.hasHorizontalScroller = false
@@ -178,7 +189,7 @@ extension DashboardWindowController {
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
-        detailContainer.addSubview(scrollView)
+        mainAreaContainer.addSubview(scrollView)
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(beginScrolling),
@@ -206,12 +217,12 @@ extension DashboardWindowController {
             host.clipsToBounds = true
             host.layer?.masksToBounds = true
             host.isHidden = true
-            detailContainer.addSubview(host)
+            mainAreaContainer.addSubview(host)
             NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
-                host.topAnchor.constraint(equalTo: detailContainer.topAnchor),
-                host.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
+                host.leadingAnchor.constraint(equalTo: mainAreaContainer.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: mainAreaContainer.trailingAnchor),
+                host.topAnchor.constraint(equalTo: mainAreaContainer.topAnchor),
+                host.bottomAnchor.constraint(equalTo: mainAreaContainer.bottomAnchor)
             ])
         }
         self.erasHost = erasHost
@@ -224,16 +235,28 @@ extension DashboardWindowController {
         self.artistsHost = artistsHost
         self.albumsHost = albumsHost
 
-        let musicDetailHost = NSView()
         musicDetailHost.translatesAutoresizingMaskIntoConstraints = false
-        musicDetailHost.wantsLayer = true
+        musicDetailHost.backgroundColorProvider = { Theme.canvas }
+        musicDetailHost.clipsToBounds = true
+        musicDetailHost.layer?.masksToBounds = true
         musicDetailHost.isHidden = true
         detailContainer.addSubview(musicDetailHost)
+
+        musicDetailDivider.translatesAutoresizingMaskIntoConstraints = false
+        musicDetailDivider.isHidden = true
+        detailContainer.addSubview(musicDetailDivider)
+
+        let trailingToInspector = mainAreaContainer.trailingAnchor.constraint(equalTo: musicDetailHost.leadingAnchor)
+        mainAreaTrailingToInspector = trailingToInspector
         NSLayoutConstraint.activate([
-            musicDetailHost.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
             musicDetailHost.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
             musicDetailHost.topAnchor.constraint(equalTo: detailContainer.topAnchor),
-            musicDetailHost.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
+            musicDetailHost.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
+            musicDetailHost.widthAnchor.constraint(equalToConstant: Self.musicInspectorWidth),
+
+            musicDetailDivider.trailingAnchor.constraint(equalTo: musicDetailHost.leadingAnchor),
+            musicDetailDivider.topAnchor.constraint(equalTo: musicDetailHost.topAnchor),
+            musicDetailDivider.bottomAnchor.constraint(equalTo: musicDetailHost.bottomAnchor)
         ])
         musicDetailCoordinator.attach(hostView: musicDetailHost, covers: covers)
 
@@ -337,15 +360,15 @@ extension DashboardWindowController {
         utilityBar.isHidden = true
 
         dashboardConstraints = [
-            utilityBar.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
-            utilityBar.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
-            utilityBar.topAnchor.constraint(equalTo: detailContainer.topAnchor),
+            utilityBar.leadingAnchor.constraint(equalTo: mainAreaContainer.leadingAnchor),
+            utilityBar.trailingAnchor.constraint(equalTo: mainAreaContainer.trailingAnchor),
+            utilityBar.topAnchor.constraint(equalTo: mainAreaContainer.topAnchor),
             barHeight,
 
-            scrollView.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: mainAreaContainer.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: mainAreaContainer.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: utilityBar.bottomAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
+            scrollView.bottomAnchor.constraint(equalTo: mainAreaContainer.bottomAnchor)
         ]
         NSLayoutConstraint.activate(dashboardConstraints)
 

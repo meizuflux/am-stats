@@ -80,6 +80,78 @@ enum MusicMissingReason: Equatable, Sendable {
     case ambiguous
 }
 
+// MARK: - Detail scope
+
+/// Active time window for the detail inspector sidebar.
+/// Keeps monthly song counts honest (never slicing monthly buckets into rolling days).
+struct MusicDetailScope: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case allTime
+        case year(Int)
+        case month(Int, Int) // year, 1-12
+        case dayRange(startISO: String, endISO: String)
+    }
+
+    let kind: Kind
+    let label: String
+
+    static let allTime = MusicDetailScope(kind: .allTime, label: "All Time")
+
+    var isAllTime: Bool { kind == .allTime }
+
+    /// Exact `YYYY-MM` / `YYYY-` prefix for monthly `SongRecord` buckets; `nil` for rolling day windows.
+    var supportsMonthlySongCounts: Bool {
+        switch kind {
+        case .allTime, .year, .month: return true
+        case .dayRange: return false
+        }
+    }
+
+    func includesMonth(_ monthKey: String) -> Bool {
+        switch kind {
+        case .allTime: return true
+        case .year(let y): return monthKey.hasPrefix(String(format: "%04d-", y))
+        case .month(let y, let m): return monthKey == String(format: "%04d-%02d", y, m)
+        case .dayRange: return false
+        }
+    }
+
+    func includesDate(_ iso: String) -> Bool {
+        switch kind {
+        case .allTime: return true
+        case .year(let y): return iso.hasPrefix(String(format: "%04d-", y))
+        case .month(let y, let m): return iso.hasPrefix(String(format: "%04d-%02d", y, m))
+        case .dayRange(let startISO, let endISO): return iso >= startISO && iso <= endISO
+        }
+    }
+
+    func dayNumberRange(clampedTo store: DashboardStore) -> ClosedRange<Int>? {
+        let startDay: Int
+        let endDay: Int
+        switch kind {
+        case .allTime:
+            startDay = store.allTimeStartDayNumber
+            endDay = store.endDayNumber
+        case .year(let y):
+            startDay = CivilDate(year: y, month: 1, day: 1).dayNumber
+            endDay = CivilDate(year: y, month: 12, day: 31).dayNumber
+        case .month(let y, let m):
+            startDay = CivilDate(year: y, month: m, day: 1).dayNumber
+            let nextYear = m == 12 ? y + 1 : y
+            let nextMonth = m == 12 ? 1 : m + 1
+            endDay = CivilDate(year: nextYear, month: nextMonth, day: 1).dayNumber - 1
+        case .dayRange(let startISO, let endISO):
+            guard let s = CivilDate.parseISO(startISO), let e = CivilDate.parseISO(endISO) else { return nil }
+            startDay = s.dayNumber
+            endDay = e.dayNumber
+        }
+        let lo = max(store.allTimeStartDayNumber, startDay)
+        let hi = min(store.endDayNumber, endDay)
+        guard lo <= hi else { return nil }
+        return lo...hi
+    }
+}
+
 // MARK: - Page models
 
 struct MusicGenreCredit: Equatable, Sendable {

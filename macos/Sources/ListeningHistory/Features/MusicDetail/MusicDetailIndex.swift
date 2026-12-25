@@ -91,7 +91,17 @@ struct MusicDetailIndex: Sendable {
     private let songsByTitle: [String: [SongRecord]]
     private let songsByArtistKey: [String: [SongRecord]]
 
+    private struct ScopedAlbumRow: Sendable {
+        let date: String
+        let title: String?
+        let titleNormalized: String?
+        let milliseconds: Int64
+        let plays: Int?
+        let skips: Int?
+    }
+
     private let albums: [AlbumKey: AlbumAccumulator]
+    private let albumRowsByKey: [AlbumKey: [ScopedAlbumRow]]
     private let albumKeysByTitle: [String: [AlbumKey]]
     private let albumKeysByArtist: [String: [AlbumKey]]
 
@@ -301,6 +311,7 @@ struct MusicDetailIndex: Sendable {
         // MARK: Day detail observed rows and album groups
 
         var builtAlbums: [AlbumKey: AlbumAccumulator] = [:]
+        var builtAlbumRows: [AlbumKey: [ScopedAlbumRow]] = [:]
         var observedRowsByTitle: [String: [ObservedRow]] = [:]
         var observedRowsByTitleArtist: [TitleArtistKey: [ObservedRow]] = [:]
         var artistRowCounts: [String: Int] = [:]
@@ -379,6 +390,14 @@ struct MusicDetailIndex: Sendable {
                         acc.untitledMilliseconds = SafeMath.saturatingAdd(acc.untitledMilliseconds, row.milliseconds)
                     }
                     builtAlbums[key] = acc
+                    builtAlbumRows[key, default: []].append(ScopedAlbumRow(
+                        date: date,
+                        title: titleDisplay,
+                        titleNormalized: titleKey,
+                        milliseconds: row.milliseconds,
+                        plays: row.plays,
+                        skips: row.skips
+                    ))
                 }
             }
         }
@@ -420,6 +439,7 @@ struct MusicDetailIndex: Sendable {
         self.songsByTitle = byTitle
         self.songsByArtistKey = byArtist
         self.albums = builtAlbums
+        self.albumRowsByKey = builtAlbumRows
         self.albumKeysByTitle = keysByTitle
         self.albumKeysByArtist = keysByArtist
         self.observedByTitle = observedRowsByTitle
@@ -523,15 +543,286 @@ struct MusicDetailIndex: Sendable {
 
     // MARK: Page resolution
 
-    func page(for route: MusicRoute) -> MusicDetailPage {
-        switch route {
-        case .artist(let name):
-            return resolveArtist(name)
-        case .album(let title, let artist, let artistIsKnown):
-            return resolveAlbum(title: title, artist: artist, artistIsKnown: artistIsKnown)
-        case .song(let id, let title, let artist):
-            return resolveSong(id: id, title: title, artist: artist)
+    func page(
+        for route: MusicRoute,
+        scope: MusicDetailScope = .allTime,
+        store: DashboardStore? = nil
+    ) -> MusicDetailPage {
+        if scope.isAllTime {
+            switch route {
+            case .artist(let name):
+                return resolveArtist(name)
+            case .album(let title, let artist, let artistIsKnown):
+                return resolveAlbum(title: title, artist: artist, artistIsKnown: artistIsKnown)
+            case .song(let id, let title, let artist):
+                return resolveSong(id: id, title: title, artist: artist)
+            }
         }
+        return scopedPage(for: route, scope: scope, store: store)
+    }
+
+    private func scopedPage(
+        for route: MusicRoute,
+        scope: MusicDetailScope,
+        store: DashboardStore?
+    ) -> MusicDetailPage {
+        switch route {
+        case .song(let id, let title, let artist):
+            let base = resolveSong(id: id, title: title, artist: artist)
+            guard case .song(let page) = base else { return base }
+            var notes = page.notes
+            let scopedRecord: SongRecord?
+            if let record = page.record {
+                if scope.supportsMonthlySongCounts {
+                    let months = record.months.filter { scope.includesMonth($0.month) }
+                    if months.isEmpty {
+                        scopedRecord = nil
+                        notes.append("No Daily Tracks plays recorded in \(scope.label).")
+                    } else {
+                        scopedRecord = SongRecord(id: record.id, title: record.title, artist: record.artist, months: months)
+                    }
+                } else {
+                    scopedRecord = nil
+                    notes.append("Song play totals are available for All Time, years, and months.")
+                }
+            } else {
+                scopedRecord = nil
+            }
+            let scopedObserved: MusicObservedSong?
+            if daysStatus == .available {
+                let constraint: ObservedArtistConstraint
+                if let artistDisplay = page.artist, let artistKey = MusicIdentity.normalized(artistDisplay) {
+                    constraint = .exact(artistKey)
+                } else if page.record != nil {
+                    constraint = .uncredited
+                } else {
+                    constraint = .any
+                }
+                let rows = observedRows(title: page.title, constraint: constraint).filter { scope.includesDate($0.date) }
+                scopedObserved = makeObservedSong(rows: rows)
+            } else {
+                scopedObserved = nil
+            }
+            return .song(MusicSongPage(
+                title: page.title,
+                artist: page.artist,
+                artistRoute: page.artistRoute,
+                record: scopedRecord,
+                route: page.route,
+                songsStatus: page.songsStatus,
+                daysStatus: page.daysStatus,
+                observed: scopedObserved,
+                notes: notes
+            ))
+
+        case .artist(let name):
+            let base = resolveArtist(name)
+            guard case .artist(let page) = base else { return base }
+            guard let key = MusicIdentity.normalized(page.name) else { return base }
+
+            let scopedActivity: MusicArtistPlayActivity?
+            if let store, dashboardStatus == .available, let dayRange = scope.dayNumberRange(clampedTo: store) {
+                scopedActivity = Self.artistActivity(for: key, in: dayRange, store: store)
+            } else {
+                scopedActivity = nil
+            }
+
+            var notes: [String] = []
+            let scopedSongs: [MusicSongLink]
+            if songsStatus == .available {
+                if scope.supportsMonthlySongCounts {
+                    scopedSongs = (songsByArtistKey[key] ?? []).compactMap { record -> MusicSongLink? in
+                        let months = record.months.filter { scope.includesMonth($0.month) }
+                        guard !months.isEmpty else { return nil }
+                        let scoped = SongRecord(id: record.id, title: record.title, artist: record.artist, months: months)
+                        guard scoped.totalPlays > 0 || scoped.totalMilliseconds > 0 else { return nil }
+                        return MusicSongLink(
+                            id: scoped.id,
+                            title: scoped.title,
+                            artist: scoped.displayArtist,
+                            totalPlays: scoped.totalPlays,
+                            totalSkips: scoped.totalSkips,
+                            totalMilliseconds: scoped.totalMilliseconds,
+                            route: .songLink(record)
+                        )
+                    }.sorted {
+                        if $0.totalPlays != $1.totalPlays { return $0.totalPlays > $1.totalPlays }
+                        if $0.totalMilliseconds != $1.totalMilliseconds { return $0.totalMilliseconds > $1.totalMilliseconds }
+                        return $0.title < $1.title
+                    }
+                } else {
+                    scopedSongs = []
+                    notes.append("Song counts are available for All Time, years, and months.")
+                }
+            } else {
+                scopedSongs = []
+                notes.append("Daily Tracks songs are unavailable: \(songsStatus.description(for: "songs.json"))")
+            }
+
+            let scopedAlbums: [MusicAlbumLink] = (albumKeysByArtist[key] ?? []).compactMap { albumKey -> MusicAlbumLink? in
+                guard let acc = albums[albumKey] else { return nil }
+                let rows = (albumRowsByKey[albumKey] ?? []).filter { scope.includesDate($0.date) }
+                guard !rows.isEmpty else { return nil }
+                var ms: Int64 = 0
+                var dates = Set<String>()
+                var titles = Set<String>()
+                for row in rows {
+                    ms = SafeMath.saturatingAdd(ms, row.milliseconds)
+                    dates.insert(row.date)
+                    if let tk = row.titleNormalized { titles.insert(tk) }
+                }
+                let rep = representativeSongsByAlbum[albumKey]
+                return MusicAlbumLink(
+                    title: acc.titleDisplay,
+                    artist: acc.artistDisplay,
+                    observedMilliseconds: ms,
+                    observedDayCount: dates.count,
+                    trackCount: titles.count,
+                    route: .album(title: acc.titleDisplay, artist: acc.artistDisplay, artistIsKnown: true),
+                    representativeSongID: rep?.id,
+                    representativeSongTitle: rep?.title
+                )
+            }.sorted {
+                if $0.observedMilliseconds != $1.observedMilliseconds { return $0.observedMilliseconds > $1.observedMilliseconds }
+                return $0.title < $1.title
+            }
+
+            return .artist(MusicArtistPage(
+                name: page.name,
+                route: page.route,
+                playActivity: scopedActivity,
+                songs: scopedSongs,
+                albums: scopedAlbums,
+                dashboardStatus: page.dashboardStatus,
+                songsStatus: page.songsStatus,
+                daysStatus: page.daysStatus,
+                notes: notes
+            ))
+
+        case .album(let title, let artist, let artistIsKnown):
+            let base = resolveAlbum(title: title, artist: artist, artistIsKnown: artistIsKnown)
+            guard case .album(let page) = base else { return base }
+            guard let titleKey = MusicIdentity.normalized(page.title) else { return base }
+            let artistKey = MusicIdentity.normalized(page.artist)
+            let key = AlbumKey(title: titleKey, artist: artistKey)
+            let rows = (albumRowsByKey[key] ?? []).filter { scope.includesDate($0.date) }
+            var ms: Int64 = 0
+            var dates = Set<String>()
+            var untitledCount = 0
+            var untitledMs: Int64 = 0
+            var playSum = 0, playMatched = 0
+            var skipSum = 0, skipMatched = 0
+            var tracksByKey: [String: TrackAccumulator] = [:]
+            for row in rows {
+                ms = SafeMath.saturatingAdd(ms, row.milliseconds)
+                dates.insert(row.date)
+                if let p = row.plays { playSum = SafeMath.saturatingAdd(playSum, p); playMatched += 1 }
+                if let s = row.skips { skipSum = SafeMath.saturatingAdd(skipSum, s); skipMatched += 1 }
+                if let t = row.title, let tk = row.titleNormalized {
+                    var track = tracksByKey[tk] ?? TrackAccumulator(titleDisplay: t)
+                    track.milliseconds = SafeMath.saturatingAdd(track.milliseconds, row.milliseconds)
+                    track.dates.insert(row.date)
+                    track.rowCount += 1
+                    if let p = row.plays { track.playSum = SafeMath.saturatingAdd(track.playSum, p); track.playMatched += 1 }
+                    if let s = row.skips { track.skipSum = SafeMath.saturatingAdd(track.skipSum, s); track.skipMatched += 1 }
+                    tracksByKey[tk] = track
+                } else {
+                    untitledCount += 1
+                    untitledMs = SafeMath.saturatingAdd(untitledMs, row.milliseconds)
+                }
+            }
+            let tracks = tracksByKey.values.map { track -> MusicAlbumTrack in
+                let sortedDates = track.dates.sorted()
+                return MusicAlbumTrack(
+                    title: track.titleDisplay,
+                    observedMilliseconds: track.milliseconds,
+                    observedDayCount: track.dates.count,
+                    firstObservedDate: sortedDates.first ?? "",
+                    lastObservedDate: sortedDates.last ?? "",
+                    plays: Self.coverage(sum: track.playSum, matched: track.playMatched, total: track.rowCount),
+                    skips: Self.coverage(sum: track.skipSum, matched: track.skipMatched, total: track.rowCount),
+                    songResolution: trackResolution(title: track.titleDisplay, artist: page.artist)
+                )
+            }.sorted {
+                if $0.observedMilliseconds != $1.observedMilliseconds { return $0.observedMilliseconds > $1.observedMilliseconds }
+                return $0.title < $1.title
+            }
+            let sortedDates = dates.sorted()
+            var notes = page.notes
+            if rows.isEmpty {
+                notes.insert("No listening recorded for this album in \(scope.label).", at: 0)
+            }
+            return .album(MusicAlbumPage(
+                title: page.title,
+                artist: page.artist,
+                artistRoute: page.artistRoute,
+                observedMilliseconds: ms,
+                observedDayCount: dates.count,
+                firstObservedDate: sortedDates.first ?? "",
+                lastObservedDate: sortedDates.last ?? "",
+                rowCount: rows.count,
+                untitledRowCount: untitledCount,
+                untitledMilliseconds: untitledMs,
+                plays: Self.coverage(sum: playSum, matched: playMatched, total: rows.count),
+                skips: Self.coverage(sum: skipSum, matched: skipMatched, total: rows.count),
+                tracks: tracks,
+                route: page.route,
+                songsStatus: page.songsStatus,
+                daysStatus: page.daysStatus,
+                notes: notes
+            ))
+        }
+    }
+
+    private static func artistActivity(
+        for artistKey: String,
+        in dayRange: ClosedRange<Int>,
+        store: DashboardStore
+    ) -> MusicArtistPlayActivity? {
+        var matchingArtistIndices = Set<Int>()
+        for idx in store.artistNames.indices where !store.artistIsUnknown[idx] {
+            if MusicIdentity.normalized(store.artistNames[idx]) == artistKey {
+                matchingArtistIndices.insert(idx)
+            }
+        }
+        guard !matchingArtistIndices.isEmpty else { return nil }
+        var totalMs: Int64 = 0
+        var activeDays = Set<Int>()
+        var genreMs: [Int: Int64] = [:]
+        var unknownGenre = false
+        for entry in store.entries(inDays: dayRange) where matchingArtistIndices.contains(entry.artistIndex) {
+            totalMs = SafeMath.saturatingAdd(totalMs, entry.milliseconds)
+            activeDays.insert(entry.daysAgo)
+            let g = entry.genreIndex
+            if store.genreNames.indices.contains(g) && !store.genreIsUnknown[g] {
+                genreMs[g] = SafeMath.saturatingAdd(genreMs[g] ?? 0, entry.milliseconds)
+            } else {
+                unknownGenre = true
+            }
+        }
+        guard !activeDays.isEmpty else { return nil }
+        let sortedDays = activeDays.sorted()
+        let first = sortedDays.last.map { CivilDate.fromDayNumber(store.endDayNumber - $0).isoString }
+        let last = sortedDays.first.map { CivilDate.fromDayNumber(store.endDayNumber - $0).isoString }
+        let genres = genreMs.compactMap { genreIdx, ms -> MusicGenreCredit? in
+            guard genreIdx >= 0, genreIdx < store.genreNames.count else { return nil }
+            return MusicGenreCredit(
+                name: store.genreNames[genreIdx],
+                milliseconds: ms,
+                share: totalMs > 0 ? Double(ms) / Double(totalMs) : 0
+            )
+        }.sorted {
+            if $0.milliseconds != $1.milliseconds { return $0.milliseconds > $1.milliseconds }
+            return $0.name < $1.name
+        }
+        return MusicArtistPlayActivity(
+            creditedMilliseconds: totalMs,
+            activeDayCount: activeDays.count,
+            firstDayISO: first,
+            lastDayISO: last,
+            topGenres: genres,
+            hasUnknownGenreTime: unknownGenre
+        )
     }
 
     // MARK: Artist

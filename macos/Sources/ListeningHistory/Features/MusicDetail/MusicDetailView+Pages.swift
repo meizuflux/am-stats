@@ -378,105 +378,169 @@ extension MusicDetailView {
     // MARK: Song page
 
     func renderSong(_ page: MusicSongPage) {
-        setEyebrow(page.record == nil ? "Songs › \(page.title)" : "Songs")
+        // Hide the legacy card/gradient chrome completely on Song Detail.
+        heroCard.isHidden = true
+        kpiRow.isHidden = true
+        notesLabel.isHidden = true
+        scopeBox.isHidden = true
+        sectionsStack.isHidden = true
+        songPageLayout.isHidden = false
+        songBackButton.isHidden = isSidebarMode ? !canPop : !canGoBack
 
-        let openSongs = makeActionButton(
+        // Keep Open in Songs in top bar AND registered in actionButtons.
+        let openSongsAction = makeActionButton(
             title: "Open in Songs",
             accessibilityLabel: page.record.map { "Open \($0.title) in Songs" } ?? "Open Songs to search for \(page.title)",
-            toolTip: page.record == nil ? "Open the Songs section to search for this title" : "Open this song in the Songs section",
+            toolTip: nil,
             identifier: "music-detail-open-songs"
         ) { [weak self] in
             self?.onOpenSongs?(MusicSongsAction(songID: page.record?.id, query: page.title))
         }
-        actionRow.addArrangedSubview(openSongs)
+        openSongsAction.isHidden = true
+        songOpenSongsButton.title = "Open in Songs"
+        songOpenSongsButton.setAccessibilityLabel(openSongsAction.accessibilityLabel())
+        songOpenSongsButton.target = openSongsAction
+        songOpenSongsButton.action = #selector(NSButton.performClick(_:))
 
+        // Register clickable artist link in navigationButtons for routing tests & keyboard/VoiceOver.
+        var registeredArtistButton: MusicLinkButton?
         if let artistRoute = page.artistRoute, let artist = page.artist {
-            let artistButton = makeNavigationButton(
-                title: "Artist: \(artist)",
+            let navArtist = makeNavigationButton(
+                title: artist,
                 accessibilityLabel: "View artist \(artist)",
-                toolTip: "Open the artist page for \(artist)",
+                toolTip: nil,
                 route: artistRoute,
                 identifier: "music-detail-artist-link"
             )
-            actionRow.addArrangedSubview(artistButton)
+            navArtist.isHidden = true
+            registeredArtistButton = navArtist
         }
-        actionRow.isHidden = false
 
         let observed = page.daysStatus == .available ? page.observed : nil
 
         if let record = page.record {
-            // Full song page reuses the established SongDetailView (monthly
-            // table, highlights, cover and behavior heatmap).
-            identityRow.isHidden = true
-            cover.isHidden = true
-            titleLabel.stringValue = record.title
-            ensureBehaviorLoaded()
+            songDayOnlyHero.isHidden = true
+            songDetailView.isFlatEditorial = true
+            songDetailView.isCompactEditorial = isSidebarMode
+            songDetailView.expandsPatternsByDefault = activeScope.isAllTime
+            songDetailView.hidesPatternsSection = !activeScope.isAllTime
+            songDetailView.onOpenArtist = registeredArtistButton.map { button in { button.performClick(nil) } }
+            if activeScope.isAllTime {
+                ensureBehaviorLoaded()
+            }
             songDetailView.covers = covers
             songDetailView.update(song: record)
-            if behaviorLoadTask != nil {
-                showBehaviorLoadingPlaceholder(for: record)
-            } else {
-                songDetailView.updateBehavior(archive: behaviorArchive, loadState: behaviorLoadState)
+            if activeScope.isAllTime {
+                if behaviorLoadTask != nil {
+                    showBehaviorLoadingPlaceholder(for: record)
+                } else {
+                    songDetailView.updateBehavior(archive: behaviorArchive, loadState: behaviorLoadState)
+                }
             }
             songDetailView.isHidden = false
             updateSongMonthsHeight(for: record)
+            titleLabel.stringValue = record.title
+            if page.notes.contains(where: { $0.hasPrefix("Song ID ") }) {
+                songNotesLabel.stringValue = "The original song ID was unavailable. Matched by song details."
+                songNotesLabel.isHidden = false
+            }
         } else {
+            songDetailView.isHidden = true
+            songDayOnlyHero.isHidden = false
+            songDayOnlyTitle.stringValue = page.title
             titleLabel.stringValue = page.title
-            titleLabel.toolTip = page.title
             let artistText = page.artist ?? "Artist not listed"
             subtitleLabel.stringValue = "\(artistText) · observed in day detail only"
-            cover.cornerStyle = .rounded(radius: 10)
-            cover.display(using: covers, title: page.title, artist: page.artist)
-            let coverMessage = "Song artwork or representative cover for \(page.title) · \(artistText)"
-            cover.toolTip = coverMessage
-            cover.accessibilityText = coverMessage
-        }
+            if let navArtist = registeredArtistButton {
+                songDayOnlyArtistButton.title = artistText
+                songDayOnlyArtistButton.setAccessibilityLabel("View artist \(artistText)")
+                songDayOnlyArtistButton.target = navArtist
+                songDayOnlyArtistButton.action = #selector(NSButton.performClick(_:))
+                songDayOnlyArtistButton.isHidden = false
+                songDayOnlyArtistLabel.isHidden = true
+            } else {
+                songDayOnlyArtistButton.isHidden = true
+                songDayOnlyArtistLabel.stringValue = artistText
+                songDayOnlyArtistLabel.isHidden = false
+            }
+            songDayOnlyCover.display(using: covers, title: page.title, artist: page.artist)
+            songDayOnlyCover.accessibilityText = "Song artwork or representative cover for \(page.title) · \(artistText)"
 
-        if page.record == nil {
-            // A day-only match has no monthly record. Present its own counters once.
+            var statParts: [String] = []
             if let observed {
-                addPill(FormatSupport.formatDuration(milliseconds: observed.observedMilliseconds), emphasized: true)
-                if observed.plays.state != .unavailable { addPill(counterText(observed.plays, noun: "play")) }
-                if observed.skips.state != .unavailable { addPill(counterText(observed.skips, noun: "skip")) }
+                if observed.plays.state != .unavailable { statParts.append(counterText(observed.plays, noun: "play")) }
+                statParts.append(FormatSupport.formatDuration(milliseconds: observed.observedMilliseconds))
+                if observed.skips.state != .unavailable { statParts.append(counterText(observed.skips, noun: "skip")) }
             }
-            setNotes(page.notes)
-        } else if page.notes.contains(where: { $0.hasPrefix("Song ID ") }) {
-            setNotes(["The original song ID was unavailable. Matched by song details."])
+            if activeScope.isAllTime {
+                statParts.append("Observed in day detail only")
+            } else if observed == nil {
+                statParts.append("No listening in \(activeScope.label)")
+            }
+            songDayOnlyStats.stringValue = statParts.joined(separator: " · ")
+
+            let uniqueNotes = page.notes.filter { !$0.isEmpty }
+            if !uniqueNotes.isEmpty {
+                let text = uniqueNotes.joined(separator: "\n")
+                notesLabel.stringValue = text
+                songNotesLabel.stringValue = text
+                songNotesLabel.isHidden = false
+            }
         }
 
-        if let observed {
-            if !observed.dailyTime.isEmpty {
-                appendFullWidth(SongListeningCalendar(dailyTime: observed.dailyTime), to: sectionsStack)
+        // Right inspector sidebar: Listening calendar (always expanded), Appears on, coverage footer.
+        if let observed, !observed.dailyTime.isEmpty {
+            let calendar = SongListeningCalendar(dailyTime: observed.dailyTime, alwaysExpanded: true)
+            songCalendarView = calendar
+            appendFullWidth(calendar, to: songInspectorStack)
+        }
+
+        if let observed, !observed.albums.isEmpty {
+            if !songInspectorStack.arrangedSubviews.isEmpty {
+                appendFullWidth(HairlineView(axis: .horizontal, color: Theme.hairline), to: songInspectorStack)
             }
-            if !observed.albums.isEmpty {
-                var albumBody: [NSView] = []
-                for album in observed.albums {
-                    let button = makeNavigationButton(
-                        title: album.title,
-                        accessibilityLabel: "Album \(album.title) by \(album.artist ?? "artist not credited")",
-                        route: album.route,
-                        identifier: "music-detail-observed-album-\(album.title)"
-                    )
-                    let meta = metaLabel("\(album.artist ?? "Artist not credited") · \(FormatSupport.formatDuration(milliseconds: album.observedMilliseconds)) · \(album.observedDayCount) \(album.observedDayCount == 1 ? "day" : "days")")
-                    albumBody.append(linkRow(button: button, meta: meta))
-                }
-                if observed.rowsWithMissingAlbum > 0 {
-                    albumBody.append(stateLabel("Some listening history has no album credit."))
-                }
-                let albumCard = makeBentoCard(
-                    title: "Albums",
-                    source: "From daily listening history",
-                    body: albumBody
+            let heading = NSTextField(labelWithString: "Appears on")
+            heading.font = FontSupport.system(size: 14.5, weight: .semibold)
+            heading.textColor = Theme.textPrimary
+            appendFullWidth(heading, to: songInspectorStack)
+            songInspectorStack.setCustomSpacing(8, after: heading)
+
+            for (idx, album) in observed.albums.enumerated() {
+                let button = makeNavigationButton(
+                    title: album.title,
+                    accessibilityLabel: "Album \(album.title) by \(album.artist ?? "artist not credited")",
+                    toolTip: nil,
+                    route: album.route,
+                    identifier: "music-detail-observed-album-\(album.title)"
                 )
-                appendFullWidth(albumCard, to: sectionsStack)
+                let meta = metaLabel("\(album.artist ?? "Artist not credited") · \(FormatSupport.formatDuration(milliseconds: album.observedMilliseconds)) · \(album.observedDayCount) \(album.observedDayCount == 1 ? "day" : "days")")
+                let row = linkRow(button: button, meta: meta)
+                appendFullWidth(row, to: songInspectorStack)
+                if idx + 1 < observed.albums.count {
+                    appendFullWidth(HairlineView(axis: .horizontal, color: Theme.hairline.withAlphaComponent(0.6)), to: songInspectorStack)
+                }
+            }
+            if observed.rowsWithMissingAlbum > 0 {
+                appendFullWidth(stateLabel("Some listening history has no album credit."), to: songInspectorStack)
             }
         }
+
+        // Quiet coverage footer at bottom of inspector.
+        if !scopeLabel.stringValue.isEmpty {
+            if !songInspectorStack.arrangedSubviews.isEmpty {
+                appendFullWidth(HairlineView(axis: .horizontal, color: Theme.hairline), to: songInspectorStack)
+            }
+            songCoverageLabel.stringValue = scopeLabel.stringValue
+            songCoverageLabel.setAccessibilityHelp(scopeLabel.toolTip)
+            appendFullWidth(songCoverageLabel, to: songInspectorStack)
+        }
+
         setAccessibilityLabel("Song detail for \(page.title) by \(page.artist ?? "artist not listed")")
     }
 
     func updateSongMonthsHeight(for record: SongRecord) {
         let rows = record.months.count
-        guard rows > 0 else {
+        guard rows >= 2 else {
             songMonthsHeightConstraint?.constant = 0
             return
         }

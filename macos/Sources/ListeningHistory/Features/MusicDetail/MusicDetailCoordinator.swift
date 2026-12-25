@@ -22,11 +22,20 @@ final class MusicDetailCoordinator {
     private let indexLoader: IndexLoader
     private let makeOrigin: () -> MusicOriginState
     private let onOpenSongs: (MusicSongsAction) -> Void
+    var makeScope: () -> MusicDetailScope = { .allTime }
+    private(set) var originScope: MusicDetailScope = .allTime
+    private(set) var activeScope: MusicDetailScope = .allTime
 
     private var loadTask: Task<Void, Never>?
     private var loadGeneration = 0
     private var forwardRoutes: [(route: MusicRoute, origin: MusicOriginState?)] = []
     var onHistoryChange: (() -> Void)?
+    var onVisibilityChange: ((Bool) -> Void)?
+    var isSidebarMode = false {
+        didSet {
+            detailView?.isSidebarMode = isSidebarMode
+        }
+    }
     var canGoForward: Bool { !forwardRoutes.isEmpty }
     var onCommitRoute: (() -> Void)?
 
@@ -146,9 +155,10 @@ final class MusicDetailCoordinator {
     /// The navigation stack is only mutated once the index load finishes with
     /// `.loaded`, keeping the stack aligned with the visible overlay if a load
     /// is cancelled or stale.
-    func open(_ route: MusicRoute, origin: MusicOriginState? = nil) {
+    func open(_ route: MusicRoute, origin: MusicOriginState? = nil, scope: MusicDetailScope? = nil) {
         guard hostView != nil else { return }
         let state = origin ?? makeOrigin()
+        let targetScope = scope ?? makeScope()
         if !isVisible {
             capturePreviousResponder()
         }
@@ -172,12 +182,40 @@ final class MusicDetailCoordinator {
                 }
                 self.discardForwardRoutes()
                 self.onCommitRoute?()
+                self.originScope = targetScope
+                self.activeScope = targetScope
                 self.navigation.open(route, from: state)
                 self.currentIndex = index
                 if let current = self.navigation.current {
                     self.render(index, route: current, canGoBack: self.navigation.canGoBack)
                 }
             }
+        }
+    }
+
+    func exploreMore() {
+        guard isVisible, let index = currentIndex, let route = navigation.current else { return }
+        activeScope = .allTime
+        render(index, route: route, canGoBack: navigation.canGoBack)
+    }
+
+    func returnToOriginScope() {
+        guard isVisible, let index = currentIndex, let route = navigation.current else { return }
+        activeScope = originScope
+        render(index, route: route, canGoBack: navigation.canGoBack)
+    }
+
+    func syncOriginScope(_ newScope: MusicDetailScope) {
+        guard isVisible, newScope != originScope else { return }
+        let wasFollowingOrigin = activeScope == originScope
+        originScope = newScope
+        if wasFollowingOrigin {
+            activeScope = newScope
+            if let index = currentIndex, let route = navigation.current {
+                render(index, route: route, canGoBack: navigation.canGoBack)
+            }
+        } else if let view = detailView {
+            view.updateScopeBar(activeScope: activeScope, originScope: originScope)
         }
     }
 
@@ -239,14 +277,24 @@ final class MusicDetailCoordinator {
         if let existing = detailView { return existing }
         let view = MusicDetailView(covers: covers, sourcePath: store.sourcePath)
         view.translatesAutoresizingMaskIntoConstraints = false
+        view.isSidebarMode = isSidebarMode
         view.onBack = { [weak self] in
             self?.handleBack()
+        }
+        view.onClose = { [weak self] in
+            self?.dismiss(restoreFocus: true)
         }
         view.onNavigate = { [weak self] route in
             self?.handleNavigate(route)
         }
         view.onOpenSongs = { [weak self] action in
             self?.onOpenSongs(action)
+        }
+        view.onExploreMore = { [weak self] in
+            self?.exploreMore()
+        }
+        view.onReturnToScope = { [weak self] in
+            self?.returnToOriginScope()
         }
         host.addSubview(view)
         NSLayoutConstraint.activate([
@@ -261,9 +309,21 @@ final class MusicDetailCoordinator {
 
     private func render(_ index: MusicDetailIndex, route: MusicRoute, canGoBack: Bool) {
         guard let view = detailView, let host = hostView else { return }
+        let wasHidden = host.isHidden
         host.isHidden = false
         view.isHidden = false
-        view.show(index: index, route: route, canGoBack: canGoBack)
+        view.canPop = navigation.stack.count > 1
+        view.show(
+            index: index,
+            route: route,
+            scope: activeScope,
+            originScope: originScope,
+            store: store,
+            canGoBack: canGoBack
+        )
+        if wasHidden {
+            onVisibilityChange?(true)
+        }
         view.layoutSubtreeIfNeeded()
         host.window?.makeFirstResponder(view)
         onHistoryChange?()
@@ -316,7 +376,11 @@ final class MusicDetailCoordinator {
 
     private func hideOverlay(restoreFocus: Bool) {
         defer { onHistoryChange?() }
+        let wasVisible = hostView.map { !$0.isHidden } ?? false
         hostView?.isHidden = true
+        if wasVisible {
+            onVisibilityChange?(false)
+        }
         let saved = previousResponder
         previousResponder = nil
         guard let window = hostView?.window else { return }

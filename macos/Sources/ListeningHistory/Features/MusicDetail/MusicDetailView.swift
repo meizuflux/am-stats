@@ -184,6 +184,37 @@ final class MusicDetailView: NSView {
     let scopeLabel = NSTextField(wrappingLabelWithString: "")
     let coverageNoteLabel = NSTextField(wrappingLabelWithString: MusicDetailIndex.scopeNote)
     let songDetailView = SongDetailView()
+    let songPageLayout = NSView()
+    let songTopBar = NSView()
+    let songBackButton = HomeLinkButton(title: "Back", target: nil, action: nil)
+    let songOpenSongsButton = HomeLinkButton(title: "Open in Songs", target: nil, action: nil)
+    let songCloseButton = HomeLinkButton(title: "", target: nil, action: nil)
+    let headerCloseButton = HomeLinkButton(title: "", target: nil, action: nil)
+    private var contentTopConstraint: NSLayoutConstraint?
+    private var contentBottomConstraint: NSLayoutConstraint?
+    private var contentLeadingConstraint: NSLayoutConstraint?
+    private var contentTrailingConstraint: NSLayoutConstraint?
+    private var contentFillConstraint: NSLayoutConstraint?
+    private var songDayOnlyCoverSizeConstraint: NSLayoutConstraint?
+    var isSidebarMode = false {
+        didSet {
+            guard oldValue != isSidebarMode else { return }
+            applySidebarMode()
+        }
+    }
+    var canPop = false
+    let songColumnsView = SongPageColumnsView()
+    let songMainStack = NSStackView()
+    let songDayOnlyHero = NSView()
+    let songDayOnlyCover = AlbumArtView(cornerStyle: .rounded(radius: 8))
+    let songDayOnlyTitle = NSTextField(wrappingLabelWithString: "")
+    let songDayOnlyArtistButton = HomeLinkButton(title: "", target: nil, action: nil)
+    let songDayOnlyArtistLabel = NSTextField(labelWithString: "")
+    let songDayOnlyStats = NSTextField(labelWithString: "")
+    let songNotesLabel = NSTextField(wrappingLabelWithString: "")
+    let songInspectorStack = NSStackView()
+    let songCoverageLabel = NSTextField(wrappingLabelWithString: "")
+    var songCalendarView: SongListeningCalendar?
     let sectionsStack = NSStackView()
     let heroCard = InsightSurfaceView()
     let heroWash = HeroAmbientWashView(cornerRadius: 15)
@@ -191,8 +222,19 @@ final class MusicDetailView: NSView {
     let kpiRow = NSStackView()
 
     var onBack: (() -> Void)?
+    var onClose: (() -> Void)?
     var onNavigate: ((MusicRoute) -> Void)?
     var onOpenSongs: ((MusicSongsAction) -> Void)?
+    var onExploreMore: (() -> Void)?
+    var onReturnToScope: (() -> Void)?
+    private(set) var activeScope: MusicDetailScope = .allTime
+    private(set) var originScope: MusicDetailScope = .allTime
+    let songScopeBar = NSView()
+    let songScopeLabel = NSTextField(labelWithString: "")
+    let songExploreButton = HomeLinkButton(title: "Explore more", target: nil, action: nil)
+    let headerScopeBar = NSView()
+    let headerScopeLabel = NSTextField(labelWithString: "")
+    let headerExploreButton = HomeLinkButton(title: "Explore more", target: nil, action: nil)
 
     var covers: CoverLibrary? {
         didSet {
@@ -270,8 +312,8 @@ final class MusicDetailView: NSView {
     }
 
     var displayedTitle: String {
-        if case .song(let page) = currentPage, page.record != nil {
-            return songDetailView.titleLabel.stringValue
+        if case .song(let page) = currentPage {
+            return page.record != nil ? songDetailView.titleLabel.stringValue : songDayOnlyTitle.stringValue
         }
         return titleLabel.stringValue
     }
@@ -326,7 +368,13 @@ final class MusicDetailView: NSView {
         eyebrowLabel.lineBreakMode = .byTruncatingTail
         eyebrowLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let topRow = NSStackView(views: [backButton, eyebrowLabel])
+        let topSpacer = NSView()
+        topSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        topSpacer.translatesAutoresizingMaskIntoConstraints = false
+
+        configureCloseButton(headerCloseButton, identifier: "music-detail-close")
+
+        let topRow = NSStackView(views: [backButton, eyebrowLabel, topSpacer, headerCloseButton])
         topRow.orientation = .horizontal
         topRow.alignment = .centerY
         topRow.spacing = 10
@@ -365,6 +413,10 @@ final class MusicDetailView: NSView {
 
         heroStack.addArrangedSubview(topRow)
         topRow.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true
+
+        buildScopeBar(headerScopeBar, label: headerScopeLabel, button: headerExploreButton, identifier: "music-detail-explore-more")
+        heroStack.addArrangedSubview(headerScopeBar)
+        headerScopeBar.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true
 
         // Identity header: cover + title + subtitle
         identityRow.translatesAutoresizingMaskIntoConstraints = false
@@ -485,6 +537,9 @@ final class MusicDetailView: NSView {
         songMonthsHeightConstraint = monthsHeight
         monthsHeight.isActive = true
 
+        // Flat two-column editorial layout for Song Detail pages.
+        buildSongPageLayout()
+
         sectionsStack.orientation = .vertical
         sectionsStack.alignment = .leading
         sectionsStack.spacing = 12
@@ -498,17 +553,26 @@ final class MusicDetailView: NSView {
         kpiRow.translatesAutoresizingMaskIntoConstraints = false
         kpiRow.isHidden = true
 
-        for view in [heroCard, kpiRow, songDetailView, notesLabel, scopeBox, sectionsStack] {
+        for view in [songPageLayout, heroCard, kpiRow, notesLabel, scopeBox, sectionsStack] {
             contentStack.addArrangedSubview(view)
         }
         NSLayoutConstraint.activate([
+            songPageLayout.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             heroCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             kpiRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            songDetailView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             notesLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             scopeBox.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             sectionsStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
         ])
+
+        let topInset = contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20)
+        let bottomInset = contentStack.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -28)
+        let leadingInset = contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28)
+        let trailingInset = contentStack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28)
+        contentTopConstraint = topInset
+        contentBottomConstraint = bottomInset
+        contentLeadingConstraint = leadingInset
+        contentTrailingConstraint = trailingInset
 
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -522,39 +586,118 @@ final class MusicDetailView: NSView {
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
             document.heightAnchor.constraint(greaterThanOrEqualTo: scrollView.contentView.heightAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
-            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -28),
+            topInset,
+            bottomInset,
             contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
-            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
-            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
-            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 980)
+            leadingInset,
+            trailingInset,
+            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1120)
         ])
         let fill = contentStack.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -56)
         fill.priority = .defaultHigh
         fill.isActive = true
+        contentFillConstraint = fill
         let docFill = document.heightAnchor.constraint(equalTo: scrollView.contentView.heightAnchor)
         docFill.priority = .init(200)
         docFill.isActive = true
+        applySidebarMode()
     }
 
     // MARK: Public display API
 
-    func show(index: MusicDetailIndex, route: MusicRoute, canGoBack: Bool) {
+    func show(
+        index: MusicDetailIndex,
+        route: MusicRoute,
+        scope: MusicDetailScope = .allTime,
+        originScope: MusicDetailScope = .allTime,
+        store: DashboardStore? = nil,
+        canGoBack: Bool
+    ) {
         self.index = index
+        self.activeScope = scope
+        self.originScope = originScope
         let dates = [index.dashboardEndDateISO, index.songsThroughISO, index.daysThroughISO].compactMap { $0 }
-        var scope = "All Time"
-        if let last = dates.max() {
-            scope += " · Through " + dateText(last)
-            if let songDate = index.songsThroughISO, songDate < last {
-                scope += " · Song plays through " + dateText(songDate)
+        var scopeText: String
+        if scope.isAllTime {
+            scopeText = "All Time"
+            if let last = dates.max() {
+                scopeText += " · Through " + dateText(last)
+                if let songDate = index.songsThroughISO, songDate < last {
+                    scopeText += " · Song plays through " + dateText(songDate)
+                }
+            }
+        } else {
+            scopeText = scope.label
+            if !scope.supportsMonthlySongCounts {
+                scopeText += " · Observed day detail"
             }
         }
-        scopeLabel.stringValue = scope
-        scopeLabel.toolTip = [index.scopeLabel, MusicDetailIndex.scopeNote].joined(separator: " · ")
+        scopeLabel.stringValue = scopeText
+        scopeLabel.toolTip = [scope.label, index.scopeLabel, MusicDetailIndex.scopeNote].joined(separator: " · ")
         scopeLabel.setAccessibilityHelp(scopeLabel.toolTip)
         scopeLabel.isHidden = false
         coverageNoteLabel.isHidden = true
-        display(page: index.page(for: route), route: route, canGoBack: canGoBack)
+        updateScopeBar(activeScope: scope, originScope: originScope)
+        display(page: index.page(for: route, scope: scope, store: store), route: route, canGoBack: canGoBack)
+    }
+
+    func updateScopeBar(activeScope: MusicDetailScope, originScope: MusicDetailScope) {
+        self.activeScope = activeScope
+        self.originScope = originScope
+        let showBar = !activeScope.isAllTime || !originScope.isAllTime
+        for (bar, label, button) in [
+            (songScopeBar, songScopeLabel, songExploreButton),
+            (headerScopeBar, headerScopeLabel, headerExploreButton)
+        ] {
+            bar.isHidden = !showBar
+            guard showBar else { continue }
+            label.stringValue = activeScope.isAllTime ? "Showing All Time" : "Showing \(activeScope.label)"
+            if activeScope.isAllTime {
+                button.title = "Show \(originScope.label)"
+                button.setAccessibilityLabel("Show \(originScope.label)")
+                button.action = #selector(returnToScopePressed)
+            } else {
+                button.title = "Explore more"
+                button.setAccessibilityLabel("Explore more in All Time")
+                button.action = #selector(exploreMorePressed)
+            }
+        }
+    }
+
+    private func buildScopeBar(_ bar: NSView, label: NSTextField, button: HomeLinkButton, identifier: String) {
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.isHidden = true
+        label.font = FontSupport.system(size: 11.5, weight: .medium)
+        label.textColor = Theme.textTertiary
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        button.isBordered = false
+        button.font = FontSupport.system(size: 11.5, weight: .semibold)
+        button.contentTintColor = Theme.raspberryDeep
+        button.focusRingType = .exterior
+        button.target = self
+        button.action = #selector(exploreMorePressed)
+        button.identifier = NSUserInterfaceItemIdentifier(identifier)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        bar.addSubview(label)
+        bar.addSubview(button)
+        NSLayoutConstraint.activate([
+            bar.heightAnchor.constraint(equalToConstant: 20),
+            label.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            label.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -8),
+            button.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            button.centerYAnchor.constraint(equalTo: bar.centerYAnchor)
+        ])
+    }
+
+    @objc private func exploreMorePressed() {
+        onExploreMore?()
+    }
+
+    @objc private func returnToScopePressed() {
+        onReturnToScope?()
     }
 
     func show(page: MusicDetailPage, route: MusicRoute? = nil, canGoBack: Bool) {
@@ -569,6 +712,159 @@ final class MusicDetailView: NSView {
         resetContent()
         render(page)
         needsLayout = true
+    }
+
+    private func buildSongPageLayout() {
+        songPageLayout.translatesAutoresizingMaskIntoConstraints = false
+        songPageLayout.isHidden = true
+
+        // Minimal top bar: ‹ Back left, Open in Songs right.
+        songBackButton.isBordered = false
+        songBackButton.font = FontSupport.system(size: 12.5, weight: .medium)
+        songBackButton.contentTintColor = Theme.raspberryDeep
+        songBackButton.imagePosition = .imageLeading
+        songBackButton.imageHugsTitle = true
+        songBackButton.focusRingType = .exterior
+        if let chevron = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold)) {
+            chevron.isTemplate = true
+            songBackButton.image = chevron
+        }
+        songBackButton.target = self
+        songBackButton.action = #selector(backPressed)
+        songBackButton.identifier = NSUserInterfaceItemIdentifier("music-detail-back-song")
+        songBackButton.setAccessibilityLabel("Back")
+        songBackButton.translatesAutoresizingMaskIntoConstraints = false
+
+        songOpenSongsButton.isBordered = false
+        songOpenSongsButton.font = FontSupport.system(size: 12.5, weight: .medium)
+        songOpenSongsButton.contentTintColor = Theme.raspberryDeep
+        songOpenSongsButton.focusRingType = .exterior
+        songOpenSongsButton.identifier = NSUserInterfaceItemIdentifier("music-detail-open-songs-song")
+        songOpenSongsButton.translatesAutoresizingMaskIntoConstraints = false
+
+        configureCloseButton(songCloseButton, identifier: "music-detail-close-song")
+
+        let songLeadingActions = NSStackView(views: [songBackButton, songOpenSongsButton])
+        songLeadingActions.orientation = .horizontal
+        songLeadingActions.alignment = .centerY
+        songLeadingActions.spacing = 12
+        songLeadingActions.detachesHiddenViews = true
+        songLeadingActions.translatesAutoresizingMaskIntoConstraints = false
+
+        songTopBar.translatesAutoresizingMaskIntoConstraints = false
+        songTopBar.addSubview(songLeadingActions)
+        songTopBar.addSubview(songCloseButton)
+        NSLayoutConstraint.activate([
+            songTopBar.heightAnchor.constraint(equalToConstant: 24),
+            songLeadingActions.leadingAnchor.constraint(equalTo: songTopBar.leadingAnchor),
+            songLeadingActions.centerYAnchor.constraint(equalTo: songTopBar.centerYAnchor),
+            songLeadingActions.trailingAnchor.constraint(lessThanOrEqualTo: songCloseButton.leadingAnchor, constant: -8),
+            songCloseButton.trailingAnchor.constraint(equalTo: songTopBar.trailingAnchor),
+            songCloseButton.centerYAnchor.constraint(equalTo: songTopBar.centerYAnchor)
+        ])
+
+        // Day-only hero header (matches SongDetailView flat editorial geometry).
+        songDayOnlyHero.translatesAutoresizingMaskIntoConstraints = false
+        songDayOnlyHero.isHidden = true
+        songDayOnlyCover.translatesAutoresizingMaskIntoConstraints = false
+        songDayOnlyCover.setAccessibilityElement(true)
+
+        songDayOnlyTitle.font = FontSupport.system(size: 24, weight: .bold)
+        songDayOnlyTitle.textColor = Theme.textPrimary
+        songDayOnlyTitle.maximumNumberOfLines = 3
+        songDayOnlyTitle.lineBreakMode = .byWordWrapping
+        songDayOnlyTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        songDayOnlyTitle.translatesAutoresizingMaskIntoConstraints = false
+
+        songDayOnlyArtistButton.isBordered = false
+        songDayOnlyArtistButton.alignment = .left
+        songDayOnlyArtistButton.font = FontSupport.system(size: 14, weight: .medium)
+        songDayOnlyArtistButton.contentTintColor = Theme.raspberryDeep
+        songDayOnlyArtistButton.focusRingType = .exterior
+        songDayOnlyArtistButton.isHidden = true
+        songDayOnlyArtistButton.translatesAutoresizingMaskIntoConstraints = false
+
+        songDayOnlyArtistLabel.font = FontSupport.system(size: 14, weight: .medium)
+        songDayOnlyArtistLabel.textColor = Theme.textSecondary
+        songDayOnlyArtistLabel.lineBreakMode = .byTruncatingTail
+        songDayOnlyArtistLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        songDayOnlyStats.font = FontSupport.monospacedDigit(size: 13, weight: .medium)
+        songDayOnlyStats.textColor = Theme.textSecondary
+        songDayOnlyStats.lineBreakMode = .byTruncatingTail
+        songDayOnlyStats.translatesAutoresizingMaskIntoConstraints = false
+
+        let dayOnlyTextStack = NSStackView(views: [songDayOnlyTitle, songDayOnlyArtistButton, songDayOnlyArtistLabel, songDayOnlyStats])
+        dayOnlyTextStack.orientation = .vertical
+        dayOnlyTextStack.alignment = .leading
+        dayOnlyTextStack.spacing = 4
+        dayOnlyTextStack.translatesAutoresizingMaskIntoConstraints = false
+        songDayOnlyHero.addSubview(songDayOnlyCover)
+        songDayOnlyHero.addSubview(dayOnlyTextStack)
+        let dayOnlyCoverSize = songDayOnlyCover.widthAnchor.constraint(equalToConstant: 88)
+        songDayOnlyCoverSizeConstraint = dayOnlyCoverSize
+        NSLayoutConstraint.activate([
+            songDayOnlyCover.leadingAnchor.constraint(equalTo: songDayOnlyHero.leadingAnchor),
+            songDayOnlyCover.topAnchor.constraint(equalTo: songDayOnlyHero.topAnchor),
+            dayOnlyCoverSize,
+            songDayOnlyCover.heightAnchor.constraint(equalTo: songDayOnlyCover.widthAnchor),
+            songDayOnlyHero.heightAnchor.constraint(greaterThanOrEqualTo: songDayOnlyCover.heightAnchor),
+
+            dayOnlyTextStack.leadingAnchor.constraint(equalTo: songDayOnlyCover.trailingAnchor, constant: 16),
+            dayOnlyTextStack.trailingAnchor.constraint(equalTo: songDayOnlyHero.trailingAnchor),
+            dayOnlyTextStack.centerYAnchor.constraint(equalTo: songDayOnlyCover.centerYAnchor),
+            songDayOnlyTitle.widthAnchor.constraint(equalTo: dayOnlyTextStack.widthAnchor)
+        ])
+
+        songNotesLabel.font = FontSupport.system(size: 11.5, weight: .regular)
+        songNotesLabel.textColor = Theme.textTertiary
+        songNotesLabel.maximumNumberOfLines = 0
+        songNotesLabel.lineBreakMode = .byWordWrapping
+        songNotesLabel.isHidden = true
+        songNotesLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        songMainStack.orientation = .vertical
+        songMainStack.alignment = .leading
+        songMainStack.spacing = 14
+        songMainStack.translatesAutoresizingMaskIntoConstraints = false
+        appendFullWidth(songDetailView, to: songMainStack)
+        appendFullWidth(songDayOnlyHero, to: songMainStack)
+        appendFullWidth(songNotesLabel, to: songMainStack)
+
+        songInspectorStack.orientation = .vertical
+        songInspectorStack.alignment = .leading
+        songInspectorStack.spacing = 18
+        songInspectorStack.translatesAutoresizingMaskIntoConstraints = false
+
+        songCoverageLabel.font = FontSupport.system(size: 11, weight: .regular)
+        songCoverageLabel.textColor = Theme.textTertiary
+        songCoverageLabel.maximumNumberOfLines = 0
+        songCoverageLabel.lineBreakMode = .byWordWrapping
+        songCoverageLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        songColumnsView.configure(main: songMainStack, inspector: songInspectorStack)
+        songColumnsView.translatesAutoresizingMaskIntoConstraints = false
+
+        buildScopeBar(songScopeBar, label: songScopeLabel, button: songExploreButton, identifier: "music-detail-explore-more-song")
+
+        songPageLayout.addSubview(songTopBar)
+        songPageLayout.addSubview(songScopeBar)
+        songPageLayout.addSubview(songColumnsView)
+        NSLayoutConstraint.activate([
+            songTopBar.leadingAnchor.constraint(equalTo: songPageLayout.leadingAnchor),
+            songTopBar.trailingAnchor.constraint(equalTo: songPageLayout.trailingAnchor),
+            songTopBar.topAnchor.constraint(equalTo: songPageLayout.topAnchor),
+
+            songScopeBar.leadingAnchor.constraint(equalTo: songPageLayout.leadingAnchor),
+            songScopeBar.trailingAnchor.constraint(equalTo: songPageLayout.trailingAnchor),
+            songScopeBar.topAnchor.constraint(equalTo: songTopBar.bottomAnchor, constant: 6),
+
+            songColumnsView.leadingAnchor.constraint(equalTo: songPageLayout.leadingAnchor),
+            songColumnsView.trailingAnchor.constraint(equalTo: songPageLayout.trailingAnchor),
+            songColumnsView.topAnchor.constraint(equalTo: songScopeBar.bottomAnchor, constant: 14),
+            songColumnsView.bottomAnchor.constraint(equalTo: songPageLayout.bottomAnchor)
+        ])
     }
 
     func resetContent() {
@@ -588,6 +884,18 @@ final class MusicDetailView: NSView {
             kpiRow.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
+        for view in songInspectorStack.arrangedSubviews {
+            songInspectorStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        songCalendarView = nil
+        songPageLayout.isHidden = true
+        songDayOnlyHero.isHidden = true
+        songNotesLabel.stringValue = ""
+        songNotesLabel.isHidden = true
+        heroCard.isHidden = false
+        scopeBox.isHidden = false
+        sectionsStack.isHidden = false
         actionRow.isHidden = true
         heroPillsStack.isHidden = true
         kpiRow.isHidden = true
@@ -602,6 +910,10 @@ final class MusicDetailView: NSView {
         cover.toolTip = nil
         cover.accessibilityText = nil
         songDetailView.isHidden = true
+        songDetailView.isFlatEditorial = false
+        songDetailView.expandsPatternsByDefault = false
+        songDetailView.hidesPatternsSection = false
+        songDetailView.onOpenArtist = nil
         songMonthsHeightConstraint?.constant = 0
         songDetailView.update(song: nil)
         notesLabel.stringValue = ""
@@ -815,11 +1127,42 @@ final class MusicDetailView: NSView {
             kpiRow.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        for card in cards {
-            card.translatesAutoresizingMaskIntoConstraints = false
-            kpiRow.addArrangedSubview(card)
+        guard !cards.isEmpty else {
+            kpiRow.isHidden = true
+            return
         }
-        kpiRow.isHidden = cards.isEmpty
+        if isSidebarMode && cards.count > 2 {
+            kpiRow.orientation = .vertical
+            kpiRow.alignment = .leading
+            kpiRow.distribution = .fill
+            kpiRow.spacing = 10
+            var index = 0
+            while index < cards.count {
+                let row = NSStackView()
+                row.orientation = .horizontal
+                row.alignment = .top
+                row.distribution = .fillEqually
+                row.spacing = 10
+                row.translatesAutoresizingMaskIntoConstraints = false
+                for card in cards[index..<min(index + 2, cards.count)] {
+                    card.translatesAutoresizingMaskIntoConstraints = false
+                    row.addArrangedSubview(card)
+                }
+                kpiRow.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: kpiRow.widthAnchor).isActive = true
+                index += 2
+            }
+        } else {
+            kpiRow.orientation = .horizontal
+            kpiRow.alignment = .top
+            kpiRow.distribution = .fillEqually
+            kpiRow.spacing = 12
+            for card in cards {
+                card.translatesAutoresizingMaskIntoConstraints = false
+                kpiRow.addArrangedSubview(card)
+            }
+        }
+        kpiRow.isHidden = false
     }
 
     func makeKPICard(title: String, value: String, detail: String, toolTip: String? = nil) -> NSView {
@@ -1157,7 +1500,7 @@ final class MusicDetailView: NSView {
     // MARK: Appearance and keyboard
 
     func refreshAppearance() {
-        setLayerBackground(InsightPalette.ivory)
+        setLayerBackground(Theme.canvas)
         songDetailView.refreshAppearance()
         refreshBentoAppearance(in: contentStack)
         needsDisplay = true
@@ -1182,6 +1525,51 @@ final class MusicDetailView: NSView {
     }
 
     override var acceptsFirstResponder: Bool { true }
+
+    private func configureCloseButton(_ button: HomeLinkButton, identifier: String) {
+        button.title = ""
+        button.isBordered = false
+        button.contentTintColor = Theme.textSecondary
+        button.focusRingType = .exterior
+        button.identifier = NSUserInterfaceItemIdentifier(identifier)
+        button.setAccessibilityLabel("Close")
+        if let image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold)) {
+            image.isTemplate = true
+            button.image = image
+        }
+        button.target = self
+        button.action = #selector(closePressed)
+        button.isHidden = true
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 24),
+            button.heightAnchor.constraint(equalToConstant: 24)
+        ])
+    }
+
+    private func applySidebarMode() {
+        let hInset: CGFloat = isSidebarMode ? 18 : 28
+        contentTopConstraint?.constant = isSidebarMode ? 14 : 20
+        contentBottomConstraint?.constant = isSidebarMode ? -20 : -28
+        contentLeadingConstraint?.constant = hInset
+        contentTrailingConstraint?.constant = -hInset
+        contentFillConstraint?.constant = -(hInset * 2)
+        headerCloseButton.isHidden = !isSidebarMode
+        songCloseButton.isHidden = !isSidebarMode
+        songColumnsView.forceStacked = isSidebarMode
+        songDetailView.isCompactEditorial = isSidebarMode
+        songDayOnlyCoverSizeConstraint?.constant = isSidebarMode ? 72 : 88
+        songDayOnlyTitle.font = FontSupport.system(size: isSidebarMode ? 20 : 24, weight: .bold)
+    }
+
+    @objc func closePressed() {
+        if let onClose {
+            onClose()
+        } else {
+            _ = performBack()
+        }
+    }
 
     @objc func backPressed() {
         _ = performBack()
@@ -1215,5 +1603,82 @@ final class MusicDetailView: NSView {
         if !performBack() {
             super.cancelOperation(sender)
         }
+    }
+}
+
+/// Responsive two-column editorial container for Song Detail:
+/// wide (>= 860 pt) places the flexible main column beside a 292 pt inspector;
+/// narrow (< 860 pt) stacks the inspector cleanly below with a horizontal hairline.
+final class SongPageColumnsView: NSView {
+    private var mainView: NSView?
+    private var inspectorView: NSView?
+    private let stackDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
+    private var wideConstraints: [NSLayoutConstraint] = []
+    private var stackedConstraints: [NSLayoutConstraint] = []
+    private var isStacked = false
+    var forceStacked = false {
+        didSet {
+            guard oldValue != forceStacked else { return }
+            updateStacking(forWidth: bounds.width)
+        }
+    }
+    static let stackThreshold: CGFloat = 860
+    static let inspectorWidth: CGFloat = 292
+    static let columnGutter: CGFloat = 32
+
+    func configure(main: NSView, inspector: NSView) {
+        self.mainView = main
+        self.inspectorView = inspector
+        stackDivider.isHidden = true
+        addSubview(main)
+        addSubview(stackDivider)
+        addSubview(inspector)
+
+        wideConstraints = [
+            main.leadingAnchor.constraint(equalTo: leadingAnchor),
+            main.topAnchor.constraint(equalTo: topAnchor),
+            main.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+
+            inspector.leadingAnchor.constraint(equalTo: main.trailingAnchor, constant: Self.columnGutter),
+            inspector.trailingAnchor.constraint(equalTo: trailingAnchor),
+            inspector.topAnchor.constraint(equalTo: topAnchor),
+            inspector.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+            inspector.widthAnchor.constraint(equalToConstant: Self.inspectorWidth)
+        ]
+
+        stackedConstraints = [
+            main.leadingAnchor.constraint(equalTo: leadingAnchor),
+            main.trailingAnchor.constraint(equalTo: trailingAnchor),
+            main.topAnchor.constraint(equalTo: topAnchor),
+
+            stackDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stackDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stackDivider.topAnchor.constraint(equalTo: main.bottomAnchor, constant: 20),
+
+            inspector.leadingAnchor.constraint(equalTo: leadingAnchor),
+            inspector.trailingAnchor.constraint(equalTo: trailingAnchor),
+            inspector.topAnchor.constraint(equalTo: stackDivider.bottomAnchor, constant: 18),
+            inspector.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
+        ]
+
+        isStacked = forceStacked
+        stackDivider.isHidden = !isStacked
+        NSLayoutConstraint.activate(isStacked ? stackedConstraints : wideConstraints)
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        updateStacking(forWidth: bounds.width)
+    }
+
+    private func updateStacking(forWidth width: CGFloat) {
+        let shouldStack = forceStacked || (width > 0 && width < Self.stackThreshold)
+        guard shouldStack != isStacked else { return }
+        isStacked = shouldStack
+        stackDivider.isHidden = !shouldStack
+        NSLayoutConstraint.deactivate(shouldStack ? wideConstraints : stackedConstraints)
+        NSLayoutConstraint.activate(shouldStack ? stackedConstraints : wideConstraints)
     }
 }

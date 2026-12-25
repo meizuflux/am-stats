@@ -199,6 +199,7 @@ extension DashboardWindowController {
         }
         updateDayDetail(for: s)
         updateResetControlState()
+        musicDetailCoordinator.syncOriginScope(currentMusicDetailScope())
 
         // Only calendar periods can be ranked from the monthly song archive.
         let isHome = currentSection == .overview
@@ -501,6 +502,21 @@ extension DashboardWindowController {
         }
     }
 
+    func updateMusicInspectorLayout() {
+        let isVisible = musicDetailCoordinator.isVisible
+        musicDetailDivider.isHidden = !isVisible
+        let containerWidth = detailContainer.bounds.width
+        let shouldDock = isVisible && (containerWidth == 0 || containerWidth >= Self.musicInspectorDockMinWidth)
+        if shouldDock {
+            mainAreaTrailingToDetail?.isActive = false
+            mainAreaTrailingToInspector?.isActive = true
+        } else {
+            mainAreaTrailingToInspector?.isActive = false
+            mainAreaTrailingToDetail?.isActive = true
+        }
+        updateHomeResponsiveSpacing()
+    }
+
     func updateHomeResponsiveSpacing() {
         guard let stack = mainStackRef else { return }
         let isHome = currentSection == .overview
@@ -511,7 +527,7 @@ extension DashboardWindowController {
             return
         }
         let availableHeight = detailContainer.bounds.height
-        let availableWidth = detailContainer.bounds.width
+        let availableWidth = mainAreaContainer.bounds.width > 0 ? mainAreaContainer.bounds.width : detailContainer.bounds.width
         let tight = (availableHeight > 0 && availableHeight < 740) || (availableWidth > 0 && availableWidth < 860)
         mainStackTopConstraint?.constant = tight ? 10 : 14
         mainStackBottomConstraint?.constant = tight ? -14 : -16

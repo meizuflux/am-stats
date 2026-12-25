@@ -34,6 +34,33 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         }
     }
     var onOpenHistory: ((SongRecord) -> Void)?
+    var onOpenArtist: (() -> Void)?
+    var isFlatEditorial = false {
+        didSet {
+            if oldValue != isFlatEditorial { applyEditorialStyle() }
+        }
+    }
+    var isCompactEditorial = false {
+        didSet {
+            if oldValue != isCompactEditorial && isFlatEditorial { applyEditorialStyle() }
+        }
+    }
+    var expandsPatternsByDefault = false
+    var hidesPatternsSection = false
+    let artistButton = HomeLinkButton(title: "", target: nil, action: nil)
+    let singleMonthSummaryLabel = NSTextField(wrappingLabelWithString: "")
+    private let patternsHeadingLabel = NSTextField(labelWithString: "Listening patterns")
+    private var coverSizeConstraint: NSLayoutConstraint?
+    private var headerLeadingConstraint: NSLayoutConstraint?
+    private var headerTrailingConstraint: NSLayoutConstraint?
+    private var headerTopConstraint: NSLayoutConstraint?
+    private var monthsTitleLeadingConstraint: NSLayoutConstraint?
+    private var tableHeaderLeadingConstraint: NSLayoutConstraint?
+    private var tableHeaderTrailingConstraint: NSLayoutConstraint?
+    private var monthsScrollLeadingConstraint: NSLayoutConstraint?
+    private var monthsScrollTrailingConstraint: NSLayoutConstraint?
+    private var singleMonthLeadingConstraint: NSLayoutConstraint?
+    private var singleMonthTrailingConstraint: NSLayoutConstraint?
     let behaviorDisclosure = NSButton(title: "", target: nil, action: nil)
     private let patternsRow = NSStackView()
     let behaviorSection = NSView()
@@ -86,6 +113,29 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         artistLabel.lineBreakMode = .byTruncatingTail
         artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        artistButton.isBordered = false
+        artistButton.alignment = .left
+        artistButton.font = FontSupport.system(size: 14, weight: .medium)
+        artistButton.contentTintColor = Theme.raspberryDeep
+        artistButton.focusRingType = .exterior
+        artistButton.target = self
+        artistButton.action = #selector(openArtistClicked)
+        artistButton.isHidden = true
+        artistButton.cell?.lineBreakMode = .byTruncatingTail
+        artistButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        singleMonthSummaryLabel.font = FontSupport.system(size: 12, weight: .regular)
+        singleMonthSummaryLabel.textColor = Theme.textTertiary
+        singleMonthSummaryLabel.maximumNumberOfLines = 2
+        singleMonthSummaryLabel.lineBreakMode = .byWordWrapping
+        singleMonthSummaryLabel.isHidden = true
+        singleMonthSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        patternsHeadingLabel.font = FontSupport.system(size: 14.5, weight: .semibold)
+        patternsHeadingLabel.textColor = Theme.textPrimary
+        patternsHeadingLabel.isHidden = true
+        patternsHeadingLabel.translatesAutoresizingMaskIntoConstraints = false
+
         summaryLabel.font = InsightType.digits(12, .semibold)
         summaryLabel.textColor = InsightPalette.violetDeep
         summaryLabel.lineBreakMode = .byTruncatingTail
@@ -108,18 +158,21 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         headerStack.spacing = 4
         headerStack.translatesAutoresizingMaskIntoConstraints = false
         cover.setAccessibilityElement(false)
-        let identity = NSStackView(views: [titleLabel, artistLabel])
+        let identity = NSStackView(views: [titleLabel, artistLabel, artistButton])
         identity.orientation = .vertical
         identity.alignment = .leading
-        identity.spacing = 2
+        identity.spacing = 3
         let heading = NSStackView(views: [cover, identity])
         heading.alignment = .centerY
-        heading.spacing = 10
+        heading.spacing = 14
+        let coverSize = cover.widthAnchor.constraint(equalToConstant: 46)
+        coverSizeConstraint = coverSize
         NSLayoutConstraint.activate([
-            cover.widthAnchor.constraint(equalToConstant: 46),
+            coverSize,
             cover.heightAnchor.constraint(equalTo: cover.widthAnchor),
             titleLabel.widthAnchor.constraint(equalTo: identity.widthAnchor),
-            artistLabel.widthAnchor.constraint(lessThanOrEqualTo: identity.widthAnchor)
+            artistLabel.widthAnchor.constraint(lessThanOrEqualTo: identity.widthAnchor),
+            artistButton.widthAnchor.constraint(lessThanOrEqualTo: identity.widthAnchor)
         ])
         for view in [heading, summaryLabel, highlightsRow] as [NSView] {
             headerStack.addArrangedSubview(view)
@@ -155,6 +208,8 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         patternsRow.addArrangedSubview(behaviorDisclosure)
         patternsRow.addArrangedSubview(patternsLabel)
         headerStack.addArrangedSubview(patternsRow)
+        headerStack.addArrangedSubview(patternsHeadingLabel)
+        headerStack.setCustomSpacing(6, after: patternsHeadingLabel)
         headerStack.addArrangedSubview(behaviorSection)
         behaviorSection.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
 
@@ -230,26 +285,52 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         monthsScroll.documentView = monthsTable
         monthsScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [headerStack, monthsTitleLabel, tableHeaderRow, monthsScroll, monthsEmptyLabel, placeholderLabel] as [NSView] {
+        for view in [headerStack, singleMonthSummaryLabel, monthsTitleLabel, tableHeaderRow, monthsScroll, monthsEmptyLabel, placeholderLabel] as [NSView] {
             addSubview(view)
         }
         monthsTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        let headerLead = headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18)
+        let headerTrail = headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18)
+        let headerTop = headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 16)
+        let monthsLead = monthsTitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18)
+        let tableLead = tableHeaderRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14)
+        let tableTrail = tableHeaderRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
+        let scrollLead = monthsScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14)
+        let scrollTrail = monthsScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
+        let singleLead = singleMonthSummaryLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18)
+        let singleTrail = singleMonthSummaryLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18)
+        headerLeadingConstraint = headerLead
+        headerTrailingConstraint = headerTrail
+        headerTopConstraint = headerTop
+        monthsTitleLeadingConstraint = monthsLead
+        tableHeaderLeadingConstraint = tableLead
+        tableHeaderTrailingConstraint = tableTrail
+        monthsScrollLeadingConstraint = scrollLead
+        monthsScrollTrailingConstraint = scrollTrail
+        singleMonthLeadingConstraint = singleLead
+        singleMonthTrailingConstraint = singleTrail
+
         NSLayoutConstraint.activate([
-            headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            headerLead,
+            headerTrail,
+            headerTop,
 
-            monthsTitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+            singleLead,
+            singleTrail,
+            singleMonthSummaryLabel.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
+            singleMonthSummaryLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -12),
+
+            monthsLead,
             monthsTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
-            monthsTitleLabel.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
+            monthsTitleLabel.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 12),
 
-            tableHeaderRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            tableHeaderRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            tableLead,
+            tableTrail,
             tableHeaderRow.topAnchor.constraint(equalTo: monthsTitleLabel.bottomAnchor, constant: 6),
             tableHeaderRow.heightAnchor.constraint(equalToConstant: 20),
 
-            monthsScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            monthsScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            scrollLead,
+            scrollTrail,
             monthsScroll.topAnchor.constraint(equalTo: tableHeaderRow.bottomAnchor, constant: 2),
             monthsScroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
 
@@ -270,6 +351,57 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     @objc private func openHistoryClicked() {
         guard let song else { return }
         onOpenHistory?(song)
+    }
+
+    @objc private func openArtistClicked() {
+        onOpenArtist?()
+    }
+
+    private func applyEditorialStyle() {
+        if isFlatEditorial {
+            cornerRadius = 0
+            fillColor = .clear
+            borderColor = .clear
+            borderWidth = 0
+            shadowOpacity = 0
+            coverSizeConstraint?.constant = isCompactEditorial ? 72 : 88
+            titleLabel.font = FontSupport.system(size: isCompactEditorial ? 20 : 24, weight: .bold)
+            titleLabel.textColor = Theme.textPrimary
+            summaryLabel.font = FontSupport.monospacedDigit(size: 13, weight: .medium)
+            summaryLabel.textColor = Theme.textSecondary
+            headerLeadingConstraint?.constant = 0
+            headerTrailingConstraint?.constant = 0
+            headerTopConstraint?.constant = 0
+            monthsTitleLeadingConstraint?.constant = 0
+            tableHeaderLeadingConstraint?.constant = -4
+            tableHeaderTrailingConstraint?.constant = 4
+            monthsScrollLeadingConstraint?.constant = -4
+            monthsScrollTrailingConstraint?.constant = 4
+            singleMonthLeadingConstraint?.constant = 0
+            singleMonthTrailingConstraint?.constant = 0
+        } else {
+            cornerRadius = 14
+            fillColor = ExplorerTone.detailSurface
+            borderColor = .clear
+            borderWidth = 0
+            shadowOpacity = 0
+            coverSizeConstraint?.constant = 46
+            titleLabel.font = InsightType.system(19, .bold)
+            titleLabel.textColor = InsightPalette.graphite
+            summaryLabel.font = InsightType.digits(12, .semibold)
+            summaryLabel.textColor = InsightPalette.violetDeep
+            headerLeadingConstraint?.constant = 18
+            headerTrailingConstraint?.constant = -18
+            headerTopConstraint?.constant = 16
+            monthsTitleLeadingConstraint?.constant = 18
+            tableHeaderLeadingConstraint?.constant = 14
+            tableHeaderTrailingConstraint?.constant = -14
+            monthsScrollLeadingConstraint?.constant = 14
+            monthsScrollTrailingConstraint?.constant = -14
+            singleMonthLeadingConstraint?.constant = 18
+            singleMonthTrailingConstraint?.constant = -18
+        }
+        refreshAppearance()
     }
 
     private func buildTableHeader() {
@@ -365,8 +497,11 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             openHistoryButton.isEnabled = false
             openHistoryButton.setAccessibilityLabel("View all history for selected song")
             patternsRow.isHidden = true
+            patternsHeadingLabel.isHidden = true
             behaviorDisclosure.isHidden = true
             behaviorSection.isHidden = true
+            singleMonthSummaryLabel.isHidden = true
+            artistButton.isHidden = true
             onPatternsHeightChange?(0)
             monthsTitleLabel.isHidden = true
             tableHeaderRow.isHidden = true
@@ -394,11 +529,21 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         titleLabel.toolTip = song.title
         let artist = song.displayArtist ?? "Artist not listed"
         artistLabel.stringValue = artist
-        artistLabel.toolTip = artist
         artistLabel.textColor = song.displayArtist == nil ? ExplorerTone.mutedInk : ExplorerTone.secondaryInk
+        let showArtistLink = isFlatEditorial && onOpenArtist != nil && song.displayArtist != nil
+        artistLabel.isHidden = showArtistLink
+        artistButton.isHidden = !showArtistLink
+        if showArtistLink {
+            artistButton.title = artist
+            artistButton.setAccessibilityLabel("View artist \(artist)")
+        }
         let duration = FormatSupport.formatDuration(milliseconds: song.totalMilliseconds)
         let monthCount = displayedMonths.count
-        summaryLabel.stringValue = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays") · \(song.totalSkips) \(song.totalSkips == 1 ? "skip" : "skips") · \(duration) · \(monthCount) \(monthCount == 1 ? "month" : "months")"
+        if isFlatEditorial {
+            summaryLabel.stringValue = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays") · \(duration) · \(song.totalSkips) \(song.totalSkips == 1 ? "skip" : "skips")"
+        } else {
+            summaryLabel.stringValue = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays") · \(song.totalSkips) \(song.totalSkips == 1 ? "skip" : "skips") · \(duration) · \(monthCount) \(monthCount == 1 ? "month" : "months")"
+        }
 
         // Subtle rediscovery highlights derived strictly from recorded monthly rows.
         if let peak = peakEntry, peak.plays > 0 {
@@ -413,13 +558,22 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         } else {
             firstHeardChip.isHidden = true
         }
-        highlightsRow.isHidden = peakChip.isHidden && firstHeardChip.isHidden
+        // Only show pills when rendering the multi-month table; single-month songs use a quiet summary line.
+        let showMonthTable = displayedMonths.count >= 2
+        highlightsRow.isHidden = !showMonthTable || (peakChip.isHidden && firstHeardChip.isHidden) || isFlatEditorial
 
-        let hasMonths = !displayedMonths.isEmpty
-        monthsTitleLabel.isHidden = false
-        tableHeaderRow.isHidden = !hasMonths
-        monthsScroll.isHidden = !hasMonths
-        monthsEmptyLabel.isHidden = hasMonths
+        monthsTitleLabel.isHidden = !showMonthTable
+        tableHeaderRow.isHidden = !showMonthTable
+        monthsScroll.isHidden = !showMonthTable
+        monthsEmptyLabel.isHidden = !displayedMonths.isEmpty
+        if !showMonthTable && !displayedMonths.isEmpty {
+            let monthName = SongsPresentation.monthTitle(displayedMonths[0].month)
+            let playsText = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays")"
+            singleMonthSummaryLabel.stringValue = "First seen \(monthName) · Peak \(monthName) · \(playsText)"
+            singleMonthSummaryLabel.isHidden = false
+        } else {
+            singleMonthSummaryLabel.isHidden = true
+        }
         updateBehaviorSection()
         monthsTable.reloadData()
         monthsTable.sizeLastColumnToFit()
@@ -439,7 +593,13 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     }
 
     @objc private func togglePatterns() {
-        behaviorSection.isHidden = behaviorDisclosure.state != .on
+        if hidesPatternsSection {
+            patternsHeadingLabel.isHidden = true
+            patternsRow.isHidden = true
+            behaviorSection.isHidden = true
+            return
+        }
+        behaviorSection.isHidden = expandsPatternsByDefault ? false : (behaviorDisclosure.state != .on)
         onPatternsHeightChange?(behaviorSection.isHidden ? 0 : behaviorSection.fittingSize.height + headerStack.spacing)
     }
 
@@ -471,6 +631,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
 
     private func setBehaviorPlaceholder(_ text: String) {
         patternsRow.isHidden = true
+        patternsHeadingLabel.isHidden = true
         behaviorDisclosure.isHidden = true
         behaviorSection.isHidden = true
         onPatternsHeightChange?(0)
@@ -511,8 +672,20 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             setBehaviorPlaceholder(message)
             return
         }
-        patternsRow.isHidden = false
-        behaviorDisclosure.isHidden = false
+        if hidesPatternsSection {
+            patternsHeadingLabel.isHidden = true
+            patternsRow.isHidden = true
+            behaviorSection.isHidden = true
+        } else if expandsPatternsByDefault {
+            patternsRow.isHidden = true
+            patternsHeadingLabel.isHidden = false
+            behaviorDisclosure.state = .on
+            behaviorDisclosure.isHidden = true
+        } else {
+            patternsRow.isHidden = false
+            patternsHeadingLabel.isHidden = true
+            behaviorDisclosure.isHidden = false
+        }
         var parts: [String] = []
         if let rate = summary.skipRate, summary.resolvedAttempts > 0 {
             parts.append("\(Int((rate * 100).rounded()))% skip rate")

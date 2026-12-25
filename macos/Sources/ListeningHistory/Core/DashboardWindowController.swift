@@ -344,6 +344,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var albumsView: AlbumsBrowseView?
 
     let detailContainer = LayerSurfaceView()
+    let mainAreaContainer = NSView()
+    let musicDetailHost = LayerSurfaceView()
+    let musicDetailDivider = HairlineView(axis: .vertical, color: Theme.hairline)
+    var mainAreaTrailingToDetail: NSLayoutConstraint?
+    var mainAreaTrailingToInspector: NSLayoutConstraint?
+    static let musicInspectorWidth: CGFloat = 360
+    static let musicInspectorDockMinWidth: CGFloat = 760
     var erasHost: NSView?
     var insightsHost: NSView?
     var replayHost: NSView?
@@ -414,7 +421,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         navigation.backButton.action = #selector(navigateBack)
         navigation.forwardButton.target = self
         navigation.forwardButton.action = #selector(navigateForward)
+        musicDetailCoordinator.isSidebarMode = true
+        musicDetailCoordinator.makeScope = { [weak self] in self?.currentMusicDetailScope() ?? .allTime }
         musicDetailCoordinator.onHistoryChange = { [weak self] in self?.updateHistoryButtons() }
+        musicDetailCoordinator.onVisibilityChange = { [weak self] _ in self?.updateMusicInspectorLayout() }
         homeRankings.onExpansionChange = { [weak self] in self?.updateHistoryButtons() }
         musicDetailCoordinator.onCommitRoute = { [weak self] in
             self?.forwardDates.removeAll()
@@ -656,6 +666,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             filterChip.isHidden = compactBar && !navigation.artist.isHidden
         }
         updateHomeResponsiveSpacing()
+        updateMusicInspectorLayout()
         persistFrameIfThrottled()
     }
 
@@ -672,6 +683,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         if detailContainer.layer != nil {
             detailContainer.setLayerBackground(Theme.canvas)
+        }
+        if musicDetailHost.layer != nil {
+            musicDetailHost.setLayerBackground(Theme.canvas)
         }
         if utilityBar.layer != nil {
             utilityBar.setLayerBackground(Theme.canvas)
@@ -1573,9 +1587,48 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
-    /// Opens a detail route in the single overlay host above the current
-    /// section. The source view's range, filter, day selection and scroll stay
-    /// untouched; Back closes the overlay and returns to that same state.
+    func currentMusicDetailScope() -> MusicDetailScope {
+        guard currentSection == .overview || currentSection == .years else {
+            return .allTime
+        }
+        let s = store.snapshot
+        if let iso = selectedDayISO, let civil = CivilDate.parseISO(iso) {
+            return MusicDetailScope(
+                kind: .dayRange(startISO: iso, endISO: iso),
+                label: civil.monthDayYear
+            )
+        }
+        if let period = effectiveHomePeriod(for: s) {
+            switch period.kind {
+            case .year:
+                return MusicDetailScope(kind: .year(period.startYear), label: period.title)
+            case .month:
+                return MusicDetailScope(kind: .month(period.startYear, period.startMonth), label: period.title)
+            case .era:
+                let start = CivilDate.fromDayNumber(period.days.lowerBound).isoString
+                let end = CivilDate.fromDayNumber(period.days.upperBound).isoString
+                return MusicDetailScope(kind: .dayRange(startISO: start, endISO: end), label: period.title)
+            }
+        }
+        if s.range == .allTime {
+            return .allTime
+        }
+        let start = CivilDate.fromDayNumber(s.windowStartDayNumber).isoString
+        let end = CivilDate.fromDayNumber(s.endDayNumber).isoString
+        let label: String
+        switch s.range {
+        case .days7: label = "Last 7 days"
+        case .days30: label = "Last 30 days"
+        case .days90: label = "Last 90 days"
+        case .custom:
+            let days = max(1, s.endDayNumber - s.windowStartDayNumber + 1)
+            label = "Last \(days) days"
+        case .allTime: label = "All Time"
+        }
+        return MusicDetailScope(kind: .dayRange(startISO: start, endISO: end), label: label)
+    }
+
+    /// Opens a detail route in the inspector sidebar scoped to the active period.
     func openMusicDetail(_ route: MusicRoute, origin: MusicOriginState? = nil) {
         musicDetailCoordinator.open(route, origin: origin)
     }

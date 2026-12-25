@@ -7,13 +7,14 @@ final class SongListeningCalendar: NSView {
     private let dailyTime: [String: Int64]
     private let months: [CivilDate]
     private var position: Int
+    private let alwaysExpanded: Bool
     var visibleMonth: CivilDate? { months.indices.contains(position) ? months[position] : nil }
 
     private let stack = NSStackView()
     private let summary = NSTextField(labelWithString: "")
     private let monthTitle = NSTextField(labelWithString: "")
-    private let previous = NSButton()
-    private let next = NSButton()
+    private let previous = HomeLinkButton(title: "", target: nil, action: nil)
+    private let next = HomeLinkButton(title: "", target: nil, action: nil)
     private var buttons: [String: NSButton] = [:]
     private var height: CGFloat = 24
 
@@ -21,46 +22,92 @@ final class SongListeningCalendar: NSView {
         NSSize(width: NSView.noIntrinsicMetric, height: height)
     }
 
-    init(dailyTime: [String: Int64]) {
+    init(dailyTime: [String: Int64], alwaysExpanded: Bool = false) {
         self.dailyTime = dailyTime.filter { CivilDate.parseISO($0.key) != nil }
+        self.alwaysExpanded = alwaysExpanded
         months = Set(self.dailyTime.keys.compactMap(CivilDate.parseISO).map {
             CivilDate(year: $0.year, month: $0.month, day: 1)
         }).sorted { $0.dayNumber < $1.dayNumber }
         position = months.count - 1
         super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Listening calendar")
+
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
         stack.pin(to: self)
+
         let count = self.dailyTime.count
-        let title = "Listening days · \(count) \(count == 1 ? "day" : "days")"
-        disclosure.setButtonType(.pushOnPushOff)
-        disclosure.bezelStyle = .disclosure
-        disclosure.title = ""
-        disclosure.isEnabled = count > 0
-        disclosure.setAccessibilityLabel(title)
-        disclosure.target = self
-        disclosure.action = #selector(toggle)
-        let label = NSButton(title: title, target: disclosure, action: #selector(NSButton.performClick(_:)))
-        label.isBordered = false
-        label.font = .systemFont(ofSize: 14, weight: .semibold)
-        label.setAccessibilityElement(false)
-        let heading = NSStackView(views: [disclosure, label])
-        heading.heightAnchor.constraint(equalToConstant: height).isActive = true
-        stack.addArrangedSubview(heading)
+        let countText = "\(count) \(count == 1 ? "day" : "days")"
+        if alwaysExpanded {
+            let headingLabel = NSTextField(labelWithString: "Listening calendar")
+            headingLabel.font = FontSupport.system(size: 14.5, weight: .semibold)
+            headingLabel.textColor = Theme.textPrimary
+            headingLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let countLabel = NSTextField(labelWithString: countText)
+            countLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+            countLabel.textColor = Theme.textTertiary
+            countLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            let heading = NSStackView(views: [headingLabel, spacer, countLabel])
+            heading.orientation = .horizontal
+            heading.alignment = .firstBaseline
+            heading.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            stack.addArrangedSubview(heading)
+            heading.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            disclosure.state = count > 0 ? .on : .off
+            disclosure.isEnabled = count > 0
+            disclosure.isHidden = true
+        } else {
+            let title = "Listening days · \(countText)"
+            disclosure.setButtonType(.pushOnPushOff)
+            disclosure.bezelStyle = .disclosure
+            disclosure.title = ""
+            disclosure.isEnabled = count > 0
+            disclosure.setAccessibilityLabel(title)
+            disclosure.target = self
+            disclosure.action = #selector(toggle)
+            let label = HomeLinkButton(title: title, target: disclosure, action: #selector(NSButton.performClick(_:)))
+            label.isBordered = false
+            label.font = FontSupport.system(size: 14, weight: .semibold)
+            label.contentTintColor = Theme.textPrimary
+            label.setAccessibilityElement(false)
+            let heading = NSStackView(views: [disclosure, label])
+            heading.heightAnchor.constraint(equalToConstant: height).isActive = true
+            stack.addArrangedSubview(heading)
+        }
+
         for (button, symbol, name) in [(previous, "chevron.left", "Previous listening month"),
                                       (next, "chevron.right", "Next listening month")] {
             button.title = ""
-            button.widthAnchor.constraint(equalToConstant: 32).isActive = true
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
+            button.isBordered = false
+            button.contentTintColor = Theme.textSecondary
+            button.focusRingType = .exterior
+            button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)?
+                .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold))
+            image?.isTemplate = true
+            button.image = image
             button.setAccessibilityLabel(name)
             button.target = self
             button.action = #selector(navigate(_:))
         }
         monthTitle.alignment = .center
-        monthTitle.font = .systemFont(ofSize: 13, weight: .semibold)
-        summary.textColor = .secondaryLabelColor
+        monthTitle.font = FontSupport.system(size: 12.5, weight: .semibold)
+        monthTitle.textColor = Theme.textPrimary
+        summary.font = FontSupport.monospacedDigit(size: 11, weight: .medium)
+        summary.textColor = Theme.textSecondary
         summary.lineBreakMode = .byTruncatingTail
+
+        if alwaysExpanded && count > 0 {
+            rebuild()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -80,9 +127,13 @@ final class SongListeningCalendar: NSView {
 
     func selectDay(_ key: String) {
         guard let button = buttons[key], let date = CivilDate.parseISO(key), let ms = dailyTime[key] else { return }
-        if let selectedKey { buttons[selectedKey]?.state = .off }
+        if let previousKey = selectedKey, let previousButton = buttons[previousKey] {
+            previousButton.state = .off
+            (previousButton as? CalendarDayButton)?.isSelectedDay = false
+        }
         selectedKey = key
         button.state = .on
+        (button as? CalendarDayButton)?.isSelectedDay = true
         summary.stringValue = "\(date.tooltipLabel) · \(FormatSupport.formatDuration(milliseconds: ms))"
         NSAccessibility.post(element: summary, notification: .valueChanged)
     }
@@ -92,6 +143,27 @@ final class SongListeningCalendar: NSView {
         view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         view.heightAnchor.constraint(equalToConstant: rowHeight).isActive = true
         height += rowHeight + stack.spacing
+    }
+
+    private func makeLegendItem(color: NSColor, label: String) -> NSView {
+        let swatch = NSView()
+        swatch.wantsLayer = true
+        swatch.layer?.cornerRadius = 3
+        swatch.layer?.cornerCurve = .continuous
+        swatch.layer?.backgroundColor = resolvedCGColor(color)
+        swatch.translatesAutoresizingMaskIntoConstraints = false
+        swatch.widthAnchor.constraint(equalToConstant: 8).isActive = true
+        swatch.heightAnchor.constraint(equalToConstant: 8).isActive = true
+
+        let text = NSTextField(labelWithString: label)
+        text.font = FontSupport.system(size: 10.5, weight: .regular)
+        text.textColor = Theme.textTertiary
+
+        let row = NSStackView(views: [swatch, text])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 5
+        return row
     }
 
     private func rebuild() {
@@ -104,26 +176,38 @@ final class SongListeningCalendar: NSView {
         defer { invalidateIntrinsicContentSize() }
         guard disclosure.state == .on, let month = visibleMonth else { return }
         previous.isEnabled = position > 0
+        previous.contentTintColor = previous.isEnabled ? Theme.textSecondary : Theme.textTertiary.withAlphaComponent(0.35)
         next.isEnabled = position + 1 < months.count
+        next.contentTintColor = next.isEnabled ? Theme.textSecondary : Theme.textTertiary.withAlphaComponent(0.35)
         monthTitle.stringValue = "\(CivilDate.monthNames[month.month - 1]) \(month.year)"
         let navigation = NSStackView(views: [previous, monthTitle, next])
+        navigation.orientation = .horizontal
+        navigation.alignment = .centerY
         navigation.distribution = .fill
         monthTitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        addRow(navigation, height: 28)
-        let weekdays = NSStackView(views: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map {
-            let label = NSTextField(labelWithString: $0)
+        addRow(navigation, height: 24)
+
+        let weekdayHeaders = ["M", "T", "W", "T", "F", "S", "S"]
+        let weekdays = NSStackView(views: weekdayHeaders.map { letter in
+            let label = NSTextField(labelWithString: letter)
             label.alignment = .center
-            label.textColor = .secondaryLabelColor
+            label.font = FontSupport.system(size: 10, weight: .semibold)
+            label.textColor = Theme.textTertiary
             return label
         })
+        weekdays.orientation = .horizontal
         weekdays.distribution = .fillEqually
-        addRow(weekdays, height: 20)
+        weekdays.spacing = 3
+        addRow(weekdays, height: 16)
 
+        let maxMs = max(Int64(1), dailyTime.values.max() ?? 1)
         // CivilDate counts weekdays from Thursday. Keep dates independent of UTC offsets.
         var start = month.dayNumber - (month.weekdayIndex + 3) % 7
         repeat {
             let week = NSStackView()
+            week.orientation = .horizontal
             week.distribution = .fillEqually
+            week.spacing = 3
             for offset in 0..<7 {
                 let date = CivilDate.fromDayNumber(start + offset)
                 guard date.month == month.month else {
@@ -131,18 +215,23 @@ final class SongListeningCalendar: NSView {
                     continue
                 }
                 let key = date.isoString
-                let button = NSButton(title: String(date.day), target: self, action: #selector(choose(_:)))
+                let ms = dailyTime[key]
+                let intensity: CGFloat? = ms.map {
+                    let ratio = Double($0) / Double(maxMs)
+                    return CGFloat(max(0.38, min(1.0, pow(ratio, 0.58))))
+                }
+                let button = CalendarDayButton(
+                    day: date.day,
+                    intensity: intensity,
+                    target: self,
+                    action: #selector(choose(_:))
+                )
                 button.identifier = NSUserInterfaceItemIdentifier(key)
-                button.setButtonType(.pushOnPushOff)
-                button.bezelStyle = .regularSquare
-                if let ms = dailyTime[key] {
+                if let ms {
                     buttons[key] = button
-                    button.bezelColor = .controlAccentColor
-                    button.font = .systemFont(ofSize: 13, weight: .bold)
                     button.setAccessibilityLabel("\(date.tooltipLabel), \(FormatSupport.formatDuration(milliseconds: ms)), matched by title and artist")
                 } else {
                     button.isEnabled = false
-                    button.isBordered = false
                     button.setAccessibilityLabel("\(date.tooltipLabel), no matching data")
                 }
                 week.addArrangedSubview(button)
@@ -150,12 +239,77 @@ final class SongListeningCalendar: NSView {
             addRow(week, height: 28)
             start += 7
         } while CivilDate.fromDayNumber(start).month == month.month
-        summary.stringValue = "Select a highlighted day"
-        addRow(summary, height: 20)
-        let caption = NSTextField(labelWithString: "Matched by title and artist")
-        caption.textColor = .secondaryLabelColor
-        caption.font = .systemFont(ofSize: 11)
-        addRow(caption, height: 18)
+
+        summary.stringValue = "Select an active day"
+        summary.textColor = Theme.textTertiary
+        addRow(summary, height: 16)
+
+        let legend = NSStackView(views: [
+            makeLegendItem(color: Theme.raspberry, label: "Active"),
+            makeLegendItem(color: Theme.surfaceSubtle.withAlphaComponent(0.55), label: "No matching data")
+        ])
+        legend.orientation = .horizontal
+        legend.alignment = .centerY
+        legend.spacing = 12
+        addRow(legend, height: 16)
+
         if let selectedKey { selectDay(selectedKey) }
+    }
+}
+
+private final class CalendarDayButton: NSButton {
+    private let dayNumber: Int
+    private let intensity: CGFloat?
+    var isSelectedDay = false {
+        didSet { if oldValue != isSelectedDay { needsDisplay = true } }
+    }
+
+    init(day: Int, intensity: CGFloat?, target: AnyObject?, action: Selector?) {
+        self.dayNumber = day
+        self.intensity = intensity
+        super.init(frame: .zero)
+        isBordered = false
+        title = ""
+        focusRingType = .exterior
+        setButtonType(.pushOnPushOff)
+        self.target = target
+        self.action = action
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func resetCursorRects() {
+        if intensity != nil && isEnabled {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+        if let intensity {
+            let fill = Theme.surfaceSubtle.blended(withFraction: intensity, of: Theme.raspberry) ?? Theme.raspberry
+            fill.setFill()
+            path.fill()
+            if isSelectedDay {
+                Theme.textPrimary.setStroke()
+                path.lineWidth = 1.5
+                path.stroke()
+            }
+        } else {
+            Theme.surfaceSubtle.withAlphaComponent(0.32).setFill()
+            path.fill()
+        }
+
+        let label = String(dayNumber)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.monospacedDigit(size: 11, weight: intensity != nil ? .semibold : .regular),
+            .foregroundColor: intensity != nil ? Theme.textPrimary : Theme.textTertiary.withAlphaComponent(0.65)
+        ]
+        let size = (label as NSString).size(withAttributes: attrs)
+        (label as NSString).draw(
+            at: NSPoint(x: bounds.midX - size.width * 0.5, y: bounds.midY - size.height * 0.5),
+            withAttributes: attrs
+        )
     }
 }

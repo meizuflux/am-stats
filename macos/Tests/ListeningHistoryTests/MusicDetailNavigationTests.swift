@@ -318,13 +318,12 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(view.songDetailView.song?.id, "s1")
         XCTAssertTrue(view.kpiRow.isHidden, "The song summary already supplies plays, skips and duration")
         XCTAssertFalse(view.songDetailView.summaryLabel.stringValue.isEmpty)
-        let calendar = try XCTUnwrap(view.sectionsStack.arrangedSubviews.compactMap { $0 as? SongListeningCalendar }.first)
-        calendar.disclosure.performClick(nil)
+        let calendar = try XCTUnwrap(view.songCalendarView)
         view.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(calendar.bounds.height, 200)
+        XCTAssertGreaterThan(calendar.bounds.height, 180)
         XCTAssertEqual(view.displayedTitle, "Track 1")
-        XCTAssertTrue(view.cover.isHidden)
-        XCTAssertTrue(view.identityRow.isHidden)
+        XCTAssertTrue(view.heroCard.isHidden)
+        XCTAssertFalse(view.songPageLayout.isHidden)
         XCTAssertNotNil(view.navigationButtons.first { $0.route == .artist(name: "Artist A") })
         let observedAlbum = try XCTUnwrap(view.navigationButtons.first { $0.route == .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true) })
         observedAlbum.performClick(nil)
@@ -664,7 +663,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertTrue(partialSong.isPartial)
         XCTAssertNil(partialSong.record)
         XCTAssertTrue(view.songDetailView.isHidden)
-        XCTAssertFalse(view.identityRow.isHidden)
+        XCTAssertFalse(view.songDayOnlyHero.isHidden)
         XCTAssertEqual(view.displayedTitle, "Only In Days")
         XCTAssertTrue(view.subtitleLabel.stringValue.contains("observed in day detail only"))
         XCTAssertTrue(view.notesLabel.stringValue.contains("not in songs.json"))
@@ -1264,6 +1263,86 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(coordinator.navigation.depth, 0)
         XCTAssertNil(coordinator.navigation.current)
         XCTAssertTrue(window.firstResponder === sourceButton)
+    }
+
+    @MainActor
+    func testDetailScopeFiltersSongArtistAlbumAndExploreMoreTogglesAllTime() throws {
+        _ = NSApplication.shared
+        let store = makeStore()
+        let febDay = "2024-02-10"
+        let marDay = "2024-03-10"
+        let songs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song(
+                "s1", "Track 1", artist: "Artist A",
+                months: [
+                    MusicDetailTestSupport.month("2024-02", plays: 4, skips: 1, ms: 4_000),
+                    MusicDetailTestSupport.month("2024-03", plays: 9, skips: 2, ms: 9_000)
+                ]
+            )
+        ])
+        let days = MusicDetailTestSupport.days([
+            (febDay, [MusicDetailTestSupport.dayRow(title: "Track 1", album: "Winter LP", artist: "Artist A", ms: 4_000, plays: 4, skips: 1)]),
+            (marDay, [MusicDetailTestSupport.dayRow(title: "Track 1", album: "Spring LP", artist: "Artist A", ms: 9_000, plays: 9, skips: 2)])
+        ])
+        let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
+
+        // Month scope filters Song record, observed calendar, Artist and Album accurately.
+        let feb = MusicDetailScope(kind: .month(2024, 2), label: "Feb 2024")
+        guard case .song(let scopedSong) = index.page(for: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: feb, store: store) else {
+            return XCTFail("Expected scoped song page")
+        }
+        XCTAssertEqual(scopedSong.record?.totalPlays, 4)
+        XCTAssertEqual(scopedSong.record?.totalSkips, 1)
+        XCTAssertEqual(scopedSong.record?.months.count, 1)
+        XCTAssertEqual(scopedSong.observed?.observationDates, [febDay])
+        XCTAssertEqual(scopedSong.observed?.albums.map(\.title), ["Winter LP"])
+
+        // Rolling day window never substitutes monthly all-time Song totals.
+        let dayWindow = MusicDetailScope(kind: .dayRange(startISO: marDay, endISO: marDay), label: "Mar 10, 2024")
+        guard case .song(let daySong) = index.page(for: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: dayWindow, store: store) else {
+            return XCTFail("Expected day-window song page")
+        }
+        XCTAssertNil(daySong.record)
+        XCTAssertEqual(daySong.observed?.observationDates, [marDay])
+        XCTAssertEqual(daySong.observed?.observedMilliseconds, 9_000)
+
+        // Artist & Album scoping filter rows accurately.
+        guard case .artist(let scopedArtist) = index.page(for: .artist(name: "Artist A"), scope: feb, store: store) else {
+            return XCTFail("Expected scoped artist page")
+        }
+        XCTAssertEqual(scopedArtist.songs.first?.totalPlays, 4)
+        XCTAssertEqual(scopedArtist.albums.map(\.title), ["Winter LP"])
+
+        guard case .album(let emptyAlbum) = index.page(for: .album(title: "Spring LP", artist: "Artist A", artistIsKnown: true), scope: feb, store: store) else {
+            return XCTFail("Expected scoped album page")
+        }
+        XCTAssertEqual(emptyAlbum.observedMilliseconds, 0)
+        XCTAssertTrue(emptyAlbum.tracks.isEmpty)
+        XCTAssertTrue(emptyAlbum.notes.contains { $0.contains("Feb 2024") })
+
+        // Explore more button shows when scoped, toggles to All Time, and hides when origin is All Time.
+        let view = MusicDetailView()
+        view.isSidebarMode = true
+        var explored = 0
+        var returned = 0
+        view.onExploreMore = { explored += 1 }
+        view.onReturnToScope = { returned += 1 }
+
+        view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: feb, originScope: feb, store: store, canGoBack: true)
+        XCTAssertFalse(view.songScopeBar.isHidden)
+        XCTAssertEqual(view.songScopeLabel.stringValue, "Showing Feb 2024")
+        XCTAssertEqual(view.songExploreButton.title, "Explore more")
+        view.songExploreButton.performClick(nil)
+        XCTAssertEqual(explored, 1)
+
+        view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: .allTime, originScope: feb, store: store, canGoBack: true)
+        XCTAssertFalse(view.songScopeBar.isHidden)
+        XCTAssertEqual(view.songExploreButton.title, "Show Feb 2024")
+        view.songExploreButton.performClick(nil)
+        XCTAssertEqual(returned, 1)
+
+        view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: .allTime, originScope: .allTime, store: store, canGoBack: true)
+        XCTAssertTrue(view.songScopeBar.isHidden)
     }
 
 }
