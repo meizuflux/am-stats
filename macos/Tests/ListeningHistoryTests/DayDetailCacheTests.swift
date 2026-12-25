@@ -276,14 +276,14 @@ final class DayDetailCacheTests: XCTestCase {
         let cache = DayDetailLoadCache(maxSnapshots: 2) { data in
             let call = counter.increment()
             if call == 1 {
-                Thread.sleep(forTimeInterval: 0.25)
+                Thread.sleep(forTimeInterval: 0.08)
             }
             return DayDetailArchive.decode(data)
         }
 
         let oldLoad = Task { await cache.load(beside: dashboardPath) }
         // Let the first detached decode enter its sleep.
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(nanoseconds: 15_000_000)
 
         var days = DayDetailTestSupport.defaultDays()
         var rows = try XCTUnwrap(days["2024-03-15"])
@@ -521,7 +521,7 @@ final class DayDetailCacheTests: XCTestCase {
         let marker = Data("SlowMarker".utf8)
         let cache = DayDetailLoadCache(maxSnapshots: 2) { data in
             if data.range(of: marker) != nil {
-                Thread.sleep(forTimeInterval: 0.35)
+                Thread.sleep(forTimeInterval: 0.08)
             }
             return DayDetailArchive.decode(data)
         }
@@ -537,7 +537,7 @@ final class DayDetailCacheTests: XCTestCase {
             canStepPrevious: true,
             canStepNext: false
         )
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(nanoseconds: 15_000_000)
 
         let fastTask = view.load(
             isoDay: "2024-03-11",
@@ -577,7 +577,7 @@ final class DayDetailCacheTests: XCTestCase {
 
         let cache = DayDetailLoadCache(maxSnapshots: 2) { data in
             if data.range(of: marker) != nil {
-                Thread.sleep(forTimeInterval: 0.3)
+                Thread.sleep(forTimeInterval: 0.08)
             }
             return DayDetailArchive.decode(data)
         }
@@ -592,7 +592,7 @@ final class DayDetailCacheTests: XCTestCase {
             canStepPrevious: false,
             canStepNext: false
         )
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(nanoseconds: 15_000_000)
 
         // Switch to the named artist filter before the slow unfiltered load completes.
         let artistIndex = try XCTUnwrap(DayDetailTestSupport.artistIndex(named: "Artist 02", in: store))
@@ -726,7 +726,7 @@ final class DayDetailCacheTests: XCTestCase {
         // A third load must coalesce with the newer in-flight decode; if the
         // stale completion removed the newer task entry, it would start a third.
         let coalescedLoad = Task { await cache.load(fileURL: fileURL) }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await Task.sleep(nanoseconds: 15_000_000)
         let startsAfterStaleCompletion = await cache.decodeStartCount()
         XCTAssertEqual(startsAfterStaleCompletion, 2, "Stale completion must not remove newer in-flight task")
 

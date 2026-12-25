@@ -28,6 +28,25 @@ extension NSView {
         layer?.borderColor = resolvedCGColor(color)
     }
 
+    func pin(to parent: NSView, insets: NSEdgeInsets = NSEdgeInsets()) {
+        translatesAutoresizingMaskIntoConstraints = false
+        parent.addSubview(self)
+        NSLayoutConstraint.activate([
+            leadingAnchor.constraint(equalTo: parent.leadingAnchor, constant: insets.left),
+            trailingAnchor.constraint(equalTo: parent.trailingAnchor, constant: -insets.right),
+            topAnchor.constraint(equalTo: parent.topAnchor, constant: insets.top),
+            bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -insets.bottom)
+        ])
+    }
+
+}
+
+extension NSStackView {
+    func addFullWidth(_ view: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+    }
 }
 
 /// Dark-only application appearance applied to NSApp, windows, sheets, and alerts.

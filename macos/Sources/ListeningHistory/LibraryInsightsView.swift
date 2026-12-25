@@ -4,42 +4,19 @@ import QuartzCore
 // MARK: - Missing / invalid state
 
 @MainActor
-final class LibraryMissingStateView: NSView {
+final class LibraryMissingStateView: MissingStateHostView {
     nonisolated static let libraryCommand = LibraryInsightsPresentation.missingCommand
 
-    let titleText: String
-    let messageText: String
-    let commandLabel: NSTextField
-    let panel: StatePanelView
-
     init(title: String, message: String) {
-        titleText = title
-        messageText = message
-        let panel = StatePanelView(
+        super.init(
             title: title,
             message: message,
             symbolName: "books.vertical",
             commandText: Self.libraryCommand,
-            prompt: "$",
-            copyAccessibilityLabel: "Copy library insights command"
+            copyAccessibilityLabel: "Copy library insights command",
+            accessibilityLabel: "Library unavailable",
+            accessibilityHelp: "\(title). \(message)"
         )
-        self.panel = panel
-        self.commandLabel = panel.commandLabel
-        super.init(frame: .zero)
-        wantsLayer = true
-        setLayerBackground(StatePresentation.canvas)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(panel)
-        NSLayoutConstraint.activate([
-            panel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            panel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            panel.topAnchor.constraint(equalTo: topAnchor),
-            panel.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityLabel("Library unavailable")
-        setAccessibilityHelp("\(title). \(message)")
     }
 
     required init?(coder: NSCoder) { fatalError() }

@@ -390,7 +390,7 @@ private final class MissingStateSymbolView: NSImageView {
 
 /// Shared missing-data state. It always offers the single `just replay`
 /// command so the archive and insights can be built together.
-final class InsightMissingStateView: NSView {
+final class InsightMissingStateView: MissingStateHostView {
     enum Style {
         case light
         case ink
@@ -399,47 +399,19 @@ final class InsightMissingStateView: NSView {
     static let replayCommand = "just replay"
 
     let symbolName: String
-    let titleText: String
-    let messageText: String
-    let commandLabel: NSTextField
-    let panel: StatePanelView
     private let style: Style
 
     init(title: String, message: String, symbolName: String = "sparkles", style: Style = .light) {
-        self.titleText = title
-        self.messageText = message
         self.symbolName = symbolName
         self.style = style
-        let panel = StatePanelView(
+        super.init(
             title: title,
             message: message,
             symbolName: symbolName,
             commandText: Self.replayCommand,
-            prompt: "$",
             copyAccessibilityLabel: "Copy replay command"
         )
-        self.panel = panel
-        self.commandLabel = panel.commandLabel
-        super.init(frame: .zero)
-        wantsLayer = true
-        setLayerBackground(StatePresentation.canvas)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(panel)
-        NSLayoutConstraint.activate([
-            panel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            panel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            panel.topAnchor.constraint(equalTo: topAnchor),
-            panel.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityLabel("\(title). \(message)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func refreshAppearance() {
-        panel.refreshAppearance()
-        setLayerBackground(StatePresentation.canvas)
-    }
 }

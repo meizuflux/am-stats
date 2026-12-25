@@ -29,6 +29,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from amstats.storage import private_io  # noqa: E402
+from amstats import common  # noqa: E402
 from amstats.identity import enrichment  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.identity import recording_identity  # noqa: E402
@@ -45,7 +46,6 @@ ITUNES_DURATION_TOLERANCE_MS = 1000
 OK_TTL_SECONDS = 30 * 86400
 NOT_FOUND_TTL_SECONDS = 7 * 86400
 ERROR_TTL_SECONDS = 3600
-COUNTRY_RE = re.compile(r"^[a-z]{2}$")
 
 # Strict allowlist: no artwork/preview/view URLs or unrelated identifiers.
 ALLOWED_ATTRIBUTE_KEYS = (
@@ -79,14 +79,11 @@ class ItunesLookupError(Exception):
 
 
 def is_valid_country(value: Any) -> bool:
-    return isinstance(value, str) and bool(COUNTRY_RE.fullmatch(value.strip().lower()))
+    return common.is_valid_country(value)
 
 
 def normalize_country(value: str) -> str:
-    cc = (value or "").strip().lower()
-    if not is_valid_country(cc):
-        raise ItunesLookupError("Country must be a 2-letter lowercase ISO code")
-    return cc
+    return common.normalize_country(value, error_cls=ItunesLookupError)
 
 
 # Shared helpers live in enrichment.py; alias them so module-local seams remain.

@@ -37,6 +37,7 @@ _THIS_DIR = Path(__file__).resolve().parents[2]
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+from amstats import common  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.identity import enrichment  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
@@ -51,7 +52,6 @@ MAX_ARTWORK_BYTES = 8 * 1024 * 1024
 ALLOWED_ARTWORK_HOST_SUFFIXES = (".mzstatic.com",)
 MANIFEST_SCHEMA_VERSION = 1
 KEY_VERSION_PREFIX = "artwork-key-v1"
-COUNTRY_RE = re.compile(r"^[a-z]{2}$")
 SIZE_TOKEN_RE = re.compile(r"/\d+x\d+bb\.(jpg|jpeg|png)$", re.IGNORECASE)
 
 HttpGetJsonCallable = Callable[[str, dict[str, str], float], tuple[int, dict[str, str], str]]
@@ -75,14 +75,11 @@ def hash_key(kind: str, parts: list[str]) -> str:
 
 
 def is_valid_country(value: Any) -> bool:
-    return isinstance(value, str) and bool(COUNTRY_RE.fullmatch(value.strip().lower()))
+    return common.is_valid_country(value)
 
 
 def normalize_country(value: str) -> str:
-    cc = (value or "").strip().lower()
-    if not is_valid_country(cc):
-        raise ArtworkFallbackError("Country must be a 2-letter lowercase ISO code")
-    return cc
+    return common.normalize_country(value, error_cls=ArtworkFallbackError)
 
 
 def collect_catalog_ids(input_path: str | os.PathLike[str]) -> list[str]:

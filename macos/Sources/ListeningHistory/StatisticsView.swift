@@ -18,49 +18,24 @@ private enum StatisticsTone {
 // MARK: - Missing guidance
 
 /// Full-size missing state for the optional private statistics handoff.
-final class StatisticsMissingStateView: NSView {
-    let titleText: String
-    let messageText: String
-    let pathLabel: NSTextField
-    let panel: StatePanelView
+final class StatisticsMissingStateView: MissingStateHostView {
+    var pathLabel: NSTextField { commandLabel }
 
     init(title: String, message: String) {
-        titleText = title
-        messageText = message
-        let panel = StatePanelView(
+        super.init(
             title: title,
             message: message,
             symbolName: "chart.bar.xaxis",
             commandText: "analysis/local/statistics.json",
             prompt: nil,
             caption: StatePresentation.pathCaption,
-            copyAccessibilityLabel: "Copy expected statistics path"
+            copyAccessibilityLabel: "Copy expected statistics path",
+            accessibilityLabel: "Statistics unavailable",
+            accessibilityHelp: "\(title). \(message)"
         )
-        self.panel = panel
-        self.pathLabel = panel.commandLabel
-        super.init(frame: .zero)
-        wantsLayer = true
-        setLayerBackground(StatePresentation.canvas)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(panel)
-        NSLayoutConstraint.activate([
-            panel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            panel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            panel.topAnchor.constraint(equalTo: topAnchor),
-            panel.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityLabel("Statistics unavailable")
-        setAccessibilityHelp("\(title). \(message)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    func refreshAppearance() {
-        setLayerBackground(StatePresentation.canvas)
-        panel.refreshAppearance()
-    }
 }
 
 // MARK: - Summary card

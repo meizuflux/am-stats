@@ -505,3 +505,55 @@ final class StatePanelView: NSView {
         needsDisplay = true
     }
 }
+
+/// Base wrapper shared by section missing/invalid handoff views.
+@MainActor
+class MissingStateHostView: NSView {
+    let titleText: String
+    let messageText: String
+    let commandLabel: NSTextField
+    let panel: StatePanelView
+
+    init(
+        title: String,
+        message: String,
+        symbolName: String,
+        commandText: String,
+        prompt: String? = "$",
+        caption: String? = nil,
+        copyAccessibilityLabel: String,
+        accessibilityLabel: String? = nil,
+        accessibilityHelp: String? = nil
+    ) {
+        titleText = title
+        messageText = message
+        let panel = StatePanelView(
+            title: title,
+            message: message,
+            symbolName: symbolName,
+            commandText: commandText,
+            prompt: prompt,
+            caption: caption,
+            copyAccessibilityLabel: copyAccessibilityLabel
+        )
+        self.panel = panel
+        self.commandLabel = panel.commandLabel
+        super.init(frame: .zero)
+        wantsLayer = true
+        setLayerBackground(StatePresentation.canvas)
+        panel.pin(to: self)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(accessibilityLabel ?? "\(title). \(message)")
+        if let accessibilityHelp {
+            setAccessibilityHelp(accessibilityHelp)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        setLayerBackground(StatePresentation.canvas)
+        panel.refreshAppearance()
+    }
+}

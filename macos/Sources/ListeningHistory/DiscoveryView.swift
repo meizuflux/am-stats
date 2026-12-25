@@ -19,41 +19,17 @@ private enum DiscoveryCopy {
 // MARK: - Missing discovery state
 
 @MainActor
-final class DiscoveryMissingStateView: NSView {
+final class DiscoveryMissingStateView: MissingStateHostView {
     static let discoveryCommand = DiscoveryPresentation.missingCommand
 
-    let titleText: String
-    let messageText: String
-    let commandLabel: NSTextField
-    let panel: StatePanelView
-
     init(title: String, message: String) {
-        titleText = title
-        messageText = message
-        let panel = StatePanelView(
+        super.init(
             title: title,
             message: message,
             symbolName: "sparkle.magnifyingglass",
             commandText: Self.discoveryCommand,
-            prompt: "$",
             copyAccessibilityLabel: "Copy discovery command"
         )
-        self.panel = panel
-        self.commandLabel = panel.commandLabel
-        super.init(frame: .zero)
-        wantsLayer = true
-        setLayerBackground(StatePresentation.canvas)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(panel)
-        NSLayoutConstraint.activate([
-            panel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            panel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            panel.topAnchor.constraint(equalTo: topAnchor),
-            panel.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityLabel("\(title). \(message)")
     }
 
     required init?(coder: NSCoder) { fatalError() }

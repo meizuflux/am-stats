@@ -4,12 +4,26 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from collections.abc import Sequence
 from datetime import date, timedelta
 from pathlib import Path
 
 _EPOCH_DATE = date(1970, 1, 1)
 _DAY_MS = 86_400_000
+_COUNTRY_RE = re.compile(r"^[a-z]{2}$")
+PLAY_ACTIVITY_CSV = "Apple Music Play Activity.csv"
+
+
+def is_valid_country(value: object) -> bool:
+    return isinstance(value, str) and bool(_COUNTRY_RE.fullmatch(value.strip().lower()))
+
+
+def normalize_country(value: str, *, error_cls: type[Exception] = ValueError) -> str:
+    cc = (value or "").strip().lower()
+    if not is_valid_country(cc):
+        raise error_cls("Country must be a 2-letter lowercase ISO code")
+    return cc
 
 
 def date_from_local_ms(local_ms: int) -> date:
