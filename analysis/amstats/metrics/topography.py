@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import sys
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -22,9 +21,15 @@ if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
 from amstats.eligibility import is_audio_play_end  # noqa: E402
+from amstats.ingestion import library  # noqa: E402
+from amstats.reports import dashboard  # noqa: E402
+from amstats.storage import private_io  # noqa: E402
 
 CSV_FILENAME = "Apple Music Play Activity.csv"
-TIMEZONE_NOTE = "Converted to local time using UTC Offset In Seconds when present."
+TIMEZONE_NOTE = (
+    "Converted to local time using UTC Offset In Seconds; invalid or missing "
+    "timestamps or offsets are excluded."
+)
 ENVIRONMENT_TOP_N = 6
 
 
@@ -51,55 +56,17 @@ def cell(row: dict[str, str | None], key: str) -> str:
 
 
 def parse_duration_ms(raw: str) -> int | None:
-    """Return a strictly positive integer millisecond duration, else None."""
-    if not raw:
-        return None
-    try:
-        value = int(raw)
-    except ValueError:
-        return None
-    return value if value > 0 else None
-
-
-def parse_utc_timestamp(raw: str) -> datetime | None:
-    """Parse an ISO-8601 timestamp as naive UTC. Naive input is treated as UTC."""
-    if not raw:
-        return None
-    normalized = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
-    try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError:
-        return None
-    if parsed.tzinfo is not None:
-        utc_offset = parsed.utcoffset()
-        if utc_offset is not None:
-            parsed = parsed.replace(tzinfo=None) - utc_offset
-    return parsed
-
-
-def parse_offset_seconds(raw: str) -> int | None:
-    if not raw:
-        return None
-    try:
-        return int(raw)
-    except ValueError:
-        return None
+    """Return a positive integer duration using the dashboard parser, else None."""
+    value, _category = library.parse_duration_ms(raw)
+    return value
 
 
 def parse_local_datetime(row: dict[str, str | None]) -> datetime | None:
-    """Resolve a row's local timestamp using the UTC timestamp plus offset."""
-    timestamp_raw = (
-        cell(row, "Event Start Timestamp")
-        or cell(row, "Event Timestamp")
-        or cell(row, "Event End Timestamp")
+    """Resolve local time with the dashboard timestamp and offset parser."""
+    local_dt, _status = dashboard.parse_local_event_start(
+        cell(row, "Event Start Timestamp"), cell(row, "UTC Offset In Seconds")
     )
-    utc_dt = parse_utc_timestamp(timestamp_raw)
-    if utc_dt is None:
-        return None
-    offset = parse_offset_seconds(cell(row, "UTC Offset In Seconds"))
-    if offset is None:
-        return utc_dt
-    return utc_dt + timedelta(seconds=offset)
+    return local_dt
 
 
 SOURCE_TYPE_LABELS = {
@@ -369,12 +336,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     csv_path = resolve_csv_path(args.input)
     payload = build_export(csv_path)
-    output_path: Path = args.output
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    private_io.write_json_atomic(args.output, payload)
     return 0
 
 

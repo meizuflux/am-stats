@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import sys
 import tempfile
 import unittest
@@ -14,12 +15,14 @@ from amstats.eligibility import (  # noqa: E402
     AUDIO_PLAY_END, NON_AUDIO_PLAY_END, OTHER_EVENT,
     classify_play_activity_row, is_audio_play_end,
 )
+from amstats.ingestion import library  # noqa: E402
 from amstats.metrics import topography  # noqa: E402
+from amstats.reports import dashboard  # noqa: E402
 
 HEADER = [
-    "Event Type", "Media Type", "Event Start Timestamp", "UTC Offset In Seconds",
-    "Play Duration Milliseconds", "Source Type", "Device Type",
-    "Device OS Name", "Client Platform",
+    "Event Type", "Media Type", "Event Start Timestamp", "Event End Timestamp",
+    "UTC Offset In Seconds", "Play Duration Milliseconds", "Source Type",
+    "Device Type", "Device OS Name", "Client Platform",
 ]
 
 
@@ -39,6 +42,13 @@ def make_row(
         "Source Type": source_type, "Device Type": device_type,
         "Device OS Name": "", "Client Platform": "",
     }
+
+
+def write_rows(path: Path, rows: list[dict[str, str]]) -> None:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=HEADER)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def mixed_activity_rows() -> list[dict[str, str]]:
@@ -92,10 +102,7 @@ class TopographyEligibilityTests(unittest.TestCase):
     def test_mixed_lyric_video_music_fixture(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = Path(tmp) / "activity.csv"
-            with open(csv_path, "w", encoding="utf-8", newline="") as handle:
-                writer = csv.DictWriter(handle, fieldnames=HEADER)
-                writer.writeheader()
-                writer.writerows(mixed_activity_rows())
+            write_rows(csv_path, mixed_activity_rows())
             payload = topography.build_export(csv_path)
 
         self.assertEqual(payload["totalRowsRead"], 10)
@@ -136,6 +143,58 @@ class TopographyEligibilityTests(unittest.TestCase):
                 "peakMonthHour": {"month": 0, "hour": 12, "ms": 90000},
             },
         )
+
+
+class SyntheticParityTests(unittest.TestCase):
+    def test_synthetic_eligibility_parity_with_dashboard(self) -> None:
+        rows = [
+            make_row(start="2024-03-01T12:00:00Z", duration="60000"),
+            make_row(start="2024-03-01T13:00:00Z", duration="1000.0"),
+            make_row(start="2024-03-01T14:00:00Z", offset="abc", duration="2000"),
+            make_row(start="2024-03-01T15:00:00Z", offset="50401", duration="3000"),
+            make_row(start="2024-03-01T16:00:00Z", offset="", duration="4000"),
+            make_row(start="2024-03-01T17:00:00Z", duration="1500.5"),
+            make_row(start="", duration="5000"),
+            make_row(start="2024-03-01T19:00:00", duration="7000"),
+        ]
+        end_only = make_row(start="", duration="6000")
+        end_only["Event End Timestamp"] = "2024-03-01T18:00:00Z"
+        rows.append(end_only)
+        expected_valid = [
+            row for row in rows
+            if library.parse_duration_ms(row["Play Duration Milliseconds"])[0] is not None
+            and dashboard.parse_local_event_start(
+                row["Event Start Timestamp"], row["UTC Offset In Seconds"]
+            )[0] is not None
+        ]
+        self.assertEqual(len(expected_valid), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "activity.csv"
+            write_rows(csv_path, rows)
+            payload = topography.build_export(csv_path)
+        self.assertEqual(payload["totalRowsRead"], len(rows))
+        self.assertEqual(payload["validRows"], len(expected_valid))
+        self.assertEqual(payload["totalMs"], 61000)
+        self.assertEqual(payload["byHour"][12], 60000)
+        self.assertEqual(payload["byHour"][13], 1000)
+        self.assertEqual(sum(payload["byHour"]), 61000)
+        self.assertEqual(payload["throughDate"], "2024-03-01")
+
+    def test_main_writes_private_atomic_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_path = root / "activity.csv"
+            write_rows(csv_path, [make_row(duration="1000")])
+            output_path = root / "nested" / "topography.json"
+            self.assertEqual(
+                topography.main(["--input", str(csv_path), "--output", str(output_path)]),
+                0,
+            )
+            self.assertEqual(output_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(output_path.parent.stat().st_mode & 0o777, 0o700)
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["schemaVersion"], 1)
+        self.assertEqual(payload["totalMs"], 1000)
 
 
 if __name__ == "__main__":
