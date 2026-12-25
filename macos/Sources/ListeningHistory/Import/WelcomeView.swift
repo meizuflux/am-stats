@@ -1,16 +1,16 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Onboarding palette (dark-only)
+// MARK: - Onboarding palette (dark-only, compatibility aliases)
 
-/// Fixed dark palette for onboarding surfaces.
+/// Compatibility aliases for tests; production code uses `Theme` tokens directly.
 enum OnboardingPalette {
-    static let errorBackground = NSColor(hex: 0x3B211E)
-    static let errorBorder = NSColor(hex: 0x7A3E36)
-    static let errorText = NSColor(hex: 0xFFB4A8)
-    static let errorDetailText = NSColor(hex: 0xE8B7AE)
-    static let successText = NSColor(hex: 0x6FD69A)
-    static let failureText = NSColor(hex: 0xFF8A7A)
+    static let errorBackground = Theme.onboardingErrorBackground
+    static let errorBorder = Theme.onboardingErrorBorder
+    static let errorText = Theme.onboardingErrorText
+    static let errorDetailText = Theme.onboardingErrorDetailText
+    static let successText = Theme.onboardingSuccessText
+    static let failureText = Theme.onboardingFailureText
 }
 
 // MARK: - Recent sources
@@ -147,11 +147,11 @@ final class RecentSourcesStore {
         fetchArtworkDisclosure.font = FontSupport.system(size: 11); fetchArtworkDisclosure.textColor = Theme.textTertiary
         fetchArtworkDisclosure.maximumNumberOfLines = 2
         fetchArtworkDisclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        errorLabel.font = FontSupport.system(size: 12.5, weight: .semibold); errorLabel.textColor = OnboardingPalette.errorText
+        errorLabel.font = FontSupport.system(size: 12.5, weight: .semibold); errorLabel.textColor = Theme.onboardingErrorText
         errorLabel.maximumNumberOfLines = 0; errorLabel.isSelectable = true
         errorBox.wantsLayer = true; errorBox.layer?.cornerRadius = 10; errorBox.layer?.cornerCurve = .continuous
-        errorBox.layer?.borderWidth = 0.75; errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.cgColor
-        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.cgColor
+        errorBox.layer?.borderWidth = 0.75; errorBox.layer?.backgroundColor = Theme.onboardingErrorBackground.cgColor
+        errorBox.layer?.borderColor = Theme.onboardingErrorBorder.cgColor
         errorBox.isHidden = true; errorBox.setAccessibilityIdentifier("welcome.errorBox")
         recentEmptyLabel.isHidden = true
         registerForDraggedTypes([.fileURL])

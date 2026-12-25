@@ -39,7 +39,7 @@ struct LibraryPanelCard<Content: View>: View {
             .padding(.horizontal, 20).padding(.vertical, 18)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(nsColor: InsightPalette.surface))
+                .fill(Color(nsColor: Theme.surface))
                 .shadow(color: Color(nsColor: Theme.cardShadowColor).opacity(0.032), radius: 10, x: 0, y: 2))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Color(nsColor: Theme.hairline), lineWidth: 0.5))
@@ -49,9 +49,9 @@ struct LibraryPanelHeader: View {
     let title: String; let subtitle: String
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).libraryText(InsightType.system(16.5, .semibold), InsightPalette.graphite)
+            Text(title).libraryText(Typography.system(16.5, .semibold), Theme.textPrimary)
                 .lineLimit(1).truncationMode(.tail)
-            Text(subtitle).libraryText(InsightType.system(12.5, .regular), InsightPalette.secondary)
+            Text(subtitle).libraryText(Typography.system(12.5, .regular), Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -60,22 +60,22 @@ struct LibraryPanelHeader: View {
 struct LibraryCaption: View {
     let text: String; var tooltip: String? = nil
     var body: some View {
-        Text(text).libraryText(InsightType.system(9.5, .semibold), InsightPalette.tertiary)
+        Text(text).libraryText(Typography.system(9.5, .semibold), Theme.textTertiary)
             .kerning(0.7).lineLimit(1).truncationMode(.tail).help(Text(verbatim: tooltip ?? text))
     }
 }
 struct LibraryEmptyText: View {
-    let text: String; var fontSize: CGFloat = 12.5; var color: NSColor = InsightPalette.secondary
+    let text: String; var fontSize: CGFloat = 12.5; var color: NSColor = Theme.textSecondary
     var body: some View {
-        Text(text).libraryText(InsightType.system(fontSize, .regular), color)
+        Text(text).libraryText(Typography.system(fontSize, .regular), color)
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 struct LibraryTag: View {
-    let text: String; var textColor: NSColor = InsightPalette.violetDeep; var background: NSColor = InsightPalette.violetSoft
+    let text: String; var textColor: NSColor = Theme.raspberryDeep; var background: NSColor = Theme.raspberryTint
     var fontSize: CGFloat = 9; var horizontalInset: CGFloat = 6; var verticalInset: CGFloat = 2
     var body: some View {
-        Text(text).libraryText(InsightType.system(fontSize, .semibold), textColor)
+        Text(text).libraryText(Typography.system(fontSize, .semibold), textColor)
             .lineLimit(1).padding(.horizontal, horizontalInset).padding(.vertical, verticalInset)
             .background(Capsule().fill(Color(nsColor: background))).fixedSize()
     }
@@ -96,10 +96,10 @@ struct LibraryPillSelector: View {
                 let selected = index == selection.wrappedValue
                 Button { selection.wrappedValue = index } label: {
                     Text(titles[index])
-                        .libraryText(InsightType.system(11.5, .semibold), selected ? InsightPalette.violetDeep : InsightPalette.secondary)
+                        .libraryText(Typography.system(11.5, .semibold), selected ? Theme.raspberryDeep : Theme.textSecondary)
                         .lineLimit(1).frame(maxWidth: .infinity).frame(height: 26)
                         .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(selected ? Color(nsColor: InsightPalette.violetSoft) : Color.clear))
+                            .fill(selected ? Color(nsColor: Theme.raspberryTint) : Color.clear))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel(titles[index])
@@ -109,7 +109,7 @@ struct LibraryPillSelector: View {
             }
         }
         .padding(3).frame(maxWidth: .infinity).frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(nsColor: InsightPalette.surfaceMuted)))
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(nsColor: Theme.surfaceSubtle)))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(nsColor: Theme.hairline), lineWidth: 0.5))
         .accessibilityElement(children: .contain).accessibilityLabel(accessibilityLabel).help(Text(verbatim: tooltip))
     }
@@ -117,10 +117,10 @@ struct LibraryPillSelector: View {
 
 // MARK: - Bars and charts
 struct LibraryBar: View {
-    let fraction: Double; var color: NSColor = InsightPalette.violet
+    let fraction: Double; var color: NSColor = Theme.raspberry
     var body: some View {
         let clamped = min(1, max(0, fraction.isFinite ? fraction : 0))
-        let track = Color(nsColor: InsightPalette.surfaceMuted)
+        let track = Color(nsColor: Theme.surfaceSubtle)
         let fill = Color(nsColor: color)
         Canvas { context, size in
             let radius = size.height / 2
@@ -136,16 +136,16 @@ struct LibraryBar: View {
 }
 struct LibraryBarRow: View {
     let label: String; let count: Int; let maxCount: Int; let accessibilityLabel: String
-    var color: NSColor = InsightPalette.violet
+    var color: NSColor = Theme.raspberry
     var body: some View {
         let fraction = maxCount > 0 ? Double(min(max(count, 0), maxCount)) / Double(maxCount) : 0
         HStack(spacing: 10) {
-            Text(label).libraryText(InsightType.digits(11.5, .medium), InsightPalette.secondary)
+            Text(label).libraryText(Typography.digits(11.5, .medium), Theme.textSecondary)
                 .lineLimit(1).truncationMode(.tail).frame(width: 96, alignment: .leading)
                 .help(Text(verbatim: label)).accessibilityHidden(true)
             LibraryBar(fraction: fraction, color: color).frame(height: 8)
             Text(LibraryInsightsPresentation.formatInteger(count))
-                .libraryText(InsightType.digits(11.5, .semibold), InsightPalette.graphite)
+                .libraryText(Typography.digits(11.5, .semibold), Theme.textPrimary)
                 .lineLimit(1).frame(width: 66, alignment: .trailing)
                 .help(Text(verbatim: accessibilityLabel)).accessibilityHidden(true)
         }
@@ -158,8 +158,8 @@ struct LibraryOverlapBar: View {
     let inLibraryFraction: Double
     var body: some View {
         let clamped = min(1, max(0, inLibraryFraction.isFinite ? inLibraryFraction : 0))
-        let track = Color(nsColor: InsightPalette.surfaceMuted)
-        let fill = Color(nsColor: InsightPalette.violet)
+        let track = Color(nsColor: Theme.surfaceSubtle)
+        let fill = Color(nsColor: Theme.raspberry)
         let rest = Color(nsColor: Theme.axisBaseline)
         Canvas { context, size in
             let radius = size.height / 2
@@ -179,12 +179,12 @@ struct LibraryOverlapBar: View {
 }
 struct LibraryDivergingBar: View {
     let positiveFraction: Double; let negativeFraction: Double
-    var positiveColor: NSColor = InsightPalette.violet; var negativeColor: NSColor = InsightPalette.coral
+    var positiveColor: NSColor = Theme.raspberry; var negativeColor: NSColor = Theme.coral
     var body: some View {
         let positive = min(1, max(0, positiveFraction.isFinite ? positiveFraction : 0))
         let negative = min(1, max(0, negativeFraction.isFinite ? negativeFraction : 0))
-        let track = Color(nsColor: InsightPalette.surfaceMuted)
-        let axis = Color(nsColor: InsightPalette.border)
+        let track = Color(nsColor: Theme.surfaceSubtle)
+        let axis = Color(nsColor: Theme.border)
         let positiveFill = Color(nsColor: positiveColor)
         let negativeFill = Color(nsColor: negativeColor)
         Canvas { context, size in
@@ -210,8 +210,8 @@ struct LibraryDivergingBar: View {
 }
 struct LibraryActivityChartLegend: View {
     private let items: [(String, NSColor)] = [
-        ("Added tracks", InsightPalette.violet), ("Removed tracks", InsightPalette.coral),
-        ("Added playlists", InsightPalette.apricot), ("Removed playlists", InsightPalette.coral.withAlphaComponent(0.55))
+        ("Added tracks", Theme.raspberry), ("Removed tracks", Theme.coral),
+        ("Added playlists", Theme.apricot), ("Removed playlists", Theme.coral.withAlphaComponent(0.55))
     ]
     var body: some View {
         HStack(spacing: 12) {
@@ -219,7 +219,7 @@ struct LibraryActivityChartLegend: View {
                 let item = items[index]
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color(nsColor: item.1)).frame(width: 8, height: 8)
-                    Text(item.0).libraryText(InsightType.system(10.5, .regular), InsightPalette.secondary)
+                    Text(item.0).libraryText(Typography.system(10.5, .regular), Theme.textSecondary)
                         .lineLimit(1).truncationMode(.tail)
                 }
             }
@@ -238,27 +238,27 @@ struct LibraryActivityChartRow: View {
     ) -> some View {
         let scale = max(1, maxValue)
         return HStack(spacing: 6) {
-            Text(caption).libraryText(InsightType.system(10.5, .regular), InsightPalette.tertiary)
+            Text(caption).libraryText(Typography.system(10.5, .regular), Theme.textTertiary)
                 .lineLimit(1).truncationMode(.tail).frame(width: 48, alignment: .leading).accessibilityHidden(true)
             LibraryDivergingBar(positiveFraction: Double(added) / Double(scale),
                 negativeFraction: Double(removed) / Double(scale), positiveColor: positive, negativeColor: negative)
                 .frame(height: 6)
             Text(valueText(added: added, removed: removed))
-                .libraryText(InsightType.digits(10.5, .medium), InsightPalette.secondary)
+                .libraryText(Typography.digits(10.5, .medium), Theme.textSecondary)
                 .lineLimit(1).truncationMode(.tail).frame(width: 108, alignment: .trailing).accessibilityHidden(true)
         }
     }
     var body: some View {
         let summary = P.activityChartAccessibilityLabel(point)
         HStack(alignment: .center, spacing: 0) {
-            Text(point.label).libraryText(InsightType.digits(11.5, .semibold), InsightPalette.graphite)
+            Text(point.label).libraryText(Typography.digits(11.5, .semibold), Theme.textPrimary)
                 .lineLimit(1).truncationMode(.tail).frame(width: 82, alignment: .leading)
                 .help(Text(verbatim: point.label)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
                 activityLine(caption: "Tracks", added: point.addedTracks, removed: point.removedTracks,
-                             positive: InsightPalette.violet, negative: InsightPalette.coral, maxValue: maxTracks)
+                             positive: Theme.raspberry, negative: Theme.coral, maxValue: maxTracks)
                 activityLine(caption: "Playlists", added: point.addedPlaylists, removed: point.removedPlaylists,
-                             positive: InsightPalette.apricot, negative: InsightPalette.coral.withAlphaComponent(0.55),
+                             positive: Theme.apricot, negative: Theme.coral.withAlphaComponent(0.55),
                              maxValue: maxPlaylists)
             }
             .padding(.leading, 6).frame(maxWidth: .infinity)
@@ -278,12 +278,12 @@ struct LibraryArtistRow: View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(rank)").libraryText(InsightType.digits(11, .semibold), InsightPalette.tertiary)
+                    Text("\(rank)").libraryText(Typography.digits(11, .semibold), Theme.textTertiary)
                         .frame(width: 18, alignment: .center).accessibilityHidden(true)
-                    Text(name).libraryText(InsightType.system(12.5, .medium), InsightPalette.graphite)
+                    Text(name).libraryText(Typography.system(12.5, .medium), Theme.textPrimary)
                         .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
                         .help(Text(verbatim: name)).accessibilityHidden(true)
-                    Text(duration).libraryText(InsightType.digits(11.5, .semibold), InsightPalette.secondary)
+                    Text(duration).libraryText(Typography.digits(11.5, .semibold), Theme.textSecondary)
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false).accessibilityHidden(true)
                 }
                 LibraryBar(fraction: fraction).frame(height: 4).padding(.leading, 24)
@@ -300,9 +300,9 @@ struct LibraryPlaylistRow: View {
         let tooltip = "\(title)\n\(meta)"
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).libraryText(InsightType.system(12.5, .semibold), InsightPalette.graphite)
+                Text(title).libraryText(Typography.system(12.5, .semibold), Theme.textPrimary)
                     .lineLimit(1).truncationMode(.tail).help(Text(verbatim: tooltip))
-                Text(meta).libraryText(InsightType.system(11, .regular), InsightPalette.secondary)
+                Text(meta).libraryText(Typography.system(11, .regular), Theme.textSecondary)
                     .lineLimit(1).truncationMode(.tail).help(Text(verbatim: tooltip))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -311,8 +311,8 @@ struct LibraryPlaylistRow: View {
                     ForEach(badges.indices, id: \.self) { index in
                         let favorite = badges[index] == "Favorite"
                         LibraryTag(text: badges[index].uppercased(),
-                                   textColor: favorite ? InsightPalette.violetDeep : InsightPalette.secondary,
-                                   background: favorite ? InsightPalette.violetSoft : InsightPalette.surfaceMuted)
+                                   textColor: favorite ? Theme.raspberryDeep : Theme.textSecondary,
+                                   background: favorite ? Theme.raspberryTint : Theme.surfaceSubtle)
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false).padding(.top, 1)
@@ -329,12 +329,12 @@ struct LibraryActivityYearRow: View {
         let detail = P.activityDetail(year)
         let summary = "\(year.year): \(events). \(detail)"
         HStack(alignment: .top, spacing: 0) {
-            Text(year.year).libraryText(InsightType.digits(11.5, .semibold), InsightPalette.graphite)
+            Text(year.year).libraryText(Typography.digits(11.5, .semibold), Theme.textPrimary)
                 .frame(width: 44, alignment: .leading).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(events).libraryText(InsightType.system(11.5, .semibold), InsightPalette.secondary)
+                Text(events).libraryText(Typography.system(11.5, .semibold), Theme.textSecondary)
                     .lineLimit(1).truncationMode(.tail).help(Text(verbatim: summary)).accessibilityHidden(true)
-                Text(detail).libraryText(InsightType.system(11, .regular), InsightPalette.tertiary)
+                Text(detail).libraryText(Typography.system(11, .regular), Theme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityHidden(true)
             }
@@ -348,10 +348,10 @@ struct LibraryKeyValueRow: View {
     let title: String; let value: String; let accessibilityLabel: String
     var body: some View {
         HStack(spacing: 10) {
-            Text(title).libraryText(InsightType.system(11.5, .regular), InsightPalette.secondary)
+            Text(title).libraryText(Typography.system(11.5, .regular), Theme.textSecondary)
                 .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
                 .help(Text(verbatim: title)).accessibilityHidden(true)
-            Text(value).libraryText(InsightType.digits(11.5, .semibold), InsightPalette.graphite)
+            Text(value).libraryText(Typography.digits(11.5, .semibold), Theme.textPrimary)
                 .lineLimit(1).fixedSize(horizontal: true, vertical: false).accessibilityHidden(true)
         }
         .frame(height: 21).frame(maxWidth: .infinity, alignment: .leading)

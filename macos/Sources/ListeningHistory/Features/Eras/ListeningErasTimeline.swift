@@ -203,8 +203,8 @@ final class EraTimelineView: NSView {
         let rects = eraRects(in: bounds)
         guard rects.count == eras.count, !eras.isEmpty else { return [] }
         let band = bandRect(in: bounds)
-        let titleFont = EraType.text(12.5, .semibold)
-        let subFont = EraType.figures(11, .medium)
+        let titleFont = Typography.system(12.5, .semibold)
+        let subFont = Typography.digits(11, .medium)
         var inside: [Int: EraLabelPlacement] = [:]
         var external: [(index: Int, title: String, width: CGFloat, midX: CGFloat)] = []
 
@@ -423,7 +423,7 @@ final class EraTimelineView: NSView {
 
         if window?.firstResponder === self {
             let ring = bandRect(in: bounds).insetBy(dx: -3, dy: -3)
-            EraPalette.iris.withAlphaComponent(0.55).setStroke()
+            Theme.raspberryDeep.withAlphaComponent(0.55).setStroke()
             let path = NSBezierPath(roundedRect: ring, xRadius: 4, yRadius: 4)
             path.lineWidth = 2
             path.stroke()
@@ -434,7 +434,7 @@ final class EraTimelineView: NSView {
         guard let dayBounds, !eras.isEmpty else { return }
         let startDate = CivilDate.fromDayNumber(dayBounds.first)
         let endDate = CivilDate.fromDayNumber(dayBounds.first + dayBounds.count - 1)
-        let labelFont = EraType.figures(11, .medium)
+        let labelFont = Typography.digits(11, .medium)
 
         // Candidate ticks: the start of the record, then month starts across the span.
         var candidates: [(text: String, x: CGFloat)] = []
@@ -483,8 +483,8 @@ final class EraTimelineView: NSView {
             guard labelRect.maxX <= bounds.maxX + 0.5,
                   !occupied.contains(where: { $0.insetBy(dx: -10, dy: 0).intersects(labelRect) }) else { continue }
             occupied.append(labelRect)
-            drawText(candidate.text, in: labelRect, font: labelFont, color: EraPalette.ash)
-            EraPalette.hairline.setFill()
+            drawText(candidate.text, in: labelRect, font: labelFont, color: Theme.ash)
+            Theme.borderSubtle.setFill()
             NSRect(x: min(max(candidate.x, bounds.minX + 0.5), bounds.maxX - 0.5) - 0.5,
                    y: bounds.minY + Zone.rulerTickY, width: 1, height: 6).fill()
         }
@@ -493,12 +493,12 @@ final class EraTimelineView: NSView {
     private func drawGapBaseline(bounds: NSRect, band: NSRect) {
         // A dashed baseline and light cross-hatch marks denote compressed unobserved breaks
         // without implying inactivity.
-        EraPalette.hairline.setFill()
+        Theme.borderSubtle.setFill()
         NSRect(x: bounds.minX, y: band.maxY, width: bounds.width, height: 1).fill()
         for rect in gapRects(in: bounds) where rect.width >= 3 {
             let breakPath = NSBezierPath()
             breakPath.lineWidth = 1
-            EraPalette.ashDim.withAlphaComponent(0.32).setStroke()
+            Theme.ashDim.withAlphaComponent(0.32).setStroke()
             let inset = rect.insetBy(dx: 1, dy: 6)
             breakPath.move(to: NSPoint(x: inset.minX, y: inset.midY))
             breakPath.line(to: NSPoint(x: inset.maxX, y: inset.midY))
@@ -508,7 +508,7 @@ final class EraTimelineView: NSView {
 
             let edge = NSBezierPath()
             edge.lineWidth = 1
-            EraPalette.ashDim.withAlphaComponent(0.45).setStroke()
+            Theme.ashDim.withAlphaComponent(0.45).setStroke()
             edge.move(to: NSPoint(x: rect.minX + 0.5, y: band.minY + 4))
             edge.line(to: NSPoint(x: rect.minX + 0.5, y: band.maxY - 4))
             edge.move(to: NSPoint(x: rect.maxX - 0.5, y: band.minY + 4))
@@ -526,9 +526,9 @@ final class EraTimelineView: NSView {
             let hovered = hoveredIndex == index
             let fill: NSColor
             if selected {
-                fill = hovered ? EraPalette.irisFillHover : EraPalette.irisFill
+                fill = hovered ? Theme.raspberryDeepFillHover : Theme.raspberryDeepFill
             } else {
-                fill = hovered ? EraPalette.irisQuietHover : EraPalette.irisQuiet
+                fill = hovered ? Theme.raspberryTintHover : Theme.raspberryTint
             }
             fill.setFill()
             rect.fill()
@@ -536,9 +536,9 @@ final class EraTimelineView: NSView {
             // Confidence stripe along the bottom edge of unselected plates.
             let stripeColor: NSColor
             if selected {
-                stripeColor = EraPalette.paper.withAlphaComponent(0.55)
+                stripeColor = Theme.paperInk.withAlphaComponent(0.55)
             } else {
-                stripeColor = EraPalette.confidenceStripe(for: era.confidence)
+                stripeColor = Theme.eraConfidenceStripe(for: era.confidence)
             }
             if rect.width >= 8 {
                 stripeColor.setFill()
@@ -547,7 +547,7 @@ final class EraTimelineView: NSView {
 
             // Quiet hairline on the top and sides keeps dark plates crisp.
             if !selected {
-                EraPalette.hairline.setStroke()
+                Theme.borderSubtle.setStroke()
                 let outline = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
                 outline.lineWidth = 1
                 outline.stroke()
@@ -555,15 +555,15 @@ final class EraTimelineView: NSView {
 
             // Inside label.
             if let placement = placements.first(where: { $0.eraIndex == index && $0.isInside }) {
-                let titleFont = EraType.text(12.5, selected ? .semibold : .medium)
-                let titleColor = selected ? NSColor.white : EraPalette.paper.withAlphaComponent(0.94)
+                let titleFont = Typography.system(12.5, selected ? .semibold : .medium)
+                let titleColor = selected ? NSColor.white : Theme.paperInk.withAlphaComponent(0.94)
                 let textRect = placement.rect
                 if let subtitle = placement.subtitle {
                     let titleRect = NSRect(x: textRect.minX, y: rect.midY - 17, width: textRect.width, height: 16)
                     let subRect = NSRect(x: textRect.minX, y: rect.midY + 1, width: textRect.width, height: 14)
                     drawText(placement.text, in: titleRect, font: titleFont, color: titleColor, alignment: .center)
-                    drawText(subtitle, in: subRect, font: EraType.figures(11, selected ? .medium : .regular),
-                             color: selected ? NSColor.white.withAlphaComponent(0.78) : EraPalette.ash, alignment: .center)
+                    drawText(subtitle, in: subRect, font: Typography.digits(11, selected ? .medium : .regular),
+                             color: selected ? NSColor.white.withAlphaComponent(0.78) : Theme.ash, alignment: .center)
                 } else {
                     let titleRect = NSRect(x: textRect.minX, y: rect.midY - 8, width: textRect.width, height: 16)
                     drawText(placement.text, in: titleRect, font: titleFont, color: titleColor, alignment: .center)
@@ -575,10 +575,10 @@ final class EraTimelineView: NSView {
     private func drawSuppressedMarks(bounds: NSRect, band: NSRect) {
         let rects = suppressedRects(in: bounds)
         for rect in rects where !rect.isEmpty {
-            EraPalette.amber.withAlphaComponent(0.85).setFill()
+            Theme.amber.withAlphaComponent(0.85).setFill()
             NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height).fill()
             // Small end caps read as a measured block, not a modeled era.
-            EraPalette.amber.setFill()
+            Theme.amber.setFill()
             NSRect(x: rect.minX, y: rect.minY - 2, width: 1, height: rect.height + 4).fill()
             NSRect(x: rect.maxX - 1, y: rect.minY - 2, width: 1, height: rect.height + 4).fill()
         }
@@ -589,7 +589,7 @@ final class EraTimelineView: NSView {
         let rects = eraRects(in: bounds)
         guard rects.indices.contains(selectedIndex) else { return }
         let centerX = rects[selectedIndex].midX
-        EraPalette.iris.setFill()
+        Theme.raspberryDeep.setFill()
         // Drop line from the plate to the bottom of the strip.
         NSRect(x: centerX - 0.75, y: band.maxY, width: 1.5, height: max(0, bounds.maxY - band.maxY)).fill()
         // Read-head arrow pointing down out of the selected plate.
@@ -606,7 +606,7 @@ final class EraTimelineView: NSView {
         let rects = eraRects(in: bounds)
         for placement in placements where !placement.isInside {
             let selected = selectedIndex == placement.eraIndex
-            let color = selected ? EraPalette.paper : EraPalette.ash
+            let color = selected ? Theme.paperInk : Theme.ash
             // Leader from label down to the plate's top edge.
             let leaderX = min(max(placement.rect.midX, placement.rect.minX + 3), placement.rect.maxX - 3)
             let targetX: CGFloat
@@ -618,17 +618,17 @@ final class EraTimelineView: NSView {
             }
             let leader = NSBezierPath()
             leader.lineWidth = 1
-            (selected ? EraPalette.iris : EraPalette.ashDim.withAlphaComponent(0.7)).setStroke()
+            (selected ? Theme.raspberryDeep : Theme.ashDim.withAlphaComponent(0.7)).setStroke()
             leader.move(to: NSPoint(x: leaderX, y: placement.rect.maxY))
             leader.line(to: NSPoint(x: targetX, y: band.minY))
             leader.stroke()
-            drawText(placement.text, in: placement.rect, font: EraType.text(12, selected ? .semibold : .medium),
+            drawText(placement.text, in: placement.rect, font: Typography.system(12, selected ? .semibold : .medium),
                      color: color, alignment: .center)
         }
     }
 
     private func drawAnnotations(bounds: NSRect, band: NSRect) {
-        let font = EraType.text(11.5, .regular)
+        let font = Typography.system(11.5, .regular)
         struct Note { let text: String; let color: NSColor; let midX: CGFloat; let rowY: CGFloat }
         var gapNotes: [Note] = []
         for (index, rect) in gapRects(in: bounds).enumerated() where gaps.indices.contains(index) {
@@ -638,7 +638,7 @@ final class EraTimelineView: NSView {
             for text in candidates {
                 let width = textWidth(text, font: font) + 8
                 if width <= fitLimit {
-                    gapNotes.append(Note(text: text, color: EraPalette.ashDim, midX: rect.midX, rowY: Zone.annotationY))
+                    gapNotes.append(Note(text: text, color: Theme.ashDim, midX: rect.midX, rowY: Zone.annotationY))
                     break
                 }
             }
@@ -654,7 +654,7 @@ final class EraTimelineView: NSView {
                 guard !occupied.contains(where: { $0.intersects(knockRect.insetBy(dx: -4, dy: 0)) }) else { continue }
                 guard knockRect.maxX <= bounds.maxX + 0.5, knockRect.minX >= bounds.minX - 0.5 else { continue }
                 occupied.append(knockRect)
-                EraPalette.night.setFill()
+                Theme.canvas.setFill()
                 knockRect.fill()
                 drawText(note.text, in: NSRect(x: x, y: bounds.minY + note.rowY, width: width, height: Zone.labelHeight),
                          font: font, color: note.color, alignment: .center)

@@ -1,19 +1,7 @@
 import AppKit
 import QuartzCore
 
-// Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF and #F7F7F3)
-enum StatisticsTone {
-    static let mutedInk = InsightPalette.mutedInk
-    static let secondaryInk = InsightPalette.secondaryInk
-    static var hairline: NSColor { InsightPalette.hairline }
-    static let softSurface = InsightPalette.surfaceMuted
-    static let rowHover = InsightPalette.surfaceHover
-    static let barTrack = InsightPalette.surfaceMuted
-    static let barTop = InsightPalette.violet
-    static let barOther = Theme.barMuted
-    static let barSkips = NSColor(hex: 0xE09A82, alpha: 0.75)
-    static let barSkipsTop = NSColor(hex: 0xD98A6A)
-}
+// Shared accessible ink tokens (>= 4.5:1 contrast on dark surfaces).
 
 // MARK: - Missing guidance
 
@@ -51,16 +39,16 @@ final class StatisticsMetricView: NSView {
         super.init(frame: .zero)
 
         captionLabel.attributedStringValue = NSAttributedString(string: caption.uppercased(), attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: accent ? InsightPalette.violetDeep : StatisticsTone.mutedInk,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: accent ? Theme.raspberryDeep : Theme.mutedInk,
             .kern: 0.7
         ])
         captionLabel.lineBreakMode = .byTruncatingTail
         captionLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        valueLabel.font = InsightType.digits(accent ? 24 : 21, .semibold)
-        valueLabel.textColor = accent ? InsightPalette.violetDeep : InsightPalette.graphite
+        valueLabel.font = Typography.digits(accent ? 24 : 21, .semibold)
+        valueLabel.textColor = accent ? Theme.raspberryDeep : Theme.textPrimary
         valueLabel.stringValue = value
         valueLabel.lineBreakMode = .byTruncatingTail
         // Keep metric values readable before equal-width distribution kicks in,
@@ -69,8 +57,8 @@ final class StatisticsMetricView: NSView {
         valueLabel.setContentHuggingPriority(.required, for: .vertical)
         valueLabel.setAccessibilityLabel("\(caption), \(value)")
 
-        footnoteLabel.font = InsightType.system(11, .regular)
-        footnoteLabel.textColor = StatisticsTone.mutedInk
+        footnoteLabel.font = Typography.system(11, .regular)
+        footnoteLabel.textColor = Theme.mutedInk
         footnoteLabel.usesSingleLineMode = false
         footnoteLabel.cell?.wraps = true
         footnoteLabel.cell?.isScrollable = false
@@ -120,7 +108,7 @@ final class StatisticsMetricView: NSView {
     }
 }
 
-final class StatisticsSummaryCard: InsightSurfaceView {
+final class StatisticsSummaryCard: AppSurfaceView {
     let periodLabel = NSTextField(labelWithString: "")
     let rangeLabel = NSTextField(labelWithString: "")
     let timeMetric = StatisticsMetricView(caption: "Recorded time", value: "0m", accent: true)
@@ -130,9 +118,9 @@ final class StatisticsSummaryCard: InsightSurfaceView {
     let sourceLabel = NSTextField(labelWithString: "")
     private let coverageBadge = InsightBadgeLabel(
         text: "RECORDED · EXCLUDES RADIO",
-        textColor: StatisticsTone.secondaryInk,
-        background: StatisticsTone.softSurface,
-        font: InsightType.system(9.5, .semibold),
+        textColor: Theme.secondaryInk,
+        background: Theme.surfaceSubtle,
+        font: Typography.system(9.5, .semibold),
         horizontalInset: 7.5, verticalInset: 3
     )
     private let divider = NSView()
@@ -141,20 +129,20 @@ final class StatisticsSummaryCard: InsightSurfaceView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         cornerRadius = 16
-        fillColor = InsightPalette.surface
-        borderColor = StatisticsTone.hairline
+        fillColor = Theme.surface
+        borderColor = Theme.divider
         borderWidth = 0.5
         shadowOpacity = 0.032
 
-        periodLabel.font = InsightType.system(18, .semibold)
-        periodLabel.textColor = InsightPalette.graphite
+        periodLabel.font = Typography.system(18, .semibold)
+        periodLabel.textColor = Theme.textPrimary
         periodLabel.lineBreakMode = .byTruncatingTail
         periodLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         coverageBadge.setAccessibilityLabel("Recorded Daily Tracks audio, excluding explicit Apple radio stations")
 
-        rangeLabel.font = InsightType.digits(12, .medium)
-        rangeLabel.textColor = StatisticsTone.secondaryInk
+        rangeLabel.font = Typography.digits(12, .medium)
+        rangeLabel.textColor = Theme.secondaryInk
         rangeLabel.alignment = .right
         rangeLabel.lineBreakMode = .byTruncatingTail
         rangeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -188,12 +176,12 @@ final class StatisticsSummaryCard: InsightSurfaceView {
         divider.translatesAutoresizingMaskIntoConstraints = false
 
         let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)!)
-        sourceIcon.contentTintColor = StatisticsTone.mutedInk
+        sourceIcon.contentTintColor = Theme.mutedInk
         sourceIcon.symbolConfiguration = .init(pointSize: 10.5, weight: .medium)
         sourceIcon.translatesAutoresizingMaskIntoConstraints = false
 
-        sourceLabel.font = InsightType.system(11.5, .regular)
-        sourceLabel.textColor = StatisticsTone.secondaryInk
+        sourceLabel.font = Typography.system(11.5, .regular)
+        sourceLabel.textColor = Theme.secondaryInk
         sourceLabel.lineBreakMode = .byTruncatingMiddle
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -261,7 +249,7 @@ final class StatisticsSummaryCard: InsightSurfaceView {
     private func makeColumnDivider() -> NSView {
         let line = NSView()
         line.wantsLayer = true
-        line.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.75))
+        line.layer?.backgroundColor = resolvedCGColor(Theme.divider.withAlphaComponent(0.75))
         line.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             line.widthAnchor.constraint(equalToConstant: 0.5),
@@ -273,9 +261,9 @@ final class StatisticsSummaryCard: InsightSurfaceView {
 
     override func refreshAppearance() {
         super.refreshAppearance()
-        divider.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.7))
+        divider.layer?.backgroundColor = resolvedCGColor(Theme.divider.withAlphaComponent(0.7))
         for line in columnDividers {
-            line.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.75))
+            line.layer?.backgroundColor = resolvedCGColor(Theme.divider.withAlphaComponent(0.75))
         }
     }
 
@@ -370,28 +358,28 @@ final class StatisticsRankRowView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
 
-        rankLabel.font = InsightType.digits(11.5, .semibold)
-        rankLabel.textColor = StatisticsTone.mutedInk
+        rankLabel.font = Typography.digits(11.5, .semibold)
+        rankLabel.textColor = Theme.mutedInk
         rankLabel.alignment = .right
         rankLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
 
         cover.translatesAutoresizingMaskIntoConstraints = false
 
-        nameLabel.font = InsightType.system(13, .semibold)
-        nameLabel.textColor = InsightPalette.graphite
+        nameLabel.font = Typography.system(13, .semibold)
+        nameLabel.textColor = Theme.textPrimary
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        metricsLabel.font = InsightType.system(11, .regular)
-        metricsLabel.textColor = StatisticsTone.secondaryInk
+        metricsLabel.font = Typography.system(11, .regular)
+        metricsLabel.textColor = Theme.secondaryInk
         metricsLabel.lineBreakMode = .byTruncatingTail
         metricsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         metricsLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        timeLabel.font = InsightType.digits(12.5, .semibold)
-        timeLabel.textColor = InsightPalette.graphite
+        timeLabel.font = Typography.digits(12.5, .semibold)
+        timeLabel.textColor = Theme.textPrimary
         timeLabel.alignment = .right
         timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         timeLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -490,7 +478,7 @@ final class StatisticsRankRowView: NSView {
         let clamped = CGFloat(max(0, min(1, ratio)))
         let positionText = "\(position)"
         if rankLabel.stringValue != positionText { rankLabel.stringValue = positionText }
-        rankLabel.textColor = position <= 3 ? InsightPalette.violetDeep : StatisticsTone.mutedInk
+        rankLabel.textColor = position <= 3 ? Theme.raspberryDeep : Theme.mutedInk
         let duration: String
         if rankChanged {
             if nameLabel.stringValue != rank.name { nameLabel.stringValue = rank.name }
@@ -568,25 +556,25 @@ final class StatisticsRankRowView: NSView {
     }
 
     private func applyBarColors() {
-        barTrack.setLayerBackground(StatisticsTone.barTrack)
-        separator.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.6))
+        barTrack.setLayerBackground(Theme.surfaceSubtle)
+        separator.layer?.backgroundColor = resolvedCGColor(Theme.divider.withAlphaComponent(0.6))
         let fillColor: NSColor
         if configuredSort == .skips {
-            fillColor = position == 1 ? StatisticsTone.barSkipsTop : StatisticsTone.barSkips
+            fillColor = position == 1 ? Theme.skipBarTop : Theme.skipBar
         } else {
-            fillColor = position == 1 ? StatisticsTone.barTop : StatisticsTone.barOther
+            fillColor = position == 1 ? Theme.raspberry : Theme.barMuted
         }
         barFill.layer?.backgroundColor = resolvedCGColor(fillColor)
-        rankLabel.textColor = position <= 3 ? InsightPalette.violetDeep : StatisticsTone.mutedInk
-        nameLabel.textColor = InsightPalette.graphite
-        metricsLabel.textColor = StatisticsTone.secondaryInk
-        timeLabel.textColor = InsightPalette.graphite
+        rankLabel.textColor = position <= 3 ? Theme.raspberryDeep : Theme.mutedInk
+        nameLabel.textColor = Theme.textPrimary
+        metricsLabel.textColor = Theme.secondaryInk
+        timeLabel.textColor = Theme.textPrimary
     }
 
     func refreshAppearance() {
         applyBarColors()
         if isHovered {
-            setLayerBackground(StatisticsTone.rowHover)
+            setLayerBackground(Theme.surfaceHover)
         }
     }
 
@@ -613,7 +601,7 @@ final class StatisticsRankRowView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
-        Motion.animateBackground(self, color: StatisticsTone.rowHover, key: "motion.rowHover")
+        Motion.animateBackground(self, color: Theme.surfaceHover, key: "motion.rowHover")
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -651,7 +639,7 @@ final class StatisticsRankRowView: NSView {
     }
 }
 
-final class StatisticsRankCardView: InsightSurfaceView {
+final class StatisticsRankCardView: AppSurfaceView {
     static let defaultVisibleLimit = 20
 
     let titleLabel = NSTextField(labelWithString: "")
@@ -674,18 +662,18 @@ final class StatisticsRankCardView: InsightSurfaceView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         cornerRadius = 16
-        fillColor = InsightPalette.surface
-        borderColor = StatisticsTone.hairline
+        fillColor = Theme.surface
+        borderColor = Theme.divider
         borderWidth = 0.5
         shadowOpacity = 0.032
 
-        titleLabel.font = InsightType.system(15.5, .semibold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.font = Typography.system(15.5, .semibold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        countLabel.font = InsightType.digits(11.5, .medium)
-        countLabel.textColor = StatisticsTone.mutedInk
+        countLabel.font = Typography.digits(11.5, .medium)
+        countLabel.textColor = Theme.mutedInk
         countLabel.alignment = .right
         countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         countLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -698,12 +686,12 @@ final class StatisticsRankCardView: InsightSurfaceView {
         headerRow.addSubview(countLabel)
 
         let emptyIcon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
-        emptyIcon.contentTintColor = StatisticsTone.mutedInk
+        emptyIcon.contentTintColor = Theme.mutedInk
         emptyIcon.symbolConfiguration = .init(pointSize: 16, weight: .medium)
         emptyIcon.translatesAutoresizingMaskIntoConstraints = false
 
-        emptyLabel.font = InsightType.system(12.5, .regular)
-        emptyLabel.textColor = StatisticsTone.secondaryInk
+        emptyLabel.font = Typography.system(12.5, .regular)
+        emptyLabel.textColor = Theme.secondaryInk
         emptyLabel.maximumNumberOfLines = 0
         emptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         emptyLabel.isHidden = true
@@ -750,7 +738,7 @@ final class StatisticsRankCardView: InsightSurfaceView {
         toggleButton.imageHugsTitle = true
         toggleButton.imageScaling = .scaleProportionallyDown
         toggleButton.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
-        toggleButton.contentTintColor = InsightPalette.violetDeep
+        toggleButton.contentTintColor = Theme.raspberryDeep
         toggleButton.target = self
         toggleButton.action = #selector(togglePressed)
         toggleButton.translatesAutoresizingMaskIntoConstraints = false
@@ -801,9 +789,9 @@ final class StatisticsRankCardView: InsightSurfaceView {
 
     override func refreshAppearance() {
         super.refreshAppearance()
-        footerDivider.layer?.backgroundColor = resolvedCGColor(StatisticsTone.hairline.withAlphaComponent(0.75))
-        toggleButton.setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.55))
-        toggleButton.contentTintColor = InsightPalette.violetDeep
+        footerDivider.layer?.backgroundColor = resolvedCGColor(Theme.divider.withAlphaComponent(0.75))
+        toggleButton.setLayerBackground(Theme.raspberryTint.withAlphaComponent(0.55))
+        toggleButton.contentTintColor = Theme.raspberryDeep
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -924,8 +912,8 @@ final class StatisticsRankCardView: InsightSurfaceView {
             let symbol = isExpanded ? "chevron.up" : "chevron.down"
             toggleButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             toggleButton.attributedTitle = NSAttributedString(string: toggleTitle, attributes: [
-                .font: InsightType.system(11.5, .semibold),
-                .foregroundColor: InsightPalette.violetDeep
+                .font: Typography.system(11.5, .semibold),
+                .foregroundColor: Theme.raspberryDeep
             ])
             toggleButton.setAccessibilityLabel("\(toggleTitle) \(title.lowercased())")
         }

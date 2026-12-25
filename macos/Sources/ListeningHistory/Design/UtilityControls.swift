@@ -364,7 +364,7 @@ final class PeriodPickerButton: NSButton {
         bezelStyle = .inline
         focusRingType = .default
         setButtonType(.momentaryChange)
-        font = InsightType.system(13.5, .semibold)
+        font = Typography.system(13.5, .semibold)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -382,7 +382,7 @@ final class PeriodPickerButton: NSButton {
     }
 
     override var intrinsicContentSize: NSSize {
-        let f = font ?? InsightType.system(13.5, .semibold)
+        let f = font ?? Typography.system(13.5, .semibold)
         let textW = ceil(NSAttributedString(string: title, attributes: [.font: f]).size().width)
         return NSSize(width: max(124, textW + 42), height: 30)
     }
@@ -451,14 +451,14 @@ final class PeriodPickerButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-        (hovering ? InsightsTone.accentSoft.withAlphaComponent(0.55) : InsightsTone.evidenceFill).setFill()
+        (hovering ? Theme.raspberryTint.withAlphaComponent(0.55) : Theme.surfaceSubtle).setFill()
         path.fill()
-        (hovering ? InsightsTone.accentBorder : InsightsTone.cardBorder).setStroke()
+        (hovering ? Theme.raspberryBorder : Theme.border).setStroke()
         path.lineWidth = 0.75
         path.stroke()
 
-        let f = font ?? InsightType.system(13.5, .semibold)
-        let attr = NSAttributedString(string: title, attributes: [.font: f, .foregroundColor: InsightsTone.ink])
+        let f = font ?? Typography.system(13.5, .semibold)
+        let attr = NSAttributedString(string: title, attributes: [.font: f, .foregroundColor: Theme.textPrimary])
         let size = attr.size()
         let textY = isFlipped ? rect.midY - size.height * 0.5 - 0.5 : rect.midY - size.height * 0.5
         attr.draw(in: NSRect(x: 12, y: textY, width: max(10, rect.width - 34), height: ceil(size.height) + 2))
@@ -475,7 +475,7 @@ final class PeriodPickerButton: NSButton {
                     ctx.scaleBy(x: 1, y: -1)
                 }
                 ctx.clip(to: cr, mask: cg)
-                ctx.setFillColor(InsightsTone.secondary.cgColor)
+                ctx.setFillColor(Theme.insightSecondary.cgColor)
                 ctx.fill(cr)
             }
             NSGraphicsContext.restoreGraphicsState()

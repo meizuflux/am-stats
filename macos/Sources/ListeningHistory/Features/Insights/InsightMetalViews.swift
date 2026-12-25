@@ -16,7 +16,7 @@ final class InsightComparisonCanvasView: InsightMetalCanvasView {
     init(model: InsightComparisonModel) {
         self.model = model
         self.displayedPose = InsightComparisonPose(model.fractions)
-        super.init(frame: .zero, background: InsightMetalPalette.surface)
+        super.init(frame: .zero, background: Theme.metalSurface)
         setAccessibilityElement(false)
     }
 
@@ -162,7 +162,7 @@ final class InsightMetalComparisonView: NSView {
         self.canvas = canvas
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = resolvedCGColor(InsightPalette.surface)
+        layer?.backgroundColor = resolvedCGColor(Theme.surface)
         canvas.translatesAutoresizingMaskIntoConstraints = false
         addSubview(canvas)
         NSLayoutConstraint.activate([
@@ -208,10 +208,10 @@ final class InsightMetalComparisonView: NSView {
             field.translatesAutoresizingMaskIntoConstraints = true
             self.addSubview(field)
         }
-        setup(currentLabelField, InsightType.system(11.5, .medium), InsightCardTone.secondary, .left)
-        setup(currentValueField, InsightType.digits(12, .semibold), InsightCardTone.ink, .right)
-        setup(priorLabelField, InsightType.system(11, .medium), InsightCardTone.tertiary, .left)
-        setup(priorValueField, InsightType.digits(11, .semibold), InsightCardTone.secondary, .right)
+        setup(currentLabelField, Typography.system(11.5, .medium), Theme.insightSecondary, .left)
+        setup(currentValueField, Typography.digits(12, .semibold), Theme.textPrimary, .right)
+        setup(priorLabelField, Typography.system(11, .medium), Theme.insightTertiary, .left)
+        setup(priorValueField, Typography.digits(11, .semibold), Theme.insightSecondary, .right)
     }
 
     private func apply(comparison: InsightComparison) {
@@ -308,7 +308,7 @@ final class InsightMetalComparisonView: NSView {
         // Measure with the actual font + string so the value never truncates
         // to "9…" when AppKit's intrinsic width under-reports before layout.
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: value.font ?? InsightType.digits(12, .semibold),
+            .font: value.font ?? Typography.digits(12, .semibold),
         ]
         let valueFit = ceil((value.stringValue as NSString).size(withAttributes: attributes).width) + 8
         let valueW = min(width * 0.45, max(30, valueFit))
@@ -370,7 +370,7 @@ final class InsightArtistFlowCanvasView: InsightMetalCanvasView {
 
     init(model: InsightArtistFlowModel) {
         self.model = model
-        super.init(frame: .zero, background: InsightMetalPalette.surface)
+        super.init(frame: .zero, background: Theme.metalSurface)
         setAccessibilityElement(false)
     }
 
@@ -503,18 +503,18 @@ final class InsightFlowMoverLabelView: NSView {
         self.moverIndex = index
         super.init(frame: .zero)
         nameField.stringValue = mover.name ?? ""
-        nameField.font = InsightType.system(12.5, .semibold)
-        nameField.textColor = InsightCardTone.ink
+        nameField.font = Typography.system(12.5, .semibold)
+        nameField.textColor = Theme.textPrimary
         nameField.lineBreakMode = .byTruncatingTail
         nameField.setAccessibilityElement(false)
         detailField.stringValue = Self.detailText(for: mover)
-        detailField.font = InsightType.digits(10.5, .medium)
+        detailField.font = Typography.digits(10.5, .medium)
         detailField.textColor = Self.detailColor(for: mover)
         detailField.lineBreakMode = .byTruncatingTail
         detailField.setAccessibilityElement(false)
         chevronView.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
         chevronView.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
-        chevronView.contentTintColor = InsightCardTone.tertiary
+        chevronView.contentTintColor = Theme.insightTertiary
         chevronView.imageScaling = .scaleProportionallyDown
         chevronView.translatesAutoresizingMaskIntoConstraints = true
         chevronView.frame = .zero
@@ -561,9 +561,9 @@ final class InsightFlowMoverLabelView: NSView {
 
     static func detailColor(for mover: InsightArtistMover) -> NSColor {
         switch mover.status ?? "steady" {
-        case "up", "new", "top": return InsightCardTone.positiveInk
-        case "down", "dropped": return InsightCardTone.negativeInk
-        default: return InsightCardTone.tertiary
+        case "up", "new", "top": return Theme.positiveInk
+        case "down", "dropped": return Theme.negativeInk
+        default: return Theme.insightTertiary
         }
     }
 
@@ -594,8 +594,8 @@ final class InsightFlowMoverLabelView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         if onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil {
-            nameField.textColor = InsightCardTone.accentDeep
-            chevronView.contentTintColor = InsightCardTone.accentDeep
+            nameField.textColor = Theme.raspberryDeep
+            chevronView.contentTintColor = Theme.raspberryDeep
             NSCursor.pointingHand.push()
         }
         onHover?(moverIndex, true)
@@ -603,8 +603,8 @@ final class InsightFlowMoverLabelView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         if onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil {
-            nameField.textColor = InsightCardTone.ink
-            chevronView.contentTintColor = InsightCardTone.tertiary
+            nameField.textColor = Theme.textPrimary
+            chevronView.contentTintColor = Theme.insightTertiary
             NSCursor.pop()
         }
         onHover?(moverIndex, false)
@@ -645,8 +645,8 @@ final class InsightFlowTooltipView: NSView {
         layer?.borderWidth = 1
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
-        label.font = InsightType.system(11.5, .medium)
-        label.textColor = InsightCardTone.ink
+        label.font = Typography.system(11.5, .medium)
+        label.textColor = Theme.textPrimary
         label.maximumNumberOfLines = 0
         label.lineBreakMode = .byWordWrapping
         label.setAccessibilityElement(false)
@@ -664,7 +664,7 @@ final class InsightFlowTooltipView: NSView {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byWordWrapping
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: InsightType.system(11.5, .medium),
+            .font: Typography.system(11.5, .medium),
             .paragraphStyle: style,
         ]
         let singleLine = (text as NSString).size(withAttributes: attributes)
@@ -723,8 +723,8 @@ final class InsightArtistFlowView: NSView {
         self.canvas = canvas
         self.leftLabels = model.priorSlots.map { slot in
             let field = NSTextField(labelWithString: slot.label)
-            field.font = InsightType.digits(10.5, .semibold)
-            field.textColor = slot.role == .entry ? InsightCardTone.apricot : InsightCardTone.secondary
+            field.font = Typography.digits(10.5, .semibold)
+            field.textColor = slot.role == .entry ? Theme.apricot : Theme.insightSecondary
             field.alignment = .right
             field.lineBreakMode = .byTruncatingTail
             field.setAccessibilityElement(false)
@@ -735,13 +735,13 @@ final class InsightArtistFlowView: NSView {
         }
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = resolvedCGColor(InsightPalette.surface)
+        layer?.backgroundColor = resolvedCGColor(Theme.surface)
         addSubview(canvas)
         for field in leftLabels { addSubview(field) }
         for label in rightLabels { addSubview(label) }
         addSubview(tooltip)
         focusOutline.wantsLayer = true
-        focusOutline.layer?.borderColor = resolvedCGColor(InsightCardTone.accentBright.withAlphaComponent(0.72))
+        focusOutline.layer?.borderColor = resolvedCGColor(Theme.raspberryDeep.withAlphaComponent(0.72))
         focusOutline.layer?.borderWidth = 1.5
         focusOutline.layer?.cornerRadius = 7
         focusOutline.layer?.cornerCurve = .continuous

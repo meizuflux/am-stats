@@ -3,7 +3,7 @@ import QuartzCore
 
 // MARK: - Insight card
 
-final class InsightCardView: InsightSurfaceView {
+final class InsightCardView: AppSurfaceView {
     let insight: ListeningInsight
     let rank: Int
     let openButton = InsightReplayButton(title: "Open Replay", symbolName: "play.fill", style: .secondary)
@@ -60,8 +60,8 @@ final class InsightCardView: InsightSurfaceView {
             bar.layer?.cornerRadius = 1.5
             bar.translatesAutoresizingMaskIntoConstraints = false
             let label = NSTextField(wrappingLabelWithString: comparison)
-            label.font = InsightType.system(12, .medium)
-            label.textColor = InsightCardTone.accentDeep
+            label.font = Typography.system(12, .medium)
+            label.textColor = Theme.raspberryDeep
             label.maximumNumberOfLines = 0
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.translatesAutoresizingMaskIntoConstraints = false
@@ -95,9 +95,9 @@ final class InsightCardView: InsightSurfaceView {
 
         super.init(frame: .zero)
         cornerRadius = 16
-        borderColor = InsightsTone.cardBorder
+        borderColor = Theme.border
         borderWidth = 0.5
-        fillColor = InsightsTone.surface
+        fillColor = Theme.surface
         shadowOpacity = rank == 1 ? 0.05 : 0.03
 
         if rank == 1 {
@@ -113,31 +113,31 @@ final class InsightCardView: InsightSurfaceView {
             ])
         }
 
-        titleLabel.font = InsightType.system(18, .semibold)
-        titleLabel.textColor = InsightCardTone.ink
+        titleLabel.font = Typography.system(18, .semibold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.lineBreakMode = .byWordWrapping
         titleLabel.maximumNumberOfLines = 0
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        contextLabel.font = InsightType.system(11.5, .medium)
-        contextLabel.textColor = InsightCardTone.tertiary
+        contextLabel.font = Typography.system(11.5, .medium)
+        contextLabel.textColor = Theme.insightTertiary
         contextLabel.lineBreakMode = .byWordWrapping
         contextLabel.maximumNumberOfLines = 0
         contextLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         contextLabel.isHidden = (presentation?.context ?? "").isEmpty
 
-        detailLabel.font = InsightType.system(11.5, .regular)
-        detailLabel.textColor = InsightCardTone.secondary
+        detailLabel.font = Typography.system(11.5, .regular)
+        detailLabel.textColor = Theme.insightSecondary
         detailLabel.maximumNumberOfLines = 0
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        methodologyLabel.font = InsightType.system(11.5, .regular)
-        methodologyLabel.textColor = InsightCardTone.secondary
+        methodologyLabel.font = Typography.system(11.5, .regular)
+        methodologyLabel.textColor = Theme.insightSecondary
         methodologyLabel.maximumNumberOfLines = 0
         methodologyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        evidenceLabel.font = InsightType.system(10.5, .regular)
-        evidenceLabel.textColor = InsightCardTone.tertiary
+        evidenceLabel.font = Typography.system(10.5, .regular)
+        evidenceLabel.textColor = Theme.insightTertiary
         evidenceLabel.maximumNumberOfLines = 0
         evidenceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -153,8 +153,8 @@ final class InsightCardView: InsightSurfaceView {
         let footerNote = NSTextField(labelWithString: kicker)
         footerNote.setAccessibilityLabel("\(kicker). \(InsightPresentation.signalLabel(for: insight.score))")
         footerNote.toolTip = InsightPresentation.signalExplanation(for: insight.score)
-        footerNote.font = InsightType.system(11, .regular)
-        footerNote.textColor = InsightCardTone.tertiary
+        footerNote.font = Typography.system(11, .regular)
+        footerNote.textColor = Theme.insightTertiary
         footerNote.lineBreakMode = .byTruncatingTail
         footerNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         footerNote.translatesAutoresizingMaskIntoConstraints = false
@@ -200,7 +200,7 @@ final class InsightCardView: InsightSurfaceView {
         if let artistsView {
             let divider = NSView()
             divider.wantsLayer = true
-            divider.layer?.backgroundColor = resolvedCGColor(InsightCardTone.hairline)
+            divider.layer?.backgroundColor = resolvedCGColor(Theme.borderSubtle)
             divider.translatesAutoresizingMaskIntoConstraints = false
             divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
             arranged.append(divider)
@@ -294,8 +294,8 @@ final class InsightCardView: InsightSurfaceView {
         if let visual, let content = buildVisualContent(visual, comparison: presentation.comparison) {
             if let caption = visual.caption, !caption.isEmpty {
                 let captionLabel = NSTextField(labelWithString: caption)
-                captionLabel.font = InsightType.system(11.5, .medium)
-                captionLabel.textColor = InsightCardTone.tertiary
+                captionLabel.font = Typography.system(11.5, .medium)
+                captionLabel.textColor = Theme.insightTertiary
                 captionLabel.lineBreakMode = .byTruncatingTail
                 captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 stack.addArrangedSubview(captionLabel)
@@ -320,8 +320,8 @@ final class InsightCardView: InsightSurfaceView {
             stack.addArrangedSubview(pill)
             if let caption = delta.caption, !caption.isEmpty {
                 let captionLabel = NSTextField(labelWithString: caption)
-                captionLabel.font = InsightType.system(11.5, .medium)
-                captionLabel.textColor = InsightCardTone.secondary
+                captionLabel.font = Typography.system(11.5, .medium)
+                captionLabel.textColor = Theme.insightSecondary
                 captionLabel.lineBreakMode = .byTruncatingTail
                 captionLabel.setContentHuggingPriority(.required, for: .horizontal)
                 captionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -527,9 +527,9 @@ final class InsightCardView: InsightSurfaceView {
 
     override func refreshAppearance() {
         super.refreshAppearance()
-        accentBar.layer?.backgroundColor = resolvedCGColor(InsightCardTone.accent)
-        comparisonView?.setLayerBackground(InsightCardTone.accentSoft)
-        comparisonView?.subviews.first?.setLayerBackground(InsightCardTone.accent.withAlphaComponent(0.72))
+        accentBar.layer?.backgroundColor = resolvedCGColor(Theme.raspberry)
+        comparisonView?.setLayerBackground(Theme.raspberryTint)
+        comparisonView?.subviews.first?.setLayerBackground(Theme.raspberry.withAlphaComponent(0.72))
         disclosurePanel.setLayerBackground(NSColor(hex: 0x1F1F22))
         disclosurePanel.setLayerBorder(NSColor(hex: 0x2E2E32))
         for row in driversStack.arrangedSubviews {
@@ -549,15 +549,15 @@ final class InsightMetricView: NSView {
         self.barView = showBar ? InsightCoverageBarView() : nil
         super.init(frame: .zero)
         captionLabel.attributedStringValue = NSAttributedString(string: caption.uppercased(), attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightsTone.tertiary,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.insightTertiary,
             .kern: 0.75
         ])
         captionLabel.lineBreakMode = .byTruncatingTail
         captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        valueLabel.font = InsightType.digits(19, .semibold)
-        valueLabel.textColor = InsightsTone.ink
+        valueLabel.font = Typography.digits(19, .semibold)
+        valueLabel.textColor = Theme.textPrimary
         valueLabel.stringValue = value
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -600,8 +600,8 @@ final class InsightMetricView: NSView {
 
     func update(caption: String, value: String, barFraction: Double? = nil, isPartial: Bool = false) {
         captionLabel.attributedStringValue = NSAttributedString(string: caption.uppercased(), attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightsTone.tertiary,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.insightTertiary,
             .kern: 0.75
         ])
         valueLabel.stringValue = value
@@ -614,14 +614,14 @@ final class InsightMetricView: NSView {
     }
 }
 
-final class InsightCoverageCard: InsightSurfaceView {
+final class InsightCoverageCard: AppSurfaceView {
     let periodLabel = NSTextField(labelWithString: "")
     let rangeLabel = NSTextField(labelWithString: "")
     private let eyebrowLabel = NSTextField(labelWithString: "")
     private let partialBadge = InsightBadgeLabel(
         text: "Partial",
-        textColor: InsightsTone.partialText,
-        background: InsightsTone.partialBg
+        textColor: Theme.partialText,
+        background: Theme.partialBackground
     )
     private let recordedMetric = InsightMetricView(caption: "Recorded", value: "0m")
     private let activeMetric = InsightMetricView(caption: "Active days", value: "0 / 0", showBar: true)
@@ -641,19 +641,19 @@ final class InsightCoverageCard: InsightSurfaceView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         cornerRadius = 16
-        fillColor = InsightsTone.surface
-        borderColor = InsightsTone.cardBorder
+        fillColor = Theme.surface
+        borderColor = Theme.border
         borderWidth = 0.5
         shadowOpacity = 0.03
 
         eyebrowLabel.attributedStringValue = NSAttributedString(string: "RECORDED COVERAGE · DAILY TRACKS", attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightsTone.tertiary,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.insightTertiary,
             .kern: 0.85
         ])
 
-        periodLabel.font = InsightType.system(18, .semibold)
-        periodLabel.textColor = InsightsTone.ink
+        periodLabel.font = Typography.system(18, .semibold)
+        periodLabel.textColor = Theme.textPrimary
         periodLabel.setContentHuggingPriority(.required, for: .horizontal)
         periodLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -661,8 +661,8 @@ final class InsightCoverageCard: InsightSurfaceView {
         partialBadge.setContentHuggingPriority(.required, for: .horizontal)
         partialBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        rangeLabel.font = InsightType.system(12.5, .medium)
-        rangeLabel.textColor = InsightsTone.secondary
+        rangeLabel.font = Typography.system(12.5, .medium)
+        rangeLabel.textColor = Theme.insightSecondary
         rangeLabel.alignment = .right
         rangeLabel.lineBreakMode = .byTruncatingTail
         rangeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -683,8 +683,8 @@ final class InsightCoverageCard: InsightSurfaceView {
         metricsRow.spacing = 14
         metricsRow.translatesAutoresizingMaskIntoConstraints = false
 
-        gapNoteLabel.font = InsightType.system(11.5, .medium)
-        gapNoteLabel.textColor = InsightsTone.secondary
+        gapNoteLabel.font = Typography.system(11.5, .medium)
+        gapNoteLabel.textColor = Theme.insightSecondary
         gapNoteLabel.lineBreakMode = .byTruncatingTail
         gapNoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -692,12 +692,12 @@ final class InsightCoverageCard: InsightSurfaceView {
         divider.translatesAutoresizingMaskIntoConstraints = false
 
         let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "lock.doc", accessibilityDescription: nil) ?? NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)!)
-        sourceIcon.contentTintColor = InsightsTone.tertiary
+        sourceIcon.contentTintColor = Theme.insightTertiary
         sourceIcon.symbolConfiguration = .init(pointSize: 10.5, weight: .medium)
         sourceIcon.translatesAutoresizingMaskIntoConstraints = false
 
-        sourceLabel.font = InsightType.system(11.5, .regular)
-        sourceLabel.textColor = InsightsTone.tertiary
+        sourceLabel.font = Typography.system(11.5, .regular)
+        sourceLabel.textColor = Theme.insightTertiary
         sourceLabel.lineBreakMode = .byTruncatingMiddle
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -786,7 +786,7 @@ final class InsightCoverageCard: InsightSurfaceView {
 
     override func refreshAppearance() {
         super.refreshAppearance()
-        divider.layer?.backgroundColor = resolvedCGColor(InsightsTone.hairline)
+        divider.layer?.backgroundColor = resolvedCGColor(Theme.borderSubtle)
     }
 
     func update(period: ReplayPeriod, sourceSummary: String, sourceToolTip: String?) {
@@ -803,7 +803,7 @@ final class InsightCoverageCard: InsightSurfaceView {
         artistsMetric.update(caption: "Artists", value: coverage.artistsText)
         songsMetric.update(caption: "Songs", value: coverage.songsText)
         gapNoteLabel.stringValue = coverage.coverageNote
-        gapNoteLabel.textColor = coverage.activeFraction < 0.5 ? InsightsTone.partialText : InsightsTone.secondary
+        gapNoteLabel.textColor = coverage.activeFraction < 0.5 ? Theme.partialText : Theme.insightSecondary
         sourceLabel.stringValue = sourceSummary
         sourceLabel.toolTip = sourceToolTip
         toolTip = sourceToolTip ?? sourceSummary

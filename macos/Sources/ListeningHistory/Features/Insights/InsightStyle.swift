@@ -1,101 +1,21 @@
 import AppKit
 
-/// Local design tokens for the navigation and Insights surfaces owned by this
-/// slice. Kept independent from the chart/theme components so both can evolve.
+/// Compatibility aliases for tests; production code uses `Theme` tokens directly.
 enum InsightPalette {
     static let ivory = Theme.canvas
     static let surface = Theme.surface
     static let surfaceMuted = Theme.surfaceSubtle
     static let surfaceHover = Theme.surfaceHover
-    static let border = Theme.border
-    static let borderSubtle = Theme.borderSubtle
-
     static let graphite = Theme.textPrimary
     static let secondary = Theme.textSecondary
     static let tertiary = Theme.textTertiary
-    /// Shared accessible ink & divider tokens reused across dark list/detail views.
-    static let mutedInk = NSColor(hex: 0xA9A9AE)
-    static let secondaryInk = NSColor(hex: 0xC0C0C5)
-    static var hairline: NSColor { border.withAlphaComponent(0.65) }
-
-    static let violet = Theme.raspberry
-    /// Accent ink for text and glyphs (light blush in dark mode).
     static let violetDeep = Theme.raspberryDeep
     static let violetSoft = Theme.raspberryTint
-    static let violetBorder = Theme.raspberryBorder
-
-    // Replay sits apart on deep ink with warm highlights so its artwork
-    // presentation stays consistent with the dark-only shell.
-    static let ink = NSColor(hex: 0x101012)
-    static let inkSurface = NSColor(hex: 0x19191D)
-    static let inkBorder = NSColor(hex: 0x2A2A2E)
-    static let inkText = NSColor(hex: 0xF5F2EC)
-    static let inkSecondary = NSColor(hex: 0xB1B1B8)
-    static let inkTertiary = NSColor(hex: 0x8A8A92)
-    static let violetBright = NSColor(hex: 0xFF899C)
-    static let apricot = NSColor(hex: 0xFFB37A)
-    static let coral = NSColor(hex: 0xFF6F7D)
-}
-
-enum InsightType {
-    static func system(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        Typography.system(size, weight)
-    }
-
-    static func digits(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        Typography.digits(size, weight)
-    }
-}
-
-/// A rounded surface used by insight cards and empty states.
-class InsightSurfaceView: NSView {
-    var cornerRadius: CGFloat = 16
-    var fillColor: NSColor = InsightPalette.surface { didSet { apply() } }
-    var borderColor: NSColor = InsightPalette.border { didSet { apply() } }
-    var borderWidth: CGFloat = 1
-    var shadowOpacity: Float = 0.035
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
-        apply()
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
-        apply()
-    }
-
-    private func apply() {
-        guard let layer else { return }
-        setLayerBackground(fillColor)
-        setLayerBorder(borderColor)
-        layer.borderWidth = borderWidth
-        layer.cornerRadius = cornerRadius
-        layer.cornerCurve = .continuous
-        layer.shadowColor = Theme.cardShadowColor.cgColor
-        layer.shadowOpacity = min(max(shadowOpacity, 0), 1)
-        layer.shadowRadius = 10
-        layer.shadowOffset = CGSize(width: 0, height: -2)
-        layer.masksToBounds = false
-    }
-
-    func refreshAppearance() {
-        apply()
-    }
-
-    override func layout() {
-        super.layout()
-        layer?.shadowPath = CGPath(
-            roundedRect: bounds,
-            cornerWidth: cornerRadius,
-            cornerHeight: cornerRadius,
-            transform: nil
-        )
-    }
+    static let ink = Theme.ink
+    static let inkSurface = Theme.inkSurface
+    static let inkText = Theme.inkText
+    static let inkSecondary = Theme.inkSecondary
+    static let inkTertiary = Theme.inkTertiary
 }
 
 /// Small capsule label for kinds, partial periods and comparisons.
@@ -107,10 +27,10 @@ final class InsightBadgeLabel: NSView {
     private let backgroundColor: NSColor
     private let borderColor: NSColor?
 
-    init(text: String = "", textColor: NSColor = InsightPalette.violetDeep,
-         background: NSColor = InsightPalette.violetSoft,
+    init(text: String = "", textColor: NSColor = Theme.raspberryDeep,
+         background: NSColor = Theme.raspberryTint,
          border: NSColor? = nil,
-         font: NSFont = InsightType.system(10.5, .semibold),
+         font: NSFont = Typography.system(10.5, .semibold),
          horizontalInset: CGFloat = 8, verticalInset: CGFloat = 3.5) {
         self.horizontalInset = horizontalInset
         self.verticalInset = verticalInset
@@ -189,7 +109,7 @@ final class InsightActionButton: NSButton {
         focusRingType = .default
         setButtonType(.momentaryChange)
         layer?.cornerCurve = .continuous
-        font = InsightType.system(12.5, .semibold)
+        font = Typography.system(12.5, .semibold)
         if let symbolName {
             image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
             imagePosition = .imageLeading
@@ -217,32 +137,32 @@ final class InsightActionButton: NSButton {
         switch style {
         case .primary:
             if isEnabled {
-                setLayerBackground(InsightPalette.violet)
-                setLayerBorder(InsightPalette.violet)
+                setLayerBackground(Theme.raspberry)
+                setLayerBorder(Theme.raspberry)
                 color = .white
             } else {
-                setLayerBackground(InsightPalette.violet.withAlphaComponent(0.35))
+                setLayerBackground(Theme.raspberry.withAlphaComponent(0.35))
                 layer?.borderColor = NSColor.clear.cgColor
                 color = NSColor.white.withAlphaComponent(0.75)
             }
             layer?.borderWidth = 1
             layer?.cornerRadius = 9
         case .secondary:
-            setLayerBackground(isEnabled ? InsightPalette.surface : InsightPalette.surfaceMuted)
-            setLayerBorder(InsightPalette.border)
+            setLayerBackground(isEnabled ? Theme.surface : Theme.surfaceSubtle)
+            setLayerBorder(Theme.border)
             layer?.borderWidth = 1
             layer?.cornerRadius = 8
-            color = isEnabled ? InsightPalette.violetDeep : InsightPalette.tertiary
+            color = isEnabled ? Theme.raspberryDeep : Theme.textTertiary
         case .quiet:
             layer?.backgroundColor = NSColor.clear.cgColor
             layer?.borderColor = NSColor.clear.cgColor
             layer?.borderWidth = 0
             layer?.cornerRadius = 7
-            color = isEnabled ? InsightPalette.violet : InsightPalette.tertiary
+            color = isEnabled ? Theme.raspberry : Theme.textTertiary
         }
         contentTintColor = color
         attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: font ?? InsightType.system(12.5, .semibold),
+            .font: font ?? Typography.system(12.5, .semibold),
             .foregroundColor: color
         ])
         alphaValue = isEnabled ? 1 : 0.72
@@ -286,9 +206,9 @@ final class InsightIconButton: NSButton {
     }
 
     private func applyAppearance() {
-        setLayerBackground(isEnabled ? InsightPalette.surface : InsightPalette.surfaceMuted)
-        setLayerBorder(InsightPalette.border)
-        contentTintColor = isEnabled ? InsightPalette.graphite : InsightPalette.tertiary
+        setLayerBackground(isEnabled ? Theme.surface : Theme.surfaceSubtle)
+        setLayerBorder(Theme.border)
+        contentTintColor = isEnabled ? Theme.textPrimary : Theme.textTertiary
     }
 
     override func resetCursorRects() {

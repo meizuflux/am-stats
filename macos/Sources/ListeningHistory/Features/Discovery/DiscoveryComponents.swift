@@ -1,16 +1,7 @@
 import AppKit
 
-// Local accessible ink tokens (>= 4.5:1 contrast on dark surfaces).
-// Surface, border, and iris accent colors pull from InsightPalette so views
-// stay seamlessly aligned with the borderless iris-accented shell.
-enum DiscoveryTone {
-    static let mutedInk = InsightPalette.mutedInk
-    static let secondaryInk = InsightPalette.secondaryInk
-    static var hairline: NSColor { InsightPalette.hairline }
-    static let meterTrack = Theme.meterTrack
-    static let rowTint = InsightPalette.surfaceMuted
-}
-
+// Shared accessible ink tokens (>= 4.5:1 contrast on dark surfaces);
+// all colors resolve through `Theme`.
 enum DiscoveryCopy {
     static let similarityExplanation = "Similarity reflects shared listening patterns in your history, not audio or musical resemblance."
     static let emptyResultsPrompt = "Search for a song above to see similar songs."
@@ -124,13 +115,13 @@ final class DiscoverySeedResultButton: NSButton {
         paragraph.headIndent = contentIndent
 
         let attributed = NSMutableAttributedString(string: track.title, attributes: [
-            .font: InsightType.system(indented ? 12 : 12.5, .semibold),
-            .foregroundColor: isSelected ? InsightPalette.violetDeep : InsightPalette.graphite,
+            .font: Typography.system(indented ? 12 : 12.5, .semibold),
+            .foregroundColor: isSelected ? Theme.raspberryDeep : Theme.textPrimary,
             .paragraphStyle: paragraph
         ])
         attributed.append(NSAttributedString(string: "  ·  \(secondaryParts)", attributes: [
-            .font: InsightType.system(indented ? 11.5 : 12, .regular),
-            .foregroundColor: DiscoveryTone.secondaryInk,
+            .font: Typography.system(indented ? 11.5 : 12, .regular),
+            .foregroundColor: Theme.secondaryInk,
             .paragraphStyle: paragraph
         ]))
         fullAttributedTitle = attributed
@@ -138,7 +129,7 @@ final class DiscoverySeedResultButton: NSButton {
 
         image = DiscoverySymbols.image(isSelected ? "checkmark.circle.fill" : "arrow.right")
         symbolConfiguration = .init(pointSize: isSelected ? 12 : 10, weight: .semibold)
-        contentTintColor = isSelected ? InsightPalette.violetDeep : DiscoveryTone.mutedInk
+        contentTintColor = isSelected ? Theme.raspberryDeep : Theme.mutedInk
 
         let albumHint = track.album.map { " (\($0))" } ?? ""
         toolTip = isSelected ? "Selected song: \(display)\(albumHint)" : "Show similar songs for \(display)\(albumHint)"
@@ -218,11 +209,11 @@ final class DiscoverySeedResultButton: NSButton {
     private func applyBackground() {
         let color: NSColor
         if isCurrentSeed {
-            color = InsightPalette.violetSoft
+            color = Theme.raspberryTint
         } else if isHovered {
-            color = InsightPalette.surfaceHover
+            color = Theme.surfaceHover
         } else {
-            color = DiscoveryTone.rowTint.withAlphaComponent(0.75)
+            color = Theme.surfaceSubtle.withAlphaComponent(0.75)
         }
         Motion.animateBackground(self, color: color, key: "motion.seedRow")
     }
@@ -326,18 +317,18 @@ final class DiscoverySeedGroupButton: NSButton {
         paragraph.headIndent = 6
 
         let attributed = NSMutableAttributedString(string: rep.title, attributes: [
-            .font: InsightType.system(12.5, .semibold),
-            .foregroundColor: containsSelectedSeed ? InsightPalette.violetDeep : InsightPalette.graphite,
+            .font: Typography.system(12.5, .semibold),
+            .foregroundColor: containsSelectedSeed ? Theme.raspberryDeep : Theme.textPrimary,
             .paragraphStyle: paragraph
         ])
         attributed.append(NSAttributedString(string: "  ·  \(artist)", attributes: [
-            .font: InsightType.system(12, .regular),
-            .foregroundColor: DiscoveryTone.secondaryInk,
+            .font: Typography.system(12, .regular),
+            .foregroundColor: Theme.secondaryInk,
             .paragraphStyle: paragraph
         ]))
         attributed.append(NSAttributedString(string: "  ·  \(group.tracks.count) versions", attributes: [
-            .font: InsightType.system(11, .semibold),
-            .foregroundColor: InsightPalette.violetDeep,
+            .font: Typography.system(11, .semibold),
+            .foregroundColor: Theme.raspberryDeep,
             .paragraphStyle: paragraph
         ]))
         attributedTitle = attributed
@@ -349,7 +340,7 @@ final class DiscoverySeedGroupButton: NSButton {
         imagePosition = .imageTrailing
         imageScaling = .scaleProportionallyDown
         symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
-        contentTintColor = InsightPalette.violetDeep
+        contentTintColor = Theme.raspberryDeep
 
         toolTip = isExpanded
             ? "Hide \(group.tracks.count) versions of \(rep.title)"
@@ -373,11 +364,11 @@ final class DiscoverySeedGroupButton: NSButton {
         let selected = containsSelectedSeed ?? self.containsSelectedSeed
         let color: NSColor
         if selected {
-            color = InsightPalette.violetSoft.withAlphaComponent(0.7)
+            color = Theme.raspberryTint.withAlphaComponent(0.7)
         } else if isHovered {
-            color = InsightPalette.surfaceHover
+            color = Theme.surfaceHover
         } else {
-            color = DiscoveryTone.rowTint.withAlphaComponent(0.85)
+            color = Theme.surfaceSubtle.withAlphaComponent(0.85)
         }
         Motion.animateBackground(self, color: color, key: "motion.seedGroupRow")
     }
@@ -436,10 +427,10 @@ final class DiscoveryStarterPillButton: NSButton {
         focusRingType = .default
         layer?.cornerRadius = 13
         layer?.cornerCurve = .continuous
-        setLayerBackground(InsightPalette.violetSoft.withAlphaComponent(0.72))
+        setLayerBackground(Theme.raspberryTint.withAlphaComponent(0.72))
         attributedTitle = NSAttributedString(string: track.title, attributes: [
-            .font: InsightType.system(11.5, .medium),
-            .foregroundColor: InsightPalette.violetDeep
+            .font: Typography.system(11.5, .medium),
+            .foregroundColor: Theme.raspberryDeep
         ])
         toolTip = "Show similar songs for \(DiscoveryPresentation.trackLabel(title: track.title, artist: track.artist))"
         setAccessibilityLabel("Try \(track.title), \(DiscoveryPresentation.artistText(track.artist))")
@@ -497,8 +488,8 @@ final class DiscoveryForgottenFavoriteButton: NSButton {
         labelView.setAccessibilityElement(false)
         labelView.translatesAutoresizingMaskIntoConstraints = false
 
-        summaryLabel.font = InsightType.digits(11, .medium)
-        summaryLabel.textColor = InsightPalette.violetDeep
+        summaryLabel.font = Typography.digits(11, .medium)
+        summaryLabel.textColor = Theme.raspberryDeep
         summaryLabel.alignment = .right
         summaryLabel.lineBreakMode = .byClipping
         summaryLabel.maximumNumberOfLines = 1
@@ -531,13 +522,13 @@ final class DiscoveryForgottenFavoriteButton: NSButton {
         paragraph.lineBreakMode = .byTruncatingTail
 
         let attributed = NSMutableAttributedString(string: favorite.track.title, attributes: [
-            .font: InsightType.system(12.5, .semibold),
-            .foregroundColor: InsightPalette.graphite,
+            .font: Typography.system(12.5, .semibold),
+            .foregroundColor: Theme.textPrimary,
             .paragraphStyle: paragraph
         ])
         attributed.append(NSAttributedString(string: "  ·  \(artist)", attributes: [
-            .font: InsightType.system(12, .regular),
-            .foregroundColor: DiscoveryTone.secondaryInk,
+            .font: Typography.system(12, .regular),
+            .foregroundColor: Theme.secondaryInk,
             .paragraphStyle: paragraph
         ]))
         labelView.attributedStringValue = attributed
@@ -551,7 +542,7 @@ final class DiscoveryForgottenFavoriteButton: NSButton {
     }
 
     func refreshAppearance() {
-        summaryLabel.textColor = InsightPalette.violetDeep
+        summaryLabel.textColor = Theme.raspberryDeep
         configure(favorite: favorite)
     }
 
@@ -562,7 +553,7 @@ final class DiscoveryForgottenFavoriteButton: NSButton {
     }
 
     private func applyBackground() {
-        let color = isHovered ? InsightPalette.surfaceHover : DiscoveryTone.rowTint.withAlphaComponent(0.75)
+        let color = isHovered ? Theme.surfaceHover : Theme.surfaceSubtle.withAlphaComponent(0.75)
         Motion.animateBackground(self, color: color, key: "motion.forgottenRow")
     }
 
@@ -630,19 +621,19 @@ final class DiscoveryNeighborRowView: NSView {
         layer?.cornerRadius = 9
         layer?.cornerCurve = .continuous
 
-        rankLabel.font = InsightType.digits(11.5, .semibold)
+        rankLabel.font = Typography.digits(11.5, .semibold)
         rankLabel.alignment = .right
         rankLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        titleLabel.font = InsightType.system(13.5, .semibold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.font = Typography.system(13.5, .semibold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        artistLabel.font = InsightType.system(12, .regular)
+        artistLabel.font = Typography.system(12, .regular)
         artistLabel.lineBreakMode = .byTruncatingTail
         artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         artistLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -653,8 +644,8 @@ final class DiscoveryNeighborRowView: NSView {
         let scoreColumn = NSView()
         scoreColumn.translatesAutoresizingMaskIntoConstraints = false
 
-        scoreLabel.font = InsightType.system(12, .semibold)
-        scoreLabel.textColor = InsightPalette.violetDeep
+        scoreLabel.font = Typography.system(12, .semibold)
+        scoreLabel.textColor = Theme.raspberryDeep
         scoreLabel.alignment = .right
         scoreLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -667,8 +658,8 @@ final class DiscoveryNeighborRowView: NSView {
         meterFill.translatesAutoresizingMaskIntoConstraints = false
         meterTrack.addSubview(meterFill)
 
-        similarityLabel.font = InsightType.system(10, .medium)
-        similarityLabel.textColor = DiscoveryTone.mutedInk
+        similarityLabel.font = Typography.system(10, .medium)
+        similarityLabel.textColor = Theme.mutedInk
         similarityLabel.alignment = .right
         similarityLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -685,7 +676,7 @@ final class DiscoveryNeighborRowView: NSView {
         pivotButton.imagePosition = .imageOnly
         pivotButton.imageScaling = .scaleProportionallyDown
         pivotButton.symbolConfiguration = .init(pointSize: 14, weight: .regular)
-        pivotButton.contentTintColor = DiscoveryTone.mutedInk
+        pivotButton.contentTintColor = Theme.mutedInk
         pivotButton.target = self
         pivotButton.action = #selector(pivotPressed)
         pivotButton.translatesAutoresizingMaskIntoConstraints = false
@@ -765,14 +756,14 @@ final class DiscoveryNeighborRowView: NSView {
         self.neighbor = neighbor
         self.rank = rank
         let scoreRatio = CGFloat(max(0, min(1, neighbor.score)))
-        rankLabel.textColor = rank <= 3 ? InsightPalette.violetDeep : DiscoveryTone.mutedInk
+        rankLabel.textColor = rank <= 3 ? Theme.raspberryDeep : Theme.mutedInk
         rankLabel.stringValue = "\(rank)"
         titleLabel.stringValue = neighbor.track.title
         titleLabel.toolTip = neighbor.track.title
         let artistText = DiscoveryPresentation.artistAlbumText(artist: neighbor.track.artist, album: neighbor.track.album)
         cover.display(using: nil, id: neighbor.track.id, title: neighbor.track.title,
                       artist: neighbor.track.artist, album: neighbor.track.album)
-        artistLabel.textColor = neighbor.track.artist == nil ? DiscoveryTone.mutedInk : DiscoveryTone.secondaryInk
+        artistLabel.textColor = neighbor.track.artist == nil ? Theme.mutedInk : Theme.secondaryInk
         artistLabel.stringValue = artistText
         artistLabel.toolTip = artistText
         scoreLabel.stringValue = neighbor.reason.title
@@ -781,7 +772,7 @@ final class DiscoveryNeighborRowView: NSView {
         similarityLabel.toolTip = neighbor.scoreHelp
         meterTrack.toolTip = neighbor.scoreHelp
         setAccessibilityHelp(neighbor.scoreHelp)
-        meterFill.layer?.backgroundColor = (rank == 1 ? InsightPalette.violet : InsightPalette.violet.withAlphaComponent(0.68)).cgColor
+        meterFill.layer?.backgroundColor = (rank == 1 ? Theme.raspberry : Theme.raspberry.withAlphaComponent(0.68)).cgColor
         meterFill.isHidden = scoreRatio <= 0
         let multiplier = max(0.001, scoreRatio > 0 ? max(0.03, scoreRatio) : 0.001)
         let updated = meterFill.widthAnchor.constraint(equalTo: meterTrack.widthAnchor, multiplier: multiplier)
@@ -816,10 +807,10 @@ final class DiscoveryNeighborRowView: NSView {
     }
 
     private func applyAppearance() {
-        meterTrack.setLayerBackground(DiscoveryTone.meterTrack)
-        meterFill.setLayerBackground(rank == 1 ? InsightPalette.violet : InsightPalette.violet.withAlphaComponent(0.68))
-        separator.layer?.backgroundColor = resolvedCGColor(DiscoveryTone.hairline.withAlphaComponent(0.55))
-        pivotButton.contentTintColor = DiscoveryTone.mutedInk
+        meterTrack.setLayerBackground(Theme.meterTrack)
+        meterFill.setLayerBackground(rank == 1 ? Theme.raspberry : Theme.raspberry.withAlphaComponent(0.68))
+        separator.layer?.backgroundColor = resolvedCGColor(Theme.divider.withAlphaComponent(0.55))
+        pivotButton.contentTintColor = Theme.mutedInk
         layer?.backgroundColor = NSColor.clear.cgColor
         needsDisplay = true
     }
@@ -838,13 +829,13 @@ final class DiscoveryNeighborRowView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        Motion.animateBackground(self, color: InsightPalette.surfaceHover, key: "motion.neighborHover")
-        pivotButton.contentTintColor = InsightPalette.violetDeep
+        Motion.animateBackground(self, color: Theme.surfaceHover, key: "motion.neighborHover")
+        pivotButton.contentTintColor = Theme.raspberryDeep
     }
 
     override func mouseExited(with event: NSEvent) {
         Motion.animateBackground(self, color: .clear, key: "motion.neighborHover")
-        pivotButton.contentTintColor = DiscoveryTone.mutedInk
+        pivotButton.contentTintColor = Theme.mutedInk
     }
 
     override func resetCursorRects() {

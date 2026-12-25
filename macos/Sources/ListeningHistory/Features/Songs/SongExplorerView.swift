@@ -148,7 +148,7 @@ final class SongExplorerTableView: NSTableView {
 
 // MARK: - Song explorer
 
-final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private(set) var archive: SongsArchive?
     let sourcePath: String?
     private lazy var covers = CoverLibrary(sourcePath: sourcePath)
@@ -211,8 +211,8 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         self.bodyView = body
         super.init(frame: .zero)
         cornerRadius = 16
-        fillColor = InsightPalette.surface
-        borderColor = ExplorerTone.hairline
+        fillColor = Theme.surface
+        borderColor = Theme.divider
         borderWidth = 0.5
         shadowOpacity = 0.032
         setAccessibilityLabel("Song explorer")
@@ -240,8 +240,8 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         self.bodyView = body
         super.init(frame: .zero)
         cornerRadius = 16
-        fillColor = InsightPalette.surface
-        borderColor = ExplorerTone.hairline
+        fillColor = Theme.surface
+        borderColor = Theme.divider
         borderWidth = 0.5
         shadowOpacity = 0.032
         setAccessibilityLabel("Song explorer")
@@ -375,7 +375,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     }
 
     private func showEmptyState(missing: Bool) {
-        fillColor = InsightPalette.surface
+        fillColor = Theme.surface
         borderWidth = 0.5
         shadowOpacity = 0.032
         isLoading = false
@@ -411,13 +411,13 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
             loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
 
             let heading = NSTextField(labelWithString: "Song explorer")
-            heading.font = InsightType.system(16.5, .semibold)
-            heading.textColor = InsightPalette.graphite
+            heading.font = Typography.system(16.5, .semibold)
+            heading.textColor = Theme.textPrimary
             heading.translatesAutoresizingMaskIntoConstraints = false
 
             let caption = NSTextField(labelWithString: "Loading song history…")
-            caption.font = InsightType.system(12.5, .regular)
-            caption.textColor = ExplorerTone.secondaryInk
+            caption.font = Typography.system(12.5, .regular)
+            caption.textColor = Theme.secondaryInk
             caption.translatesAutoresizingMaskIntoConstraints = false
 
             let row = NSStackView(views: [loadingSpinner, caption])
@@ -456,13 +456,13 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     // MARK: Construction
 
     private func configureHeader() {
-        countLabel.font = InsightType.system(bodyView.browser ? 12 : 11.5, .medium)
-        countLabel.textColor = bodyView.browser ? ExplorerTone.secondaryInk : ExplorerTone.mutedInk
+        countLabel.font = Typography.system(bodyView.browser ? 12 : 11.5, .medium)
+        countLabel.textColor = bodyView.browser ? Theme.secondaryInk : Theme.mutedInk
         countLabel.lineBreakMode = .byTruncatingTail
         countLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        sourceLabel.font = InsightType.system(bodyView.browser ? 12 : 11, .regular)
-        sourceLabel.textColor = bodyView.browser ? ExplorerTone.mutedInk : ExplorerTone.secondaryInk
+        sourceLabel.font = Typography.system(bodyView.browser ? 12 : 11, .regular)
+        sourceLabel.textColor = bodyView.browser ? Theme.mutedInk : Theme.secondaryInk
         sourceLabel.lineBreakMode = .byTruncatingMiddle
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.setAccessibilityLabel("Song explorer source")
@@ -604,7 +604,7 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
     private func configureSearchAndSort() {
         searchField.placeholderString = "Search all songs & artists"
         searchField.controlSize = .regular
-        searchField.font = InsightType.system(12.5, .regular)
+        searchField.font = Typography.system(12.5, .regular)
         searchField.sendsSearchStringImmediately = true
         searchField.sendsWholeSearchString = false
         searchField.target = self
@@ -655,9 +655,9 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
 
     override func refreshAppearance() {
         super.refreshAppearance()
-        listContainer.setLayerBackground(bodyView.browser ? .clear : ExplorerTone.listSurface)
-        listContainer.setLayerBorder(ExplorerTone.hairline.withAlphaComponent(0.6))
-        emptyIconWell.setLayerBackground(InsightPalette.violetSoft)
+        listContainer.setLayerBackground(bodyView.browser ? .clear : Theme.sidebar)
+        listContainer.setLayerBorder(Theme.divider.withAlphaComponent(0.6))
+        emptyIconWell.setLayerBackground(Theme.raspberryTint)
         sortControl.refreshAppearance()
     }
 
@@ -679,8 +679,8 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         listContainer.wantsLayer = true
         listContainer.layer?.cornerRadius = 12
         listContainer.layer?.cornerCurve = .continuous
-        listContainer.setLayerBackground(bodyView.browser ? .clear : ExplorerTone.listSurface)
-        listContainer.setLayerBorder(ExplorerTone.hairline.withAlphaComponent(0.6))
+        listContainer.setLayerBackground(bodyView.browser ? .clear : Theme.sidebar)
+        listContainer.setLayerBorder(Theme.divider.withAlphaComponent(0.6))
         listContainer.layer?.borderWidth = bodyView.browser ? 0 : 0.5
 
         listTable.backgroundColor = .clear
@@ -714,12 +714,12 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         listContainer.addSubview(listScroll)
 
         let emptyIcon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
-        emptyIcon.contentTintColor = ExplorerTone.mutedInk
+        emptyIcon.contentTintColor = Theme.mutedInk
         emptyIcon.symbolConfiguration = .init(pointSize: 16, weight: .medium)
         emptyIcon.translatesAutoresizingMaskIntoConstraints = false
 
-        listEmptyLabel.font = InsightType.system(12.5, .regular)
-        listEmptyLabel.textColor = ExplorerTone.secondaryInk
+        listEmptyLabel.font = Typography.system(12.5, .regular)
+        listEmptyLabel.textColor = Theme.secondaryInk
         listEmptyLabel.alignment = .center
         listEmptyLabel.maximumNumberOfLines = 0
         listEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -843,23 +843,23 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         iconWell.wantsLayer = true
         iconWell.layer?.cornerRadius = StatePresentation.iconWellRadius
         iconWell.layer?.cornerCurve = .continuous
-        iconWell.setLayerBackground(InsightPalette.violetSoft)
+        iconWell.setLayerBackground(Theme.raspberryTint)
         iconWell.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = StateSymbolView(image: NSImage(systemSymbolName: "music.note.list", accessibilityDescription: nil)!)
-        icon.contentTintColor = InsightPalette.violetDeep
+        icon.contentTintColor = Theme.raspberryDeep
         icon.symbolConfiguration = .init(pointSize: StatePresentation.iconPointSize, weight: .semibold)
         icon.translatesAutoresizingMaskIntoConstraints = false
         iconWell.addSubview(icon)
 
-        emptyStateTitleLabel.font = InsightType.system(21, .bold)
-        emptyStateTitleLabel.textColor = InsightPalette.graphite
+        emptyStateTitleLabel.font = Typography.system(21, .bold)
+        emptyStateTitleLabel.textColor = Theme.textPrimary
         emptyStateTitleLabel.lineBreakMode = .byWordWrapping
         emptyStateTitleLabel.maximumNumberOfLines = 0
         emptyStateTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        emptyStateMessageLabel.font = InsightType.system(13, .regular)
-        emptyStateMessageLabel.textColor = InsightPalette.secondary
+        emptyStateMessageLabel.font = Typography.system(13, .regular)
+        emptyStateMessageLabel.textColor = Theme.textSecondary
         emptyStateMessageLabel.maximumNumberOfLines = 0
         emptyStateMessageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 

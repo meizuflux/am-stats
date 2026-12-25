@@ -101,13 +101,13 @@ final class ImportStepRow: NSView {
             titleLabel.textColor = Theme.textPrimary
             layer?.backgroundColor = Theme.raspberryTint.cgColor
         case .done:
-            indicatorLabel.textColor = OnboardingPalette.successText
+            indicatorLabel.textColor = Theme.onboardingSuccessText
             titleLabel.textColor = Theme.textPrimary
             layer?.backgroundColor = NSColor.clear.cgColor
         case .failed:
-            indicatorLabel.textColor = OnboardingPalette.failureText
+            indicatorLabel.textColor = Theme.onboardingFailureText
             titleLabel.textColor = Theme.textPrimary
-            layer?.backgroundColor = OnboardingPalette.errorBackground.cgColor
+            layer?.backgroundColor = Theme.onboardingErrorBackground.cgColor
         case .skipped:
             indicatorLabel.textColor = Theme.textTertiary
             titleLabel.textColor = Theme.textTertiary
@@ -203,11 +203,11 @@ final class ImportView: NSView {
     private func applyAppearanceColors() {
         wantsLayer = true
         layer?.backgroundColor = Theme.canvas.cgColor
-        errorBox.layer?.backgroundColor = OnboardingPalette.errorBackground.cgColor
-        errorBox.layer?.borderColor = OnboardingPalette.errorBorder.cgColor
+        errorBox.layer?.backgroundColor = Theme.onboardingErrorBackground.cgColor
+        errorBox.layer?.borderColor = Theme.onboardingErrorBorder.cgColor
         errorBox.layer?.borderWidth = 0.75
-        errorLabel.textColor = OnboardingPalette.errorText
-        errorDetailsLabel.textColor = OnboardingPalette.errorDetailText
+        errorLabel.textColor = Theme.onboardingErrorText
+        errorDetailsLabel.textColor = Theme.onboardingErrorDetailText
         titleLabel.textColor = Theme.textPrimary
         subtitleLabel.textColor = Theme.textSecondary
         statusLabel.textColor = Theme.textPrimary

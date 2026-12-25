@@ -26,7 +26,7 @@ final class SongsView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func refreshAppearance() {
-        if layer != nil { setLayerBackground(InsightPalette.ivory) }
+        if layer != nil { setLayerBackground(Theme.canvas) }
         explorer.refreshAppearance()
         needsDisplay = true
     }
@@ -77,26 +77,26 @@ final class SongsView: NSView {
 
     private func buildContent() {
         wantsLayer = true
-        setLayerBackground(InsightPalette.ivory)
+        setLayerBackground(Theme.canvas)
         setAccessibilityLabel("Songs")
 
         document.translatesAutoresizingMaskIntoConstraints = false
         addSubview(document)
-        titleLabel.font = InsightType.system(28, .bold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.font = Typography.system(28, .bold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        explorer.countLabel.font = InsightType.system(12, .medium)
-        explorer.countLabel.textColor = ExplorerTone.secondaryInk
+        explorer.countLabel.font = Typography.system(12, .medium)
+        explorer.countLabel.textColor = Theme.secondaryInk
         explorer.countLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        metadataDot.font = InsightType.system(12, .medium)
-        metadataDot.textColor = ExplorerTone.mutedInk
+        metadataDot.font = Typography.system(12, .medium)
+        metadataDot.textColor = Theme.mutedInk
         metadataDot.setContentHuggingPriority(.required, for: .horizontal)
 
-        explorer.sourceLabel.font = InsightType.system(12, .regular)
-        explorer.sourceLabel.textColor = ExplorerTone.mutedInk
+        explorer.sourceLabel.font = Typography.system(12, .regular)
+        explorer.sourceLabel.textColor = Theme.mutedInk
         explorer.sourceLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         explorer.sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 

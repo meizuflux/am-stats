@@ -36,27 +36,27 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     let seedResultsStack = NSStackView()
     private let quickSeedContainer = NSStackView()
     private var quickSeedsBuilt = false
-    let forgottenCard = InsightSurfaceView()
+    let forgottenCard = AppSurfaceView()
     let forgottenTitleLabel = NSTextField(labelWithString: DiscoveryPresentation.forgottenFavoritesTitle)
     let forgottenSubtitleLabel = NSTextField(wrappingLabelWithString: DiscoveryPresentation.forgottenFavoritesSubtitle)
     let forgottenStack = NSStackView()
     private(set) var forgottenFavorites: [DiscoveryForgottenFavorite] = []
     private(set) var forgottenButtons: [DiscoveryForgottenFavoriteButton] = []
     private var forgottenLoadTask: Task<Void, Never>?
-    let seedCard = InsightSurfaceView()
+    let seedCard = AppSurfaceView()
     private lazy var covers = CoverLibrary(sourcePath: sourcePath)
     let seedCover = AlbumArtView(cornerStyle: .rounded(radius: 9))
     let seedBadge = InsightBadgeLabel(
         text: "SEED",
-        textColor: InsightPalette.violetDeep,
-        background: InsightPalette.violetSoft,
+        textColor: Theme.raspberryDeep,
+        background: Theme.raspberryTint,
         border: nil
     )
     private let previousSeedButton = InsightActionButton(title: "Back", symbolName: "arrow.left", style: .quiet)
     let seedTitleLabel = NSTextField(labelWithString: "")
     let seedArtistLabel = NSTextField(labelWithString: "")
     let seedSummaryLabel = NSTextField(labelWithString: "")
-    let neighborsCard = InsightSurfaceView()
+    let neighborsCard = AppSurfaceView()
     let neighborsTitleLabel = NSTextField(labelWithString: "Ranked similar songs")
     let neighborsCountLabel = NSTextField(labelWithString: "")
     let neighborsStack = NSStackView()
@@ -93,7 +93,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             missingStateView = state
             super.init(frame: .zero)
             wantsLayer = true
-            setLayerBackground(InsightPalette.ivory)
+            setLayerBackground(Theme.canvas)
             setAccessibilityLabel("Discovery unavailable")
             state.translatesAutoresizingMaskIntoConstraints = false
             addSubview(state)
@@ -109,7 +109,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         missingStateView = nil
         super.init(frame: .zero)
         wantsLayer = true
-        setLayerBackground(InsightPalette.ivory)
+        setLayerBackground(Theme.canvas)
         setAccessibilityLabel("Similar songs")
         buildContent()
         refreshQuickSeeds()
@@ -135,7 +135,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func refreshAppearance() {
-        if layer != nil { setLayerBackground(InsightPalette.ivory) }
+        if layer != nil { setLayerBackground(Theme.canvas) }
         forgottenCard.refreshAppearance()
         for button in forgottenButtons {
             button.refreshAppearance()
@@ -159,16 +159,16 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         scrollView.documentView = document
 
         let titleLabel = NSTextField(labelWithString: "Similar songs")
-        titleLabel.font = InsightType.system(28, .bold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.font = Typography.system(28, .bold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let inferredBadge = InsightBadgeLabel(
             text: "INFERRED FROM HISTORY",
-            textColor: InsightPalette.violetDeep,
-            background: InsightPalette.violetSoft,
-            font: InsightType.system(9.5, .semibold),
+            textColor: Theme.raspberryDeep,
+            background: Theme.raspberryTint,
+            font: Typography.system(9.5, .semibold),
             horizontalInset: 8, verticalInset: 3.5
         )
         inferredBadge.setAccessibilityLabel("Inferred from listening history embeddings, not audio analysis")
@@ -189,8 +189,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         ])
 
         let subtitleLabel = NSTextField(wrappingLabelWithString: "See which songs share listening patterns in your history.")
-        subtitleLabel.font = InsightType.system(13, .regular)
-        subtitleLabel.textColor = DiscoveryTone.secondaryInk
+        subtitleLabel.font = Typography.system(13, .regular)
+        subtitleLabel.textColor = Theme.secondaryInk
         subtitleLabel.maximumNumberOfLines = 0
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -203,25 +203,25 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         subtitleLabel.widthAnchor.constraint(equalTo: headerRow.widthAnchor).isActive = true
 
         // Seed search card (hairline-bordered dark sheet).
-        let searchCard = InsightSurfaceView()
+        let searchCard = AppSurfaceView()
         searchCard.cornerRadius = 16
-        searchCard.fillColor = InsightPalette.surface
-        searchCard.borderColor = DiscoveryTone.hairline
+        searchCard.fillColor = Theme.surface
+        searchCard.borderColor = Theme.divider
         searchCard.borderWidth = 0.5
         searchCard.shadowOpacity = 0.032
         searchCard.translatesAutoresizingMaskIntoConstraints = false
 
         let searchCaption = NSTextField(labelWithString: "FIND A SONG")
         searchCaption.attributedStringValue = NSAttributedString(string: "FIND A SONG", attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: DiscoveryTone.mutedInk,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.mutedInk,
             .kern: 0.75
         ])
         searchCaption.translatesAutoresizingMaskIntoConstraints = false
 
         searchField.placeholderString = "Search songs or artists"
         searchField.controlSize = .regular
-        searchField.font = InsightType.system(13, .regular)
+        searchField.font = Typography.system(13, .regular)
         searchField.sendsSearchStringImmediately = true
         searchField.sendsWholeSearchString = false
         searchField.target = self
@@ -245,8 +245,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         searchFieldRow.spacing = 8
         searchFieldRow.translatesAutoresizingMaskIntoConstraints = false
 
-        seedResultsLabel.font = InsightType.system(11.5, .regular)
-        seedResultsLabel.textColor = DiscoveryTone.secondaryInk
+        seedResultsLabel.font = Typography.system(11.5, .regular)
+        seedResultsLabel.textColor = Theme.secondaryInk
         seedResultsLabel.lineBreakMode = .byTruncatingTail
         seedResultsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         seedResultsLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -282,8 +282,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
         // Curated starting point from existing listening history (songs.json).
         forgottenCard.cornerRadius = 16
-        forgottenCard.fillColor = InsightPalette.surface
-        forgottenCard.borderColor = DiscoveryTone.hairline
+        forgottenCard.fillColor = Theme.surface
+        forgottenCard.borderColor = Theme.divider
         forgottenCard.borderWidth = 0.5
         forgottenCard.shadowOpacity = 0.032
         forgottenCard.translatesAutoresizingMaskIntoConstraints = false
@@ -291,13 +291,13 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         forgottenCard.setAccessibilityRole(.group)
         forgottenCard.setAccessibilityLabel(DiscoveryPresentation.forgottenFavoritesTitle)
 
-        forgottenTitleLabel.font = InsightType.system(16.5, .semibold)
-        forgottenTitleLabel.textColor = InsightPalette.graphite
+        forgottenTitleLabel.font = Typography.system(16.5, .semibold)
+        forgottenTitleLabel.textColor = Theme.textPrimary
         forgottenTitleLabel.lineBreakMode = .byTruncatingTail
         forgottenTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        forgottenSubtitleLabel.font = InsightType.system(12, .regular)
-        forgottenSubtitleLabel.textColor = DiscoveryTone.secondaryInk
+        forgottenSubtitleLabel.font = Typography.system(12, .regular)
+        forgottenSubtitleLabel.textColor = Theme.secondaryInk
         forgottenSubtitleLabel.maximumNumberOfLines = 0
         forgottenSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -326,8 +326,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
         // Selected seed card — quiet tint distinguishes the active anchor song.
         seedCard.cornerRadius = 16
-        seedCard.fillColor = InsightPalette.surface
-        seedCard.borderColor = DiscoveryTone.hairline
+        seedCard.fillColor = Theme.surface
+        seedCard.borderColor = Theme.divider
         seedCard.borderWidth = 0.5
         seedCard.shadowOpacity = 0.03
         seedCard.translatesAutoresizingMaskIntoConstraints = false
@@ -342,19 +342,19 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         previousSeedButton.toolTip = "Return to the previously selected song"
         previousSeedButton.translatesAutoresizingMaskIntoConstraints = false
 
-        seedTitleLabel.font = InsightType.system(19, .semibold)
-        seedTitleLabel.textColor = InsightPalette.graphite
+        seedTitleLabel.font = Typography.system(19, .semibold)
+        seedTitleLabel.textColor = Theme.textPrimary
         seedTitleLabel.lineBreakMode = .byTruncatingTail
         seedTitleLabel.maximumNumberOfLines = 0
         seedTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        seedArtistLabel.font = InsightType.system(13, .medium)
-        seedArtistLabel.textColor = DiscoveryTone.secondaryInk
+        seedArtistLabel.font = Typography.system(13, .medium)
+        seedArtistLabel.textColor = Theme.secondaryInk
         seedArtistLabel.lineBreakMode = .byTruncatingTail
         seedArtistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        seedSummaryLabel.font = InsightType.digits(11.5, .medium)
-        seedSummaryLabel.textColor = DiscoveryTone.mutedInk
+        seedSummaryLabel.font = Typography.digits(11.5, .medium)
+        seedSummaryLabel.textColor = Theme.mutedInk
         seedSummaryLabel.lineBreakMode = .byTruncatingTail
         seedSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -403,19 +403,19 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
         // Ranked neighbors card.
         neighborsCard.cornerRadius = 16
-        neighborsCard.fillColor = InsightPalette.surface
-        neighborsCard.borderColor = DiscoveryTone.hairline
+        neighborsCard.fillColor = Theme.surface
+        neighborsCard.borderColor = Theme.divider
         neighborsCard.borderWidth = 0.5
         neighborsCard.shadowOpacity = 0.032
         neighborsCard.translatesAutoresizingMaskIntoConstraints = false
 
-        neighborsTitleLabel.font = InsightType.system(16.5, .semibold)
-        neighborsTitleLabel.textColor = InsightPalette.graphite
+        neighborsTitleLabel.font = Typography.system(16.5, .semibold)
+        neighborsTitleLabel.textColor = Theme.textPrimary
         neighborsTitleLabel.lineBreakMode = .byTruncatingTail
         neighborsTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        neighborsCountLabel.font = InsightType.digits(11.5, .medium)
-        neighborsCountLabel.textColor = DiscoveryTone.mutedInk
+        neighborsCountLabel.font = Typography.digits(11.5, .medium)
+        neighborsCountLabel.textColor = Theme.mutedInk
         neighborsCountLabel.alignment = .right
         neighborsCountLabel.setContentHuggingPriority(.required, for: .horizontal)
         neighborsCountLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -428,8 +428,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         neighborsHeader.addSubview(neighborsCountLabel)
         neighborsHeader.setContentHuggingPriority(.required, for: .vertical)
 
-        neighborsEmptyLabel.font = InsightType.system(12.5, .regular)
-        neighborsEmptyLabel.textColor = DiscoveryTone.secondaryInk
+        neighborsEmptyLabel.font = Typography.system(12.5, .regular)
+        neighborsEmptyLabel.textColor = Theme.secondaryInk
         neighborsEmptyLabel.maximumNumberOfLines = 0
         neighborsEmptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         neighborsEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -440,9 +440,9 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         neighborsStack.translatesAutoresizingMaskIntoConstraints = false
 
         // Borderless tonal explanation box (no nested border inside the card).
-        let explanationBox = InsightSurfaceView()
+        let explanationBox = AppSurfaceView()
         explanationBox.cornerRadius = 11
-        explanationBox.fillColor = InsightPalette.violetSoft.withAlphaComponent(0.6)
+        explanationBox.fillColor = Theme.raspberryTint.withAlphaComponent(0.6)
         explanationBox.borderColor = .clear
         explanationBox.borderWidth = 0
         explanationBox.shadowOpacity = 0
@@ -450,14 +450,14 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
         let explanationCaption = NSTextField(labelWithString: "HOW SIMILARITY WORKS")
         explanationCaption.attributedStringValue = NSAttributedString(string: "HOW SIMILARITY WORKS", attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.violetDeep,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.raspberryDeep,
             .kern: 0.7
         ])
         explanationCaption.translatesAutoresizingMaskIntoConstraints = false
 
-        explanationLabel.font = InsightType.system(12, .regular)
-        explanationLabel.textColor = InsightPalette.graphite
+        explanationLabel.font = Typography.system(12, .regular)
+        explanationLabel.textColor = Theme.textPrimary
         explanationLabel.maximumNumberOfLines = 0
         explanationLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         explanationLabel.setAccessibilityLabel("Similarity explanation: \(DiscoveryCopy.similarityExplanation)")
@@ -514,7 +514,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
         // Quiet source & privacy footer.
         let sourceIcon = NSImageView(image: NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil) ?? NSImage())
-        sourceIcon.contentTintColor = DiscoveryTone.mutedInk
+        sourceIcon.contentTintColor = Theme.mutedInk
         sourceIcon.symbolConfiguration = .init(pointSize: 10.5, weight: .medium)
         sourceIcon.translatesAutoresizingMaskIntoConstraints = false
 
@@ -523,8 +523,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         let sourceDetail = DiscoveryPresentation.sourceSummary(trackCount: trackCount, neighborCount: edgeCount)
         let trackLabel = "\(trackCount) \(trackCount == 1 ? "song" : "songs")"
         let linkLabel = "\(edgeCount) ranked \(edgeCount == 1 ? "link" : "links")"
-        sourceLabel.font = InsightType.system(11.5, .regular)
-        sourceLabel.textColor = DiscoveryTone.secondaryInk
+        sourceLabel.font = Typography.system(11.5, .regular)
+        sourceLabel.textColor = Theme.secondaryInk
         sourceLabel.lineBreakMode = .byTruncatingMiddle
         sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceLabel.stringValue = "\(trackLabel) · \(linkLabel)"
@@ -533,13 +533,13 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         sourceLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let lockIcon = NSImageView(image: NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil) ?? NSImage())
-        lockIcon.contentTintColor = DiscoveryTone.mutedInk
+        lockIcon.contentTintColor = Theme.mutedInk
         lockIcon.symbolConfiguration = .init(pointSize: 9.5, weight: .medium)
         lockIcon.translatesAutoresizingMaskIntoConstraints = false
 
         let localLabel = NSTextField(labelWithString: "On-device only")
-        localLabel.font = InsightType.system(11, .medium)
-        localLabel.textColor = DiscoveryTone.mutedInk
+        localLabel.font = Typography.system(11, .medium)
+        localLabel.textColor = Theme.mutedInk
         localLabel.setContentHuggingPriority(.required, for: .horizontal)
         localLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         localLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -756,8 +756,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         if !quickSeedsBuilt {
             quickSeedsBuilt = true
             let caption = NSTextField(labelWithString: "Try a song:")
-            caption.font = InsightType.system(11, .medium)
-            caption.textColor = DiscoveryTone.mutedInk
+            caption.font = Typography.system(11, .medium)
+            caption.textColor = Theme.mutedInk
             quickSeedContainer.addArrangedSubview(caption)
             for track in index.quickStarters {
                 let pill = DiscoveryStarterPillButton(track: track)
@@ -899,8 +899,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         if let seed = selectedSeed {
             seedCard.isHidden = false
             seedBadge.isHidden = false
-            seedCard.fillColor = InsightPalette.violetSoft.withAlphaComponent(0.32)
-            seedCard.borderColor = InsightPalette.violetBorder.withAlphaComponent(0.65)
+            seedCard.fillColor = Theme.raspberryTint.withAlphaComponent(0.32)
+            seedCard.borderColor = Theme.raspberryBorder.withAlphaComponent(0.65)
             seedTitleLabel.stringValue = seed.title
             seedTitleLabel.toolTip = seed.title
             seedArtistLabel.stringValue = DiscoveryPresentation.artistAlbumText(artist: seed.artist, album: seed.album)
@@ -921,8 +921,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             seedCard.isHidden = true
             seedBadge.isHidden = true
             previousSeedButton.isHidden = true
-            seedCard.fillColor = InsightPalette.surface
-            seedCard.borderColor = DiscoveryTone.hairline
+            seedCard.fillColor = Theme.surface
+            seedCard.borderColor = Theme.divider
             seedTitleLabel.stringValue = ""
             seedTitleLabel.toolTip = nil
             seedArtistLabel.stringValue = ""

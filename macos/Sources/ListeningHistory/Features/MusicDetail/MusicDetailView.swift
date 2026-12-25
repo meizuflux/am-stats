@@ -26,7 +26,7 @@ final class MusicLinkButton: NSButton {
         accessibilityLabel: String? = nil,
         toolTip: String? = nil,
         identifier: String? = nil,
-        color: NSColor = InsightPalette.violetDeep,
+        color: NSColor = Theme.raspberryDeep,
         fontSize: CGFloat = 13,
         weight: NSFont.Weight = .medium
     ) {
@@ -38,7 +38,7 @@ final class MusicLinkButton: NSButton {
         focusRingType = .exterior
         self.title = title
         attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: InsightType.system(fontSize, weight),
+            .font: Typography.system(fontSize, weight),
             .foregroundColor: color
         ])
         contentTintColor = color
@@ -92,7 +92,7 @@ final class BentoShareBarView: NSView {
     }
 
     func refreshAppearance() {
-        layer?.backgroundColor = resolvedCGColor(InsightPalette.violetSoft)
+        layer?.backgroundColor = resolvedCGColor(Theme.raspberryTint)
         fillView.layer?.backgroundColor = resolvedCGColor(fillColor)
         needsLayout = true
     }
@@ -216,7 +216,7 @@ final class MusicDetailView: NSView {
     let songCoverageLabel = NSTextField(wrappingLabelWithString: "")
     var songCalendarView: SongListeningCalendar?
     let sectionsStack = NSStackView()
-    let heroCard = InsightSurfaceView()
+    let heroCard = AppSurfaceView()
     let heroWash = HeroAmbientWashView(cornerRadius: 15)
     let heroPillsStack = NSStackView()
     let kpiRow = NSStackView()
@@ -322,7 +322,7 @@ final class MusicDetailView: NSView {
 
     func buildContent() {
         wantsLayer = true
-        setLayerBackground(InsightPalette.ivory)
+        setLayerBackground(Theme.canvas)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Music detail")
@@ -351,10 +351,10 @@ final class MusicDetailView: NSView {
         backButton.setButtonType(.momentaryChange)
         backButton.focusRingType = .exterior
         backButton.attributedTitle = NSAttributedString(string: "‹ Back", attributes: [
-            .font: InsightType.system(12.5, .semibold),
-            .foregroundColor: InsightPalette.violetDeep
+            .font: Typography.system(12.5, .semibold),
+            .foregroundColor: Theme.raspberryDeep
         ])
-        backButton.contentTintColor = InsightPalette.violetDeep
+        backButton.contentTintColor = Theme.raspberryDeep
         backButton.target = self
         backButton.action = #selector(backPressed)
         backButton.identifier = NSUserInterfaceItemIdentifier("music-detail-back")
@@ -363,8 +363,8 @@ final class MusicDetailView: NSView {
         backButton.translatesAutoresizingMaskIntoConstraints = false
         backButton.isHidden = true
 
-        eyebrowLabel.font = InsightType.system(9.5, .semibold)
-        eyebrowLabel.textColor = InsightPalette.tertiary
+        eyebrowLabel.font = Typography.system(9.5, .semibold)
+        eyebrowLabel.textColor = Theme.textTertiary
         eyebrowLabel.lineBreakMode = .byTruncatingTail
         eyebrowLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -382,8 +382,8 @@ final class MusicDetailView: NSView {
 
         // Hero bento surface: breadcrumb, artwork/identity, verified pills, actions
         heroCard.cornerRadius = 16
-        heroCard.fillColor = InsightPalette.surface
-        heroCard.borderColor = InsightPalette.borderSubtle
+        heroCard.fillColor = Theme.surface
+        heroCard.borderColor = Theme.borderSubtle
         heroCard.borderWidth = 1
         heroCard.shadowOpacity = 0
         heroCard.translatesAutoresizingMaskIntoConstraints = false
@@ -424,8 +424,8 @@ final class MusicDetailView: NSView {
         cover.setAccessibilityElement(true)
         identityRow.addSubview(cover)
 
-        titleLabel.font = InsightType.system(26, .bold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.font = Typography.system(26, .bold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.maximumNumberOfLines = 3
         titleLabel.lineBreakMode = .byWordWrapping
         titleLabel.usesSingleLineMode = false
@@ -434,8 +434,8 @@ final class MusicDetailView: NSView {
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        subtitleLabel.font = InsightType.system(12.5, .regular)
-        subtitleLabel.textColor = InsightPalette.secondary
+        subtitleLabel.font = Typography.system(12.5, .regular)
+        subtitleLabel.textColor = Theme.textSecondary
         subtitleLabel.maximumNumberOfLines = 4
         subtitleLabel.lineBreakMode = .byWordWrapping
         subtitleLabel.usesSingleLineMode = false
@@ -495,8 +495,8 @@ final class MusicDetailView: NSView {
         actionRow.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true
 
         // Notes / disclosures
-        notesLabel.font = InsightType.system(11.5, .regular)
-        notesLabel.textColor = InsightPalette.tertiary
+        notesLabel.font = Typography.system(11.5, .regular)
+        notesLabel.textColor = Theme.textTertiary
         notesLabel.maximumNumberOfLines = 0
         notesLabel.lineBreakMode = .byWordWrapping
         notesLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -504,16 +504,16 @@ final class MusicDetailView: NSView {
         notesLabel.isHidden = true
 
         // Shared all-history scope + coverage labels
-        scopeLabel.font = InsightType.system(11.5, .medium)
-        scopeLabel.textColor = InsightPalette.secondary
+        scopeLabel.font = Typography.system(11.5, .medium)
+        scopeLabel.textColor = Theme.textSecondary
         scopeLabel.maximumNumberOfLines = 0
         scopeLabel.lineBreakMode = .byWordWrapping
         scopeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         scopeLabel.translatesAutoresizingMaskIntoConstraints = false
         scopeLabel.isHidden = true
 
-        coverageNoteLabel.font = InsightType.system(11, .regular)
-        coverageNoteLabel.textColor = InsightPalette.tertiary
+        coverageNoteLabel.font = Typography.system(11, .regular)
+        coverageNoteLabel.textColor = Theme.textTertiary
         coverageNoteLabel.maximumNumberOfLines = 0
         coverageNoteLabel.lineBreakMode = .byWordWrapping
         coverageNoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1008,13 +1008,13 @@ final class MusicDetailView: NSView {
         for (idx, part) in parts.enumerated() {
             let isLast = idx == parts.count - 1
             attributed.append(NSAttributedString(string: part, attributes: [
-                .font: InsightType.system(12.5, isLast ? .semibold : .medium),
-                .foregroundColor: isLast ? InsightPalette.graphite : InsightPalette.violetDeep
+                .font: Typography.system(12.5, isLast ? .semibold : .medium),
+                .foregroundColor: isLast ? Theme.textPrimary : Theme.raspberryDeep
             ]))
             if !isLast {
                 attributed.append(NSAttributedString(string: "  ›  ", attributes: [
-                    .font: InsightType.system(12.5, .regular),
-                    .foregroundColor: InsightPalette.tertiary
+                    .font: Typography.system(12.5, .regular),
+                    .foregroundColor: Theme.textTertiary
                 ]))
             }
         }
@@ -1066,7 +1066,7 @@ final class MusicDetailView: NSView {
             accessibilityLabel: accessibilityLabel,
             toolTip: toolTip ?? title,
             identifier: identifier,
-            color: InsightPalette.violetDeep,
+            color: Theme.raspberryDeep,
             fontSize: 12.5,
             weight: .semibold
         )
@@ -1079,8 +1079,8 @@ final class MusicDetailView: NSView {
 
     func stateLabel(_ text: String) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: text)
-        label.font = InsightType.system(12, .regular)
-        label.textColor = InsightPalette.secondary
+        label.font = Typography.system(12, .regular)
+        label.textColor = Theme.textSecondary
         label.maximumNumberOfLines = 0
         label.lineBreakMode = .byWordWrapping
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1090,8 +1090,8 @@ final class MusicDetailView: NSView {
 
     func stateTitleLabel(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
-        label.font = InsightType.system(13, .medium)
-        label.textColor = InsightPalette.secondary
+        label.font = Typography.system(13, .medium)
+        label.textColor = Theme.textSecondary
         label.lineBreakMode = .byTruncatingTail
         label.toolTip = text
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1101,8 +1101,8 @@ final class MusicDetailView: NSView {
 
     func metaLabel(_ text: String) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: text)
-        label.font = InsightType.system(11, .regular)
-        label.textColor = InsightPalette.tertiary
+        label.font = Typography.system(11, .regular)
+        label.textColor = Theme.textTertiary
         label.maximumNumberOfLines = 2
         label.lineBreakMode = .byWordWrapping
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1112,15 +1112,15 @@ final class MusicDetailView: NSView {
 
     func metricRow(_ title: String, _ value: String) -> NSView {
         let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = InsightType.system(11.5, .regular)
-        titleLabel.textColor = InsightPalette.secondary
+        titleLabel.font = Typography.system(11.5, .regular)
+        titleLabel.textColor = Theme.textSecondary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.init(48), for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let valueLabel = NSTextField(labelWithString: value)
-        valueLabel.font = InsightType.digits(12, .semibold)
-        valueLabel.textColor = InsightPalette.graphite
+        valueLabel.font = Typography.digits(12, .semibold)
+        valueLabel.textColor = Theme.textPrimary
         valueLabel.alignment = .right
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.toolTip = value
@@ -1170,10 +1170,10 @@ final class MusicDetailView: NSView {
     func makePillBadge(_ text: String, emphasized: Bool = false) -> InsightBadgeLabel {
         let badge = InsightBadgeLabel(
             text: text,
-            textColor: emphasized ? InsightPalette.violetDeep : InsightPalette.secondary,
-            background: emphasized ? InsightPalette.violetSoft : InsightPalette.surfaceMuted,
-            border: emphasized ? InsightPalette.violetBorder : InsightPalette.borderSubtle,
-            font: InsightType.system(10.5, .semibold),
+            textColor: emphasized ? Theme.raspberryDeep : Theme.textSecondary,
+            background: emphasized ? Theme.raspberryTint : Theme.surfaceSubtle,
+            border: emphasized ? Theme.raspberryBorder : Theme.borderSubtle,
+            font: Typography.system(10.5, .semibold),
             horizontalInset: 9,
             verticalInset: 4
         )
@@ -1226,10 +1226,10 @@ final class MusicDetailView: NSView {
     }
 
     func makeKPICard(title: String, value: String, detail: String, toolTip: String? = nil) -> NSView {
-        let surface = InsightSurfaceView()
+        let surface = AppSurfaceView()
         surface.cornerRadius = 12
-        surface.fillColor = InsightPalette.surface
-        surface.borderColor = InsightPalette.borderSubtle
+        surface.fillColor = Theme.surface
+        surface.borderColor = Theme.borderSubtle
         surface.borderWidth = 1
         surface.shadowOpacity = 0
         surface.translatesAutoresizingMaskIntoConstraints = false
@@ -1238,8 +1238,8 @@ final class MusicDetailView: NSView {
 
         let titleLabel = NSTextField(labelWithString: title.uppercased())
         titleLabel.attributedStringValue = NSAttributedString(string: title.uppercased(), attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.textTertiary,
             .kern: 0.75
         ])
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -1247,16 +1247,16 @@ final class MusicDetailView: NSView {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let valueLabel = NSTextField(labelWithString: value)
-        valueLabel.font = InsightType.digits(20, .semibold)
-        valueLabel.textColor = InsightPalette.graphite
+        valueLabel.font = Typography.digits(20, .semibold)
+        valueLabel.textColor = Theme.textPrimary
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.maximumNumberOfLines = 1
         valueLabel.setContentCompressionResistancePriority(.init(700), for: .horizontal)
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let detailLabel = NSTextField(labelWithString: detail)
-        detailLabel.font = InsightType.system(11, .regular)
-        detailLabel.textColor = InsightPalette.tertiary
+        detailLabel.font = Typography.system(11, .regular)
+        detailLabel.textColor = Theme.textTertiary
         detailLabel.lineBreakMode = .byTruncatingTail
         detailLabel.maximumNumberOfLines = 1
         detailLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1284,7 +1284,7 @@ final class MusicDetailView: NSView {
         return surface
     }
 
-    func makeShareBar(fraction: Double, color: NSColor = InsightPalette.violet) -> BentoShareBarView {
+    func makeShareBar(fraction: Double, color: NSColor = Theme.raspberry) -> BentoShareBarView {
         let bar = BentoShareBarView(fraction: fraction, fillColor: color)
         bar.heightAnchor.constraint(equalToConstant: 8).isActive = true
         return bar
@@ -1293,15 +1293,15 @@ final class MusicDetailView: NSView {
     func makeShareBarLine(
         fraction: Double,
         label: String,
-        color: NSColor = InsightPalette.violet,
+        color: NSColor = Theme.raspberry,
         toolTip: String? = nil
     ) -> NSView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
         let bar = makeShareBar(fraction: fraction, color: color)
         let percent = NSTextField(labelWithString: label)
-        percent.font = InsightType.digits(10.5, .semibold)
-        percent.textColor = InsightPalette.violetDeep
+        percent.font = Typography.digits(10.5, .semibold)
+        percent.textColor = Theme.raspberryDeep
         percent.alignment = .right
         percent.lineBreakMode = .byTruncatingTail
         percent.setContentHuggingPriority(.required, for: .horizontal)
@@ -1332,7 +1332,7 @@ final class MusicDetailView: NSView {
         title: String,
         value: String,
         fraction: Double,
-        color: NSColor = InsightPalette.violet
+        color: NSColor = Theme.raspberry
     ) -> NSView {
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -1353,15 +1353,15 @@ final class MusicDetailView: NSView {
     func makeTrackColumnHeader() -> NSView {
         let title = NSTextField(labelWithString: "TRACK")
         title.attributedStringValue = NSAttributedString(string: "TRACK", attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.textTertiary,
             .kern: 0.75
         ])
         title.translatesAutoresizingMaskIntoConstraints = false
         let rate = NSTextField(labelWithString: "SKIP RATE")
         rate.attributedStringValue = NSAttributedString(string: "SKIP RATE", attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.textTertiary,
             .kern: 0.75
         ])
         rate.alignment = .right
@@ -1397,14 +1397,14 @@ final class MusicDetailView: NSView {
         artwork: RankedRowArtwork? = nil,
         shareFraction: Double? = nil,
         shareText: String? = nil,
-        color: NSColor = InsightPalette.violet,
+        color: NSColor = Theme.raspberry,
         shareToolTip: String? = nil,
         trailingValue: String? = nil,
         trailingWidth: CGFloat = 72
     ) -> NSView {
         let rankLabel = NSTextField(labelWithString: "\(rank)")
-        rankLabel.font = InsightType.digits(10.5, .semibold)
-        rankLabel.textColor = InsightPalette.tertiary
+        rankLabel.font = Typography.digits(10.5, .semibold)
+        rankLabel.textColor = Theme.textTertiary
         rankLabel.alignment = .right
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
         rankLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -1456,8 +1456,8 @@ final class MusicDetailView: NSView {
 
         if let trailingValue {
             let trailingLabel = NSTextField(labelWithString: trailingValue)
-            trailingLabel.font = InsightType.digits(11.5, .semibold)
-            trailingLabel.textColor = InsightPalette.graphite
+            trailingLabel.font = Typography.digits(11.5, .semibold)
+            trailingLabel.textColor = Theme.textPrimary
             trailingLabel.alignment = .right
             trailingLabel.lineBreakMode = .byTruncatingTail
             trailingLabel.toolTip = "Skip rate · skips ÷ plays"
@@ -1473,18 +1473,18 @@ final class MusicDetailView: NSView {
     }
 
     func makeBentoCard(title: String, source: String? = nil, body: [NSView]) -> NSView {
-        let surface = InsightSurfaceView()
+        let surface = AppSurfaceView()
         surface.cornerRadius = 14
-        surface.fillColor = InsightPalette.surface
-        surface.borderColor = InsightPalette.borderSubtle
+        surface.fillColor = Theme.surface
+        surface.borderColor = Theme.borderSubtle
         surface.borderWidth = 1
         surface.shadowOpacity = 0
         surface.translatesAutoresizingMaskIntoConstraints = false
 
         let caption = NSTextField(labelWithString: title.uppercased())
         caption.attributedStringValue = NSAttributedString(string: title.uppercased(), attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.tertiary,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.textTertiary,
             .kern: 0.75
         ])
         caption.translatesAutoresizingMaskIntoConstraints = false
@@ -1567,7 +1567,7 @@ final class MusicDetailView: NSView {
     }
 
     func refreshBentoAppearance(in view: NSView) {
-        if let surface = view as? InsightSurfaceView {
+        if let surface = view as? AppSurfaceView {
             surface.refreshAppearance()
         }
         if let badge = view as? InsightBadgeLabel {

@@ -1,24 +1,6 @@
 import AppKit
 import QuartzCore
 
-// Local accessible ink tokens (>= 4.5:1 contrast on #FFFFFF, #F5F4F0, #F7F7F3)
-enum ExplorerTone {
-    static let mutedInk = InsightPalette.mutedInk
-    static let secondaryInk = InsightPalette.secondaryInk
-    static var hairline: NSColor { InsightPalette.hairline }
-    static let detailSurface = InsightPalette.surfaceMuted
-    static let listSurface = Theme.sidebar
-    static let rowHover = InsightPalette.surfaceHover
-    static let inactiveSelection = NSColor(hex: 0x2A2A2D)
-    static let barTrack = Theme.meterTrack
-    static let barPeak = InsightPalette.violet
-    static let barNormal = Theme.barMuted
-    static let peakPill = InsightPalette.violetSoft
-    static let neutralPill = Theme.borderSubtle
-    static let successText = Theme.successText
-    static let successFill = Theme.successFill
-}
-
 // MARK: - Table cells
 
 /// All visible rows use the same denominator for the active search and sort.
@@ -32,7 +14,7 @@ private final class SongComparisonView: NSView {
         guard fraction > 0 else { return }
         var fill = track
         fill.size.width *= min(1, fraction)
-        InsightPalette.violet.withAlphaComponent(0.78).setFill()
+        Theme.raspberry.withAlphaComponent(0.78).setFill()
         NSBezierPath(roundedRect: fill, xRadius: 2, yRadius: 2).fill()
     }
 }
@@ -77,30 +59,30 @@ final class SongListCellView: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
 
-        titleLabel.font = InsightType.system(13, .semibold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.font = Typography.system(13, .semibold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        artistLabel.font = InsightType.system(11.5, .regular)
-        artistLabel.textColor = ExplorerTone.secondaryInk
+        artistLabel.font = Typography.system(11.5, .regular)
+        artistLabel.textColor = Theme.secondaryInk
         artistLabel.lineBreakMode = .byTruncatingTail
         artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        metricsLabel.font = InsightType.digits(11.5, .medium)
-        metricsLabel.textColor = ExplorerTone.mutedInk
+        metricsLabel.font = Typography.digits(11.5, .medium)
+        metricsLabel.textColor = Theme.mutedInk
         metricsLabel.alignment = .right
         metricsLabel.lineBreakMode = .byTruncatingTail
         metricsLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         metricsLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         separator.wantsLayer = true
-        separator.layer?.backgroundColor = ExplorerTone.hairline.withAlphaComponent(0.5).cgColor
+        separator.layer?.backgroundColor = Theme.divider.withAlphaComponent(0.5).cgColor
 
         cover.setAccessibilityElement(false)
-        rankLabel.font = InsightType.digits(12, .medium)
+        rankLabel.font = Typography.digits(12, .medium)
         rankLabel.alignment = .right
-        rankLabel.textColor = ExplorerTone.mutedInk
+        rankLabel.textColor = Theme.mutedInk
         rankLabel.lineBreakMode = .byTruncatingTail
         trend.toolTip = "Relative to the top song in these results"
         for view in [rankLabel, trend, cover, titleLabel, artistLabel, metricsLabel, separator] as [NSView] {
@@ -148,9 +130,9 @@ final class SongListCellView: NSTableCellView {
 
     private func updateEmphasis() {
         // Keep text legible against our soft tonal pill selection.
-        titleLabel.textColor = InsightPalette.graphite
-        artistLabel.textColor = ExplorerTone.secondaryInk
-        metricsLabel.textColor = ExplorerTone.mutedInk
+        titleLabel.textColor = Theme.textPrimary
+        artistLabel.textColor = Theme.secondaryInk
+        metricsLabel.textColor = Theme.mutedInk
     }
 
     func configure(song: SongRecord, sort: SongSort = .plays, isLast: Bool = false, covers: CoverLibrary? = nil, rank: Int? = nil, leader: SongRecord? = nil) {
@@ -165,7 +147,7 @@ final class SongListCellView: NSTableCellView {
         let artist = song.displayArtist ?? "Artist not listed"
         artistLabel.stringValue = artist
         artistLabel.toolTip = artist
-        artistLabel.textColor = song.displayArtist == nil ? ExplorerTone.mutedInk : ExplorerTone.secondaryInk
+        artistLabel.textColor = song.displayArtist == nil ? Theme.mutedInk : Theme.secondaryInk
 
         let playsText = "\(Self.integer(song.totalPlays)) \(song.totalPlays == 1 ? "play" : "plays")"
         let durationText = FormatSupport.formatDuration(milliseconds: song.totalMilliseconds)
@@ -199,7 +181,7 @@ final class SongTableRowView: NSTableRowView {
         guard selectionHighlightStyle != .none else { return }
         let rect = bounds.insetBy(dx: 5, dy: 2.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-        let fill = isEmphasized ? InsightPalette.violetSoft : ExplorerTone.inactiveSelection
+        let fill = isEmphasized ? Theme.raspberryTint : Theme.surfaceSubtle
         fill.setFill()
         path.fill()
     }
@@ -224,23 +206,23 @@ final class SongMonthRowView: NSView {
         layer?.cornerRadius = 6
         layer?.cornerCurve = .continuous
 
-        monthLabel.font = InsightType.system(12, .medium)
-        monthLabel.textColor = InsightPalette.graphite
+        monthLabel.font = Typography.system(12, .medium)
+        monthLabel.textColor = Theme.textPrimary
         monthLabel.lineBreakMode = .byTruncatingTail
 
         peakDot.wantsLayer = true
         peakDot.layer?.cornerRadius = 2.5
 
-        playsLabel.font = InsightType.digits(12, .semibold)
-        playsLabel.textColor = InsightPalette.graphite
+        playsLabel.font = Typography.digits(12, .semibold)
+        playsLabel.textColor = Theme.textPrimary
         playsLabel.alignment = .right
 
-        skipsLabel.font = InsightType.digits(12, .regular)
-        skipsLabel.textColor = ExplorerTone.mutedInk
+        skipsLabel.font = Typography.digits(12, .regular)
+        skipsLabel.textColor = Theme.mutedInk
         skipsLabel.alignment = .right
 
-        timeLabel.font = InsightType.digits(12, .medium)
-        timeLabel.textColor = ExplorerTone.secondaryInk
+        timeLabel.font = Typography.digits(12, .medium)
+        timeLabel.textColor = Theme.secondaryInk
         timeLabel.alignment = .right
 
         barTrack.wantsLayer = true
@@ -308,12 +290,12 @@ final class SongMonthRowView: NSView {
     func configure(entry: SongMonth, maxPlays: Int, isPeak: Bool, isLast: Bool) {
         let title = SongsPresentation.monthTitle(entry.month)
         monthLabel.stringValue = title
-        monthLabel.font = InsightType.system(12, isPeak ? .semibold : .medium)
-        monthLabel.textColor = isPeak ? InsightPalette.violetDeep : InsightPalette.graphite
+        monthLabel.font = Typography.system(12, isPeak ? .semibold : .medium)
+        monthLabel.textColor = isPeak ? Theme.raspberryDeep : Theme.textPrimary
         peakDot.isHidden = !isPeak
 
         playsLabel.stringValue = "\(entry.plays)"
-        playsLabel.textColor = isPeak ? InsightPalette.violetDeep : InsightPalette.graphite
+        playsLabel.textColor = isPeak ? Theme.raspberryDeep : Theme.textPrimary
         skipsLabel.stringValue = "\(entry.skips)"
         let duration = FormatSupport.formatDuration(milliseconds: entry.milliseconds)
         timeLabel.stringValue = duration
@@ -336,19 +318,19 @@ final class SongMonthRowView: NSView {
     }
 
     private func applyColors() {
-        peakDot.layer?.backgroundColor = resolvedCGColor(InsightPalette.violet)
-        barTrack.setLayerBackground(ExplorerTone.barTrack)
-        barFill.setLayerBackground(configuredIsPeak ? ExplorerTone.barPeak : ExplorerTone.barNormal)
-        separator.layer?.backgroundColor = resolvedCGColor(ExplorerTone.hairline.withAlphaComponent(0.45))
+        peakDot.layer?.backgroundColor = resolvedCGColor(Theme.raspberry)
+        barTrack.setLayerBackground(Theme.meterTrack)
+        barFill.setLayerBackground(configuredIsPeak ? Theme.raspberry : Theme.barMuted)
+        separator.layer?.backgroundColor = resolvedCGColor(Theme.divider.withAlphaComponent(0.45))
         if configuredIsPeak {
-            setLayerBackground(ExplorerTone.peakPill.withAlphaComponent(0.55))
+            setLayerBackground(Theme.raspberryTint.withAlphaComponent(0.55))
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
         }
-        monthLabel.textColor = configuredIsPeak ? InsightPalette.violetDeep : InsightPalette.graphite
-        playsLabel.textColor = configuredIsPeak ? InsightPalette.violetDeep : InsightPalette.graphite
-        skipsLabel.textColor = ExplorerTone.mutedInk
-        timeLabel.textColor = ExplorerTone.secondaryInk
+        monthLabel.textColor = configuredIsPeak ? Theme.raspberryDeep : Theme.textPrimary
+        playsLabel.textColor = configuredIsPeak ? Theme.raspberryDeep : Theme.textPrimary
+        skipsLabel.textColor = Theme.mutedInk
+        timeLabel.textColor = Theme.secondaryInk
     }
 
     func refreshAppearance() {

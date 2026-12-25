@@ -25,38 +25,38 @@ final class ReplayFactView: FlippedView {
     override func draw(_ dirtyRect: NSRect) {
         switch style {
         case .stacked:
-            let labelFont = ReplayType.font(12, .regular)
+            let labelFont = Typography.system(12, .regular)
             let labelH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
-            ReplayDraw.drawLine(fact.label, font: labelFont, color: ReplayPalette.secondary,
+            ReplayDraw.drawLine(fact.label, font: labelFont, color: Theme.textSecondary,
                                 in: CGRect(x: 0, y: 0, width: bounds.width, height: labelH + 2),
                                 alignment: .left, lineBreak: .byTruncatingTail)
-            let valueFont = ReplayType.digits(17, .semibold)
+            let valueFont = Typography.digits(17, .semibold)
             let valueTop = labelH + 2
-            let attr = ReplayDraw.attributed(fact.value, font: valueFont, color: ReplayPalette.ink,
+            let attr = ReplayDraw.attributed(fact.value, font: valueFont, color: Theme.replayInk,
                                              lineBreak: .byTruncatingTail)
             ReplayDraw.draw(attr, in: CGRect(x: 0, y: valueTop, width: bounds.width, height: max(20, bounds.height - valueTop + 2)), truncates: true)
         case .inline:
-            let labelFont = ReplayType.font(12.5, .regular)
-            let valueFont = ReplayType.digits(13, .semibold)
+            let labelFont = Typography.system(12.5, .regular)
+            let valueFont = Typography.digits(13, .semibold)
             let lineH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
             let rowH = max(lineH, ceil(valueFont.ascender - valueFont.descender + valueFont.leading))
             let y = (bounds.height - rowH) / 2
             let valueW = min(bounds.width * 0.58, max(70, ceil(ReplayDraw.textSize(fact.value, font: valueFont, maxWidth: bounds.width).width) + 4))
             let labelW = max(40, bounds.width - valueW - 12)
-            ReplayDraw.drawLine(fact.label, font: labelFont, color: ReplayPalette.secondary,
+            ReplayDraw.drawLine(fact.label, font: labelFont, color: Theme.textSecondary,
                                 in: CGRect(x: 0, y: y, width: labelW, height: rowH), alignment: .left)
-            ReplayDraw.drawLine(fact.value, font: valueFont, color: ReplayPalette.ink,
+            ReplayDraw.drawLine(fact.value, font: valueFont, color: Theme.replayInk,
                                 in: CGRect(x: bounds.width - valueW, y: y, width: valueW, height: rowH), alignment: .right)
-            ReplayDraw.rule(in: CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), color: ReplayPalette.ruleSoft)
+            ReplayDraw.rule(in: CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), color: Theme.hairlineSoft)
         }
     }
 
     static func measuredHeight(fact: ReplayFact, width: CGFloat, style: Style) -> CGFloat {
         switch style {
         case .stacked:
-            let labelFont = ReplayType.font(12, .regular)
+            let labelFont = Typography.system(12, .regular)
             let labelH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
-            let valueFont = ReplayType.digits(17, .semibold)
+            let valueFont = Typography.digits(17, .semibold)
             let valueH = ReplayTextView.measuredHeight(fact.value, font: valueFont, width: width, maxLines: 1)
             return labelH + 2 + max(20, valueH) + 8
         case .inline:
@@ -87,7 +87,7 @@ final class ReplayEvidenceView: NSButton {
         if popover.isShown { popover.close(); return }
         let text = NSTextField(wrappingLabelWithString: evidence)
         text.isSelectable = true
-        text.font = ReplayType.font(13, .regular)
+        text.font = Typography.system(13, .regular)
         let controller = NSViewController()
         controller.view = NSView()
         text.pin(to: controller.view, insets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16))
@@ -117,15 +117,15 @@ private final class ReplayComparisonNote: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let font = ReplayType.digits(12.5, .semibold)
-        ReplayDraw.rule(in: CGRect(x: 0, y: 4, width: 14, height: 1.5), color: ReplayPalette.iris, thickness: 1.5)
-        ReplayDraw.drawLine(text, font: font, color: ReplayPalette.irisDeep,
+        let font = Typography.digits(12.5, .semibold)
+        ReplayDraw.rule(in: CGRect(x: 0, y: 4, width: 14, height: 1.5), color: Theme.raspberryDeep, thickness: 1.5)
+        ReplayDraw.drawLine(text, font: font, color: Theme.accentPale,
                             in: CGRect(x: 20, y: 0, width: max(10, bounds.width - 22), height: bounds.height),
                             alignment: .left, lineBreak: .byTruncatingTail)
     }
 
     func measuredSize(maxWidth: CGFloat) -> NSSize {
-        let w = ceil(ReplayDraw.textSize(text, font: ReplayType.digits(12.5, .semibold), maxWidth: maxWidth - 24).width) + 28
+        let w = ceil(ReplayDraw.textSize(text, font: Typography.digits(12.5, .semibold), maxWidth: maxWidth - 24).width) + 28
         return NSSize(width: min(maxWidth, w), height: 22)
     }
 }
@@ -138,12 +138,12 @@ final class ReplayHeaderView: FlippedView {
     let index: ReplayPeriodIndex
     var onSelectPeriod: ((String) -> Void)?
 
-    private let brandLabel = ReplayTextView("Listening Replay", font: ReplayType.font(13, .semibold),
-                                            color: ReplayPalette.ink, maxLines: 1)
+    private let brandLabel = ReplayTextView("Listening Replay", font: Typography.system(13, .semibold),
+                                            color: Theme.replayInk, maxLines: 1)
     private let titleLabel: ReplayTextView
     private let metaLabel: ReplayTextView
-    private let monthEmptyLabel = ReplayTextView("No monthly detail", font: ReplayType.font(12, .regular),
-                                                  color: ReplayPalette.tertiary, maxLines: 1, alignment: .right)
+    private let monthEmptyLabel = ReplayTextView("No monthly detail", font: Typography.system(12, .regular),
+                                                  color: Theme.replayTertiary, maxLines: 1, alignment: .right)
     private var yearButtons: [ReplayChipButton] = []
     private var monthButtons: [ReplayChipButton] = []
     private var isPartialPeriod = false
@@ -163,9 +163,9 @@ final class ReplayHeaderView: FlippedView {
 
     init(index: ReplayPeriodIndex, initialTitle: String) {
         self.index = index
-        titleLabel = ReplayTextView(initialTitle, font: ReplayType.digits(34, .semibold), color: ReplayPalette.ink,
+        titleLabel = ReplayTextView(initialTitle, font: Typography.digits(34, .semibold), color: Theme.replayInk,
                                     maxLines: 1, tracking: -0.8)
-        metaLabel = ReplayTextView("", font: ReplayType.font(12.5, .regular), color: ReplayPalette.secondary, maxLines: 1)
+        metaLabel = ReplayTextView("", font: Typography.system(12.5, .regular), color: Theme.textSecondary, maxLines: 1)
         super.init(frame: .zero)
         setAccessibilityElement(false)
         setAccessibilityRole(.group)
@@ -237,9 +237,9 @@ final class ReplayHeaderView: FlippedView {
         guard w > 10 else { return }
         let stacked = Self.stacksMonthRow(width: w, monthCount: monthButtons.count)
         let titleW = stacked ? min(w, max(220, w * 0.44)) : min(320, max(220, w * 0.34))
-        let fittedTitle = ReplayType.fitted(titleLabel.text, maxWidth: titleW, maxLines: 1,
+        let fittedTitle = Typography.fitted(titleLabel.text, maxWidth: titleW, maxLines: 1,
                                             maximum: 34, minimum: 20, weight: .semibold, tracking: -0.8)
-        titleLabel.font = ReplayType.digits(fittedTitle.pointSize, .semibold)
+        titleLabel.font = Typography.digits(fittedTitle.pointSize, .semibold)
         brandLabel.frame = CGRect(x: 0, y: 2, width: 180, height: 18)
         titleLabel.frame = CGRect(x: 0, y: 26, width: titleW, height: 42)
         let metaW = stacked ? w : max(120, min(w - titleW - 20, w * 0.6))
@@ -253,7 +253,7 @@ final class ReplayHeaderView: FlippedView {
         let yearStart = w - totalYearW
         for (i, button) in yearButtons.enumerated() {
             button.frame = CGRect(x: yearStart + CGFloat(i) * (yearW + yearGap), y: 0, width: yearW, height: yearH)
-            button.chipFont = ReplayType.digits(13, button.selected ? .semibold : .medium)
+            button.chipFont = Typography.digits(13, button.selected ? .semibold : .medium)
         }
 
         if !monthButtons.isEmpty {
@@ -267,7 +267,7 @@ final class ReplayHeaderView: FlippedView {
             let startX = stacked ? minX + max(0, (avail - total) / 2) : w - total
             for (i, button) in monthButtons.enumerated() {
                 button.frame = CGRect(x: startX + CGFloat(i) * cellW, y: rowY, width: cellW, height: monthH)
-                button.chipFont = ReplayType.digits(cellW < 34 ? 10 : 11.5, button.selected ? .semibold : .medium)
+                button.chipFont = Typography.digits(cellW < 34 ? 10 : 11.5, button.selected ? .semibold : .medium)
             }
             monthEmptyLabel.isHidden = true
         } else {
@@ -277,10 +277,10 @@ final class ReplayHeaderView: FlippedView {
 
     override func draw(_ dirtyRect: NSRect) {
         // Single rule closing the masthead.
-        ReplayDraw.rule(in: CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), color: ReplayPalette.rule)
+        ReplayDraw.rule(in: CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), color: Theme.hairline)
         if isPartialPeriod && monthButtons.isEmpty {
             let dot = CGRect(x: 0, y: metaLabel.frame.midY - 3, width: 6, height: 6)
-            ReplayPalette.iris.setFill()
+            Theme.raspberryDeep.setFill()
             NSBezierPath(ovalIn: dot).fill()
         }
     }
@@ -297,8 +297,8 @@ final class ReplayFooterView: FlippedView {
         playButton.setAccessibilityLabel(label)
         playButton.toolTip = label + " (Space)"
     }
-    private let captionLabel = ReplayTextView("", font: ReplayType.digits(12, .semibold), color: ReplayPalette.ink, maxLines: 1)
-    private let chapterLabel = ReplayTextView("", font: ReplayType.font(12, .regular), color: ReplayPalette.secondary, maxLines: 1)
+    private let captionLabel = ReplayTextView("", font: Typography.digits(12, .semibold), color: Theme.replayInk, maxLines: 1)
+    private let chapterLabel = ReplayTextView("", font: Typography.system(12, .regular), color: Theme.textSecondary, maxLines: 1)
     let backButton = ReplayActionButton(glyph: .chevronLeft, look: .circle, label: "Back")
     let nextButton = ReplayActionButton(glyph: .chevronRight, look: .filled, label: "Next")
     let restartButton = ReplayActionButton(glyph: .restart, look: .plain, label: "Restart")
@@ -313,7 +313,7 @@ final class ReplayFooterView: FlippedView {
         setAccessibilityElement(false)
         setAccessibilityRole(.group)
         playButton.isBordered = false
-        playButton.contentTintColor = ReplayPalette.ink
+        playButton.contentTintColor = Theme.replayInk
         showPlayback(false)
         for view in [playButton, progress, captionLabel, chapterLabel, backButton, nextButton, restartButton] as [NSView] {
             addSubview(view)
@@ -393,7 +393,7 @@ final class ReplayFooterView: FlippedView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        ReplayDraw.rule(in: CGRect(x: 0, y: 0, width: bounds.width, height: 1), color: ReplayPalette.rule)
+        ReplayDraw.rule(in: CGRect(x: 0, y: 0, width: bounds.width, height: 1), color: Theme.hairline)
     }
 }
 
@@ -428,8 +428,8 @@ final class ReplayChapterView: FlippedView {
     private(set) var timelineView: ReplayArtistTimelineView?
     private var recapPanel: ReplayRecapPanel?
     private var rightView: NSView?
-    private let footnoteView = ReplayTextView("Daily Tracks · excludes Apple radio", font: ReplayType.font(11.5, .regular),
-                                              color: ReplayPalette.tertiary, maxLines: 1)
+    private let footnoteView = ReplayTextView("Daily Tracks · excludes Apple radio", font: Typography.system(11.5, .regular),
+                                              color: Theme.replayTertiary, maxLines: 1)
     private var folioRuleY: CGFloat = 30
 
     private var revealTimer: Timer?
@@ -443,10 +443,10 @@ final class ReplayChapterView: FlippedView {
         self.total = total
         self.sourcePath = sourcePath
         folioView = ReplayTextView(String(format: "%02d", index + 1),
-                                   font: ReplayType.digits(14, .semibold), color: ReplayPalette.iris, maxLines: 1)
-        kickerView = ReplayTextView(chapter.kicker, font: ReplayType.font(13, .semibold),
-                                    color: ReplayPalette.ink, maxLines: 1)
-        titleView = ReplayTextView(chapter.title, font: ReplayType.font(38, .semibold), color: ReplayPalette.ink,
+                                   font: Typography.digits(14, .semibold), color: Theme.raspberryDeep, maxLines: 1)
+        kickerView = ReplayTextView(chapter.kicker, font: Typography.system(13, .semibold),
+                                    color: Theme.replayInk, maxLines: 1)
+        titleView = ReplayTextView(chapter.title, font: Typography.system(38, .semibold), color: Theme.replayInk,
                                    maxLines: 2, tracking: -0.6)
         super.init(frame: .zero)
         setAccessibilityRole(.group)
@@ -478,7 +478,7 @@ final class ReplayChapterView: FlippedView {
     private func buildBody() {
         switch chapter.body {
         case .overview(let overview):
-            let lede = ReplayTextView(chapter.lede, font: ReplayType.font(14, .regular), color: ReplayPalette.secondary,
+            let lede = ReplayTextView(chapter.lede, font: Typography.system(14, .regular), color: Theme.textSecondary,
                                       maxLines: 2, lineSpacing: 3)
             addSubview(lede); ledeView = lede
             let leadSong = story.period.songs.first?.name
@@ -503,7 +503,7 @@ final class ReplayChapterView: FlippedView {
             addSubview(art); artworkView = art; rightView = art
             setAccessibilityLabel("Chapter \(index + 1) of \(total): \(chapter.title). \(MetricSpeech.text(overview.metric)).")
         case .rhythm(let rhythm):
-            let lede = ReplayTextView(chapter.lede, font: ReplayType.font(14, .regular), color: ReplayPalette.secondary,
+            let lede = ReplayTextView(chapter.lede, font: Typography.system(14, .regular), color: Theme.textSecondary,
                                       maxLines: 2, lineSpacing: 3)
             addSubview(lede); ledeView = lede
             if let metric = rhythm.metric {
@@ -515,13 +515,13 @@ final class ReplayChapterView: FlippedView {
             let art = ReplayArtworkView(mode: .pulse(buckets: rhythm.buckets, isYear: rhythm.isYear))
             addSubview(art); artworkView = art; rightView = art
         case .artists(let ranking), .tracks(let ranking), .albums(let ranking):
-            let lede = ReplayTextView(chapter.lede, font: ReplayType.font(14, .regular), color: ReplayPalette.secondary,
+            let lede = ReplayTextView(chapter.lede, font: Typography.system(14, .regular), color: Theme.textSecondary,
                                       maxLines: 2, lineSpacing: 3)
             addSubview(lede); ledeView = lede
-            let label = ReplayTextView(ranking.spotlightLabel, font: ReplayType.font(12, .regular),
-                                       color: ReplayPalette.secondary, maxLines: 1)
+            let label = ReplayTextView(ranking.spotlightLabel, font: Typography.system(12, .regular),
+                                       color: Theme.textSecondary, maxLines: 1)
             addSubview(label); spotlightLabelView = label
-            let name = ReplayTextView(ranking.spotlightName, font: ReplayType.font(30, .semibold), color: ReplayPalette.ink,
+            let name = ReplayTextView(ranking.spotlightName, font: Typography.system(30, .semibold), color: Theme.replayInk,
                                       maxLines: 2, tracking: -0.4)
             addSubview(name); spotlightNameView = name
             if let metric = ranking.metric {
@@ -533,13 +533,13 @@ final class ReplayChapterView: FlippedView {
             let panel = ReplayRankPanel(ranking: ranking, kind: chapter.kind, sourcePath: sourcePath)
             addSubview(panel); rankPanel = panel; rightView = panel
         case .genres(let genres):
-            let lede = ReplayTextView(chapter.lede, font: ReplayType.font(14, .regular), color: ReplayPalette.secondary,
+            let lede = ReplayTextView(chapter.lede, font: Typography.system(14, .regular), color: Theme.textSecondary,
                                       maxLines: 2, lineSpacing: 3)
             addSubview(lede); ledeView = lede
-            let label = ReplayTextView(genres.spotlightLabel, font: ReplayType.font(12, .regular),
-                                       color: ReplayPalette.secondary, maxLines: 1)
+            let label = ReplayTextView(genres.spotlightLabel, font: Typography.system(12, .regular),
+                                       color: Theme.textSecondary, maxLines: 1)
             addSubview(label); spotlightLabelView = label
-            let name = ReplayTextView(genres.spotlightName, font: ReplayType.font(30, .semibold), color: ReplayPalette.ink,
+            let name = ReplayTextView(genres.spotlightName, font: Typography.system(30, .semibold), color: Theme.replayInk,
                                       maxLines: 2, tracking: -0.4)
             addSubview(name); spotlightNameView = name
             if let metric = genres.metric {
@@ -551,7 +551,7 @@ final class ReplayChapterView: FlippedView {
             let panel = ReplayGenrePanel(genres: genres)
             addSubview(panel); genrePanel = panel; rightView = panel
         case .calendar(let info):
-            let lede = ReplayTextView(chapter.lede, font: ReplayType.font(14, .regular), color: ReplayPalette.secondary,
+            let lede = ReplayTextView(chapter.lede, font: Typography.system(14, .regular), color: Theme.textSecondary,
                                       maxLines: 2, lineSpacing: 3)
             addSubview(lede); ledeView = lede
             let metric = ReplayMetricView(metric: info.metric, valueSize: 46)
@@ -563,7 +563,7 @@ final class ReplayChapterView: FlippedView {
             let panel = ReplayCalendarPanel(calendar: info.calendar, streakDays: streakDays, emptyMessage: info.emptyMessage)
             addSubview(panel); calendarPanel = panel; rightView = panel
         case .insights(let body):
-            let detail = ReplayTextView(chapter.lede, font: ReplayType.font(15, .regular), color: ReplayPalette.secondary,
+            let detail = ReplayTextView(chapter.lede, font: Typography.system(15, .regular), color: Theme.textSecondary,
                                         maxLines: 6, lineSpacing: 4)
             addSubview(detail); detailView = detail
             if let comparison = body.top.comparison, !comparison.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -575,7 +575,7 @@ final class ReplayChapterView: FlippedView {
             let panel = ReplayInsightsPanel(body: body)
             addSubview(panel); insightsPanel = panel; rightView = panel
         case .recap(let summary, let tiles):
-            let summaryView = ReplayTextView(summary, font: ReplayType.font(15, .regular), color: ReplayPalette.secondary,
+            let summaryView = ReplayTextView(summary, font: Typography.system(15, .regular), color: Theme.textSecondary,
                                              maxLines: 10, lineSpacing: 5)
             addSubview(summaryView); detailView = summaryView
             let panel = ReplayRecapPanel(tiles: Array(tiles.dropFirst()))
@@ -612,7 +612,7 @@ final class ReplayChapterView: FlippedView {
         let titleMax = isInsight ? min(displayBase, 34) : displayBase
         let titleMin: CGFloat = isInsight ? 22 : (w < 720 ? 24 : 26)
         let titleTracking: CGFloat = -0.6
-        let titleFont = ReplayType.fitted(chapter.title, maxWidth: leftW, maxLines: titleLines,
+        let titleFont = Typography.fitted(chapter.title, maxWidth: leftW, maxLines: titleLines,
                                           maximum: titleMax, minimum: titleMin, weight: .semibold, tracking: titleTracking)
         let titleLineH = ceil(titleFont.pointSize * 1.12)
         titleView.font = titleFont
@@ -658,7 +658,7 @@ final class ReplayChapterView: FlippedView {
             }
             if let name = spotlightNameView {
                 let maxSize: CGFloat = h >= 560 ? 22 : (h >= 470 ? 20 : 18)
-                let font = ReplayType.fitted(nameText, maxWidth: leftW, maxLines: 2,
+                let font = Typography.fitted(nameText, maxWidth: leftW, maxLines: 2,
                                              maximum: maxSize, minimum: 14, weight: .semibold, tracking: -0.2)
                 let lineH = ceil(font.pointSize * 1.15)
                 let height = ReplayTextView.measuredHeight(nameText, font: font, width: leftW,
@@ -780,12 +780,12 @@ final class ReplayChapterView: FlippedView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        ReplayPalette.paper.setFill()
+        Theme.canvas.setFill()
         bounds.fill()
         guard timelineView == nil else { return }
         let w = bounds.width
         let leftW = min(w >= 1000 ? 420 : 380, max(230, floor(w * 0.40)))
-        ReplayDraw.rule(in: CGRect(x: 0, y: folioRuleY, width: leftW, height: 1), color: ReplayPalette.rule)
+        ReplayDraw.rule(in: CGRect(x: 0, y: folioRuleY, width: leftW, height: 1), color: Theme.hairline)
     }
 
     // MARK: Reveal

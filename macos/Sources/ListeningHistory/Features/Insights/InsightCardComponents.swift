@@ -1,54 +1,6 @@
 import AppKit
 import QuartzCore
 
-/// Local dark music-red/graphite tokens for the editorial insight cards.
-enum InsightCardTone {
-    static let ink = InsightPalette.graphite
-    static let secondary = NSColor(hex: 0xB3B3B8)
-    static let tertiary = NSColor(hex: 0x9C9CA2)
-    static let hairline = NSColor(hex: 0x303034)
-    static let track = NSColor(hex: 0x2A2A2D)
-    static let tileFill = NSColor(hex: 0x28282B)
-    static let tileBorder = NSColor(hex: 0x303034)
-    static let accent = InsightPalette.violet
-    static let accentBright = NSColor(hex: 0xFF899C)
-    static let accentDeep = InsightPalette.violetDeep
-    static let accentSoft = InsightPalette.violetSoft
-    static let accentBorder = InsightPalette.violetBorder
-    static let positiveInk = NSColor(hex: 0x7FE0B0)
-    static let positiveFill = NSColor(hex: 0x17352B)
-    static let negativeInk = NSColor(hex: 0xFF9A8C)
-    static let negativeFill = NSColor(hex: 0x3A1F24)
-    static let neutralFill = NSColor(hex: 0x2C2C30)
-    static let mutedBar = NSColor(hex: 0x7E7E86)
-    static let softBar = NSColor(hex: 0xB34A5C)
-    static let apricot = InsightPalette.apricot
-    static let coral = InsightPalette.coral
-    static let rose = NSColor(hex: 0xF58EA8)
-    static let teal = NSColor(hex: 0x7FD8D0)
-    static let sage = NSColor(hex: 0xA7D8A0)
-
-    static let segmentPalette: [NSColor] = [
-        accentBright, apricot, teal, rose, sage, NSColor(hex: 0x9CC4FF), mutedBar,
-    ]
-
-    static func foreground(for direction: String?) -> NSColor {
-        switch InsightPresentationPayload.normalizedDirection(direction) {
-        case "up": return positiveInk
-        case "down": return negativeInk
-        default: return accentDeep
-        }
-    }
-
-    static func background(for direction: String?) -> NSColor {
-        switch InsightPresentationPayload.normalizedDirection(direction) {
-        case "up": return positiveFill
-        case "down": return negativeFill
-        default: return accentSoft
-        }
-    }
-}
-
 private func truncated(_ text: String, font: NSFont, color: NSColor) -> NSAttributedString {
     let style = NSMutableParagraphStyle()
     style.lineBreakMode = .byTruncatingTail
@@ -95,7 +47,7 @@ final class InsightDeltaPill: NSView {
         layer?.borderWidth = 1
 
         let isHero = style == .hero
-        let tint = InsightCardTone.foreground(for: direction)
+        let tint = Theme.insightForeground(for: direction)
         iconView.image = NSImage(systemSymbolName: arrowSymbol(for: self.direction), accessibilityDescription: nil)
         iconView.contentTintColor = tint
         iconView.symbolConfiguration = .init(pointSize: isHero ? 14 : 9.5, weight: .bold)
@@ -105,7 +57,7 @@ final class InsightDeltaPill: NSView {
         iconView.heightAnchor.constraint(equalToConstant: isHero ? 18 : 11).isActive = true
 
         valueLabel.stringValue = text
-        valueLabel.font = InsightType.digits(isHero ? 26 : 11, .bold)
+        valueLabel.font = Typography.digits(isHero ? 26 : 11, .bold)
         valueLabel.textColor = tint
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -162,8 +114,8 @@ final class InsightDeltaPill: NSView {
     }
 
     private func applyColors() {
-        setLayerBackground(InsightCardTone.background(for: direction))
-        setLayerBorder(InsightCardTone.foreground(for: direction).withAlphaComponent(0.35))
+        setLayerBackground(Theme.insightBackground(for: direction))
+        setLayerBorder(Theme.insightForeground(for: direction).withAlphaComponent(0.35))
     }
 }
 
@@ -177,23 +129,23 @@ final class InsightStatHeroView: NSView {
     init(value: String, label: String, caption: String?) {
         super.init(frame: .zero)
         valueLabel.stringValue = value
-        valueLabel.font = InsightType.digits(27, .bold)
-        valueLabel.textColor = InsightCardTone.ink
+        valueLabel.font = Typography.digits(27, .bold)
+        valueLabel.textColor = Theme.textPrimary
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.maximumNumberOfLines = 1
         valueLabel.setContentHuggingPriority(.required, for: .horizontal)
         valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         captionLabel.stringValue = label
-        captionLabel.font = InsightType.system(11.5, .medium)
-        captionLabel.textColor = InsightCardTone.secondary
+        captionLabel.font = Typography.system(11.5, .medium)
+        captionLabel.textColor = Theme.insightSecondary
         captionLabel.maximumNumberOfLines = 2
         captionLabel.lineBreakMode = .byWordWrapping
         captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         detailLabel.stringValue = caption ?? ""
-        detailLabel.font = InsightType.system(11, .regular)
-        detailLabel.textColor = InsightCardTone.tertiary
+        detailLabel.font = Typography.system(11, .regular)
+        detailLabel.textColor = Theme.insightTertiary
         detailLabel.maximumNumberOfLines = 2
         detailLabel.lineBreakMode = .byWordWrapping
         detailLabel.isHidden = (caption ?? "").isEmpty
@@ -233,24 +185,24 @@ final class InsightMetricTile: NSView {
         self.metric = metric
         let captionText = metric.caption ?? ""
         let deltaText = metric.deltaText ?? ""
-        let tint = InsightCardTone.foreground(for: metric.direction)
+        let tint = Theme.insightForeground(for: metric.direction)
         let sub = NSMutableAttributedString()
         if !deltaText.isEmpty {
             let arrow = metric.direction == "up" ? "▲ " : (metric.direction == "down" ? "▼ " : "• ")
             sub.append(NSAttributedString(string: "\(arrow)\(deltaText)", attributes: [
-                .font: InsightType.digits(10, .semibold),
+                .font: Typography.digits(10, .semibold),
                 .foregroundColor: tint,
             ]))
             if !captionText.isEmpty {
                 sub.append(NSAttributedString(string: "  \(captionText)", attributes: [
-                    .font: InsightType.system(10.5, .regular),
-                    .foregroundColor: InsightCardTone.secondary,
+                    .font: Typography.system(10.5, .regular),
+                    .foregroundColor: Theme.insightSecondary,
                 ]))
             }
         } else if !captionText.isEmpty {
             sub.append(NSAttributedString(string: captionText, attributes: [
-                .font: InsightType.system(10.5, .regular),
-                .foregroundColor: InsightCardTone.secondary,
+                .font: Typography.system(10.5, .regular),
+                .foregroundColor: Theme.insightSecondary,
             ]))
         }
 
@@ -258,15 +210,15 @@ final class InsightMetricTile: NSView {
             caption: metric.label ?? "",
             value: metric.value ?? "",
             cornerRadius: 10,
-            backgroundColor: InsightCardTone.tileFill,
-            borderColor: InsightCardTone.tileBorder,
-            captionColor: InsightCardTone.tertiary,
-            valueColor: InsightCardTone.ink,
-            detailColor: InsightCardTone.secondary,
-            captionFont: InsightType.system(9, .semibold),
+            backgroundColor: Theme.surfaceRaised,
+            borderColor: Theme.borderSubtle,
+            captionColor: Theme.insightTertiary,
+            valueColor: Theme.textPrimary,
+            detailColor: Theme.insightSecondary,
+            captionFont: Typography.system(9, .semibold),
             captionKern: 0.55,
-            valueFont: InsightType.digits(17.5, .semibold),
-            detailFont: InsightType.system(10.5, .regular),
+            valueFont: Typography.digits(17.5, .semibold),
+            detailFont: Typography.system(10.5, .regular),
             insets: NSEdgeInsets(top: 9, left: 10, bottom: 9, right: 10),
             labelSpacing: 2
         )
@@ -313,7 +265,7 @@ final class InsightBarRowView: NSView {
         self.detail = detail
         self.fraction = min(1, max(0, fraction))
         self.emphasis = emphasis
-        self.barColor = barColor ?? (emphasis ? InsightCardTone.accentBright : InsightCardTone.softBar)
+        self.barColor = barColor ?? (emphasis ? Theme.raspberryDeep : Theme.softBar)
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
@@ -332,18 +284,18 @@ final class InsightBarRowView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let w = bounds.width
         guard w > 4 else { return }
-        let valueFont = InsightType.digits(12, .semibold)
-        let valueAttr = rightAligned(valueText, font: valueFont, color: InsightCardTone.ink)
+        let valueFont = Typography.digits(12, .semibold)
+        let valueAttr = rightAligned(valueText, font: valueFont, color: Theme.textPrimary)
         let valueW = min(w * 0.4, ceil(valueAttr.size().width) + 2)
         drawText(valueAttr, in: NSRect(x: w - valueW, y: 0, width: valueW, height: 16))
-        let titleFont = InsightType.system(12, emphasis ? .semibold : .medium)
-        let titleAttr = truncated(title, font: titleFont, color: emphasis ? InsightCardTone.ink : InsightCardTone.secondary)
+        let titleFont = Typography.system(12, emphasis ? .semibold : .medium)
+        let titleAttr = truncated(title, font: titleFont, color: emphasis ? Theme.textPrimary : Theme.insightSecondary)
         drawText(titleAttr, in: NSRect(x: 0, y: 0, width: max(0, w - valueW - 8), height: 16))
 
         let trackRect = NSRect(x: 0, y: 19, width: w, height: 8)
-        AppBarView.draw(in: trackRect, fraction: CGFloat(fraction), barColor: barColor, trackColor: InsightCardTone.track)
+        AppBarView.draw(in: trackRect, fraction: CGFloat(fraction), barColor: barColor, trackColor: Theme.surfaceSubtle)
         if let detail, !detail.isEmpty {
-            let detailAttr = truncated(detail, font: InsightType.system(10.5, .regular), color: InsightCardTone.tertiary)
+            let detailAttr = truncated(detail, font: Typography.system(10.5, .regular), color: Theme.insightTertiary)
             drawText(detailAttr, in: NSRect(x: 0, y: 31, width: w, height: 12))
         }
     }
@@ -364,7 +316,7 @@ final class InsightComparisonBarsView: NSStackView {
                 valueText: current.valueText ?? "",
                 fraction: (current.value ?? 0) / maxValue,
                 emphasis: true,
-                barColor: InsightCardTone.accentBright
+                barColor: Theme.raspberryDeep
             )
             addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
@@ -375,7 +327,7 @@ final class InsightComparisonBarsView: NSStackView {
                 valueText: prior.valueText ?? "",
                 fraction: (prior.value ?? 0) / maxValue,
                 emphasis: false,
-                barColor: InsightCardTone.mutedBar
+                barColor: Theme.mutedBar
             )
             addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
@@ -428,15 +380,15 @@ final class InsightSegmentedBarView: NSView {
             guard fraction > 0 else { continue }
             let color: NSColor
             if let tone = segment.tone?.lowercased(), tone == "weekend" {
-                color = InsightCardTone.apricot
+                color = Theme.apricot
             } else if segments.count >= 3 && segment.label == "Everyone else" {
-                color = InsightCardTone.mutedBar
+                color = Theme.mutedBar
             } else if segments.count <= 2 && segment.emphasis == true {
-                color = InsightCardTone.accentBright
+                color = Theme.raspberryDeep
             } else if segments.count == 2 && (segment.emphasis != true) {
-                color = InsightCardTone.mutedBar
+                color = Theme.mutedBar
             } else {
-                color = InsightCardTone.segmentPalette[index % InsightCardTone.segmentPalette.count]
+                color = Theme.insightSegmentPalette[index % Theme.insightSegmentPalette.count]
             }
             built.append((min(1, fraction / total), color))
         }
@@ -454,7 +406,7 @@ final class InsightSegmentedBarView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let trackPath = NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7)
-        InsightCardTone.track.setFill()
+        Theme.surfaceSubtle.setFill()
         trackPath.fill()
         guard !fractions.isEmpty, bounds.width > 4 else { return }
         NSGraphicsContext.saveGraphicsState()
@@ -510,14 +462,14 @@ final class InsightLegendRowView: NSView {
         let dotSize: CGFloat = 8
         color.setFill()
         NSBezierPath(ovalIn: NSRect(x: 1, y: 5, width: dotSize, height: dotSize)).fill()
-        let valueFont = InsightType.digits(11.5, .semibold)
-        let valueAttr = rightAligned(valueText, font: valueFont, color: InsightCardTone.ink)
+        let valueFont = Typography.digits(11.5, .semibold)
+        let valueAttr = rightAligned(valueText, font: valueFont, color: Theme.textPrimary)
         let valueW = min(w * 0.35, ceil(valueAttr.size().width) + 2)
         drawText(valueAttr, in: NSRect(x: w - valueW, y: 1, width: valueW, height: 15))
-        let labelAttr = truncated(label, font: InsightType.system(11.5, emphasized ? .semibold : .medium), color: emphasized ? InsightCardTone.ink : InsightCardTone.secondary)
+        let labelAttr = truncated(label, font: Typography.system(11.5, emphasized ? .semibold : .medium), color: emphasized ? Theme.textPrimary : Theme.insightSecondary)
         drawText(labelAttr, in: NSRect(x: 16, y: 1, width: max(0, w - 16 - valueW - 8), height: 15))
         if let detail, !detail.isEmpty {
-            let detailAttr = truncated(detail, font: InsightType.system(10, .regular), color: InsightCardTone.tertiary)
+            let detailAttr = truncated(detail, font: Typography.system(10, .regular), color: Theme.insightTertiary)
             drawText(detailAttr, in: NSRect(x: 16, y: 16, width: max(0, w - 16), height: 12))
         }
     }
@@ -537,13 +489,13 @@ final class InsightShareView: NSView {
         for (index, segment) in segments.enumerated() {
             let color: NSColor
             if segments.count >= 3 && segment.label == "Everyone else" {
-                color = InsightCardTone.mutedBar
+                color = Theme.mutedBar
             } else if segments.count <= 2 && segment.emphasis == true {
-                color = InsightCardTone.accentBright
+                color = Theme.raspberryDeep
             } else if segments.count == 2 && segment.emphasis != true {
-                color = InsightCardTone.mutedBar
+                color = Theme.mutedBar
             } else {
-                color = InsightCardTone.segmentPalette[index % InsightCardTone.segmentPalette.count]
+                color = Theme.insightSegmentPalette[index % Theme.insightSegmentPalette.count]
             }
             let row = InsightLegendRowView(
                 label: segment.label ?? "",
@@ -605,7 +557,7 @@ final class InsightDayStripView: NSView {
         let barHeight: CGFloat = 64
         let labelY: CGFloat = 85
         let showValues = colWidth >= 30
-        let valueFont = InsightType.digits(9, .medium)
+        let valueFont = Typography.digits(9, .medium)
         for (index, day) in days.enumerated() {
             let centerX = CGFloat(index) * colWidth + colWidth * 0.5
             let x = centerX - barWidth * 0.5
@@ -614,11 +566,11 @@ final class InsightDayStripView: NSView {
             let emphasized = (day.emphasis ?? false) || isWeekend
             let fillColor: NSColor
             if isWeekend {
-                fillColor = InsightCardTone.apricot
+                fillColor = Theme.apricot
             } else if revealed(day) {
-                fillColor = InsightCardTone.accentBright
+                fillColor = Theme.raspberryDeep
             } else {
-                fillColor = InsightCardTone.softBar
+                fillColor = Theme.softBar
             }
             if showValues || day.emphasis == true {
                 let valueText = day.valueText ?? ""
@@ -628,14 +580,14 @@ final class InsightDayStripView: NSView {
                     style.lineBreakMode = .byTruncatingTail
                     let centered = NSAttributedString(string: valueText, attributes: [
                         .font: valueFont,
-                        .foregroundColor: emphasized ? InsightCardTone.ink : InsightCardTone.tertiary,
+                        .foregroundColor: emphasized ? Theme.textPrimary : Theme.insightTertiary,
                         .paragraphStyle: style,
                     ])
                     drawText(centered, in: NSRect(x: centerX - colWidth * 0.5, y: valueY, width: colWidth, height: 12))
                 }
             }
             let trackRect = NSRect(x: x, y: barTop, width: barWidth, height: barHeight)
-            InsightCardTone.track.setFill()
+            Theme.surfaceSubtle.setFill()
             NSBezierPath(roundedRect: trackRect, xRadius: barWidth * 0.35, yRadius: barWidth * 0.35).fill()
             if fraction > 0 {
                 let fillHeight = max(3, barHeight * CGFloat(fraction))
@@ -647,8 +599,8 @@ final class InsightDayStripView: NSView {
             labelStyle.alignment = .center
             labelStyle.lineBreakMode = .byTruncatingTail
             let labelAttr = NSAttributedString(string: day.label ?? "", attributes: [
-                .font: InsightType.system(count > 10 ? 9 : 10, emphasized ? .semibold : .medium),
-                .foregroundColor: emphasized ? InsightCardTone.ink : InsightCardTone.tertiary,
+                .font: Typography.system(count > 10 ? 9 : 10, emphasized ? .semibold : .medium),
+                .foregroundColor: emphasized ? Theme.textPrimary : Theme.insightTertiary,
                 .paragraphStyle: labelStyle,
             ])
             drawText(labelAttr, in: NSRect(x: centerX - colWidth * 0.5, y: labelY, width: colWidth, height: 14))
@@ -684,18 +636,18 @@ final class InsightMovementRowView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let w = bounds.width
         let transition = "\(row.fromText ?? "")  →  \(row.toText ?? "")"
-        let transitionFont = InsightType.digits(12, .semibold)
-        let transitionColor = InsightCardTone.foreground(for: row.direction)
+        let transitionFont = Typography.digits(12, .semibold)
+        let transitionColor = Theme.insightForeground(for: row.direction)
         let transitionAttr = rightAligned(transition, font: transitionFont, color: transitionColor)
         let transitionW = min(w * 0.4, ceil(transitionAttr.size().width) + 4)
         drawText(transitionAttr, in: NSRect(x: w - transitionW, y: 1, width: transitionW, height: 16))
         drawText(
-            truncated(row.label ?? "", font: InsightType.system(12.5, .semibold), color: InsightCardTone.ink),
+            truncated(row.label ?? "", font: Typography.system(12.5, .semibold), color: Theme.textPrimary),
             in: NSRect(x: 0, y: 1, width: max(0, w - transitionW - 8), height: 16)
         )
         if let detail = row.detail, !detail.isEmpty {
             drawText(
-                truncated(detail, font: InsightType.system(10.5, .regular), color: InsightCardTone.tertiary),
+                truncated(detail, font: Typography.system(10.5, .regular), color: Theme.insightTertiary),
                 in: NSRect(x: 0, y: 20, width: w, height: 12)
             )
         }
@@ -803,11 +755,11 @@ final class InsightArtistMoverRowView: NSView {
 
     private var statusColor: NSColor {
         switch mover.status ?? "steady" {
-        case "up": return InsightCardTone.positiveInk
-        case "down", "dropped": return InsightCardTone.negativeInk
-        case "new": return InsightCardTone.apricot
-        case "top": return InsightCardTone.accentDeep
-        default: return InsightCardTone.secondary
+        case "up": return Theme.positiveInk
+        case "down", "dropped": return Theme.negativeInk
+        case "new": return Theme.apricot
+        case "top": return Theme.raspberryDeep
+        default: return Theme.insightSecondary
         }
     }
 
@@ -826,20 +778,20 @@ final class InsightArtistMoverRowView: NSView {
         let w = bounds.width
         guard w > 8 else { return }
         let rightText = topRightText
-        let rightFont = InsightType.digits(11, .semibold)
+        let rightFont = Typography.digits(11, .semibold)
         let rightAttr = rightAligned(rightText, font: rightFont, color: statusColor)
         let rightW = min(w * 0.42, ceil(rightAttr.size().width) + 4)
         drawText(rightAttr, in: NSRect(x: w - rightW, y: 1, width: rightW, height: 15))
         let clickable = onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil
-        let nameColor = isHovered && clickable ? InsightCardTone.accentDeep : InsightCardTone.ink
+        let nameColor = isHovered && clickable ? Theme.raspberryDeep : Theme.textPrimary
         let nameMaxW = max(0, w - rightW - (clickable ? 20 : 8))
-        let nameAttr = truncated(mover.name ?? "", font: InsightType.system(12.5, .semibold), color: nameColor)
+        let nameAttr = truncated(mover.name ?? "", font: Typography.system(12.5, .semibold), color: nameColor)
         drawText(nameAttr, in: NSRect(x: 0, y: 1, width: nameMaxW, height: 16))
         if clickable,
            let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
                .withSymbolConfiguration(
                    NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-                       .applying(.init(paletteColors: [isHovered ? InsightCardTone.accentDeep : InsightCardTone.tertiary]))
+                       .applying(.init(paletteColors: [isHovered ? Theme.raspberryDeep : Theme.insightTertiary]))
                ) {
             let chevronX = min(nameMaxW + 3, ceil(nameAttr.size().width) + 4)
             chevron.draw(in: NSRect(x: chevronX, y: 4, width: 9, height: 10))
@@ -851,35 +803,35 @@ final class InsightArtistMoverRowView: NSView {
         let barX: CGFloat = 0
         let barW = w
         if mover.priorShare != nil {
-            InsightCardTone.track.setFill()
+            Theme.surfaceSubtle.setFill()
             NSBezierPath(roundedRect: NSRect(x: barX, y: 22, width: barW, height: 5), xRadius: 2.5, yRadius: 2.5).fill()
             if priorFrac > 0 {
-                InsightCardTone.mutedBar.setFill()
+                Theme.mutedBar.setFill()
                 NSBezierPath(roundedRect: NSRect(x: barX, y: 22, width: min(barW, max(4, barW * CGFloat(priorFrac))), height: 5), xRadius: 2.5, yRadius: 2.5).fill()
             }
         }
         if mover.currentShare != nil {
-            InsightCardTone.track.setFill()
+            Theme.surfaceSubtle.setFill()
             NSBezierPath(roundedRect: NSRect(x: barX, y: 29, width: barW, height: 7), xRadius: 3.5, yRadius: 3.5).fill()
             if currentFrac > 0 {
                 let fillColor: NSColor
                 switch mover.status ?? "steady" {
-                case "up", "new", "top": fillColor = InsightCardTone.accentBright
-                case "down": fillColor = InsightCardTone.coral
-                default: fillColor = InsightCardTone.softBar
+                case "up", "new", "top": fillColor = Theme.raspberryDeep
+                case "down": fillColor = Theme.coral
+                default: fillColor = Theme.softBar
                 }
                 fillColor.setFill()
                 NSBezierPath(roundedRect: NSRect(x: barX, y: 29, width: min(barW, max(4, barW * CGFloat(currentFrac))), height: 7), xRadius: 3.5, yRadius: 3.5).fill()
             }
         }
 
-        let shareAttr = rightAligned(mover.shareText ?? "", font: InsightType.digits(10.5, .medium), color: InsightCardTone.secondary)
+        let shareAttr = rightAligned(mover.shareText ?? "", font: Typography.digits(10.5, .medium), color: Theme.insightSecondary)
         let shareW = min(w * 0.38, ceil(shareAttr.size().width) + 4)
         drawText(shareAttr, in: NSRect(x: w - shareW, y: 40, width: shareW, height: 13))
         var leftBits: [String] = []
         if let rankText = mover.rankText, !rankText.isEmpty { leftBits.append(rankText) }
         if let timeText = mover.timeText, !timeText.isEmpty { leftBits.append(timeText) }
-        let leftAttr = truncated(leftBits.joined(separator: "  ·  "), font: InsightType.system(10.5, .regular), color: InsightCardTone.tertiary)
+        let leftAttr = truncated(leftBits.joined(separator: "  ·  "), font: Typography.system(10.5, .regular), color: Theme.insightTertiary)
         drawText(leftAttr, in: NSRect(x: 0, y: 40, width: max(0, w - shareW - 8), height: 13))
     }
 }
@@ -906,17 +858,17 @@ final class InsightArtistComparisonView: NSView {
         super.init(frame: .zero)
         let header = NSTextField(labelWithString: "COMPARE ARTISTS")
         header.attributedStringValue = NSAttributedString(string: "COMPARE ARTISTS", attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightCardTone.accentDeep,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.raspberryDeep,
             .kern: 0.85,
         ])
         let title = NSTextField(labelWithString: comparison.title ?? "Artist comparison")
-        title.font = InsightType.system(13.5, .semibold)
-        title.textColor = InsightCardTone.ink
+        title.font = Typography.system(13.5, .semibold)
+        title.textColor = Theme.textPrimary
         title.lineBreakMode = .byTruncatingTail
         let subtitle = NSTextField(labelWithString: comparison.subtitle ?? "")
-        subtitle.font = InsightType.system(11, .regular)
-        subtitle.textColor = InsightCardTone.tertiary
+        subtitle.font = Typography.system(11, .regular)
+        subtitle.textColor = Theme.insightTertiary
         subtitle.lineBreakMode = .byTruncatingTail
         subtitle.maximumNumberOfLines = 1
         subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -990,8 +942,8 @@ final class InsightSectionLabel: NSTextField {
         backgroundColor = .clear
         focusRingType = .none
         attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightCardTone.tertiary,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.insightTertiary,
             .kern: 0.85,
         ])
         setContentHuggingPriority(.required, for: .horizontal)
@@ -1011,8 +963,8 @@ final class InsightDriverRow: NSView {
         bullet.wantsLayer = true
         bullet.layer?.cornerRadius = 2.5
         bullet.translatesAutoresizingMaskIntoConstraints = false
-        label.font = InsightType.system(12.5, .regular)
-        label.textColor = InsightCardTone.secondary
+        label.font = Typography.system(12.5, .regular)
+        label.textColor = Theme.insightSecondary
         label.maximumNumberOfLines = 0
         label.lineBreakMode = .byWordWrapping
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1034,7 +986,7 @@ final class InsightDriverRow: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func refreshAppearance() {
-        bullet.layer?.backgroundColor = resolvedCGColor(InsightCardTone.accentBright)
+        bullet.layer?.backgroundColor = resolvedCGColor(Theme.raspberryDeep)
     }
 }
 
@@ -1054,7 +1006,7 @@ final class InsightDisclosureButton: NSButton {
         imagePosition = .imageTrailing
         imageScaling = .scaleProportionallyDown
         symbolConfiguration = .init(pointSize: 9, weight: .semibold)
-        contentTintColor = InsightCardTone.accentDeep
+        contentTintColor = Theme.raspberryDeep
         target = self
         applyTitle()
     }
@@ -1064,8 +1016,8 @@ final class InsightDisclosureButton: NSButton {
     private func applyTitle() {
         let titleText = isExpanded ? "Hide derivation" : "How this is derived"
         attributedTitle = NSAttributedString(string: titleText, attributes: [
-            .font: InsightType.system(11.5, .medium),
-            .foregroundColor: InsightCardTone.accentDeep,
+            .font: Typography.system(11.5, .medium),
+            .foregroundColor: Theme.raspberryDeep,
         ])
         image = NSImage(systemSymbolName: isExpanded ? "chevron.up" : "chevron.down", accessibilityDescription: nil)
         setAccessibilityLabel(titleText)

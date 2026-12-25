@@ -3,7 +3,7 @@ import QuartzCore
 
 // MARK: - Detail
 
-final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableViewDelegate {
+final class SongDetailView: AppSurfaceView, NSTableViewDataSource, NSTableViewDelegate {
     let cover = AlbumArtView(cornerStyle: .rounded(radius: 8))
     var covers: CoverLibrary?
     let titleLabel = NSTextField(labelWithString: "")
@@ -73,16 +73,16 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     private let highlightsRow = NSStackView()
     private let peakChip = InsightBadgeLabel(
         text: "",
-        textColor: InsightPalette.violetDeep,
-        background: ExplorerTone.peakPill,
-        font: InsightType.system(10.5, .semibold),
+        textColor: Theme.raspberryDeep,
+        background: Theme.raspberryTint,
+        font: Typography.system(10.5, .semibold),
         horizontalInset: 8, verticalInset: 3
     )
     private let firstHeardChip = InsightBadgeLabel(
         text: "",
-        textColor: ExplorerTone.secondaryInk,
-        background: ExplorerTone.neutralPill,
-        font: InsightType.system(10.5, .medium),
+        textColor: Theme.secondaryInk,
+        background: Theme.borderSubtle,
+        font: Typography.system(10.5, .medium),
         horizontalInset: 8, verticalInset: 3
     )
     private let tableHeaderRow = NSView()
@@ -94,13 +94,13 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         super.init(frame: frameRect)
         // Border-light tonal inset (no nested outer box border).
         cornerRadius = 14
-        fillColor = ExplorerTone.detailSurface
+        fillColor = Theme.surfaceSubtle
         borderColor = .clear
         borderWidth = 0
         shadowOpacity = 0
 
-        titleLabel.font = InsightType.system(19, .bold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.font = Typography.system(19, .bold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.usesSingleLineMode = false
         titleLabel.cell?.wraps = true
         titleLabel.cell?.isScrollable = false
@@ -109,8 +109,8 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        artistLabel.font = InsightType.system(13, .medium)
-        artistLabel.textColor = ExplorerTone.secondaryInk
+        artistLabel.font = Typography.system(13, .medium)
+        artistLabel.textColor = Theme.secondaryInk
         artistLabel.lineBreakMode = .byTruncatingTail
         artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -137,8 +137,8 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         patternsHeadingLabel.isHidden = true
         patternsHeadingLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        summaryLabel.font = InsightType.digits(12, .semibold)
-        summaryLabel.textColor = InsightPalette.violetDeep
+        summaryLabel.font = Typography.digits(12, .semibold)
+        summaryLabel.textColor = Theme.raspberryDeep
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -149,8 +149,8 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         highlightsRow.addArrangedSubview(firstHeardChip)
 
         monthsTitleLabel.attributedStringValue = NSAttributedString(string: "MONTH BY MONTH", attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: ExplorerTone.mutedInk,
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.mutedInk,
             .kern: 0.75
         ])
 
@@ -203,7 +203,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         let patternsLabel = NSButton(title: "Listening patterns", target: behaviorDisclosure,
                                      action: #selector(NSButton.performClick(_:)))
         patternsLabel.isBordered = false
-        patternsLabel.font = InsightType.system(12, .medium)
+        patternsLabel.font = Typography.system(12, .medium)
         patternsLabel.setAccessibilityElement(false)
         patternsRow.spacing = 4
         patternsRow.addArrangedSubview(behaviorDisclosure)
@@ -214,15 +214,15 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         headerStack.addArrangedSubview(behaviorSection)
         behaviorSection.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
 
-        behaviorSummaryLabel.font = InsightType.digits(11.5, .semibold)
-        behaviorSummaryLabel.textColor = InsightPalette.graphite
+        behaviorSummaryLabel.font = Typography.digits(11.5, .semibold)
+        behaviorSummaryLabel.textColor = Theme.textPrimary
         behaviorSummaryLabel.lineBreakMode = .byTruncatingTail
         behaviorSummaryLabel.maximumNumberOfLines = 1
         behaviorSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
         behaviorSummaryLabel.setAccessibilityLabel("Song behavior summary")
 
-        behaviorCaptionLabel.font = InsightType.system(10, .regular)
-        behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
+        behaviorCaptionLabel.font = Typography.system(10, .regular)
+        behaviorCaptionLabel.textColor = Theme.mutedInk
         behaviorCaptionLabel.lineBreakMode = .byTruncatingTail
         behaviorCaptionLabel.maximumNumberOfLines = 1
         behaviorCaptionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -265,14 +265,14 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         // Custom aligned column header strip matching row alignments exactly.
         buildTableHeader()
 
-        placeholderLabel.font = InsightType.system(12.5, .regular)
-        placeholderLabel.textColor = ExplorerTone.secondaryInk
+        placeholderLabel.font = Typography.system(12.5, .regular)
+        placeholderLabel.textColor = Theme.secondaryInk
         placeholderLabel.alignment = .center
         placeholderLabel.maximumNumberOfLines = 0
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        monthsEmptyLabel.font = InsightType.system(12.5, .regular)
-        monthsEmptyLabel.textColor = ExplorerTone.secondaryInk
+        monthsEmptyLabel.font = Typography.system(12.5, .regular)
+        monthsEmptyLabel.textColor = Theme.secondaryInk
         monthsEmptyLabel.maximumNumberOfLines = 0
         monthsEmptyLabel.isHidden = true
         monthsEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -382,15 +382,15 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             singleMonthTrailingConstraint?.constant = 0
         } else {
             cornerRadius = 14
-            fillColor = ExplorerTone.detailSurface
+            fillColor = Theme.surfaceSubtle
             borderColor = .clear
             borderWidth = 0
             shadowOpacity = 0
             coverSizeConstraint?.constant = 46
-            titleLabel.font = InsightType.system(19, .bold)
-            titleLabel.textColor = InsightPalette.graphite
-            summaryLabel.font = InsightType.digits(12, .semibold)
-            summaryLabel.textColor = InsightPalette.violetDeep
+            titleLabel.font = Typography.system(19, .bold)
+            titleLabel.textColor = Theme.textPrimary
+            summaryLabel.font = Typography.digits(12, .semibold)
+            summaryLabel.textColor = Theme.raspberryDeep
             headerLeadingConstraint?.constant = 18
             headerTrailingConstraint?.constant = -18
             headerTopConstraint?.constant = 16
@@ -413,8 +413,8 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             let style = NSMutableParagraphStyle()
             style.alignment = alignment
             label.attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [
-                .font: InsightType.system(9.5, .semibold),
-                .foregroundColor: ExplorerTone.mutedInk,
+                .font: Typography.system(9.5, .semibold),
+                .foregroundColor: Theme.mutedInk,
                 .kern: 0.55,
                 .paragraphStyle: style
             ])
@@ -460,7 +460,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
 
     override func refreshAppearance() {
         super.refreshAppearance()
-        tableHeaderLine.layer?.backgroundColor = resolvedCGColor(ExplorerTone.hairline.withAlphaComponent(0.75))
+        tableHeaderLine.layer?.backgroundColor = resolvedCGColor(Theme.divider.withAlphaComponent(0.75))
     }
 
     private func configureMonthsTable() {
@@ -530,7 +530,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         titleLabel.toolTip = song.title
         let artist = song.displayArtist ?? "Artist not listed"
         artistLabel.stringValue = artist
-        artistLabel.textColor = song.displayArtist == nil ? ExplorerTone.mutedInk : ExplorerTone.secondaryInk
+        artistLabel.textColor = song.displayArtist == nil ? Theme.mutedInk : Theme.secondaryInk
         let showArtistLink = isFlatEditorial && onOpenArtist != nil && song.displayArtist != nil
         artistLabel.isHidden = showArtistLink
         artistButton.isHidden = !showArtistLink
@@ -621,10 +621,10 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         let text: String
         if cell.hasData {
             text = "\(monthLabel) · \(cell.plays) plays · \(cell.skips) skips · \(cell.replays) repeats · \(time)"
-            behaviorCaptionLabel.textColor = ExplorerTone.secondaryInk
+            behaviorCaptionLabel.textColor = Theme.secondaryInk
         } else {
             text = "\(monthLabel) · no listening recorded"
-            behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
+            behaviorCaptionLabel.textColor = Theme.mutedInk
         }
         behaviorCaptionLabel.stringValue = text
         behaviorCaptionLabel.toolTip = nil
@@ -639,7 +639,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         behaviorHeatmap = nil
         behaviorSummaryText = ""
         behaviorSummaryLabel.stringValue = text
-        behaviorSummaryLabel.textColor = ExplorerTone.mutedInk
+        behaviorSummaryLabel.textColor = Theme.mutedInk
         behaviorSummaryLabel.toolTip = text
         behaviorModeControl.isHidden = true
         behaviorHeatmapView.update(heatmap: nil, mode: behaviorMode)
@@ -709,7 +709,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         let summaryText = parts.joined(separator: " · ")
         behaviorSummaryText = summaryText
         behaviorSummaryLabel.stringValue = summaryText
-        behaviorSummaryLabel.textColor = InsightPalette.graphite
+        behaviorSummaryLabel.textColor = Theme.textPrimary
         let tooltip = [
             "Plays, skips and repeat plays come from Daily Tracks counters (plays + skips = attempts; skip rate = skips / attempts).",
             "Repeat plays = same-day plays beyond the first per song-day.",
@@ -740,14 +740,14 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             let truncation = heatmap.truncatedYears ? " · showing most recent \(rows) years" : ""
             let skipNote = hasSkips && behaviorMode == .plays ? " · Dot = skips" : ""
             behaviorLegendText = "Monthly \(modeName) · Dim = no data\(skipNote)\(truncation)"
-            behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
+            behaviorCaptionLabel.textColor = Theme.mutedInk
             behaviorCaptionLabel.stringValue = behaviorLegendText
             behaviorCaptionLabel.toolTip = nil
         } else {
             behaviorHeightConstraint?.constant = 0
             behaviorHeatmapView.update(heatmap: nil, mode: behaviorMode)
             behaviorLegendText = "Not enough monthly data for a heatmap."
-            behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
+            behaviorCaptionLabel.textColor = Theme.mutedInk
             behaviorCaptionLabel.stringValue = behaviorLegendText
             behaviorCaptionLabel.toolTip = nil
         }

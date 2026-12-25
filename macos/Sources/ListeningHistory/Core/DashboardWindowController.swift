@@ -711,7 +711,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             genreNoteBox.setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
         }
         if replayHost?.layer != nil {
-            replayHost?.setLayerBackground(InsightPalette.ink)
+            replayHost?.setLayerBackground(Theme.ink)
         }
         rangeControl.refreshAppearance()
         navigation.refreshAppearance()

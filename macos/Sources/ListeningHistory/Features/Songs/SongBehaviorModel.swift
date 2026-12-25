@@ -1,11 +1,6 @@
 import AppKit
 import Foundation
 
-private enum BehaviorTone {
-    static let mutedInk = InsightPalette.mutedInk
-    static let secondaryInk = InsightPalette.secondaryInk
-}
-
 // MARK: - Sibling song_behavior.json handoff
 
 /// Per-song playback behavior at `analysis/local/song_behavior.json` beside
@@ -516,12 +511,12 @@ final class SongBehaviorHeatmapView: NSView {
         super.draw(dirtyRect)
         guard let heatmap, !heatmap.years.isEmpty else { return }
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: InsightType.digits(11, .medium),
-            .foregroundColor: BehaviorTone.mutedInk
+            .font: Typography.digits(11, .medium),
+            .foregroundColor: Theme.mutedInk
         ]
         let monthAttrs: [NSAttributedString.Key: Any] = [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: BehaviorTone.mutedInk
+            .font: Typography.system(9.5, .semibold),
+            .foregroundColor: Theme.mutedInk
         ]
         let gridWidth = max(10, bounds.width - yearLabelWidth)
         let cellWidth = max(18, (gridWidth - cellGap * 11) / 12)
@@ -575,7 +570,7 @@ final class SongBehaviorHeatmapView: NSView {
             let text = "\(value)" as NSString
             let textColor: NSColor = ratio > 0.58 ? NSColor(hex: 0x141416) : NSColor(hex: 0xF5F5F7)
             let textAttrs: [NSAttributedString.Key: Any] = [
-                .font: InsightType.digits(11, .semibold),
+                .font: Typography.digits(11, .semibold),
                 .foregroundColor: textColor
             ]
             let size = text.size(withAttributes: textAttrs)
@@ -690,9 +685,9 @@ final class SongBehaviorModeButton: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     func refreshAppearance() {
-        let color = isSelectedMode ? InsightPalette.violet : BehaviorTone.secondaryInk
+        let color = isSelectedMode ? Theme.raspberry : Theme.secondaryInk
         attributedTitle = NSAttributedString(string: mode.rawValue, attributes: [
-            .font: InsightType.system(10, isSelectedMode ? .semibold : .medium),
+            .font: Typography.system(10, isSelectedMode ? .semibold : .medium),
             .foregroundColor: color
         ])
         toolTip = "Show monthly \(mode.rawValue.lowercased()) in the heatmap"

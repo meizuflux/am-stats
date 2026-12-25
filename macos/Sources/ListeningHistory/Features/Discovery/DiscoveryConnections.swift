@@ -76,7 +76,7 @@ final class DiscoveryConnectionView: FlippedView {
                 artistButton.isBordered = false
                 artistButton.alignment = .left
                 artistButton.font = .systemFont(ofSize: 13, weight: .semibold)
-                artistButton.contentTintColor = InsightPalette.graphite
+                artistButton.contentTintColor = Theme.textPrimary
                 if let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
                     .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold)) {
                     chevron.isTemplate = true

@@ -114,7 +114,7 @@ extension MusicDetailView {
                         album: album.title
                     ),
                     shareFraction: fraction,
-                    color: InsightPalette.violet,
+                    color: Theme.raspberry,
                     shareToolTip: "Share of observed album time for this artist"
                 ))
             }
@@ -184,7 +184,7 @@ extension MusicDetailView {
                         title: genre.name,
                         value: FormatSupport.formatDuration(milliseconds: genre.milliseconds),
                         fraction: genre.share,
-                        color: InsightPalette.violet
+                        color: Theme.raspberry
                     ))
                 }
                 if activity.hasUnknownGenreTime {
@@ -344,7 +344,7 @@ extension MusicDetailView {
                     titleView: titleView,
                     meta: meta,
                     shareFraction: fraction,
-                    color: InsightPalette.violet,
+                    color: Theme.raspberry,
                     shareToolTip: "Share of observed album time",
                     trailingValue: trackSkipRate(plays: track.plays, skips: track.skips),
                     trailingWidth: 72
@@ -605,7 +605,7 @@ extension MusicDetailView {
     /// default `.missing` placeholder while the asynchronous behavior load runs.
     func showBehaviorLoadingPlaceholder(for record: SongRecord) {
         songDetailView.behaviorSummaryLabel.stringValue = "Loading behavior data…"
-        songDetailView.behaviorSummaryLabel.textColor = InsightPalette.tertiary
+        songDetailView.behaviorSummaryLabel.textColor = Theme.textTertiary
         songDetailView.behaviorSummaryLabel.toolTip = nil
         songDetailView.behaviorModeControl.isHidden = true
         songDetailView.behaviorHeatmapView.update(heatmap: nil, mode: songDetailView.behaviorMode)

@@ -7,16 +7,13 @@ private func eraFont(_ font: NSFont) -> Font { Font(font as CTFont) }
 private extension Color {
     init(era nsColor: NSColor) { self.init(nsColor: nsColor) }
 }
-private struct EraTextStyle: ViewModifier {
-    let font: NSFont
-    let color: NSColor
-    func body(content: Content) -> some View { content.font(eraFont(font)).foregroundStyle(Color(era: color)) }
-}
 private extension View {
-    func eraText(_ font: NSFont, _ color: NSColor) -> some View { modifier(EraTextStyle(font: font, color: color)) }
+    func eraText(_ font: NSFont, _ color: NSColor) -> some View {
+        self.font(eraFont(font)).foregroundStyle(Color(era: color))
+    }
 }
 private struct EraRuleView: View {
-    var color: NSColor = EraPalette.hairline
+    var color: NSColor = Theme.borderSubtle
     var body: some View { Rectangle().fill(Color(era: color)).frame(maxWidth: .infinity).frame(height: 1) }
 }
 /// Wrapping row of quiet inline facts, used in the masthead.
@@ -155,25 +152,25 @@ private struct EraReadout: View {
                 Button(action: onTap) {
                     HStack(spacing: 5) {
                         Text(value)
-                            .eraText(EraType.figures(19, .semibold), isHovered ? InsightPalette.violetDeep : EraPalette.paper)
+                            .eraText(Typography.digits(19, .semibold), isHovered ? Theme.raspberryDeep : Theme.paperInk)
                             .underline(isHovered)
                             .lineLimit(1).truncationMode(.tail)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color(era: isHovered ? InsightPalette.violetDeep : EraPalette.ashDim))
+                            .foregroundStyle(Color(era: isHovered ? Theme.raspberryDeep : Theme.ashDim))
                     }
                 }
                 .buttonStyle(.plain)
                 .onHover { isHovered = $0 }
                 .accessibilityLabel("Open artist page for \(value)")
             } else {
-                Text(value).eraText(EraType.figures(19, .semibold), EraPalette.paper).lineLimit(1).truncationMode(.tail)
+                Text(value).eraText(Typography.digits(19, .semibold), Theme.paperInk).lineLimit(1).truncationMode(.tail)
             }
             Text(caption)
-                .eraText(EraType.text(11.5, .regular), EraPalette.ash)
+                .eraText(Typography.system(11.5, .regular), Theme.ash)
                 .lineLimit(1).truncationMode(.tail).help(Text(verbatim: caption)).padding(.top, 3)
             if !note.isEmpty {
-                Text(note).eraText(EraType.text(11, .regular), EraPalette.ashDim)
+                Text(note).eraText(Typography.system(11, .regular), Theme.ashDim)
                     .lineLimit(1).truncationMode(.tail).padding(.top, 2)
             }
         }
@@ -195,11 +192,11 @@ private struct EraDriverPlot: View {
         return label
     }
     var body: some View {
-        let hairline = Color(era: EraPalette.hairline)
-        let mint = Color(era: EraPalette.mint)
-        let coral = Color(era: EraPalette.coral)
-        let whiskerInk = Color(nsColor: EraPalette.paper.withAlphaComponent(0.72))
-        let ash = Color(era: EraPalette.ash)
+        let hairline = Color(era: Theme.borderSubtle)
+        let mint = Color(era: Theme.mint)
+        let coral = Color(era: Theme.clayCoral)
+        let whiskerInk = Color(nsColor: Theme.paperInk.withAlphaComponent(0.72))
+        let ash = Color(era: Theme.ash)
         return Canvas { context, size in
             let scale = max(maxMagnitude, 0.01)
             let midX = size.width / 2
@@ -236,15 +233,15 @@ struct EraMastheadContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Listening eras")
-                .eraText(EraType.text(28, .bold), EraPalette.paper)
+                .eraText(Typography.system(28, .bold), Theme.paperInk)
                 .lineLimit(1).accessibilityAddTraits(.isHeader)
             Text(Self.subtitle(for: report))
-                .eraText(EraType.text(13, .regular), EraPalette.ash)
+                .eraText(Typography.system(13, .regular), Theme.ash)
                 .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 640, alignment: .leading).padding(.top, 2)
             EraFlowLayout(horizontalSpacing: 22, verticalSpacing: 7) {
                 ForEach(Self.facts(for: report), id: \.self) { fact in
-                    Text(fact).eraText(EraType.text(13, .medium), EraPalette.ash).lineLimit(1)
+                    Text(fact).eraText(Typography.system(13, .medium), Theme.ash).lineLimit(1)
                 }
             }
             .padding(.top, 18)
@@ -331,12 +328,12 @@ private struct EraDriverRow: View {
                     Button { onOpenArtist(.artist(name: driver.name)) } label: {
                         HStack(spacing: 4) {
                             Text(driver.name)
-                                .eraText(EraType.text(13, .semibold), isHovered ? InsightPalette.violetDeep : EraPalette.paper)
+                                .eraText(Typography.system(13, .semibold), isHovered ? Theme.raspberryDeep : Theme.paperInk)
                                 .underline(isHovered)
                                 .lineLimit(1).truncationMode(.tail)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(Color(era: isHovered ? InsightPalette.violetDeep : EraPalette.ashDim))
+                                .foregroundStyle(Color(era: isHovered ? Theme.raspberryDeep : Theme.ashDim))
                         }
                     }
                     .buttonStyle(.plain)
@@ -345,12 +342,12 @@ private struct EraDriverRow: View {
                     .accessibilityHint("Shows listening history for \(driver.name)")
                 } else {
                     Text(driver.name)
-                        .eraText(EraType.text(13, .semibold), EraPalette.paper)
+                        .eraText(Typography.system(13, .semibold), Theme.paperInk)
                         .lineLimit(1).truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
                 Text(String(format: "%+.1f points", driver.deltaPP))
-                    .eraText(EraType.figures(12.5, .semibold), isRising ? EraPalette.mint : EraPalette.coral)
+                    .eraText(Typography.digits(12.5, .semibold), isRising ? Theme.mint : Theme.clayCoral)
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
             EraDriverPlot(driver: driver, isRising: isRising, maxMagnitude: max(maxMagnitude, 0.01))
@@ -369,7 +366,7 @@ struct EraDetailContent: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(era: EraPalette.sheet))
+        .background(Color(era: Theme.sidebar))
     }
     private func detail(for era: ListeningErasReport.Era, previousTitle: String?) -> some View {
         return VStack(alignment: .leading, spacing: 26) {
@@ -397,18 +394,18 @@ struct EraDetailContent: View {
     private func header(_ era: ListeningErasReport.Era, previousTitle: String?) -> some View {
         EraColumnsLayout(threshold: 680, gap: 40) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(era.title).eraText(EraType.display(32, .semibold), EraPalette.paper)
+                Text(era.title).eraText(Typography.display(32, .semibold), Theme.paperInk)
                     .lineLimit(1).help(Text(verbatim: "\(era.title), \(era.span)"))
                 HStack(alignment: .firstTextBaseline, spacing: 14) {
-                    Text(era.span).eraText(EraType.text(13.5, .regular), EraPalette.ash)
+                    Text(era.span).eraText(Typography.system(13.5, .regular), Theme.ash)
                         .lineLimit(1).help(Text(verbatim: "\(era.span), \(ListeningErasPresentation.dayCount(era.dayCount))"))
                     Text(era.confidenceTitle)
-                        .eraText(EraType.text(13.5, .semibold), EraPalette.confidenceInk(for: era.confidence))
+                        .eraText(Typography.system(13.5, .semibold), Theme.eraConfidenceInk(for: era.confidence))
                         .lineLimit(1)
                 }
                 .padding(.top, 4)
                 Text(Self.storyLine(for: era, previousTitle: previousTitle))
-                    .eraText(EraType.text(14.5, .regular), EraPalette.ash)
+                    .eraText(Typography.system(14.5, .regular), Theme.ash)
                     .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
             }
@@ -433,11 +430,11 @@ struct EraDetailContent: View {
         let maxGenreMagnitude = max(era.genres?.maxAbsDeltaPP ?? 0.01, 0.01)
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("What changed").eraText(EraType.display(20, .semibold), EraPalette.paper).lineLimit(1)
+                Text("What changed").eraText(Typography.display(20, .semibold), Theme.paperInk).lineLimit(1)
                 Text(era.isDetailed
                      ? "Largest artist share shifts compared with the previous era (percentage points)."
                      : "Detailed artist shifts aren't included in this compact report.")
-                    .eraText(EraType.text(12.5, .regular), EraPalette.ash)
+                    .eraText(Typography.system(12.5, .regular), Theme.ash)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if era.isDetailed && !artistRows.isEmpty {
@@ -456,7 +453,7 @@ struct EraDetailContent: View {
                 Text(era.isFirstInBlock
                      ? "First era in this stretch of listening — no earlier era to compare."
                      : "No major artist share shifts cleared the threshold.")
-                    .eraText(EraType.text(12.5, .regular), EraPalette.ash)
+                    .eraText(Typography.system(12.5, .regular), Theme.ash)
             }
             if era.isDetailed && !genreRows.isEmpty {
                 DisclosureGroup("Genre shifts (\(genreRows.count))") {
@@ -471,8 +468,8 @@ struct EraDetailContent: View {
                     }
                     .padding(.top, 8)
                 }
-                .font(eraFont(EraType.text(12.5, .medium)))
-                .foregroundStyle(Color(era: EraPalette.ash))
+                .font(eraFont(Typography.system(12.5, .medium)))
+                .foregroundStyle(Color(era: Theme.ash))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -518,19 +515,19 @@ struct EraCoverageContent: View {
     let report: ListeningErasReport
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Coverage").eraText(EraType.display(22, .semibold), EraPalette.paper).lineLimit(1)
+            Text("Coverage").eraText(Typography.display(22, .semibold), Theme.paperInk).lineLimit(1)
             Text(ListeningErasPresentation.coverageSentences(for: report).joined(separator: " "))
-                .eraText(EraType.text(14, .regular), EraPalette.paper)
+                .eraText(Typography.system(14, .regular), Theme.paperInk)
                 .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
             if !report.eras.isEmpty {
                 Text(ListeningErasPresentation.keyboardHint(hasEras: true))
-                    .eraText(EraType.text(12.5, .regular), EraPalette.ash)
+                    .eraText(Typography.system(12.5, .regular), Theme.ash)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
             }
             Text(ListeningErasPresentation.exploratoryNote)
-                .eraText(EraType.text(12.5, .regular), EraPalette.ashDim)
+                .eraText(Typography.system(12.5, .regular), Theme.ashDim)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 22)
         }
@@ -560,9 +557,9 @@ struct EraEmptyContent: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).eraText(EraType.display(28, .semibold), EraPalette.paper)
+            Text(title).eraText(Typography.display(28, .semibold), Theme.paperInk)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(detail).eraText(EraType.text(14, .regular), EraPalette.ash)
+            Text(detail).eraText(Typography.system(14, .regular), Theme.ash)
                 .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 560, alignment: .leading).padding(.top, 10)
             EraRuleView().padding(.top, 22)
@@ -619,12 +616,12 @@ final class ListeningErasView: NSView {
         self.emptyStateCard = EraHostingView(rootView: EraEmptyContent(report: report, siblingUnreadable: siblingUnreadable))
         super.init(frame: .zero)
         wantsLayer = true
-        setLayerBackground(EraPalette.night)
+        setLayerBackground(Theme.canvas)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Listening eras")
         configureHost(mastheadView); configureHost(detailView); configureHost(coverageSection); configureHost(emptyStateCard)
         detailView.wantsLayer = true
-        detailView.setLayerBackground(EraPalette.sheet)
+        detailView.setLayerBackground(Theme.sidebar)
         build()
         timeline.onSelect = { [weak self] index in
             self?.selectEra(at: index, animated: true, notify: true)
@@ -741,9 +738,9 @@ final class ListeningErasView: NSView {
 
 extension ListeningErasView {
     func refreshAppearance() {
-        setLayerBackground(EraPalette.night)
+        setLayerBackground(Theme.canvas)
         detailView.wantsLayer = true
-        detailView.setLayerBackground(EraPalette.sheet)
+        detailView.setLayerBackground(Theme.sidebar)
         mastheadView.needsDisplay = true
         detailView.needsDisplay = true
         coverageSection.needsDisplay = true

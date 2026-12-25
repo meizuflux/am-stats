@@ -14,10 +14,10 @@ enum StatePresentation {
     static let commandHeight: CGFloat = 44, commandRadius: CGFloat = 12, commandInset: CGFloat = 14, commandCopyInset: CGFloat = 10
     static let pathCaption = "EXPECTED PRIVATE HANDOFF", privacyBadge = "LOCAL · PRIVATE"
     // Shared dark tokens (resolved from existing palette)
-    static let canvas = InsightPalette.ivory, surface = InsightPalette.surface, border = InsightPalette.border
-    static let ink = InsightPalette.graphite, secondary = InsightPalette.secondary, tertiary = InsightPalette.tertiary
-    static let accent = InsightPalette.violetDeep, accentSoft = InsightPalette.violetSoft, accentBorder = InsightPalette.violetBorder
-    static let badgeBackground = InsightPalette.surfaceMuted
+    static let canvas = Theme.canvas, surface = Theme.surface, border = Theme.border
+    static let ink = Theme.textPrimary, secondary = Theme.textSecondary, tertiary = Theme.textTertiary
+    static let accent = Theme.raspberryDeep, accentSoft = Theme.raspberryTint, accentBorder = Theme.raspberryBorder
+    static let badgeBackground = Theme.surfaceSubtle
     static let success = NSColor(hex: 0x7BD69F), successFill = NSColor(hex: 0x1C3226)
 }
 
@@ -55,10 +55,10 @@ final class StateCopyButton: NSButton {
         image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
         contentTintColor = color
         attributedTitle = NSAttributedString(string: copied ? "Copied" : idleTitle, attributes: [
-            .font: InsightType.system(11.5, .semibold), .foregroundColor: color
+            .font: Typography.system(11.5, .semibold), .foregroundColor: color
         ])
         setLayerBackground(copied ? StatePresentation.successFill : StatePresentation.surface)
-        setLayerBorder(InsightPalette.border)
+        setLayerBorder(Theme.border)
         setAccessibilityLabel(copied ? "Copied" : accessibilityText); setAccessibilityValue(copied ? "Copied" : "")
         invalidateIntrinsicContentSize()
     }
@@ -99,7 +99,7 @@ final class StatePanelView: NSView {
     let configurationTitle: String, configurationMessage: String, symbolName: String, commandText: String
     let isPathPresentation: Bool
     let scrollView = NSScrollView(), documentView = FlippedView()
-    let card = InsightSurfaceView(), iconWell = NSView(), commandBox = NSView()
+    let card = AppSurfaceView(), iconWell = NSView(), commandBox = NSView()
     let badge: InsightBadgeLabel; let titleLabel: NSTextField
     let detailLabel: NSTextField; let commandLabel: NSTextField
     let promptLabel: NSTextField; let copyButton: StateCopyButton?; let captionLabel: NSTextField?
@@ -112,7 +112,7 @@ final class StatePanelView: NSView {
         self.configurationTitle = title; self.configurationMessage = message; self.symbolName = symbolName
         self.commandText = commandText; self.isPathPresentation = prompt == nil; self.presentation = presentation
         badge = InsightBadgeLabel(text: StatePresentation.privacyBadge, textColor: StatePresentation.secondary,
-            background: StatePresentation.badgeBackground, font: InsightType.system(9.5, .semibold),
+            background: StatePresentation.badgeBackground, font: Typography.system(9.5, .semibold),
             horizontalInset: 8, verticalInset: 3.5)
         titleLabel = NSTextField(labelWithString: title)
         detailLabel = NSTextField(wrappingLabelWithString: message)
@@ -122,7 +122,7 @@ final class StatePanelView: NSView {
         if let caption {
             let label = NSTextField(labelWithString: "")
             label.attributedStringValue = NSAttributedString(string: caption, attributes: [
-                .font: InsightType.system(9.5, .semibold), .foregroundColor: StatePresentation.tertiary, .kern: 0.75
+                .font: Typography.system(9.5, .semibold), .foregroundColor: StatePresentation.tertiary, .kern: 0.75
             ])
             label.lineBreakMode = .byTruncatingTail
             captionLabel = label
@@ -147,21 +147,21 @@ final class StatePanelView: NSView {
             icon.centerXAnchor.constraint(equalTo: iconWell.centerXAnchor), icon.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
             icon.widthAnchor.constraint(lessThanOrEqualToConstant: 26), icon.heightAnchor.constraint(lessThanOrEqualToConstant: 26)
         ])
-        titleLabel.font = InsightType.system(21, .bold); titleLabel.textColor = StatePresentation.ink
+        titleLabel.font = Typography.system(21, .bold); titleLabel.textColor = StatePresentation.ink
         titleLabel.lineBreakMode = .byWordWrapping; titleLabel.maximumNumberOfLines = 0
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        detailLabel.font = InsightType.system(13, .regular); detailLabel.textColor = StatePresentation.secondary
+        detailLabel.font = Typography.system(13, .regular); detailLabel.textColor = StatePresentation.secondary
         detailLabel.maximumNumberOfLines = 0; detailLabel.lineBreakMode = .byWordWrapping
         detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detailLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         if !commandText.isEmpty {
-            commandLabel.font = InsightType.digits(13, .semibold); commandLabel.textColor = StatePresentation.ink
+            commandLabel.font = Typography.digits(13, .semibold); commandLabel.textColor = StatePresentation.ink
             commandLabel.isSelectable = true; commandLabel.lineBreakMode = .byTruncatingMiddle
             commandLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             commandLabel.setAccessibilityLabel(isPathPresentation ? "Expected path \(commandText)" : "Run \(commandText)")
             if !isPathPresentation {
-                promptLabel.font = InsightType.digits(13, .semibold); promptLabel.textColor = StatePresentation.accent
+                promptLabel.font = Typography.digits(13, .semibold); promptLabel.textColor = StatePresentation.accent
                 promptLabel.setAccessibilityElement(false)
             }
         }

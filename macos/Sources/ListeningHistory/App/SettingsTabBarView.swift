@@ -56,7 +56,7 @@ final class SettingsTabButton: NSButton {
     // MARK: Geometry
 
     private var labelFont: NSFont {
-        InsightType.system(12.5, isSelectedTab ? .semibold : .medium)
+        Typography.system(12.5, isSelectedTab ? .semibold : .medium)
     }
 
     private var labelAttributes: [NSAttributedString.Key: Any] {
@@ -85,7 +85,7 @@ final class SettingsTabButton: NSButton {
         // Width is based on the selected (semibold) font so pills never shift
         // horizontally while switching sections.
         let selectedWidth = ceil((section.title as NSString).size(withAttributes: [
-            .font: InsightType.system(12.5, .semibold)
+            .font: Typography.system(12.5, .semibold)
         ]).width)
         let width = max(72, horizontalPadding * 2 + 16 + iconLabelGap + selectedWidth)
         return NSSize(width: width, height: pillHeight)

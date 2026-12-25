@@ -214,7 +214,7 @@ extension DashboardWindowController {
         let erasHost = NSView()
         let insightsHost = NSView()
         let replayHost = LayerSurfaceView()
-        replayHost.backgroundColorProvider = { InsightPalette.ink }
+        replayHost.backgroundColorProvider = { Theme.ink }
         let statisticsHost = NSView()
         let songsHost = NSView()
         let discoveryHost = NSView()

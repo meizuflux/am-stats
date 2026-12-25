@@ -72,14 +72,14 @@ private struct LibraryInsightsPage: View {
             LibraryPanelHeader(title: title, subtitle: subtitle); content()
         }
     }
-    private func block(_ text: String, _ font: NSFont, _ color: NSColor = InsightPalette.secondary) -> some View {
+    private func block(_ text: String, _ font: NSFont, _ color: NSColor = Theme.textSecondary) -> some View {
         Text(text).libraryText(font, color).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
     private func byTypeBlock(_ items: [LibraryTypeCount]) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             LibraryCaption(text: "BY TYPE")
-            block(P.byTypeSummary(items), InsightType.system(12, .regular))
+            block(P.byTypeSummary(items), Typography.system(12, .regular))
         }
     }
     private func header(_ insights: LibraryInsights) -> some View {
@@ -87,10 +87,10 @@ private struct LibraryInsightsPage: View {
         let throughText = "Through \(through)"
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 12) {
-                Text("Playlists").font(libraryFont(InsightType.system(28, .bold)))
-                    .foregroundStyle(Color(nsColor: InsightPalette.graphite)).lineLimit(1).truncationMode(.tail)
+                Text("Playlists").font(libraryFont(Typography.system(28, .bold)))
+                    .foregroundStyle(Color(nsColor: Theme.textPrimary)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
-                Text(throughText).libraryText(InsightType.digits(11.5, .medium), InsightPalette.tertiary)
+                Text(throughText).libraryText(Typography.digits(11.5, .medium), Theme.textTertiary)
             }
         }
     }
@@ -100,8 +100,8 @@ private struct LibraryInsightsPage: View {
         return HStack(spacing: 12) {
             ForEach(metrics, id: \.0) { name, count in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(name).libraryText(InsightType.system(12, .medium), InsightPalette.secondary)
-                    Text(P.formatInteger(count)).libraryText(InsightType.digits(22, .semibold), InsightPalette.graphite)
+                    Text(name).libraryText(Typography.system(12, .medium), Theme.textSecondary)
+                    Text(P.formatInteger(count)).libraryText(Typography.digits(22, .semibold), Theme.textPrimary)
                         .lineLimit(1).minimumScaleFactor(0.65)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -136,7 +136,7 @@ private struct LibraryInsightsPage: View {
                 }
             }
             LibraryHairline()
-            block(P.growthFootnote(for: insights), InsightType.system(11.5, .regular), InsightPalette.tertiary)
+            block(P.growthFootnote(for: insights), Typography.system(11.5, .regular), Theme.textTertiary)
         }
     }
     private func listeningCard(_ insights: LibraryInsights) -> some View {
@@ -154,10 +154,10 @@ private struct LibraryInsightsPage: View {
                     HStack(alignment: .top, spacing: 16) {
                         overlapLegend(caption: "IN LIBRARY",
                             value: "\(P.formatDuration(milliseconds: listening.inLibraryMs)) · \(P.formatShare(listening.inLibraryShare))",
-                            color: InsightPalette.violetDeep, tooltipPrefix: "In library")
+                            color: Theme.raspberryDeep, tooltipPrefix: "In library")
                         overlapLegend(caption: "NOT IN LIBRARY",
                             value: "\(P.formatDuration(milliseconds: listening.notInLibraryMs)) · \(P.formatShare(1 - listening.inLibraryShare))",
-                            color: InsightPalette.secondary, tooltipPrefix: "Not in library")
+                            color: Theme.textSecondary, tooltipPrefix: "Not in library")
                     }
                 }
             }
@@ -179,7 +179,7 @@ private struct LibraryInsightsPage: View {
     private func overlapLegend(caption: String, value: String, color: NSColor, tooltipPrefix: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             LibraryCaption(text: caption)
-            Text(value).libraryText(InsightType.digits(14, .semibold), color)
+            Text(value).libraryText(Typography.digits(14, .semibold), color)
                 .lineLimit(1).truncationMode(.tail).help(Text(verbatim: "\(tooltipPrefix): \(value)"))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -188,13 +188,13 @@ private struct LibraryInsightsPage: View {
         let caveat = P.caveat
         return VStack(alignment: .leading, spacing: 4) {
             LibraryCaption(text: "ABOUT THIS MEASURE")
-            block(caveat, InsightType.system(11.5, .regular), InsightPalette.graphite)
+            block(caveat, Typography.system(11.5, .regular), Theme.textPrimary)
                 .accessibilityLabel("About listening overlap: \(caveat)")
         }
         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
-            .fill(Color(nsColor: InsightPalette.violetSoft.withAlphaComponent(0.55))))
+            .fill(Color(nsColor: Theme.raspberryTint.withAlphaComponent(0.55))))
     }
     private func playlistsCard(_ insights: LibraryInsights) -> some View {
         let playlists = insights.playlists
@@ -206,7 +206,7 @@ private struct LibraryInsightsPage: View {
                 LibraryEmptyText(text: "No playlists saved in this library.")
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    block(P.playlistSummary(playlists), InsightType.digits(12.5, .medium), InsightPalette.graphite)
+                    block(P.playlistSummary(playlists), Typography.digits(12.5, .medium), Theme.textPrimary)
                     byTypeBlock(playlists.byType)
                     VStack(alignment: .leading, spacing: 16) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -255,7 +255,7 @@ private struct LibraryInsightsPage: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(P.formatCount(favorites.total, singular: "favorite"))
-                        .libraryText(InsightType.digits(13, .semibold), InsightPalette.graphite)
+                        .libraryText(Typography.digits(13, .semibold), Theme.textPrimary)
                         .lineLimit(1).truncationMode(.tail)
                     byTypeBlock(favorites.byType)
                     LibraryCaption(text: "FAVORITES BY YEAR ADDED")
@@ -291,7 +291,7 @@ private struct LibraryInsightsPage: View {
                 LibraryEmptyText(text: "No library change activity recorded in this snapshot.")
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    block(P.activitySummary(activity), InsightType.digits(12, .medium))
+                    block(P.activitySummary(activity), Typography.digits(12, .medium))
                     LibraryCaption(text: "ACTIVITY OVER TIME",
                                    tooltip: "Added versus removed tracks and playlists over time")
                     LibraryPillSelector(titles: LibraryGrowthRange.allCases.map(\.title), selection: rangeBinding,
@@ -335,19 +335,19 @@ private struct LibraryInsightsPage: View {
         return VStack(alignment: .leading, spacing: 6) {
             let summary = insights.summary
             Text("\(P.formatInteger(summary.importedTracks)) imported tracks · \(P.formatInteger(summary.playlistOnlyTracks)) only in playlists")
-                .libraryText(InsightType.system(12, .regular), InsightPalette.secondary)
+                .libraryText(Typography.system(12, .regular), Theme.textSecondary)
             if insights.limitations.isEmpty {
                 LibraryEmptyText(text: "No limitations reported for this snapshot.", fontSize: 11.5,
-                                 color: InsightPalette.tertiary)
+                                 color: Theme.textTertiary)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(insights.limitations.enumerated()), id: \.offset) { _, limitation in
-                        block("• \(limitation)", InsightType.system(11.5, .regular), InsightPalette.tertiary)
+                        block("• \(limitation)", Typography.system(11.5, .regular), Theme.textTertiary)
                     }
                 }
             }
             LibraryHairline().padding(.top, 4)
-            Text("Through \(through)").libraryText(InsightType.digits(11, .medium), InsightPalette.tertiary)
+            Text("Through \(through)").libraryText(Typography.digits(11, .medium), Theme.textTertiary)
                 .lineLimit(1).truncationMode(.tail).help(Text(verbatim: sourceTooltip))
                 .accessibilityLabel("Library insights source: \(sourceTooltip)")
         }
@@ -407,7 +407,7 @@ final class LibraryInsightsView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
     private func applyRootAppearance() {
-        layer?.backgroundColor = InsightPalette.ivory.cgColor
+        layer?.backgroundColor = Theme.canvas.cgColor
         needsDisplay = true
     }
     func refreshAppearance() {

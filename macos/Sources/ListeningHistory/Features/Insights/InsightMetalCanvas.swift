@@ -167,7 +167,7 @@ class InsightMetalCanvasView: NSView, MTKViewDelegate {
 
     override var isFlipped: Bool { true }
 
-    init(frame frameRect: NSRect, background: SIMD4<Float> = InsightMetalPalette.surface) {
+    init(frame frameRect: NSRect, background: SIMD4<Float> = Theme.metalSurface) {
         let runtimeEngine = InsightMetalRuntime.engine
         self.engine = runtimeEngine
         self.buffers = runtimeEngine == nil ? nil : InsightMetalBuffers.shared

@@ -1,33 +1,6 @@
 import AppKit
 import QuartzCore
 
-// MARK: - Local high-contrast tokens (keeps shared InsightStyle untouched)
-
-enum InsightsTone {
-    static let canvas = InsightPalette.ivory
-    static let surface = InsightPalette.surface
-    static let cardBorder = Theme.border
-    static let hairline = Theme.borderSubtle
-    static let evidenceFill = Theme.surfaceSubtle
-    static let comparisonFill = Theme.raspberryTint
-
-    static let ink = InsightPalette.graphite
-    static let secondary = NSColor(hex: 0xB3B3B8)
-    static let tertiary = NSColor(hex: 0x9C9CA2)
-
-    static let accent = InsightPalette.violet
-    static let accentDeep = InsightPalette.violetDeep
-    static let accentSoft = InsightPalette.violetSoft
-    static let accentBorder = InsightPalette.violetBorder
-    static let accentHover = NSColor(hex: 0xDB2946)
-    static let accentPressed = NSColor(hex: 0xB71E37)
-
-    static let partialBg = NSColor(hex: 0x3A2B18)
-    static let partialText = NSColor(hex: 0xF0B25E)
-    static let partialBar = NSColor(hex: 0xE0A24A)
-    static let completeBar = InsightPalette.violet
-}
-
 // MARK: - Crisp pill action button (properly padded icon + title)
 
 final class InsightReplayButton: NSButton {
@@ -55,7 +28,7 @@ final class InsightReplayButton: NSButton {
         bezelStyle = .inline
         focusRingType = .default
         setButtonType(.momentaryChange)
-        font = InsightType.system(style == .quiet ? 12 : 12.5, .semibold)
+        font = Typography.system(style == .quiet ? 12 : 12.5, .semibold)
         if let symbolName {
             image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
             symbolConfiguration = .init(pointSize: 10.5, weight: .semibold)
@@ -93,7 +66,7 @@ final class InsightReplayButton: NSButton {
     }
 
     private func measuredTitleSize() -> NSSize {
-        let f = font ?? InsightType.system(12.5, .semibold)
+        let f = font ?? Typography.system(12.5, .semibold)
         let attr = NSAttributedString(string: title, attributes: [.font: f])
         let size = attr.size()
         return NSSize(width: ceil(size.width), height: ceil(f.ascender - f.descender))
@@ -150,35 +123,35 @@ final class InsightReplayButton: NSButton {
         case .primary:
             let bg: NSColor
             if !isEnabled {
-                bg = InsightsTone.accent.withAlphaComponent(0.38)
+                bg = Theme.raspberry.withAlphaComponent(0.38)
                 fg = NSColor.white.withAlphaComponent(0.85)
             } else if pressed {
-                bg = InsightsTone.accentPressed
+                bg = Theme.raspberryPressed
                 fg = .white
             } else if hovering {
-                bg = InsightsTone.accentHover
+                bg = Theme.raspberryHover
                 fg = .white
             } else {
-                bg = InsightsTone.accent
+                bg = Theme.raspberry
                 fg = .white
             }
             bg.setFill()
             path.fill()
         case .secondary:
-            let bg: NSColor = !isEnabled ? InsightsTone.evidenceFill : (pressed ? InsightsTone.accentSoft : (hovering ? InsightsTone.accentSoft.withAlphaComponent(0.65) : InsightsTone.surface))
-            let stroke: NSColor = hovering && isEnabled ? InsightsTone.accentBorder : InsightsTone.cardBorder
+            let bg: NSColor = !isEnabled ? Theme.surfaceSubtle : (pressed ? Theme.raspberryTint : (hovering ? Theme.raspberryTint.withAlphaComponent(0.65) : Theme.surface))
+            let stroke: NSColor = hovering && isEnabled ? Theme.raspberryBorder : Theme.border
             bg.setFill()
             path.fill()
             stroke.setStroke()
             path.lineWidth = 0.75
             path.stroke()
-            fg = isEnabled ? InsightsTone.accentDeep : InsightsTone.tertiary
+            fg = isEnabled ? Theme.raspberryDeep : Theme.insightTertiary
         case .quiet:
             if pressed || (hovering && isEnabled) {
-                (pressed ? InsightsTone.accentSoft : InsightsTone.accentSoft.withAlphaComponent(0.55)).setFill()
+                (pressed ? Theme.raspberryTint : Theme.raspberryTint.withAlphaComponent(0.55)).setFill()
                 path.fill()
             }
-            fg = isEnabled ? InsightsTone.accentDeep : InsightsTone.tertiary
+            fg = isEnabled ? Theme.raspberryDeep : Theme.insightTertiary
         }
 
         let iconSize = measuredIconSize()
@@ -204,7 +177,7 @@ final class InsightReplayButton: NSButton {
             x += iconSize.width + iconGap
         }
 
-        let f = font ?? InsightType.system(12.5, .semibold)
+        let f = font ?? Typography.system(12.5, .semibold)
         let attr = NSAttributedString(string: title, attributes: [.font: f, .foregroundColor: fg])
         let textY = rect.midY - (f.ascender + f.descender) * 0.5
         let drawY = isFlipped ? rect.midY - titleSize.height * 0.5 - 0.5 : textY - titleSize.height * 0.5
@@ -261,14 +234,14 @@ final class InsightFilterPill: NSButton {
         bezelStyle = .inline
         focusRingType = .default
         setButtonType(.momentaryChange)
-        font = InsightType.system(11.5, .semibold)
+        font = Typography.system(11.5, .semibold)
         setAccessibilityLabel(filterKey == nil ? "Show all signal types" : "Filter by \(title)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override var intrinsicContentSize: NSSize {
-        let f = font ?? InsightType.system(11.5, .semibold)
+        let f = font ?? Typography.system(11.5, .semibold)
         let w = ceil(NSAttributedString(string: title, attributes: [.font: f]).size().width)
         return NSSize(width: w + 20, height: 24)
     }
@@ -301,15 +274,15 @@ final class InsightFilterPill: NSButton {
         let path = NSBezierPath(roundedRect: rect, xRadius: rect.height * 0.5, yRadius: rect.height * 0.5)
         let fg: NSColor
         if isSelectedPill {
-            InsightsTone.accent.setFill()
+            Theme.raspberry.setFill()
             path.fill()
             fg = .white
         } else {
-            (hovering ? InsightsTone.accentSoft.withAlphaComponent(0.7) : InsightsTone.evidenceFill).setFill()
+            (hovering ? Theme.raspberryTint.withAlphaComponent(0.7) : Theme.surfaceSubtle).setFill()
             path.fill()
-            fg = InsightsTone.secondary
+            fg = Theme.insightSecondary
         }
-        let f = font ?? InsightType.system(11.5, .semibold)
+        let f = font ?? Typography.system(11.5, .semibold)
         let attr = NSAttributedString(string: title, attributes: [.font: f, .foregroundColor: fg])
         let size = attr.size()
         attr.draw(at: NSPoint(x: rect.midX - size.width * 0.5, y: rect.midY - size.height * 0.5 - 0.5))
@@ -351,14 +324,14 @@ final class InsightCoverageBarView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let track = NSBezierPath(roundedRect: bounds, xRadius: bounds.height * 0.5, yRadius: bounds.height * 0.5)
-        InsightsTone.hairline.setFill()
+        Theme.borderSubtle.setFill()
         track.fill()
 
         let clamped = min(1, max(0, CGFloat(fraction)))
         guard clamped > 0.005 else { return }
         let fillW = max(bounds.height, bounds.width * clamped)
         let fillRect = NSRect(x: 0, y: 0, width: min(bounds.width, fillW), height: bounds.height)
-        let fillColor: NSColor = (isPartial || clamped < 0.5) ? InsightsTone.partialBar : InsightsTone.completeBar
+        let fillColor: NSColor = (isPartial || clamped < 0.5) ? Theme.partialBar : Theme.raspberry
         fillColor.setFill()
         NSBezierPath(roundedRect: fillRect, xRadius: bounds.height * 0.5, yRadius: bounds.height * 0.5).fill()
     }

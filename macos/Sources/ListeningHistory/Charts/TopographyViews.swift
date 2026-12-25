@@ -148,51 +148,6 @@ struct TopographyArchive: Codable, Sendable, Equatable {
 
 // MARK: - Shared style & drawing helpers
 
-private enum TopographyStyle {
-    static let surface = Theme.surface, surfaceSubtle = Theme.surfaceSubtle, track = Theme.surfaceSubtle
-    static let border = Theme.borderSubtle, borderStrong = Theme.border, hairline = Theme.hairline
-    static let ink = Theme.textPrimary, secondary = Theme.textSecondary, tertiary = Theme.textTertiary
-    static let iris = Theme.raspberry, irisSoft = Theme.raspberrySoft, irisDeep = Theme.raspberryDeep
-    static let irisTint = Theme.raspberryTint, irisBorder = Theme.raspberryBorder
-    static let amber = NSColor(hex: 0xF0B37A), amberDeep = NSColor(hex: 0xD9AE5C), amberTint = NSColor(hex: 0x3A2C1E)
-
-    static let rampStops: [(CGFloat, NSColor)] = [
-        (0.00, NSColor(hex: 0x2A141A)), (0.28, NSColor(hex: 0x451B28)), (0.55, NSColor(hex: 0xFA3857)),
-        (0.78, NSColor(hex: 0xFF899C)), (1.00, NSColor(hex: 0xF0B37A))
-    ]
-
-    static let environmentPalette: [NSColor] = [
-        NSColor(hex: 0x96A86B), NSColor(hex: 0x6C8FE8), NSColor(hex: 0x4FB3AE), NSColor(hex: 0xE08A70),
-        NSColor(hex: 0x7F9DB0), NSColor(hex: 0xD9AE5C), NSColor(hex: 0x62B37F)
-    ]
-
-    static func ramp(_ t: CGFloat, alpha: CGFloat = 1) -> NSColor {
-        let clamped = max(0, min(1, t))
-        var lower = rampStops[0], upper = rampStops[rampStops.count - 1]
-        for index in 0..<(rampStops.count - 1) {
-            let a = rampStops[index], b = rampStops[index + 1]
-            if clamped >= a.0 && clamped <= b.0 { lower = a; upper = b; break }
-        }
-        let local = (clamped - lower.0) / max(0.0001, upper.0 - lower.0)
-        return interpolate(lower.1, upper.1, local).withAlphaComponent(alpha)
-    }
-
-    static func environmentColor(index: Int, label: String) -> NSColor {
-        if label == "Other" { return Theme.otherGenreColor }
-        if label == "Unknown" { return Theme.unknownGenreColor }
-        return environmentPalette[index % environmentPalette.count]
-    }
-
-    private static func interpolate(_ a: NSColor, _ b: NSColor, _ t: CGFloat) -> NSColor {
-        let ca = a.usingColorSpace(.sRGB) ?? a, cb = b.usingColorSpace(.sRGB) ?? b
-        var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 0
-        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
-        ca.getRed(&ar, green: &ag, blue: &ab, alpha: &aa); cb.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
-        let k = max(0, min(1, t))
-        return NSColor(srgbRed: ar + (br - ar) * k, green: ag + (bg - ag) * k, blue: ab + (bb - ab) * k, alpha: aa + (ba - aa) * k)
-    }
-}
-
 private let topographyMonths = CivilDate.monthNames
 private let topographyWeekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 private let topographyWeekdayShort = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -235,10 +190,10 @@ private func drawTopoTextCentered(_ text: String, centerX: CGFloat, y: CGFloat, 
 private func drawTopographyCalloutPin(at point: CGPoint, label: String, in bounds: CGRect) {
     let dot = CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7)
     let ring = NSBezierPath(ovalIn: dot.insetBy(dx: -3, dy: -3))
-    TopographyStyle.amber.withAlphaComponent(0.45).setStroke(); ring.lineWidth = 1.5; ring.stroke()
-    TopographyStyle.amber.setFill(); NSBezierPath(ovalIn: dot).fill()
+    Theme.amber.withAlphaComponent(0.45).setStroke(); ring.lineWidth = 1.5; ring.stroke()
+    Theme.amber.setFill(); NSBezierPath(ovalIn: dot).fill()
 
-    let font = InsightType.system(9.5, .semibold), attrs = topoTextAttributes(font, TopographyStyle.amber)
+    let font = Typography.system(9.5, .semibold), attrs = topoTextAttributes(font, Theme.amber)
     let textSize = (label as NSString).size(withAttributes: attrs), pillW = textSize.width + 24, pillH: CGFloat = 20
     var x = point.x + 11
     if x + pillW > bounds.maxX - 6 { x = point.x - 11 - pillW }
@@ -249,11 +204,11 @@ private func drawTopographyCalloutPin(at point: CGPoint, label: String, in bound
 
     let pillRect = CGRect(x: x, y: y, width: pillW, height: pillH)
     let pill = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
-    TopographyStyle.surface.withAlphaComponent(0.94).setFill(); pill.fill()
-    TopographyStyle.amber.withAlphaComponent(0.45).setStroke(); pill.lineWidth = 1; pill.stroke()
-    TopographyStyle.amber.setFill()
+    Theme.surface.withAlphaComponent(0.94).setFill(); pill.fill()
+    Theme.amber.withAlphaComponent(0.45).setStroke(); pill.lineWidth = 1; pill.stroke()
+    Theme.amber.setFill()
     NSBezierPath(ovalIn: CGRect(x: pillRect.minX + 8, y: pillRect.midY - 2, width: 4, height: 4)).fill()
-    drawTopoText(label, at: NSPoint(x: pillRect.minX + 15, y: pillRect.midY - textSize.height / 2), font: font, color: TopographyStyle.amber)
+    drawTopoText(label, at: NSPoint(x: pillRect.minX + 15, y: pillRect.midY - textSize.height / 2), font: font, color: Theme.amber)
 }
 
 // MARK: - Topography render modes
@@ -291,7 +246,7 @@ enum ListeningContours {
         let values = grid.flatMap { $0 }
         let peak = Float(max(1, values.max() ?? 0))
         let samples = values.map { Float(max(0, $0)) / peak }
-        let ramp = TopographyStyle.rampStops.map { Theme.simdColor($0.1, alpha: Float($0.0)) }
+        let ramp = Theme.topographyRampStops.map { Theme.simdColor($0.1, alpha: Float($0.0)) }
         encoder.setRenderPipelineState(pipeline)
         samples.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
         ramp.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
@@ -361,8 +316,8 @@ private final class TopographyPlotView: NSView {
             drawTopoTextRightAligned(
                 topographyMonths[month], rightX: plot.minX - 8,
                 y: plot.minY + CGFloat(month) * cellH + cellH / 2 - 5.5,
-                font: InsightType.system(9.5, highlighted ? .semibold : .regular),
-                color: highlighted ? TopographyStyle.amber : TopographyStyle.tertiary
+                font: Typography.system(9.5, highlighted ? .semibold : .regular),
+                color: highlighted ? Theme.amber : Theme.textTertiary
             )
             guard contours == nil else { continue }
             for hour in 0..<24 {
@@ -372,20 +327,20 @@ private final class TopographyPlotView: NSView {
                     width: max(1, cellW - gap), height: max(1, cellH - gap)
                 )
                 let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-                let color = value <= 0 ? TopographyStyle.track.withAlphaComponent(0.70)
-                    : TopographyStyle.ramp(CGFloat(sqrt(Double(value) / Double(peakValue))))
+                let color = value <= 0 ? Theme.surfaceSubtle.withAlphaComponent(0.70)
+                    : Theme.topographyRamp(CGFloat(sqrt(Double(value) / Double(peakValue))))
                 color.setFill(); path.fill()
-                if month == peakMonth && hour == peakHour { TopographyStyle.amber.setStroke(); path.lineWidth = 1.4; path.stroke() }
+                if month == peakMonth && hour == peakHour { Theme.amber.setStroke(); path.lineWidth = 1.4; path.stroke() }
             }
         }
 
         let baseline = NSBezierPath()
         baseline.move(to: CGPoint(x: plot.minX, y: plot.maxY + 0.5)); baseline.line(to: CGPoint(x: plot.maxX, y: plot.maxY + 0.5))
-        TopographyStyle.hairline.setStroke(); baseline.lineWidth = 1; baseline.stroke()
+        Theme.hairline.setStroke(); baseline.lineWidth = 1; baseline.stroke()
 
-        let axisFont = InsightType.system(9, .regular)
+        let axisFont = Typography.system(9, .regular)
         for (hour, label) in [(0, "00:00"), (6, "06:00"), (12, "12:00"), (18, "18:00"), (24, "24:00")] {
-            let attrs = topoTextAttributes(axisFont, TopographyStyle.tertiary), size = (label as NSString).size(withAttributes: attrs)
+            let attrs = topoTextAttributes(axisFont, Theme.textTertiary), size = (label as NSString).size(withAttributes: attrs)
             let x = plot.minX + plot.width * CGFloat(hour) / 24
             var drawX = x - size.width / 2
             if hour == 0 { drawX = plot.minX }
@@ -442,7 +397,7 @@ private final class TopographyPlotView: NSView {
             let path = NSBezierPath(); path.move(to: vertices[month][0])
             for hour in 1..<24 { path.line(to: vertices[month][hour]) }
             let rowMax = Double(monthHour[month].max() ?? 0), t = rowMax > 0 ? CGFloat(sqrt(rowMax / peakValue)) : 0
-            TopographyStyle.ramp(max(0.26, t), alpha: 0.92).setStroke()
+            Theme.topographyRamp(max(0.26, t), alpha: 0.92).setStroke()
             path.lineWidth = month == peakMonth ? 1.7 : 1.1; path.stroke()
         }
 
@@ -458,22 +413,22 @@ private final class TopographyPlotView: NSView {
                         + Double(monthHour[month + 1][hour]) + Double(monthHour[month + 1][hour + 1])
                 ) / 4
                 let t = average > 0 ? CGFloat(sqrt(average / peakValue)) : 0
-                TopographyStyle.ramp(max(0.04, t)).withAlphaComponent(0.78 + 0.18 * frontWeight).setFill(); quad.fill()
+                Theme.topographyRamp(max(0.04, t)).withAlphaComponent(0.78 + 0.18 * frontWeight).setFill(); quad.fill()
                 let rib = NSBezierPath(); rib.move(to: vertices[month][hour]); rib.line(to: vertices[month + 1][hour])
-                TopographyStyle.irisDeep.withAlphaComponent(0.14).setStroke(); rib.lineWidth = 0.6; rib.stroke()
+                Theme.raspberryDeep.withAlphaComponent(0.14).setStroke(); rib.lineWidth = 0.6; rib.stroke()
             }
             strokeRidge(month)
         }
 
-        let monthFont = InsightType.system(7.5, .medium)
+        let monthFont = Typography.system(7.5, .medium)
         for month in stride(from: 0, through: 10, by: 2) {
             let base = baseVertices[month][0], y = min(max(base.y - 4.5, 2), bounds.height - 11)
-            drawTopoTextRightAligned(topographyMonths[month], rightX: plot.minX - 5, y: y, font: monthFont, color: TopographyStyle.tertiary)
+            drawTopoTextRightAligned(topographyMonths[month], rightX: plot.minX - 5, y: y, font: monthFont, color: Theme.textTertiary)
         }
 
-        let hourFont = InsightType.system(7.5, .regular)
+        let hourFont = Typography.system(7.5, .regular)
         for (hour, label) in [(0, "00"), (6, "06"), (12, "12"), (18, "18"), (23, "24")] {
-            let base = baseVertices[0][hour], attrs = topoTextAttributes(hourFont, TopographyStyle.tertiary)
+            let base = baseVertices[0][hour], attrs = topoTextAttributes(hourFont, Theme.textTertiary)
             let size = (label as NSString).size(withAttributes: attrs)
             let x = min(max(base.x - size.width / 2, 2), bounds.width - size.width - 2)
             let y = min(base.y + 5, bounds.height - size.height - 1)
@@ -518,7 +473,7 @@ private final class WeeklyRhythmPlotView: NSView {
     }
 
     private func drawClockPulse(in rect: CGRect) {
-        drawTopoText("24-HOUR LISTENING PULSE", at: NSPoint(x: rect.minX, y: 0), font: InsightType.system(9.5, .semibold), color: TopographyStyle.tertiary)
+        drawTopoText("24-HOUR LISTENING PULSE", at: NSPoint(x: rect.minX, y: 0), font: Typography.system(9.5, .semibold), color: Theme.textTertiary)
 
         let area = CGRect(x: rect.minX, y: 18, width: rect.width, height: max(1, rect.height - 18 - 22))
         let center = CGPoint(x: area.midX, y: area.midY)
@@ -527,10 +482,10 @@ private final class WeeklyRhythmPlotView: NSView {
 
         // Outer guide ring, inner ring and 24 radial ticks.
         let ring = NSBezierPath(ovalIn: CGRect(x: center.x - baseRadius, y: center.y - baseRadius, width: baseRadius * 2, height: baseRadius * 2))
-        TopographyStyle.hairline.setStroke(); ring.lineWidth = 1; ring.stroke()
+        Theme.hairline.setStroke(); ring.lineWidth = 1; ring.stroke()
         let innerRadius = baseRadius * 0.24
         let innerRing = NSBezierPath(ovalIn: CGRect(x: center.x - innerRadius, y: center.y - innerRadius, width: innerRadius * 2, height: innerRadius * 2))
-        TopographyStyle.hairline.withAlphaComponent(0.7).setStroke(); innerRing.lineWidth = 0.75; innerRing.stroke()
+        Theme.hairline.withAlphaComponent(0.7).setStroke(); innerRing.lineWidth = 0.75; innerRing.stroke()
 
         for hour in 0..<24 {
             let angle = -CGFloat.pi / 2 + CGFloat(hour) / 24 * 2 * .pi
@@ -538,7 +493,7 @@ private final class WeeklyRhythmPlotView: NSView {
             let tick = NSBezierPath()
             tick.move(to: CGPoint(x: center.x + dir.x * tickStart, y: center.y + dir.y * tickStart))
             tick.line(to: CGPoint(x: center.x + dir.x * (baseRadius + 1), y: center.y + dir.y * (baseRadius + 1)))
-            TopographyStyle.borderStrong.withAlphaComponent(hour % 6 == 0 ? 0.9 : 0.45).setStroke()
+            Theme.border.withAlphaComponent(hour % 6 == 0 ? 0.9 : 0.45).setStroke()
             tick.lineWidth = hour % 6 == 0 ? 1.0 : 0.75; tick.stroke()
         }
 
@@ -551,34 +506,34 @@ private final class WeeklyRhythmPlotView: NSView {
         }
 
         let spline = closedSmoothPath(points: points)
-        TopographyStyle.irisSoft.withAlphaComponent(0.24).setFill(); spline.fill()
-        TopographyStyle.irisDeep.withAlphaComponent(0.92).setStroke()
+        Theme.raspberrySoft.withAlphaComponent(0.24).setFill(); spline.fill()
+        Theme.raspberryDeep.withAlphaComponent(0.92).setStroke()
         spline.lineWidth = 1.6; spline.lineJoinStyle = .round; spline.stroke()
 
         for (index, point) in points.enumerated() {
             let dotRadius: CGFloat = index == peakHour ? 3.4 : 1.5
             let dot = NSBezierPath(ovalIn: CGRect(x: point.x - dotRadius, y: point.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2))
-            (index == peakHour ? TopographyStyle.amber : TopographyStyle.irisDeep.withAlphaComponent(0.8)).setFill(); dot.fill()
+            (index == peakHour ? Theme.amber : Theme.raspberryDeep.withAlphaComponent(0.8)).setFill(); dot.fill()
         }
 
-        let labelRadius = baseRadius + 12, labelFont = InsightType.system(7.5, .medium)
+        let labelRadius = baseRadius + 12, labelFont = Typography.system(7.5, .medium)
         for hour in 0..<24 {
             let angle = -CGFloat.pi / 2 + CGFloat(hour) / 24 * 2 * .pi
             let label = String(format: "%02d", hour)
-            let attrs = topoTextAttributes(labelFont, hour == peakHour ? TopographyStyle.amber : TopographyStyle.tertiary)
+            let attrs = topoTextAttributes(labelFont, hour == peakHour ? Theme.amber : Theme.textTertiary)
             let size = (label as NSString).size(withAttributes: attrs)
             let x = center.x + cos(angle) * labelRadius - size.width / 2, y = center.y + sin(angle) * labelRadius - size.height / 2
             (label as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
         }
 
-        let callout = NSMutableAttributedString(string: "Peak hour · ", attributes: topoTextAttributes(InsightType.system(10, .medium), TopographyStyle.secondary))
-        callout.append(NSAttributedString(string: topographyClockHour(peakHour), attributes: topoTextAttributes(InsightType.system(10, .semibold), TopographyStyle.amber)))
+        let callout = NSMutableAttributedString(string: "Peak hour · ", attributes: topoTextAttributes(Typography.system(10, .medium), Theme.textSecondary))
+        callout.append(NSAttributedString(string: topographyClockHour(peakHour), attributes: topoTextAttributes(Typography.system(10, .semibold), Theme.amber)))
         let calloutSize = callout.size()
         callout.draw(at: NSPoint(x: rect.midX - calloutSize.width / 2, y: rect.maxY - 15))
     }
 
     private func drawWeekdayHeatmap(in rect: CGRect) {
-        drawTopoText("WEEKLY PATTERN HEATMAP", at: NSPoint(x: rect.minX, y: 0), font: InsightType.system(9.5, .semibold), color: TopographyStyle.tertiary)
+        drawTopoText("WEEKLY PATTERN HEATMAP", at: NSPoint(x: rect.minX, y: 0), font: Typography.system(9.5, .semibold), color: Theme.textTertiary)
 
         let gridRect = CGRect(x: rect.minX + 20, y: 18, width: max(1, rect.width - 20), height: max(1, rect.height - 18 - 38))
         let maxValue = max(Double(1), Double(byWeekdayHour.flatMap { $0 }.max() ?? 0))
@@ -593,30 +548,30 @@ private final class WeeklyRhythmPlotView: NSView {
                     width: max(0.8, cellW - gap), height: max(0.8, cellH - gap)
                 )
                 let path = NSBezierPath(roundedRect: cell, xRadius: radius, yRadius: radius)
-                let color = value <= 0 ? TopographyStyle.track.withAlphaComponent(0.55)
-                    : TopographyStyle.ramp(CGFloat(sqrt(Double(value) / maxValue)))
+                let color = value <= 0 ? Theme.surfaceSubtle.withAlphaComponent(0.55)
+                    : Theme.topographyRamp(CGFloat(sqrt(Double(value) / maxValue)))
                 color.setFill(); path.fill()
-                if weekday == peakWeekday && hour == peakHour { TopographyStyle.amber.setStroke(); path.lineWidth = 1.2; path.stroke() }
+                if weekday == peakWeekday && hour == peakHour { Theme.amber.setStroke(); path.lineWidth = 1.2; path.stroke() }
             }
         }
 
-        let hourFont = InsightType.system(7.5, .regular)
+        let hourFont = Typography.system(7.5, .regular)
         for (hour, label) in [(0, "00"), (6, "06"), (12, "12"), (18, "18")] {
             let y = gridRect.minY + (CGFloat(hour) + 0.5) * cellH - 4.5
-            drawTopoTextRightAligned(label, rightX: gridRect.minX - 5, y: y, font: hourFont, color: TopographyStyle.tertiary)
+            drawTopoTextRightAligned(label, rightX: gridRect.minX - 5, y: y, font: hourFont, color: Theme.textTertiary)
         }
 
         for weekday in 0..<7 {
             let highlighted = weekday == peakWeekday, centerX = gridRect.minX + (CGFloat(weekday) + 0.5) * cellW
             drawTopoTextCentered(
                 topographyWeekdayShort[weekday], centerX: centerX, y: gridRect.maxY + 5,
-                font: InsightType.system(8.5, highlighted ? .semibold : .medium),
-                color: highlighted ? TopographyStyle.amber : TopographyStyle.tertiary
+                font: Typography.system(8.5, highlighted ? .semibold : .medium),
+                color: highlighted ? Theme.amber : Theme.textTertiary
             )
         }
 
-        let callout = NSMutableAttributedString(string: "Peak weekday · ", attributes: topoTextAttributes(InsightType.system(10, .medium), TopographyStyle.secondary))
-        callout.append(NSAttributedString(string: topographyWeekdays[peakWeekday], attributes: topoTextAttributes(InsightType.system(10, .semibold), TopographyStyle.amber)))
+        let callout = NSMutableAttributedString(string: "Peak weekday · ", attributes: topoTextAttributes(Typography.system(10, .medium), Theme.textSecondary))
+        callout.append(NSAttributedString(string: topographyWeekdays[peakWeekday], attributes: topoTextAttributes(Typography.system(10, .semibold), Theme.amber)))
         let calloutSize = callout.size()
         callout.draw(at: NSPoint(x: rect.midX - calloutSize.width / 2, y: rect.maxY - 15))
     }
@@ -746,7 +701,7 @@ final class EnvironmentStore: ObservableObject {
             if !(share > 0) { share = Double(item.ms) / Double(totalMs) }
             guard share > 0 else { continue }
             share = min(max(share, 0), 1)
-            let color = TopographyStyle.environmentColor(index: index, label: item.label)
+            let color = Theme.topographyEnvironmentColor(index: index, label: item.label)
             let percentText = String(format: "%.1f%%", share * 100)
             segments.append(TopographyEnvironmentSegment(id: index, label: item.label, color: color, share: share, percentText: percentText))
             spokenParts.append("\(item.label) \(percentText)")
@@ -779,8 +734,8 @@ private struct TopographyEmptyState: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.secondary))
-            Text(message).font(.system(size: 11.5)).foregroundStyle(Color(nsColor: TopographyStyle.tertiary))
+            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(nsColor: Theme.textSecondary))
+            Text(message).font(.system(size: 11.5)).foregroundStyle(Color(nsColor: Theme.textTertiary))
         }
         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -835,7 +790,7 @@ private struct ListeningTopographyCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("Listening by month and hour")
-                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.ink))
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(nsColor: Theme.textPrimary))
                     .lineLimit(1).truncationMode(.tail)
                     .accessibilityLabel("Listening topography and seasonal rhythm")
                 Spacer(minLength: 8)
@@ -865,7 +820,7 @@ private struct ListeningTopographyCard: View {
                 .frame(maxWidth: .infinity).frame(height: 316)
                 if store.renderMode == .heatContours {
                     Text("Brighter areas mean more listening time. Contour lines mark 10% steps up to the selected peak.")
-                        .font(.caption).foregroundStyle(Color(nsColor: TopographyStyle.secondary))
+                        .font(.caption).foregroundStyle(Color(nsColor: Theme.textSecondary))
                 }
             } else {
                 TopographyEmptyState(
@@ -891,13 +846,13 @@ private struct WeeklyRhythmCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("Weekly rhythm")
-                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.ink))
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(nsColor: Theme.textPrimary))
                     .lineLimit(1).truncationMode(.tail)
                     .accessibilityLabel("Weekly listening rhythm")
                 Spacer(minLength: 8)
                 Text(store.summary)
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Color(nsColor: TopographyStyle.secondary))
+                    .foregroundStyle(Color(nsColor: Theme.textSecondary))
                     .lineLimit(1).truncationMode(.tail).layoutPriority(1)
             }
             if store.hasData {
@@ -928,7 +883,7 @@ private struct EnvironmentDonutChart: View {
 
     var body: some View {
         ZStack {
-            Circle().strokeBorder(Color(nsColor: TopographyStyle.track).opacity(0.9), lineWidth: 18).padding(10)
+            Circle().strokeBorder(Color(nsColor: Theme.surfaceSubtle).opacity(0.9), lineWidth: 18).padding(10)
             Chart(segments) { segment in
                 SectorMark(angle: .value("Share", segment.share), innerRadius: .ratio(0.66), angularInset: 1)
                     .foregroundStyle(Color(nsColor: segment.color))
@@ -937,9 +892,9 @@ private struct EnvironmentDonutChart: View {
             VStack(spacing: 1) {
                 Text(centerValue)
                     .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Color(nsColor: TopographyStyle.ink)).lineLimit(1).minimumScaleFactor(0.65)
+                    .foregroundStyle(Color(nsColor: Theme.textPrimary)).lineLimit(1).minimumScaleFactor(0.65)
                 Text("listening").font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(Color(nsColor: TopographyStyle.tertiary)).lineLimit(1)
+                    .foregroundStyle(Color(nsColor: Theme.textTertiary)).lineLimit(1)
             }
             .frame(maxWidth: 76)
         }
@@ -957,12 +912,12 @@ private struct ListeningEnvironmentCard: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 Text("Listening environment")
-                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.ink))
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(nsColor: Theme.textPrimary))
                     .lineLimit(1).truncationMode(.tail)
                     .accessibilityLabel("Listening environment")
                 Spacer(minLength: 8)
                 Text("Share of listening time").font(.system(size: 10.5))
-                    .foregroundStyle(Color(nsColor: TopographyStyle.tertiary)).lineLimit(1)
+                    .foregroundStyle(Color(nsColor: Theme.textTertiary)).lineLimit(1)
             }
             if store.hasData {
                 HStack(alignment: .center, spacing: 20) {
@@ -973,12 +928,12 @@ private struct ListeningEnvironmentCard: View {
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .fill(Color(nsColor: segment.color)).frame(width: 8, height: 8)
                                 Text(segment.label).font(.system(size: 12))
-                                    .foregroundStyle(Color(nsColor: TopographyStyle.secondary))
+                                    .foregroundStyle(Color(nsColor: Theme.textSecondary))
                                     .lineLimit(1).truncationMode(.tail)
                                 Spacer(minLength: 8)
                                 Text(segment.percentText)
                                     .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(Color(nsColor: TopographyStyle.ink)).lineLimit(1)
+                                    .foregroundStyle(Color(nsColor: Theme.textPrimary)).lineLimit(1)
                             }
                             .frame(height: 18)
                             .accessibilityElement(children: .ignore)
@@ -990,7 +945,7 @@ private struct ListeningEnvironmentCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text("No listening environment data yet.\nRun the local topography analysis to write topography.json beside dashboard.json.")
-                    .font(.system(size: 11.5)).foregroundStyle(Color(nsColor: TopographyStyle.tertiary))
+                    .font(.system(size: 11.5)).foregroundStyle(Color(nsColor: Theme.textTertiary))
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, minHeight: 136, maxHeight: .infinity)

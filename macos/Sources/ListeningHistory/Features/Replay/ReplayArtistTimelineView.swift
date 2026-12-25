@@ -1,7 +1,6 @@
 import AppKit
 
 final class ReplayArtistTimelineView: NSView {
-    private typealias Ink = ReplayPalette
     private let timeline: ReplayArtistTimeline
     private let buttons = (0..<6).map { _ in NSButton() }
     private var reveal = 1.0
@@ -20,7 +19,7 @@ final class ReplayArtistTimelineView: NSView {
             button.isBordered = false
             button.alignment = .left
             button.lineBreakMode = .byTruncatingTail
-            button.contentTintColor = Ink.ink
+            button.contentTintColor = Theme.replayInk
             button.tag = index
             button.target = self
             button.action = #selector(openDetail(_:))
@@ -99,7 +98,7 @@ final class ReplayArtistTimelineView: NSView {
             button.frame = CGRect(x: left, y: center - 13,
                                   width: max(1, bounds.width - gutter - left - (song ? 0 : 43)),
                                   height: 26).integral
-            button.font = ReplayType.font(compact ? 13 : 16, .medium)
+            button.font = Typography.system(compact ? 13 : 16, .medium)
         }
     }
 
@@ -149,36 +148,36 @@ final class ReplayArtistTimelineView: NSView {
     private func label(_ text: String, at point: CGPoint, size: CGFloat, color: NSColor,
                        alignment: NSTextAlignment = .left) {
         let value = NSAttributedString(string: text, attributes: [
-            .font: ReplayType.font(size, .medium), .foregroundColor: color
+            .font: Typography.system(size, .medium), .foregroundColor: color
         ])
         let offset = alignment == .center ? value.size().width / 2 : alignment == .right ? value.size().width : 0
         value.draw(at: CGPoint(x: point.x - offset, y: point.y - value.size().height / 2))
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Ink.plate.withAlphaComponent(0.92).setFill()
+        Theme.surface.withAlphaComponent(0.92).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 16, yRadius: 16).fill()
-        Ink.rule.withAlphaComponent(0.55).setFill()
+        Theme.hairline.withAlphaComponent(0.55).setFill()
         CGRect(x: sidebar, y: 16, width: 1, height: bounds.height - 32).fill()
         let titleSize: CGFloat = compact ? 16 : 20
-        label("Top artists by month", at: .init(x: gutter, y: 29), size: titleSize, color: Ink.ink)
-        label(heading, at: .init(x: sidebar + gutter, y: 29), size: titleSize, color: Ink.irisDeep)
+        label("Top artists by month", at: .init(x: gutter, y: 29), size: titleSize, color: Theme.replayInk)
+        label(heading, at: .init(x: sidebar + gutter, y: 29), size: titleSize, color: Theme.accentPale)
         label("Drag or use ← →   ·   Line width shows share of listening time",
-              at: .init(x: gutter, y: bounds.height - 20), size: compact ? 11 : 13, color: Ink.secondary)
+              at: .init(x: gutter, y: bounds.height - 20), size: compact ? 11 : 13, color: Theme.textSecondary)
         let width = min(46, plot.width / 12)
-        Ink.irisTint.setFill()
+        Theme.raspberryTint.setFill()
         NSBezierPath(roundedRect: CGRect(x: x(selectedMonth) - width / 2, y: plot.minY - 17,
                                          width: width, height: plot.height + 57),
                      xRadius: 10, yRadius: 10).fill()
         for rank in 1...5 {
-            Ink.rule.withAlphaComponent(0.45).setFill()
+            Theme.hairline.withAlphaComponent(0.45).setFill()
             CGRect(x: plot.minX, y: y(rank), width: plot.width, height: 1).fill()
-            label("\(rank)", at: .init(x: gutter, y: y(rank)), size: 13, color: Ink.secondary)
+            label("\(rank)", at: .init(x: gutter, y: y(rank)), size: 13, color: Theme.textSecondary)
         }
         for i in timeline.months.indices {
             let missing = timeline.months[i] == nil
             label(ReplayStoryFormat.monthShortName(i + 1), at: .init(x: x(i), y: plot.maxY + 27), size: compact ? 10 : 12,
-                  color: i == selectedMonth ? Ink.ink : missing ? Ink.tertiary : Ink.secondary, alignment: .center)
+                  color: i == selectedMonth ? Theme.replayInk : missing ? Theme.replayTertiary : Theme.textSecondary, alignment: .center)
         }
         drawPaths()
         drawDetails()
@@ -211,7 +210,7 @@ final class ReplayArtistTimelineView: NSView {
                 color(point).withAlphaComponent(isSelected ? 1.0 : mutedDotAlpha).setFill()
                 dot.fill()
                 if isSelected {
-                    Ink.ink.setStroke()
+                    Theme.replayInk.setStroke()
                     dot.lineWidth = 2
                     dot.stroke()
                 }
@@ -222,17 +221,17 @@ final class ReplayArtistTimelineView: NSView {
     private func drawDetails() {
         let left = sidebar + gutter
         guard let month else {
-            label("No monthly data", at: .init(x: left, y: y(1)), size: 14, color: Ink.secondary)
+            label("No monthly data", at: .init(x: left, y: y(1)), size: 14, color: Theme.textSecondary)
             return
         }
         for point in month.artists {
             color(point).setFill()
             NSBezierPath(ovalIn: CGRect(x: left, y: y(point.rank) - 5, width: 10, height: 10)).fill()
             label(percent(point.share), at: .init(x: bounds.width - gutter, y: y(point.rank)),
-                  size: compact ? 12 : 14, color: Ink.secondary, alignment: .right)
+                  size: compact ? 12 : 14, color: Theme.textSecondary, alignment: .right)
         }
         if month.topSong != nil {
-            label("TOP SONG", at: .init(x: left, y: bounds.height - 47), size: 10, color: Ink.secondary)
+            label("TOP SONG", at: .init(x: left, y: bounds.height - 47), size: 10, color: Theme.textSecondary)
         }
     }
 }

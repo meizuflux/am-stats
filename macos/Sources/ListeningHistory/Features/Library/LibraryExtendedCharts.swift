@@ -170,7 +170,7 @@ struct GrowthChurnChart: View {
         }
         return result
     }
-    private var accent: Color { Color(nsColor: InsightPalette.violet) }
+    private var accent: Color { Color(nsColor: Theme.raspberry) }
     var body: some View {
         let data = entries
         let maxCount = max(data.map(\.point.cumulativeTracks).max() ?? 1, 1)
@@ -659,7 +659,7 @@ final class PlaylistChordDiagramView: NSView {
             let pl = chord.playlists[i], name = pl.title.count > 13 ? String(pl.title.prefix(12)) + "…" : pl.title
             let text = "\(name) (\(pl.count))", attrs: [NSAttributedString.Key: Any] = [
                 .font: FontSupport.system(size: 10.5, weight: hoveredIndex == i ? .semibold : .medium),
-                .foregroundColor: dimmed ? InsightPalette.tertiary : InsightPalette.graphite
+                .foregroundColor: dimmed ? Theme.textTertiary : Theme.textPrimary
             ]
             let size = (text as NSString).size(withAttributes: attrs)
             (text as NSString).draw(at: NSPoint(x: cos(arc.mid) >= 0 ? lx : lx - size.width, y: ly - size.height / 2), withAttributes: attrs)

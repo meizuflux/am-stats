@@ -3,25 +3,15 @@ import Foundation
 import Metal
 import simd
 
-// MARK: - Shared dark graphite / music-red Metal palette
+// MARK: - Shared dark graphite / music-red Metal compatibility aliases
 
+/// Compatibility aliases for tests; production code uses `Theme.metal*` tokens directly.
 enum InsightMetalPalette {
-    static let surface = SIMD4<Float>(0.141, 0.141, 0.153, 1.0)       // #242427
-    static let track = SIMD4<Float>(0.165, 0.165, 0.176, 1.0)         // #2A2A2D
-    static let trackSubtle = SIMD4<Float>(0.165, 0.165, 0.176, 0.88)
-    static let rail = SIMD4<Float>(0.220, 0.220, 0.231, 1.0)          // #38383B
-    static let irisDeep = SIMD4<Float>(0.980, 0.220, 0.341, 1.0)      // #FA3857
-    static let iris = SIMD4<Float>(1.0, 0.384, 0.482, 1.0)            // #FF627B
-    static let irisBright = SIMD4<Float>(1.0, 0.537, 0.612, 1.0)      // #FF899C
-    static let irisPale = SIMD4<Float>(1.0, 0.702, 0.753, 1.0)        // #FFB3C0
-    static let mutedPrior = SIMD4<Float>(0.494, 0.494, 0.525, 0.92)   // #7E7E86
-    static let mutedPriorBright = SIMD4<Float>(0.741, 0.741, 0.769, 1.0) // #BDBDC4
-    static let positive = SIMD4<Float>(0.498, 0.878, 0.690, 1.0)      // #7FE0B0
-    static let negative = SIMD4<Float>(1.0, 0.604, 0.549, 1.0)        // #FF9A8C
-    static let coral = SIMD4<Float>(1.0, 0.435, 0.490, 1.0)           // #FF6F7D
-    static let apricot = SIMD4<Float>(1.0, 0.702, 0.478, 1.0)         // #FFB37A
-    static let neutralNode = SIMD4<Float>(0.655, 0.655, 0.682, 1.0)   // #A7A7AE
-    static let white = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
+    static let iris = Theme.metalIris
+    static let irisBright = Theme.metalIrisBright
+    static let mutedPrior = Theme.metalMutedPrior
+    static let negative = Theme.metalNegative
+    static let apricot = Theme.metalApricot
 }
 
 // MARK: - Hero comparison model (pure payload -> geometry truth)
@@ -164,9 +154,9 @@ enum InsightComparisonGeometry {
 
     static func directionColor(_ direction: String) -> SIMD4<Float> {
         switch direction {
-        case "up": return InsightMetalPalette.positive
-        case "down": return InsightMetalPalette.negative
-        default: return InsightMetalPalette.irisBright
+        case "up": return Theme.metalPositive
+        case "down": return Theme.metalNegative
+        default: return Theme.metalIrisBright
         }
     }
 
@@ -203,11 +193,11 @@ enum InsightComparisonGeometry {
 
         // Current track + iris fill.
         add(x: 0, y: Float(m.currentBarY), width: w, height: Float(m.currentBarHeight),
-            color: InsightMetalPalette.track, corner: Float(m.currentCornerRadius))
+            color: Theme.metalTrack, corner: Float(m.currentCornerRadius))
         let currentW = Float(geometry.currentBarWidth)
         if currentW > 0 {
             add(x: 0, y: Float(m.currentBarY), width: currentW, height: Float(m.currentBarHeight),
-                color: InsightMetalPalette.iris, corner: Float(m.currentCornerRadius))
+                color: Theme.metalIris, corner: Float(m.currentCornerRadius))
             if currentW > 7 {
                 add(x: 2.0, y: Float(m.currentBarY + 1.6), width: currentW - 4.0, height: 1.8,
                     color: SIMD4<Float>(1, 1, 1, 0.16), corner: 0.9)
@@ -219,16 +209,16 @@ enum InsightComparisonGeometry {
             add(x: endX - 2.5, y: endCapY - 2.5,
                 width: 5, height: 5, color: SIMD4<Float>(1.0, 0.70, 0.75, 0.30), corner: 2.5)
             add(x: endX - 1.9, y: endCapY - 1.9,
-                width: 3.8, height: 3.8, color: InsightMetalPalette.irisPale, corner: 1.9)
+                width: 3.8, height: 3.8, color: Theme.metalIrisPale, corner: 1.9)
         }
 
         // Prior track + muted fill.
         add(x: 0, y: Float(m.priorBarY), width: w, height: Float(m.priorBarHeight),
-            color: InsightMetalPalette.trackSubtle, corner: Float(m.priorCornerRadius))
+            color: Theme.metalTrackSubtle, corner: Float(m.priorCornerRadius))
         let priorW = Float(geometry.priorBarWidth)
         if priorW > 0 {
             add(x: 0, y: Float(m.priorBarY), width: priorW, height: Float(m.priorBarHeight),
-                color: InsightMetalPalette.mutedPrior, corner: Float(m.priorCornerRadius))
+                color: Theme.metalMutedPrior, corner: Float(m.priorCornerRadius))
             if priorW > 7 {
                 add(x: 2.0, y: Float(m.priorBarY + 1.4), width: priorW - 4.0, height: 1.4,
                     color: SIMD4<Float>(1, 1, 1, 0.10), corner: 0.7)
@@ -236,7 +226,7 @@ enum InsightComparisonGeometry {
             let endX = clampedCenter(priorW, radius: 2.0)
             let endCapY = Float(m.priorBarY + m.priorBarHeight / 2)
             add(x: endX - 2.0, y: endCapY - 2.0,
-                width: 4.0, height: 4.0, color: InsightMetalPalette.mutedPriorBright, corner: 2.0)
+                width: 4.0, height: 4.0, color: Theme.metalMutedPriorBright, corner: 2.0)
         }
 
         // Delta bridge rail (dumbbell between the two encoded endpoints).
@@ -260,13 +250,13 @@ enum InsightComparisonGeometry {
         let nodeY = Float(m.bridgeCenterY)
         let r = Float(m.bridgeNodeRadius)
         add(x: priorX - r - 1.0, y: nodeY - r - 1.0, width: (r + 1.0) * 2, height: (r + 1.0) * 2,
-            color: InsightMetalPalette.surface, corner: r + 1.0)
+            color: Theme.metalSurface, corner: r + 1.0)
         add(x: priorX - r, y: nodeY - r, width: r * 2, height: r * 2,
-            color: InsightMetalPalette.mutedPriorBright, corner: r)
+            color: Theme.metalMutedPriorBright, corner: r)
         add(x: currentX - halo, y: nodeY - halo, width: halo * 2, height: halo * 2,
             color: SIMD4<Float>(dirColor.x, dirColor.y, dirColor.z, 0.22), corner: halo)
         add(x: currentX - r - 0.8, y: nodeY - r - 0.8, width: (r + 0.8) * 2, height: (r + 0.8) * 2,
-            color: InsightMetalPalette.surface, corner: r + 0.8)
+            color: Theme.metalSurface, corner: r + 0.8)
         add(x: currentX - r, y: nodeY - r, width: r * 2, height: r * 2,
             color: dirColor, corner: r)
         return rects
@@ -610,17 +600,17 @@ enum InsightArtistFlowGeometry {
     static func statusColors(_ status: String) -> (source: SIMD4<Float>, target: SIMD4<Float>, node: SIMD4<Float>) {
         switch status {
         case "up":
-            return (InsightMetalPalette.irisDeep, InsightMetalPalette.irisBright, InsightMetalPalette.irisBright)
+            return (Theme.metalIrisDeep, Theme.metalIrisBright, Theme.metalIrisBright)
         case "new":
-            return (SIMD4<Float>(0.72, 0.46, 0.30, 1.0), InsightMetalPalette.apricot, InsightMetalPalette.apricot)
+            return (SIMD4<Float>(0.72, 0.46, 0.30, 1.0), Theme.metalApricot, Theme.metalApricot)
         case "down":
-            return (InsightMetalPalette.coral, InsightMetalPalette.negative, InsightMetalPalette.negative)
+            return (Theme.metalCoral, Theme.metalNegative, Theme.metalNegative)
         case "dropped":
-            return (InsightMetalPalette.negative, SIMD4<Float>(0.70, 0.36, 0.40, 1.0), InsightMetalPalette.negative)
+            return (Theme.metalNegative, SIMD4<Float>(0.70, 0.36, 0.40, 1.0), Theme.metalNegative)
         case "top":
-            return (InsightMetalPalette.irisDeep, InsightMetalPalette.iris, InsightMetalPalette.irisBright)
+            return (Theme.metalIrisDeep, Theme.metalIris, Theme.metalIrisBright)
         default:
-            return (InsightMetalPalette.mutedPrior, InsightMetalPalette.iris, InsightMetalPalette.neutralNode)
+            return (Theme.metalMutedPrior, Theme.metalIris, Theme.metalNeutralNode)
         }
     }
 

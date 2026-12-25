@@ -2,70 +2,15 @@ import AppKit
 
 // MARK: - Palette & type for the Listening Eras record
 
-/// Design tokens for the Listening Eras page: one sheet of graphite, paper ink,
-/// a single iris accent, and amber reserved for sparse or low-confidence marks.
-enum EraPalette {
-    static let night = NSColor(hex: 0x141416)
-    static let sheet = NSColor(hex: 0x1D1D20)
-    static let paper = NSColor(hex: 0xF2F0EA)
-    static let ash = NSColor(hex: 0xABABB0)
-    static let ashDim = NSColor(hex: 0x83838A)
-    static let hairline = Theme.borderSubtle
-    static let hairlineSoft = NSColor(hex: 0x28282B)
-
-    static let iris = NSColor(hex: 0xFF899C)
-    static let irisFill = NSColor(hex: 0xC11F3A)
-    static let irisFillHover = NSColor(hex: 0xD32644)
-    static let irisQuiet = NSColor(hex: 0x3A2229)
-    static let irisQuietHover = NSColor(hex: 0x4A2832)
-    static let irisLine = Theme.raspberryBorder
-
-    static let amber = NSColor(hex: 0xF0B37A)
-    static let mint = NSColor(hex: 0x86D4AE)
-    static let coral = NSColor(hex: 0xE98C7B)
-    static let teal = NSColor(hex: 0x58BDB6)
-
-    static let meterTrack = Theme.meterTrack
-    static let meterZero = NSColor(hex: 0x4A4A4E)
-    static let gapDash = meterZero
-
-    static func confidenceStripe(for confidence: String?) -> NSColor {
-        switch confidence?.lowercased() {
-        case "high": return iris
-        case "medium": return ashDim
-        case "low": return amber
-        default: return ashDim
-        }
-    }
-
-    static func confidenceInk(for confidence: String?) -> NSColor {
-        switch confidence?.lowercased() {
-        case "high": return iris
-        case "medium": return paper
-        case "low": return amber
-        default: return ash
-        }
-    }
-}
-
+/// Compatibility alias for tests; production code uses `Typography` directly.
 enum EraType {
-    /// Editorial display face (New York) for the masthead and era title.
-    static func display(_ size: CGFloat, _ weight: NSFont.Weight = .semibold) -> NSFont {
-        Typography.display(size, weight)
-    }
-
     static func text(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         Typography.system(size, weight)
-    }
-
-    /// Monospaced digits only — for aligned numeric values, never tiny labels.
-    static func figures(_ size: CGFloat, _ weight: NSFont.Weight = .medium) -> NSFont {
-        Typography.digits(size, weight)
     }
 }
 
 @MainActor
-func eraRule(color: NSColor = EraPalette.hairline) -> HairlineView {
+func eraRule(color: NSColor = Theme.borderSubtle) -> HairlineView {
     let line = HairlineView(axis: .horizontal, color: color)
     line.translatesAutoresizingMaskIntoConstraints = false
     return line

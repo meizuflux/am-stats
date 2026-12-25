@@ -37,7 +37,7 @@ final class InsightsView: NSView {
     let coverageSummary = NSTextField(labelWithString: "")
     let coverageCard = InsightCoverageCard()
     let cardsStack = NSStackView()
-    let emptyPeriodCard = InsightSurfaceView()
+    let emptyPeriodCard = AppSurfaceView()
     let emptyPeriodTitle = NSTextField(labelWithString: "")
     let emptyPeriodDetail = NSTextField(wrappingLabelWithString: "")
     private let emptyJumpButton = InsightReplayButton(title: "", style: .quiet)
@@ -89,15 +89,15 @@ final class InsightsView: NSView {
             missingStateView = InsightMissingStateView(title: title, message: message, symbolName: "sparkles")
             super.init(frame: .zero)
             wantsLayer = true
-            setLayerBackground(InsightsTone.canvas)
+            setLayerBackground(Theme.canvas)
             setAccessibilityLabel("Insights unavailable")
             let missing = missingStateView!
             missing.translatesAutoresizingMaskIntoConstraints = false
             addSubview(missing)
 
             let privacyNote = NSTextField(labelWithString: "Private by default · stays offline on this Mac")
-            privacyNote.font = InsightType.system(11.5, .medium)
-            privacyNote.textColor = InsightsTone.tertiary
+            privacyNote.font = Typography.system(11.5, .medium)
+            privacyNote.textColor = Theme.insightTertiary
             privacyNote.translatesAutoresizingMaskIntoConstraints = false
             addSubview(privacyNote)
 
@@ -130,7 +130,7 @@ final class InsightsView: NSView {
         wantsLayer = true
         clipsToBounds = true
         layer?.masksToBounds = true
-        setLayerBackground(InsightsTone.canvas)
+        setLayerBackground(Theme.canvas)
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         setAccessibilityLabel("Insights")
@@ -148,7 +148,7 @@ final class InsightsView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func refreshAppearance() {
-        if layer != nil { setLayerBackground(InsightsTone.canvas) }
+        if layer != nil { setLayerBackground(Theme.canvas) }
         periodButton.refreshAppearance()
         needsDisplay = true
     }
@@ -196,8 +196,8 @@ final class InsightsView: NSView {
         document.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = document
 
-        titleLabel.font = InsightType.system(28, .bold)
-        titleLabel.textColor = InsightsTone.ink
+        titleLabel.font = Typography.system(28, .bold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -258,8 +258,8 @@ final class InsightsView: NSView {
         coverageDisclosure.action = #selector(toggleCoverage)
         coverageDisclosure.setAccessibilityLabel("Listening coverage details")
         coverageDisclosure.toolTip = "Show or hide listening coverage details"
-        coverageSummary.font = InsightType.system(12, .regular)
-        coverageSummary.textColor = InsightsTone.secondary
+        coverageSummary.font = Typography.system(12, .regular)
+        coverageSummary.textColor = Theme.insightSecondary
         coverageSummary.setContentHuggingPriority(.init(100), for: .horizontal)
         coverageSummary.lineBreakMode = .byTruncatingTail
         coverageSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -347,12 +347,12 @@ final class InsightsView: NSView {
         icon.translatesAutoresizingMaskIntoConstraints = false
         iconWell.addSubview(icon)
 
-        emptyPeriodTitle.font = InsightType.system(17, .semibold)
+        emptyPeriodTitle.font = Typography.system(17, .semibold)
         emptyPeriodTitle.textColor = StatePresentation.ink
         emptyPeriodTitle.lineBreakMode = .byWordWrapping
         emptyPeriodTitle.maximumNumberOfLines = 0
 
-        emptyPeriodDetail.font = InsightType.system(13, .regular)
+        emptyPeriodDetail.font = Typography.system(13, .regular)
         emptyPeriodDetail.textColor = StatePresentation.secondary
         emptyPeriodDetail.maximumNumberOfLines = 0
         emptyPeriodDetail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -396,7 +396,7 @@ final class InsightsView: NSView {
         let compact = bounds.width <= 760 || bounds.height <= 700
         guard compact != isCompactLayout else { return }
         isCompactLayout = compact
-        titleLabel.font = InsightType.system(compact ? 24 : 28, .bold)
+        titleLabel.font = Typography.system(compact ? 24 : 28, .bold)
         contentTopConstraint?.constant = compact ? 12 : 18
         contentStack.spacing = compact ? 10 : 15
         coverageCard.setCompact(compact)

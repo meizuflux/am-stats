@@ -75,7 +75,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             missingStateView = StatisticsMissingStateView(title: title, message: message)
             super.init(frame: .zero)
             wantsLayer = true
-            setLayerBackground(InsightPalette.ivory)
+            setLayerBackground(Theme.canvas)
             setAccessibilityLabel("Statistics unavailable")
             let state = missingStateView!
             state.translatesAutoresizingMaskIntoConstraints = false
@@ -92,7 +92,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         missingStateView = nil
         super.init(frame: .zero)
         wantsLayer = true
-        setLayerBackground(InsightPalette.ivory)
+        setLayerBackground(Theme.canvas)
         setAccessibilityLabel("Statistics")
         periods = ordered
         selectedPeriodKey = (ordered.first { $0.key == "all" } ?? ordered.last)?.key
@@ -126,10 +126,10 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     }
 
     func refreshAppearance() {
-        if layer != nil { setLayerBackground(InsightPalette.ivory) }
+        if layer != nil { setLayerBackground(Theme.canvas) }
         if periodControlGroup.layer != nil {
-            periodControlGroup.setLayerBackground(InsightPalette.surface)
-            periodControlGroup.setLayerBorder(StatisticsTone.hairline)
+            periodControlGroup.setLayerBackground(Theme.surface)
+            periodControlGroup.setLayerBorder(Theme.divider)
         }
         sortControl.refreshAppearance()
         periodButton.refreshAppearance()
@@ -159,13 +159,13 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         document.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = document
 
-        titleLabel.font = InsightType.system(28, .bold)
-        titleLabel.textColor = InsightPalette.graphite
+        titleLabel.font = Typography.system(28, .bold)
+        titleLabel.textColor = Theme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        subtitleLabel.font = InsightType.system(13, .regular)
-        subtitleLabel.textColor = StatisticsTone.secondaryInk
+        subtitleLabel.font = Typography.system(13, .regular)
+        subtitleLabel.textColor = Theme.secondaryInk
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -179,8 +179,8 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         periodControlGroup.wantsLayer = true
         periodControlGroup.layer?.cornerRadius = 12
         periodControlGroup.layer?.cornerCurve = .continuous
-        periodControlGroup.setLayerBackground(InsightPalette.surface)
-        periodControlGroup.setLayerBorder(StatisticsTone.hairline)
+        periodControlGroup.setLayerBackground(Theme.surface)
+        periodControlGroup.setLayerBorder(Theme.divider)
         periodControlGroup.layer?.borderWidth = 0.5
         periodControlGroup.translatesAutoresizingMaskIntoConstraints = false
 
@@ -214,8 +214,8 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             nextButton.centerYAnchor.constraint(equalTo: periodControlGroup.centerYAnchor)
         ])
 
-        periodPositionLabel.font = InsightType.digits(11, .medium)
-        periodPositionLabel.textColor = StatisticsTone.mutedInk
+        periodPositionLabel.font = Typography.digits(11, .medium)
+        periodPositionLabel.textColor = Theme.mutedInk
         periodPositionLabel.alignment = .right
         periodPositionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         periodPositionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -248,13 +248,13 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
 
         // Rankings header with sort within displayed results.
         let rankingsTitle = NSTextField(labelWithString: "Ranked artists & songs")
-        rankingsTitle.font = InsightType.system(16, .semibold)
-        rankingsTitle.textColor = InsightPalette.graphite
+        rankingsTitle.font = Typography.system(16, .semibold)
+        rankingsTitle.textColor = Theme.textPrimary
         rankingsTitle.lineBreakMode = .byTruncatingTail
         rankingsTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        rankingCountLabel.font = InsightType.system(12, .regular)
-        rankingCountLabel.textColor = StatisticsTone.secondaryInk
+        rankingCountLabel.font = Typography.system(12, .regular)
+        rankingCountLabel.textColor = Theme.secondaryInk
         rankingCountLabel.lineBreakMode = .byTruncatingTail
         rankingCountLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -292,7 +292,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         // Native search stays scoped to the displayed top 100 per ranked list.
         searchField.placeholderString = "Search ranked artists & songs"
         searchField.controlSize = .regular
-        searchField.font = InsightType.system(12.5, .regular)
+        searchField.font = Typography.system(12.5, .regular)
         searchField.sendsSearchStringImmediately = true
         searchField.sendsWholeSearchString = false
         searchField.target = self
@@ -312,9 +312,9 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
 
         let scopeBadge = InsightBadgeLabel(
             text: "Top 100 per list",
-            textColor: StatisticsTone.secondaryInk,
-            background: StatisticsTone.softSurface,
-            font: InsightType.system(10.5, .medium),
+            textColor: Theme.secondaryInk,
+            background: Theme.surfaceSubtle,
+            font: Typography.system(10.5, .medium),
             horizontalInset: 8, verticalInset: 3.5
         )
         scopeBadge.setAccessibilityLabel("Search scope: top 100 artists and top 100 songs")

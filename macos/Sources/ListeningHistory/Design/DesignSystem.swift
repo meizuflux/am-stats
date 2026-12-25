@@ -141,3 +141,57 @@ final class AppBarView: NSView {
         NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).fill()
     }
 }
+
+/// Canonical rounded surface used by cards and empty states.
+class AppSurfaceView: NSView {
+    var cornerRadius: CGFloat = 16
+    var fillColor: NSColor = Theme.surface { didSet { apply() } }
+    var borderColor: NSColor = Theme.border { didSet { apply() } }
+    var borderWidth: CGFloat = 1
+    var shadowOpacity: Float = 0.035
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        apply()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        apply()
+    }
+
+    private func apply() {
+        guard let layer else { return }
+        setLayerBackground(fillColor)
+        setLayerBorder(borderColor)
+        layer.borderWidth = borderWidth
+        layer.cornerRadius = cornerRadius
+        layer.cornerCurve = .continuous
+        layer.shadowColor = Theme.cardShadowColor.cgColor
+        layer.shadowOpacity = min(max(shadowOpacity, 0), 1)
+        layer.shadowRadius = 10
+        layer.shadowOffset = CGSize(width: 0, height: -2)
+        layer.masksToBounds = false
+    }
+
+    func refreshAppearance() {
+        apply()
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.shadowPath = CGPath(
+            roundedRect: bounds,
+            cornerWidth: cornerRadius,
+            cornerHeight: cornerRadius,
+            transform: nil
+        )
+    }
+}
+
+/// Source-compatible name for existing tests while production code uses `AppSurfaceView`.
+typealias InsightSurfaceView = AppSurfaceView
