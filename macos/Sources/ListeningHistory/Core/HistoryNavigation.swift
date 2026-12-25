@@ -614,6 +614,202 @@ final class SidebarFooterButton: NSButton {
     }
 }
 
+/// Pure summary data for the quiet archive count block pinned above Settings.
+struct SidebarArchiveSummary: Equatable, Sendable {
+    private static let integerFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = true
+        formatter.groupingSize = 3
+        formatter.locale = Locale(identifier: "en_US")
+        return formatter
+    }()
+
+    let totalMilliseconds: Int64
+    let uniqueArtists: Int
+    var uniqueSongs: Int?
+
+    var totalHours: Int {
+        Int((Double(totalMilliseconds) / 3_600_000.0).rounded())
+    }
+
+    var lines: [(value: String, unit: String)] {
+        var result: [(value: String, unit: String)] = [
+            (Self.format(totalHours), totalHours == 1 ? "hour" : "hours"),
+            (Self.format(uniqueArtists), uniqueArtists == 1 ? "artist" : "artists")
+        ]
+        if let uniqueSongs, uniqueSongs > 0 {
+            result.append((Self.format(uniqueSongs), uniqueSongs == 1 ? "song" : "songs"))
+        }
+        return result
+    }
+
+    var accessibleSummary: String {
+        lines.map { "\($0.value) \($0.unit)" }.joined(separator: ", ")
+    }
+
+    private static func format(_ value: Int) -> String {
+        integerFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
+    static func build(from store: DashboardStore, uniqueSongs: Int? = nil) -> SidebarArchiveSummary? {
+        var total: Int64 = 0
+        var artistIndices = Set<Int>()
+        for entry in store.entries where entry.daysAgo >= 0 && entry.milliseconds > 0 {
+            total += entry.milliseconds
+            if !store.artistIsUnknown[entry.artistIndex] {
+                artistIndices.insert(entry.artistIndex)
+            }
+        }
+        guard total > 0 else { return nil }
+        return SidebarArchiveSummary(
+            totalMilliseconds: total,
+            uniqueArtists: artistIndices.count,
+            uniqueSongs: uniqueSongs
+        )
+    }
+}
+
+/// Clickable, quiet listening-history counts pinned above the sidebar footer.
+final class SidebarArchiveSummaryButton: NSButton {
+    private(set) var summary: SidebarArchiveSummary
+    private var heightConstraint: NSLayoutConstraint?
+    private var isHovered = false
+    private var isPressed = false
+    private var trackingArea: NSTrackingArea?
+
+    init(summary: SidebarArchiveSummary) {
+        self.summary = summary
+        super.init(frame: .zero)
+        wantsLayer = true
+        isBordered = false
+        title = ""
+        focusRingType = .exterior
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityRole(.button)
+        setAccessibilityHelp("View All Time overview")
+        heightConstraint = heightAnchor.constraint(equalToConstant: Self.height(for: summary))
+        heightConstraint?.isActive = true
+        syncAccessibility()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
+    func update(summary: SidebarArchiveSummary) {
+        guard summary != self.summary else { return }
+        self.summary = summary
+        heightConstraint?.constant = Self.height(for: summary)
+        syncAccessibility()
+        needsDisplay = true
+    }
+
+    func refreshAppearance() {
+        needsDisplay = true
+    }
+
+    private static let verticalPadding: CGFloat = 8
+    private static let lineHeight: CGFloat = 15
+    private static let lineSpacing: CGFloat = 2
+
+    private static func height(for summary: SidebarArchiveSummary) -> CGFloat {
+        let count = CGFloat(summary.lines.count)
+        return verticalPadding * 2 + count * lineHeight + max(0, count - 1) * lineSpacing
+    }
+
+    private func syncAccessibility() {
+        setAccessibilityLabel(summary.accessibleSummary)
+        toolTip = "\(summary.accessibleSummary)\nView All Time overview"
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8)
+        if isPressed {
+            Theme.sidebarHover.setFill()
+            shape.fill()
+        } else if isHovered {
+            Theme.sidebarGlassHover.setFill()
+            shape.fill()
+        }
+
+        let insetX: CGFloat = 10
+        let innerWidth = max(1, bounds.width - insetX * 2)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+
+        let valueColor = isHovered ? Theme.textPrimary : Theme.textPrimary.withAlphaComponent(0.84)
+        let unitColor = isHovered ? Theme.textSecondary : Theme.textTertiary.withAlphaComponent(0.9)
+
+        for (index, line) in summary.lines.enumerated() {
+            let y = Self.verticalPadding + CGFloat(index) * (Self.lineHeight + Self.lineSpacing)
+            let attr = NSMutableAttributedString(
+                string: line.value,
+                attributes: [
+                    .font: FontSupport.monospacedDigit(size: 11.5, weight: .medium),
+                    .foregroundColor: valueColor,
+                    .paragraphStyle: style
+                ]
+            )
+            attr.append(NSAttributedString(
+                string: " \(line.unit)",
+                attributes: [
+                    .font: FontSupport.system(size: 11.5, weight: .regular),
+                    .foregroundColor: unitColor,
+                    .paragraphStyle: style
+                ]
+            ))
+            attr.draw(in: NSRect(x: insetX, y: y, width: innerWidth, height: Self.lineHeight))
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        needsDisplay = true
+        super.mouseDown(with: event)
+        isPressed = false
+        needsDisplay = true
+    }
+
+    override var focusRingMaskBounds: NSRect {
+        bounds.insetBy(dx: 1, dy: 1)
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 7, yRadius: 7).fill()
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
 /// Collapsible native sidebar with pinned header, scrolling destinations, and pinned footer.
 final class HistoryNavigation: NSView {
     static let expandedWidth: CGFloat = 168
@@ -623,6 +819,9 @@ final class HistoryNavigation: NSView {
     private(set) var currentSection: HistorySection = .overview
     private(set) var isSidebarCollapsed = false
     private(set) var sectionButtons: [SidebarItemButton] = []
+    private(set) var archiveSummaryButton: SidebarArchiveSummaryButton?
+    private let archiveWrapper = NSView()
+    private let footerColumn = NSStackView()
     private var widthConstraint: NSLayoutConstraint?
     private var expandedFooterConstraints: [NSLayoutConstraint] = []
     private var collapsedFooterConstraints: [NSLayoutConstraint] = []
@@ -667,6 +866,7 @@ final class HistoryNavigation: NSView {
     var onArtist: ((Int) -> Void)?
     var onSection: ((HistorySection) -> Void)?
     var onSettings: (() -> Void)?
+    var onArchiveSummary: (() -> Void)?
     var onSidebarCollapsedChanged: ((Bool) -> Void)?
     /// Test hook: production follows the system Reduce Motion setting.
     var reduceMotionOverride: Bool?
@@ -798,11 +998,37 @@ final class HistoryNavigation: NSView {
 
         navDocument.addSubview(groupsStack)
 
-        // Pinned footer with single hairline above and borderless Settings action
+        // Pinned footer column with optional archive stamp, hairline, and borderless Settings action
+        archiveWrapper.translatesAutoresizingMaskIntoConstraints = false
+        if let summary = SidebarArchiveSummary.build(from: store) {
+            let button = SidebarArchiveSummaryButton(summary: summary)
+            button.target = self
+            button.action = #selector(archiveSummaryPressed)
+            archiveWrapper.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.leadingAnchor.constraint(equalTo: archiveWrapper.leadingAnchor, constant: 9),
+                button.trailingAnchor.constraint(equalTo: archiveWrapper.trailingAnchor, constant: -9),
+                button.topAnchor.constraint(equalTo: archiveWrapper.topAnchor, constant: 6),
+                button.bottomAnchor.constraint(equalTo: archiveWrapper.bottomAnchor, constant: -8)
+            ])
+            archiveSummaryButton = button
+        } else {
+            archiveWrapper.isHidden = true
+        }
+
         footerView.translatesAutoresizingMaskIntoConstraints = false
         settingsButton.target = self
         settingsButton.action = #selector(settingsButtonPressed)
         footerView.addSubview(settingsButton)
+
+        footerColumn.orientation = .vertical
+        footerColumn.alignment = .width
+        footerColumn.spacing = 0
+        footerColumn.detachesHiddenViews = true
+        footerColumn.translatesAutoresizingMaskIntoConstraints = false
+        footerColumn.addArrangedSubview(archiveWrapper)
+        footerColumn.addArrangedSubview(footerRule)
+        footerColumn.addArrangedSubview(footerView)
 
         // Artist combobox configured here; placed into detail utility strip by controller.
         artist.placeholderString = ""
@@ -828,8 +1054,7 @@ final class HistoryNavigation: NSView {
         previews.isHidden = true
 
         addSubview(navScrollView)
-        addSubview(footerRule)
-        addSubview(footerView)
+        addSubview(footerColumn)
         addSubview(rightRule)
 
         let expandedFooter = [
@@ -852,7 +1077,7 @@ final class HistoryNavigation: NSView {
             navScrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             navScrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             navScrollView.topAnchor.constraint(equalTo: topAnchor),
-            navScrollView.bottomAnchor.constraint(equalTo: footerRule.topAnchor),
+            navScrollView.bottomAnchor.constraint(equalTo: footerColumn.topAnchor),
 
             navDocument.leadingAnchor.constraint(equalTo: navScrollView.contentView.leadingAnchor),
             navDocument.trailingAnchor.constraint(equalTo: navScrollView.contentView.trailingAnchor),
@@ -864,13 +1089,13 @@ final class HistoryNavigation: NSView {
             groupsStack.topAnchor.constraint(equalTo: navDocument.topAnchor, constant: 14),
             groupsStack.bottomAnchor.constraint(equalTo: navDocument.bottomAnchor, constant: -12),
 
-            footerRule.leadingAnchor.constraint(equalTo: leadingAnchor),
-            footerRule.trailingAnchor.constraint(equalTo: trailingAnchor),
-            footerRule.bottomAnchor.constraint(equalTo: footerView.topAnchor),
+            archiveWrapper.widthAnchor.constraint(equalTo: footerColumn.widthAnchor),
+            footerRule.widthAnchor.constraint(equalTo: footerColumn.widthAnchor),
+            footerView.widthAnchor.constraint(equalTo: footerColumn.widthAnchor),
 
-            footerView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            footerView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            footerView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            footerColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
+            footerColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+            footerColumn.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             rightRule.trailingAnchor.constraint(equalTo: trailingAnchor),
             rightRule.topAnchor.constraint(equalTo: topAnchor),
@@ -889,6 +1114,7 @@ final class HistoryNavigation: NSView {
             header.textColor = Theme.textTertiary.withAlphaComponent(0.76)
         }
         for button in sectionButtons { button.refreshAppearance() }
+        archiveSummaryButton?.refreshAppearance()
         settingsButton.refreshAppearance()
         artist.refreshAppearance()
     }
@@ -923,6 +1149,18 @@ final class HistoryNavigation: NSView {
         onSettings?()
     }
 
+    @objc private func archiveSummaryPressed() {
+        onArchiveSummary?()
+    }
+
+    func updateArchiveSongCount(_ count: Int?) {
+        guard let button = archiveSummaryButton,
+              let updated = SidebarArchiveSummary.build(from: store, uniqueSongs: count) else {
+            return
+        }
+        button.update(summary: updated)
+    }
+
     @objc private func toggleSidebarAction() {
         toggleSidebar()
     }
@@ -952,6 +1190,7 @@ final class HistoryNavigation: NSView {
                 button.isCollapsed = true
             }
             self.settingsButton.isCollapsed = true
+            self.archiveWrapper.isHidden = true
         }
         func applyExpandedState() {
             for header in self.sectionHeaders {
@@ -965,6 +1204,7 @@ final class HistoryNavigation: NSView {
                 button.isCollapsed = false
             }
             self.settingsButton.isCollapsed = false
+            self.archiveWrapper.isHidden = (self.archiveSummaryButton == nil)
         }
         if collapsed {
             applyCollapsedState()

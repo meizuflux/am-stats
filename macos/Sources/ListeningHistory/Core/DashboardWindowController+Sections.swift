@@ -67,6 +67,7 @@ extension DashboardWindowController {
                 guard let self else { return }
                 self.homeSongsArchive = songsData?.archive
                 self.homeSongScopeIndex = scopeIndex
+                self.navigation.updateArchiveSongCount(scopeIndex[.all]?.uniqueSongs)
                 self.homeRankings.load(songsData?.archive)
                 self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
                 if let existingSongs = self.songsView, let songsData, existingSongs.explorer.archive == nil {
