@@ -1,115 +1,49 @@
 # AGENTS.md
 
-Guidance for coding agents and orchestration workers in this repository.
+Guidance for coding agents and Orca orchestration workers in `am-stats`.
 
-## Orchestration and model budget
+## Repository & privacy
 
-These rules come from the Dec 23–24, 2026 Orca orchestration run. In ~5.5 hours it
-burned ~1.95B tokens across ~12.5k events: 90% on DeepSeek, with ~162k prompt
-tokens per request and many 100–200+ message sessions. All Codex and Antigravity
-5-hour windows hit 100% by ~02:22, the orchestrator was handed off to DeepSeek
-max, and the OpenCode weekly window ended at ~50% (5-hour window 99% at 04:30).
-The bottleneck was concurrency and scope, not model choice alone.
+- **Layout:** `macos/Sources/ListeningHistory/` (Swift/AppKit + Metal macOS app), `macos/MusicLibraryBridge/` (local artwork bridge), `analysis/amstats/` (offline Python 3.13 pipeline via `uv`), `macos/Tests/`, and `analysis/tests/`.
+- **Privacy (hard rule):** `temp/` and `analysis/local/` hold private user exports and outputs (gitignored). Never commit, log, or paste personal rows, track/artist names, or identifiers. Tests must use synthetic fixtures only, and external network lookups require explicit opt-in.
+- **Commands:**
+  - Focused tests: `env PYTHONPATH=analysis uv run --project analysis --extra ml python -m unittest <module>` or `swift test --package-path macos --filter <TestName>`
+  - Suites: `just test-python`, `just test-swift`, `just test-bridge`, `just privacy`
+  - Full offline gate: `just check`
 
-### Hard limits
+## Testing & command safety
 
-- **Cap active agents at 3–4 total:** 1 orchestrator/planner, 1 smart
-  worker/reviewer, and **at most 2 DeepSeek implementers** in parallel.
-- **Do not fan out 10+ agents in one wave.** Queue work in an Orca orchestration
-  task DAG with dependencies and decision gates.
-- **Stop at 70–75% of any provider 5-hour window.** Finish the current task,
-  checkpoint the plan, and wait for the reset. Do not drain a window to 100%.
-- **Protect smart-model capacity.** Reserve at least one Codex/Antigravity
-  5-hour window for integration, debugging, and final review. Do not let
-  implementation consume all smart quota before review.
-- **Do not switch the orchestrator role to DeepSeek mid-run.** If the
-  coordinator hits a cap, checkpoint the plan and wait for reset with a compact
-  handoff, rather than falling back to a long-lived cheap-model chat.
+- **Verify before reporting:** Run focused tests covering your changes and report the exact commands and pass/fail results. Syntax-only checks (`swiftc -parse`, `py_compile`) do not count as verification. Run the full `just check` suite once at integration gates rather than concurrently across every worktree.
+- **Real regression tests:** New regression tests must fail on the old buggy behavior and pass after the fix — no tautological, mock-only, or unreachable assertions. Report unowned or stale failing tests as blockers instead of editing or hiding them.
+- **Coverage balance:** Keep comprehensive tests for analysis, parsing, data integrity, and calculations. Prefer focused UI tests for behavior, accessibility, navigation, and regressions over brittle presentation duplicates; document tradeoffs before removing unique coverage.
+- **Resource & user safety:** Batch edits before testing, wrap long test/build commands with a timeout, and watch memory for runaway loops. Avoid `just dev`, repeated app launches, or visual captures during routine implementation; batch interactive checks at explicit checkpoints.
 
-### Model roles
+## Git & parallel ownership
 
-If model names change, preserve the role split rather than the exact names.
+- **Disjoint scope:** Parallelize only independent areas with one owner per file or directory (e.g., Python pipeline vs. Swift data layer). Never run overlapping UI/design streams in parallel worktrees — integrate one before starting the next.
+- **Protect concurrent edits:** Preserve other agents' uncommitted and staged changes. Stage explicit owned paths only, inspect `git diff --cached --name-only`, and never run `git add -A` or `git add .`. If another worker's edits appear in a file you own, stop and report the overlap instead of overwriting it.
+- **Worktree hygiene:** Reuse worktrees and build artifacts while iterating; remove finished worktrees once integrated or abandoned.
 
-- **Coordinator / planner — Astra (`gpt-6.3-astra` via Codex):**
-  - Produce a short `PLAN.md` with task IDs, file ownership, acceptance checks,
-    and risk notes. Read only what is needed.
-  - Handle blockers, ambiguous requirements, and final merge decisions.
-  - Keep sessions short. Do not poll worker status or read full logs/transcripts
-    in the coordinator context; workers return concise summaries and diffs.
-- **Smart worker / reviewer — Helium (`gemini-helium` / `gemini-4-helium` via
-  Antigravity):**
-  - Take the 1–2 genuinely hard, ambiguous, or risky tasks; root-cause failures;
-    review integrated diffs.
-  - Do not spend Helium turns on mechanical renames, formatting, or boilerplate.
-- **Implementer — DeepSeek (`deepseek-v4.1-flash` via `opencode-go`):**
-  - Use only for small, well-specified, low-ambiguity tasks with exact files,
-    functions, and acceptance tests.
-  - Start a **fresh session per task**. Never give DeepSeek an open-ended
-    "add dark mode", "UX audit", or "redesign" prompt; split those into a plan
-    and bounded implementation tasks first.
-  - Include a stop rule: if more than a small file/line budget is touched, or
-    tests fail twice, stop and report instead of looping.
-  - If a DeepSeek session passes roughly 40–50 messages, stop it and either
-    re-split the task or escalate the summary to Helium/Astra.
+## Orchestration & model budget
 
-### Scope and ownership
+Preserve the role split below even if model names change.
 
-- Parallelize only **independent areas** with disjoint ownership (for example,
-  Python pipeline vs Swift data layer vs docs). One owner per file/directory.
-- Never run multiple overlapping UI/design/redesign streams in separate
-  worktrees. One UI stream at a time; integrate it before starting the next.
-- Prefer fewer, higher-value tasks over launching agents for every idea.
-- Put shared state in `PLAN.md` and concise handoff files, not in chat history.
-  Workers report: what changed, files touched, commands/tests run, blockers.
-- Avoid re-sending full logs, large diffs, or full transcripts in prompts. Keep
-  contexts small and fresh; long cached contexts still consume quota and degrade
-  quality.
+| Role | Default model | Scope & boundaries |
+|---|---|---|
+| **Coordinator / planner** | Astra (`gpt-6.3-astra` via Codex) | Write short `PLAN.md` (6–8 tasks with file ownership & acceptance checks), resolve blockers, decide merges. Keep sessions short; never poll or ingest full logs/transcripts. |
+| **Smart worker / reviewer** | Helium (`gemini-helium` via Antigravity) | Take 1–2 hard, ambiguous, or risky tasks; root-cause failures; review integrated diffs. Do not spend on mechanical renames or boilerplate. |
+| **Implementer** | DeepSeek (`deepseek-v4.1-flash` via `opencode-go`) | Fresh session per small, bounded, low-ambiguity task with exact files and acceptance tests. Never hand open-ended audits or redesigns. |
 
-### Recommended loop
+### Budget & wave rules
 
-1. **Plan:** Astra writes a 6–8 task `PLAN.md` with file ownership and acceptance
-   checks. Check current quota readings first; schedule heavy waves just after
-   resets when possible.
-2. **Execute a small wave:** launch at most 2 DeepSeek implementers on the next
-   independent tasks; one Helium worker may take the risky task or review.
-3. **Gate:** integrate the wave, run the relevant tests **once** at the gate,
-   and have Helium review the diff. Do not have every worker run full builds or
-   the entire test suite.
-4. **Repeat:** only after the gate passes, launch the next wave.
-5. **Escalate:** send failed checks to Helium/Astra with the minimal failing
-   output, exact command, and diff — not the full worker transcript.
+- **Concurrency cap:** Up to **6 active agents total** — 1 coordinator, 1 smart worker/reviewer, and **up to 4 DeepSeek implementers** in parallel when split across genuinely independent features/areas (disjoint files/directories). Do not pile 6–8 agents onto one task or overlapping UI files; queue dependent work in waves.
+- **Quota floor:** Stop starting new tasks at **90%** of any provider 5-hour window; checkpoint the plan and wait for reset. Reserve smart-model capacity for integration and review, and never hand the coordinator role to DeepSeek mid-run.
+- **Worker stop rule:** Stop and escalate if tests fail twice without new information, edits exceed the task's file/line budget, or a DeepSeek session approaches ~40–50 messages.
+- **Wave loop:** Plan tasks with explicit file ownership → launch up to 4 independent DeepSeek tasks (+ optional Helium) → integrate, run `just check` once at the gate, and have Helium review the diff → launch the next wave only after the gate passes.
+- **Compact context & doc hygiene:** Keep active run state in a single temporary `PLAN.md` (not chat history) and delete handoff/plan markdown files once their wave is integrated. Escalate failures with the exact command, minimal failing output, and diff only — cached input tokens still count toward quotas and rate limits.
 
-### Command safety
+## Orca worker contract
 
-- Batch related edits and run focused tests at a meaningful checkpoint, rather
-  than rebuilding or rerunning tests after every small change. Run the full
-  `just check` suite once at an integration gate when warranted.
-- Avoid `just dev`, repeated app launches, and visual captures during routine
-  implementation. They can interrupt the user. Run interactive or visual
-  checks only when needed for the change, and batch them at a checkpoint.
-- Keep comprehensive coverage for analysis, parsing, data integrity, and
-  calculations. Prefer focused UI tests for meaningful behavior, accessibility,
-  navigation, and regressions over tests that duplicate implementation details
-  or repeatedly exercise the same presentation. Do not remove unique coverage
-  without documenting the tradeoff.
-- Record useful test failures, repeated runs, runtime, and user interruptions
-  when evaluating whether a check should remain in the regular workflow.
-- Wrap long test/build commands with a timeout and watch memory. Do not let a
-  single test run unbounded (the `import-flow` `ImportResolutionTests`
-  `RepoRootResolver.walkUp` loop previously ballooned to ~45 GB and drove 30+ GB
-  of swap).
-- Run `swift test`/pytest at orchestration gates, not simultaneously in every
-  worktree. Reuse worktrees/build artifacts instead of creating and deleting
-  worktrees for every attempt.
-- Keep Orca/agent storage and worktrees clean between waves; remove finished
-  worktrees when their changes are integrated or abandoned.
-
-### Failure modes to avoid
-
-- Open-ended prompts handed to cheap models.
-- 10+ concurrent agents editing overlapping areas.
-- Long-running orchestrator/worker chats that keep accumulating context.
-- Consuming all smart-model quota before integration and review.
-- Retrying failing tests or agents without new information.
-- Treating "cached input tokens" as free: cache reads dominate token counts and
-  still drive quotas, rate windows, and system load.
+- Finish every dispatched task with **exactly one `worker_done`** reporting: what changed, files touched, exact commands/tests run, and any blockers.
+- If a decision is missing, ask via `orca orchestration ask` and end your turn until it replies. Never stop silently or claim completion while waiting.
+- If an Orca CLI call fails, follow its printed recovery and reuse any request ID it names; never blindly retry or send `worker_done` twice.
