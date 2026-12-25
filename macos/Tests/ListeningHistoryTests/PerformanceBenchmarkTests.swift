@@ -39,23 +39,39 @@ final class PerformanceBenchmarkTests: XCTestCase {
     }
 
     @discardableResult
-    private func measureAsync(
-        _ name: String,
-        trials: Int = 3,
-        _ body: @MainActor () async -> Bool
-    ) async -> Double {
-        var values: [Double] = []
-        for _ in 0..<max(1, trials) {
-            let start = DispatchTime.now().uptimeNanoseconds
-            let ready = await body()
-            let end = DispatchTime.now().uptimeNanoseconds
-            XCTAssertTrue(ready, "\(name) did not become ready before benchmark timeout")
-            values.append(Double(end - start) / 1_000_000)
-        }
+    private func report(_ name: String, _ values: [Double]) -> Double {
         let med = Self.median(values)
         let detail = String(format: "%.2f", med)
         print("BENCH \(name)\t\(detail) ms\t[\(values.map { String(format: "%.2f", $0) }.joined(separator: ", "))]")
         return med
+    }
+
+    /// Times Discovery selection from Overview through mounted archive-backed
+    /// readiness and one final layout/display pass. Selection return is timed
+    /// separately; controller startup and close stay outside the measured span.
+    private func timeDiscoverySelection(
+        _ controller: DashboardWindowController,
+        resetToOverview: Bool
+    ) async -> (total: Double, selectReturn: Double, ready: Bool) {
+        if resetToOverview {
+            controller.navigation.select(.overview)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            controller.window?.displayIfNeeded()
+        }
+        let start = DispatchTime.now().uptimeNanoseconds
+        controller.navigation.select(.discovery)
+        let selectEnd = DispatchTime.now().uptimeNanoseconds
+        let ready = await waitUntil { self.isMountedDiscoveryReady(controller) }
+        if ready {
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            controller.window?.displayIfNeeded()
+        }
+        let end = DispatchTime.now().uptimeNanoseconds
+        return (
+            Double(end - start) / 1_000_000,
+            Double(selectEnd - start) / 1_000_000,
+            ready
+        )
     }
 
     private func isMountedDiscoveryReady(_ controller: DashboardWindowController) -> Bool {
@@ -334,7 +350,7 @@ final class PerformanceBenchmarkTests: XCTestCase {
     ) async -> Bool {
         let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
         while !condition(), DispatchTime.now().uptimeNanoseconds < deadline {
-            await Task.yield()
+            try? await Task.sleep(nanoseconds: 1_000_000)
         }
         return condition()
     }
@@ -417,19 +433,20 @@ final class PerformanceBenchmarkTests: XCTestCase {
                 controller.window?.close()
             }
         }
-        await measureAsync("cold_section_discovery", trials: 2) {
+        var coldDiscovery: [Double] = []
+        var coldDiscoverySelect: [Double] = []
+        for trial in 0...5 {
             let controller = makeController()
-            controller.navigation.select(.discovery)
-            controller.window?.contentView?.layoutSubtreeIfNeeded()
-            controller.window?.displayIfNeeded()
-            let ready = await waitUntil { self.isMountedDiscoveryReady(controller) }
-            if ready {
-                controller.window?.contentView?.layoutSubtreeIfNeeded()
-                controller.window?.displayIfNeeded()
-            }
+            let timing = await timeDiscoverySelection(controller, resetToOverview: false)
             controller.window?.close()
-            return ready
+            XCTAssertTrue(timing.ready, "cold_section_discovery did not become ready before benchmark timeout")
+            if trial > 0 {
+                coldDiscovery.append(timing.total)
+                coldDiscoverySelect.append(timing.selectReturn)
+            }
         }
+        report("cold_section_discovery", coldDiscovery)
+        report("cold_section_discovery_select_return", coldDiscoverySelect)
 
         // Warm section switches on one controller (after first visits).
         let controller = makeController()
@@ -454,19 +471,18 @@ final class PerformanceBenchmarkTests: XCTestCase {
                 controller.window?.displayIfNeeded()
             }
         }
-        await measureAsync("warm_section_discovery", trials: 3) {
-            controller.navigation.select(.overview)
-            controller.window?.contentView?.layoutSubtreeIfNeeded()
-            controller.navigation.select(.discovery)
-            controller.window?.contentView?.layoutSubtreeIfNeeded()
-            controller.window?.displayIfNeeded()
-            let ready = await waitUntil { self.isMountedDiscoveryReady(controller) }
-            if ready {
-                controller.window?.contentView?.layoutSubtreeIfNeeded()
-                controller.window?.displayIfNeeded()
+        var warmDiscovery: [Double] = []
+        var warmDiscoverySelect: [Double] = []
+        for trial in 0...5 {
+            let timing = await timeDiscoverySelection(controller, resetToOverview: true)
+            XCTAssertTrue(timing.ready, "warm_section_discovery did not become ready before benchmark timeout")
+            if trial > 0 {
+                warmDiscovery.append(timing.total)
+                warmDiscoverySelect.append(timing.selectReturn)
             }
-            return ready
         }
+        report("warm_section_discovery", warmDiscovery)
+        report("warm_section_discovery_select_return", warmDiscoverySelect)
 
         // Overview range switches and filters.
         controller.navigation.select(.overview)
