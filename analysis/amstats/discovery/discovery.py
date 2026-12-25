@@ -409,8 +409,6 @@ def main(argv: list[str] | None = None) -> int:
                     ("daily_tracks", activity_dir / library.DAILY_TRACKS_CSV),
                 ],
                 options={
-                    "input": str(args.input),
-                    "output": str(args.output),
                     "neighbors": args.neighbors,
                     "dimensions": args.dimensions,
                     "max_tracks": args.max_tracks,

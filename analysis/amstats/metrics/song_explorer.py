@@ -266,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
                 "song_explorer",
                 1,
                 inputs=[("daily_tracks", csv_path)],
-                options={"input": str(args.input), "output": str(args.output)},
+                options={"input": str(args.input)},
                 modules=[
                     sys.modules[__name__],
                     statistics_export,

@@ -20,6 +20,7 @@ _ANALYSIS_DIR = Path(__file__).resolve().parents[2]
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
+from amstats import eligibility  # noqa: E402
 from amstats.eligibility import is_audio_play_end  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.reports import dashboard  # noqa: E402
@@ -335,8 +336,37 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     csv_path = resolve_csv_path(args.input)
+    from amstats.storage import export_cache
+
+    key = None
+    try:
+        key = export_cache.compute_key(
+            "topography",
+            1,
+            inputs=[("play_activity", csv_path)],
+            options={"input": str(args.input)},
+            modules=[
+                sys.modules[__name__],
+                eligibility,
+                library,
+                dashboard,
+            ],
+        )
+        cached = export_cache.load_cached("topography", 1, key, ["json"])
+        if cached is not None:
+            export_cache.write_atomic_bytes(args.output, cached["json"])
+            return 0
+    except export_cache.CacheError:
+        key = None
     payload = build_export(csv_path)
     private_io.write_json_atomic(args.output, payload)
+    if key is not None:
+        export_cache.store_cached(
+            "topography",
+            1,
+            key,
+            {"json": Path(args.output).read_bytes()},
+        )
     return 0
 
 

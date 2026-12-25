@@ -724,8 +724,55 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
+        from amstats.storage import export_cache
+
+        key = None
+        destination = Path(args.output)
+        try:
+            csv_path = statistics_export.find_daily_tracks_csv(args.input)
+            if args.play_activity is None:
+                play_path = _locate_play_activity(csv_path, args.input)
+            else:
+                play_path = Path(args.play_activity)
+            key = export_cache.compute_key(
+                "song_behavior",
+                1,
+                inputs=[
+                    ("daily_tracks", csv_path),
+                    ("play_activity", play_path),
+                ],
+                options={
+                    "input": str(args.input),
+                    "play_activity": (
+                        str(args.play_activity)
+                        if args.play_activity is not None
+                        else None
+                    ),
+                },
+                modules=[sys.modules[__name__], statistics_export, library],
+            )
+            cached = export_cache.load_cached(
+                "song_behavior", 1, key, ["json", "stdout"]
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(destination, cached["json"])
+                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                return 0
+        except (export_cache.CacheError, statistics_export.StatisticsExportError):
+            key = None
         _, stats = export_behavior(args.input, args.output, play_activity_path=args.play_activity)
-        sys.stdout.write(format_summary(stats) + "\n")
+        stdout_text = format_summary(stats) + "\n"
+        sys.stdout.write(stdout_text)
+        if key is not None:
+            export_cache.store_cached(
+                "song_behavior",
+                1,
+                key,
+                {
+                    "json": Path(destination).read_bytes(),
+                    "stdout": stdout_text.encode("utf-8"),
+                },
+            )
     except SongBehaviorError as exc:
         print(f"song_behavior error: {exc}", file=sys.stderr)
         return 1

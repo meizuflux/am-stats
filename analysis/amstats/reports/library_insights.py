@@ -952,6 +952,16 @@ def format_summary(payload: dict[str, Any], output_path: str | os.PathLike[str])
     )
 
 
+def _cache_input_path(export_dir: Path, name: str) -> Path:
+    """Return the file build_insights actually reads for a known export name."""
+    path = export_dir / name
+    if name.endswith(".zip") and not path.is_file():
+        sibling = path.with_name(path.name[:-4])
+        if sibling.is_file():
+            return sibling
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -968,16 +978,77 @@ def main(argv: list[str] | None = None) -> int:
         help="Maximum artists in listening.topArtists (default 10)",
     )
     args = parser.parse_args(argv)
+    top_artists = max(0, args.top_artists)
     try:
-        payload = build_insights(args.input, top_artists=max(0, args.top_artists))
+        from amstats.storage import export_cache
+
+        key = None
+        destination = Path(args.output)
+        try:
+            export_dir = locate_export(args.input)
+            key = export_cache.compute_key(
+                "library_insights",
+                1,
+                inputs=[
+                    ("tracks", _cache_input_path(export_dir, library.TRACKS_ZIP)),
+                    ("albums", _cache_input_path(export_dir, ALBUMS_ZIP)),
+                    ("artists", _cache_input_path(export_dir, ARTISTS_ZIP)),
+                    ("playlists", _cache_input_path(export_dir, library.PLAYLISTS_ZIP)),
+                    ("import_tracks", _cache_input_path(export_dir, IMPORT_TRACKS_ZIP)),
+                    (
+                        "import_playlists",
+                        _cache_input_path(export_dir, IMPORT_PLAYLISTS_ZIP),
+                    ),
+                    ("activity", _cache_input_path(export_dir, ACTIVITY_ZIP)),
+                    ("favorites", _cache_input_path(export_dir, FAVORITES_CSV)),
+                    (
+                        "play_activity",
+                        _cache_input_path(export_dir, PLAY_ACTIVITY_CSV),
+                    ),
+                ],
+                options={
+                    "input": str(args.input),
+                    "top_artists": top_artists,
+                },
+                modules=[
+                    sys.modules[__name__],
+                    library_extended,
+                    library,
+                    dashboard,
+                    private_io,
+                ],
+            )
+            cached = export_cache.load_cached("library_insights", 1, key, ["json"])
+            if cached is not None:
+                cached_payload = json.loads(cached["json"].decode("utf-8"))
+                summary_text = format_summary(cached_payload, args.output)
+                export_cache.write_atomic_bytes(destination, cached["json"])
+                print(summary_text)
+                return 0
+        except (
+            export_cache.CacheError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            KeyError,
+            TypeError,
+        ):
+            key = None
+        payload = build_insights(args.input, top_artists=top_artists)
         write_json_atomic(args.output, payload)
+        print(format_summary(payload, args.output))
+        if key is not None:
+            export_cache.store_cached(
+                "library_insights",
+                1,
+                key,
+                {"json": Path(destination).read_bytes()},
+            )
     except InsightsError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
     except OSError:
         print("Error: unable to read export or write output", file=sys.stderr)
         return 1
-    print(format_summary(payload, args.output))
     return 0
 
 

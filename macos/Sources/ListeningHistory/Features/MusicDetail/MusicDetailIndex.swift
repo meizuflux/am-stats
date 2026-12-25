@@ -99,6 +99,10 @@ struct MusicDetailIndex: Sendable {
     private let observedByTitleArtist: [TitleArtistKey: [ObservedRow]]
     private let observedArtistRowCounts: [String: Int]
 
+    private var precomputedArtistBrowseEntries: [MusicArtistBrowseEntry] = []
+    private var precomputedAlbumBrowseEntries: [MusicAlbumBrowseEntry] = []
+    private var representativeSongsByAlbum: [AlbumKey: SongRecord] = [:]
+
     init(
         store: DashboardStore,
         songs: SongsArchive? = nil,
@@ -151,6 +155,30 @@ struct MusicDetailIndex: Sendable {
 
         // MARK: Dashboard Play Activity artists and genres
 
+        // Repeated identity strings across songs and day-detail rows are folded
+        // once per raw value. Empty string is a safe sentinel because display
+        // and normalized identities are never empty when non-nil.
+        var displayCache: [String: String] = [:]
+        var normalizedCache: [String: String] = [:]
+        func cachedDisplay(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            if let cached = displayCache[raw] {
+                return cached.isEmpty ? nil : cached
+            }
+            let value = MusicIdentity.display(raw)
+            displayCache[raw] = value ?? ""
+            return value
+        }
+        func cachedNormalized(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            if let cached = normalizedCache[raw] {
+                return cached.isEmpty ? nil : cached
+            }
+            let value = MusicIdentity.normalized(raw)
+            normalizedCache[raw] = value ?? ""
+            return value
+        }
+
         struct ActivityAccumulator {
             let display: String
             var ms: Int64 = 0
@@ -176,20 +204,42 @@ struct MusicDetailIndex: Sendable {
             var artistKeys = [String?](repeating: nil, count: store.artistNames.count)
             for idx in store.artistNames.indices where !store.artistIsUnknown[idx] {
                 let display = store.artistNames[idx]
-                guard let key = MusicIdentity.normalized(display) else { continue }
+                guard let key = cachedNormalized(display) else { continue }
                 artistKeys[idx] = key
                 if known[key] == nil { known[key] = display }
                 var list = spellings[key] ?? []
                 if !list.contains(display) { list.append(display) }
                 spellings[key] = list
             }
+            var indexedActivity = store.artistNames.map { ActivityAccumulator(display: $0) }
+            var hasActivity = [Bool](repeating: false, count: store.artistNames.count)
             for entry in store.entries {
                 let idx = entry.artistIndex
-                guard artistKeys.indices.contains(idx), let key = artistKeys[idx] else { continue }
+                guard artistKeys.indices.contains(idx), artistKeys[idx] != nil else { continue }
                 let genreIdx = entry.genreIndex
                 let knownGenre = store.genreNames.indices.contains(genreIdx) && !store.genreIsUnknown[genreIdx]
-                activityAccumulators[key, default: ActivityAccumulator(display: store.artistNames[idx])]
-                    .add(milliseconds: entry.milliseconds, daysAgo: entry.daysAgo, genre: knownGenre ? genreIdx : nil)
+                hasActivity[idx] = true
+                indexedActivity[idx].add(
+                    milliseconds: entry.milliseconds,
+                    daysAgo: entry.daysAgo,
+                    genre: knownGenre ? genreIdx : nil
+                )
+            }
+            activityAccumulators.reserveCapacity(artistKeys.count)
+            for idx in indexedActivity.indices where hasActivity[idx] {
+                guard let key = artistKeys[idx] else { continue }
+                let source = indexedActivity[idx]
+                if var merged = activityAccumulators[key] {
+                    merged.ms = SafeMath.saturatingAdd(merged.ms, source.ms)
+                    merged.days.formUnion(source.days)
+                    for (genreIdx, ms) in source.genreMs {
+                        merged.genreMs[genreIdx] = SafeMath.saturatingAdd(merged.genreMs[genreIdx] ?? 0, ms)
+                    }
+                    merged.unknownGenre = merged.unknownGenre || source.unknownGenre
+                    activityAccumulators[key] = merged
+                } else {
+                    activityAccumulators[key] = source
+                }
             }
         }
 
@@ -237,10 +287,10 @@ struct MusicDetailIndex: Sendable {
         if let archive = normalizedSongs {
             for record in archive.songs {
                 byID[record.id] = record
-                guard let titleKey = MusicIdentity.normalized(record.title) else { continue }
+                guard let titleKey = cachedNormalized(record.title) else { continue }
                 byTitle[titleKey, default: []].append(record)
-                if let artistDisplay = record.displayArtist,
-                   let artistKey = MusicIdentity.normalized(artistDisplay) {
+                if let artistDisplay = cachedDisplay(record.artist),
+                   let artistKey = cachedNormalized(artistDisplay) {
                     byTitleArtist[TitleArtistKey(title: titleKey, artist: artistKey), default: []].append(record)
                     byArtist[artistKey, default: []].append(record)
                     if known[artistKey] == nil { known[artistKey] = artistDisplay }
@@ -261,12 +311,12 @@ struct MusicDetailIndex: Sendable {
             for date in sortedDates {
                 guard let rows = days.days[date] else { continue }
                 for row in rows {
-                    let titleDisplay = MusicIdentity.display(row.title)
-                    let titleKey = MusicIdentity.normalized(titleDisplay)
-                    let albumDisplay = MusicIdentity.display(row.album)
-                    let albumKey = MusicIdentity.normalized(albumDisplay)
-                    let artistDisplay = MusicIdentity.display(row.artist)
-                    let artistKey = MusicIdentity.normalized(artistDisplay)
+                    let titleDisplay = cachedDisplay(row.title)
+                    let titleKey = cachedNormalized(titleDisplay)
+                    let albumDisplay = cachedDisplay(row.album)
+                    let albumKey = cachedNormalized(albumDisplay)
+                    let artistDisplay = cachedDisplay(row.artist)
+                    let artistKey = cachedNormalized(artistDisplay)
 
                     if let artistDisplay, let artistKey {
                         if known[artistKey] == nil { known[artistKey] = artistDisplay }
@@ -342,6 +392,26 @@ struct MusicDetailIndex: Sendable {
             }
         }
 
+        let artistSongsAvailable = resolvedSongsStatus == .available
+        let artistDaysAvailable = resolvedDaysStatus == .available
+        let builtArtistBrowseEntries = known.sorted { $0.key < $1.key }.map { key, displayName in
+            let records = artistSongsAvailable ? (byArtist[key] ?? []) : nil
+            let playCount = records.map { records in
+                records.reduce(0) { SafeMath.saturatingAdd($0, $1.totalPlays) }
+            }
+            let credited = dashboardAvailable
+                ? (activityByKey[key]?.creditedMilliseconds ?? 0)
+                : nil
+            let albumCount = artistDaysAvailable ? (keysByArtist[key]?.count ?? 0) : nil
+            return MusicArtistBrowseEntry(
+                name: displayName,
+                creditedMilliseconds: credited,
+                playCount: playCount,
+                songCount: records?.count,
+                albumCount: albumCount
+            )
+        }
+
         self.knownArtists = known
         self.artistActivityByKey = activityByKey
         self.dashboardSpellingsByKey = spellings
@@ -356,6 +426,36 @@ struct MusicDetailIndex: Sendable {
         self.observedByTitleArtist = observedRowsByTitleArtist
         self.observedArtistRowCounts = artistRowCounts
         self.missingAlbumMilliseconds = missingAlbumMilliseconds
+        self.precomputedArtistBrowseEntries = builtArtistBrowseEntries
+
+        // Precompute browse rows and each album's representative song once so
+        // repeated view/page lookups never redo sorting or song matching.
+        var representatives: [AlbumKey: SongRecord] = [:]
+        if songsStatus == .available {
+            representatives.reserveCapacity(builtAlbums.count)
+            for (key, acc) in builtAlbums {
+                if let rep = representativeSong(for: acc) { representatives[key] = rep }
+            }
+        }
+        self.representativeSongsByAlbum = representatives
+        self.precomputedAlbumBrowseEntries = builtAlbums.map { key, acc in
+            let rep = representatives[key]
+            return MusicAlbumBrowseEntry(
+                title: acc.titleDisplay,
+                artist: acc.artistDisplay,
+                observedMilliseconds: acc.milliseconds,
+                trackCount: acc.tracks.count,
+                observedDayCount: acc.dates.count,
+                representativeSongID: rep?.id,
+                representativeSongTitle: rep?.title
+            )
+        }.sorted { lhs, rhs in
+            if lhs.observedMilliseconds != rhs.observedMilliseconds {
+                return lhs.observedMilliseconds > rhs.observedMilliseconds
+            }
+            if lhs.title != rhs.title { return lhs.title < rhs.title }
+            return (lhs.artist ?? "") < (rhs.artist ?? "")
+        }
     }
 
     // MARK: Coverage summary
@@ -389,50 +489,14 @@ struct MusicDetailIndex: Sendable {
     /// Artist rows for `ArtistsBrowseView`. Each source contributes only its own
     /// fields and is `nil` when unavailable; sources are never added together.
     var artistBrowseEntries: [MusicArtistBrowseEntry] {
-        let dashboardAvailable = dashboardStatus == .available
-        let songsAvailable = songsStatus == .available
-        let daysAvailable = daysStatus == .available
-        return knownArtists.sorted { $0.key < $1.key }.map { key, displayName in
-            let records = songsAvailable ? (songsByArtistKey[key] ?? []) : nil
-            let playCount = records.map { records in
-                records.reduce(0) { SafeMath.saturatingAdd($0, $1.totalPlays) }
-            }
-            let credited = dashboardAvailable
-                ? (artistActivityByKey[key]?.creditedMilliseconds ?? 0)
-                : nil
-            let albumCount = daysAvailable ? (albumKeysByArtist[key]?.count ?? 0) : nil
-            return MusicArtistBrowseEntry(
-                name: displayName,
-                creditedMilliseconds: credited,
-                playCount: playCount,
-                songCount: records?.count,
-                albumCount: albumCount
-            )
-        }
+        precomputedArtistBrowseEntries
     }
 
     /// Observed album rows for `AlbumsBrowseView`. Each observed title +
     /// credited artist group stays distinct; editions and uncredited albums are
     /// never merged.
     var albumBrowseEntries: [MusicAlbumBrowseEntry] {
-        albums.map { _, acc in
-            let rep = representativeSong(for: acc)
-            return MusicAlbumBrowseEntry(
-                title: acc.titleDisplay,
-                artist: acc.artistDisplay,
-                observedMilliseconds: acc.milliseconds,
-                trackCount: acc.tracks.count,
-                observedDayCount: acc.dates.count,
-                representativeSongID: rep?.id,
-                representativeSongTitle: rep?.title
-            )
-        }.sorted { lhs, rhs in
-            if lhs.observedMilliseconds != rhs.observedMilliseconds {
-                return lhs.observedMilliseconds > rhs.observedMilliseconds
-            }
-            if lhs.title != rhs.title { return lhs.title < rhs.title }
-            return (lhs.artist ?? "") < (rhs.artist ?? "")
-        }
+        precomputedAlbumBrowseEntries
     }
 
     // MARK: Route factories (nil when a label is missing)
@@ -664,7 +728,7 @@ struct MusicDetailIndex: Sendable {
 
     private func albumLink(for key: AlbumKey) -> MusicAlbumLink? {
         guard let acc = albums[key] else { return nil }
-        let rep = representativeSong(for: acc)
+        let rep = representativeSongsByAlbum[key]
         return MusicAlbumLink(
             title: acc.titleDisplay,
             artist: acc.artistDisplay,

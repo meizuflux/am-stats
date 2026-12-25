@@ -4,9 +4,12 @@ import Foundation
 final class DashboardSectionLoader {
     typealias DiscoveryLoader = @Sendable (String?) async -> DiscoveryArchive?
 
+    static let maxDiscoveryCacheEntries = 4
+
     var discoveryLoader: DiscoveryLoader = { await DiscoveryArchive.loadPrepared(beside: $0) }
     let erasReplayCache = ErasReplayCache()
     private var discoveryCache: [String: DiscoveryArchive?] = [:]
+    private var discoveryCacheOrder: [String] = []
     private var discoveryTask: Task<DiscoveryArchive?, Never>?
     private var discoveryTaskSource: String?
     private var discoveryGeneration: UInt64 = 0
@@ -72,20 +75,39 @@ final class DashboardSectionLoader {
         erasReplayCache.invalidate()
     }
 
+    private func touchDiscoveryCache(_ sourcePath: String) {
+        discoveryCacheOrder.removeAll { $0 == sourcePath }
+        discoveryCacheOrder.append(sourcePath)
+    }
+
+    private func storeDiscoveryCache(_ archive: DiscoveryArchive?, forKey sourcePath: String) {
+        discoveryCache.updateValue(archive, forKey: sourcePath)
+        touchDiscoveryCache(sourcePath)
+        while discoveryCacheOrder.count > Self.maxDiscoveryCacheEntries {
+            discoveryCache.removeValue(forKey: discoveryCacheOrder.removeFirst())
+        }
+    }
+
+    private func lookupDiscoveryCache(_ sourcePath: String) -> DiscoveryArchive?? {
+        guard let entry = discoveryCache[sourcePath] else { return nil }
+        touchDiscoveryCache(sourcePath)
+        return .some(entry)
+    }
+
     func hasLoadedDiscovery(sourcePath: String?) -> Bool {
         guard let sourcePath else { return false }
-        return discoveryCache[sourcePath] != nil
+        return lookupDiscoveryCache(sourcePath) != nil
     }
 
     func cachedDiscoveryArchive(sourcePath: String?) -> DiscoveryArchive? {
         guard let sourcePath else { return nil }
-        return discoveryCache[sourcePath] ?? nil
+        return lookupDiscoveryCache(sourcePath) ?? nil
     }
 
     func synchronousDiscoveryArchive(sourcePath: String?) -> DiscoveryArchive? {
         cancelDiscoveryLoad()
         let archive = DiscoveryArchive.load(beside: sourcePath)
-        if let sourcePath { discoveryCache.updateValue(archive, forKey: sourcePath) }
+        if let sourcePath { storeDiscoveryCache(archive, forKey: sourcePath) }
         return archive
     }
 
@@ -103,12 +125,18 @@ final class DashboardSectionLoader {
     }
 
     func resetDiscovery(sourcePath: String? = nil) {
-        if let sourcePath { discoveryCache.removeValue(forKey: sourcePath) } else { discoveryCache.removeAll() }
+        if let sourcePath {
+            discoveryCache.removeValue(forKey: sourcePath)
+            discoveryCacheOrder.removeAll { $0 == sourcePath }
+        } else {
+            discoveryCache.removeAll()
+            discoveryCacheOrder.removeAll()
+        }
         if sourcePath == nil || discoveryTaskSource == sourcePath { cancelDiscoveryLoad() }
     }
 
     func loadDiscoveryArchive(sourcePath: String?) async -> DiscoveryArchive? {
-        if let sourcePath, let entry = discoveryCache[sourcePath] { return entry }
+        if let sourcePath, let entry = lookupDiscoveryCache(sourcePath) { return entry }
         guard !Task.isCancelled else { return nil }
         if discoveryTask == nil || discoveryTaskSource != sourcePath {
             cancelDiscoveryLoad()
@@ -150,7 +178,7 @@ final class DashboardSectionLoader {
         guard generation == discoveryGeneration else { return }
         discoveryTask = nil
         discoveryTaskSource = nil
-        if let sourcePath { discoveryCache.updateValue(archive, forKey: sourcePath) }
+        if let sourcePath { storeDiscoveryCache(archive, forKey: sourcePath) }
         let waiters = discoveryWaiters
         discoveryWaiters.removeAll()
         for continuation in waiters.values { continuation.resume(returning: archive) }

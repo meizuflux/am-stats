@@ -2471,6 +2471,19 @@ def _atomic_write(path: Path, content: str) -> None:
     private_io.write_text_atomic(path, content)
 
 
+def _stdout_with_current_paths(
+    text: str, json_path: Path, md_path: Path
+) -> str:
+    lines = text.splitlines(keepends=True)
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index]
+        if line.startswith("wrote "):
+            ending = line[len(line.rstrip("\r\n")) :]
+            lines[index] = f"wrote {json_path} and {md_path}{ending}"
+            break
+    return "".join(lines)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Detect sustained weekly artist-composition eras (private aggregate outputs)."
@@ -2515,7 +2528,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ],
                 options={
                     "input": str(args.input),
-                    "output_prefix": str(args.output_prefix),
                     "seed": args.seed,
                     "skip_sensitivity": bool(args.skip_sensitivity),
                     "strict_baseline": bool(args.strict_baseline),
@@ -2528,7 +2540,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if cached is not None:
                 export_cache.write_atomic_bytes(json_path, cached["json"])
                 export_cache.write_atomic_bytes(md_path, cached["md"])
-                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                sys.stdout.write(
+                    _stdout_with_current_paths(
+                        cached["stdout"].decode("utf-8"), json_path, md_path
+                    )
+                )
                 return 0
         except export_cache.CacheError:
             key = None

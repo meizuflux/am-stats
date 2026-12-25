@@ -80,57 +80,121 @@ struct SongsArchive: Codable, Sendable, Equatable {
         songs.reserveCapacity(archive.songs.count)
         for (idx, song) in archive.songs.enumerated() {
             if checkCancellation && idx & 255 == 0 && Task.isCancelled { return nil }
-            guard !song.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  HandoffContract.isCleanText(song.id),
+            guard isNonBlankCleanText(song.id),
                   ids.insert(song.id).inserted,
-                  !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  HandoffContract.isCleanText(song.title),
-                  song.artist.map(HandoffContract.isCleanText) ?? true else { return nil }
-            var months = Set<String>()
+                  isNonBlankCleanText(song.title),
+                  song.artist.map({ Self.isCleanText($0) }) ?? true else { return nil }
             var played: Int64 = 0
             var skipped: Int64 = 0
             var observed: Int64 = 0
-            var entries: [SongMonth] = []
-            entries.reserveCapacity(song.months.count)
             var isSorted = true
             var previousMonth: String?
-            for entry in song.months {
+            // Sorted months are unique when adjacent duplicates are rejected, so
+            // only unsorted input needs a per-song Set for duplicate detection.
+            var seenMonths: Set<String>?
+            let monthList = song.months
+            for index in monthList.indices {
+                let entry = monthList[index]
                 guard validMonth(entry.month),
                       entry.month <= throughMonth,
-                      months.insert(entry.month).inserted,
                       entry.plays >= 0, entry.skips >= 0, entry.milliseconds >= 0 else { return nil }
-                if let previousMonth, entry.month < previousMonth { isSorted = false }
-                previousMonth = entry.month
-                guard let nextPlayed = SafeMath.adding(played, Int64(entry.plays)),
-                      let nextSkipped = SafeMath.adding(skipped, Int64(entry.skips)),
-                      let nextObserved = SafeMath.adding(observed, entry.milliseconds) else {
+                if let previousMonth {
+                    if entry.month == previousMonth { return nil }
+                    if entry.month < previousMonth {
+                        isSorted = false
+                        if seenMonths == nil {
+                            var prior = Set<String>()
+                            prior.reserveCapacity(monthList.count)
+                            for earlier in monthList[..<index] {
+                                prior.insert(earlier.month)
+                            }
+                            seenMonths = prior
+                        }
+                    }
+                }
+                if seenMonths != nil, !seenMonths!.insert(entry.month).inserted {
                     return nil
                 }
+                previousMonth = entry.month
+                let (nextPlayed, playedOverflow) = played.addingReportingOverflow(Int64(entry.plays))
+                let (nextSkipped, skippedOverflow) = skipped.addingReportingOverflow(Int64(entry.skips))
+                let (nextObserved, observedOverflow) = observed.addingReportingOverflow(entry.milliseconds)
+                guard !playedOverflow, !skippedOverflow, !observedOverflow else { return nil }
                 played = nextPlayed
                 skipped = nextSkipped
                 observed = nextObserved
-                entries.append(entry)
             }
             // Keep within Int bounds for deterministic presentation totals.
             guard played <= Int64(Int.max), skipped <= Int64(Int.max),
                   observed <= Int64(Int.max) else { return nil }
-            if !isSorted {
-                entries.sort { $0.month < $1.month }
+            let totalsMatch = song.totalPlays == Int(played)
+                && song.totalSkips == Int(skipped)
+                && song.totalMilliseconds == observed
+            if isSorted && totalsMatch {
+                // Already ascending with validated, identical totals: reuse the
+                // value without rebuilding its month array or re-summing.
+                songs.append(song)
+            } else {
+                let entries: [SongMonth]
+                if isSorted {
+                    entries = song.months
+                } else {
+                    var sorted = song.months
+                    sorted.sort { $0.month < $1.month }
+                    entries = sorted
+                }
+                songs.append(SongRecord(id: song.id, title: song.title, artist: song.artist, months: entries))
             }
-            songs.append(SongRecord(id: song.id, title: song.title, artist: song.artist, months: entries))
         }
         return Self(schemaVersion: 1, through: archive.through, songs: songs, isNormalized: true)
     }
 
+    /// Equivalent to `!value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// && HandoffContract.isCleanText(value)`, without allocating a trimmed copy.
+    private static func isNonBlankCleanText(_ value: String) -> Bool {
+        var hasContent = false
+        var isASCII = true
+        for byte in value.utf8 {
+            if byte < 0x20 || byte == 0x7F { return false }
+            if byte < 0x80 {
+                if byte != 0x20 { hasContent = true }
+            } else {
+                isASCII = false
+                hasContent = true
+            }
+        }
+        guard hasContent else { return false }
+        if isASCII { return true }
+        return value.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
+    /// Equivalent to `HandoffContract.isCleanText(value)`.
+    private static func isCleanText(_ value: String) -> Bool {
+        !value.utf8.contains { $0 < 0x20 || $0 == 0x7F }
+    }
+
     static func validMonth(_ value: String) -> Bool {
-        let parts = value.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[0].count == 4, parts[1].count == 2,
-              let year = Int(parts[0]), let month = Int(parts[1]),
-              CivilDate.supportedYears.contains(year),
-              (1...12).contains(month), parts[0].allSatisfy(\.isNumber), parts[1].allSatisfy(\.isNumber) else {
+        if let valid = value.utf8.withContiguousStorageIfAvailable({ validMonthBytes($0) }) {
+            return valid
+        }
+        return Array(value.utf8).withUnsafeBufferPointer { validMonthBytes($0) }
+    }
+
+    private static func validMonthBytes(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+        guard bytes.count == 7,
+              bytes[4] == 45,
+              let y0 = asciiDigit(bytes[0]), let y1 = asciiDigit(bytes[1]),
+              let y2 = asciiDigit(bytes[2]), let y3 = asciiDigit(bytes[3]),
+              let m0 = asciiDigit(bytes[5]), let m1 = asciiDigit(bytes[6]) else {
             return false
         }
-        return true
+        let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+        let month = m0 * 10 + m1
+        return CivilDate.supportedYears.contains(year) && (1...12).contains(month)
+    }
+
+    private static func asciiDigit(_ byte: UInt8) -> Int? {
+        (48...57).contains(byte) ? Int(byte - 48) : nil
     }
 
     /// Loads, validates, indexes, and pre-sorts `songs.json` off the main thread.

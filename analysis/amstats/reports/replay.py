@@ -770,6 +770,17 @@ def format_summary(
     return "\n".join(lines)
 
 
+def _stdout_with_current_output(text: str, output_path: Path) -> str:
+    lines = text.splitlines(keepends=True)
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index]
+        if line.startswith("output: "):
+            ending = line[len(line.rstrip("\r\n")) :]
+            lines[index] = f"output: {output_path}{ending}"
+            break
+    return "".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Build the private historical Replay archive from an Apple Music export."
@@ -797,7 +808,7 @@ def main(argv: list[str] | None = None) -> int:
                     ("daily_tracks", activity_dir / DAILY_TRACKS_CSV),
                     ("play_activity", activity_dir / PLAY_ACTIVITY_CSV),
                 ],
-                options={"input": str(args.input), "output": str(args.output)},
+                options={"input": str(args.input)},
                 modules=[sys.modules[__name__]],
             )
             cached = export_cache.load_cached(
@@ -805,7 +816,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             if cached is not None:
                 export_cache.write_atomic_bytes(destination, cached["json"])
-                sys.stdout.write(cached["stdout"].decode("utf-8"))
+                sys.stdout.write(
+                    _stdout_with_current_output(
+                        cached["stdout"].decode("utf-8"), destination
+                    )
+                )
                 return 0
         except export_cache.CacheError:
             key = None

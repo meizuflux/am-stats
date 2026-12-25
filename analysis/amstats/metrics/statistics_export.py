@@ -522,7 +522,6 @@ def main(argv: list[str] | None = None) -> int:
                 inputs=[("daily_tracks", csv_path)],
                 options={
                     "input": str(args.input),
-                    "output": str(args.output),
                     "include_weekdays": bool(args.include_weekdays),
                 },
                 modules=[sys.modules[__name__], library],

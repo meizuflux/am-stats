@@ -36,8 +36,12 @@ final class ErasReplayCache {
     typealias SyncErasLoader = @Sendable (String, Int64?) -> ListeningErasReport?
     typealias SyncReplayLoader = @Sendable (String) -> ReplayLoad
 
+    static let maxCacheEntries = 4
+
     private var erasByKey: [ErasKey: ListeningErasReport] = [:]
     private var replayBySourcePath: [String: ReplayEntry] = [:]
+    private var erasOrder: [ErasKey] = []
+    private var replayOrder: [String] = []
     private var erasInFlight: [ErasKey: InFlight<ListeningErasReport?>] = [:]
     private var replayInFlight: [String: InFlight<ReplayLoad>] = [:]
     private var nextLoadToken: UInt64 = 0
@@ -91,13 +95,50 @@ final class ErasReplayCache {
         replayInFlight[sourcePath]?.waiters
     }
 
+    private func touchEras(_ key: ErasKey) {
+        erasOrder.removeAll { $0 == key }
+        erasOrder.append(key)
+    }
+    private func cachedEras(_ key: ErasKey) -> ListeningErasReport? {
+        guard let cached = erasByKey[key] else { return nil }
+        touchEras(key)
+        return cached
+    }
+    private func storeEras(_ report: ListeningErasReport, forKey key: ErasKey) {
+        erasByKey[key] = report
+        touchEras(key)
+        while erasOrder.count > Self.maxCacheEntries {
+            erasByKey.removeValue(forKey: erasOrder.removeFirst())
+        }
+    }
+    private func touchReplay(_ sourcePath: String) {
+        replayOrder.removeAll { $0 == sourcePath }
+        replayOrder.append(sourcePath)
+    }
+    private func cachedReplayEntry(_ sourcePath: String) -> ReplayEntry? {
+        guard let cached = replayBySourcePath[sourcePath] else { return nil }
+        touchReplay(sourcePath)
+        return cached
+    }
+    private func storeReplay(_ entry: ReplayEntry, forSourcePath sourcePath: String) {
+        replayBySourcePath[sourcePath] = entry
+        touchReplay(sourcePath)
+        while replayOrder.count > Self.maxCacheEntries {
+            replayBySourcePath.removeValue(forKey: replayOrder.removeFirst())
+        }
+    }
+    private func removeReplay(_ sourcePath: String) {
+        replayBySourcePath.removeValue(forKey: sourcePath)
+        replayOrder.removeAll { $0 == sourcePath }
+    }
+
     func cachedErasReport(sourcePath: String?, expectedRecordedMilliseconds: Int64?) -> ListeningErasReport? {
         guard let sourcePath else { return nil }
-        return erasByKey[ErasKey(sourcePath: sourcePath, expectedRecordedMilliseconds: expectedRecordedMilliseconds)]
+        return cachedEras(ErasKey(sourcePath: sourcePath, expectedRecordedMilliseconds: expectedRecordedMilliseconds))
     }
 
     func cachedReplayLoad(sourcePath: String?) -> ReplayLoad? {
-        guard let sourcePath, let cached = replayBySourcePath[sourcePath] else { return nil }
+        guard let sourcePath, let cached = cachedReplayEntry(sourcePath) else { return nil }
         return ReplayLoad(archive: cached.archive, insights: cached.insights, insightsReadable: true)
     }
     func cachedReplaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight])? {
@@ -107,16 +148,16 @@ final class ErasReplayCache {
     func erasReport(sourcePath: String?, expectedRecordedMilliseconds: Int64?) -> ListeningErasReport? {
         guard let sourcePath else { return nil }
         let key = ErasKey(sourcePath: sourcePath, expectedRecordedMilliseconds: expectedRecordedMilliseconds)
-        if let cached = erasByKey[key] { return cached }
+        if let cached = cachedEras(key) { return cached }
         guard let report = erasSyncLoader(sourcePath, expectedRecordedMilliseconds) else { return nil }
-        erasByKey[key] = report
+        storeEras(report, forKey: key)
         return report
     }
 
     func loadErasReport(sourcePath: String?, expectedRecordedMilliseconds: Int64?) async -> ListeningErasReport? {
         guard let sourcePath else { return nil }
         let key = ErasKey(sourcePath: sourcePath, expectedRecordedMilliseconds: expectedRecordedMilliseconds)
-        if let cached = erasByKey[key] { return cached }
+        if let cached = cachedEras(key) { return cached }
         guard !Task.isCancelled else { return nil }
         let generation = self.generation
         let pending: InFlight<ListeningErasReport?>
@@ -139,8 +180,8 @@ final class ErasReplayCache {
         activeErasWaiters -= 1
         if erasInFlight[key]?.token == pending.token { erasInFlight.removeValue(forKey: key) }
         guard generation == self.generation, !Task.isCancelled, let report else { return nil }
-        if let cached = erasByKey[key] { return cached }
-        erasByKey[key] = report
+        if let cached = cachedEras(key) { return cached }
+        storeEras(report, forKey: key)
         return report
     }
 
@@ -198,15 +239,15 @@ final class ErasReplayCache {
     private func storeReplayLoad(_ loaded: ReplayLoad, sourcePath: String) -> ReplayLoad {
         if let cached = cachedReplayLoad(sourcePath: sourcePath) { return cached }
         guard let archive = loaded.archive else {
-            replayBySourcePath.removeValue(forKey: sourcePath)
+            removeReplay(sourcePath)
             return ReplayLoad(archive: nil, insights: [], insightsReadable: false)
         }
         guard loaded.insightsReadable else {
             // Failed insights reads are never cached or paired with older insights.
-            replayBySourcePath.removeValue(forKey: sourcePath)
+            removeReplay(sourcePath)
             return ReplayLoad(archive: archive, insights: [], insightsReadable: false)
         }
-        replayBySourcePath[sourcePath] = ReplayEntry(archive: archive, insights: loaded.insights)
+        storeReplay(ReplayEntry(archive: archive, insights: loaded.insights), forSourcePath: sourcePath)
         return ReplayLoad(archive: archive, insights: loaded.insights, insightsReadable: true)
     }
 
@@ -214,6 +255,8 @@ final class ErasReplayCache {
         generation &+= 1
         erasByKey.removeAll()
         replayBySourcePath.removeAll()
+        erasOrder.removeAll()
+        replayOrder.removeAll()
         erasInFlight.removeAll()
         replayInFlight.removeAll()
     }
@@ -225,8 +268,8 @@ final class ErasReplayCache {
         generation: UInt64
     ) {
         guard generation == self.generation, let sourcePath, let report else { return }
-        erasByKey[ErasKey(sourcePath: sourcePath,
-            expectedRecordedMilliseconds: expectedRecordedMilliseconds)] = report
+        storeEras(report, forKey: ErasKey(sourcePath: sourcePath,
+            expectedRecordedMilliseconds: expectedRecordedMilliseconds))
     }
 
     func recordPreloadedReplay(
@@ -237,6 +280,6 @@ final class ErasReplayCache {
         insightsReadable: Bool = true
     ) {
         guard generation == self.generation, let sourcePath, let archive, insightsReadable else { return }
-        replayBySourcePath[sourcePath] = ReplayEntry(archive: archive, insights: insights)
+        storeReplay(ReplayEntry(archive: archive, insights: insights), forSourcePath: sourcePath)
     }
 }

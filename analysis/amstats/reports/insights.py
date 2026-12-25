@@ -2652,7 +2652,7 @@ def main(argv: list[str] | None = None) -> int:
                     "insights",
                     1,
                     inputs=[("replay", args.input)],
-                    options={"input": str(args.input), "output": str(args.output)},
+                    options={},
                     modules=[sys.modules[__name__]],
                 )
                 cached = export_cache.load_cached(
