@@ -95,7 +95,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         columns.orientation = .horizontal
         columns.alignment = .top
         columns.distribution = .fillEqually
-        columns.spacing = 32
+        columns.spacing = 48
         columns.addArrangedSubview(songs)
         columns.addArrangedSubview(artists)
         // AppKit retains the previous axis constraints briefly during a stack transition.
@@ -109,8 +109,24 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
 
         back.target = self
         back.action = #selector(closeList)
-        back.bezelStyle = .rounded
+        back.isBordered = false
+        back.font = FontSupport.system(size: 12.5, weight: .medium)
+        back.contentTintColor = Theme.raspberryDeep
+        back.imagePosition = .imageLeading
+        back.imageHugsTitle = true
+        back.focusRingType = .exterior
+        if let chevron = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10.5, weight: .semibold)) {
+            chevron.isTemplate = true
+            back.image = chevron
+        }
+        back.setAccessibilityLabel("Back to highlights")
+        back.setContentHuggingPriority(.required, for: .horizontal)
+        back.setContentCompressionResistancePriority(.required, for: .horizontal)
         search.delegate = self
+        tools.orientation = .horizontal
+        tools.alignment = .centerY
+        tools.spacing = 12
         tools.addArrangedSubview(back)
         tools.addArrangedSubview(search)
         tools.isHidden = true

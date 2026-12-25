@@ -168,8 +168,7 @@ private final class HomeRankButton: NSButton {
             labels.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 10),
             labels.trailingAnchor.constraint(lessThanOrEqualTo: value.leadingAnchor, constant: -10),
 
-            // Keep metric tightly beside text rather than stranded far away on wide columns.
-            value.leadingAnchor.constraint(greaterThanOrEqualTo: labels.trailingAnchor, constant: 10),
+            // Right-align metrics vertically across rows; wider column gutter in HomeRankings limits empty gaps.
             value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
         ])
     }

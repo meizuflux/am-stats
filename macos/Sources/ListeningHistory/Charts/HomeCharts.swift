@@ -687,7 +687,7 @@ final class HomeActivityChartView: NSView {
 
     private func drawHeader() {
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 14, weight: .semibold),
+            .font: FontSupport.system(size: 14.5, weight: .semibold),
             .foregroundColor: Theme.textPrimary
         ]
         ("Listening activity" as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: titleAttrs)
@@ -1311,7 +1311,7 @@ final class HomeHeatmapView: NSView {
 
     private func drawHeader() {
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 14, weight: .semibold),
+            .font: FontSupport.system(size: 14.5, weight: .semibold),
             .foregroundColor: Theme.textPrimary
         ]
         ("When you listen" as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: titleAttrs)

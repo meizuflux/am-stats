@@ -36,8 +36,10 @@ final class HomeMetricButton: NSControl {
     private var trackingArea: NSTrackingArea?
     var onPress: (() -> Void)?
     private var isInteractive = false
+    private let isPrimary: Bool
 
     init(title: String, isPrimary: Bool) {
+        self.isPrimary = isPrimary
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 6
@@ -56,8 +58,8 @@ final class HomeMetricButton: NSControl {
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        valueLabel.font = FontSupport.monospacedDigit(size: isPrimary ? 36 : 30, weight: .semibold)
-        valueLabel.textColor = Theme.textPrimary
+        valueLabel.font = FontSupport.monospacedDigit(size: isPrimary ? 36 : 30, weight: isPrimary ? .bold : .semibold)
+        valueLabel.textColor = isPrimary ? Theme.textPrimary : Theme.textPrimary.withAlphaComponent(0.86)
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -111,7 +113,11 @@ final class HomeMetricButton: NSControl {
         isDimmed: Bool = false
     ) {
         valueLabel.stringValue = value
-        valueLabel.textColor = isDimmed ? Theme.textTertiary : Theme.textPrimary
+        if isDimmed {
+            valueLabel.textColor = Theme.textTertiary
+        } else {
+            valueLabel.textColor = isPrimary ? Theme.textPrimary : Theme.textPrimary.withAlphaComponent(0.86)
+        }
         footnoteLabel.stringValue = footnote
         footnoteLabel.textColor = isDimmed ? Theme.textTertiary : Theme.textSecondary
         if let comparison, !comparison.isEmpty {
