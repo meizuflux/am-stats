@@ -5,6 +5,7 @@ final class DashboardSectionLoader {
     typealias DiscoveryLoader = @Sendable (String?) async -> DiscoveryArchive?
 
     var discoveryLoader: DiscoveryLoader = { await DiscoveryArchive.loadPrepared(beside: $0) }
+    let erasReplayCache = ErasReplayCache()
     private var discoveryCache: [String: DiscoveryArchive?] = [:]
     private var discoveryTask: Task<DiscoveryArchive?, Never>?
     private var discoveryTaskSource: String?
@@ -14,11 +15,6 @@ final class DashboardSectionLoader {
     private(set) var preloadedSongsData: SongExplorerPreparedData?
     private var preloadedStatisticsLoaded = false
     private var preloadedStatisticsArchive: StatisticsArchive?
-    private var didLoadErasReport = false
-    private var cachedErasReport: ListeningErasReport?
-    private var didLoadReplaySources = false
-    private var cachedReplayArchive: ReplayArchive?
-    private var cachedReplayInsights: [ListeningInsight] = []
     private var unassignedBreakdownLoaded = false
     private var unassignedBreakdownSummary: String?
 
@@ -28,27 +24,43 @@ final class DashboardSectionLoader {
         preloadedSongsData = nil
     }
 
+    var erasReplayGeneration: UInt64 { erasReplayCache.generation }
+
+    // Memory-hit lookups for interactive mounting; misses use async loads.
+    func cachedErasReport(sourcePath: String?, expectedRecordedMilliseconds: Int64?) -> ListeningErasReport? {
+        erasReplayCache.cachedErasReport(sourcePath: sourcePath, expectedRecordedMilliseconds: expectedRecordedMilliseconds)
+    }
+    func cachedReplaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight])? {
+        erasReplayCache.cachedReplaySources(sourcePath: sourcePath)
+    }
+    // Synchronous capture/test seams; interactive Eras/Replay/Insights load async.
     func erasReport(sourcePath: String?, expectedRecordedMilliseconds: Int64?) -> ListeningErasReport? {
-        if !didLoadErasReport {
-            didLoadErasReport = true
-            cachedErasReport = sourcePath.flatMap {
-                ListeningErasReport.load(
-                    beside: $0,
-                    expectedRecordedMilliseconds: expectedRecordedMilliseconds
-                )
-            }
-        }
-        return cachedErasReport
+        erasReplayCache.erasReport(
+            sourcePath: sourcePath,
+            expectedRecordedMilliseconds: expectedRecordedMilliseconds
+        )
+    }
+
+    func loadErasReport(
+        sourcePath: String?,
+        expectedRecordedMilliseconds: Int64?
+    ) async -> ListeningErasReport? {
+        await erasReplayCache.loadErasReport(
+            sourcePath: sourcePath,
+            expectedRecordedMilliseconds: expectedRecordedMilliseconds
+        )
     }
 
     func replaySources(sourcePath: String?) -> (ReplayArchive?, [ListeningInsight]) {
-        if !didLoadReplaySources {
-            didLoadReplaySources = true
-            let archive = ReplayArchive.load(beside: sourcePath)
-            cachedReplayArchive = archive
-            cachedReplayInsights = archive?.insights(beside: sourcePath) ?? []
-        }
-        return (cachedReplayArchive, cachedReplayInsights)
+        erasReplayCache.replaySources(sourcePath: sourcePath)
+    }
+
+    func loadReplaySources(sourcePath: String?) async -> (ReplayArchive?, [ListeningInsight]) {
+        await erasReplayCache.loadReplaySources(sourcePath: sourcePath)
+    }
+
+    func invalidateErasAndReplay() {
+        erasReplayCache.invalidate()
     }
 
     func hasLoadedDiscovery(sourcePath: String?) -> Bool {
@@ -170,22 +182,6 @@ final class DashboardSectionLoader {
         if other > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: other)) other") }
         unassignedBreakdownSummary = parts.isEmpty ? nil : parts.joined(separator: " · ")
         return unassignedBreakdownSummary
-    }
-
-    func recordPreloaded(
-        eras: ListeningErasReport?,
-        replay: ReplayArchive?,
-        insights: [ListeningInsight]
-    ) {
-        if !didLoadErasReport {
-            didLoadErasReport = true
-            cachedErasReport = eras
-        }
-        if !didLoadReplaySources {
-            didLoadReplaySources = true
-            cachedReplayArchive = replay
-            cachedReplayInsights = insights
-        }
     }
 
     func recordPreloadedStatistics(_ stats: StatisticsArchive?, songsData: SongExplorerPreparedData?) {
