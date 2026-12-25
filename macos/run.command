@@ -107,7 +107,7 @@ export AM_STATS_ROOT="$REPO_ROOT"
 # current.json generation (or legacy flat dashboard.json when current.json is
 # absent); explicit snapshot paths are always literal.
 echo "Launching $APP_BUNDLE"
-case " ${*} " in
+case " ${*-} " in
     *" --verify "*|*" --import-only "*|*" --capture-dir "*) exec "$APP_MACOS/ListeningHistory" "$@" ;;
     *) exec /usr/bin/open -n -W "$APP_BUNDLE" --args "$@" ;;
 esac
