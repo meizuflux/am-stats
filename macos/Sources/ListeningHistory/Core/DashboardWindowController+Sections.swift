@@ -161,6 +161,9 @@ extension DashboardWindowController {
         if previousSection == .songs && section != .songs {
             songsView?.cancelPendingLoads()
         }
+        if previousSection == .replay && section != .replay {
+            pendingReplayPeriod = nil
+        }
         if (section != .overview && section != .years), let window {
             window.makeFirstResponder(nil)
         }
@@ -318,6 +321,7 @@ extension DashboardWindowController {
     }
     func cancelSectionLoads() {
         clearPendingSectionFocus()
+        pendingReplayPeriod = nil
         for section in [HistorySection.eras, .replay, .insights] {
             sectionLoadGenerations[section, default: 0] &+= 1
             sectionLoadTasks.removeValue(forKey: section)?.cancel(); loadingSections.remove(section)

@@ -603,4 +603,73 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         let calls = await probe.callCount
         XCTAssertEqual(calls, 1)
     }
+
+    @MainActor
+    func testPendingReplayDeepLinkClearsOnLeaveAndCancel() async throws {
+        _ = NSApplication.shared
+        let dir = try InsightTestSupport.makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let replayLoad = ErasReplayCache.ReplayLoad(
+            archive: InsightTestSupport.archive(),
+            insights: InsightTestSupport.insights(),
+            insightsReadable: true
+        )
+        func makeColdReplay(_ name: String) throws -> (DashboardWindowController, NSWindow, DelayedErasReplayProbe<ErasReplayCache.ReplayLoad>) {
+            let cold = dir.appendingPathComponent("\(name).json")
+            try FileManager.default.copyItem(at: dir.appendingPathComponent("dashboard.json"), to: cold)
+            let controller = DashboardWindowController(store: DashboardStore.load(path: cold.path))
+            let window = try XCTUnwrap(controller.window)
+            let probe = DelayedErasReplayProbe<ErasReplayCache.ReplayLoad>([replayLoad])
+            controller.sectionLoader.erasReplayCache.replayLoader = { _ in probe.next() }
+            return (controller, window, probe)
+        }
+
+        // Leaving after a newer deep link while loading: delayed completion must
+        // not apply that stale period to an ordinary revisit.
+        let (leaveController, leaveWindow, leaveProbe) = try makeColdReplay("cold-leave")
+        defer { leaveWindow.close() }
+        leaveController.openReplay(period: "2024-01")
+        await expect { leaveProbe.callCount == 1 }
+        leaveController.openReplay(period: "2024-02")
+        leaveController.navigation.select(.overview)
+        leaveProbe.releaseFirst()
+        await expect {
+            leaveController.sectionLoader.cachedReplaySources(sourcePath: leaveController.store.sourcePath) != nil
+                && !leaveController.loadingSections.contains(.replay)
+        }
+        XCTAssertNil(leaveController.replayView)
+        leaveController.navigation.select(.replay)
+        let revisited = try XCTUnwrap(leaveController.replayView as? ReplayView)
+        XCTAssertNil(leaveController.activeReplayInitialPeriod)
+        XCTAssertEqual(revisited.selectedPeriodKey, "2023")
+        XCTAssertEqual(leaveProbe.callCount, 1)
+
+        // A newer request made while still on the loading section is preserved.
+        let (stayController, stayWindow, stayProbe) = try makeColdReplay("cold-stay")
+        defer { stayWindow.close() }
+        stayController.openReplay(period: "2024-01")
+        await expect { stayProbe.callCount == 1 }
+        stayController.openReplay(period: "2024-02")
+        stayProbe.releaseFirst()
+        await expect { stayController.replayView != nil && !stayController.loadingSections.contains(.replay) }
+        let stayed = try XCTUnwrap(stayController.replayView as? ReplayView)
+        XCTAssertEqual(stayController.activeReplayInitialPeriod, "2024-02")
+        XCTAssertEqual(stayed.selectedPeriodKey, "2024-02")
+
+        // Cancelling section loads clears a stale pending period too.
+        let (cancelController, cancelWindow, cancelProbe) = try makeColdReplay("cold-cancel")
+        defer { cancelWindow.close() }
+        cancelController.openReplay(period: "2024-01")
+        await expect { cancelProbe.callCount == 1 }
+        cancelController.openReplay(period: "2024-02")
+        cancelController.cancelSectionLoads()
+        XCTAssertFalse(cancelController.loadingSections.contains(.replay))
+        cancelProbe.releaseFirst()
+        await expect { cancelController.sectionLoader.erasReplayCache.activeReplayWaiters == 0 }
+        cancelController.navigation.select(.replay)
+        await expect { cancelController.replayView != nil && !cancelController.loadingSections.contains(.replay) }
+        let cancelled = try XCTUnwrap(cancelController.replayView as? ReplayView)
+        XCTAssertNil(cancelController.activeReplayInitialPeriod)
+        XCTAssertEqual(cancelled.selectedPeriodKey, "2023")
+    }
 }
