@@ -2,23 +2,37 @@ import AppKit
 
 // MARK: - Compact Flat Home Metrics Row (~78pt, no bordered cards)
 
+struct HomeMetricDelta: Equatable, Sendable {
+    enum Direction: Equatable, Sendable {
+        case up
+        case down
+        case flat
+    }
+
+    let text: String
+    let direction: Direction
+}
+
 struct HomeMetricsData: Equatable, Sendable {
     let listeningTime: String
     let listeningFootnote: String
-    let priorComparison: String?
+    let listeningDelta: HomeMetricDelta?
     let listeningHelp: String
 
     let totalPlays: String
     let playsFootnote: String
+    let playsDelta: HomeMetricDelta?
     let playsAvailable: Bool
     let playsHelp: String
 
     let uniqueArtists: String
     let artistsFootnote: String
+    let artistsDelta: HomeMetricDelta?
     let artistsHelp: String
 
     let uniqueSongs: String
     let songsFootnote: String
+    let songsDelta: HomeMetricDelta?
     let songsAvailable: Bool
     let songsHelp: String
 
@@ -63,7 +77,7 @@ final class HomeMetricButton: NSControl {
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        comparisonLabel.font = FontSupport.monospacedDigit(size: 11, weight: .medium)
+        comparisonLabel.font = FontSupport.monospacedDigit(size: isPrimary ? 11.5 : 11, weight: .semibold)
         comparisonLabel.textColor = Theme.textTertiary
         comparisonLabel.lineBreakMode = .byTruncatingTail
         comparisonLabel.isHidden = true
@@ -78,7 +92,7 @@ final class HomeMetricButton: NSControl {
 
         valueRow.orientation = .horizontal
         valueRow.alignment = .firstBaseline
-        valueRow.spacing = 8
+        valueRow.spacing = 7
         valueRow.addArrangedSubview(valueLabel)
         valueRow.addArrangedSubview(comparisonLabel)
 
@@ -107,7 +121,7 @@ final class HomeMetricButton: NSControl {
         title: String,
         value: String,
         footnote: String,
-        comparison: String? = nil,
+        delta: HomeMetricDelta? = nil,
         interactive: Bool,
         help: String,
         isDimmed: Bool = false
@@ -120,8 +134,13 @@ final class HomeMetricButton: NSControl {
         }
         footnoteLabel.stringValue = footnote
         footnoteLabel.textColor = isDimmed ? Theme.textTertiary : Theme.textSecondary
-        if let comparison, !comparison.isEmpty {
-            comparisonLabel.stringValue = comparison
+        if let delta, !delta.text.isEmpty {
+            comparisonLabel.stringValue = delta.text
+            switch delta.direction {
+            case .up: comparisonLabel.textColor = Theme.successText
+            case .down: comparisonLabel.textColor = Theme.raspberrySoft
+            case .flat: comparisonLabel.textColor = Theme.textTertiary
+            }
             comparisonLabel.isHidden = false
         } else {
             comparisonLabel.stringValue = ""
@@ -134,7 +153,7 @@ final class HomeMetricButton: NSControl {
         }
         toolTip = help
         setAccessibilityRole(interactive ? .button : .staticText)
-        let parts = [title, value, comparison, footnote].compactMap { $0 }.filter { !$0.isEmpty }
+        let parts = [title, value, delta?.text, footnote].compactMap { $0 }.filter { !$0.isEmpty }
         setAccessibilityLabel(parts.joined(separator: ", "))
         setAccessibilityHelp(help)
         updateHoverAppearance()
@@ -348,7 +367,7 @@ final class HomeMetricsRow: NSView {
             title: "Listening time",
             value: data.listeningTime,
             footnote: data.listeningFootnote,
-            comparison: data.priorComparison,
+            delta: data.listeningDelta,
             interactive: false,
             help: data.listeningHelp
         )
@@ -356,6 +375,7 @@ final class HomeMetricsRow: NSView {
             title: "Total plays",
             value: data.totalPlays,
             footnote: data.playsFootnote,
+            delta: data.playsDelta,
             interactive: data.playsAvailable,
             help: data.playsHelp,
             isDimmed: !data.playsAvailable
@@ -364,6 +384,7 @@ final class HomeMetricsRow: NSView {
             title: "Unique artists",
             value: data.uniqueArtists,
             footnote: data.artistsFootnote,
+            delta: data.artistsDelta,
             interactive: true,
             help: data.artistsHelp
         )
@@ -371,6 +392,7 @@ final class HomeMetricsRow: NSView {
             title: "Unique songs",
             value: data.uniqueSongs,
             footnote: data.songsFootnote,
+            delta: data.songsDelta,
             interactive: data.songsAvailable,
             help: data.songsHelp,
             isDimmed: !data.songsAvailable

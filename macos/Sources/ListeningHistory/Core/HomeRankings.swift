@@ -228,6 +228,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
 
     private func updateGenreDisclosureIcon() {
         let expandedBreakdown = genre.state == .on
+        genresItemsStack.isHidden = expandedBreakdown
         genre.title = expandedBreakdown ? "Hide breakdown" : "Breakdown"
         let symbol = expandedBreakdown ? "chevron.down" : "chevron.right"
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)

@@ -485,6 +485,8 @@ extension DashboardWindowController {
         utilityBarHeightConstraint?.constant = isHome ? 0 : 48
         for view in homeOnlyViews { view.isHidden = !isHome }
         for view in calendarOnlyViews { view.isHidden = isHome }
+        breakdownSplitView?.genresOnly = isHome
+        genreContentView?.prefersWideLayout = isHome
         if !isHome {
             homeRankings.isHidden = true
             breakdownSection.isHidden = false
@@ -546,31 +548,106 @@ extension DashboardWindowController {
         let listeningValue = Self.formatGroupedDuration(milliseconds: s.totalMilliseconds)
         let dailyAvg = Self.formatGroupedDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded()))
         let listeningFootnote = "\(dailyAvg) / day · \(FormatSupport.groupedInteger(s.activeDaysCount)) active \(s.activeDaysCount == 1 ? "day" : "days")"
-        let listeningHelp = "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(FormatSupport.groupedInteger(s.dayCount)) days. Play Activity through \(store.endDate.isoString)."
+        var listeningHelp = "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(FormatSupport.groupedInteger(s.dayCount)) days. Play Activity through \(store.endDate.isoString)."
 
-        // Optional subdued prior equal-period comparison only when EqualWindow is complete and reliable.
-        var priorComparison: String?
-        if store.period == nil, s.selectedArtistIndex == nil, s.range != .allTime {
-            let length = store.windowDayCount(for: s.range)
-            if let eqScope = EqualWindow.Scope(range: s.range, customDayCount: s.customDayCount) {
-                let earliestNeeded = store.endDayNumber - (2 * length) + 1
-                var dayTotals: [Int: Int64] = [:]
-                for entry in store.entries where entry.daysAgo >= 0 {
-                    let dayNum = store.endDayNumber - entry.daysAgo
-                    guard dayNum >= earliestNeeded, dayNum <= store.endDayNumber, entry.milliseconds > 0 else { continue }
-                    dayTotals[dayNum] = SafeMath.saturatingAdd(dayTotals[dayNum] ?? 0, entry.milliseconds)
+        func makeDelta(current: Double, prior: Double, suffix: String = "") -> HomeMetricDelta? {
+            guard prior > 0 else { return nil }
+            let pct = ((current - prior) / prior) * 100.0
+            let rounded = Int(pct.rounded())
+            let direction: HomeMetricDelta.Direction = rounded > 0 ? .up : (rounded < 0 ? .down : .flat)
+            let percentText = rounded > 0 ? "+\(rounded)%" : (rounded < 0 ? "−\(abs(rounded))%" : "0%")
+            let text = suffix.isEmpty ? percentText : "\(percentText) \(suffix)"
+            return HomeMetricDelta(text: text, direction: direction)
+        }
+
+        // Resolve the immediately preceding comparable period (month, year, or rolling N days).
+        var listeningDelta: HomeMetricDelta?
+        var artistsDelta: HomeMetricDelta?
+        var playsDelta: HomeMetricDelta?
+        var songsDelta: HomeMetricDelta?
+        var priorKey: String?
+        var priorDisplayLabel: String?
+
+        if s.selectedArtistIndex == nil && !s.selectedArtistIsUnknown {
+            if let period = effectiveHomePeriod(for: s) {
+                let prevPeriod: ListeningPeriod?
+                switch period.kind {
+                case .month:
+                    let py = period.startMonth == 1 ? period.startYear - 1 : period.startYear
+                    let pm = period.startMonth == 1 ? 12 : period.startMonth - 1
+                    prevPeriod = ListeningPeriod.month(year: py, month: pm, in: store)
+                    priorKey = String(format: "%04d-%02d", py, pm)
+                    priorDisplayLabel = "\(CivilDate.monthNames[pm - 1]) \(py)"
+                    let shortLabel = CivilDate.monthNames[pm - 1]
+                    if let prev = prevPeriod {
+                        let prevEntries = store.entries(inDays: prev.days)
+                        let prevMs = prevEntries.reduce(Int64(0)) { SafeMath.saturatingAdd($0, $1.milliseconds) }
+                        listeningDelta = makeDelta(current: Double(s.totalMilliseconds), prior: Double(prevMs), suffix: "vs \(shortLabel)")
+                        if listeningDelta != nil {
+                            listeningHelp += " Prior period: \(priorDisplayLabel!) (\(Self.formatGroupedDuration(milliseconds: prevMs)))."
+                        }
+                        var prevArtistSet = Set<Int>()
+                        for entry in prevEntries where !store.artistIsUnknown[entry.artistIndex] && entry.milliseconds > 0 {
+                            prevArtistSet.insert(entry.artistIndex)
+                        }
+                        artistsDelta = makeDelta(current: Double(s.uniqueArtistsCount), prior: Double(prevArtistSet.count))
+                    }
+
+                case .year:
+                    let py = period.startYear - 1
+                    prevPeriod = ListeningPeriod.year(py, in: store)
+                    priorKey = String(py)
+                    priorDisplayLabel = String(py)
+                    if let prev = prevPeriod {
+                        let prevEntries = store.entries(inDays: prev.days)
+                        let prevMs = prevEntries.reduce(Int64(0)) { SafeMath.saturatingAdd($0, $1.milliseconds) }
+                        listeningDelta = makeDelta(current: Double(s.totalMilliseconds), prior: Double(prevMs), suffix: "vs \(py)")
+                        if listeningDelta != nil {
+                            listeningHelp += " Prior period: \(py) (\(Self.formatGroupedDuration(milliseconds: prevMs)))."
+                        }
+                        var prevArtistSet = Set<Int>()
+                        for entry in prevEntries where !store.artistIsUnknown[entry.artistIndex] && entry.milliseconds > 0 {
+                            prevArtistSet.insert(entry.artistIndex)
+                        }
+                        artistsDelta = makeDelta(current: Double(s.uniqueArtistsCount), prior: Double(prevArtistSet.count))
+                    }
+
+                case .era:
+                    prevPeriod = nil
                 }
-                let observations = dayTotals.compactMap { dayNum, ms in
-                    EqualWindow.Observation(dayNumber: dayNum, milliseconds: ms, isPartial: false)
-                }
-                if let window = EqualWindow(scope: eqScope, endingOn: store.endDayNumber, observations: observations),
-                   let comp = window.comparison,
-                   let pct = comp.percentChange,
-                   !comp.hasZeroDenominator,
-                   !comp.currentIsPartial {
-                    let rounded = Int(abs(pct).rounded())
-                    let sign = pct >= 0 ? "+" : "−"
-                    priorComparison = "\(sign)\(rounded)% vs prior \(length)d"
+            } else if store.period == nil && s.range != .allTime {
+                let length = store.windowDayCount(for: s.range)
+                priorDisplayLabel = "prior \(length)d"
+                if let eqScope = EqualWindow.Scope(range: s.range, customDayCount: s.customDayCount) {
+                    let earliestNeeded = store.endDayNumber - (2 * length) + 1
+                    var dayTotals: [Int: Int64] = [:]
+                    var priorArtistSet = Set<Int>()
+                    let priorEnd = store.endDayNumber - length
+                    for entry in store.entries where entry.daysAgo >= 0 {
+                        let dayNum = store.endDayNumber - entry.daysAgo
+                        guard dayNum >= earliestNeeded, dayNum <= store.endDayNumber, entry.milliseconds > 0 else { continue }
+                        dayTotals[dayNum] = SafeMath.saturatingAdd(dayTotals[dayNum] ?? 0, entry.milliseconds)
+                        if dayNum <= priorEnd && !store.artistIsUnknown[entry.artistIndex] {
+                            priorArtistSet.insert(entry.artistIndex)
+                        }
+                    }
+                    let observations = dayTotals.compactMap { dayNum, ms in
+                        EqualWindow.Observation(dayNumber: dayNum, milliseconds: ms, isPartial: false)
+                    }
+                    if let window = EqualWindow(scope: eqScope, endingOn: store.endDayNumber, observations: observations),
+                       let comp = window.comparison,
+                       !comp.hasZeroDenominator,
+                       !comp.currentIsPartial {
+                        listeningDelta = makeDelta(
+                            current: Double(comp.currentMilliseconds),
+                            prior: Double(comp.priorMilliseconds),
+                            suffix: "vs prior \(length)d"
+                        )
+                        artistsDelta = makeDelta(
+                            current: Double(s.uniqueArtistsCount),
+                            prior: Double(priorArtistSet.count)
+                        )
+                    }
                 }
             }
         }
@@ -579,11 +656,11 @@ extension DashboardWindowController {
         let playsValue: String
         let playsFootnote: String
         let playsAvailable: Bool
-        let playsHelp: String
+        var playsHelp: String
         let songsValue: String
         let songsFootnote: String
         let songsAvailable: Bool
-        let songsHelp: String
+        var songsHelp: String
 
         func formatRate(_ value: Double, unit: String) -> String {
             if value >= 100 { return "\(FormatSupport.groupedInteger(Int(value.rounded()))) \(unit)" }
@@ -648,6 +725,26 @@ extension DashboardWindowController {
                 } else {
                     playsFootnote = "Open breakdown"
                 }
+
+                if let priorKey {
+                    let priorPlays: Int?
+                    if let prevStats = homeStatsArchive?.periods.first(where: { $0.key == priorKey }) {
+                        priorPlays = prevStats.plays
+                    } else if let archive = homeSongsArchive {
+                        let sum = archive.songs.reduce(0) { total, song in
+                            total + song.months.reduce(0) { $0 + ($1.month.hasPrefix(priorKey) ? $1.plays : 0) }
+                        }
+                        priorPlays = sum > 0 ? sum : nil
+                    } else {
+                        priorPlays = nil
+                    }
+                    if let priorPlays {
+                        playsDelta = makeDelta(current: Double(count), prior: Double(priorPlays))
+                        if let priorDisplayLabel, playsDelta != nil {
+                            playsHelp += " Compared to \(priorDisplayLabel) (\(FormatSupport.groupedInteger(priorPlays)))."
+                        }
+                    }
+                }
             } else {
                 playsFootnote = "Not in snapshot"
             }
@@ -670,6 +767,19 @@ extension DashboardWindowController {
                     songsFootnote = formatRate(Double(plays) / Double(uniqueCount), unit: "plays / song")
                 } else {
                     songsFootnote = "Open songs"
+                }
+
+                if let priorKey {
+                    let priorUnique = archive.songs.reduce(0) { sum, song in
+                        let played = song.months.contains { $0.month.hasPrefix(priorKey) && $0.plays > 0 }
+                        return sum + (played ? 1 : 0)
+                    }
+                    if priorUnique > 0 {
+                        songsDelta = makeDelta(current: Double(uniqueCount), prior: Double(priorUnique))
+                        if let priorDisplayLabel, songsDelta != nil {
+                            songsHelp += " Compared to \(priorDisplayLabel) (\(FormatSupport.groupedInteger(priorUnique)))."
+                        }
+                    }
                 }
             } else {
                 songsValue = "—"
@@ -696,21 +806,28 @@ extension DashboardWindowController {
             }
             return "\(FormatSupport.groupedInteger(s.windowGenreCount)) \(s.windowGenreCount == 1 ? "genre" : "genres")"
         }()
+        var artistsHelp = "Unique credited artists in this period. Click to browse Artists."
+        if let priorDisplayLabel, artistsDelta != nil {
+            artistsHelp += " Compared to \(priorDisplayLabel)."
+        }
 
         homeMetricsRow.update(data: HomeMetricsData(
             listeningTime: listeningValue,
             listeningFootnote: listeningFootnote,
-            priorComparison: priorComparison,
+            listeningDelta: listeningDelta,
             listeningHelp: listeningHelp,
             totalPlays: playsValue,
             playsFootnote: playsFootnote,
+            playsDelta: playsDelta,
             playsAvailable: playsAvailable,
             playsHelp: playsHelp,
             uniqueArtists: FormatSupport.groupedInteger(s.uniqueArtistsCount),
             artistsFootnote: artistsFootnote,
-            artistsHelp: "Unique credited artists in this period. Click to browse Artists.",
+            artistsDelta: artistsDelta,
+            artistsHelp: artistsHelp,
             uniqueSongs: songsValue,
             songsFootnote: songsFootnote,
+            songsDelta: songsDelta,
             songsAvailable: songsAvailable,
             songsHelp: songsHelp,
             activeArtistFilter: s.selectedArtist
