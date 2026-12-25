@@ -695,10 +695,18 @@ struct ImportService: Sendable {
         }
         var successful = Set<String>()
         let musicSnapshot = generation.directory.appendingPathComponent("music-library-temporary.json")
-        defer { try? fm.removeItem(at: musicSnapshot) }
         // The reconciliation overlay holds row-keyed private metadata and is not a published report.
         let reconciliation = generation.directory.appendingPathComponent("reconciliation.json")
-        defer { try? fm.removeItem(at: reconciliation) }
+        func removeTemporaryFile(_ url: URL) throws {
+            guard fm.fileExists(atPath: url.path) else { return }
+            do {
+                try fm.removeItem(at: url)
+            } catch {
+                throw ImportFailure.validationFailed(
+                    "Could not remove temporary import file \(url.lastPathComponent): \(error.localizedDescription)"
+                )
+            }
+        }
         var availableMusicSnapshot: URL?
         if let musicLibraryExport {
             if runner.isCancelled { throw ImportFailure.cancelled }
@@ -707,7 +715,7 @@ struct ImportService: Sendable {
                 availableMusicSnapshot = musicSnapshot
                 onOutput("Music library metadata available for artist matching.")
             } catch {
-                try? fm.removeItem(at: musicSnapshot)
+                try removeTemporaryFile(musicSnapshot)
                 onOutput("Music library unavailable; continuing with export metadata.")
             }
         }
@@ -769,6 +777,9 @@ struct ImportService: Sendable {
             successful.insert(command.id)
         }
         if runner.isCancelled { throw ImportFailure.cancelled }
+        // Remove temporary inputs before publication; cleanup failure must not publish.
+        try removeTemporaryFile(musicSnapshot)
+        try removeTemporaryFile(reconciliation)
         let dashboardURL = try generation.publish(successful: successful, cancelled: { runner.isCancelled })
         published = true
         return dashboardURL

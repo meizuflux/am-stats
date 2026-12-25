@@ -230,4 +230,74 @@ final class SnapshotGenerationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("reconciliation.json").path))
         XCTAssertNoThrow(try SnapshotGeneration.current(in: dataDir, matching: input))
     }
+
+    func testCleanupFailurePreventsPublication() throws {
+        let repo = try snapshotTestDirectory("repo")
+        let input = try snapshotTestDirectory("input")
+        let dataDir = try snapshotTestDirectory("data")
+        var lockedGeneration: URL?
+        defer {
+            if let lockedGeneration {
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o700],
+                    ofItemAtPath: lockedGeneration.path
+                )
+            }
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = ImportService(
+            repoRoot: repo,
+            python: .virtualEnvironment(python: repo.appendingPathComponent("analysis/.venv/bin/python")),
+            baseEnvironment: [:],
+            fallbackDirectories: [],
+            musicLibraryExport: { url in try Data("{}".utf8).write(to: url) }
+        )
+        final class Runner: ImportProcessRunning, @unchecked Sendable {
+            var lockedGeneration: URL?
+            var isCancelled: Bool { false }
+            func cancel() {}
+            func run(
+                _ command: ImportCommand,
+                environment: [String: String],
+                onOutput: @escaping @Sendable (String) -> Void
+            ) throws -> Int32 {
+                if command.id == "dashboard",
+                   let index = command.arguments.firstIndex(of: "--output"),
+                   index + 1 < command.arguments.count {
+                    let destination = URL(fileURLWithPath: command.arguments[index + 1])
+                    let directory = destination.deletingLastPathComponent()
+                    try writeSyntheticSnapshotReports(in: directory, discovery: false)
+                    try Data("{\"rows\":{}}".utf8).write(to: destination)
+                    // Make temporary-output cleanup fail before publish.
+                    try FileManager.default.setAttributes(
+                        [.posixPermissions: 0o500],
+                        ofItemAtPath: directory.path
+                    )
+                    lockedGeneration = directory
+                }
+                return 0
+            }
+        }
+        let runner = Runner()
+        XCTAssertThrowsError(try service.runPipeline(
+            input: input,
+            dataDir: dataDir,
+            skipDiscovery: true,
+            runner: runner
+        )) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed, got \(error)")
+            }
+        }
+        lockedGeneration = runner.lockedGeneration
+        XCTAssertNotNil(lockedGeneration)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: dataDir.appendingPathComponent("current.json").path
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: try XCTUnwrap(lockedGeneration).appendingPathComponent("manifest.json").path
+        ))
+    }
 }
