@@ -1370,5 +1370,122 @@ class DaysPlayEnrichmentTests(unittest.TestCase):
             self.assertNotIn("plays", missing)
 
 
+class DashboardDaysWindowParityTests(unittest.TestCase):
+    def test_actual_play_activity_parity_across_adjacent_local_dates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "export"
+            activity_dir = root / "Apple Music Activity"
+            activity_dir.mkdir(parents=True)
+            tracks = [
+                {"Title": "Alpha", "Album": "Album A", "Artist": "Artist A", "Genre": "Rock"},
+                {"Title": "Beta", "Album": "Album B", "Artist": "Artist A", "Genre": "Rock"},
+            ]
+            write_json_zip(activity_dir / library.TRACKS_ZIP, tracks)
+            write_json_zip(activity_dir / library.PLAYLISTS_ZIP, [])
+            with open(
+                activity_dir / library.DAILY_TRACKS_CSV,
+                "w",
+                encoding="utf-8",
+                newline="",
+            ) as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["Track Description", "Date Played"])
+                writer.writerows(
+                    [
+                        ("Recovered - Daily Hit", "20240102"),
+                        ("One - Collide", "20240102"),
+                        ("Two - Collide", "20240102"),
+                    ]
+                )
+            write_rows(
+                activity_dir / library.PLAY_ACTIVITY_CSV,
+                [
+                    make_row(start="2024-01-01T12:00:00Z", duration="60000", song="Alpha", album="Album A"),
+                    make_row(start="2024-01-02T02:00:00Z", offset="-14400", duration="42000", song="Beta", album="Album B"),
+                    make_row(start="2024-01-01T23:30:00Z", offset="28800", duration="7000", song="Alpha", album="Album A"),
+                    make_row(start="2024-01-01T15:00:00Z", duration="9000", song="", album=""),
+                    make_row(start="2024-01-02T04:00:00Z", duration="4000", song="Collide", album="Singles"),
+                    make_row(start="2024-01-02T01:00:00Z", offset="-14400", duration="8000", song="Daily Hit", album=""),
+                    make_row(start="2024-01-02T05:00:00Z", duration="3000", song="Mystery", album="Other"),
+                ],
+            )
+
+            days_grouped: dict[str, dict[tuple[object, ...], int]] = {}
+            payload, report = dashboard.analyze_export(root, days_grouped=days_grouped)
+            days = dashboard.build_days_payload(days_grouped)["days"]
+
+            self.assertEqual(payload["endDate"], "2024-01-02")
+            self.assertEqual(
+                payload["rows"],
+                [
+                    {"date": "2024-01-01", "artist": "Artist A", "genre": "Rock", "milliseconds": 102000},
+                    {"date": "2024-01-01", "artist": "Recovered", "genre": None, "milliseconds": 8000},
+                    {"date": "2024-01-01", "artist": None, "genre": None, "milliseconds": 9000},
+                    {"date": "2024-01-02", "artist": "Artist A", "genre": "Rock", "milliseconds": 7000},
+                    {"date": "2024-01-02", "artist": None, "genre": None, "milliseconds": 7000},
+                ],
+            )
+            expected_by_date_artist = {
+                ("2024-01-01", "Artist A"): 102000,
+                ("2024-01-01", "Recovered"): 8000,
+                ("2024-01-01", None): 9000,
+                ("2024-01-02", "Artist A"): 7000,
+                ("2024-01-02", None): 7000,
+            }
+            expected_windows = {"2024-01-01": 119000, "2024-01-02": 14000}
+
+            dashboard_by_date_artist: dict[tuple[str, str | None], int] = {}
+            for row in payload["rows"]:
+                key = (row["date"], row["artist"])
+                dashboard_by_date_artist[key] = dashboard_by_date_artist.get(key, 0) + row["milliseconds"]
+            self.assertEqual(dashboard_by_date_artist, expected_by_date_artist)
+
+            days_by_date_artist: dict[tuple[str, str | None], int] = {}
+            for date_iso, rows in days.items():
+                for row in rows:
+                    key = (date_iso, row["artist"])
+                    days_by_date_artist[key] = days_by_date_artist.get(key, 0) + row["milliseconds"]
+            self.assertEqual(days_by_date_artist, expected_by_date_artist)
+
+            self.assertEqual(
+                [(row["title"], row["artist"], row["reason"], row["milliseconds"]) for row in days["2024-01-01"]],
+                [
+                    ("Alpha", "Artist A", None, 60000),
+                    ("Beta", "Artist A", None, 42000),
+                    ("Daily Hit", "Recovered", None, 8000),
+                    (None, None, "missing_title_or_album", 9000),
+                ],
+            )
+            self.assertEqual(
+                [(row["title"], row["artist"], row["reason"], row["milliseconds"]) for row in days["2024-01-02"]],
+                [
+                    ("Alpha", "Artist A", None, 7000),
+                    ("Collide", None, "not_in_library", 4000),
+                    ("Mystery", None, "not_in_library", 3000),
+                ],
+            )
+            dashboard_windows = {
+                date_iso: sum(r["milliseconds"] for r in payload["rows"] if r["date"] == date_iso)
+                for date_iso in expected_windows
+            }
+            days_windows = {
+                date_iso: sum(r["milliseconds"] for r in days[date_iso])
+                for date_iso in expected_windows
+            }
+            self.assertEqual(dashboard_windows, expected_windows)
+            self.assertEqual(days_windows, expected_windows)
+            self.assertEqual(sum(dashboard_windows.values()), 133000)
+            self.assertEqual(sum(days_windows.values()), 133000)
+
+            fallback = report["attributionStats"]["allTime"]["dailyTracksFallback"]
+            self.assertEqual(fallback["matched"], {"events": 1, "ms": 8000})
+            self.assertEqual(fallback["collision"], {"events": 1, "ms": 4000})
+            self.assertEqual(report["dailyTracks"]["collisionKeys"], 1)
+            self.assertEqual(
+                report["attributionStats"]["allTime"]["unknown"]["artist"],
+                {"events": 3, "ms": 16000},
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
