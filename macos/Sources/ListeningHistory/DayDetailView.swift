@@ -1,104 +1,76 @@
 import AppKit
+import SwiftUI
 
 /// Native inline day drilldown panel rendered inside the Overview detail pane
 /// directly below the daily bar chart. Supports full `days.json` detail and
 /// honest legacy fallback to `dashboard.json` aggregates.
+///
+/// The outer shell stays AppKit so controller wiring, layer surface colors, and
+/// exported controls keep their exact API. Header, metrics, chips, rows, and
+/// the responsive split layout render in a single width-safe SwiftUI host.
 final class DayDetailView: NSView {
-    var covers: CoverLibrary?
+    var covers: CoverLibrary? {
+        didSet { if oldValue !== covers { store.covers = covers } }
+    }
     static let initialSongLimit = 15
     static let initialArtistLimit = 8
     private static let immediateSongExpansionLimit = 80
     private static let firstAsyncSongBatch = 30
     private static let subsequentAsyncSongBatch = 30
-
     var onClose: (() -> Void)?
     var onStepDay: ((Int) -> Void)?
     var onToggleArtist: ((Int) -> Void)?
     var onOpenDetail: ((MusicRoute) -> Void)?
-
     private(set) var summary: DayDetailSummary?
     private(set) var showAllSongs = false
     private(set) var showAllArtists = false
     private(set) var displayedSongRows: [DayDetailSummary.SongItem] = []
     private(set) var displayedArtistRows: [DayDetailSummary.ArtistItem] = []
     private(set) var displayedReasonRows: [DayDetailSummary.ReasonItem] = []
-
     let previousButton = NSButton()
     let nextButton = NSButton()
     let closeButton = NSButton()
     let showAllSongsButton = AccentButton(title: "Show all")
     let showAllArtistsButton = AccentButton(title: "Show all")
     let statusBannerLabel = NSTextField(wrappingLabelWithString: "")
-
-    private let eyebrowLabel = NSTextField(labelWithString: "")
-    private let dateLabel = NSTextField(labelWithString: "")
-    private let subtitleLabel = NSTextField(labelWithString: "")
-    private let filterPill = NSView()
-    private let filterPillLabel = NSTextField(labelWithString: "")
-
-    private let totalMetric = DayMetricChip(title: "RECORDED")
-    private let artistsMetric = DayMetricChip(title: "ARTISTS")
-    private let songsMetric = DayMetricChip(title: "SONGS")
-    private let unassignedMetric = DayMetricChip(title: "UNASSIGNED")
-
-    private let statusBanner = NSView()
-    private let emptyLabel = NSTextField(wrappingLabelWithString: "")
-
-    private let splitContainer = NSView()
-    private let songsSection = NSView()
-    private let songsHeaderCount = NSTextField(labelWithString: "")
-    private let songsListStack = DaySongListContainerView()
-    private var songRowViews: [DaySongRowView] = []
+    private let store = DayDetailContentStore()
+    private var hostingView: DayDetailHostingView<DayDetailContentView>!
     private var songExpansionTask: Task<Void, Never>?
     private var songExpansionGeneration = 0
     private var renderedSongShowPlays = false
     private var renderedSongMaxPlays = 1
     private var renderedSongMaxMs: Int64 = 1
-    var realizedSongRows: [NSView] { songRowViews }
 
-    private let sideColumn = NSStackView()
-    private let artistsSection = NSView()
-    private let artistsHeaderCount = NSTextField(labelWithString: "")
-    private let artistsListStack = NSStackView()
-    private let reasonsSection = NSView()
-    private let reasonsHeaderCount = NSTextField(labelWithString: "")
-    private let reasonsListStack = NSStackView()
-
-    private var wideConstraints: [NSLayoutConstraint] = []
-    private var narrowConstraints: [NSLayoutConstraint] = []
-    private var noSongsConstraints: [NSLayoutConstraint] = []
-    private enum LayoutMode { case wide, compact, sideOnly }
-    private var layoutMode: LayoutMode = .wide
-    private let dividerRule = HairlineView(axis: .vertical, color: Theme.hairline)
-
-    // Async drill-down loading state. Generation increments on every request so
-    // a late completion for an earlier day or artist filter is discarded.
+    /// Song rows render in SwiftUI, so there are no per-row AppKit NSViews.
+    /// This returns the hosting view while rows are realized and is empty
+    /// otherwise; use `realizedSongCount` for the rendered row count.
+    var realizedSongRows: [NSView] {
+        store.songs.isEmpty || hostingView == nil ? [] : [hostingView]
+    }
+    /// Number of song rows currently handed to SwiftUI (grows in async batches).
+    var realizedSongCount: Int { store.songs.count }
+    private var layoutMode: DayDetailLayoutMode = .wide
+    // Generation increments on every load so late completions for an earlier
+    // day or artist filter are discarded.
     private var loadGeneration = 0
     private var activeLoadTask: Task<Void, Never>?
     internal var loadCache: DayDetailLoadCache = .shared
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
     }
-
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
-
     deinit {
         activeLoadTask?.cancel()
         songExpansionTask?.cancel()
     }
-
     override var isHidden: Bool {
         didSet {
-            if isHidden && !oldValue {
-                cancelSongExpansion()
-            }
+            if isHidden && !oldValue { cancelSongExpansion() }
         }
     }
-
     private func setup() {
         wantsLayer = true
         layer?.cornerRadius = 14
@@ -111,321 +83,48 @@ final class DayDetailView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Day detail")
-
-        eyebrowLabel.font = FontSupport.system(size: 9.5, weight: .semibold)
-        eyebrowLabel.textColor = Theme.raspberryDeep
-
-        dateLabel.font = FontSupport.system(size: 17, weight: .semibold)
-        dateLabel.textColor = Theme.textPrimary
-        dateLabel.lineBreakMode = .byTruncatingTail
-        dateLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        subtitleLabel.font = FontSupport.system(size: 12, weight: .regular)
-        subtitleLabel.textColor = Theme.textSecondary
-        subtitleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        filterPill.wantsLayer = true
-        filterPill.layer?.cornerRadius = 10
-        filterPill.layer?.cornerCurve = .continuous
-        filterPill.isHidden = true
-        filterPill.translatesAutoresizingMaskIntoConstraints = false
-        filterPillLabel.font = FontSupport.system(size: 11, weight: .semibold)
-        filterPillLabel.textColor = Theme.raspberryDeep
-        filterPillLabel.lineBreakMode = .byTruncatingTail
-        filterPillLabel.translatesAutoresizingMaskIntoConstraints = false
-        filterPill.addSubview(filterPillLabel)
-        NSLayoutConstraint.activate([
-            filterPillLabel.leadingAnchor.constraint(equalTo: filterPill.leadingAnchor, constant: 8),
-            filterPillLabel.trailingAnchor.constraint(equalTo: filterPill.trailingAnchor, constant: -8),
-            filterPillLabel.topAnchor.constraint(equalTo: filterPill.topAnchor, constant: 2.5),
-            filterPillLabel.bottomAnchor.constraint(equalTo: filterPill.bottomAnchor, constant: -2.5),
-            filterPill.widthAnchor.constraint(lessThanOrEqualToConstant: 240)
-        ])
-
-        let eyebrowRow = NSStackView(views: [eyebrowLabel, filterPill])
-        eyebrowRow.orientation = .horizontal
-        eyebrowRow.alignment = .centerY
-        eyebrowRow.spacing = 8
-
-        let titleStack = NSStackView(views: [eyebrowRow, dateLabel, subtitleLabel])
-        titleStack.orientation = .vertical
-        titleStack.alignment = .leading
-        titleStack.spacing = 2
-        titleStack.translatesAutoresizingMaskIntoConstraints = false
-
-        configureIconButton(previousButton, symbol: "chevron.left", label: "Previous day", tip: "Previous day (←)")
-        previousButton.target = self
-        previousButton.action = #selector(previousAction)
-
-        configureIconButton(nextButton, symbol: "chevron.right", label: "Next day", tip: "Next day (→)")
-        nextButton.target = self
-        nextButton.action = #selector(nextAction)
-
-        configureIconButton(closeButton, symbol: "xmark", label: "Close day detail", tip: "Clear selected day (Esc)")
-        closeButton.target = self
-        closeButton.action = #selector(closeAction)
-
-        let controlsStack = NSStackView(views: [previousButton, nextButton, closeButton])
-        controlsStack.orientation = .horizontal
-        controlsStack.alignment = .centerY
-        controlsStack.spacing = 4
-        controlsStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let headerRow = NSView()
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(titleStack)
-        headerRow.addSubview(controlsStack)
-        NSLayoutConstraint.activate([
-            titleStack.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            titleStack.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            titleStack.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
-            titleStack.trailingAnchor.constraint(lessThanOrEqualTo: controlsStack.leadingAnchor, constant: -12),
-            controlsStack.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            controlsStack.topAnchor.constraint(equalTo: headerRow.topAnchor, constant: 2)
-        ])
-
-        let metricsRow = NSStackView(views: [totalMetric, artistsMetric, songsMetric, unassignedMetric])
-        metricsRow.orientation = .horizontal
-        metricsRow.alignment = .top
-        metricsRow.spacing = 20
-        metricsRow.translatesAutoresizingMaskIntoConstraints = false
-
-        statusBanner.wantsLayer = true
-        statusBanner.layer?.cornerRadius = 8
-        statusBanner.layer?.cornerCurve = .continuous
-        statusBanner.isHidden = true
-        statusBanner.translatesAutoresizingMaskIntoConstraints = false
         statusBannerLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         statusBannerLabel.textColor = Theme.textSecondary
         statusBannerLabel.maximumNumberOfLines = 0
         statusBannerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusBannerLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusBanner.addSubview(statusBannerLabel)
-        NSLayoutConstraint.activate([
-            statusBannerLabel.leadingAnchor.constraint(equalTo: statusBanner.leadingAnchor, constant: 12),
-            statusBannerLabel.trailingAnchor.constraint(equalTo: statusBanner.trailingAnchor, constant: -12),
-            statusBannerLabel.topAnchor.constraint(equalTo: statusBanner.topAnchor, constant: 8),
-            statusBannerLabel.bottomAnchor.constraint(equalTo: statusBanner.bottomAnchor, constant: -8)
-        ])
-
-        emptyLabel.font = FontSupport.system(size: 13, weight: .regular)
-        emptyLabel.textColor = Theme.textSecondary
-        emptyLabel.maximumNumberOfLines = 0
-        emptyLabel.isHidden = true
-
-        // Songs section
-        let songsTitle = NSTextField(labelWithString: "Songs")
-        songsTitle.font = FontSupport.system(size: 13, weight: .semibold)
-        songsTitle.textColor = Theme.textPrimary
-        songsHeaderCount.font = FontSupport.monospacedDigit(size: 11.5, weight: .regular)
-        songsHeaderCount.textColor = Theme.textTertiary
+        configureIconButton(previousButton, symbol: "chevron.left", label: "Previous day", tip: "Previous day (←)")
+        previousButton.target = self
+        previousButton.action = #selector(previousAction)
+        configureIconButton(nextButton, symbol: "chevron.right", label: "Next day", tip: "Next day (→)")
+        nextButton.target = self
+        nextButton.action = #selector(nextAction)
+        configureIconButton(closeButton, symbol: "xmark", label: "Close day detail", tip: "Clear selected day (Esc)")
+        closeButton.target = self
+        closeButton.action = #selector(closeAction)
         showAllSongsButton.activeStyle = true
         showAllSongsButton.target = self
         showAllSongsButton.action = #selector(toggleAllSongsAction)
         showAllSongsButton.isHidden = true
-
-        let songsHeaderLeft = NSStackView(views: [songsTitle, songsHeaderCount])
-        songsHeaderLeft.orientation = .horizontal
-        songsHeaderLeft.alignment = .firstBaseline
-        songsHeaderLeft.spacing = 6
-        songsHeaderLeft.translatesAutoresizingMaskIntoConstraints = false
-        showAllSongsButton.translatesAutoresizingMaskIntoConstraints = false
-
-        let songsHeader = NSView()
-        songsHeader.translatesAutoresizingMaskIntoConstraints = false
-        songsHeader.addSubview(songsHeaderLeft)
-        songsHeader.addSubview(showAllSongsButton)
-        NSLayoutConstraint.activate([
-            songsHeaderLeft.leadingAnchor.constraint(equalTo: songsHeader.leadingAnchor),
-            songsHeaderLeft.topAnchor.constraint(equalTo: songsHeader.topAnchor),
-            songsHeaderLeft.bottomAnchor.constraint(equalTo: songsHeader.bottomAnchor),
-            showAllSongsButton.trailingAnchor.constraint(equalTo: songsHeader.trailingAnchor),
-            showAllSongsButton.centerYAnchor.constraint(equalTo: songsHeader.centerYAnchor),
-            showAllSongsButton.leadingAnchor.constraint(greaterThanOrEqualTo: songsHeaderLeft.trailingAnchor, constant: 8)
-        ])
-
-        songsListStack.translatesAutoresizingMaskIntoConstraints = false
-
-        songsSection.translatesAutoresizingMaskIntoConstraints = false
-        songsSection.addSubview(songsHeader)
-        songsSection.addSubview(songsListStack)
-        NSLayoutConstraint.activate([
-            songsHeader.leadingAnchor.constraint(equalTo: songsSection.leadingAnchor),
-            songsHeader.trailingAnchor.constraint(equalTo: songsSection.trailingAnchor),
-            songsHeader.topAnchor.constraint(equalTo: songsSection.topAnchor),
-            songsListStack.leadingAnchor.constraint(equalTo: songsSection.leadingAnchor),
-            songsListStack.trailingAnchor.constraint(equalTo: songsSection.trailingAnchor),
-            songsListStack.topAnchor.constraint(equalTo: songsHeader.bottomAnchor, constant: 6),
-            songsListStack.bottomAnchor.constraint(lessThanOrEqualTo: songsSection.bottomAnchor)
-        ])
-
-        // Artists section
-        let artistsTitle = NSTextField(labelWithString: "Artists")
-        artistsTitle.font = FontSupport.system(size: 13, weight: .semibold)
-        artistsTitle.textColor = Theme.textPrimary
-        artistsHeaderCount.font = FontSupport.monospacedDigit(size: 11.5, weight: .regular)
-        artistsHeaderCount.textColor = Theme.textTertiary
         showAllArtistsButton.activeStyle = true
         showAllArtistsButton.target = self
         showAllArtistsButton.action = #selector(toggleAllArtistsAction)
         showAllArtistsButton.isHidden = true
-
-        let artistsHeaderLeft = NSStackView(views: [artistsTitle, artistsHeaderCount])
-        artistsHeaderLeft.orientation = .horizontal
-        artistsHeaderLeft.alignment = .firstBaseline
-        artistsHeaderLeft.spacing = 6
-        artistsHeaderLeft.translatesAutoresizingMaskIntoConstraints = false
-        showAllArtistsButton.translatesAutoresizingMaskIntoConstraints = false
-
-        let artistsHeader = NSView()
-        artistsHeader.translatesAutoresizingMaskIntoConstraints = false
-        artistsHeader.addSubview(artistsHeaderLeft)
-        artistsHeader.addSubview(showAllArtistsButton)
+        let host = DayDetailHostingView(rootView: DayDetailContentView(store: store, owner: self))
+        host.translatesAutoresizingMaskIntoConstraints = false
+        host.sizingOptions = [.intrinsicContentSize]
+        host.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        host.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        host.setContentHuggingPriority(.required, for: .vertical)
+        host.setContentCompressionResistancePriority(.required, for: .vertical)
+        addSubview(host)
         NSLayoutConstraint.activate([
-            artistsHeaderLeft.leadingAnchor.constraint(equalTo: artistsHeader.leadingAnchor),
-            artistsHeaderLeft.topAnchor.constraint(equalTo: artistsHeader.topAnchor),
-            artistsHeaderLeft.bottomAnchor.constraint(equalTo: artistsHeader.bottomAnchor),
-            showAllArtistsButton.trailingAnchor.constraint(equalTo: artistsHeader.trailingAnchor),
-            showAllArtistsButton.centerYAnchor.constraint(equalTo: artistsHeader.centerYAnchor),
-            showAllArtistsButton.leadingAnchor.constraint(greaterThanOrEqualTo: artistsHeaderLeft.trailingAnchor, constant: 8)
+            host.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            host.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            host.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            host.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16)
         ])
-
-        artistsListStack.orientation = .vertical
-        artistsListStack.alignment = .width
-        artistsListStack.spacing = 2
-        artistsListStack.translatesAutoresizingMaskIntoConstraints = false
-
-        artistsSection.translatesAutoresizingMaskIntoConstraints = false
-        artistsSection.addSubview(artistsHeader)
-        artistsSection.addSubview(artistsListStack)
-        NSLayoutConstraint.activate([
-            artistsHeader.leadingAnchor.constraint(equalTo: artistsSection.leadingAnchor),
-            artistsHeader.trailingAnchor.constraint(equalTo: artistsSection.trailingAnchor),
-            artistsHeader.topAnchor.constraint(equalTo: artistsSection.topAnchor),
-            artistsListStack.leadingAnchor.constraint(equalTo: artistsSection.leadingAnchor),
-            artistsListStack.trailingAnchor.constraint(equalTo: artistsSection.trailingAnchor),
-            artistsListStack.topAnchor.constraint(equalTo: artistsHeader.bottomAnchor, constant: 6),
-            artistsListStack.bottomAnchor.constraint(lessThanOrEqualTo: artistsSection.bottomAnchor)
-        ])
-
-        // Unassigned reasons section
-        let reasonsTitle = NSTextField(labelWithString: "Unassigned reasons")
-        reasonsTitle.font = FontSupport.system(size: 13, weight: .semibold)
-        reasonsTitle.textColor = Theme.textPrimary
-        reasonsHeaderCount.font = FontSupport.monospacedDigit(size: 11.5, weight: .regular)
-        reasonsHeaderCount.textColor = Theme.textTertiary
-
-        let reasonsHeader = NSStackView(views: [reasonsTitle, reasonsHeaderCount])
-        reasonsHeader.orientation = .horizontal
-        reasonsHeader.alignment = .firstBaseline
-        reasonsHeader.spacing = 6
-        reasonsHeader.translatesAutoresizingMaskIntoConstraints = false
-
-        reasonsListStack.orientation = .vertical
-        reasonsListStack.alignment = .width
-        reasonsListStack.spacing = 4
-        reasonsListStack.translatesAutoresizingMaskIntoConstraints = false
-
-        reasonsSection.translatesAutoresizingMaskIntoConstraints = false
-        reasonsSection.addSubview(reasonsHeader)
-        reasonsSection.addSubview(reasonsListStack)
-        NSLayoutConstraint.activate([
-            reasonsHeader.leadingAnchor.constraint(equalTo: reasonsSection.leadingAnchor),
-            reasonsHeader.trailingAnchor.constraint(equalTo: reasonsSection.trailingAnchor),
-            reasonsHeader.topAnchor.constraint(equalTo: reasonsSection.topAnchor),
-            reasonsListStack.leadingAnchor.constraint(equalTo: reasonsSection.leadingAnchor),
-            reasonsListStack.trailingAnchor.constraint(equalTo: reasonsSection.trailingAnchor),
-            reasonsListStack.topAnchor.constraint(equalTo: reasonsHeader.bottomAnchor, constant: 6),
-            reasonsListStack.bottomAnchor.constraint(lessThanOrEqualTo: reasonsSection.bottomAnchor)
-        ])
-
-        sideColumn.orientation = .vertical
-        sideColumn.alignment = .width
-        sideColumn.spacing = 16
-        sideColumn.translatesAutoresizingMaskIntoConstraints = false
-        sideColumn.addArrangedSubview(artistsSection)
-        sideColumn.addArrangedSubview(reasonsSection)
-
-        splitContainer.translatesAutoresizingMaskIntoConstraints = false
-        splitContainer.addSubview(songsSection)
-        splitContainer.addSubview(dividerRule)
-        splitContainer.addSubview(sideColumn)
-
-        wideConstraints = [
-            songsSection.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
-            songsSection.topAnchor.constraint(equalTo: splitContainer.topAnchor),
-            songsSection.bottomAnchor.constraint(lessThanOrEqualTo: splitContainer.bottomAnchor),
-
-            dividerRule.leadingAnchor.constraint(equalTo: songsSection.trailingAnchor, constant: 20),
-            dividerRule.topAnchor.constraint(equalTo: splitContainer.topAnchor, constant: 2),
-            dividerRule.bottomAnchor.constraint(equalTo: splitContainer.bottomAnchor, constant: -2),
-
-            sideColumn.leadingAnchor.constraint(equalTo: dividerRule.trailingAnchor, constant: 20),
-            sideColumn.trailingAnchor.constraint(equalTo: splitContainer.trailingAnchor),
-            sideColumn.topAnchor.constraint(equalTo: splitContainer.topAnchor),
-            sideColumn.bottomAnchor.constraint(lessThanOrEqualTo: splitContainer.bottomAnchor),
-            sideColumn.widthAnchor.constraint(greaterThanOrEqualToConstant: 230),
-            sideColumn.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
-            sideColumn.widthAnchor.constraint(equalTo: songsSection.widthAnchor, multiplier: 0.6).withDayPriority(.defaultLow)
-        ]
-
-        narrowConstraints = [
-            songsSection.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
-            songsSection.trailingAnchor.constraint(equalTo: splitContainer.trailingAnchor),
-            songsSection.topAnchor.constraint(equalTo: splitContainer.topAnchor),
-
-            sideColumn.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
-            sideColumn.trailingAnchor.constraint(equalTo: splitContainer.trailingAnchor),
-            sideColumn.topAnchor.constraint(equalTo: songsSection.bottomAnchor, constant: 16),
-            sideColumn.bottomAnchor.constraint(lessThanOrEqualTo: splitContainer.bottomAnchor)
-        ]
-
-        noSongsConstraints = [
-            songsSection.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
-            songsSection.trailingAnchor.constraint(equalTo: splitContainer.trailingAnchor),
-            songsSection.topAnchor.constraint(equalTo: splitContainer.topAnchor),
-            songsSection.bottomAnchor.constraint(lessThanOrEqualTo: splitContainer.bottomAnchor),
-
-            sideColumn.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
-            sideColumn.trailingAnchor.constraint(equalTo: splitContainer.trailingAnchor),
-            sideColumn.topAnchor.constraint(equalTo: splitContainer.topAnchor),
-            sideColumn.bottomAnchor.constraint(lessThanOrEqualTo: splitContainer.bottomAnchor)
-        ]
-
-        NSLayoutConstraint.activate(wideConstraints)
-
-        let topRule = HairlineView(axis: .horizontal, color: Theme.borderSubtle)
-        let rootStack = NSStackView(views: [headerRow, metricsRow, statusBanner, topRule, emptyLabel, splitContainer])
-        rootStack.orientation = .vertical
-        rootStack.alignment = .leading
-        rootStack.spacing = 12
-        rootStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(rootStack)
-
-        NSLayoutConstraint.activate([
-            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-            rootStack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
-
-            headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            metricsRow.widthAnchor.constraint(lessThanOrEqualTo: rootStack.widthAnchor),
-            statusBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            topRule.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            emptyLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            splitContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
-        ])
+        hostingView = host
     }
-
     private func applySurfaceColors() {
         setLayerBackground(Theme.surface)
         setLayerBorder(Theme.border)
         layer?.shadowOpacity = 0.4
-        filterPill.setLayerBackground(Theme.raspberryTint)
-        statusBanner.setLayerBackground(Theme.surfaceSubtle)
     }
-
     func refreshAppearance() {
         guard layer != nil else { return }
         applySurfaceColors()
@@ -433,16 +132,11 @@ final class DayDetailView: NSView {
             button.layer?.backgroundColor = resolvedCGColor(Theme.surfaceSubtle)
             button.contentTintColor = Theme.textSecondary
         }
-        eyebrowLabel.textColor = Theme.raspberryDeep
-        filterPillLabel.textColor = Theme.raspberryDeep
-        dateLabel.textColor = Theme.textPrimary
-        subtitleLabel.textColor = Theme.textSecondary
+        for button in [showAllSongsButton, showAllArtistsButton] { button.needsDisplay = true }
         statusBannerLabel.textColor = Theme.textSecondary
-        for row in songRowViews {
-            row.refreshAppearance()
-        }
+        hostingView?.needsDisplay = true
+        store.appearanceRevision &+= 1
     }
-
     private func configureIconButton(_ button: NSButton, symbol: String, label: String, tip: String) {
         button.isBordered = false
         button.wantsLayer = true
@@ -454,52 +148,25 @@ final class DayDetailView: NSView {
         button.contentTintColor = Theme.textSecondary
         button.toolTip = tip
         button.setAccessibilityLabel(label)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 26),
-            button.heightAnchor.constraint(equalToConstant: 26)
-        ])
     }
-
     override func layout() {
         super.layout()
         updateLayoutMode()
-        layer?.shadowPath = CGPath(
-            roundedRect: bounds,
-            cornerWidth: 14,
-            cornerHeight: 14,
-            transform: nil
-        )
+        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: 14, cornerHeight: 14, transform: nil)
     }
-
     private func updateLayoutMode() {
-        let showSongs = !songsSection.isHidden
-        let compact = bounds.width > 0 && bounds.width < 690
-        let mode: LayoutMode = !showSongs ? .sideOnly : (compact ? .compact : .wide)
-        guard mode != layoutMode else {
-            dividerRule.isHidden = !showSongs || mode != .wide
-            return
+        let mode: DayDetailLayoutMode = !store.showsSongs
+            ? .sideOnly
+            : ((bounds.width > 0 && bounds.width < 690) ? .compact : .wide)
+        if mode != layoutMode {
+            layoutMode = mode
+            store.layoutMode = mode
         }
-        switch layoutMode {
-        case .wide:
-            NSLayoutConstraint.deactivate(wideConstraints)
-        case .compact:
-            NSLayoutConstraint.deactivate(narrowConstraints)
-        case .sideOnly:
-            NSLayoutConstraint.deactivate(noSongsConstraints)
-        }
-        layoutMode = mode
-        switch mode {
-        case .wide:
-            NSLayoutConstraint.activate(wideConstraints)
-        case .compact:
-            NSLayoutConstraint.activate(narrowConstraints)
-        case .sideOnly:
-            NSLayoutConstraint.activate(noSongsConstraints)
-        }
-        dividerRule.isHidden = !showSongs || mode != .wide
+        let available = max(0, bounds.width - 40 - 41)
+        let desired = min(300, max(230, available * 0.375))
+        let sideWidth = available > 0 ? min(desired, available) : 260
+        if abs(sideWidth - store.wideSideWidth) > 0.5 { store.wideSideWidth = sideWidth }
     }
-
     func configure(
         summary: DayDetailSummary,
         canStepPrevious: Bool,
@@ -515,100 +182,79 @@ final class DayDetailView: NSView {
         nextButton.isEnabled = canStepNext
         previousButton.alphaValue = canStepPrevious ? 1 : 0.4
         nextButton.alphaValue = canStepNext ? 1 : 0.4
-
         let eyebrowText: String
         switch summary.source {
-        case .daysFile:
-            eyebrowText = summary.filteredArtistName != nil ? "DAY DETAIL · FILTERED" : "DAY DETAIL"
-        case .legacyFallback:
-            eyebrowText = "DAY SUMMARY · LEGACY FALLBACK"
-        case .loadingDaysFile:
-            eyebrowText = "DAY SUMMARY · LOADING SONGS"
+        case .daysFile: eyebrowText = summary.filteredArtistName != nil ? "DAY DETAIL · FILTERED" : "DAY DETAIL"
+        case .legacyFallback: eyebrowText = "DAY SUMMARY · LEGACY FALLBACK"
+        case .loadingDaysFile: eyebrowText = "DAY SUMMARY · LOADING SONGS"
         }
-        eyebrowLabel.attributedStringValue = NSAttributedString(
-            string: eyebrowText,
-            attributes: [
-                .font: FontSupport.system(size: 9.5, weight: .semibold),
-                .foregroundColor: Theme.raspberryDeep,
-                .kern: 0.85
-            ]
-        )
-        dateLabel.stringValue = summary.displayDate
-
+        store.eyebrow = eyebrowText
+        store.date = summary.displayDate
         if let artist = summary.filteredArtistName {
-            filterPillLabel.stringValue = artist
-            filterPill.isHidden = false
-            subtitleLabel.stringValue = "\(FormatSupport.formatDuration(milliseconds: summary.totalMilliseconds)) of \(FormatSupport.formatDuration(milliseconds: summary.dayTotalMilliseconds)) day total"
+            store.filterArtist = artist
+            store.subtitle = "\(FormatSupport.formatDuration(milliseconds: summary.totalMilliseconds)) of \(FormatSupport.formatDuration(milliseconds: summary.dayTotalMilliseconds)) day total"
         } else {
-            filterPill.isHidden = true
+            store.filterArtist = nil
             if summary.source == .daysFile {
                 let rowWord = summary.songs.count == 1 ? "row" : "rows"
                 let artistWord = summary.attributedArtistCount == 1 ? "artist" : "artists"
-                var parts = [
-                    "\(summary.songs.count) grouped \(rowWord)",
-                    "\(summary.attributedArtistCount) \(artistWord)"
-                ]
+                var parts = ["\(summary.songs.count) grouped \(rowWord)", "\(summary.attributedArtistCount) \(artistWord)"]
                 if summary.missingTitleRowCount > 0 {
                     parts.append("\(summary.missingTitleRowCount) missing \(summary.missingTitleRowCount == 1 ? "title" : "titles")")
                 }
-                subtitleLabel.stringValue = parts.joined(separator: " · ")
+                store.subtitle = parts.joined(separator: " · ")
             } else {
                 let artistWord = summary.attributedArtistCount == 1 ? "artist" : "artists"
-                subtitleLabel.stringValue = "\(summary.attributedArtistCount) \(artistWord) from dashboard aggregates"
+                store.subtitle = "\(summary.attributedArtistCount) \(artistWord) from dashboard aggregates"
             }
         }
-
-        totalMetric.update(value: FormatSupport.formatDuration(milliseconds: summary.totalMilliseconds))
-        artistsMetric.update(value: "\(summary.attributedArtistCount)")
-        if summary.source == .daysFile {
-            songsMetric.isHidden = false
-            songsMetric.update(value: "\(summary.songs.count)")
-        } else {
-            songsMetric.isHidden = true
-        }
-        unassignedMetric.isHidden = !summary.hasUnassigned
-        unassignedMetric.update(value: FormatSupport.formatDuration(milliseconds: summary.unassignedTotalMilliseconds))
+        store.totalMetric = FormatSupport.formatDuration(milliseconds: summary.totalMilliseconds)
+        store.artistsMetric = "\(summary.attributedArtistCount)"
+        store.songsMetric = summary.source == .daysFile ? "\(summary.songs.count)" : nil
+        store.unassignedMetric = summary.hasUnassigned
+            ? FormatSupport.formatDuration(milliseconds: summary.unassignedTotalMilliseconds)
+            : nil
 
         // Status banner for fallback, loading, or total mismatch.
+        let statusMessage: String?
         if !summary.totalsMatchDashboard {
-            statusBannerLabel.stringValue = "Note: days.json total (\(FormatSupport.formatDuration(milliseconds: summary.dayTotalMilliseconds))) differs from dashboard.json for this date. Regenerate both with `just dashboard`."
-            statusBanner.isHidden = false
+            statusMessage = "Note: days.json total (\(FormatSupport.formatDuration(milliseconds: summary.dayTotalMilliseconds))) differs from dashboard.json for this date. Regenerate both with `just dashboard`."
         } else if summary.source == .loadingDaysFile {
-            statusBannerLabel.stringValue = "Loading song-level detail from analysis/local/days.json… Showing dashboard totals in the meantime."
-            statusBanner.isHidden = false
+            statusMessage = "Loading song-level detail from analysis/local/days.json… Showing dashboard totals in the meantime."
         } else if summary.source == .legacyFallback {
-            statusBannerLabel.stringValue = "Song titles, albums, and unassigned reasons require analysis/local/days.json beside dashboard.json. Run `just dashboard` to generate it. Showing daily totals from dashboard.json."
-            statusBanner.isHidden = false
+            statusMessage = "Song titles, albums, and unassigned reasons require analysis/local/days.json beside dashboard.json. Run `just dashboard` to generate it. Showing daily totals from dashboard.json."
         } else {
-            statusBanner.isHidden = true
+            statusMessage = nil
         }
+        store.statusMessage = statusMessage
+        if let statusMessage { statusBannerLabel.stringValue = statusMessage }
 
-        // Empty state handling
+        // Empty state handling.
         if let emptyMessage = summary.emptyMessage {
             clearSongRows()
-            emptyLabel.stringValue = emptyMessage
-            emptyLabel.isHidden = false
-            splitContainer.isHidden = true
+            store.emptyMessage = emptyMessage
+            store.showsSongs = false
+            store.showsReasons = false
+            store.showAllSongsVisible = false
+            store.showAllArtistsVisible = false
+            store.songs = []
+            store.artists = []
+            store.reasons = []
             displayedSongRows = []
             displayedArtistRows = []
             displayedReasonRows = []
             setAccessibilityLabel("Day detail for \(summary.displayDate). \(emptyMessage)")
             return
         }
-        emptyLabel.isHidden = true
-        splitContainer.isHidden = false
+        store.emptyMessage = nil
 
         // Populate songs list (only when days.json is loaded).
-        let showSongs = (summary.source == .daysFile)
-        songsSection.isHidden = !showSongs
-        dividerRule.isHidden = !showSongs || layoutMode != .wide
+        let showSongs = summary.source == .daysFile
+        store.showsSongs = showSongs
         updateLayoutMode()
-
         clearSongRows()
         if showSongs {
-            renderedSongShowPlays = summary.playCountsAvailable
-            renderedSongMaxPlays = max(summary.songs.reduce(0) { max($0, $1.plays ?? 0) }, 1)
-            renderedSongMaxMs = max(summary.songs.reduce(Int64(0)) { max($0, $1.milliseconds) }, 1)
+            prepareSongMetrics(summary)
             let total = summary.songs.count
             if showAllSongs {
                 displayedSongRows = summary.songs
@@ -628,112 +274,59 @@ final class DayDetailView: NSView {
             }
         } else {
             displayedSongRows = []
+            store.songs = []
             showAllSongsButton.isHidden = true
+            store.showAllSongsVisible = false
+            store.songsHeader = ""
         }
 
         // Populate artists list.
-        for sub in artistsListStack.arrangedSubviews {
-            artistsListStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
         let maxArtistMs = max(summary.artists.map(\.milliseconds).max() ?? 0, 1)
         let visibleArtists = showAllArtists ? summary.artists : Array(summary.artists.prefix(Self.initialArtistLimit))
         displayedArtistRows = visibleArtists
-        artistsHeaderCount.stringValue = summary.artists.count > visibleArtists.count
+        store.artists = visibleArtists.enumerated().map { index, item in
+            let isFiltered = (summary.filteredArtistName != nil) && (
+                (item.isUnassigned && summary.filteredArtistIsUnassigned)
+                    || (!item.isUnassigned && !summary.filteredArtistIsUnassigned && item.name == summary.filteredArtistName)
+            )
+            return DayArtistRowModel(
+                id: index,
+                item: item,
+                ratio: Double(item.milliseconds) / Double(maxArtistMs),
+                isSelected: isFiltered
+            )
+        }
+        store.artistsHeader = summary.artists.count > visibleArtists.count
             ? "\(visibleArtists.count) of \(summary.artists.count)"
             : "\(summary.artists.count)"
         if summary.artists.count > Self.initialArtistLimit {
             showAllArtistsButton.isHidden = false
             showAllArtistsButton.title = showAllArtists ? "Show top \(Self.initialArtistLimit)" : "Show all \(summary.artists.count)"
+            store.showAllArtistsVisible = true
         } else {
             showAllArtistsButton.isHidden = true
-        }
-        for item in visibleArtists {
-            let isFiltered = (summary.filteredArtistName != nil) && (
-                (item.isUnassigned && summary.filteredArtistIsUnassigned)
-                    || (!item.isUnassigned && !summary.filteredArtistIsUnassigned && item.name == summary.filteredArtistName)
-            )
-            let row = DayArtistRowControl(
-                item: item,
-                ratio: Double(item.milliseconds) / Double(maxArtistMs),
-                isSelected: isFiltered
-            ) { [weak self] artistIdx in
-                self?.onToggleArtist?(artistIdx)
-            }
-            artistsListStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: artistsListStack.widthAnchor).isActive = true
+            store.showAllArtistsVisible = false
         }
 
         // Populate unassigned reasons section.
-        for sub in reasonsListStack.arrangedSubviews {
-            reasonsListStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
         let showReasons = !summary.unassignedReasons.isEmpty
-        reasonsSection.isHidden = !showReasons
+        store.showsReasons = showReasons
         displayedReasonRows = summary.unassignedReasons
         if showReasons {
-            reasonsHeaderCount.stringValue = FormatSupport.formatDuration(milliseconds: summary.unassignedTotalMilliseconds)
-            for reason in summary.unassignedReasons {
-                let row = DayReasonRowView(item: reason)
-                reasonsListStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: reasonsListStack.widthAnchor).isActive = true
+            store.reasonsHeader = FormatSupport.formatDuration(milliseconds: summary.unassignedTotalMilliseconds)
+            store.reasons = summary.unassignedReasons.enumerated().map { index, item in
+                DayReasonRowModel(id: index, item: item)
             }
+        } else {
+            store.reasonsHeader = ""
+            store.reasons = []
         }
-
         setAccessibilityLabel(
             "Day detail for \(summary.displayDate), \(FormatSupport.formatDuration(milliseconds: summary.totalMilliseconds)), \(summary.attributedArtistCount) artists"
         )
     }
 
     // MARK: - Async drill-down loading
-    //
-    // Controller wiring (owned by DashboardWindowController, intentionally not
-    // edited here):
-    // 1. Add `private var selectedDayISO: String?` and
-    //    `private var dayDetailView: DayDetailView?` to the controller.
-    // 2. Insert the DayDetailView into the Overview `mainStack` directly after
-    //    `chartSection` (before `sectionDivider`), initially hidden, and pin
-    //    its width to `mainStack.widthAnchor`. Keep the synchronous
-    //    `configure(summary:canStepPrevious:canStepNext:resetExpansion:)` path
-    //    for callers that already hold a summary.
-    // 3. Wire callbacks:
-    //    - `onClose`: clear `selectedDayISO`, hide the view, and call
-    //      `barChartView.setSelectedIndex(nil, notify: false)`.
-    //    - `onStepDay`: compute the new index in
-    //      `store.snapshot.chartBuckets` (the exact series passed to
-    //      `barChartView.update`), set `selectedDayISO = bucket.isoStart`, and
-    //      call `barChartView.setSelectedKey(bucket.key, notify: false)`.
-    //    - `onToggleArtist`: if `dayDetailView.summary?.filteredArtistName != nil`
-    //      and the clicked index matches the active artist (or both are
-    //      unassigned), call `store.clearArtistFilter()`; otherwise call
-    //      `store.toggleArtist(index:)`. Then `render(store.snapshot)`.
-    // 4. Set `barChartView.onSelectBucket = { [weak self] index in ... }`.
-    //    When day granularity is active, a non-nil index maps to
-    //    `store.snapshot.chartBuckets[index].isoStart`; nil clears the day and
-    //    hides the detail view. Also clear the day on Escape before clearing
-    //    the artist filter, and hide it when switching away from Overview.
-    // 5. Every time the selected day, store snapshot, or artist filter changes
-    //    (including `render(_:)` after `toggleArtist`/`setRange`/`resetView`),
-    //    call:
-    //
-    //        let detail = ensureDayDetailView()
-    //        let buckets = store.snapshot.chartBuckets
-    //        let dayIndex = buckets.firstIndex { $0.isoStart == selectedDayISO }
-    //        detail.load(
-    //            isoDay: selectedDayISO,
-    //            store: store,
-    //            dashboardPath: store.sourcePath,
-    //            selectedArtistIndex: store.selectedArtistIndex,
-    //            canStepPrevious: (dayIndex ?? 0) > 0,
-    //            canStepNext: (dayIndex ?? buckets.count - 1) < buckets.count - 1
-    //        )
-    //
-    //    This method updates the visible loading state immediately, parses
-    //    `days.json` off the main actor through `DayDetailLoadCache.shared`,
-    //    and ignores completions superseded by newer day/filter requests. Do
-    //    not call `DayDetailArchive.load(beside:)` synchronously from the
-    //    controller on drill-down.
 
     /// Starts an asynchronous day drill-down. Shows an immediate loading
     /// summary from dashboard aggregates, then applies the `days.json` summary
@@ -753,42 +346,21 @@ final class DayDetailView: NSView {
         let generation = loadGeneration
         activeLoadTask?.cancel()
         activeLoadTask = nil
-
         guard let siblingURL = DayDetailArchive.siblingURL(beside: dashboardPath) else {
             guard let fallback = DayDetailBuilder.build(
-                isoDay: isoDay,
-                store: store,
-                archive: nil,
-                isArchiveLoading: false,
-                selectedArtistIndex: selectedArtistIndex
+                isoDay: isoDay, store: store, archive: nil, isArchiveLoading: false, selectedArtistIndex: selectedArtistIndex
             ) else {
                 summary = nil
                 return nil
             }
-            configure(
-                summary: fallback,
-                canStepPrevious: canStepPrevious,
-                canStepNext: canStepNext,
-                resetExpansion: resetExpansion
-            )
+            configure(summary: fallback, canStepPrevious: canStepPrevious, canStepNext: canStepNext, resetExpansion: resetExpansion)
             return nil
         }
-
         if let loading = DayDetailBuilder.build(
-            isoDay: isoDay,
-            store: store,
-            archive: nil,
-            isArchiveLoading: true,
-            selectedArtistIndex: selectedArtistIndex
+            isoDay: isoDay, store: store, archive: nil, isArchiveLoading: true, selectedArtistIndex: selectedArtistIndex
         ) {
-            configure(
-                summary: loading,
-                canStepPrevious: canStepPrevious,
-                canStepNext: canStepNext,
-                resetExpansion: resetExpansion
-            )
+            configure(summary: loading, canStepPrevious: canStepPrevious, canStepNext: canStepNext, resetExpansion: resetExpansion)
         }
-
         let cache = loadCache
         let task = Task { [weak self] in
             var result = await cache.load(fileURL: siblingURL)
@@ -796,60 +368,48 @@ final class DayDetailView: NSView {
                 result = await cache.load(fileURL: siblingURL)
             }
             guard !Task.isCancelled, let self, self.loadGeneration == generation else { return }
-
             let archive: DayDetailArchive?
             switch result {
-            case .loaded(let loaded, _):
-                archive = loaded
-            case .missing, .invalid, .stale:
-                archive = nil
-            case .cancelled:
-                return
+            case .loaded(let loaded, _): archive = loaded
+            case .missing, .invalid, .stale: archive = nil
+            case .cancelled: return
             }
             guard let summary = DayDetailBuilder.build(
-                isoDay: isoDay,
-                store: store,
-                archive: archive,
-                isArchiveLoading: false,
-                selectedArtistIndex: selectedArtistIndex
+                isoDay: isoDay, store: store, archive: archive, isArchiveLoading: false, selectedArtistIndex: selectedArtistIndex
             ) else { return }
             guard !Task.isCancelled, self.loadGeneration == generation else { return }
-            self.configure(
-                summary: summary,
-                canStepPrevious: canStepPrevious,
-                canStepNext: canStepNext
-            )
+            self.configure(summary: summary, canStepPrevious: canStepPrevious, canStepNext: canStepNext)
         }
         activeLoadTask = task
         return task
     }
-
-    @objc private func closeAction() {
-        onClose?()
+    @objc private func closeAction() { onClose?() }
+    @objc private func previousAction() { onStepDay?(-1) }
+    @objc private func nextAction() { onStepDay?(1) }
+    fileprivate func openSongDetail(_ item: DayDetailSummary.SongItem) {
+        guard let title = item.title,
+              let route = MusicRoute.songLink(id: nil, title: title, artist: item.artist) else { return }
+        onOpenDetail?(route)
     }
-
-    @objc private func previousAction() {
-        onStepDay?(-1)
-    }
-
-    @objc private func nextAction() {
-        onStepDay?(1)
-    }
-
+    fileprivate func toggleArtist(_ artistIndex: Int) { onToggleArtist?(artistIndex) }
     private func clearSongRows() {
         cancelSongExpansion()
-        songsListStack.removeAllRows()
-        songRowViews.removeAll()
+        store.songs.removeAll()
     }
-
     private func cancelSongExpansion() {
         songExpansionGeneration &+= 1
         songExpansionTask?.cancel()
         songExpansionTask = nil
     }
-
+    private func prepareSongMetrics(_ summary: DayDetailSummary) {
+        renderedSongShowPlays = summary.playCountsAvailable
+        renderedSongMaxPlays = max(summary.songs.reduce(0) { max($0, $1.plays ?? 0) }, 1)
+        renderedSongMaxMs = max(summary.songs.reduce(Int64(0)) { max($0, $1.milliseconds) }, 1)
+    }
     private func appendSongRows(summary: DayDetailSummary, start: Int, end: Int) {
         guard start < end, start >= 0, end <= summary.songs.count else { return }
+        var batch: [DaySongRowModel] = []
+        batch.reserveCapacity(end - start)
         for idx in start..<end {
             let item = summary.songs[idx]
             let ratio: Double
@@ -858,45 +418,32 @@ final class DayDetailView: NSView {
             } else {
                 ratio = Double(item.milliseconds) / Double(renderedSongMaxMs)
             }
-            let onOpenDetail = onOpenDetail
-            let row = DaySongRowView(
-                rank: idx + 1,
-                item: item,
-                covers: covers,
-                ratio: ratio,
-                showsPlayCounts: renderedSongShowPlays,
-                onOpen: onOpenDetail == nil || item.title == nil ? nil : { [weak self] in
-                    guard let self,
-                          let route = MusicRoute.songLink(id: nil, title: item.title, artist: item.artist) else { return }
-                    self.onOpenDetail?(route)
-                }
-            )
-            songsListStack.appendRow(row)
-            songRowViews.append(row)
+            batch.append(DaySongRowModel(
+                id: idx, rank: idx + 1, item: item, ratio: ratio, showsPlayCounts: renderedSongShowPlays
+            ))
         }
+        store.songs.append(contentsOf: batch)
     }
-
     private func updateSongsHeaderAndButton(summary: DayDetailSummary, displayedCount: Int, fullExpansion: Bool) {
         let baseCount = summary.songs.count > displayedCount
             ? "\(displayedCount) of \(summary.songs.count)"
             : "\(summary.songs.count)"
         let sortNote = renderedSongShowPlays ? "sorted by plays" : "time · play counts not covered"
-        songsHeaderCount.stringValue = "\(baseCount) · \(sortNote)"
+        store.songsHeader = "\(baseCount) · \(sortNote)"
         if summary.songs.count > Self.initialSongLimit {
             showAllSongsButton.isHidden = false
             let title = showAllSongs ? "Show top \(Self.initialSongLimit)" : "Show all \(summary.songs.count)"
             if showAllSongsButton.title != title { showAllSongsButton.title = title }
+            store.showAllSongsVisible = true
         } else {
             showAllSongsButton.isHidden = true
+            store.showAllSongsVisible = false
         }
     }
-
     private func trimSongRows(to target: Int) {
-        guard songRowViews.count > target else { return }
-        songsListStack.removeRows(from: target)
-        songRowViews.removeSubrange(target...)
+        guard store.songs.count > target else { return }
+        store.songs.removeSubrange(target...)
     }
-
     @objc private func toggleAllSongsAction() {
         guard let summary, summary.source == .daysFile else {
             showAllSongs.toggle()
@@ -904,36 +451,29 @@ final class DayDetailView: NSView {
         }
         showAllSongs.toggle()
         cancelSongExpansion()
-        renderedSongShowPlays = summary.playCountsAvailable
-        renderedSongMaxPlays = max(summary.songs.reduce(0) { max($0, $1.plays ?? 0) }, 1)
-        renderedSongMaxMs = max(summary.songs.reduce(Int64(0)) { max($0, $1.milliseconds) }, 1)
-
+        prepareSongMetrics(summary)
         if !showAllSongs {
             let target = min(summary.songs.count, Self.initialSongLimit)
             trimSongRows(to: target)
-            let existing = min(songRowViews.count, target)
-            if existing < target {
-                appendSongRows(summary: summary, start: existing, end: target)
-            }
+            let existing = min(store.songs.count, target)
+            if existing < target { appendSongRows(summary: summary, start: existing, end: target) }
             displayedSongRows = Array(summary.songs.prefix(target))
             updateSongsHeaderAndButton(summary: summary, displayedCount: target, fullExpansion: false)
             return
         }
-
         let total = summary.songs.count
         displayedSongRows = summary.songs
         if total <= Self.immediateSongExpansionLimit {
-            appendSongRows(summary: summary, start: songRowViews.count, end: total)
+            appendSongRows(summary: summary, start: store.songs.count, end: total)
             updateSongsHeaderAndButton(summary: summary, displayedCount: total, fullExpansion: true)
             return
         }
-
-        let firstTarget = min(total, songRowViews.count + Self.firstAsyncSongBatch)
-        appendSongRows(summary: summary, start: songRowViews.count, end: firstTarget)
+        let existing = store.songs.count
+        let firstTarget = min(total, existing + Self.firstAsyncSongBatch)
+        appendSongRows(summary: summary, start: existing, end: firstTarget)
         updateSongsHeaderAndButton(summary: summary, displayedCount: total, fullExpansion: true)
         scheduleSongExpansion(summary: summary, start: firstTarget, total: total)
     }
-
     private func scheduleSongExpansion(summary: DayDetailSummary, start: Int, total: Int) {
         let generation = songExpansionGeneration
         songExpansionTask = Task { @MainActor [weak self] in
@@ -949,7 +489,6 @@ final class DayDetailView: NSView {
             self.songExpansionTask = nil
         }
     }
-
     @objc private func toggleAllArtistsAction() {
         showAllArtists.toggle()
         if let summary {
@@ -957,535 +496,546 @@ final class DayDetailView: NSView {
         }
     }
 }
+// MARK: - Content store and row models
 
-// MARK: - Subviews
+enum DayDetailLayoutMode { case wide, compact, sideOnly }
 
-private final class DayMetricChip: NSView {
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let valueLabel = NSTextField(labelWithString: "—")
-
-    init(title: String) {
-        super.init(frame: .zero)
-        titleLabel.attributedStringValue = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: FontSupport.system(size: 9.5, weight: .semibold),
-                .foregroundColor: Theme.textTertiary,
-                .kern: 0.7
-            ]
-        )
-        valueLabel.font = FontSupport.monospacedDigit(size: 16, weight: .semibold)
-        valueLabel.textColor = Theme.textPrimary
-
-        let stack = NSStackView(views: [titleLabel, valueLabel])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 1
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(value: String) {
-        valueLabel.stringValue = value
-    }
+struct DaySongRowModel: Identifiable {
+    let id: Int
+    let rank: Int
+    let item: DayDetailSummary.SongItem
+    let ratio: Double
+    let showsPlayCounts: Bool
 }
 
-private final class DaySongListContainerView: NSView {
-    private var rows: [NSView] = []
-    private var heightConstraint: NSLayoutConstraint?
+struct DayArtistRowModel: Identifiable {
+    let id: Int
+    let item: DayDetailSummary.ArtistItem
+    let ratio: Double
+    let isSelected: Bool
+}
 
-    override var isFlipped: Bool { true }
+struct DayReasonRowModel: Identifiable {
+    let id: Int
+    let item: DayDetailSummary.ReasonItem
+}
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        let height = heightAnchor.constraint(equalToConstant: 0)
-        height.isActive = true
-        heightConstraint = height
+@MainActor
+final class DayDetailContentStore: ObservableObject {
+    @Published var eyebrow = ""
+    @Published var date = ""
+    @Published var subtitle = ""
+    @Published var filterArtist: String?
+    @Published var totalMetric = "—"
+    @Published var artistsMetric = "—"
+    @Published var songsMetric: String?
+    @Published var unassignedMetric: String?
+    @Published var statusMessage: String?
+    @Published var emptyMessage: String?
+    @Published var showsSongs = false
+    @Published var layoutMode: DayDetailLayoutMode = .wide
+    @Published var wideSideWidth: CGFloat = 260
+    @Published var songsHeader = ""
+    @Published var showAllSongsVisible = false
+    @Published var artistsHeader = ""
+    @Published var showAllArtistsVisible = false
+    @Published var showsReasons = false
+    @Published var reasonsHeader = ""
+    @Published var songs: [DaySongRowModel] = []
+    @Published var artists: [DayArtistRowModel] = []
+    @Published var reasons: [DayReasonRowModel] = []
+    @Published var covers: CoverLibrary?
+    @Published var appearanceRevision = 0
+}
+
+/// Reports intrinsic height only so wrapping SwiftUI content never inflates the panel width.
+private final class DayDetailHostingView<Content: View>: NSHostingView<Content> {
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
     }
+}
+// MARK: - SwiftUI content
 
-    required init?(coder: NSCoder) { fatalError() }
-
-    func appendRow(_ row: NSView) {
-        rows.append(row)
-        addSubview(row)
-        updateHeight()
-    }
-
-    func removeRows(from index: Int) {
-        guard index < rows.count else { return }
-        for row in rows[index...] { row.removeFromSuperview() }
-        rows.removeSubrange(index...)
-        updateHeight()
-    }
-
-    func removeAllRows() {
-        for row in rows { row.removeFromSuperview() }
-        rows.removeAll()
-        updateHeight()
-    }
-
-    private func updateHeight() {
-        heightConstraint?.constant = CGFloat(rows.count) * 46
-        needsLayout = true
-    }
-
-    override func layout() {
-        super.layout()
-        let width = bounds.width
-        guard width > 0 else { return }
-        var y: CGFloat = 0
-        for row in rows {
-            let target = NSRect(x: 0, y: y, width: width, height: 46)
-            if row.frame != target {
-                row.frame = target
-                row.needsLayout = true
+@MainActor
+private struct DayDetailContentView: View {
+    @ObservedObject var store: DayDetailContentStore
+    weak var owner: DayDetailView?
+    var body: some View {
+        if let owner {
+            VStack(alignment: .leading, spacing: 12) {
+                header(owner)
+                metricsRow
+                if let message = store.statusMessage {
+                    DayDetailWrappingLabel(label: owner.statusBannerLabel)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: Theme.surfaceSubtle)))
+                        .accessibilityElement(children: .ignore).accessibilityLabel(message)
+                }
+                Rectangle().fill(Color(nsColor: Theme.borderSubtle)).frame(height: 1).frame(maxWidth: .infinity)
+                if let emptyMessage = store.emptyMessage {
+                    Text(emptyMessage)
+                        .dayText(13, .regular, Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    splitContent(owner)
+                }
             }
-            y += 46
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    private func header(_ owner: DayDetailView) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(store.eyebrow)
+                        .font(.system(size: 9.5, weight: .semibold)).kerning(0.85)
+                        .foregroundStyle(Color(nsColor: Theme.raspberryDeep)).lineLimit(1)
+                    if let artist = store.filterArtist {
+                        Text(artist)
+                            .dayText(11, .semibold, Theme.raspberryDeep).daySingleLine()
+                            .frame(maxWidth: 224, alignment: .leading)
+                            .padding(.horizontal, 8).padding(.vertical, 2.5)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: Theme.raspberryTint)))
+                    }
+                }
+                Text(store.date).dayText(17, .semibold, Theme.textPrimary).daySingleLine()
+                Text(store.subtitle).dayText(12, .regular, Theme.textSecondary).daySingleLine()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 4) {
+                DayDetailAppKitView(view: owner.previousButton, fillsProposal: true).frame(width: 26, height: 26)
+                DayDetailAppKitView(view: owner.nextButton, fillsProposal: true).frame(width: 26, height: 26)
+                DayDetailAppKitView(view: owner.closeButton, fillsProposal: true).frame(width: 26, height: 26)
+            }.fixedSize().padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private var metricsRow: some View {
+        HStack(alignment: .top, spacing: 20) {
+            DayMetricChipView(title: "RECORDED", value: store.totalMetric)
+            DayMetricChipView(title: "ARTISTS", value: store.artistsMetric)
+            if let songs = store.songsMetric { DayMetricChipView(title: "SONGS", value: songs) }
+            if let unassigned = store.unassignedMetric {
+                DayMetricChipView(title: "UNASSIGNED", value: unassigned)
+            }
+        }
+    }
+    @ViewBuilder
+    private func splitContent(_ owner: DayDetailView) -> some View {
+        if !store.showsSongs || store.layoutMode == .sideOnly {
+            sideColumn(owner).frame(maxWidth: .infinity, alignment: .topLeading)
+        } else if store.layoutMode == .compact {
+            VStack(alignment: .leading, spacing: 16) {
+                songsSection(owner).frame(maxWidth: .infinity, alignment: .topLeading)
+                sideColumn(owner).frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        } else {
+            HStack(alignment: .top, spacing: 20) {
+                songsSection(owner).frame(maxWidth: .infinity, alignment: .topLeading)
+                Divider().overlay(Color(nsColor: Theme.hairline)).frame(width: 1).padding(.vertical, 2)
+                sideColumn(owner).frame(width: store.wideSideWidth, alignment: .topLeading)
+            }
+        }
+    }
+    @ViewBuilder
+    private func sectionHeader<Accessory: View>(
+        _ title: String,
+        _ count: String,
+        @ViewBuilder accessory: () -> Accessory
+    ) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(title).dayText(13, .semibold, Theme.textPrimary)
+                Text(count).dayText(11.5, .regular, Theme.textTertiary, digits: true).daySingleLine()
+            }
+            Spacer(minLength: 0)
+            accessory()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private func songsSection(_ owner: DayDetailView) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionHeader("Songs", store.songsHeader) {
+                if store.showAllSongsVisible {
+                    DayDetailAppKitView(view: owner.showAllSongsButton, fillsProposal: false).fixedSize()
+                }
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(store.songs) { [weak owner] row in
+                    DaySongRowView(
+                        row: row,
+                        covers: store.covers,
+                        canOpen: owner?.onOpenDetail != nil && row.item.title != nil,
+                        onOpen: { [weak owner] item in owner?.openSongDetail(item) }
+                    )
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private func artistsSection(_ owner: DayDetailView) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionHeader("Artists", store.artistsHeader) {
+                if store.showAllArtistsVisible {
+                    DayDetailAppKitView(view: owner.showAllArtistsButton, fillsProposal: false).fixedSize()
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(store.artists) { [weak owner] row in
+                    DayArtistRowView(row: row) { [weak owner] artistIndex in
+                        owner?.toggleArtist(artistIndex)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    @ViewBuilder
+    private var reasonsSection: some View {
+        if store.showsReasons {
+            VStack(alignment: .leading, spacing: 6) {
+                sectionHeader("Unassigned reasons", store.reasonsHeader) { EmptyView() }
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(store.reasons) { row in DayReasonRowView(row: row) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    private func sideColumn(_ owner: DayDetailView) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            artistsSection(owner)
+            reasonsSection
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+// MARK: - SwiftUI chips and rows
+
+@MainActor
+private struct DayMetricChipView: View {
+    let title: String
+    let value: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .font(.system(size: 9.5, weight: .semibold)).kerning(0.7)
+                .foregroundStyle(Color(nsColor: Theme.textTertiary))
+            Text(value).dayText(16, .semibold, Theme.textPrimary, digits: true)
         }
     }
 }
 
-private final class DaySongRowView: NSView {
-    private static let rankFont = FontSupport.monospacedDigit(size: 10.5, weight: .medium)
-    private static let valueFont = FontSupport.monospacedDigit(size: 12, weight: .semibold)
-    private static let detailFont = FontSupport.monospacedDigit(size: 10, weight: .regular)
-    private static let rightParagraph: NSParagraphStyle = {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .right
-        paragraph.lineBreakMode = .byTruncatingTail
-        return paragraph
-    }()
-
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let metaLabel = NSTextField(labelWithString: "")
-    private var cover: AlbumArtView?
-    private let rank: Int
-    private var valueText = ""
-    private var detailText = ""
-    private var valueColor: NSColor = Theme.textPrimary
-    private let isUnassigned: Bool
-    private let clampedRatio: CGFloat
-    private var valueTextWidth: CGFloat = 0
-    private var detailTextWidth: CGFloat = 0
-    private let onOpen: (() -> Void)?
-
-    override var isFlipped: Bool { true }
-
-    init(
-        rank: Int,
-        item: DayDetailSummary.SongItem,
-        covers: CoverLibrary?,
-        ratio: Double,
-        showsPlayCounts: Bool = false,
-        onOpen: (() -> Void)? = nil
-    ) {
-        self.rank = rank
-        self.isUnassigned = item.isUnassignedArtist
-        let clamped = ratio > 0 ? max(0.03, min(1.0, ratio)) : 0
-        self.clampedRatio = CGFloat(clamped)
-        self.onOpen = onOpen
-        super.init(frame: .zero)
-
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        if let title = item.title {
-            titleLabel.stringValue = title
-            titleLabel.font = FontSupport.system(size: 12.5, weight: .medium)
-            titleLabel.textColor = Theme.textPrimary
-        } else {
-            titleLabel.stringValue = "Missing title"
-            titleLabel.font = NSFontManager.shared.convert(FontSupport.system(size: 12.5, weight: .regular), toHaveTrait: .italicFontMask)
-            titleLabel.textColor = Theme.textTertiary
-        }
-        titleLabel.toolTip = titleLabel.stringValue
-
-        var metaParts: [String] = []
-        metaParts.append(item.artist ?? UnassignedArtistStat.displayName)
-        if let album = item.album { metaParts.append(album) }
-        if let genre = item.genre { metaParts.append(genre) }
+@MainActor
+private struct DaySongRowView: View {
+    let row: DaySongRowModel
+    let covers: CoverLibrary?
+    let canOpen: Bool
+    let onOpen: (DayDetailSummary.SongItem) -> Void
+    private var item: DayDetailSummary.SongItem { row.item }
+    private var titleText: String { item.title ?? "Missing title" }
+    private var metaText: String {
+        var parts: [String] = [item.artist ?? UnassignedArtistStat.displayName]
+        if let album = item.album { parts.append(album) }
+        if let genre = item.genre { parts.append(genre) }
         if item.isUnassignedArtist, let reason = item.reason {
-            metaParts.append(DayDetailReasonPresentation.label(for: reason))
+            parts.append(DayDetailReasonPresentation.label(for: reason))
         }
-        metaLabel.stringValue = metaParts.joined(separator: " · ")
-        metaLabel.font = FontSupport.system(size: 11, weight: .regular)
-        metaLabel.textColor = item.isUnassignedArtist ? Theme.textTertiary : Theme.textSecondary
-        metaLabel.lineBreakMode = .byTruncatingTail
-        metaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        metaLabel.toolTip = metaLabel.stringValue
-
-        let durationText = FormatSupport.formatDuration(milliseconds: item.milliseconds)
-        var secondarySpeech = ""
-        var valueColor = item.isUnassignedArtist ? Theme.textSecondary : Theme.textPrimary
-        if showsPlayCounts {
-            if let plays = item.plays {
-                valueText = "\(plays) \(plays == 1 ? "play" : "plays")"
-            } else {
-                valueText = "— plays"
-                valueColor = Theme.textTertiary
+        return parts.joined(separator: " · ")
+    }
+    private var valueText: String {
+        if row.showsPlayCounts {
+            return item.plays.map { "\($0) \($0 == 1 ? "play" : "plays")" } ?? "— plays"
+        }
+        return FormatSupport.formatDuration(milliseconds: item.milliseconds)
+    }
+    private var valueColor: NSColor {
+        if row.showsPlayCounts, item.plays == nil { return Theme.textTertiary }
+        return item.isUnassignedArtist ? Theme.textSecondary : Theme.textPrimary
+    }
+    private var detailText: String {
+        guard row.showsPlayCounts else { return "" }
+        var secondary = FormatSupport.formatDuration(milliseconds: item.milliseconds)
+        if let skips = item.skips, skips > 0 {
+            secondary += " · \(skips) \(skips == 1 ? "skip" : "skips")"
+        }
+        return secondary
+    }
+    private var accessibilityText: String {
+        let secondary = row.showsPlayCounts ? ", \(valueText), \(detailText)" : ", \(valueText)"
+        return "\(titleText), \(metaText)\(secondary)"
+    }
+    private var clampedRatio: CGFloat {
+        CGFloat(row.ratio > 0 ? max(0.03, min(1.0, row.ratio)) : 0)
+    }
+    private var trackLeading: CGFloat { covers != nil ? 72 : 32 }
+    private var fillColor: NSColor {
+        item.isUnassignedArtist
+            ? Theme.unknownGenreColor.withAlphaComponent(0.7)
+            : Theme.raspberrySoft.withAlphaComponent(0.8)
+    }
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            Text("\(row.rank)").dayText(10.5, .medium, Theme.textTertiary, digits: true)
+                .frame(width: 24, alignment: .trailing).padding(.top, 7)
+            if covers != nil {
+                DayDetailAlbumArt(
+                    covers: covers, songID: nil, title: item.title, artist: item.artist, album: item.album,
+                    cornerStyle: .rounded(radius: 5), tooltip: titleText,
+                    accessibilityLabel: "Album artwork for \(titleText)"
+                )
+                .frame(width: 32, height: 32).padding(.leading, 8).padding(.top, 7)
             }
-            var secondary = durationText
-            if let skips = item.skips, skips > 0 {
-                secondary += " · \(skips) \(skips == 1 ? "skip" : "skips")"
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    titleView
+                    Text(metaText)
+                        .dayText(11, .regular, item.isUnassignedArtist ? Theme.textTertiary : Theme.textSecondary)
+                        .daySingleLine().help(metaText).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(valueText).dayText(12, .semibold, valueColor, digits: true).lineLimit(1)
+                    if !detailText.isEmpty {
+                        Text(detailText).dayText(10, .regular, Theme.textTertiary, digits: true).lineLimit(1)
+                    }
+                }.fixedSize(horizontal: true, vertical: false)
             }
-            detailText = secondary
-            secondarySpeech = ", \(valueText), \(secondary)"
+            .padding(.leading, 8).padding(.trailing, 2).padding(.top, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 46, alignment: .top)
+        .overlay(alignment: .bottom) { track }
+        .overlay(alignment: .bottom) { separator }
+        .contentShape(Rectangle())
+        .onTapGesture { if canOpen { onOpen(item) } }
+        .onHover { hovering in
+            guard canOpen else { return }
+            if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+        .accessibilityAction { if canOpen { onOpen(item) } }
+    }
+    @ViewBuilder
+    private var titleView: some View {
+        if item.title != nil {
+            Text(titleText).dayText(12.5, .medium, Theme.textPrimary).daySingleLine().help(titleText)
         } else {
-            valueText = durationText
-            detailText = ""
-            secondarySpeech = ", \(durationText)"
-        }
-        self.valueColor = valueColor
-        valueTextWidth = ceil((valueText as NSString).size(withAttributes: [.font: Self.valueFont]).width)
-        detailTextWidth = detailText.isEmpty
-            ? 0
-            : ceil((detailText as NSString).size(withAttributes: [.font: Self.detailFont]).width)
-
-        var artView: AlbumArtView?
-        if let covers {
-            let art = AlbumArtView(cornerStyle: .rounded(radius: 5))
-            art.setAccessibilityElement(false)
-            art.display(using: covers, title: item.title, artist: item.artist, album: item.album)
-            addSubview(art)
-            artView = art
-        }
-        cover = artView
-        addSubview(titleLabel)
-        addSubview(metaLabel)
-
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        let titleSpeech = item.title ?? "Missing title"
-        setAccessibilityLabel("\(titleSpeech), \(metaLabel.stringValue)\(secondarySpeech)")
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func mouseDown(with event: NSEvent) {
-        if let onOpen {
-            onOpen()
-        } else {
-            super.mouseDown(with: event)
+            Text(titleText)
+                .font(.system(size: 12.5, weight: .regular)).italic()
+                .foregroundStyle(Color(nsColor: Theme.textTertiary)).daySingleLine().help(titleText)
         }
     }
-
-    override func accessibilityPerformPress() -> Bool {
-        guard let onOpen else { return super.accessibilityPerformPress() }
-        onOpen()
-        return true
+    private var track: some View {
+        HStack(spacing: 0) {
+            Color.clear.frame(width: trackLeading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5).fill(Color(nsColor: Theme.surfaceSubtle))
+                    if clampedRatio > 0 {
+                        RoundedRectangle(cornerRadius: 1.5).fill(Color(nsColor: fillColor))
+                            .frame(width: geo.size.width * clampedRatio)
+                    }
+                }
+            }.frame(height: 2).padding(.trailing, 2)
+        }.frame(height: 2).padding(.bottom, 4)
     }
-
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        if onOpen != nil {
-            addCursorRect(bounds, cursor: .pointingHand)
+    private var separator: some View {
+        HStack(spacing: 0) {
+            Color.clear.frame(width: trackLeading, height: 0.5)
+            Rectangle().fill(Color(nsColor: Theme.borderSubtle)).frame(height: 0.5)
         }
-    }
-
-    override func layout() {
-        super.layout()
-        let width = bounds.width
-        guard width > 0 else { return }
-        cover?.frame = NSRect(x: 32, y: 7, width: 32, height: 32)
-        let rightLimit = width - 2
-        let textLeft: CGFloat = cover != nil ? 72 : 32
-        let textRight = max(textLeft, rightLimit - max(valueTextWidth, detailTextWidth) - 10)
-        let textWidth = max(0, textRight - textLeft)
-        titleLabel.frame = NSRect(x: textLeft, y: 6, width: textWidth, height: 16)
-        metaLabel.frame = NSRect(x: textLeft, y: 24, width: textWidth, height: 15)
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let width = bounds.width
-        let height = bounds.height > 0 ? bounds.height : 46
-        guard width > 0 else { return }
-        let rightLimit = width - 2
-        let valueX = rightLimit - valueTextWidth
-
-        let rankAttrs: [NSAttributedString.Key: Any] = [
-            .font: Self.rankFont,
-            .foregroundColor: Theme.textTertiary,
-            .paragraphStyle: Self.rightParagraph
-        ]
-        ("\(rank)" as NSString).draw(
-            in: NSRect(x: 0, y: 7, width: 24, height: 16),
-            withAttributes: rankAttrs
-        )
-        let valueAttrs: [NSAttributedString.Key: Any] = [
-            .font: Self.valueFont,
-            .foregroundColor: valueColor,
-            .paragraphStyle: Self.rightParagraph
-        ]
-        (valueText as NSString).draw(
-            in: NSRect(x: valueX, y: 5, width: valueTextWidth, height: 16),
-            withAttributes: valueAttrs
-        )
-        if !detailText.isEmpty {
-            let detailX = rightLimit - detailTextWidth
-            let detailAttrs: [NSAttributedString.Key: Any] = [
-                .font: Self.detailFont,
-                .foregroundColor: Theme.textTertiary,
-                .paragraphStyle: Self.rightParagraph
-            ]
-            (detailText as NSString).draw(
-                in: NSRect(x: detailX, y: 22, width: detailTextWidth, height: 14),
-                withAttributes: detailAttrs
-            )
-        }
-
-        let trackX: CGFloat = cover != nil ? 72 : 32
-        let trackWidth = max(0, width - 2 - trackX)
-        Theme.surfaceSubtle.setFill()
-        NSBezierPath(roundedRect: NSRect(x: trackX, y: 40, width: trackWidth, height: 2), xRadius: 1.5, yRadius: 1.5).fill()
-        if clampedRatio > 0 {
-            let fillColor = isUnassigned
-                ? Theme.unknownGenreColor.withAlphaComponent(0.7)
-                : Theme.raspberrySoft.withAlphaComponent(0.8)
-            fillColor.setFill()
-            NSBezierPath(
-                roundedRect: NSRect(x: trackX, y: 40, width: trackWidth * clampedRatio, height: 2),
-                xRadius: 1.5,
-                yRadius: 1.5
-            ).fill()
-        }
-        Theme.borderSubtle.setFill()
-        NSRect(x: trackX, y: max(0, height - 0.5), width: max(0, width - trackX), height: 0.5).fill()
-    }
-
-    func refreshAppearance() {
-        needsDisplay = true
+        .frame(height: 0.5)
     }
 }
 
-private final class DayArtistRowControl: NSControl {
-    private let artistIndex: Int?
-    private let onToggle: ((Int) -> Void)?
-    private let isSelected: Bool
-    private let isUnassigned: Bool
-    private let dotColor: NSColor
-    private let dot = NSView()
-    private let track = NSView()
-    private let fill = NSView()
-    private var isHovered = false
-    private var trackingArea: NSTrackingArea?
-
-    init(
-        item: DayDetailSummary.ArtistItem,
-        ratio: Double,
-        isSelected: Bool,
-        onToggle: ((Int) -> Void)?
-    ) {
-        self.artistIndex = item.artistIndex
-        self.isSelected = isSelected
-        self.isUnassigned = item.isUnassigned
-        self.dotColor = item.isUnassigned ? Theme.unknownGenreColor : Theme.genreColor(for: item.genre)
-        self.onToggle = onToggle
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 7
-        layer?.cornerCurve = .continuous
-        translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityRole(.button)
-        setAccessibilityLabel("\(item.name), \(FormatSupport.formatDuration(milliseconds: item.milliseconds)), \(FormatSupport.formatPercent(item.shareOfTotal))")
-
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = 3
-        dot.translatesAutoresizingMaskIntoConstraints = false
-
-        let nameLabel = NSTextField(labelWithString: item.name)
-        nameLabel.font = FontSupport.system(size: 12, weight: isSelected ? .semibold : .medium)
-        nameLabel.textColor = isSelected ? Theme.raspberryDeep : (item.isUnassigned ? Theme.textSecondary : Theme.textPrimary)
-        nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        nameLabel.toolTip = item.name
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let valueLabel = NSTextField(labelWithString: FormatSupport.formatDuration(milliseconds: item.milliseconds))
-        valueLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .semibold)
-        valueLabel.textColor = isSelected ? Theme.raspberryDeep : Theme.textSecondary
-        valueLabel.alignment = .right
-        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        track.wantsLayer = true
-        track.layer?.cornerRadius = 1.5
-        track.translatesAutoresizingMaskIntoConstraints = false
-
-        fill.wantsLayer = true
-        fill.layer?.cornerRadius = 1.5
-        fill.translatesAutoresizingMaskIntoConstraints = false
-        track.addSubview(fill)
-        refreshAppearance()
-
-        [dot, nameLabel, valueLabel, track].forEach { addSubview($0) }
-
-        let clamped = max(0.04, min(1.0, ratio))
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
-
-            dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            dot.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            dot.widthAnchor.constraint(equalToConstant: 6),
-            dot.heightAnchor.constraint(equalToConstant: 6),
-
-            nameLabel.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 7),
-            nameLabel.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -8),
-
-            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            valueLabel.centerYAnchor.constraint(equalTo: dot.centerYAnchor),
-
-            track.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            track.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            track.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            track.heightAnchor.constraint(equalToConstant: 2.5),
-
-            fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
-            fill.topAnchor.constraint(equalTo: track.topAnchor),
-            fill.bottomAnchor.constraint(equalTo: track.bottomAnchor),
-            fill.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: clamped)
-        ])
-
-        toolTip = artistIndex != nil
-            ? (isSelected ? "Click to clear \(item.name) filter" : "Filter dashboard and day detail to \(item.name)")
-            : item.name
-        updateBackground()
+@MainActor
+private struct DayArtistRowView: View {
+    let row: DayArtistRowModel
+    let onToggle: (Int) -> Void
+    @State private var isHovered = false
+    private var item: DayDetailSummary.ArtistItem { row.item }
+    private var duration: String { FormatSupport.formatDuration(milliseconds: item.milliseconds) }
+    private var accessibilityText: String {
+        "\(item.name), \(duration), \(FormatSupport.formatPercent(item.shareOfTotal))"
     }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        guard trackingArea == nil else { return }
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
-        trackingArea = trackingAreas.last
+    private var tooltip: String {
+        guard item.artistIndex != nil else { return item.name }
+        return row.isSelected
+            ? "Click to clear \(item.name) filter"
+            : "Filter dashboard and day detail to \(item.name)"
     }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        updateBackground()
+    private var backgroundColor: Color {
+        if row.isSelected { return Color(nsColor: Theme.raspberryTint) }
+        if isHovered && item.artistIndex != nil { return Color(nsColor: Theme.surfaceHover) }
+        return .clear
     }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        updateBackground()
+    private var fillColor: Color {
+        if row.isSelected { return Color(nsColor: Theme.raspberry) }
+        if item.isUnassigned { return Color(nsColor: Theme.unknownGenreColor).opacity(0.7) }
+        return Color(nsColor: Theme.raspberrySoft).opacity(0.78)
     }
-
-    override func mouseDown(with event: NSEvent) {
-        if let artistIndex { onToggle?(artistIndex) }
+    private var dotColor: Color {
+        Color(nsColor: item.isUnassigned ? Theme.unknownGenreColor : Theme.genreColor(for: item.genre))
     }
-
-    override func accessibilityPerformPress() -> Bool {
-        guard let artistIndex else { return false }
-        onToggle?(artistIndex)
-        return true
-    }
-
-    override func resetCursorRects() {
-        if artistIndex != nil {
-            addCursorRect(bounds, cursor: .pointingHand)
+    private var clampedRatio: CGFloat { CGFloat(max(0.04, min(1.0, row.ratio))) }
+    var body: some View {
+        Button {
+            if let artistIndex = item.artistIndex { onToggle(artistIndex) }
+        } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Circle().fill(dotColor).frame(width: 6, height: 6)
+                        .padding(.leading, 6).padding(.trailing, 7)
+                    Text(item.name)
+                        .dayText(12, row.isSelected ? .semibold : .medium,
+                                 row.isSelected ? Theme.raspberryDeep : (item.isUnassigned ? Theme.textSecondary : Theme.textPrimary))
+                        .daySingleLine().help(item.name).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(duration)
+                        .dayText(11.5, .semibold, row.isSelected ? Theme.raspberryDeep : Theme.textSecondary, digits: true)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        .padding(.leading, 8).padding(.trailing, 6)
+                }.frame(height: 23.5)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(Color(nsColor: Theme.surfaceSubtle))
+                        RoundedRectangle(cornerRadius: 1.5).fill(fillColor)
+                            .frame(width: geo.size.width * clampedRatio)
+                    }
+                }.frame(height: 2.5).padding(.leading, 19).padding(.trailing, 6).padding(.bottom, 4)
+            }
+            .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(backgroundColor))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(tooltip)
+        .accessibilityLabel(accessibilityText)
     }
+}
 
-    func refreshAppearance() {
-        dot.layer?.backgroundColor = resolvedCGColor(dotColor)
-        track.setLayerBackground(Theme.surfaceSubtle)
-        fill.setLayerBackground(
-            isSelected
-                ? Theme.raspberry
-                : (isUnassigned ? Theme.unknownGenreColor.withAlphaComponent(0.7) : Theme.raspberrySoft.withAlphaComponent(0.78))
+@MainActor
+private struct DayReasonRowView: View {
+    let row: DayReasonRowModel
+    private var item: DayDetailSummary.ReasonItem { row.item }
+    private var rowWord: String { item.rowCount == 1 ? "row" : "rows" }
+    private var value: String { FormatSupport.formatDuration(milliseconds: item.milliseconds) }
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.label).dayText(11.5, .medium, Theme.textPrimary).daySingleLine()
+                Text("\(item.rowCount) \(rowWord) · \(FormatSupport.formatPercent(item.shareOfDay)) of day")
+                    .dayText(10.5, .regular, Theme.textTertiary).daySingleLine()
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Text(value).dayText(11.5, .semibold, Theme.textSecondary, digits: true)
+                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(nsColor: Theme.surfaceSubtle).opacity(0.75)))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(item.label), \(item.rowCount) \(rowWord), \(value)")
+    }
+}
+
+// MARK: - AppKit bridges
+
+@MainActor
+private struct DayDetailAppKitView<V: NSView>: NSViewRepresentable {
+    let view: V
+    let fillsProposal: Bool
+    func makeNSView(context: Context) -> V { view }
+    func updateNSView(_ nsView: V, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: V, context: Context) -> CGSize? {
+        let fitting = nsView.fittingSize
+        let width = proposal.width.flatMap { width in
+            width.isFinite && width > 0 ? (fillsProposal ? width : min(width, fitting.width)) : nil
+        } ?? fitting.width
+        let height = proposal.height.flatMap { height in
+            height.isFinite && height > 0 ? (fillsProposal ? height : fitting.height) : nil
+        } ?? fitting.height
+        return CGSize(width: width, height: height)
+    }
+}
+
+@MainActor
+private struct DayDetailWrappingLabel: NSViewRepresentable {
+    let label: NSTextField
+    func makeNSView(context: Context) -> NSTextField { label }
+    func updateNSView(_ nsView: NSTextField, context: Context) { nsView.needsLayout = true }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+        guard let width = proposal.width.flatMap({ $0.isFinite && $0 > 0 ? $0 : nil }) else {
+            let fitting = nsView.fittingSize
+            return CGSize(width: fitting.width, height: fitting.height)
+        }
+        let rect = nsView.attributedStringValue.boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
-        updateBackground()
-        needsDisplay = true
-    }
-
-    private func updateBackground() {
-        if isSelected {
-            setLayerBackground(Theme.raspberryTint)
-        } else if isHovered && artistIndex != nil {
-            setLayerBackground(Theme.surfaceHover)
-        } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
-        }
+        return CGSize(width: width, height: ceil(rect.height))
     }
 }
 
-private final class DayReasonRowView: NSView {
-    init(item: DayDetailSummary.ReasonItem) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
-        layer?.cornerRadius = 7
-        layer?.cornerCurve = .continuous
-        translatesAutoresizingMaskIntoConstraints = false
-
-        let label = NSTextField(labelWithString: item.label)
-        label.font = FontSupport.system(size: 11.5, weight: .medium)
-        label.textColor = Theme.textPrimary
-        label.lineBreakMode = .byTruncatingTail
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.translatesAutoresizingMaskIntoConstraints = false
-
-        let rowWord = item.rowCount == 1 ? "row" : "rows"
-        let detail = NSTextField(labelWithString: "\(item.rowCount) \(rowWord) · \(FormatSupport.formatPercent(item.shareOfDay)) of day")
-        detail.font = FontSupport.system(size: 10.5, weight: .regular)
-        detail.textColor = Theme.textTertiary
-        detail.translatesAutoresizingMaskIntoConstraints = false
-
-        let value = NSTextField(labelWithString: FormatSupport.formatDuration(milliseconds: item.milliseconds))
-        value.font = FontSupport.monospacedDigit(size: 11.5, weight: .semibold)
-        value.textColor = Theme.textSecondary
-        value.alignment = .right
-        value.setContentHuggingPriority(.required, for: .horizontal)
-        value.setContentCompressionResistancePriority(.required, for: .horizontal)
-        value.translatesAutoresizingMaskIntoConstraints = false
-
-        [label, detail, value].forEach { addSubview($0) }
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: value.leadingAnchor, constant: -8),
-
-            detail.leadingAnchor.constraint(equalTo: label.leadingAnchor),
-            detail.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 1),
-            detail.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            detail.trailingAnchor.constraint(lessThanOrEqualTo: value.leadingAnchor, constant: -8),
-
-            value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
-            value.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityLabel("\(item.label), \(item.rowCount) \(rowWord), \(value.stringValue)")
+@MainActor
+private struct DayDetailAlbumArt: NSViewRepresentable {
+    final class Coordinator {
+        struct Request: Equatable { let id, title, artist, album: String? }
+        var lastRequest: Request?
+        weak var lastLibrary: CoverLibrary?
     }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func refreshAppearance() {
-        setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
+    let covers: CoverLibrary?
+    let songID: String?
+    let title: String?
+    let artist: String?
+    let album: String?
+    let cornerStyle: AlbumArtView.CornerStyle
+    let tooltip: String
+    let accessibilityLabel: String
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> AlbumArtView {
+        let view = AlbumArtView(cornerStyle: cornerStyle)
+        view.setAccessibilityElement(false)
+        return view
+    }
+    func updateNSView(_ view: AlbumArtView, context: Context) {
+        let coordinator = context.coordinator
+        if view.cornerStyle != cornerStyle { view.cornerStyle = cornerStyle }
+        if view.toolTip != tooltip { view.toolTip = tooltip }
+        if view.accessibilityText != accessibilityLabel { view.accessibilityText = accessibilityLabel }
+        let request = Coordinator.Request(id: songID, title: title, artist: artist, album: album)
+        guard coordinator.lastRequest != request || coordinator.lastLibrary !== covers else { return }
+        coordinator.lastRequest = request
+        coordinator.lastLibrary = covers
+        view.display(using: covers, id: songID, title: title, artist: artist, album: album)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AlbumArtView, context: Context) -> CGSize? {
+        CGSize(
+            width: proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 32,
+            height: proposal.height.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 32
+        )
     }
 }
 
-private extension NSLayoutConstraint {
-    func withDayPriority(_ priority: NSLayoutConstraint.Priority) -> NSLayoutConstraint {
-        self.priority = priority
-        return self
+// MARK: - Shared text conveniences
+
+@MainActor
+private extension View {
+    func dayText(
+        _ size: CGFloat,
+        _ weight: Font.Weight = .regular,
+        _ color: NSColor,
+        digits: Bool = false
+    ) -> some View {
+        let font = digits
+            ? Font.system(size: size, weight: weight).monospacedDigit()
+            : Font.system(size: size, weight: weight)
+        return self.font(font).foregroundStyle(Color(nsColor: color))
+    }
+    func daySingleLine() -> some View {
+        self.lineLimit(1).truncationMode(.tail)
     }
 }

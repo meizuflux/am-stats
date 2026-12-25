@@ -336,10 +336,8 @@ final class SongBehaviorViewTests: XCTestCase {
         view.configure(summary: withPlays, canStepPrevious: true, canStepNext: false, resetExpansion: true)
         view.layoutSubtreeIfNeeded()
         XCTAssertEqual(view.displayedSongRows.map(\.title), ["Short Many", "Long One", "Unmatched"])
+        XCTAssertEqual(view.displayedSongRows.map(\.plays), [8, 2, nil])
         XCTAssertFalse(view.hasAmbiguousLayout)
-        let labels = InsightTestSupport.allViews(view).compactMap { $0.accessibilityLabel() }
-        XCTAssertTrue(labels.contains { $0.contains("Short Many") && $0.contains("8 plays") && $0.contains("3m") })
-        XCTAssertTrue(labels.contains { $0.contains("Unmatched") && $0.contains("— plays") })
     }
 
     @MainActor

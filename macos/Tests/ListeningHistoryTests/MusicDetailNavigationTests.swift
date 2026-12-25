@@ -951,12 +951,11 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertFalse(view.songDetailView.openHistoryButton.isEnabled)
         XCTAssertNil(view.songDetailView.onOpenHistory)
 
-        let row = LibraryArtistRowView(rank: 1, name: "Artist A", milliseconds: 60_000, maxMilliseconds: 60_000)
-        XCTAssertEqual(row.accessibilityRole(), .button)
-        XCTAssertEqual(row.accessibilityHelp(), "Opens artist detail page")
         var opened = false
-        row.onOpen = { opened = true }
-        XCTAssertTrue(row.accessibilityPerformPress())
+        let row = LibraryArtistRow(rank: 1, name: "Artist A", milliseconds: 60_000, maxMilliseconds: 60_000) {
+            opened = true
+        }
+        row.onOpen()
         XCTAssertTrue(opened)
     }
 

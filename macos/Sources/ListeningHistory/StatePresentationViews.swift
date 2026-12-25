@@ -258,57 +258,61 @@ final class StatePanelView: NSView {
 }
 
 @MainActor private struct StateCommandBlock: View {
-    unowned let owner: StatePanelView
-    private var copyWidth: CGFloat { max(owner.copyButton?.intrinsicContentSize.width ?? 0, 80) }
+    weak var owner: StatePanelView?
+    private var copyWidth: CGFloat { max(owner?.copyButton?.intrinsicContentSize.width ?? 0, 80) }
     var body: some View {
-        let path = owner.isPathPresentation
-        VStack(alignment: .leading, spacing: 3) {
-            if path, let caption = owner.captionLabel { StateLineLabel(label: caption).fixedSize() }
-            HStack(spacing: 9) {
-                if !path { StateLineLabel(label: owner.promptLabel).fixedSize() }
-                StateLineLabel(label: owner.commandLabel).frame(maxWidth: .infinity, alignment: .leading)
+        if let owner {
+            let path = owner.isPathPresentation
+            VStack(alignment: .leading, spacing: 3) {
+                if path, let caption = owner.captionLabel { StateLineLabel(label: caption).fixedSize() }
+                HStack(spacing: 9) {
+                    if !path { StateLineLabel(label: owner.promptLabel).fixedSize() }
+                    StateLineLabel(label: owner.commandLabel).frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-        }
-        .padding(EdgeInsets(top: path ? 8 : 0, leading: StatePresentation.commandInset, bottom: path ? 9 : 0,
-            trailing: StatePresentation.commandCopyInset + (owner.copyButton == nil ? 0 : copyWidth + 10)))
-        .frame(maxWidth: .infinity, minHeight: StatePresentation.commandHeight, alignment: .leading)
-        .overlay(alignment: .trailing) {
-            if let copyButton = owner.copyButton {
-                StateHostedView(view: copyButton).frame(width: copyWidth, height: 26)
-                    .padding(.trailing, StatePresentation.commandCopyInset)
+            .padding(EdgeInsets(top: path ? 8 : 0, leading: StatePresentation.commandInset, bottom: path ? 9 : 0,
+                trailing: StatePresentation.commandCopyInset + (owner.copyButton == nil ? 0 : copyWidth + 10)))
+            .frame(maxWidth: .infinity, minHeight: StatePresentation.commandHeight, alignment: .leading)
+            .overlay(alignment: .trailing) {
+                if let copyButton = owner.copyButton {
+                    StateHostedView(view: copyButton).frame(width: copyWidth, height: 26)
+                        .padding(.trailing, StatePresentation.commandCopyInset)
+                }
             }
+            .background(RoundedRectangle(cornerRadius: StatePresentation.commandRadius, style: .continuous)
+                .fill(Color(nsColor: StatePresentation.accentSoft))
+                .overlay(RoundedRectangle(cornerRadius: StatePresentation.commandRadius, style: .continuous)
+                    .strokeBorder(Color(nsColor: StatePresentation.accentBorder), lineWidth: 0.75)))
+            .background(StateHostedView(view: owner.commandBox).frame(maxWidth: .infinity, maxHeight: .infinity))
         }
-        .background(RoundedRectangle(cornerRadius: StatePresentation.commandRadius, style: .continuous)
-            .fill(Color(nsColor: StatePresentation.accentSoft))
-            .overlay(RoundedRectangle(cornerRadius: StatePresentation.commandRadius, style: .continuous)
-                .strokeBorder(Color(nsColor: StatePresentation.accentBorder), lineWidth: 0.75)))
-        .background(StateHostedView(view: owner.commandBox).frame(maxWidth: .infinity, maxHeight: .infinity))
     }
 }
 
 @MainActor private struct StatePanelContentView: View {
     @ObservedObject var store: StatePanelStore
-    unowned let owner: StatePanelView
+    weak var owner: StatePanelView?
     var body: some View {
-        VStack(alignment: .leading, spacing: StatePresentation.stackSpacing) {
-            HStack(alignment: .center, spacing: 12) {
-                StateHostedView(view: owner.iconWell).frame(width: StatePresentation.iconWellSize, height: StatePresentation.iconWellSize)
-                Spacer(minLength: 0)
-                StateHostedView(view: owner.badge).fixedSize()
-            }.frame(maxWidth: .infinity)
-            StateWrappingLabel(label: owner.titleLabel).frame(maxWidth: .infinity, alignment: .leading)
-            StateWrappingLabel(label: owner.detailLabel).frame(maxWidth: .infinity, alignment: .leading)
-            if !owner.commandText.isEmpty {
-                StateCommandBlock(owner: owner).padding(.top, StatePresentation.commandSpacing - StatePresentation.stackSpacing)
-            }
-            if !owner.actionButtons.isEmpty {
-                HStack(spacing: 10) {
-                    ForEach(Array(owner.actionButtons.enumerated()), id: \.offset) { _, button in StateHostedView(view: button).fixedSize() }
+        if let owner {
+            VStack(alignment: .leading, spacing: StatePresentation.stackSpacing) {
+                HStack(alignment: .center, spacing: 12) {
+                    StateHostedView(view: owner.iconWell).frame(width: StatePresentation.iconWellSize, height: StatePresentation.iconWellSize)
+                    Spacer(minLength: 0)
+                    StateHostedView(view: owner.badge).fixedSize()
+                }.frame(maxWidth: .infinity)
+                StateWrappingLabel(label: owner.titleLabel).frame(maxWidth: .infinity, alignment: .leading)
+                StateWrappingLabel(label: owner.detailLabel).frame(maxWidth: .infinity, alignment: .leading)
+                if !owner.commandText.isEmpty {
+                    StateCommandBlock(owner: owner).padding(.top, StatePresentation.commandSpacing - StatePresentation.stackSpacing)
+                }
+                if !owner.actionButtons.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach(Array(owner.actionButtons.enumerated()), id: \.offset) { _, button in StateHostedView(view: button).fixedSize() }
+                    }
                 }
             }
+            .padding(StatePresentation.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(StatePresentation.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -1,12 +1,12 @@
 import AppKit
-import QuartzCore
+import SwiftUI
+
+private typealias P = LibraryInsightsPresentation
 
 // MARK: - Missing / invalid state
-
 @MainActor
 final class LibraryMissingStateView: MissingStateHostView {
     nonisolated static let libraryCommand = LibraryInsightsPresentation.missingCommand
-
     init(title: String, message: String) {
         super.init(
             title: title,
@@ -18,885 +18,401 @@ final class LibraryMissingStateView: MissingStateHostView {
             accessibilityHelp: "\(title). \(message)"
         )
     }
-
     required init?(coder: NSCoder) { fatalError() }
 }
 
-// MARK: - Reusable bars, rows and tiles
-
-@MainActor
-final class LibraryBarView: NSView {
-    private let barView = AppBarView(
-        barColor: InsightPalette.violet,
-        trackColor: InsightPalette.surfaceMuted
-    )
-
-    var fraction: CGFloat {
-        get { barView.fraction }
-        set { barView.fraction = newValue }
-    }
-    var fillColor: NSColor {
-        get { barView.barColor }
-        set { barView.barColor = newValue }
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityElement(false)
-        barView.pin(to: self)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-@MainActor
-final class LibraryBarRowView: NSView {
-    let labelLabel = NSTextField(labelWithString: "")
-    let valueLabel = NSTextField(labelWithString: "")
-    let bar = LibraryBarView()
-    let summaryText: String
-
-    init(label: String, count: Int, maxCount: Int, accessibilityLabel: String,
-         color: NSColor = InsightPalette.violet) {
-        summaryText = accessibilityLabel
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        labelLabel.stringValue = label
-        labelLabel.font = InsightType.digits(11.5, .medium)
-        labelLabel.textColor = InsightPalette.secondary
-        labelLabel.lineBreakMode = .byTruncatingTail
-        labelLabel.toolTip = label
-        labelLabel.translatesAutoresizingMaskIntoConstraints = false
-        labelLabel.setAccessibilityElement(false)
-
-        valueLabel.stringValue = LibraryInsightsPresentation.formatInteger(count)
-        valueLabel.font = InsightType.digits(11.5, .semibold)
-        valueLabel.textColor = InsightPalette.graphite
-        valueLabel.alignment = .right
-        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        valueLabel.setAccessibilityElement(false)
-        valueLabel.toolTip = accessibilityLabel
-
-        bar.fillColor = color
-        bar.fraction = maxCount > 0 ? CGFloat(min(max(count, 0), maxCount)) / CGFloat(maxCount) : 0
-
-        addSubview(labelLabel)
-        addSubview(bar)
-        addSubview(valueLabel)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 22),
-            labelLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            labelLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            labelLabel.widthAnchor.constraint(equalToConstant: 96),
-
-            bar.leadingAnchor.constraint(equalTo: labelLabel.trailingAnchor, constant: 10),
-            bar.centerYAnchor.constraint(equalTo: centerYAnchor),
-            bar.heightAnchor.constraint(equalToConstant: 8),
-            bar.trailingAnchor.constraint(equalTo: valueLabel.leadingAnchor, constant: -10),
-
-            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            valueLabel.widthAnchor.constraint(equalToConstant: 66)
-        ])
-
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel(accessibilityLabel)
-        toolTip = accessibilityLabel
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-@MainActor
-final class LibraryPillControl: NSView {
-    let titles: [String]
-    private(set) var buttons: [NSButton] = []
-    private let stack = NSStackView()
-    weak var target: AnyObject?
-    var action: Selector?
-    var selectedSegment: Int = 0 {
-        didSet {
-            selectedSegment = min(max(0, selectedSegment), max(0, titles.count - 1))
-            updateSelection()
-        }
-    }
-
-    init(titles: [String], accessibilityLabel: String, toolTip: String) {
-        self.titles = titles
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = 9
-        layer?.cornerCurve = .continuous
-        layer?.backgroundColor = InsightPalette.surfaceMuted.cgColor
-        layer?.borderWidth = 0.5
-        layer?.borderColor = Theme.hairline.cgColor
-        setAccessibilityRole(.group)
-        setAccessibilityLabel(accessibilityLabel)
-        self.toolTip = toolTip
-
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.distribution = .fillEqually
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 32),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
-        ])
-        for (index, title) in titles.enumerated() {
-            let button = NSButton(title: title, target: self, action: #selector(pillClicked(_:)))
-            button.tag = index
-            button.isBordered = false
-            button.bezelStyle = .inline
-            button.setButtonType(.momentaryChange)
-            button.focusRingType = .none
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 7
-            button.layer?.cornerCurve = .continuous
-            button.imagePosition = .noImage
-            button.toolTip = "\(title) — \(toolTip)"
-            button.setAccessibilityRole(.radioButton)
-            button.setAccessibilityLabel(title)
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.heightAnchor.constraint(equalToConstant: 26).isActive = true
-            stack.addArrangedSubview(button)
-            buttons.append(button)
-        }
-        updateSelection()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func updateSelection() {
-        for (index, button) in buttons.enumerated() {
-            let selected = index == selectedSegment
-            button.layer?.backgroundColor = (selected ? InsightPalette.violetSoft : NSColor.clear).cgColor
-            button.attributedTitle = NSAttributedString(string: titles[index], attributes: [
-                .font: InsightType.system(11.5, .semibold),
-                .foregroundColor: selected ? InsightPalette.violetDeep : InsightPalette.secondary
-            ])
-            button.setAccessibilityValue(selected ? "selected" : "not selected")
-        }
-    }
-
-    @objc private func pillClicked(_ sender: NSButton) {
-        selectedSegment = sender.tag
-        sendAction(action, to: target)
-    }
-
-    func sendAction(_ action: Selector?, to target: Any?) {
-        guard let action else { return }
-        NSApp.sendAction(action, to: target, from: self)
+// MARK: - Shared SwiftUI primitives
+func libraryFont(_ font: NSFont) -> Font { Font(font as CTFont) }
+extension View {
+    func libraryText(_ font: NSFont, _ color: NSColor) -> some View {
+        self.font(libraryFont(font)).foregroundStyle(Color(nsColor: color))
     }
 }
-
-@MainActor
-final class LibraryDivergingBarView: NSView {
-    var positiveFraction: CGFloat = 0 { didSet { needsDisplay = true } }
-    var negativeFraction: CGFloat = 0 { didSet { needsDisplay = true } }
-    var positiveColor: NSColor = InsightPalette.violet { didSet { needsDisplay = true } }
-    var negativeColor: NSColor = InsightPalette.coral { didSet { needsDisplay = true } }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityElement(false)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let radius = bounds.height / 2
-            let track = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-            InsightPalette.surfaceMuted.setFill()
-            track.fill()
-            let centerX = bounds.midX
-            let halfWidth = max(0, bounds.width / 2 - 1)
-            let axis = NSRect(x: centerX - 0.5, y: 0, width: 1, height: bounds.height)
-            InsightPalette.border.setFill()
-            axis.fill()
-            let positive = min(1, max(0, positiveFraction))
-            if positive > 0, halfWidth > 0 {
-                let width = max(bounds.height, halfWidth * positive)
-                let rect = NSRect(x: centerX, y: 0, width: min(halfWidth, width), height: bounds.height)
-                let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-                positiveColor.setFill()
-                path.fill()
-            }
-            let negative = min(1, max(0, negativeFraction))
-            if negative > 0, halfWidth > 0 {
-                let width = max(bounds.height, halfWidth * negative)
-                let rect = NSRect(x: centerX - min(halfWidth, width), y: 0, width: min(halfWidth, width), height: bounds.height)
-                let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-                negativeColor.setFill()
-                path.fill()
-            }
-        }
-    }
-}
-
-@MainActor
-final class LibraryActivityChartRowView: NSView {
-    let periodLabel = NSTextField(labelWithString: "")
-    let tracksCaption = NSTextField(labelWithString: "Tracks")
-    let playlistsCaption = NSTextField(labelWithString: "Playlists")
-    let tracksBar = LibraryDivergingBarView()
-    let playlistsBar = LibraryDivergingBarView()
-    let tracksValueLabel = NSTextField(labelWithString: "")
-    let playlistsValueLabel = NSTextField(labelWithString: "")
-    let summaryText: String
-    let point: LibraryActivityChartPoint
-
-    init(point: LibraryActivityChartPoint, maxTracks: Int, maxPlaylists: Int) {
-        self.point = point
-        summaryText = LibraryInsightsPresentation.activityChartAccessibilityLabel(point)
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        periodLabel.stringValue = point.label
-        periodLabel.font = InsightType.digits(11.5, .semibold)
-        periodLabel.textColor = InsightPalette.graphite
-        periodLabel.lineBreakMode = .byTruncatingTail
-        periodLabel.toolTip = point.label
-        periodLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        periodLabel.translatesAutoresizingMaskIntoConstraints = false
-        periodLabel.setAccessibilityElement(false)
-
-        for caption in [tracksCaption, playlistsCaption] {
-            caption.font = InsightType.system(10.5, .regular)
-            caption.textColor = InsightPalette.tertiary
-            caption.lineBreakMode = .byTruncatingTail
-            caption.translatesAutoresizingMaskIntoConstraints = false
-            caption.setAccessibilityElement(false)
-        }
-        for bar in [tracksBar, playlistsBar] {
-            bar.translatesAutoresizingMaskIntoConstraints = false
-            bar.heightAnchor.constraint(equalToConstant: 6).isActive = true
-        }
-        tracksBar.positiveColor = InsightPalette.violet
-        tracksBar.negativeColor = InsightPalette.coral
-        playlistsBar.positiveColor = InsightPalette.apricot
-        playlistsBar.negativeColor = InsightPalette.coral.withAlphaComponent(0.55)
-        let trackScale = max(1, maxTracks)
-        let playlistScale = max(1, maxPlaylists)
-        tracksBar.positiveFraction = CGFloat(point.addedTracks) / CGFloat(trackScale)
-        tracksBar.negativeFraction = CGFloat(point.removedTracks) / CGFloat(trackScale)
-        playlistsBar.positiveFraction = CGFloat(point.addedPlaylists) / CGFloat(playlistScale)
-        playlistsBar.negativeFraction = CGFloat(point.removedPlaylists) / CGFloat(playlistScale)
-
-        let valueText: (Int, Int) -> String = { added, removed in
-            "+\(LibraryInsightsPresentation.formatInteger(added)) / −\(LibraryInsightsPresentation.formatInteger(removed))"
-        }
-        tracksValueLabel.stringValue = valueText(point.addedTracks, point.removedTracks)
-        playlistsValueLabel.stringValue = valueText(point.addedPlaylists, point.removedPlaylists)
-        for label in [tracksValueLabel, playlistsValueLabel] {
-            label.font = InsightType.digits(10.5, .medium)
-            label.textColor = InsightPalette.secondary
-            label.alignment = .right
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentHuggingPriority(.required, for: .horizontal)
-            label.setContentCompressionResistancePriority(.required, for: .horizontal)
-            label.translatesAutoresizingMaskIntoConstraints = false
-            label.setAccessibilityElement(false)
-        }
-
-        for subview in [periodLabel, tracksCaption, tracksBar, tracksValueLabel,
-                        playlistsCaption, playlistsBar, playlistsValueLabel] as [NSView] {
-            addSubview(subview)
-        }
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 40),
-            periodLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            periodLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            periodLabel.widthAnchor.constraint(equalToConstant: 82),
-
-            tracksCaption.leadingAnchor.constraint(equalTo: periodLabel.trailingAnchor, constant: 6),
-            tracksCaption.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            tracksCaption.widthAnchor.constraint(equalToConstant: 48),
-
-            tracksBar.leadingAnchor.constraint(equalTo: tracksCaption.trailingAnchor, constant: 6),
-            tracksBar.centerYAnchor.constraint(equalTo: tracksCaption.centerYAnchor),
-            tracksBar.trailingAnchor.constraint(equalTo: tracksValueLabel.leadingAnchor, constant: -8),
-
-            tracksValueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            tracksValueLabel.centerYAnchor.constraint(equalTo: tracksCaption.centerYAnchor),
-            tracksValueLabel.widthAnchor.constraint(equalToConstant: 108),
-
-            playlistsCaption.leadingAnchor.constraint(equalTo: tracksCaption.leadingAnchor),
-            playlistsCaption.topAnchor.constraint(equalTo: tracksCaption.bottomAnchor, constant: 6),
-            playlistsCaption.widthAnchor.constraint(equalToConstant: 48),
-
-            playlistsBar.leadingAnchor.constraint(equalTo: playlistsCaption.trailingAnchor, constant: 6),
-            playlistsBar.centerYAnchor.constraint(equalTo: playlistsCaption.centerYAnchor),
-            playlistsBar.trailingAnchor.constraint(equalTo: playlistsValueLabel.leadingAnchor, constant: -8),
-
-            playlistsValueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            playlistsValueLabel.centerYAnchor.constraint(equalTo: playlistsCaption.centerYAnchor),
-            playlistsValueLabel.widthAnchor.constraint(equalToConstant: 108)
-        ])
-
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel(summaryText)
-        toolTip = summaryText
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-@MainActor
-final class LibraryArtistRowView: NSView {
-    let rankLabel = NSTextField(labelWithString: "")
-    let nameLabel = NSTextField(labelWithString: "")
-    let durationLabel = NSTextField(labelWithString: "")
-    let bar = LibraryBarView()
-    var onOpen: (() -> Void)?
-
-    init(rank: Int, name: String, milliseconds: Int, maxMilliseconds: Int) {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        let duration = LibraryInsightsPresentation.formatDuration(milliseconds: milliseconds)
-
-        rankLabel.stringValue = "\(rank)"
-        rankLabel.font = InsightType.digits(11, .semibold)
-        rankLabel.textColor = InsightPalette.tertiary
-        rankLabel.alignment = .center
-        rankLabel.translatesAutoresizingMaskIntoConstraints = false
-        rankLabel.setAccessibilityElement(false)
-
-        nameLabel.stringValue = name
-        nameLabel.font = InsightType.system(12.5, .medium)
-        nameLabel.textColor = InsightPalette.graphite
-        nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.toolTip = name
-        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-        nameLabel.setAccessibilityElement(false)
-
-        durationLabel.stringValue = duration
-        durationLabel.font = InsightType.digits(11.5, .semibold)
-        durationLabel.textColor = InsightPalette.secondary
-        durationLabel.alignment = .right
-        durationLabel.setContentHuggingPriority(.required, for: .horizontal)
-        durationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        durationLabel.translatesAutoresizingMaskIntoConstraints = false
-        durationLabel.setAccessibilityElement(false)
-
-        bar.fraction = maxMilliseconds > 0
-            ? CGFloat(min(max(milliseconds, 0), maxMilliseconds)) / CGFloat(maxMilliseconds)
-            : 0
-
-        addSubview(rankLabel)
-        addSubview(nameLabel)
-        addSubview(durationLabel)
-        addSubview(bar)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 38),
-            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            rankLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-            rankLabel.widthAnchor.constraint(equalToConstant: 18),
-
-            nameLabel.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 6),
-            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            nameLabel.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -10),
-
-            durationLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            durationLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-
-            bar.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bar.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 5),
-            bar.heightAnchor.constraint(equalToConstant: 4),
-            bar.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -3)
-        ])
-
-        let summary = "Top library artist \(rank), \(name), \(duration) listened"
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(summary)
-        setAccessibilityHelp("Opens artist detail page")
-        toolTip = summary
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func mouseDown(with event: NSEvent) {
-        if let onOpen {
-            onOpen()
-        } else {
-            super.mouseDown(with: event)
-        }
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        guard let onOpen else { return super.accessibilityPerformPress() }
-        onOpen()
-        return true
-    }
-
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        if onOpen != nil {
-            addCursorRect(bounds, cursor: .pointingHand)
-        }
-    }
-}
-
-@MainActor
-final class LibraryBadgeView: NSView {
-    let text: String
-    let textLabel: NSTextField
-    private let badgeView: AppBadgeView
-
-    override var isFlipped: Bool { true }
-
-    init(text: String, isFavorite: Bool) {
-        self.text = text
-        let badge = AppBadgeView(
-            text: text.uppercased(),
-            textColor: isFavorite ? InsightPalette.violetDeep : InsightPalette.secondary,
-            backgroundColor: isFavorite ? InsightPalette.violetSoft : InsightPalette.surfaceMuted,
-            font: InsightType.system(9, .semibold),
-            padding: NSEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
-        )
-        badge.textLabel.lineBreakMode = .byClipping
-        badge.textLabel.alignment = .center
-        badge.translatesAutoresizingMaskIntoConstraints = true
-        badge.autoresizingMask = [.width, .height]
-        self.badgeView = badge
-        self.textLabel = badge.textLabel
-        super.init(frame: .zero)
-        wantsLayer = true
-        setLayerBackground(isFavorite ? InsightPalette.violetSoft : InsightPalette.surfaceMuted)
-        translatesAutoresizingMaskIntoConstraints = true
-        setAccessibilityElement(false)
-        addSubview(badge)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        badgeView.intrinsicContentSize
-    }
-
-    override func layout() {
-        super.layout()
-        badgeView.frame = bounds
-    }
-}
-
-@MainActor
-final class LibraryBadgeRowView: NSView {
-    let badges: [LibraryBadgeView]
-    let spacing: CGFloat
-
-    override var isFlipped: Bool { true }
-
-    init(badges: [LibraryBadgeView], spacing: CGFloat = 5) {
-        self.badges = badges
+struct LibraryPanelCard<Content: View>: View {
+    let spacing: CGFloat; let content: Content
+    init(spacing: CGFloat = 10, @ViewBuilder content: () -> Content) {
         self.spacing = spacing
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityElement(false)
-        for badge in badges { addSubview(badge) }
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
+        self.content = content()
     }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        let sizes = badges.map(\.intrinsicContentSize)
-        let width = sizes.reduce(0) { $0 + $1.width } + CGFloat(max(0, badges.count - 1)) * spacing
-        let height = sizes.map(\.height).max() ?? 0
-        return NSSize(width: ceil(width), height: ceil(height))
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) { content }
+            .padding(.horizontal, 20).padding(.vertical, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(nsColor: InsightPalette.surface))
+                .shadow(color: Color(nsColor: Theme.cardShadowColor).opacity(0.032), radius: 10, x: 0, y: 2))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color(nsColor: Theme.hairline), lineWidth: 0.5))
     }
-
-    override func layout() {
-        super.layout()
-        var x: CGFloat = 0
-        let height = bounds.height
-        for badge in badges {
-            let size = badge.intrinsicContentSize
-            badge.frame = NSRect(x: x, y: (height - size.height) / 2, width: size.width, height: size.height)
-            x += size.width + spacing
-            badge.layoutSubtreeIfNeeded()
+}
+struct LibraryPanelHeader: View {
+    let title: String; let subtitle: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).libraryText(InsightType.system(16.5, .semibold), InsightPalette.graphite)
+                .lineLimit(1).truncationMode(.tail)
+            Text(subtitle).libraryText(InsightType.system(12.5, .regular), InsightPalette.secondary)
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+struct LibraryCaption: View {
+    let text: String; var tooltip: String? = nil
+    var body: some View {
+        Text(text).libraryText(InsightType.system(9.5, .semibold), InsightPalette.tertiary)
+            .kerning(0.7).lineLimit(1).truncationMode(.tail).help(Text(verbatim: tooltip ?? text))
+    }
+}
+struct LibraryEmptyText: View {
+    let text: String; var fontSize: CGFloat = 12.5; var color: NSColor = InsightPalette.secondary
+    var body: some View {
+        Text(text).libraryText(InsightType.system(fontSize, .regular), color)
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+struct LibraryTag: View {
+    let text: String; var textColor: NSColor = InsightPalette.violetDeep; var background: NSColor = InsightPalette.violetSoft
+    var fontSize: CGFloat = 9; var horizontalInset: CGFloat = 6; var verticalInset: CGFloat = 2
+    var body: some View {
+        Text(text).libraryText(InsightType.system(fontSize, .semibold), textColor)
+            .lineLimit(1).padding(.horizontal, horizontalInset).padding(.vertical, verticalInset)
+            .background(Capsule().fill(Color(nsColor: background))).fixedSize()
+    }
+}
+struct LibraryHairline: View {
+    var body: some View {
+        Rectangle().fill(Color(nsColor: Theme.hairline)).frame(maxWidth: .infinity).frame(height: 1)
+            .accessibilityHidden(true)
     }
 }
 
-@MainActor
-final class LibraryPlaylistRowView: NSView {
-    let titleLabel = NSTextField(labelWithString: "")
-    let metaLabel = NSTextField(labelWithString: "")
-    let badgeLabels: [LibraryBadgeView]
-    private(set) var badgeRow: LibraryBadgeRowView?
-    let summaryText: String
-
-    init(title: String, meta: String, badges: [String], accessibilityLabel: String) {
-        summaryText = accessibilityLabel
-        badgeLabels = badges.map { badge in
-            LibraryBadgeView(text: badge, isFavorite: badge == "Favorite")
-        }
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.stringValue = title
-        titleLabel.font = InsightType.system(12.5, .semibold)
-        titleLabel.textColor = InsightPalette.graphite
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.toolTip = "\(title)\n\(meta)"
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.setAccessibilityElement(false)
-
-        metaLabel.stringValue = meta
-        metaLabel.font = InsightType.system(11, .regular)
-        metaLabel.textColor = InsightPalette.secondary
-        metaLabel.lineBreakMode = .byTruncatingTail
-        metaLabel.toolTip = "\(title)\n\(meta)"
-        metaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        metaLabel.translatesAutoresizingMaskIntoConstraints = false
-        metaLabel.setAccessibilityElement(false)
-
-        addSubview(titleLabel)
-        addSubview(metaLabel)
-
-        var constraints = [
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-            metaLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            metaLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
-        ]
-
-        if badgeLabels.isEmpty {
-            constraints.append(contentsOf: [
-                titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-                metaLabel.trailingAnchor.constraint(equalTo: trailingAnchor)
-            ])
-        } else {
-            let row = LibraryBadgeRowView(badges: badgeLabels)
-            addSubview(row)
-            badgeRow = row
-            constraints.append(contentsOf: [
-                titleLabel.trailingAnchor.constraint(equalTo: row.leadingAnchor, constant: -8),
-                row.trailingAnchor.constraint(equalTo: trailingAnchor),
-                row.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-                metaLabel.trailingAnchor.constraint(equalTo: row.leadingAnchor, constant: -8)
-            ])
-        }
-        NSLayoutConstraint.activate(constraints)
-
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel(accessibilityLabel)
-        toolTip = "\(title)\n\(meta)"
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-@MainActor
-final class LibraryActivityRowView: NSView {
-    let yearLabel = NSTextField(labelWithString: "")
-    let eventsLabel = NSTextField(labelWithString: "")
-    let detailLabel = NSTextField(wrappingLabelWithString: "")
-    let summaryText: String
-
-    init(year: LibraryActivityYear) {
-        let events = "\(LibraryInsightsPresentation.formatInteger(year.activityEvents)) \(year.activityEvents == 1 ? "change" : "changes")"
-        let detail = LibraryInsightsPresentation.activityDetail(year)
-        summaryText = "\(year.year): \(events). \(detail)"
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        yearLabel.stringValue = year.year
-        yearLabel.font = InsightType.digits(11.5, .semibold)
-        yearLabel.textColor = InsightPalette.graphite
-        yearLabel.translatesAutoresizingMaskIntoConstraints = false
-        yearLabel.setAccessibilityElement(false)
-
-        eventsLabel.stringValue = events
-        eventsLabel.font = InsightType.system(11.5, .semibold)
-        eventsLabel.textColor = InsightPalette.secondary
-        eventsLabel.lineBreakMode = .byTruncatingTail
-        eventsLabel.toolTip = summaryText
-        eventsLabel.translatesAutoresizingMaskIntoConstraints = false
-        eventsLabel.setAccessibilityElement(false)
-
-        detailLabel.stringValue = detail
-        detailLabel.font = InsightType.system(11, .regular)
-        detailLabel.textColor = InsightPalette.tertiary
-        detailLabel.maximumNumberOfLines = 0
-        detailLabel.lineBreakMode = .byWordWrapping
-        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        detailLabel.translatesAutoresizingMaskIntoConstraints = false
-        detailLabel.setAccessibilityElement(false)
-
-        addSubview(yearLabel)
-        addSubview(eventsLabel)
-        addSubview(detailLabel)
-
-        NSLayoutConstraint.activate([
-            yearLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            yearLabel.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            yearLabel.widthAnchor.constraint(equalToConstant: 44),
-
-            eventsLabel.leadingAnchor.constraint(equalTo: yearLabel.trailingAnchor, constant: 6),
-            eventsLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            eventsLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-
-            detailLabel.leadingAnchor.constraint(equalTo: eventsLabel.leadingAnchor),
-            detailLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            detailLabel.topAnchor.constraint(equalTo: eventsLabel.bottomAnchor, constant: 2),
-            detailLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5)
-        ])
-
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel(summaryText)
-        toolTip = summaryText
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-@MainActor
-final class LibraryKeyValueRowView: NSView {
-    let titleLabel = NSTextField(labelWithString: "")
-    let valueLabel = NSTextField(labelWithString: "")
-    let summaryText: String
-
-    init(title: String, value: String, accessibilityLabel: String) {
-        summaryText = accessibilityLabel
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.stringValue = title
-        titleLabel.font = InsightType.system(11.5, .regular)
-        titleLabel.textColor = InsightPalette.secondary
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.toolTip = title
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.setAccessibilityElement(false)
-
-        valueLabel.stringValue = value
-        valueLabel.font = InsightType.digits(11.5, .semibold)
-        valueLabel.textColor = InsightPalette.graphite
-        valueLabel.alignment = .right
-        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        valueLabel.setAccessibilityElement(false)
-
-        addSubview(titleLabel)
-        addSubview(valueLabel)
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 21),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            titleLabel.trailingAnchor.constraint(equalTo: valueLabel.leadingAnchor, constant: -10),
-            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel(accessibilityLabel)
-        toolTip = accessibilityLabel
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-@MainActor
-final class LibraryMetricTile: NSView {
-    let captionLabel: NSTextField
-    let valueLabel: NSTextField
-    let detailLabel: NSTextField
-    private let tileView: AppMetricTileView
-
-    init(caption: String, value: String, detail: String) {
-        let tile = AppMetricTileView(
-            caption: caption,
-            value: value,
-            detail: detail,
-            cornerRadius: 12,
-            backgroundColor: InsightPalette.surfaceMuted.withAlphaComponent(0.72),
-            borderColor: nil,
-            captionColor: InsightPalette.tertiary,
-            valueColor: InsightPalette.graphite,
-            detailColor: InsightPalette.secondary,
-            captionFont: InsightType.system(9.5, .semibold),
-            captionKern: 0.65,
-            valueFont: InsightType.digits(20, .semibold),
-            detailFont: InsightType.system(10.5, .regular),
-            insets: NSEdgeInsets(top: 11, left: 12, bottom: 0, right: 10),
-            labelSpacing: 3
-        )
-        tile.captionLabel.toolTip = caption
-        tile.detailLabel.toolTip = detail
-        tile.setAccessibilityElement(false)
-        tile.translatesAutoresizingMaskIntoConstraints = true
-        tile.autoresizingMask = [.width, .height]
-        self.tileView = tile
-        self.captionLabel = tile.captionLabel
-        self.valueLabel = tile.valueLabel
-        self.detailLabel = tile.detailLabel
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 12
-        layer?.cornerCurve = .continuous
-        setLayerBackground(InsightPalette.surfaceMuted.withAlphaComponent(0.72))
-        translatesAutoresizingMaskIntoConstraints = true
-        addSubview(tile)
-
-        let summary = "\(caption): \(value), \(detail)"
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel(summary)
-        toolTip = summary
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func layout() {
-        super.layout()
-        tileView.frame = bounds
-    }
-}
-
-/// Lays out summary tiles in six, three or two columns depending on available width.
-@MainActor
-final class LibraryMetricGrid: NSView {
-    private(set) var tiles: [LibraryMetricTile] = []
-    private var heightConstraint: NSLayoutConstraint?
-    private var lastWidth: CGFloat = -1
-
-    override var isFlipped: Bool { true }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        let constraint = heightAnchor.constraint(equalToConstant: 86)
-        constraint.isActive = true
-        heightConstraint = constraint
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func setTiles(_ newTiles: [LibraryMetricTile]) {
-        for tile in tiles { tile.removeFromSuperview() }
-        tiles = newTiles
-        for tile in newTiles {
-            tile.frame = NSRect(x: 0, y: 0, width: 160, height: 86)
-            addSubview(tile)
-        }
-        lastWidth = -1
-        needsLayout = true
-    }
-
-    func columnCount(for width: CGFloat) -> Int {
+// MARK: - Metric grid
+enum LibraryMetricGrid {
+    static func columnCount(for width: CGFloat) -> Int {
         if width >= 760 { return 6 }
         if width >= 520 { return 3 }
         return 2
     }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        if abs(newSize.width - lastWidth) > 0.5 {
-            lastWidth = newSize.width
-            needsLayout = true
+}
+struct LibraryMetricTileData: Identifiable {
+    let caption, value, detail: String
+    var id: String { caption }
+}
+struct LibraryMetricGridLayout: Layout {
+    var gap: CGFloat = 10; var tileHeight: CGFloat = 86
+    private func arrangement(width: CGFloat, count: Int) -> (frames: [CGRect], height: CGFloat) {
+        guard count > 0, width >= 120 else { return ([], 0) }
+        let columns = LibraryMetricGrid.columnCount(for: width)
+        let rows = Int(ceil(Double(count) / Double(columns)))
+        let tileWidth = max(1, (width - CGFloat(columns - 1) * gap) / CGFloat(columns))
+        let frames = (0..<count).map { index -> CGRect in
+            CGRect(x: CGFloat(index % columns) * (tileWidth + gap),
+                   y: CGFloat(index / columns) * (tileHeight + gap),
+                   width: tileWidth, height: tileHeight)
+        }
+        return (frames, CGFloat(rows) * tileHeight + CGFloat(max(0, rows - 1)) * gap)
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 600
+        return CGSize(width: proposal.width ?? width, height: arrangement(width: width, count: subviews.count).height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (index, frame) in arrangement(width: bounds.width, count: subviews.count).frames.enumerated() where index < subviews.count {
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                                  proposal: ProposedViewSize(frame.size))
         }
     }
-
-    override func layout() {
-        super.layout()
-        guard !tiles.isEmpty else {
-            setGridHeight(0)
-            return
+}
+struct LibraryMetricTileView: View {
+    let caption: String; let value: String; let detail: String
+    var body: some View {
+        let summary = "\(caption): \(value), \(detail)"
+        VStack(alignment: .leading, spacing: 3) {
+            Text(caption.uppercased()).libraryText(InsightType.system(9.5, .semibold), InsightPalette.tertiary)
+                .kerning(0.65).lineLimit(1).truncationMode(.tail).help(Text(verbatim: caption))
+            Text(value).libraryText(InsightType.digits(20, .semibold), InsightPalette.graphite)
+                .lineLimit(1).truncationMode(.tail)
+            Text(detail).libraryText(InsightType.system(10.5, .regular), InsightPalette.secondary)
+                .lineLimit(1).truncationMode(.tail).help(Text(verbatim: detail))
         }
-        guard bounds.width >= 120 else {
-            setGridHeight(0)
-            return
-        }
-        let columns = columnCount(for: bounds.width)
-        let gap: CGFloat = 10
-        let rows = Int(ceil(Double(tiles.count) / Double(columns)))
-        let tileHeight: CGFloat = 86
-        let tileWidth = max(1, (bounds.width - CGFloat(columns - 1) * gap) / CGFloat(columns))
-        for (index, tile) in tiles.enumerated() {
-            let row = index / columns
-            let column = index % columns
-            tile.frame = NSRect(
-                x: CGFloat(column) * (tileWidth + gap),
-                y: CGFloat(row) * (tileHeight + gap),
-                width: tileWidth,
-                height: tileHeight
-            )
-            tile.layoutSubtreeIfNeeded()
-        }
-        let totalHeight = CGFloat(rows) * tileHeight + CGFloat(max(0, rows - 1)) * gap
-        setGridHeight(totalHeight)
-    }
-
-    private func setGridHeight(_ height: CGFloat) {
-        guard let heightConstraint, abs(heightConstraint.constant - height) > 0.5 else { return }
-        heightConstraint.constant = height
+        .padding(.top, 11).padding(.leading, 12).padding(.trailing, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color(nsColor: InsightPalette.surfaceMuted.withAlphaComponent(0.72))))
+        .accessibilityElement(children: .ignore).accessibilityLabel(summary).help(Text(verbatim: summary))
     }
 }
 
-@MainActor
-final class LibraryOverlapBarView: NSView {
-    var inLibraryFraction: CGFloat = 0 {
-        didSet { needsDisplay = true }
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityElement(false)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let radius = bounds.height / 2
-            let track = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-            InsightPalette.surfaceMuted.setFill()
-            track.fill()
-
-            let clamped = min(1, max(0, inLibraryFraction))
-            NSGraphicsContext.saveGraphicsState()
-            track.addClip()
-            let split = bounds.width * clamped
-            if split > 0 {
-                InsightPalette.violet.setFill()
-                NSRect(x: 0, y: 0, width: split, height: bounds.height).fill()
+// MARK: - Pill selector
+struct LibraryPillSelector: View {
+    let titles: [String]; let selection: Binding<Int>; let accessibilityLabel: String; let tooltip: String
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(titles.indices, id: \.self) { index in
+                let selected = index == selection.wrappedValue
+                Button { selection.wrappedValue = index } label: {
+                    Text(titles[index])
+                        .libraryText(InsightType.system(11.5, .semibold), selected ? InsightPalette.violetDeep : InsightPalette.secondary)
+                        .lineLimit(1).frame(maxWidth: .infinity).frame(height: 26)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(selected ? Color(nsColor: InsightPalette.violetSoft) : Color.clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel(titles[index])
+                .accessibilityValue(selected ? "selected" : "not selected")
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+                .help(Text(verbatim: "\(titles[index]) — \(tooltip)"))
             }
-            if split < bounds.width {
-                Theme.axisBaseline.setFill()
-                NSRect(x: split, y: 0, width: bounds.width - split, height: bounds.height).fill()
-            }
-            NSGraphicsContext.restoreGraphicsState()
         }
+        .padding(3).frame(maxWidth: .infinity).frame(height: 32)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(nsColor: InsightPalette.surfaceMuted)))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(nsColor: Theme.hairline), lineWidth: 0.5))
+        .accessibilityElement(children: .contain).accessibilityLabel(accessibilityLabel).help(Text(verbatim: tooltip))
     }
-
 }
 
+// MARK: - Bars and charts
+struct LibraryBar: View {
+    let fraction: Double; var color: NSColor = InsightPalette.violet
+    var body: some View {
+        let clamped = min(1, max(0, fraction.isFinite ? fraction : 0))
+        let track = Color(nsColor: InsightPalette.surfaceMuted)
+        let fill = Color(nsColor: color)
+        Canvas { context, size in
+            let radius = size.height / 2
+            context.fill(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .path(in: CGRect(origin: .zero, size: size)), with: .color(track))
+            guard clamped > 0, size.width > 0, size.height > 0 else { return }
+            let width = min(size.width, max(size.height, size.width * CGFloat(clamped)))
+            context.fill(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .path(in: CGRect(x: 0, y: 0, width: width, height: size.height)), with: .color(fill))
+        }
+        .frame(maxWidth: .infinity).accessibilityHidden(true)
+    }
+}
+struct LibraryBarRow: View {
+    let label: String; let count: Int; let maxCount: Int; let accessibilityLabel: String
+    var color: NSColor = InsightPalette.violet
+    var body: some View {
+        let fraction = maxCount > 0 ? Double(min(max(count, 0), maxCount)) / Double(maxCount) : 0
+        HStack(spacing: 10) {
+            Text(label).libraryText(InsightType.digits(11.5, .medium), InsightPalette.secondary)
+                .lineLimit(1).truncationMode(.tail).frame(width: 96, alignment: .leading)
+                .help(Text(verbatim: label)).accessibilityHidden(true)
+            LibraryBar(fraction: fraction, color: color).frame(height: 8)
+            Text(LibraryInsightsPresentation.formatInteger(count))
+                .libraryText(InsightType.digits(11.5, .semibold), InsightPalette.graphite)
+                .lineLimit(1).frame(width: 66, alignment: .trailing)
+                .help(Text(verbatim: accessibilityLabel)).accessibilityHidden(true)
+        }
+        .frame(height: 22).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore).accessibilityLabel(accessibilityLabel)
+        .help(Text(verbatim: accessibilityLabel))
+    }
+}
+struct LibraryOverlapBar: View {
+    let inLibraryFraction: Double
+    var body: some View {
+        let clamped = min(1, max(0, inLibraryFraction.isFinite ? inLibraryFraction : 0))
+        let track = Color(nsColor: InsightPalette.surfaceMuted)
+        let fill = Color(nsColor: InsightPalette.violet)
+        let rest = Color(nsColor: Theme.axisBaseline)
+        Canvas { context, size in
+            let radius = size.height / 2
+            let trackPath = RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .path(in: CGRect(origin: .zero, size: size))
+            context.fill(trackPath, with: .color(track))
+            var clipped = context
+            clipped.clip(to: trackPath)
+            let split = size.width * CGFloat(clamped)
+            if split > 0 { clipped.fill(Path(CGRect(x: 0, y: 0, width: split, height: size.height)), with: .color(fill)) }
+            if split < size.width {
+                clipped.fill(Path(CGRect(x: split, y: 0, width: size.width - split, height: size.height)), with: .color(rest))
+            }
+        }
+        .frame(maxWidth: .infinity).frame(height: 14).accessibilityHidden(true)
+    }
+}
+struct LibraryDivergingBar: View {
+    let positiveFraction: Double; let negativeFraction: Double
+    var positiveColor: NSColor = InsightPalette.violet; var negativeColor: NSColor = InsightPalette.coral
+    var body: some View {
+        let positive = min(1, max(0, positiveFraction.isFinite ? positiveFraction : 0))
+        let negative = min(1, max(0, negativeFraction.isFinite ? negativeFraction : 0))
+        let track = Color(nsColor: InsightPalette.surfaceMuted)
+        let axis = Color(nsColor: InsightPalette.border)
+        let positiveFill = Color(nsColor: positiveColor)
+        let negativeFill = Color(nsColor: negativeColor)
+        Canvas { context, size in
+            let radius = size.height / 2
+            context.fill(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .path(in: CGRect(origin: .zero, size: size)), with: .color(track))
+            let centerX = size.width / 2
+            let halfWidth = max(0, size.width / 2 - 1)
+            context.fill(Path(CGRect(x: centerX - 0.5, y: 0, width: 1, height: size.height)), with: .color(axis))
+            if positive > 0, halfWidth > 0 {
+                let width = min(halfWidth, max(size.height, halfWidth * CGFloat(positive)))
+                let rect = CGRect(x: centerX, y: 0, width: width, height: size.height)
+                context.fill(RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect), with: .color(positiveFill))
+            }
+            if negative > 0, halfWidth > 0 {
+                let width = min(halfWidth, max(size.height, halfWidth * CGFloat(negative)))
+                let rect = CGRect(x: centerX - width, y: 0, width: width, height: size.height)
+                context.fill(RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect), with: .color(negativeFill))
+            }
+        }
+        .frame(maxWidth: .infinity).accessibilityHidden(true)
+    }
+}
+struct LibraryActivityChartLegend: View {
+    private let items: [(String, NSColor)] = [
+        ("Added tracks", InsightPalette.violet), ("Removed tracks", InsightPalette.coral),
+        ("Added playlists", InsightPalette.apricot), ("Removed playlists", InsightPalette.coral.withAlphaComponent(0.55))
+    ]
+    var body: some View {
+        HStack(spacing: 12) {
+            ForEach(items.indices, id: \.self) { index in
+                let item = items[index]
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color(nsColor: item.1)).frame(width: 8, height: 8)
+                    Text(item.0).libraryText(InsightType.system(10.5, .regular), InsightPalette.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+struct LibraryActivityChartRow: View {
+    let point: LibraryActivityChartPoint; let maxTracks: Int; let maxPlaylists: Int
+    private func valueText(added: Int, removed: Int) -> String {
+        "+\(P.formatInteger(added)) / −\(P.formatInteger(removed))"
+    }
+    private func activityLine(
+        caption: String, added: Int, removed: Int,
+        positive: NSColor, negative: NSColor, maxValue: Int
+    ) -> some View {
+        let scale = max(1, maxValue)
+        return HStack(spacing: 6) {
+            Text(caption).libraryText(InsightType.system(10.5, .regular), InsightPalette.tertiary)
+                .lineLimit(1).truncationMode(.tail).frame(width: 48, alignment: .leading).accessibilityHidden(true)
+            LibraryDivergingBar(positiveFraction: Double(added) / Double(scale),
+                negativeFraction: Double(removed) / Double(scale), positiveColor: positive, negativeColor: negative)
+                .frame(height: 6)
+            Text(valueText(added: added, removed: removed))
+                .libraryText(InsightType.digits(10.5, .medium), InsightPalette.secondary)
+                .lineLimit(1).truncationMode(.tail).frame(width: 108, alignment: .trailing).accessibilityHidden(true)
+        }
+    }
+    var body: some View {
+        let summary = P.activityChartAccessibilityLabel(point)
+        HStack(alignment: .center, spacing: 0) {
+            Text(point.label).libraryText(InsightType.digits(11.5, .semibold), InsightPalette.graphite)
+                .lineLimit(1).truncationMode(.tail).frame(width: 82, alignment: .leading)
+                .help(Text(verbatim: point.label)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                activityLine(caption: "Tracks", added: point.addedTracks, removed: point.removedTracks,
+                             positive: InsightPalette.violet, negative: InsightPalette.coral, maxValue: maxTracks)
+                activityLine(caption: "Playlists", added: point.addedPlaylists, removed: point.removedPlaylists,
+                             positive: InsightPalette.apricot, negative: InsightPalette.coral.withAlphaComponent(0.55),
+                             maxValue: maxPlaylists)
+            }
+            .padding(.leading, 6).frame(maxWidth: .infinity)
+        }
+        .frame(height: 40).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore).accessibilityLabel(summary).help(Text(verbatim: summary))
+    }
+}
+// MARK: - Rows
+struct LibraryArtistRow: View {
+    let rank: Int; let name: String; let milliseconds: Int; let maxMilliseconds: Int
+    let onOpen: () -> Void
+    var body: some View {
+        let duration = P.formatDuration(milliseconds: milliseconds)
+        let fraction = maxMilliseconds > 0 ? Double(min(max(milliseconds, 0), maxMilliseconds)) / Double(maxMilliseconds) : 0
+        let summary = "Top library artist \(rank), \(name), \(duration) listened"
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(rank)").libraryText(InsightType.digits(11, .semibold), InsightPalette.tertiary)
+                        .frame(width: 18, alignment: .center).accessibilityHidden(true)
+                    Text(name).libraryText(InsightType.system(12.5, .medium), InsightPalette.graphite)
+                        .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                        .help(Text(verbatim: name)).accessibilityHidden(true)
+                    Text(duration).libraryText(InsightType.digits(11.5, .semibold), InsightPalette.secondary)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false).accessibilityHidden(true)
+                }
+                LibraryBar(fraction: fraction).frame(height: 4).padding(.leading, 24)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).frame(height: 38)
+        .accessibilityLabel(summary).accessibilityHint("Opens artist detail page").help(Text(verbatim: summary))
+    }
+}
+struct LibraryPlaylistRow: View {
+    let title: String; let meta: String; let badges: [String]; let accessibilityLabel: String
+    var body: some View {
+        let tooltip = "\(title)\n\(meta)"
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).libraryText(InsightType.system(12.5, .semibold), InsightPalette.graphite)
+                    .lineLimit(1).truncationMode(.tail).help(Text(verbatim: tooltip))
+                Text(meta).libraryText(InsightType.system(11, .regular), InsightPalette.secondary)
+                    .lineLimit(1).truncationMode(.tail).help(Text(verbatim: tooltip))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !badges.isEmpty {
+                HStack(spacing: 5) {
+                    ForEach(badges.indices, id: \.self) { index in
+                        let favorite = badges[index] == "Favorite"
+                        LibraryTag(text: badges[index].uppercased(),
+                                   textColor: favorite ? InsightPalette.violetDeep : InsightPalette.secondary,
+                                   background: favorite ? InsightPalette.violetSoft : InsightPalette.surfaceMuted)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false).padding(.top, 1)
+            }
+        }
+        .padding(.top, 5).padding(.bottom, 6).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore).accessibilityLabel(accessibilityLabel).help(Text(verbatim: tooltip))
+    }
+}
+struct LibraryActivityYearRow: View {
+    let year: LibraryActivityYear
+    var body: some View {
+        let events = "\(P.formatInteger(year.activityEvents)) \(year.activityEvents == 1 ? "change" : "changes")"
+        let detail = P.activityDetail(year)
+        let summary = "\(year.year): \(events). \(detail)"
+        HStack(alignment: .top, spacing: 0) {
+            Text(year.year).libraryText(InsightType.digits(11.5, .semibold), InsightPalette.graphite)
+                .frame(width: 44, alignment: .leading).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(events).libraryText(InsightType.system(11.5, .semibold), InsightPalette.secondary)
+                    .lineLimit(1).truncationMode(.tail).help(Text(verbatim: summary)).accessibilityHidden(true)
+                Text(detail).libraryText(InsightType.system(11, .regular), InsightPalette.tertiary)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHidden(true)
+            }
+            .padding(.leading, 6).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, 3).padding(.bottom, 5).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore).accessibilityLabel(summary).help(Text(verbatim: summary))
+    }
+}
+struct LibraryKeyValueRow: View {
+    let title: String; let value: String; let accessibilityLabel: String
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title).libraryText(InsightType.system(11.5, .regular), InsightPalette.secondary)
+                .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                .help(Text(verbatim: title)).accessibilityHidden(true)
+            Text(value).libraryText(InsightType.digits(11.5, .semibold), InsightPalette.graphite)
+                .lineLimit(1).fixedSize(horizontal: true, vertical: false).accessibilityHidden(true)
+        }
+        .frame(height: 21).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore).accessibilityLabel(accessibilityLabel)
+        .help(Text(verbatim: accessibilityLabel))
+    }
+}

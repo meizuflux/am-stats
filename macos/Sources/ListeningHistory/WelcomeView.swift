@@ -296,65 +296,67 @@ final class RecentSourcesStore {
 }
 @MainActor private struct WelcomeRootView: View {
     @ObservedObject var store: WelcomeStore
-    unowned let owner: WelcomeView
+    weak var owner: WelcomeView?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            HStack(spacing: 10) {
-                WelcomeAppKitView(view: owner.brandBadge).frame(width: 28, height: 28)
-                Text("LISTENING HISTORY").welcomeFont(11, .semibold, color: Theme.raspberryDeep)
-            }
-            WelcomeAppKitView(view: owner.titleLabel)
-            Text("A private listening observatory for your own Apple Music history. Explore time, artists, eras, and discovery — all computed on this Mac.")
-                .welcomeFont(14.5, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-            Text("Private by design  ·  Local-only analysis  ·  No listening data is bundled")
-                .welcomeFont(11.5, .medium, color: Theme.textTertiary).padding(.bottom, 7)
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(spacing: 6) {
-                    Text("Drop an Apple Music export folder or dashboard.json here").welcomeFont(14, .semibold, color: Theme.textPrimary)
-                    Text("Everything is analyzed offline on this Mac. Nothing leaves your computer.").welcomeFont(12, color: Theme.textSecondary)
-                }
-                .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.vertical, 16)
-                .frame(maxWidth: .infinity, minHeight: 104)
-                .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
+        if let owner {
+            VStack(alignment: .leading, spacing: 15) {
                 HStack(spacing: 10) {
-                    WelcomeAppKitView(view: owner.importButton).fixedSize()
-                    WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
-                    if store.showsUseExistingLocal { WelcomeAppKitView(view: owner.existingLocalButton).fixedSize() }
+                    WelcomeAppKitView(view: owner.brandBadge).frame(width: 28, height: 28)
+                    Text("LISTENING HISTORY").welcomeFont(11, .semibold, color: Theme.raspberryDeep)
                 }
-                VStack(alignment: .leading, spacing: 3) {
-                    WelcomeAppKitView(view: owner.fetchArtworkCheckbox).fixedSize()
-                    WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(.bottom, 3)
-            if case .working(let message) = store.state, !message.isEmpty {
-                Text(message).welcomeFont(12, .medium, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if case .error(let message) = store.state, !message.isEmpty {
-                WelcomeWrappingLabel(label: owner.errorLabel).padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(WelcomeAppKitView(view: owner.errorBox).frame(maxWidth: .infinity, maxHeight: .infinity))
-            }
-            Text("Recent sources").welcomeFont(12, .semibold, color: Theme.textSecondary)
-            if store.recentSources.isEmpty {
-                Text("No recent sources yet.").welcomeFont(12, color: Theme.textTertiary)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(store.recentSources.enumerated()), id: \.offset) { _, source in
-                        Button { owner.onOpenRecent?(source) } label: {
-                            Text("\(source.displayName)   —   \(source.detail)").welcomeFont(12.5, .medium, color: Theme.raspberryDeep)
-                                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).help(source.path).accessibilityLabel("Open recent \(source.displayName)")
+                WelcomeAppKitView(view: owner.titleLabel)
+                Text("A private listening observatory for your own Apple Music history. Explore time, artists, eras, and discovery — all computed on this Mac.")
+                    .welcomeFont(14.5, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                Text("Private by design  ·  Local-only analysis  ·  No listening data is bundled")
+                    .welcomeFont(11.5, .medium, color: Theme.textTertiary).padding(.bottom, 7)
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(spacing: 6) {
+                        Text("Drop an Apple Music export folder or dashboard.json here").welcomeFont(14, .semibold, color: Theme.textPrimary)
+                        Text("Everything is analyzed offline on this Mac. Nothing leaves your computer.").welcomeFont(12, color: Theme.textSecondary)
+                    }
+                    .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, minHeight: 104)
+                    .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
+                    HStack(spacing: 10) {
+                        WelcomeAppKitView(view: owner.importButton).fixedSize()
+                        WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
+                        if store.showsUseExistingLocal { WelcomeAppKitView(view: owner.existingLocalButton).fixedSize() }
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        WelcomeAppKitView(view: owner.fetchArtworkCheckbox).fixedSize()
+                        WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                .padding(.bottom, 3)
+                if case .working(let message) = store.state, !message.isEmpty {
+                    Text(message).welcomeFont(12, .medium, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if case .error(let message) = store.state, !message.isEmpty {
+                    WelcomeWrappingLabel(label: owner.errorLabel).padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(WelcomeAppKitView(view: owner.errorBox).frame(maxWidth: .infinity, maxHeight: .infinity))
+                }
+                Text("Recent sources").welcomeFont(12, .semibold, color: Theme.textSecondary)
+                if store.recentSources.isEmpty {
+                    Text("No recent sources yet.").welcomeFont(12, color: Theme.textTertiary)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(store.recentSources.enumerated()), id: \.offset) { _, source in
+                            Button { owner.onOpenRecent?(source) } label: {
+                                Text("\(source.displayName)   —   \(source.detail)").welcomeFont(12.5, .medium, color: Theme.raspberryDeep)
+                                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help(source.path).accessibilityLabel("Open recent \(source.displayName)")
+                        }
+                    }
+                }
+                Text("No account. Analysis runs offline; optional Apple artwork lookup applies only to displayed items.")
+                    .welcomeFont(11.5, color: Theme.textTertiary)
             }
-            Text("No account. Analysis runs offline; optional Apple artwork lookup applies only to displayed items.")
-                .welcomeFont(11.5, color: Theme.textTertiary)
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(.horizontal, 36)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .background(Color(nsColor: Theme.canvas))
         }
-        .frame(maxWidth: 720, alignment: .leading)
-        .padding(.horizontal, 36)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .background(Color(nsColor: Theme.canvas))
     }
 }

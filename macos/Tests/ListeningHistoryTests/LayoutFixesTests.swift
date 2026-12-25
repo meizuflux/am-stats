@@ -253,13 +253,13 @@ final class LayoutFixesTests: XCTestCase {
         XCTAssertTrue(controller.selectDay("2024-03-15"))
         content.layoutSubtreeIfNeeded()
 
-        let titleLabel = try XCTUnwrap(label(in: controller.dayDetailView, containing: longTitle))
-        XCTAssertEqual(titleLabel.toolTip, longTitle)
-        let metaLabel = try XCTUnwrap(label(in: controller.dayDetailView, containing: longAlbum))
-        XCTAssertEqual(metaLabel.toolTip, metaLabel.stringValue)
-        XCTAssertTrue(metaLabel.stringValue.contains(longArtist))
-        let artistLabel = try XCTUnwrap(allSubviews(controller.dayDetailView).compactMap { $0 as? NSTextField }.first { $0.stringValue == longArtist })
-        XCTAssertEqual(artistLabel.toolTip, longArtist)
+        let detail = controller.dayDetailView
+        XCTAssertEqual(detail.displayedSongRows.first?.title, longTitle)
+        XCTAssertEqual(detail.displayedSongRows.first?.album, longAlbum)
+        XCTAssertEqual(detail.displayedSongRows.first?.artist, longArtist)
+        XCTAssertEqual(detail.displayedArtistRows.first?.name, longArtist)
+        XCTAssertEqual(detail.realizedSongCount, 1)
+        XCTAssertFalse(detail.subviews.first?.hasAmbiguousLayout ?? true)
     }
 
     // MARK: M3 - Accessibility roles, labels and values

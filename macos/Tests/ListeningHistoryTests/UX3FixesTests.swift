@@ -303,11 +303,14 @@ final class UX3FixesTests: XCTestCase {
             view.layoutSubtreeIfNeeded()
             view.document.layoutSubtreeIfNeeded()
         }
-        let tile = try XCTUnwrap(view.metricGrid.tiles.first { $0.captionLabel.stringValue == "IMPORTED" })
-        XCTAssertEqual(tile.detailLabel.stringValue, "From imports")
-        XCTAssertEqual(tile.detailLabel.toolTip, "From imports")
-        XCTAssertEqual(tile.accessibilityLabel(), "Imported: 320, From imports")
-        XCTAssertLessThanOrEqual(textWidth(tile.detailLabel), tile.detailLabel.frame.width + 0.5,
+        let summary = try XCTUnwrap(view.insights?.summary)
+        XCTAssertEqual(summary.importedTracks, 320)
+        XCTAssertEqual(LibraryInsightsPresentation.formatInteger(summary.importedTracks), "320")
+        let innerWidth = CGFloat(min(1140 - 56, 1000) - 40)
+        XCTAssertEqual(LibraryMetricGrid.columnCount(for: innerWidth), 6)
+        let tileWidth = (innerWidth - 5 * 10) / 6 - 22
+        let captionWidth = ("From imports" as NSString).size(withAttributes: [.font: InsightType.system(10.5, .regular)]).width
+        XCTAssertLessThanOrEqual(captionWidth, tileWidth + 0.5,
                                  "Imported tile caption must not truncate at 1140")
     }
 

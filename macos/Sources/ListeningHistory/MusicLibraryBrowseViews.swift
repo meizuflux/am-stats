@@ -356,7 +356,7 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
         didSet { if oldValue !== covers { refreshRootView() } }
     }
     override init(frame frameRect: NSRect) {
-        store = BrowseStore(matches: Item.matches, order: Item.order)
+        store = BrowseStore(matches: { Item.matches($0, $1) }, order: { Item.order($0, $1, sortIndex: $2) })
         super.init(frame: frameRect)
         wantsLayer = true
         setLayerBackground(Theme.canvas)

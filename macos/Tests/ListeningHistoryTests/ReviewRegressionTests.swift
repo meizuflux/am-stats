@@ -162,14 +162,14 @@ final class ReviewRegressionTests: XCTestCase {
         view.configure(summary: loading, canStepPrevious: false, canStepNext: false)
         view.layoutSubtreeIfNeeded()
         view.layoutSubtreeIfNeeded()
-        let fallbackRow = try XCTUnwrap(allSubviews(of: view).first {
-            $0.accessibilityRole() == .button && ($0.accessibilityLabel() ?? "").contains(",")
-        })
+        XCTAssertTrue(view.displayedSongRows.isEmpty)
+        XCTAssertFalse(view.displayedArtistRows.isEmpty)
         XCTAssertGreaterThan(
-            fallbackRow.bounds.width,
+            view.bounds.width,
             500,
-            "Loading/legacy states without songs should let the side column span the panel"
+            "Loading/legacy states without songs should keep the panel spanning full width"
         )
+        XCTAssertFalse(view.hasAmbiguousLayout)
 
         // Loaded archive: show-all expansion updates button title and preserves styled appearance.
         let archive = DayDetailArchive(days: [

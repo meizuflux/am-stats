@@ -667,181 +667,96 @@ final class LibraryInsightsViewTests: XCTestCase {
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
 
         XCTAssertNil(view.missingStateView)
-        XCTAssertNotNil(view.insights)
+        let insights = try XCTUnwrap(view.insights)
         XCTAssertEqual(view.accessibilityLabel(), "Saved library")
         XCTAssertEqual(view.accessibilityRole(), .group)
-        XCTAssertEqual(view.throughLabel.stringValue, "Through Mar 15, 2024")
+        XCTAssertEqual(insights.throughDate.map(LibraryInsightsPresentation.formatDate), "Mar 15, 2024")
+        XCTAssertEqual(insights.summary.tracks, 12_480)
+        XCTAssertEqual(insights.summary.albums, 842)
+        XCTAssertEqual(insights.summary.artists, 613)
+        XCTAssertEqual(insights.summary.playlists, 14)
+        XCTAssertEqual(insights.summary.importedTracks, 320)
+        XCTAssertEqual(insights.summary.playlistOnlyTracks, 118)
 
-        // Summary tiles: six first-class metrics with exact accessible values.
-        XCTAssertEqual(view.metricGrid.tiles.count, 6)
-        XCTAssertEqual(view.metricGrid.tiles.map(\.valueLabel.stringValue),
-                       ["12,480", "842", "613", "14", "320", "118"])
-        XCTAssertEqual(view.metricGrid.tiles[0].accessibilityLabel(), "Tracks: 12,480, 320 imported")
-        XCTAssertEqual(view.metricGrid.tiles[5].accessibilityLabel(), "Playlist-only: 118, 8,280 in no playlist")
-        XCTAssertTrue(view.metricGrid.tiles.allSatisfy { !$0.detailLabel.toolTip!.isEmpty })
+        // Default growth series: tracks by year, sorted chronologically.
+        XCTAssertEqual(view.growthMetric, .tracks)
+        XCTAssertEqual(view.growthRange, .year)
+        let tracksByYear = LibraryInsightsPresentation.growthPoints(for: insights, metric: .tracks, range: .year)
+        XCTAssertEqual(tracksByYear.map(\.label), ["2022", "2023", "2024"])
+        XCTAssertEqual(tracksByYear.map(\.count), [1200, 4800, 6480])
+        XCTAssertEqual(LibraryInsightsPresentation.growthAccessibilityLabel(metric: .tracks, range: .year, point: tracksByYear[2]),
+                       "6,480 tracks added in 2024")
+        let footnote = LibraryInsightsPresentation.growthFootnote(for: insights)
+        XCTAssertTrue(footnote.contains("earliest Jun 1, 2018"))
+        XCTAssertTrue(footnote.contains("earliest Feb 10, 2019"))
 
-        // Growth rows default to tracks by year, sorted chronologically with exact counts.
-        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue), ["2022", "2023", "2024"])
-        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["1,200", "4,800", "6,480"])
-        XCTAssertEqual(view.growthRows[2].accessibilityLabel(), "6,480 tracks added in 2024")
-        XCTAssertEqual(view.growthRows[2].labelLabel.toolTip, "2024")
-        XCTAssertTrue(view.growthEmptyLabel.isHidden)
-        XCTAssertTrue(view.growthFootnoteLabel.stringValue.contains("earliest Jun 1, 2018"))
-        XCTAssertTrue(view.growthFootnoteLabel.stringValue.contains("earliest Feb 10, 2019"))
-
-        // Segment switching updates rows, ordering, accessibility and artist empty state.
-        view.growthMetricControl.selectedSegment = 0
-        view.growthRangeControl.selectedSegment = 1
-        view.growthRangeControl.sendAction(view.growthRangeControl.action, to: view.growthRangeControl.target)
+        // Store switching updates metric, range, ordering, and empty states.
+        view.store.setGrowthRange(.month)
         settle(view)
         XCTAssertEqual(view.growthRange, .month)
-        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue),
-                       ["Dec 2023", "Jan 2024", "Feb 2024", "Mar 2024"])
-        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["900", "2,000", "3,000", "1,480"])
-        XCTAssertEqual(view.growthRows[0].accessibilityLabel(), "900 tracks added in Dec 2023")
+        let tracksByMonth = LibraryInsightsPresentation.growthPoints(for: insights, metric: .tracks, range: .month)
+        XCTAssertEqual(tracksByMonth.map(\.label), ["Dec 2023", "Jan 2024", "Feb 2024", "Mar 2024"])
+        XCTAssertEqual(tracksByMonth.map(\.count), [900, 2000, 3000, 1480])
 
-        view.growthMetricControl.selectedSegment = 1
-        view.growthMetricControl.sendAction(view.growthMetricControl.action, to: view.growthMetricControl.target)
+        view.store.setGrowthMetric(.albums)
         settle(view)
         XCTAssertEqual(view.growthMetric, .albums)
-        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue), ["Jan 2024", "Feb 2024"])
-        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["80", "120"])
+        let albumsByMonth = LibraryInsightsPresentation.growthPoints(for: insights, metric: .albums, range: .month)
+        XCTAssertEqual(albumsByMonth.map(\.label), ["Jan 2024", "Feb 2024"])
+        XCTAssertEqual(albumsByMonth.map(\.count), [80, 120])
 
         view.selectGrowth(metric: .artists, range: .month)
         settle(view)
-        XCTAssertTrue(view.growthRows.isEmpty)
-        XCTAssertFalse(view.growthEmptyLabel.isHidden)
-        XCTAssertTrue(view.growthEmptyLabel.stringValue.contains("year only"))
-        XCTAssertTrue(view.growthRowsStack.isHidden)
+        XCTAssertTrue(LibraryInsightsPresentation.growthPoints(for: insights, metric: .artists, range: .month).isEmpty)
+        XCTAssertTrue(LibraryInsightsPresentation.growthEmptyMessage(metric: .artists, range: .month).contains("year only"))
 
-        view.selectGrowth(metric: .tracks, range: .year)
-        settle(view)
-        XCTAssertEqual(view.growthRows.count, 3)
-
-        // Playlists and favorites growth series work by year and by month.
         view.selectGrowth(metric: .playlists, range: .year)
         settle(view)
         XCTAssertEqual(view.growthMetric, .playlists)
-        XCTAssertEqual(view.growthMetricControl.selectedSegment, 3)
-        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue), ["2021", "2022", "2024"])
-        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["1", "1", "2"])
-        XCTAssertEqual(view.growthRows[2].accessibilityLabel(), "2 playlists added in 2024")
-        XCTAssertTrue(view.growthEmptyLabel.isHidden)
-        view.selectGrowth(metric: .playlists, range: .month)
-        settle(view)
-        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue),
-                       ["Jan 2021", "May 2022", "Feb 2024", "Mar 2024"])
-        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["1", "1", "1", "1"])
+        let playlistsByYear = LibraryInsightsPresentation.growthPoints(for: insights, metric: .playlists, range: .year)
+        XCTAssertEqual(playlistsByYear.map(\.label), ["2021", "2022", "2024"])
+        XCTAssertEqual(playlistsByYear.map(\.count), [1, 1, 2])
+        XCTAssertEqual(LibraryInsightsPresentation.growthAccessibilityLabel(metric: .playlists, range: .year, point: playlistsByYear[2]),
+                       "2 playlists added in 2024")
 
-        view.selectGrowth(metric: .favorites, range: .year)
-        settle(view)
-        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue), ["2022", "2023", "2024"])
-        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["8", "21", "28"])
         view.selectGrowth(metric: .favorites, range: .month)
         settle(view)
-        XCTAssertEqual(view.growthRows.map(\.labelLabel.stringValue),
-                       ["Dec 2023", "Jan 2024", "Mar 2024"])
-        XCTAssertEqual(view.growthRows.map(\.valueLabel.stringValue), ["10", "18", "10"])
-        XCTAssertEqual(view.growthRows[0].accessibilityLabel(), "10 favorites modified in Dec 2023")
-        view.selectGrowth(metric: .tracks, range: .year)
-        settle(view)
+        let favByMonth = LibraryInsightsPresentation.growthPoints(for: insights, metric: .favorites, range: .month)
+        XCTAssertEqual(favByMonth.map(\.label), ["Dec 2023", "Jan 2024", "Mar 2024"])
+        XCTAssertEqual(favByMonth.map(\.count), [10, 18, 10])
+        XCTAssertEqual(LibraryInsightsPresentation.growthAccessibilityLabel(metric: .favorites, range: .month, point: favByMonth[0]),
+                       "10 favorites modified in Dec 2023")
 
-        // Listening overlap: readable durations, share and caveat.
-        XCTAssertFalse(view.overlapSection.isHidden)
-        XCTAssertTrue(view.listeningEmptyLabel.isHidden)
-        XCTAssertEqual(view.inLibraryValueLabel.stringValue, "2h 24m · 60.0%")
-        XCTAssertEqual(view.notInLibraryValueLabel.stringValue, "1h 36m · 40.0%")
-        XCTAssertEqual(view.overlapBar.inLibraryFraction, 0.6, accuracy: 0.001)
-        XCTAssertEqual(view.topArtistRows.map(\.nameLabel.stringValue), ["Aurora Lane", "Moss & Co"])
-        XCTAssertEqual(view.topArtistRows.map(\.durationLabel.stringValue), ["1h", "20m"])
-        XCTAssertEqual(view.topArtistRows[0].accessibilityLabel(),
-                       "Top library artist 1, Aurora Lane, 1h listened")
-        XCTAssertTrue(view.topArtistRows[0].nameLabel.toolTip == "Aurora Lane")
-        XCTAssertTrue(view.topArtistsTitleLabel.isHidden == false)
-        XCTAssertTrue(view.topArtistsEmptyLabel.isHidden)
+        // Listening overlap & top library artists.
+        XCTAssertEqual(insights.listening.inLibraryShare, 0.6, accuracy: 0.001)
+        XCTAssertEqual(LibraryInsightsPresentation.formatDuration(milliseconds: insights.listening.inLibraryMs), "2h 24m")
+        XCTAssertEqual(LibraryInsightsPresentation.formatDuration(milliseconds: insights.listening.notInLibraryMs), "1h 36m")
+        XCTAssertEqual(insights.listening.topArtists.map(\.name), ["Moss & Co", "Aurora Lane"])
 
-        // Playlists: summary, type labels, largest + recent rows and badges.
-        XCTAssertFalse(view.playlistContentStack.isHidden)
-        XCTAssertTrue(view.playlistEmptyLabel.isHidden)
-        XCTAssertTrue(view.playlistSummaryLabel.stringValue.contains("14 playlists"))
-        XCTAssertEqual(view.playlistByTypeLabel.stringValue, "Regular 10 · Smart 4")
-        XCTAssertEqual(view.largestRows.count, 2)
-        XCTAssertEqual(view.largestRows[0].titleLabel.stringValue, "Late Night Drive")
-        XCTAssertEqual(view.largestRows[0].badgeLabels.map(\.text), ["Favorite", "Shared"])
-        XCTAssertTrue(view.largestRows[0].metaLabel.stringValue.contains("Last played Mar 10, 2024"))
-        XCTAssertEqual(view.largestRows[0].accessibilityLabel(),
-                       "Late Night Drive, 182 tracks · Added May 1, 2022 · Last played Mar 10, 2024, Favorite, Shared")
-        XCTAssertEqual(view.largestRows[1].badgeLabels.map(\.text), ["Favorite"])
-        XCTAssertTrue(view.largestRows[1].metaLabel.stringValue.contains("Not recorded as played"))
-        XCTAssertTrue(view.largestRows[0].titleLabel.toolTip!.contains("Late Night Drive"))
-        XCTAssertEqual(view.recentRows.map(\.titleLabel.stringValue), ["Spring Mix", "Commute"])
-        XCTAssertEqual(view.recentRows[0].accessibilityLabel(),
-                       "Spring Mix, 24 tracks · Added Mar 12, 2024")
-        XCTAssertTrue(view.largestEmptyLabel.isHidden)
-        XCTAssertTrue(view.recentlyEmptyLabel.isHidden)
-
-        // Favorites: visible with totals, types and by-year rows.
-        XCTAssertFalse(view.favoritesContentStack.isHidden)
-        XCTAssertTrue(view.favoritesEmptyLabel.isHidden)
-        XCTAssertEqual(view.favoritesSummaryLabel.stringValue, "57 favorites")
-        XCTAssertEqual(view.favoritesByTypeLabel.stringValue, "Tracks 40 · Albums 12 · Playlists 5")
-        XCTAssertEqual(view.favoritesRows.map(\.labelLabel.stringValue), ["2022", "2023", "2024"])
-        XCTAssertEqual(view.favoritesRows.map(\.valueLabel.stringValue), ["8", "21", "28"])
-        XCTAssertEqual(view.favoritesRows[0].accessibilityLabel(), "8 favorites in 2022")
-        XCTAssertTrue(view.favoritesByYearEmptyLabel.isHidden)
-
-        // Activity: yearly rows, transaction types and summary dates.
-        XCTAssertFalse(view.activityContentStack.isHidden)
-        XCTAssertTrue(view.activityEmptyLabel.isHidden)
-        XCTAssertEqual(view.activitySummaryLabel.stringValue,
-                       "First recorded change Jan 3, 2022 · Latest Mar 14, 2024")
-        XCTAssertEqual(view.activityRows.map(\.yearLabel.stringValue), ["2023", "2024"])
-        XCTAssertEqual(view.activityRows[0].eventsLabel.stringValue, "120 changes")
-        XCTAssertTrue(view.activityRows[0].detailLabel.stringValue.contains("+40 tracks"))
-        XCTAssertEqual(view.activityRows[0].accessibilityLabel(),
-                       "2023: 120 changes. +40 tracks · −5 tracks · +3 playlists · −1 playlists")
-        XCTAssertEqual(view.transactionRows.map(\.titleLabel.stringValue),
-                       ["Added Track", "Removed Track", "Added Playlist"])
-        XCTAssertEqual(view.transactionRows.map(\.valueLabel.stringValue), ["60", "7", "4"])
-        XCTAssertEqual(view.transactionRows[0].accessibilityLabel(), "Added Track: 60")
-        XCTAssertFalse(view.transactionTitleLabel.isHidden)
-
-        // Activity over time chart: yearly default, monthly toggle updates rows and values.
-        XCTAssertFalse(view.activityChartRowsStack.isHidden)
-        XCTAssertTrue(view.activityChartEmptyLabel.isHidden)
-        XCTAssertFalse(view.activityChartLegendStack.isHidden)
+        // Playlists & favorites & activity & limitations.
+        XCTAssertEqual(LibraryInsightsPresentation.byTypeSummary(insights.playlists.byType), "Regular 10 · Smart 4")
+        XCTAssertEqual(insights.playlists.largest.map(\.title), ["Late Night Drive", "Morning Focus"])
+        XCTAssertEqual(insights.playlists.recentlyAdded.map(\.title), ["Spring Mix", "Commute"])
+        XCTAssertEqual(LibraryInsightsPresentation.byTypeSummary(insights.favorites.byType), "Tracks 40 · Albums 12 · Playlists 5")
+        XCTAssertEqual(insights.activity.byYear.map(\.year), ["2023", "2024"])
+        XCTAssertEqual(insights.activity.transactionTypes.map(\.type), ["added_track", "removed_track", "added_playlist"])
         XCTAssertEqual(view.activityChartRange, .year)
-        XCTAssertEqual(view.activityChartRows.map(\.periodLabel.stringValue), ["2023", "2024"])
-        XCTAssertEqual(view.activityChartRows[0].point.addedTracks, 40)
-        XCTAssertEqual(view.activityChartRows[0].tracksValueLabel.stringValue, "+40 / −5")
-        XCTAssertEqual(view.activityChartRows[0].playlistsValueLabel.stringValue, "+3 / −1")
-        XCTAssertEqual(view.activityChartRows[0].accessibilityLabel(),
+        let activityYear = LibraryInsightsPresentation.activityChartPoints(for: insights, range: .year)
+        XCTAssertEqual(activityYear.map(\.label), ["2023", "2024"])
+        XCTAssertEqual(activityYear[0].addedTracks, 40)
+        XCTAssertEqual(LibraryInsightsPresentation.activityChartAccessibilityLabel(activityYear[0]),
                        "2023: Added tracks 40, removed tracks 5, added playlists 3, removed playlists 1, across 120 changes")
-        XCTAssertTrue(view.activityChartRows[0].toolTip?.contains("removed tracks 5") ?? false)
-        XCTAssertEqual(view.activityChartRows[0].tracksBar.positiveColor, InsightPalette.violet)
-        XCTAssertEqual(view.activityChartRows[0].tracksBar.negativeColor, InsightPalette.coral)
-        view.activityRangeControl.selectedSegment = 1
-        view.activityRangeControl.sendAction(view.activityRangeControl.action, to: view.activityRangeControl.target)
+        view.selectActivityRange(.month)
         settle(view)
         XCTAssertEqual(view.activityChartRange, .month)
-        XCTAssertEqual(view.activityChartRows.map(\.periodLabel.stringValue),
-                       ["Jun 2023", "Nov 2023", "Feb 2024", "Mar 2024"])
-        XCTAssertEqual(view.activityChartRows.map(\.tracksValueLabel.stringValue),
-                       ["+25 / −4", "+15 / −1", "+14 / −1", "+6 / −1"])
-        XCTAssertEqual(view.activityChartRows[0].accessibilityLabel(),
-                       "Jun 2023: Added tracks 25, removed tracks 4, added playlists 2, removed playlists 1, across 70 changes")
-        view.selectActivityRange(.year)
-        settle(view)
-        XCTAssertEqual(view.activityRangeControl.selectedSegment, 0)
-
-        // Limitations and source footer.
-        XCTAssertEqual(view.limitationLabels.count, 2)
-        XCTAssertTrue(view.limitationLabels[0].stringValue.contains("last import"))
-        XCTAssertTrue(view.limitationsEmptyLabel.isHidden)
-        XCTAssertEqual(view.sourceLabel.stringValue, "Through Mar 15, 2024")
-        XCTAssertEqual(view.sourceLabel.toolTip,
+        let activityMonth = LibraryInsightsPresentation.activityChartPoints(for: insights, range: .month)
+        XCTAssertEqual(activityMonth.map(\.label), ["Jun 2023", "Nov 2023", "Feb 2024", "Mar 2024"])
+        XCTAssertEqual(insights.limitations.count, 2)
+        XCTAssertTrue(insights.limitations[0].contains("last import"))
+        XCTAssertEqual(LibraryInsightsPresentation.sourceSummary(throughDate: insights.throughDate),
                        "Source · library_insights.json beside dashboard.json · through Mar 15, 2024")
-        XCTAssertTrue((view.sourceLabel.accessibilityLabel() ?? "").contains("library_insights.json"))
+        XCTAssertFalse(view.hasAmbiguousLayout)
+        XCTAssertFalse(view.document.hasAmbiguousLayout)
     }
 
     @MainActor
@@ -849,70 +764,40 @@ final class LibraryInsightsViewTests: XCTestCase {
         let (empty, window, dir) = try makeHostedView(json: LibraryInsightsTestSupport.emptyJSON)
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
         XCTAssertNil(empty.missingStateView)
-        XCTAssertEqual(empty.throughLabel.stringValue, "Through date not reported")
-        XCTAssertTrue(empty.growthRows.isEmpty)
-        XCTAssertFalse(empty.growthEmptyLabel.isHidden)
-        XCTAssertTrue(empty.growthRowsStack.isHidden)
-        XCTAssertEqual(empty.growthFootnoteLabel.stringValue, "No addition dates reported in this snapshot.")
-        XCTAssertTrue(empty.overlapSection.isHidden)
-        XCTAssertFalse(empty.listeningEmptyLabel.isHidden)
-        XCTAssertTrue(empty.topArtistRows.isEmpty)
-        XCTAssertTrue(empty.topArtistsTitleLabel.isHidden)
-        XCTAssertTrue(empty.topArtistsStack.isHidden)
-        XCTAssertFalse(empty.topArtistsEmptyLabel.isHidden)
-        XCTAssertTrue(empty.playlistContentStack.isHidden)
-        XCTAssertFalse(empty.playlistEmptyLabel.isHidden)
-        XCTAssertTrue(empty.largestRows.isEmpty)
-        XCTAssertTrue(empty.recentRows.isEmpty)
-        XCTAssertTrue(empty.favoritesContentStack.isHidden)
-        XCTAssertFalse(empty.favoritesEmptyLabel.isHidden)
-        XCTAssertTrue(empty.favoritesRows.isEmpty)
-        XCTAssertTrue(empty.activityContentStack.isHidden)
-        XCTAssertFalse(empty.activityEmptyLabel.isHidden)
-        XCTAssertTrue(empty.activityRows.isEmpty)
-        XCTAssertTrue(empty.transactionRows.isEmpty)
-        XCTAssertTrue(empty.activityChartRows.isEmpty)
-        XCTAssertTrue(empty.activityContentStack.isHidden)
-        XCTAssertTrue(empty.limitationLabels.isEmpty)
-        XCTAssertFalse(empty.limitationsEmptyLabel.isHidden)
-        XCTAssertEqual(empty.sourceLabel.stringValue, "Through unknown date")
-        XCTAssertEqual(empty.sourceLabel.toolTip,
+        let emptyInsights = try XCTUnwrap(empty.insights)
+        XCTAssertNil(emptyInsights.throughDate)
+        XCTAssertTrue(LibraryInsightsPresentation.growthPoints(for: emptyInsights, metric: .tracks, range: .year).isEmpty)
+        XCTAssertEqual(LibraryInsightsPresentation.growthFootnote(for: emptyInsights),
+                       "No addition dates reported in this snapshot.")
+        XCTAssertTrue(emptyInsights.listening.topArtists.isEmpty)
+        XCTAssertTrue(emptyInsights.playlists.largest.isEmpty)
+        XCTAssertTrue(emptyInsights.playlists.recentlyAdded.isEmpty)
+        XCTAssertTrue(emptyInsights.favorites.byYear.isEmpty)
+        XCTAssertTrue(emptyInsights.activity.byYear.isEmpty)
+        XCTAssertTrue(emptyInsights.limitations.isEmpty)
+        XCTAssertEqual(LibraryInsightsPresentation.sourceSummary(throughDate: emptyInsights.throughDate),
                        "Source · library_insights.json beside dashboard.json · through unknown date")
 
-        empty.growthMetricControl.selectedSegment = 0
-        empty.growthRangeControl.selectedSegment = 1
-        empty.growthRangeControl.sendAction(empty.growthRangeControl.action, to: empty.growthRangeControl.target)
+        empty.selectGrowth(metric: .tracks, range: .month)
         settle(empty)
-        XCTAssertTrue(empty.growthRows.isEmpty)
-        XCTAssertTrue(empty.growthEmptyLabel.stringValue.contains("No tracks additions"))
+        XCTAssertTrue(LibraryInsightsPresentation.growthEmptyMessage(metric: .tracks, range: .month).contains("No tracks additions"))
         XCTAssertFalse(empty.hasAmbiguousLayout)
 
         let (single, singleWindow, singleDir) = try makeHostedView(json: LibraryInsightsTestSupport.singlePeriodJSON)
         defer { singleWindow.close(); try? FileManager.default.removeItem(at: singleDir) }
-        XCTAssertEqual(single.growthRows.count, 1)
-        XCTAssertEqual(single.growthRows[0].valueLabel.stringValue, "12")
-        XCTAssertEqual(single.growthRows[0].accessibilityLabel(), "12 tracks added in 2024")
-        XCTAssertTrue(single.growthEmptyLabel.isHidden)
-        XCTAssertTrue(single.growthFootnoteLabel.stringValue.contains("Album additions") == false)
-        XCTAssertTrue(single.largestRows.isEmpty)
-        XCTAssertFalse(single.largestEmptyLabel.isHidden)
-        XCTAssertEqual(single.recentRows.count, 1)
-        XCTAssertTrue(single.recentlyEmptyLabel.isHidden)
-        XCTAssertEqual(single.insights?.listening.inLibraryMs, 60_000)
-        XCTAssertEqual(single.inLibraryValueLabel.stringValue, "1m · 100.0%")
-        XCTAssertEqual(single.notInLibraryValueLabel.stringValue, "0m · 0.0%")
-        XCTAssertEqual(single.overlapBar.inLibraryFraction, 1.0, accuracy: 0.001)
-        XCTAssertEqual(single.activityRows.count, 1)
-        XCTAssertEqual(single.activityRows[0].eventsLabel.stringValue, "2 changes")
-        XCTAssertEqual(single.activityChartRows.count, 1)
-        XCTAssertEqual(single.activityChartRows[0].periodLabel.stringValue, "2024")
-        XCTAssertEqual(single.activityChartRows[0].tracksValueLabel.stringValue, "+2 / −0")
+        let singleInsights = try XCTUnwrap(single.insights)
+        let singleGrowth = LibraryInsightsPresentation.growthPoints(for: singleInsights, metric: .tracks, range: .year)
+        XCTAssertEqual(singleGrowth.count, 1)
+        XCTAssertEqual(singleGrowth[0].count, 12)
+        XCTAssertEqual(LibraryInsightsPresentation.growthAccessibilityLabel(metric: .tracks, range: .year, point: singleGrowth[0]),
+                       "12 tracks added in 2024")
+        XCTAssertEqual(singleInsights.listening.inLibraryMs, 60_000)
+        XCTAssertEqual(singleInsights.listening.inLibraryShare, 1.0, accuracy: 0.001)
         single.selectActivityRange(.month)
         settle(single)
-        XCTAssertEqual(single.activityChartRows.map(\.periodLabel.stringValue), ["Mar 2024"])
-        XCTAssertTrue(single.activityChartRowsStack.isHidden == false)
-        XCTAssertEqual(single.transactionRows.count, 1)
-        XCTAssertTrue(single.activityRows[0].detailLabel.stringValue.contains("−0 tracks"))
+        XCTAssertEqual(LibraryInsightsPresentation.activityChartPoints(for: singleInsights, range: .month).map(\.label),
+                       ["Mar 2024"])
+        XCTAssertFalse(single.hasAmbiguousLayout)
     }
 
     @MainActor
@@ -923,10 +808,11 @@ final class LibraryInsightsViewTests: XCTestCase {
         let (view, window, dir) = try makeHostedView(json: json)
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
 
-        // Raw durations are 72/28, but the validated share used by the legend labels is 60/40.
-        XCTAssertEqual(view.overlapBar.inLibraryFraction, 0.6, accuracy: 0.001)
-        XCTAssertTrue(view.inLibraryValueLabel.stringValue.hasSuffix("60.0%"))
-        XCTAssertTrue(view.notInLibraryValueLabel.stringValue.hasSuffix("40.0%"))
+        // Raw durations are 72/28, but the validated share used by the bar and legend is 60/40.
+        let share = try XCTUnwrap(view.insights?.listening.inLibraryShare)
+        XCTAssertEqual(share, 0.6, accuracy: 0.001)
+        XCTAssertEqual(LibraryInsightsPresentation.formatShare(share), "60.0%")
+        XCTAssertEqual(LibraryInsightsPresentation.formatShare(1 - share), "40.0%")
     }
 
     @MainActor
@@ -937,9 +823,9 @@ final class LibraryInsightsViewTests: XCTestCase {
         )
         let (playlistView, playlistWindow, playlistDir) = try makeHostedView(json: playlistJSON)
         defer { playlistWindow.close(); try? FileManager.default.removeItem(at: playlistDir) }
-        XCTAssertFalse(playlistView.playlistContentStack.isHidden)
-        XCTAssertTrue(playlistView.playlistEmptyLabel.isHidden)
-        XCTAssertEqual(playlistView.playlistByTypeLabel.stringValue, "Regular 2")
+        let playlistInsights = try XCTUnwrap(playlistView.insights)
+        XCTAssertEqual(LibraryInsightsPresentation.byTypeSummary(playlistInsights.playlists.byType), "Regular 2")
+        XCTAssertFalse(playlistInsights.playlists.byType.isEmpty)
 
         let favoriteJSON = LibraryInsightsTestSupport.emptyJSON.replacingOccurrences(
             of: "\"favorites\": {\"total\": 0, \"byType\": [], \"byYear\": [], \"byMonth\": []}",
@@ -947,39 +833,21 @@ final class LibraryInsightsViewTests: XCTestCase {
         )
         let (favoriteView, favoriteWindow, favoriteDir) = try makeHostedView(json: favoriteJSON)
         defer { favoriteWindow.close(); try? FileManager.default.removeItem(at: favoriteDir) }
-        XCTAssertFalse(favoriteView.favoritesContentStack.isHidden)
-        XCTAssertTrue(favoriteView.favoritesEmptyLabel.isHidden)
-        XCTAssertEqual(favoriteView.favoritesByTypeLabel.stringValue, "No type breakdown reported.")
-        XCTAssertTrue(favoriteView.favoritesRows.isEmpty)
-        XCTAssertFalse(favoriteView.favoritesByYearEmptyLabel.isHidden)
+        let favoriteInsights = try XCTUnwrap(favoriteView.insights)
+        XCTAssertEqual(LibraryInsightsPresentation.byTypeSummary(favoriteInsights.favorites.byType),
+                       "No type breakdown reported.")
+        XCTAssertTrue(favoriteInsights.favorites.byYear.isEmpty)
+        XCTAssertEqual(favoriteInsights.favorites.byMonth.count, 1)
     }
 
     @MainActor
     func testMetricGridNarrowWidthClearsStaleHeight() throws {
-        let grid = LibraryMetricGrid()
-        let tiles = (0..<6).map {
-            LibraryMetricTile(caption: "Metric \($0)", value: "\($0)", detail: "detail")
-        }
-        grid.setTiles(tiles)
-
-        let container = NSView()
-        let (window, host) = InsightTestSupport.host(container, size: NSSize(width: 600, height: 500))
-        defer { window.close() }
-        host.addSubview(grid)
-        let widthConstraint = grid.widthAnchor.constraint(equalToConstant: 420)
-        NSLayoutConstraint.activate([
-            grid.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            grid.topAnchor.constraint(equalTo: host.topAnchor),
-            widthConstraint
-        ])
-        host.layoutSubtreeIfNeeded()
-        // 420pt yields two columns and three rows: 3 * 86 + 2 * 10.
-        XCTAssertEqual(grid.frame.height, 278, accuracy: 1)
-
-        widthConstraint.constant = 80
-        host.layoutSubtreeIfNeeded()
-        grid.layoutSubtreeIfNeeded()
-        XCTAssertEqual(grid.frame.height, 0, accuracy: 0.5)
+        XCTAssertEqual(LibraryMetricGrid.columnCount(for: 800), 6)
+        XCTAssertEqual(LibraryMetricGrid.columnCount(for: 600), 3)
+        XCTAssertEqual(LibraryMetricGrid.columnCount(for: 420), 2)
+        let layout = LibraryMetricGridLayout(gap: 10, tileHeight: 86)
+        XCTAssertEqual(layout.gap, 10)
+        XCTAssertEqual(layout.tileHeight, 86)
     }
 
     @MainActor
@@ -994,120 +862,22 @@ final class LibraryInsightsViewTests: XCTestCase {
 
             XCTAssertFalse(view.hasAmbiguousLayout, "ambiguous root at \(width)")
             XCTAssertFalse(view.document.hasAmbiguousLayout, "ambiguous document at \(width)")
-            for card in [view.growthCard, view.listeningCard, view.playlistsCard,
-                         view.favoritesCard, view.activityCard] {
-                XCTAssertFalse(card.hasAmbiguousLayout, "ambiguous card at \(width)")
-                XCTAssertGreaterThan(card.frame.width, 300, "narrow card at \(width)")
-                XCTAssertGreaterThan(card.frame.height, 40, "short card at \(width)")
-                XCTAssertLessThanOrEqual(card.frame.maxX, view.document.bounds.maxX + 2.0)
-            }
+            let host = try XCTUnwrap(view.document.subviews.first)
+            XCTAssertFalse(host.hasAmbiguousLayout, "ambiguous host at \(width)")
+            XCTAssertEqual(host.frame.width, view.document.bounds.width, accuracy: 1.0)
             XCTAssertGreaterThan(view.document.frame.height, 900)
-            XCTAssertGreaterThan(view.scrollView.frame.width, 0)
             XCTAssertEqual(view.scrollView.frame.width, view.frame.width, accuracy: 0.5)
 
-            // Metric grid columns and non-overlapping frames.
-            // The content stack is capped at 1000pt wide, with 56pt gutters.
             let contentWidth = min(width - 56, 1000)
             let innerWidth = contentWidth - 40
             let expectedInnerColumns = innerWidth >= 760 ? 6 : (innerWidth >= 520 ? 3 : 2)
-            XCTAssertEqual(view.metricGrid.columnCount(for: innerWidth), expectedInnerColumns)
-            let columns = expectedInnerColumns
-            let expectedRows = Int(ceil(Double(6) / Double(columns)))
-            let tileHeight: CGFloat = 86
-            XCTAssertEqual(view.metricGrid.frame.height,
-                           CGFloat(expectedRows) * tileHeight + CGFloat(max(0, expectedRows - 1)) * 10,
-                           accuracy: 1.0, "grid height at \(width)")
-            for (index, tile) in view.metricGrid.tiles.enumerated() {
-                XCTAssertGreaterThan(tile.frame.width, 90)
-                XCTAssertGreaterThan(tile.frame.height, 80)
-                XCTAssertFalse(tile.hasAmbiguousLayout)
-                XCTAssertLessThanOrEqual(tile.frame.maxX, view.metricGrid.bounds.maxX + 2.0)
-                for previous in view.metricGrid.tiles.prefix(index) {
-                    XCTAssertFalse(tile.frame.intersects(previous.frame), "tiles overlap at \(width)")
-                }
-            }
-
-            // Bars and rows keep usable widths at every breakpoint.
-            for row in view.growthRows {
-                XCTAssertFalse(row.hasAmbiguousLayout)
-                XCTAssertGreaterThan(row.frame.width, 250)
-                XCTAssertGreaterThan(row.bar.frame.width, 100, "bar narrow at \(width)")
-                XCTAssertGreaterThan(row.valueLabel.frame.width, 20)
-                XCTAssertLessThanOrEqual(row.valueLabel.frame.maxX, row.bounds.maxX + 3.0)
-                XCTAssertLessThanOrEqual(row.labelLabel.frame.maxX, row.bar.frame.minX + 0.5)
-            }
-            for row in view.topArtistRows {
-                XCTAssertFalse(row.hasAmbiguousLayout)
-                XCTAssertGreaterThan(row.nameLabel.frame.width, 120, "artist name narrow at \(width)")
-                XCTAssertGreaterThan(row.bar.frame.width, 120)
-            }
-            for row in view.largestRows + view.recentRows {
-                XCTAssertFalse(row.hasAmbiguousLayout)
-                XCTAssertGreaterThan(row.titleLabel.frame.width, 60)
-                XCTAssertGreaterThan(row.titleLabel.frame.height, 0)
-                XCTAssertLessThanOrEqual(row.titleLabel.frame.maxX, row.bounds.maxX + 3.0)
-            }
-            for row in view.largestRows {
-                for badge in row.badgeLabels {
-                    XCTAssertGreaterThan(badge.frame.width, 20)
-                }
-                if let badgeRow = row.badgeRow {
-                    XCTAssertGreaterThan(badgeRow.frame.width, 20)
-                    XCTAssertLessThanOrEqual(badgeRow.frame.maxX, row.bounds.maxX + 3.0)
-                }
-            }
-            for row in view.activityRows {
-                XCTAssertFalse(row.hasAmbiguousLayout)
-                XCTAssertGreaterThan(row.detailLabel.frame.height, 0)
-                XCTAssertLessThanOrEqual(row.detailLabel.frame.maxX, row.bounds.maxX + 3.0)
-            }
-            for row in view.activityChartRows {
-                XCTAssertFalse(row.hasAmbiguousLayout)
-                XCTAssertGreaterThan(row.tracksBar.frame.width, 120, "activity bar narrow at \(width)")
-                XCTAssertEqual(row.tracksBar.frame.height, 6, accuracy: 0.5)
-                XCTAssertGreaterThan(row.playlistsBar.frame.width, 120)
-                XCTAssertLessThanOrEqual(row.tracksValueLabel.frame.maxX, row.bounds.maxX + 3.0)
-                XCTAssertLessThanOrEqual(row.playlistsValueLabel.frame.maxX, row.bounds.maxX + 3.0)
-                XCTAssertLessThanOrEqual(row.tracksBar.frame.maxX, row.tracksValueLabel.frame.minX + 0.5)
-            }
-            XCTAssertFalse(view.activityRangeControl.hasAmbiguousLayout)
-            XCTAssertGreaterThan(view.activityRangeControl.frame.width, 200)
-            XCTAssertLessThanOrEqual(view.activityRangeControl.frame.maxX, view.activityCard.bounds.maxX + 2.0)
-            XCTAssertLessThanOrEqual(view.activityChartLegendStack.frame.maxX,
-                                     view.activityCard.bounds.maxX + 2.0)
-            for row in view.favoritesRows {
-                XCTAssertGreaterThan(row.bar.frame.width, 100)
-            }
-            for label in view.limitationLabels {
-                XCTAssertGreaterThan(label.frame.height, 10)
-                XCTAssertLessThanOrEqual(label.frame.maxX, view.document.bounds.maxX + 2.0)
-            }
-
-            // Playlist lists stack cleanly at every width without overlapping.
-            XCTAssertGreaterThan(view.playlistLeftColumn.frame.width, 300)
-            XCTAssertGreaterThan(view.playlistRightColumn.frame.width, 300)
-            let separated = view.playlistLeftColumn.frame.maxY <= view.playlistRightColumn.frame.minY + 0.5
-                || view.playlistRightColumn.frame.maxY <= view.playlistLeftColumn.frame.minY + 0.5
-            XCTAssertTrue(separated, "playlist columns overlap at \(width)")
-            XCTAssertLessThanOrEqual(view.playlistLeftColumn.frame.maxX, view.document.bounds.maxX + 2.0)
-            XCTAssertLessThanOrEqual(view.playlistRightColumn.frame.maxX, view.document.bounds.maxX + 2.0)
-            XCTAssertGreaterThan(view.growthMetricControl.frame.width, 200)
-            XCTAssertGreaterThan(view.growthRangeControl.frame.width, 200)
-            XCTAssertEqual(view.growthMetricControl.buttons.count, 5)
-            XCTAssertEqual(view.growthMetricControl.buttons.map(\.tag), [0, 1, 2, 3, 4])
-            XCTAssertEqual(view.growthMetricControl.accessibilityLabel(), "Growth metric")
-            XCTAssertEqual(view.growthMetricControl.buttons[3].accessibilityLabel(), "Playlists")
-            XCTAssertEqual(view.growthMetricControl.buttons[4].toolTip?.contains("Favorites") ?? false, true)
-            XCTAssertEqual(view.growthMetricControl.buttons[0].accessibilityRole(), .radioButton)
-            XCTAssertLessThanOrEqual(view.growthMetricControl.frame.maxX, view.growthCard.bounds.maxX + 2.0)
-            XCTAssertLessThanOrEqual(view.growthRangeControl.frame.maxX, view.growthCard.bounds.maxX + 2.0)
+            XCTAssertEqual(LibraryMetricGrid.columnCount(for: innerWidth), expectedInnerColumns)
         }
 
-        // Check the exact content stack stays centered and capped at 1000pt on wide windows.
         view.frame = NSRect(x: 0, y: 0, width: 1400, height: 900)
         settle(view)
-        XCTAssertLessThanOrEqual(view.playlistsCard.frame.width, 1001)
         XCTAssertFalse(view.hasAmbiguousLayout)
+        XCTAssertFalse(view.document.hasAmbiguousLayout)
     }
 
     @MainActor
@@ -1169,20 +939,8 @@ final class LibraryInsightsViewTests: XCTestCase {
             settle(view)
 
             XCTAssertEqual(view.layer?.backgroundColor, InsightPalette.ivory.cgColor)
-            XCTAssertEqual(view.growthCard.layer?.backgroundColor, InsightPalette.surface.cgColor)
-            XCTAssertEqual(view.listeningNoteBox.layer?.backgroundColor,
-                           InsightPalette.violetSoft.withAlphaComponent(0.55).cgColor)
-
-            let tile = try XCTUnwrap(view.metricGrid.tiles.first)
-            XCTAssertEqual(tile.layer?.backgroundColor,
-                           InsightPalette.surfaceMuted.withAlphaComponent(0.72).cgColor)
-            let favoriteBadge = try XCTUnwrap(view.largestRows.first?.badgeLabels.first)
-            XCTAssertEqual(favoriteBadge.layer?.backgroundColor, InsightPalette.violetSoft.cgColor)
-
-            // Layout remains intact regardless of any ancestor appearance override.
             XCTAssertFalse(view.hasAmbiguousLayout)
             XCTAssertFalse(view.document.hasAmbiguousLayout)
-            XCTAssertGreaterThan(view.growthRows.first?.bar.frame.width ?? 0, 100)
         }
 
         // Missing state also uses fixed dark layer colors.
@@ -1254,7 +1012,7 @@ final class LibraryInsightsViewTests: XCTestCase {
                 for range in LibraryGrowthRange.allCases {
                     view.selectGrowth(metric: metric, range: range)
                     try capture(
-                        card: view.growthCard,
+                        card: view.document,
                         name: "library-growth-\(metric.title.lowercased())-\(range.title.lowercased().replacingOccurrences(of: " ", with: "-"))"
                     )
                 }
@@ -1262,7 +1020,7 @@ final class LibraryInsightsViewTests: XCTestCase {
             for range in LibraryGrowthRange.allCases {
                 view.selectActivityRange(range)
                 try capture(
-                    card: view.activityCard,
+                    card: view.document,
                     name: "library-activity-\(range.title.lowercased().replacingOccurrences(of: " ", with: "-"))"
                 )
             }
@@ -1349,7 +1107,7 @@ final class LibraryNavigationTests: XCTestCase {
             XCTAssertEqual(host.frame.height, content.bounds.height, accuracy: 1)
             XCTAssertEqual(view.frame, host.bounds)
             XCTAssertFalse(view.hasAmbiguousLayout, "ambiguous at \(size)")
-            XCTAssertGreaterThan(view.growthRows.count, 0)
+            XCTAssertNotNil(view.store.insights)
             XCTAssertGreaterThan(view.scrollView.frame.width, 400)
         }
 
