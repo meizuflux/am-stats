@@ -44,8 +44,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private let collapsePill = NSView()
     private let datePill = NSView()
     let dateButton: NSPopUpButton = PointerPopUpButton(frame: .zero, pullsDown: true)
-    private let filterPill = NSView()
-    let filterButton: NSButton = HomeLinkButton()
     private let searchPill = NSView()
     private let searchIcon = NSImageView()
     let searchField = NSTextField()
@@ -54,7 +52,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
 
     private weak var hostWindow: NSWindow?
     var onSearchSubmit: ((String) -> Void)?
-    var onFilterButtonPressed: ((NSButton) -> Void)?
 
     init(backButton: NSButton, forwardButton: NSButton, collapseButton: NSButton) {
         self.toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
@@ -160,7 +157,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private func buildRightCluster() {
         rightCluster.translatesAutoresizingMaskIntoConstraints = false
         rightCluster.setAccessibilityRole(.group)
-        rightCluster.setAccessibilityLabel("Period, controls, search and share")
+        rightCluster.setAccessibilityLabel("Period and search")
 
         stylePill(datePill)
         dateButton.controlSize = .regular
@@ -178,20 +175,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
             dateButton.item(at: 0)?.image = symbol
         }
         datePill.addSubview(dateButton)
-
-        stylePill(filterPill)
-        filterButton.isBordered = false
-        filterButton.title = ""
-        filterButton.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "View controls")
-        filterButton.symbolConfiguration = .init(pointSize: 12.5, weight: .medium)
-        filterButton.contentTintColor = Theme.textSecondary
-        filterButton.focusRingType = .exterior
-        filterButton.toolTip = "Filters and view options"
-        filterButton.setAccessibilityLabel("Filters and view options")
-        filterButton.target = self
-        filterButton.action = #selector(filterPressed)
-        filterButton.translatesAutoresizingMaskIntoConstraints = false
-        filterPill.addSubview(filterButton)
 
         stylePill(searchPill)
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
@@ -238,7 +221,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
 
         sharePill.isHidden = true
         rightCluster.addSubview(datePill)
-        rightCluster.addSubview(filterPill)
         rightCluster.addSubview(searchPill)
         rightCluster.addSubview(sharePill)
 
@@ -252,21 +234,11 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
             datePill.leadingAnchor.constraint(equalTo: rightCluster.leadingAnchor),
             datePill.centerYAnchor.constraint(equalTo: rightCluster.centerYAnchor),
             datePill.heightAnchor.constraint(equalToConstant: 28),
-            datePill.trailingAnchor.constraint(equalTo: filterPill.leadingAnchor, constant: -8),
+            datePill.trailingAnchor.constraint(equalTo: searchPill.leadingAnchor, constant: -8),
 
             dateButton.leadingAnchor.constraint(equalTo: datePill.leadingAnchor, constant: 6),
             dateButton.trailingAnchor.constraint(equalTo: datePill.trailingAnchor, constant: -4),
             dateButton.centerYAnchor.constraint(equalTo: datePill.centerYAnchor),
-
-            filterPill.centerYAnchor.constraint(equalTo: rightCluster.centerYAnchor),
-            filterPill.widthAnchor.constraint(equalToConstant: 32),
-            filterPill.heightAnchor.constraint(equalToConstant: 28),
-            filterPill.trailingAnchor.constraint(equalTo: searchPill.leadingAnchor, constant: -8),
-
-            filterButton.leadingAnchor.constraint(equalTo: filterPill.leadingAnchor),
-            filterButton.trailingAnchor.constraint(equalTo: filterPill.trailingAnchor),
-            filterButton.topAnchor.constraint(equalTo: filterPill.topAnchor),
-            filterButton.bottomAnchor.constraint(equalTo: filterPill.bottomAnchor),
 
             searchPill.centerYAnchor.constraint(equalTo: rightCluster.centerYAnchor),
             searchPill.heightAnchor.constraint(equalToConstant: 28),
@@ -307,12 +279,11 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     func refreshAppearance() {
         backdropView.setLayerBackground(Theme.sidebar)
         brandTitle.textColor = Theme.textPrimary
-        for pill in [navPill, collapsePill, datePill, filterPill, searchPill, sharePill] {
+        for pill in [navPill, collapsePill, datePill, searchPill, sharePill] {
             pill.setLayerBackground(Theme.surfaceSubtle)
             pill.setLayerBorder(Theme.border)
         }
         dateButton.contentTintColor = Theme.textPrimary
-        filterButton.contentTintColor = Theme.textSecondary
         searchIcon.contentTintColor = Theme.textTertiary
         searchField.textColor = Theme.textPrimary
         shareButton.contentTintColor = Theme.textTertiary
@@ -330,10 +301,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     func focusSearch() {
         hostWindow?.makeFirstResponder(searchField)
         searchField.selectText(nil)
-    }
-
-    @objc private func filterPressed() {
-        onFilterButtonPressed?(filterButton)
     }
 
     // MARK: - NSToolbarDelegate

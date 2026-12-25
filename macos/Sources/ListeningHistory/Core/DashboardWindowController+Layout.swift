@@ -93,9 +93,6 @@ extension DashboardWindowController {
             collapseButton: navigation.collapseButton
         )
         populateTopBarDateMenu(topBar.dateButton)
-        topBar.onFilterButtonPressed = { [weak self] anchor in
-            self?.presentTopBarFilterMenu(from: anchor)
-        }
         topBar.onSearchSubmit = { [weak self] query in
             self?.openSongs(with: MusicSongsAction(songID: nil, query: query))
         }
