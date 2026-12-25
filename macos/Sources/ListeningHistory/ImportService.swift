@@ -91,7 +91,7 @@ enum RepoRootResolver {
         guard fileManager.fileExists(atPath: url.appendingPathComponent("justfile").path) else {
             return false
         }
-        return fileManager.fileExists(atPath: url.appendingPathComponent("analysis/dashboard.py").path)
+        return fileManager.fileExists(atPath: url.appendingPathComponent("analysis/amstats/__init__.py").path)
     }
 
     static func walkUp(from start: URL, maxDepth: Int = 512) -> [URL] {
@@ -494,6 +494,12 @@ struct ImportService: Sendable {
             .flatMap { $0.split(separator: ":").map(String.init) }
             .filter { seen.insert($0).inserted }
             .joined(separator: ":")
+        let analysisDir = repoRoot.appendingPathComponent("analysis").path
+        if let existing = env["PYTHONPATH"], !existing.isEmpty {
+            env["PYTHONPATH"] = "\(analysisDir):\(existing)"
+        } else {
+            env["PYTHONPATH"] = analysisDir
+        }
         env["UV_OFFLINE"] = "1"
         env["UV_NO_PROGRESS"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
@@ -503,20 +509,19 @@ struct ImportService: Sendable {
     private func makeCommand(
         id: String,
         title: String,
-        script: String,
+        module: String,
         arguments: [String],
         requiresML: Bool,
         isOptional: Bool
     ) -> ImportCommand {
         let analysisDir = repoRoot.appendingPathComponent("analysis")
-        let scriptPath = analysisDir.appendingPathComponent(script).path
         switch python {
         case .virtualEnvironment(let pythonURL):
             return ImportCommand(
                 id: id,
                 title: title,
                 executable: pythonURL.path,
-                arguments: [scriptPath] + arguments,
+                arguments: ["-m", module] + arguments,
                 isOptional: isOptional
             )
         case .uv(let uvURL):
@@ -524,7 +529,7 @@ struct ImportService: Sendable {
             if requiresML {
                 uvArguments.append(contentsOf: ["--extra", "ml"])
             }
-            uvArguments.append(contentsOf: ["python", scriptPath])
+            uvArguments.append(contentsOf: ["python", "-m", module])
             uvArguments.append(contentsOf: arguments)
             return ImportCommand(
                 id: id,
@@ -563,7 +568,7 @@ struct ImportService: Sendable {
             makeCommand(
                 id: "dashboard",
                 title: "Dashboard + days",
-                script: "reconcile.py",
+                module: "amstats.identity.reconcile",
                 arguments: [
                     "--input", inputPath,
                     "--output", (dataPath as NSString).appendingPathComponent("reconciliation.json"),
@@ -578,7 +583,7 @@ struct ImportService: Sendable {
             makeCommand(
                 id: "replay",
                 title: "Replay archive",
-                script: "replay.py",
+                module: "amstats.reports.replay",
                 arguments: ["--input", inputPath, "--output", replay],
                 requiresML: false,
                 isOptional: false
@@ -586,7 +591,7 @@ struct ImportService: Sendable {
             makeCommand(
                 id: "insights",
                 title: "Insights",
-                script: "insights.py",
+                module: "amstats.reports.insights",
                 arguments: ["--input", replay, "--output", insights],
                 requiresML: false,
                 isOptional: false
@@ -594,7 +599,7 @@ struct ImportService: Sendable {
             makeCommand(
                 id: "statistics",
                 title: "Statistics",
-                script: "statistics_export.py",
+                module: "amstats.metrics.statistics_export",
                 arguments: [
                     "--input", inputPath,
                     "--output", statistics,
@@ -606,7 +611,7 @@ struct ImportService: Sendable {
             makeCommand(
                 id: "songs",
                 title: "Songs",
-                script: "song_explorer.py",
+                module: "amstats.metrics.song_explorer",
                 arguments: ["--input", inputPath, "--output", songs],
                 requiresML: false,
                 isOptional: false
@@ -614,7 +619,7 @@ struct ImportService: Sendable {
             makeCommand(
                 id: "song_behavior",
                 title: "Song behavior",
-                script: "song_behavior.py",
+                module: "amstats.metrics.song_behavior",
                 arguments: ["--input", inputPath, "--output", songBehavior],
                 requiresML: false,
                 isOptional: false
@@ -622,7 +627,7 @@ struct ImportService: Sendable {
             makeCommand(
                 id: "eras",
                 title: "Listening eras",
-                script: "eras.py",
+                module: "amstats.reports.eras",
                 arguments: ["--input", inputPath, "--output-prefix", erasPrefix],
                 requiresML: false,
                 isOptional: false
@@ -630,7 +635,7 @@ struct ImportService: Sendable {
             makeCommand(
                 id: "library_insights",
                 title: "Library insights (optional)",
-                script: "library_insights.py",
+                module: "amstats.reports.library_insights",
                 arguments: ["--input", inputPath, "--output", libraryInsights],
                 requiresML: false,
                 isOptional: true
@@ -638,7 +643,7 @@ struct ImportService: Sendable {
             makeCommand(
                 id: "topography",
                 title: "Listening topography (optional)",
-                script: "topography.py",
+                module: "amstats.metrics.topography",
                 arguments: ["--input", inputPath, "--output", topography],
                 requiresML: false,
                 isOptional: true
@@ -649,7 +654,7 @@ struct ImportService: Sendable {
                 makeCommand(
                     id: "discovery",
                     title: "Discovery (optional)",
-                    script: "discovery.py",
+                    module: "amstats.discovery.discovery",
                     arguments: ["--input", inputPath, "--output", discovery],
                     requiresML: true,
                     isOptional: true

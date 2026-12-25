@@ -84,8 +84,8 @@ private func makeTempDirectory(_ label: String = "import-flow") throws -> URL {
 private func makeFakeRepo(in parent: URL? = nil, includeVenv: Bool = true) throws -> URL {
     let root = try parent?.appendingPathComponent("repo-\(UUID().uuidString)", isDirectory: true)
         ?? makeTempDirectory("fake-repo")
-    try FileManager.default.createDirectory(at: root.appendingPathComponent("analysis"), withIntermediateDirectories: true)
-    try Data("".utf8).write(to: root.appendingPathComponent("analysis/dashboard.py"))
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("analysis/amstats"), withIntermediateDirectories: true)
+    try Data("".utf8).write(to: root.appendingPathComponent("analysis/amstats/__init__.py"))
     try Data("".utf8).write(to: root.appendingPathComponent("justfile"))
     if includeVenv {
         let bin = root.appendingPathComponent("analysis/.venv/bin", isDirectory: true)
@@ -547,41 +547,40 @@ final class ImportServiceTests: XCTestCase {
         XCTAssertEqual(commands.map(\.isOptional), [false, false, false, false, false, false, false, true, true])
 
         let python = repo.appendingPathComponent("analysis/.venv/bin/python").path
-        let analysis = repo.appendingPathComponent("analysis").path
         let inputPath = input.standardizedFileURL.path
         let dataPath = dataDir.standardizedFileURL.path
 
         XCTAssertEqual(commands[0].executable, python)
         XCTAssertEqual(commands[0].arguments, [
-            "\(analysis)/reconcile.py",
+            "-m", "amstats.identity.reconcile",
             "--input", inputPath,
             "--output", "\(dataPath)/reconciliation.json",
             "--dashboard-output", "\(dataPath)/dashboard.json",
             "--days-output", "\(dataPath)/days.json"
         ])
         XCTAssertEqual(commands[1].arguments, [
-            "\(analysis)/replay.py", "--input", inputPath, "--output", "\(dataPath)/replay.json"
+            "-m", "amstats.reports.replay", "--input", inputPath, "--output", "\(dataPath)/replay.json"
         ])
         XCTAssertEqual(commands[2].arguments, [
-            "\(analysis)/insights.py", "--input", "\(dataPath)/replay.json", "--output", "\(dataPath)/insights.json"
+            "-m", "amstats.reports.insights", "--input", "\(dataPath)/replay.json", "--output", "\(dataPath)/insights.json"
         ])
         XCTAssertEqual(commands[3].arguments, [
-            "\(analysis)/statistics_export.py", "--input", inputPath, "--output", "\(dataPath)/statistics.json", "--weekdays"
+            "-m", "amstats.metrics.statistics_export", "--input", inputPath, "--output", "\(dataPath)/statistics.json", "--weekdays"
         ])
         XCTAssertEqual(commands[4].arguments, [
-            "\(analysis)/song_explorer.py", "--input", inputPath, "--output", "\(dataPath)/songs.json"
+            "-m", "amstats.metrics.song_explorer", "--input", inputPath, "--output", "\(dataPath)/songs.json"
         ])
         XCTAssertEqual(commands[5].arguments, [
-            "\(analysis)/song_behavior.py", "--input", inputPath, "--output", "\(dataPath)/song_behavior.json"
+            "-m", "amstats.metrics.song_behavior", "--input", inputPath, "--output", "\(dataPath)/song_behavior.json"
         ])
         XCTAssertEqual(commands[6].arguments, [
-            "\(analysis)/eras.py", "--input", inputPath, "--output-prefix", "\(dataPath)/eras"
+            "-m", "amstats.reports.eras", "--input", inputPath, "--output-prefix", "\(dataPath)/eras"
         ])
         XCTAssertEqual(commands[7].arguments, [
-            "\(analysis)/library_insights.py", "--input", inputPath, "--output", "\(dataPath)/library_insights.json"
+            "-m", "amstats.reports.library_insights", "--input", inputPath, "--output", "\(dataPath)/library_insights.json"
         ])
         XCTAssertEqual(commands[8].arguments, [
-            "\(analysis)/discovery.py", "--input", inputPath, "--output", "\(dataPath)/discovery.json"
+            "-m", "amstats.discovery.discovery", "--input", inputPath, "--output", "\(dataPath)/discovery.json"
         ])
         XCTAssertEqual(
             URL(fileURLWithPath: try XCTUnwrap(outputPath(in: commands[7]))).deletingLastPathComponent().path,
@@ -611,22 +610,23 @@ final class ImportServiceTests: XCTestCase {
         )
         let commands = service.commands(input: input, dataDir: dataDir)
         let analysis = repo.appendingPathComponent("analysis").path
-        XCTAssertEqual(Array(commands[0].arguments.prefix(5)), [
-            "run", "--project", analysis, "python", "\(analysis)/reconcile.py"
+        XCTAssertEqual(Array(commands[0].arguments.prefix(6)), [
+            "run", "--project", analysis, "python", "-m", "amstats.identity.reconcile"
         ])
         XCTAssertEqual(commands[0].executable, uv.path)
         XCTAssertFalse(commands[0].arguments.contains("--extra"))
         let libraryInsights = try XCTUnwrap(commands.first(where: { $0.id == "library_insights" }))
-        XCTAssertEqual(Array(libraryInsights.arguments.prefix(5)), [
-            "run", "--project", analysis, "python", "\(analysis)/library_insights.py"
+        XCTAssertEqual(Array(libraryInsights.arguments.prefix(6)), [
+            "run", "--project", analysis, "python", "-m", "amstats.reports.library_insights"
         ])
         XCTAssertFalse(libraryInsights.arguments.contains("--extra"))
         let discovery = try XCTUnwrap(commands.last)
-        XCTAssertEqual(Array(discovery.arguments.prefix(7)), [
-            "run", "--project", analysis, "--extra", "ml", "python", "\(analysis)/discovery.py"
+        XCTAssertEqual(Array(discovery.arguments.prefix(8)), [
+            "run", "--project", analysis, "--extra", "ml", "python", "-m", "amstats.discovery.discovery"
         ])
         let env = service.processEnvironment
         XCTAssertEqual(env["UV_OFFLINE"], "1")
+        XCTAssertEqual(env["PYTHONPATH"], analysis)
         XCTAssertTrue(env["PATH"]?.contains("/opt/homebrew/bin") == true)
         XCTAssertTrue(env["PATH"]?.contains("/usr/local/bin") == true)
         XCTAssertTrue(env["PATH"]?.contains("/usr/bin:/bin") == true)

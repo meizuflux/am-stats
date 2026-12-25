@@ -354,4 +354,31 @@ images, and writes content-hash files plus a `schemaVersion` 1 manifest under
 This sends numeric catalog IDs and the storefront to Apple and can reveal
 listening interests; it is never run by `just artwork`, tests, or the app. Tests
 use mock HTTP only (`just test-artwork-fallback` or
-`uv run --project analysis python analysis/test_artwork_fallback.py`).
+`uv run --project analysis python analysis/tests/test_artwork_fallback.py`).
+
+## Package layout (`analysis/amstats/`, `analysis/tests/`, `analysis/experiments/`)
+
+All Python code lives inside packages under `analysis/` — there are no bare
+`.py` scripts at the top level of `analysis/`. Subpackage `__init__.py` files
+import lazily so bare `import amstats` never imports heavy modules or optional
+ML dependencies (`numpy`, `scipy`). Run modules with `PYTHONPATH=analysis`:
+
+```sh
+PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.dashboard --help
+```
+
+| Directory | Modules |
+| --- | --- |
+| `amstats/common.py` | Shared stdlib-only helpers (dates, quantiles, formatting, percentages, `locate_activity_dir`) |
+| `amstats/paths.py` | `PACKAGE_DIR`, `ANALYSIS_DIR`, `REPO_ROOT`, `LOCAL_DIR`, `DEFAULT_INPUT_DIR` |
+| `amstats/storage/` | `private_io`, `export_cache`, `event_cache`, `demo` |
+| `amstats/ingestion/` | `library`, `events`, `segments`, `recording_sources`, `music_metadata`, `itunes_metadata`, `catalog_metadata` |
+| `amstats/identity/` | `recording_identity`, `reconcile`, `reconcile_dashboard`, `enrichment`, `itunes_lookup` |
+| `amstats/metrics/` | `history`, `statistics_export`, `song_explorer`, `song_behavior`, `sessions`, `diurnal`, `listening_cycles`, `weekly_profile`, `cooccurrence`, `topography`, `inference` |
+| `amstats/reports/` | `dashboard`, `replay`, `insights`, `library_insights`, `eras`, `local_recovery` |
+| `amstats/discovery/` | `discovery`, `ml_contract`, `ml_data`, `ml_vectors`, `artwork_fallback` |
+| `amstats/validation/` | `privacy_check`, `recording_validation`, `era_check`, `noncatalog_audit` |
+| `experiments/` | `ml_baselines`, `ml_benchmark`, `ml_lifecycle`, `replication_audit`, `import_index` (outside the production `amstats` import path; see `analysis/experiments/README.md`) |
+| `tests/` | All synthetic unit, regression, and package boundary tests (`just test-python`) |
+
+Production code under `amstats/` never imports from `experiments/`.

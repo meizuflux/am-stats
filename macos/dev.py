@@ -74,7 +74,9 @@ if __name__ == "__main__":
     else:
         local = ROOT.parent / "analysis/local"
         if not (local / "current.json").exists() and not (local / "dashboard.json").exists() and (ROOT.parent / "temp").is_dir():
-            subprocess.run([sys.executable, "analysis/dashboard.py"], cwd=ROOT.parent, check=True)
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(ROOT.parent / "analysis")
+            subprocess.run([sys.executable, "-m", "amstats.reports.dashboard"], cwd=ROOT.parent, env=env, check=True)
     try:
         watch(arguments)
     except KeyboardInterrupt:
