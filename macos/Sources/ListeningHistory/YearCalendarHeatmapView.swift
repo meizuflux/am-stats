@@ -582,8 +582,21 @@ final class YearCalendarGridView: NSView {
     override func accessibilitySelectedChildren() -> [Any]? { monthAccessibilityElements.filter { $0.isAccessibilitySelected() } + dayAccessibilityElements.filter { $0.isAccessibilitySelected() } }
 
     override var accessibilityFocusedUIElement: Any? {
-        guard let focusedDayNumber else { return self }
-        return dayAccessibilityElements.first { $0.kind == .day(focusedDayNumber) } ?? self
+        // AppKit calls this override nonisolated; only read live focus state on the UI thread.
+        guard Thread.isMainThread else { return nil }
+        let key = "YearCalendarGridView.focusedElement"
+        defer { Thread.current.threadDictionary.removeObject(forKey: key) }
+        MainActor.assumeIsolated {
+            let focusedElement: AnyObject
+            if let focusedDayNumber,
+               let element = dayAccessibilityElements.first(where: { $0.kind == .day(focusedDayNumber) }) {
+                focusedElement = element
+            } else {
+                focusedElement = self
+            }
+            Thread.current.threadDictionary[key] = focusedElement
+        }
+        return Thread.current.threadDictionary[key]
     }
 
     override func accessibilityPerformPress() -> Bool {
