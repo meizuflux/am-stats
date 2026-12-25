@@ -238,7 +238,7 @@ final class ReplayStoryTests: XCTestCase {
         XCTAssertTrue(albums.items.allSatisfy { $0.plays == nil })
         XCTAssertTrue(period.albums.allSatisfy { $0.plays == nil })
         XCTAssertEqual(albums.spotlightName, period.albums[0].name)
-        XCTAssertTrue(albums.facts.contains { $0.label == "Album measure" && $0.value == "All-context Play Activity time" })
+        XCTAssertTrue(albums.facts.contains { $0.label == "Source" && $0.value == "Play Activity" })
         XCTAssertTrue(albums.showsPlays == false)
 
         // Genres: shares are relative to tagged time, coverage relative to all listening.
@@ -991,5 +991,17 @@ final class ReplayViewInteractionTests: XCTestCase {
             }
         }
         print("Synthetic previews written to \(directory.path)")
+    }
+
+    @MainActor
+    func testReplayPanelsShareClampedRevealProgress() {
+        let panel = ReplayRecapPanel(tiles: [])
+        XCTAssertEqual(panel.revealProgress, 1)
+        panel.setRevealProgress(0.4)
+        XCTAssertEqual(panel.revealProgress, 0.4, accuracy: 0.0001)
+        panel.setRevealProgress(-1)
+        XCTAssertEqual(panel.revealProgress, 0)
+        panel.setRevealProgress(2)
+        XCTAssertEqual(panel.revealProgress, 1)
     }
 }

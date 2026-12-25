@@ -65,6 +65,7 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
     private(set) var isScrollable = false
     private(set) var scrollOffset: CGFloat = 0
+    private var lockedScrollAxis: ChartScrollMetrics.ScrollAxis?
     private(set) var contentSlotWidth: CGFloat = 0
     private(set) var contentWidth: CGFloat = 0
     private var geometryPlotWidth: CGFloat = 0
@@ -656,27 +657,68 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
 
     override func scrollWheel(with event: NSEvent) {
         guard isScrollable else {
+            lockedScrollAxis = nil
             super.scrollWheel(with: event)
             return
         }
+        let phase = event.phase
+        let momentum = event.momentumPhase
+        let isGestureEnd = phase == .ended || phase == .cancelled || momentum == .ended || momentum == .cancelled
+        if phase == .began {
+            lockedScrollAxis = nil
+        }
+
         let dx = event.scrollingDeltaX
         let dy = event.scrollingDeltaY
-        guard dx != 0 || dy != 0 else { return }
-        if let delta = ChartScrollMetrics.horizontalWheelDelta(
-            dx: dx,
-            dy: dy,
-            hasPreciseDeltas: event.hasPreciseScrollingDeltas,
-            shifted: event.modifierFlags.contains(.shift)
-        ) {
-            // Apply directly instead of forwarding to the nested NSScrollView:
-            // the outer dashboard scroll surface intercepts wheel events, and
-            // direct clamped offsets keep momentum/precise trackpad deltas
-            // smooth without nested live-scroll or elastic fights.
-            setScrollOffset(scrollOffset - delta, redraw: true)
+        let hasPrecise = event.hasPreciseScrollingDeltas
+        let shifted = event.modifierFlags.contains(.shift)
+
+        if !hasPrecise {
+            // Discrete mouse wheels have no gesture phases; evaluate per notch.
+            lockedScrollAxis = nil
+            if let delta = ChartScrollMetrics.horizontalWheelDelta(
+                dx: dx, dy: dy, hasPreciseDeltas: false, shifted: shifted
+            ) {
+                setScrollOffset(scrollOffset - delta, redraw: true)
+                return
+            }
+            super.scrollWheel(with: event)
             return
         }
-        // Vertical gestures are not captured; they scroll the page.
-        super.scrollWheel(with: event)
+
+        guard dx != 0 || dy != 0 else {
+            if isGestureEnd { lockedScrollAxis = nil }
+            return
+        }
+
+        if lockedScrollAxis == nil {
+            lockedScrollAxis = ChartScrollMetrics.lockedAxis(
+                dx: dx,
+                dy: dy,
+                hasPreciseDeltas: true,
+                shifted: shifted
+            )
+        }
+
+        switch lockedScrollAxis {
+        case .horizontal:
+            let rawDelta = (shifted && abs(dy) > abs(dx)) ? dy : dx
+            if rawDelta != 0 {
+                // Apply directly instead of forwarding to the nested NSScrollView,
+                // and swallow opposing vertical drift while locked horizontally.
+                setScrollOffset(scrollOffset - rawDelta, redraw: true)
+            }
+            if isGestureEnd { lockedScrollAxis = nil }
+            return
+        case .vertical:
+            super.scrollWheel(with: event)
+            if isGestureEnd { lockedScrollAxis = nil }
+            return
+        case nil:
+            // Below axis-lock deadzone; wait for clear direction without jerking.
+            if isGestureEnd { lockedScrollAxis = nil }
+            return
+        }
     }
 
     private func updateScrollAccessibilityIfNeeded() {

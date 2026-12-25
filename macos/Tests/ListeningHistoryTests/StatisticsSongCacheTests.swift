@@ -87,7 +87,7 @@ final class StatisticsSongCacheTests: XCTestCase {
 
         // Reusing prepared rows across repeated interactions stays stable.
         let first = prepared.results(query: "track", sort: .plays).map(\.id)
-        _ = prepared.results(query: "cafe", sort: .title)
+        _ = prepared.results(query: "cafe", sort: .time)
         _ = prepared.results(query: "", sort: .skips)
         let repeated = prepared.results(query: "track", sort: .plays).map(\.id)
         XCTAssertEqual(first, repeated)
@@ -115,8 +115,8 @@ final class StatisticsSongCacheTests: XCTestCase {
         let warm = await SongsArchive.loadPrepared(beside: dashboard)
         let warmMs = (CFAbsoluteTimeGetCurrent() - warmStart) * 1000
         guard case let .loaded(warmData) = warm else { return XCTFail("warm load failed") }
-        XCTAssertEqual(warmData.results(query: "cafe", sort: .title).map(\.id),
-                       coldData.results(query: "cafe", sort: .title).map(\.id))
+        XCTAssertEqual(warmData.results(query: "cafe", sort: .time).map(\.id),
+                       coldData.results(query: "cafe", sort: .time).map(\.id))
         XCTAssertLessThan(warmMs, max(20, coldMs), "warm cache should avoid reload \(warmMs)ms vs \(coldMs)ms")
         print(String(format: "SongExplorer synthetic 120 songs: cold=%.2fms warm=%.4fms", coldMs, warmMs))
 

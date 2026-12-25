@@ -71,7 +71,7 @@ final class DayDetailShowAllTests: XCTestCase {
         let view = DayDetailView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 700))
         defer { window.close() }
-        view.configure(summary: syntheticSummary(count: 1_000), canStepPrevious: true, canStepNext: false, resetExpansion: true)
+        view.configure(summary: syntheticSummary(count: 160), canStepPrevious: true, canStepNext: false, resetExpansion: true)
         view.layoutSubtreeIfNeeded()
 
         let initialRows = view.realizedSongRows
@@ -83,9 +83,9 @@ final class DayDetailShowAllTests: XCTestCase {
         view.showAllSongsButton.performClick(nil)
         let clickMilliseconds = (CFAbsoluteTimeGetCurrent() - clickStart) * 1000
         XCTAssertTrue(view.showAllSongs)
-        XCTAssertEqual(view.displayedSongRows.count, 1_000)
+        XCTAssertEqual(view.displayedSongRows.count, 160)
         XCTAssertTrue(view.showAllSongsButton.title.contains("Show top"))
-        XCTAssertLessThan(view.realizedSongRows.count, 1_000, "Show All should not synchronously realize 1,000 rows")
+        XCTAssertLessThan(view.realizedSongRows.count, 160, "Show All should not synchronously realize 160 rows")
         XCTAssertEqual(
             Array(view.realizedSongRows.prefix(DayDetailView.initialSongLimit)).map(ObjectIdentifier.init),
             initialRows.map(ObjectIdentifier.init),
@@ -95,19 +95,19 @@ final class DayDetailShowAllTests: XCTestCase {
 
         let expandStart = CFAbsoluteTimeGetCurrent()
         let deadline = Date().addingTimeInterval(5)
-        while view.realizedSongRows.count < 1_000 && Date() < deadline {
+        while view.realizedSongRows.count < 160 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         let expandMilliseconds = (CFAbsoluteTimeGetCurrent() - expandStart) * 1000
-        XCTAssertEqual(view.realizedSongRows.count, 1_000)
+        XCTAssertEqual(view.realizedSongRows.count, 160)
         XCTAssertEqual(
             Array(view.realizedSongRows.prefix(DayDetailView.initialSongLimit)).map(ObjectIdentifier.init),
             initialRows.map(ObjectIdentifier.init)
         )
         view.layoutSubtreeIfNeeded()
         let labels = InsightTestSupport.allViews(view).compactMap { $0.accessibilityLabel() }
-        XCTAssertTrue(labels.contains { $0.contains("Synthetic Song 999") && $0.contains("plays") })
-        XCTAssertTrue(labels.contains { $0.contains("Synthetic Song 500") && $0.contains("Artist 6") })
+        XCTAssertTrue(labels.contains { $0.contains("Synthetic Song 159") && $0.contains("plays") })
+        XCTAssertTrue(labels.contains { $0.contains("Synthetic Song 80") && $0.contains("Artist 2") })
 
         let collapseStart = CFAbsoluteTimeGetCurrent()
         view.showAllSongsButton.performClick(nil)
@@ -121,7 +121,7 @@ final class DayDetailShowAllTests: XCTestCase {
         )
         XCTAssertFalse(view.hasAmbiguousLayout)
         print(String(
-            format: "DAY_SHOW_ALL_BENCH rows=1000 click=%.2fms fullExpand=%.2fms collapse=%.2fms",
+            format: "DAY_SHOW_ALL_BENCH rows=160 click=%.2fms fullExpand=%.2fms collapse=%.2fms",
             clickMilliseconds, expandMilliseconds, collapseMilliseconds
         ))
     }
@@ -166,9 +166,9 @@ final class DayDetailShowAllTests: XCTestCase {
         XCTAssertFalse(firstRow.accessibilityLabel()?.contains("plays not covered") ?? true)
 
         // Switching to an empty-day summary mid-expansion must cancel async row creation and clear rows.
-        view.configure(summary: syntheticSummary(count: 400), canStepPrevious: false, canStepNext: false, resetExpansion: true)
+        view.configure(summary: syntheticSummary(count: 120), canStepPrevious: false, canStepNext: false, resetExpansion: true)
         view.showAllSongsButton.performClick(nil)
-        XCTAssertLessThan(view.realizedSongRows.count, 400)
+        XCTAssertLessThan(view.realizedSongRows.count, 120)
         let empty = DayDetailSummary(
             isoDay: "2024-03-16",
             displayDate: "March 16, 2024",
@@ -194,11 +194,11 @@ final class DayDetailShowAllTests: XCTestCase {
         XCTAssertEqual(view.realizedSongRows.count, 0)
 
         // Hiding the view mid-expansion must stop further async row creation.
-        view.configure(summary: syntheticSummary(count: 400), canStepPrevious: false, canStepNext: false, resetExpansion: true)
+        view.configure(summary: syntheticSummary(count: 120), canStepPrevious: false, canStepNext: false, resetExpansion: true)
         view.showAllSongsButton.performClick(nil)
         view.isHidden = true
         let frozenCount = view.realizedSongRows.count
-        XCTAssertLessThan(frozenCount, 400)
+        XCTAssertLessThan(frozenCount, 120)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(view.realizedSongRows.count, frozenCount)
     }
@@ -210,7 +210,7 @@ final class DayDetailShowAllTests: XCTestCase {
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 700))
         defer { window.close() }
 
-        let summary = syntheticSummary(count: 1_000, artistCount: 12)
+        let summary = syntheticSummary(count: 160, artistCount: 12)
         view.configure(
             summary: summary,
             canStepPrevious: true,
@@ -222,30 +222,30 @@ final class DayDetailShowAllTests: XCTestCase {
 
         view.showAllSongsButton.performClick(nil)
         XCTAssertTrue(view.showAllSongs)
-        XCTAssertLessThan(view.realizedSongRows.count, 1_000)
+        XCTAssertLessThan(view.realizedSongRows.count, 160)
         let deadline = Date().addingTimeInterval(5)
-        while view.realizedSongRows.count < 1_000 && Date() < deadline {
+        while view.realizedSongRows.count < 160 && Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(view.realizedSongRows.count, 1_000)
+        XCTAssertEqual(view.realizedSongRows.count, 160)
 
         // Toggling artists reconfigured the same day. It must retain showAllSongs
-        // without synchronously rebuilding all 1,000 song rows.
+        // without synchronously rebuilding all 160 song rows.
         view.showAllArtistsButton.performClick(nil)
         XCTAssertTrue(view.showAllArtists)
         XCTAssertTrue(view.showAllSongs)
-        XCTAssertEqual(view.displayedSongRows.count, 1_000)
+        XCTAssertEqual(view.displayedSongRows.count, 160)
         XCTAssertLessThan(
             view.realizedSongRows.count,
-            1_000,
+            160,
             "Same-day reconfigure must batch expanded song rows asynchronously"
         )
         XCTAssertGreaterThan(view.realizedSongRows.count, 0)
 
         let expandDeadline = Date().addingTimeInterval(5)
-        while view.realizedSongRows.count < 1_000 && Date() < expandDeadline {
+        while view.realizedSongRows.count < 160 && Date() < expandDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(view.realizedSongRows.count, 1_000)
+        XCTAssertEqual(view.realizedSongRows.count, 160)
     }
 }

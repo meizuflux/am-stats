@@ -167,14 +167,12 @@ enum StatisticsSort: Int, CaseIterable, Sendable {
     case plays = 0
     case time = 1
     case skips = 2
-    case name = 3
 
     var title: String {
         switch self {
         case .plays: return "Plays"
         case .time: return "Time"
         case .skips: return "Skips"
-        case .name: return "Name"
         }
     }
 }
@@ -222,14 +220,6 @@ enum StatisticsPresentation {
                 if lhs.plays != rhs.plays { return lhs.plays > rhs.plays }
                 if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds > rhs.milliseconds }
                 return lhs.name < rhs.name
-            }
-        case .name:
-            return ranks.sorted { lhs, rhs in
-                let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                if order != .orderedSame { return order == .orderedAscending }
-                if lhs.name != rhs.name { return lhs.name < rhs.name }
-                if lhs.plays != rhs.plays { return lhs.plays > rhs.plays }
-                return lhs.milliseconds > rhs.milliseconds
             }
         }
     }

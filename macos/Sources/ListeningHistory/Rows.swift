@@ -1,5 +1,141 @@
 import AppKit
 
+// MARK: - Artist Monogram Avatar (deterministic tinted initials badge)
+
+final class ArtistMonogramAvatarView: NSView {
+    private static let palette: [UInt32] = [
+        0x8B7BF5, // Iris Violet
+        0x6C8FE8, // Cobalt Slate
+        0x4FB3AE, // Mineral Teal
+        0xE08A70, // Warm Clay
+        0xB27BC8, // Muted Plum
+        0x62B37F, // Moss Green
+        0xD9AE5C, // Antique Ochre
+        0xD07297, // Dusk Berry
+        0x6BA6CF, // Harbor Blue
+        0xB58C9A  // Mauve Slate
+    ]
+
+    private(set) var monogram: String = ""
+    private(set) var tintColor: NSColor = Theme.surfaceSubtle
+
+    var accessibilityText: String? {
+        didSet {
+            if let accessibilityText, !accessibilityText.isEmpty {
+                setAccessibilityLabel(accessibilityText)
+            } else {
+                setAccessibilityLabel("Artist avatar \(monogram)")
+            }
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    convenience init() {
+        self.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+    }
+
+    override var isFlipped: Bool { true }
+
+    override var isOpaque: Bool { false }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 24, height: 24) }
+
+    static func initials(from name: String) -> String {
+        let words = name.split(whereSeparator: { $0.isWhitespace })
+        var letters = ""
+        for word in words {
+            if let first = word.first(where: { $0.isLetter || $0.isNumber }) {
+                letters.append(first)
+                if letters.count == 2 { break }
+            }
+        }
+        if letters.isEmpty {
+            letters = String(
+                name.uppercased().filter { $0.isLetter || $0.isNumber }.prefix(2)
+            )
+        }
+        return letters.uppercased()
+    }
+
+    func configure(artistName: String) {
+        let trimmed = artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let initials = Self.initials(from: trimmed)
+        monogram = initials.isEmpty ? "?" : initials
+        let seed = Theme.stableHash(trimmed.isEmpty ? artistName : trimmed)
+        let baseHex = Self.palette[Int(seed % UInt32(Self.palette.count))]
+        let base = NSColor(hex: baseHex)
+        tintColor = base.blended(withFraction: 0.62, of: Theme.surface) ?? Theme.surfaceSubtle
+        if let accessibilityText, !accessibilityText.isEmpty {
+            setAccessibilityLabel(accessibilityText)
+        } else {
+            setAccessibilityLabel("Artist avatar \(monogram)")
+        }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0,
+              let context = NSGraphicsContext.current else { return }
+        let side = min(bounds.width, bounds.height)
+        let badgeRect = NSRect(
+            x: bounds.midX - side / 2,
+            y: bounds.midY - side / 2,
+            width: side,
+            height: side
+        )
+        let path = NSBezierPath(ovalIn: badgeRect)
+
+        context.saveGraphicsState()
+        path.addClip()
+        let highlight = tintColor.blended(withFraction: 0.10, of: .white) ?? tintColor
+        if let gradient = NSGradient(starting: highlight, ending: tintColor) {
+            gradient.draw(in: badgeRect, angle: 90)
+        } else {
+            tintColor.setFill()
+            path.fill()
+        }
+        context.restoreGraphicsState()
+
+        Theme.borderSubtle.withAlphaComponent(0.75).setStroke()
+        let border = NSBezierPath(ovalIn: badgeRect.insetBy(dx: 0.5, dy: 0.5))
+        border.lineWidth = 1
+        border.stroke()
+
+        guard !monogram.isEmpty else { return }
+        let fontSize = max(8.5, min(side * 0.38, 11))
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor(hex: 0xF4F3EF, alpha: 0.95),
+            .kern: 0.2
+        ]
+        let string = NSAttributedString(string: monogram, attributes: attributes)
+        let size = string.size()
+        let origin = NSPoint(
+            x: badgeRect.midX - size.width / 2,
+            y: badgeRect.midY - size.height / 2
+        )
+        string.draw(at: origin)
+    }
+}
+
 // MARK: - Ranked Artist Interactive Row (editorial, hairline-separated, reusable)
 
 final class ArtistRowControl: NSControl {
@@ -13,8 +149,11 @@ final class ArtistRowControl: NSControl {
     private var trackingArea: NSTrackingArea?
 
     let cover = AlbumArtView(cornerStyle: .rounded(radius: 5))
+    let avatar = ArtistMonogramAvatarView()
     private var configuredCoverArtist: String?
     private var configuredCovers: CoverLibrary?
+    private var configuredShowsMonogram = false
+    private var configuredMonogramArtist: String?
     private let rankLabel = NSTextField(labelWithString: "")
     private let nameLabel = NSTextField(labelWithString: "")
     private let genreDot = NSView()
@@ -48,6 +187,8 @@ final class ArtistRowControl: NSControl {
         rankLabel.translatesAutoresizingMaskIntoConstraints = false
 
         cover.translatesAutoresizingMaskIntoConstraints = false
+        avatar.translatesAutoresizingMaskIntoConstraints = false
+        avatar.isHidden = true
 
         nameLabel.font = FontSupport.system(size: 13.5, weight: .medium)
         nameLabel.lineBreakMode = .byTruncatingTail
@@ -67,6 +208,8 @@ final class ArtistRowControl: NSControl {
         checkLabel.font = FontSupport.system(size: 11, weight: .bold)
         checkLabel.textColor = Theme.raspberry
         checkLabel.isHidden = true
+        checkLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        checkLabel.setContentHuggingPriority(.required, for: .horizontal)
         checkLabel.translatesAutoresizingMaskIntoConstraints = false
 
         barTrack.wantsLayer = true
@@ -89,7 +232,7 @@ final class ArtistRowControl: NSControl {
         divider.wantsLayer = true
         divider.translatesAutoresizingMaskIntoConstraints = false
 
-        [rankLabel, cover, nameLabel, genreDot, genreLabel, checkLabel, barTrack, durationLabel, shareLabel, divider].forEach {
+        [rankLabel, cover, avatar, nameLabel, genreDot, genreLabel, checkLabel, barTrack, durationLabel, shareLabel, divider].forEach {
             addSubview($0)
         }
 
@@ -110,6 +253,11 @@ final class ArtistRowControl: NSControl {
             cover.centerYAnchor.constraint(equalTo: centerYAnchor),
             cover.widthAnchor.constraint(equalToConstant: 24),
             cover.heightAnchor.constraint(equalToConstant: 24),
+
+            avatar.leadingAnchor.constraint(equalTo: cover.leadingAnchor),
+            avatar.centerYAnchor.constraint(equalTo: cover.centerYAnchor),
+            avatar.widthAnchor.constraint(equalToConstant: 24),
+            avatar.heightAnchor.constraint(equalToConstant: 24),
 
             nameLabel.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 8),
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
@@ -160,6 +308,7 @@ final class ArtistRowControl: NSControl {
         hasAnySelection: Bool,
         covers: CoverLibrary? = nil,
         representativeSong: SongRecord? = nil,
+        showsMonogramAvatar: Bool = false,
         onClick: @escaping (Int) -> Void
     ) {
         let clampedRatio = max(0, min(1, ratio))
@@ -170,7 +319,12 @@ final class ArtistRowControl: NSControl {
         self.isSelected = isSelected
         self.hasAnySelection = hasAnySelection
         self.onClick = onClick
-        updateCover(artistName: artist.name, covers: covers, representativeSong: representativeSong)
+        updateCover(
+            artistName: artist.name,
+            covers: covers,
+            representativeSong: representativeSong,
+            showsMonogramAvatar: showsMonogramAvatar
+        )
 
         setAccessibilitySelected(isSelected)
         if !sameArtist {
@@ -193,8 +347,39 @@ final class ArtistRowControl: NSControl {
         if !sameArtist || selectionChanged { needsLayout = true }
     }
 
-    private func updateCover(artistName: String, covers: CoverLibrary?, representativeSong: SongRecord?) {
-        if configuredCovers !== covers || configuredCoverArtist != artistName {
+    private func updateCover(
+        artistName: String,
+        covers: CoverLibrary?,
+        representativeSong: SongRecord?,
+        showsMonogramAvatar: Bool
+    ) {
+        let useMonogram = showsMonogramAvatar || covers == nil
+        if useMonogram {
+            avatar.isHidden = false
+            cover.isHidden = true
+            if !configuredShowsMonogram || configuredMonogramArtist != artistName {
+                configuredShowsMonogram = true
+                configuredMonogramArtist = artistName
+                configuredCovers = nil
+                configuredCoverArtist = nil
+                avatar.configure(artistName: artistName)
+                // Keep the hidden AlbumArtView metadata in sync for reuse and diagnostics
+                // without triggering any artwork lookup.
+                cover.monogram = avatar.monogram
+            }
+            let description = "Artist avatar for \(artistName)"
+            if avatar.toolTip != description { avatar.toolTip = description }
+            if avatar.accessibilityText != description { avatar.accessibilityText = description }
+            if cover.toolTip != description { cover.toolTip = description }
+            if cover.accessibilityText != description { cover.accessibilityText = description }
+            return
+        }
+
+        avatar.isHidden = true
+        cover.isHidden = false
+        if configuredShowsMonogram || configuredCovers !== covers || configuredCoverArtist != artistName {
+            configuredShowsMonogram = false
+            configuredMonogramArtist = nil
             configuredCovers = covers
             configuredCoverArtist = artistName
             cover.display(using: covers, artist: artistName)
@@ -358,6 +543,8 @@ final class UnassignedArtistRowControl: NSControl {
         checkLabel.font = FontSupport.system(size: 11, weight: .bold)
         checkLabel.textColor = Theme.raspberry
         checkLabel.isHidden = true
+        checkLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        checkLabel.setContentHuggingPriority(.required, for: .horizontal)
         checkLabel.translatesAutoresizingMaskIntoConstraints = false
 
         barTrack.wantsLayer = true

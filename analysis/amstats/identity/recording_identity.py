@@ -190,6 +190,26 @@ def _album_base(value: Any) -> str:
     return base or raw
 
 
+_TITLE_REMASTER_RE = re.compile(
+    r"\b(?:remaster(?:ed)?|reissue|mono|stereo)\b",
+    re.IGNORECASE,
+)
+
+
+def _title_remaster_base(value: Any) -> str:
+    """Strip only mastering/reissue qualifiers (never Live/Remix/Clean/Acoustic)."""
+    raw = normalize_text(value)
+    if not raw:
+        return ""
+
+    def _drop_remaster(match: re.Match[str]) -> str:
+        return " " if _TITLE_REMASTER_RE.search(match.group(1)) else match.group(0)
+
+    without = _BRACKET_RE.sub(_drop_remaster, raw)
+    base = re.sub(r"[\s\-:]+", " ", without).strip()
+    return base or raw
+
+
 def _norm_duration(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
@@ -322,7 +342,7 @@ class Resolver:
                 self._by_artist_title.setdefault(key, []).append(candidate)
             if candidate.n_title:
                 self._by_title.setdefault(candidate.n_title, []).append(candidate)
-                title_base = _album_base(candidate.n_title)
+                title_base = _title_remaster_base(candidate.n_title)
                 if title_base:
                     self._by_title_base.setdefault(title_base, []).append(candidate)
             if candidate.n_album:
@@ -831,7 +851,7 @@ class Resolver:
         # remastered original vs an exact-titled cover on the same album base
         # and duration) are not in self._by_title[query_title], so check the
         # edition-stripped title index before accepting a unique artist.
-        query_title_base = _album_base(normalize_text(query_title))
+        query_title_base = _title_remaster_base(normalize_text(query_title))
         if query_title_base:
             for other in self._by_title_base.get(query_title_base, ()):
                 if not other.n_artist or other.n_artist == chosen_norm:

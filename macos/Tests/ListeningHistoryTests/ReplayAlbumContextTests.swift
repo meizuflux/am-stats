@@ -155,12 +155,10 @@ final class ReplayAlbumContextTests: XCTestCase {
         let story = ReplayStoryBuilder.build(period: period, insights: [])
         let chapter = story.chapters[4]
         let albums = try XCTUnwrap(chapter.body.ranking)
-        XCTAssertTrue(chapter.lede.contains("All-context Play Activity album time"))
-        XCTAssertTrue(chapter.lede.contains("title"))
-        XCTAssertTrue(albums.facts.contains { $0.label == "Album measure" && $0.value == "All-context Play Activity time" })
-        XCTAssertTrue(albums.facts.contains { $0.label == "Album identity" && $0.value == "Title-based" })
+        XCTAssertTrue(chapter.lede.contains("most-played albums"))
+        XCTAssertTrue(albums.facts.contains { $0.label == "Source" && $0.value == "Play Activity" })
         XCTAssertFalse(albums.facts.contains { $0.label.contains("share") })
-        XCTAssertEqual(albums.metric?.caption, "All-context Play Activity album time")
+        XCTAssertEqual(albums.metric?.caption, "total listening time")
         XCTAssertFalse(albums.metric?.caption.contains("%") ?? true)
         XCTAssertTrue(albums.items.allSatisfy { $0.share == 0 })
 

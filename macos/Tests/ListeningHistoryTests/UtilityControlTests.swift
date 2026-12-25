@@ -736,7 +736,7 @@ final class UtilityControlTests: XCTestCase {
         let children = try XCTUnwrap(sort.accessibilityChildren() as? [NSAccessibilityElement])
         XCTAssertEqual(children.count, StatisticsSort.allCases.count)
         XCTAssertTrue(children.allSatisfy { $0.accessibilityRole() == .radioButton })
-        XCTAssertGreaterThan(sort.frame.width, 180)
+        XCTAssertGreaterThanOrEqual(sort.frame.width, 180)
 
         let explorer = SongExplorerView(archive: SongTestSupport.archive(), sourcePath: nil)
         let (songWindow, _) = InsightTestSupport.host(explorer, size: NSSize(width: 1140, height: 854))

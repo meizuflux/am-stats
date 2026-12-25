@@ -133,11 +133,9 @@ final class SongsModelTests: XCTestCase {
         XCTAssertEqual(index.results(query: "", sort: .plays).count, 150)
         // Canonical play order: song-149 has the most plays.
         XCTAssertEqual(index.results(query: "", sort: .plays).first?.id, "song-149")
-        XCTAssertEqual(index.results(query: "", sort: .title).first?.title, "Café Beyond")
-        XCTAssertEqual(index.results(query: "track 001", sort: .title).map(\.title), ["Track 001"])
     }
 
-    func testSortOrdersByTimeSkipsAndTitleDeterministically() throws {
+    func testSortOrdersByPlaysTimeAndSkipsDeterministically() throws {
         let songs = [
             SongTestSupport.song("a", "Beta", months: [
                 SongTestSupport.month("2024-01", plays: 2, skips: 5, ms: 900)
@@ -153,7 +151,6 @@ final class SongsModelTests: XCTestCase {
         XCTAssertEqual(index.results(query: "", sort: .plays).map(\.id), ["c", "b", "a"])
         XCTAssertEqual(index.results(query: "", sort: .time).map(\.id), ["c", "a", "b"])
         XCTAssertEqual(index.results(query: "", sort: .skips).map(\.id), ["a", "c", "b"])
-        XCTAssertEqual(index.results(query: "", sort: .title).map(\.id), ["b", "a", "c"])
     }
 }
 
@@ -201,12 +198,12 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertEqual(view.countLabel.stringValue, "0 of 150 songs")
 
         // Clearing search restores all songs and selects the first sorted result.
-        view.setSort(.title)
+        view.setSort(.skips)
         view.clearSearch()
         XCTAssertEqual(view.query, "")
         XCTAssertEqual(view.displayedSongs.count, 150)
-        XCTAssertEqual(view.selectedSongID, "song-145")
-        XCTAssertEqual(view.detailView.song?.title, "Café Beyond")
+        XCTAssertEqual(view.selectedSongID, view.displayedSongs.first?.id)
+        XCTAssertEqual(view.detailView.song?.id, view.displayedSongs.first?.id)
 
         // Row selection updates the month-by-month detail.
         view.listTable.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)

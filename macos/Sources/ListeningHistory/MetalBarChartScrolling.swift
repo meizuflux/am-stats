@@ -18,6 +18,39 @@ enum ChartScrollMetrics {
     /// `scrollingDeltaX/Y`, so `isDirectionInvertedFromDevice` must not be
     /// applied a second time. Returns nil when the event is a vertical scroll
     /// that should pass through to the enclosing page scroll view.
+    /// Locked axis for a single trackpad gesture so diagonal drift mid-swipe
+    /// never switches between horizontal chart panning and vertical page scrolling.
+    enum ScrollAxis: Equatable {
+        case horizontal
+        case vertical
+    }
+
+    /// Chooses an axis lock once movement exceeds a tiny deadzone. Horizontal
+    /// requires a slight horizontal bias (1.2x) so casual vertical scrolling
+    /// over the chart scrolls the page smoothly.
+    static func lockedAxis(
+        dx: CGFloat,
+        dy: CGFloat,
+        hasPreciseDeltas: Bool,
+        shifted: Bool
+    ) -> ScrollAxis? {
+        if shifted, abs(dy) > 0 {
+            return .horizontal
+        }
+        let adx = abs(dx)
+        let ady = abs(dy)
+        guard adx > 0 || ady > 0 else { return nil }
+        let threshold: CGFloat = hasPreciseDeltas ? 1.5 : 0.1
+        guard max(adx, ady) >= threshold else { return nil }
+        if adx > ady * 1.2 {
+            return .horizontal
+        }
+        if ady > adx * 1.2 {
+            return .vertical
+        }
+        return adx >= ady ? .horizontal : .vertical
+    }
+
     static func horizontalWheelDelta(
         dx: CGFloat,
         dy: CGFloat,

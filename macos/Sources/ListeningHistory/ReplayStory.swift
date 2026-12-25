@@ -647,9 +647,9 @@ enum ReplayStoryBuilder {
             spotlightLabel = "Top album"
             kicker = "Albums"
             title = "Most-played albums"
-            lede = "All-context Play Activity album time. Albums are matched by title."
+            lede = "Your most-played albums by total listening time."
             emptyMessage = "No album detail was recorded for this period."
-            measureLabel = "All-context Play Activity time"
+            measureLabel = "Play Activity"
         }
         let sorted = sortedRanks(raw).filter { $0.milliseconds > 0 || $0.plays != nil || $0.name != "" }
         let showsPlays = kind != .albums
@@ -687,7 +687,7 @@ enum ReplayStoryBuilder {
             metric = ReplayMetric(
                 value: .duration(milliseconds: top.milliseconds),
                 caption: usesPlayActivityAlbums
-                    ? "All-context Play Activity album time"
+                    ? "total listening time"
                     : "\(ReplayStoryFormat.percent(top.share, precise: true)) of listening time"
             )
             let topShare = items.reduce(0.0) { $0 + $1.share }
@@ -699,9 +699,8 @@ enum ReplayStoryBuilder {
             default:
                 facts.append(ReplayFact(label: "Albums listed", value: ReplayStoryFormat.integer(sorted.count)))
                 if let measureLabel {
-                    facts.append(ReplayFact(label: "Album measure", value: measureLabel))
+                    facts.append(ReplayFact(label: "Source", value: measureLabel))
                 }
-                facts.append(ReplayFact(label: "Album identity", value: "Title-based"))
             }
             if !usesPlayActivityAlbums {
                 facts.append(ReplayFact(label: "Top \(items.count) share", value: ReplayStoryFormat.percent(topShare)))

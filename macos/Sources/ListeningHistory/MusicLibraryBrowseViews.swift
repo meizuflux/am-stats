@@ -39,19 +39,25 @@ struct MusicAlbumBrowseEntry: Equatable, Sendable {
     let observedMilliseconds: Int64
     let trackCount: Int
     let observedDayCount: Int?
+    let representativeSongID: String?
+    let representativeSongTitle: String?
 
     init(
         title: String,
         artist: String?,
         observedMilliseconds: Int64,
         trackCount: Int,
-        observedDayCount: Int? = nil
+        observedDayCount: Int? = nil,
+        representativeSongID: String? = nil,
+        representativeSongTitle: String? = nil
     ) {
         self.title = title
         self.artist = artist
         self.observedMilliseconds = observedMilliseconds
         self.trackCount = trackCount
         self.observedDayCount = observedDayCount
+        self.representativeSongID = representativeSongID
+        self.representativeSongTitle = representativeSongTitle
     }
 
     var route: MusicRoute {
@@ -219,7 +225,7 @@ private final class MusicBrowseHeaderView: NSView {
 
     func setCountText(_ text: String, toolTip: String? = nil) {
         countLabel.stringValue = text
-        countLabel.toolTip = toolTip ?? text
+        countLabel.toolTip = nil
     }
 
     func refreshAppearance() {
@@ -333,6 +339,7 @@ private final class MusicBrowseRowView: NSView {
 
     func configure(
         covers: CoverLibrary?,
+        coverID: String? = nil,
         coverTitle: String?,
         coverArtist: String?,
         coverAlbum: String?,
@@ -349,13 +356,14 @@ private final class MusicBrowseRowView: NSView {
         cover.accessibilityText = coverAccessibility
         cover.display(
             using: covers,
+            id: coverID,
             title: coverTitle,
             artist: coverArtist,
             album: coverAlbum
         )
         setAccessibilityLabel(accessibilityLabel)
         setAccessibilityHelp(help)
-        toolTip = help
+        toolTip = nil
     }
 
     func refreshAppearance() {
@@ -470,7 +478,10 @@ final class ArtistsBrowseView: NSView {
     private let emptyCard = InsightSurfaceView()
     private let emptyTitleLabel = NSTextField(labelWithString: "")
     private let emptyMessageLabel = NSTextField(wrappingLabelWithString: "")
+    private let showMoreButton = InsightActionButton(title: "Show more", style: .quiet)
     private var rowViews: [MusicBrowseRowView] = []
+    private static let pageSize = 100
+    private var displayLimit = ArtistsBrowseView.pageSize
 
     override init(frame frameRect: NSRect) {
         header = MusicBrowseHeaderView(
@@ -513,6 +524,7 @@ final class ArtistsBrowseView: NSView {
         }
         guard query != searchQuery else { return }
         searchQuery = query
+        displayLimit = Self.pageSize
         applyFilterAndSort()
     }
 
@@ -522,6 +534,7 @@ final class ArtistsBrowseView: NSView {
         }
         guard sort != self.sort else { return }
         self.sort = sort
+        displayLimit = Self.pageSize
         applyFilterAndSort()
     }
 
@@ -580,9 +593,13 @@ final class ArtistsBrowseView: NSView {
         configureEmptyCard()
 
         contentStack.addArrangedSubview(rowsStack)
+        contentStack.addArrangedSubview(showMoreButton)
         contentStack.addArrangedSubview(emptyCard)
         rowsStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         emptyCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        showMoreButton.isHidden = true
+        showMoreButton.target = self
+        showMoreButton.action = #selector(showMoreClicked)
 
         addSubview(header)
         addSubview(coverageLabel)
@@ -669,13 +686,13 @@ final class ArtistsBrowseView: NSView {
     }
 
     private func updateCoverage() {
-        guard let index else {
+        guard index != nil else {
             coverageLabel.stringValue = ""
             coverageLabel.toolTip = nil
             return
         }
-        coverageLabel.stringValue = "Credited Play Activity time, Daily Tracks song counts and observed album counts come from separate sources and are never added together. \(index.scopeLabel)"
-        coverageLabel.toolTip = MusicDetailIndex.scopeNote
+        coverageLabel.stringValue = "All-history artists from your recorded listening."
+        coverageLabel.toolTip = nil
     }
 
     private func applyFilterAndSort() {
@@ -723,7 +740,7 @@ final class ArtistsBrowseView: NSView {
         }
         rowViews.removeAll()
 
-        for entry in displayedArtists {
+        for entry in displayedArtists.prefix(displayLimit) {
             let row = MusicBrowseRowView(cornerStyle: .circular, coverSize: 44, rowHeight: 64) { [weak self] in
                 self?.onOpenArtist?(entry.route)
             }
@@ -746,6 +763,19 @@ final class ArtistsBrowseView: NSView {
             rowViews.append(row)
         }
         rowsStack.isHidden = displayedArtists.isEmpty
+        let remaining = displayedArtists.count - rowViews.count
+        if remaining > 0 {
+            let nextBatch = min(Self.pageSize, remaining)
+            showMoreButton.title = "Show \(nextBatch) more (\(FormatSupport.groupedInteger(remaining)) remaining)"
+            showMoreButton.isHidden = false
+        } else {
+            showMoreButton.isHidden = true
+        }
+    }
+
+    @objc private func showMoreClicked() {
+        displayLimit += Self.pageSize
+        rebuildRows()
     }
 
     private func updateHeaderCount() {
@@ -872,7 +902,10 @@ final class AlbumsBrowseView: NSView {
     private let emptyCard = InsightSurfaceView()
     private let emptyTitleLabel = NSTextField(labelWithString: "")
     private let emptyMessageLabel = NSTextField(wrappingLabelWithString: "")
+    private let showMoreButton = InsightActionButton(title: "Show more", style: .quiet)
     private var rowViews: [MusicBrowseRowView] = []
+    private static let pageSize = 100
+    private var displayLimit = AlbumsBrowseView.pageSize
 
     override init(frame frameRect: NSRect) {
         header = MusicBrowseHeaderView(
@@ -915,6 +948,7 @@ final class AlbumsBrowseView: NSView {
         }
         guard query != searchQuery else { return }
         searchQuery = query
+        displayLimit = Self.pageSize
         applyFilterAndSort()
     }
 
@@ -924,6 +958,7 @@ final class AlbumsBrowseView: NSView {
         }
         guard sort != self.sort else { return }
         self.sort = sort
+        displayLimit = Self.pageSize
         applyFilterAndSort()
     }
 
@@ -982,9 +1017,13 @@ final class AlbumsBrowseView: NSView {
         configureEmptyCard()
 
         contentStack.addArrangedSubview(rowsStack)
+        contentStack.addArrangedSubview(showMoreButton)
         contentStack.addArrangedSubview(emptyCard)
         rowsStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         emptyCard.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        showMoreButton.isHidden = true
+        showMoreButton.target = self
+        showMoreButton.action = #selector(showMoreClicked)
 
         addSubview(header)
         addSubview(coverageLabel)
@@ -1077,11 +1116,11 @@ final class AlbumsBrowseView: NSView {
             return
         }
         if index.daysStatus == .available {
-            coverageLabel.stringValue = "Observed from days.json, grouped by album title and credited artist; editions and uncredited albums are never merged. \(MusicDetailIndex.scopeNote)"
+            coverageLabel.stringValue = "All-history albums grouped by title and credited artist."
         } else {
-            coverageLabel.stringValue = "Observed albums require day detail beside dashboard.json: \(index.daysStatus.description(for: "days.json")) \(MusicDetailIndex.scopeNote)"
+            coverageLabel.stringValue = "Album browsing requires day detail beside dashboard.json."
         }
-        coverageLabel.toolTip = index.scopeLabel
+        coverageLabel.toolTip = nil
     }
 
     private func applyFilterAndSort() {
@@ -1141,7 +1180,7 @@ final class AlbumsBrowseView: NSView {
         }
         rowViews.removeAll()
 
-        for entry in displayedAlbums {
+        for entry in displayedAlbums.prefix(displayLimit) {
             let row = MusicBrowseRowView(cornerStyle: .rounded(radius: 8), coverSize: 48, rowHeight: 68) { [weak self] in
                 self?.onOpenAlbum?(entry.route)
             }
@@ -1152,7 +1191,8 @@ final class AlbumsBrowseView: NSView {
             let artistPhrase = entry.artist.map { "by \($0)" } ?? "with no credited artist"
             row.configure(
                 covers: covers,
-                coverTitle: nil,
+                coverID: entry.representativeSongID,
+                coverTitle: entry.representativeSongTitle,
                 coverArtist: entry.artist,
                 coverAlbum: entry.title,
                 coverAccessibility: "Album cover or placeholder for \(entry.title), \(entry.artist.map { "by \($0)" } ?? "no credited artist")",
@@ -1167,6 +1207,19 @@ final class AlbumsBrowseView: NSView {
             rowViews.append(row)
         }
         rowsStack.isHidden = displayedAlbums.isEmpty
+        let remaining = displayedAlbums.count - rowViews.count
+        if remaining > 0 {
+            let nextBatch = min(Self.pageSize, remaining)
+            showMoreButton.title = "Show \(nextBatch) more (\(FormatSupport.groupedInteger(remaining)) remaining)"
+            showMoreButton.isHidden = false
+        } else {
+            showMoreButton.isHidden = true
+        }
+    }
+
+    @objc private func showMoreClicked() {
+        displayLimit += Self.pageSize
+        rebuildRows()
     }
 
     private func updateHeaderCount() {

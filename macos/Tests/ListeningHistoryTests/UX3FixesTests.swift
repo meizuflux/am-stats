@@ -453,7 +453,7 @@ final class UX3FixesTests: XCTestCase {
             let window = hostWindow(view, size: size)
             defer { window.close() }
             for _ in 0..<3 { view.layoutSubtreeIfNeeded() }
-            let content = try XCTUnwrap(view.contentStack.superview)
+            _ = try XCTUnwrap(view.contentStack.superview)
             let contentRect = view.contentStack.convert(view.contentStack.bounds, to: view)
             XCTAssertGreaterThanOrEqual(contentRect.minX, -0.5, "\(size)")
             XCTAssertLessThanOrEqual(contentRect.maxX, view.bounds.width + 0.5, "\(size)")

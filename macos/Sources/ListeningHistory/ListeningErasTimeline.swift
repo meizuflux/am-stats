@@ -609,18 +609,6 @@ final class EraTimelineView: NSView {
                 }
             }
         }
-        var sparseNotes: [Note] = []
-        for rect in suppressedRects(in: bounds) {
-            let candidates = ["sparse block, unmodeled", "sparse block", "sparse"]
-            for text in candidates {
-                let width = textWidth(text, font: font) + 12
-                if width <= bounds.width {
-                    sparseNotes.append(Note(text: text, color: EraPalette.amber, midX: rect.midX, rowY: Zone.sparseAnnotationY))
-                    break
-                }
-            }
-        }
-
         func place(_ notes: [Note]) {
             var occupied: [NSRect] = []
             for note in notes.sorted(by: { $0.midX < $1.midX }) {
@@ -632,15 +620,15 @@ final class EraTimelineView: NSView {
                 guard !occupied.contains(where: { $0.intersects(knockRect.insetBy(dx: -4, dy: 0)) }) else { continue }
                 guard knockRect.maxX <= bounds.maxX + 0.5, knockRect.minX >= bounds.minX - 0.5 else { continue }
                 occupied.append(knockRect)
-                // Knock the needle out behind the note so the label stays readable.
                 EraPalette.night.setFill()
                 knockRect.fill()
                 drawText(note.text, in: NSRect(x: x, y: bounds.minY + note.rowY, width: width, height: Zone.labelHeight),
                          font: font, color: note.color, alignment: .center)
             }
         }
+        // Keep sparse/unmodeled blocks quiet so the timeline focuses on real
+        // listening eras instead of debug annotations.
         place(gapNotes)
-        place(sparseNotes)
     }
 
     // MARK: Accessibility

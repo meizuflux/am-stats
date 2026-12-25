@@ -116,6 +116,28 @@ struct MusicAlbumLink: Equatable, Sendable {
     let observedDayCount: Int
     let trackCount: Int
     let route: MusicRoute
+    let representativeSongID: String?
+    let representativeSongTitle: String?
+
+    init(
+        title: String,
+        artist: String?,
+        observedMilliseconds: Int64,
+        observedDayCount: Int,
+        trackCount: Int,
+        route: MusicRoute,
+        representativeSongID: String? = nil,
+        representativeSongTitle: String? = nil
+    ) {
+        self.title = title
+        self.artist = artist
+        self.observedMilliseconds = observedMilliseconds
+        self.observedDayCount = observedDayCount
+        self.trackCount = trackCount
+        self.route = route
+        self.representativeSongID = representativeSongID
+        self.representativeSongTitle = representativeSongTitle
+    }
 }
 
 enum MusicTrackSongResolution: Equatable, Sendable {
@@ -645,12 +667,15 @@ struct MusicDetailIndex: Sendable {
     /// never merged.
     var albumBrowseEntries: [MusicAlbumBrowseEntry] {
         albums.map { _, acc in
-            MusicAlbumBrowseEntry(
+            let rep = representativeSong(for: acc)
+            return MusicAlbumBrowseEntry(
                 title: acc.titleDisplay,
                 artist: acc.artistDisplay,
                 observedMilliseconds: acc.milliseconds,
                 trackCount: acc.tracks.count,
-                observedDayCount: acc.dates.count
+                observedDayCount: acc.dates.count,
+                representativeSongID: rep?.id,
+                representativeSongTitle: rep?.title
             )
         }.sorted { lhs, rhs in
             if lhs.observedMilliseconds != rhs.observedMilliseconds {
@@ -864,15 +889,42 @@ struct MusicDetailIndex: Sendable {
         return .album(makeAlbumPage(for: key))
     }
 
+    private func representativeSong(for acc: AlbumAccumulator) -> SongRecord? {
+        guard songsStatus == .available else { return nil }
+        let ordered = acc.tracks.values.sorted { lhs, rhs in
+            if lhs.milliseconds != rhs.milliseconds { return lhs.milliseconds > rhs.milliseconds }
+            return lhs.titleDisplay < rhs.titleDisplay
+        }
+        for track in ordered {
+            switch songMatches(titleDisplay: track.titleDisplay, artist: acc.artistDisplay, uncreditedOnly: acc.artistDisplay == nil) {
+            case .one(let record):
+                return record
+            case .many(let records):
+                if let best = records.max(by: {
+                    if $0.totalPlays != $1.totalPlays { return $0.totalPlays < $1.totalPlays }
+                    return $0.totalMilliseconds < $1.totalMilliseconds
+                }) {
+                    return best
+                }
+            case .none:
+                continue
+            }
+        }
+        return nil
+    }
+
     private func albumLink(for key: AlbumKey) -> MusicAlbumLink? {
         guard let acc = albums[key] else { return nil }
+        let rep = representativeSong(for: acc)
         return MusicAlbumLink(
             title: acc.titleDisplay,
             artist: acc.artistDisplay,
             observedMilliseconds: acc.milliseconds,
             observedDayCount: acc.dates.count,
             trackCount: acc.tracks.count,
-            route: .album(title: acc.titleDisplay, artist: acc.artistDisplay, artistIsKnown: true)
+            route: .album(title: acc.titleDisplay, artist: acc.artistDisplay, artistIsKnown: true),
+            representativeSongID: rep?.id,
+            representativeSongTitle: rep?.title
         )
     }
 

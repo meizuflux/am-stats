@@ -443,14 +443,12 @@ enum SongSort: Int, CaseIterable, Sendable {
     case plays = 0
     case time = 1
     case skips = 2
-    case title = 3
 
     var title: String {
         switch self {
         case .plays: return "Plays"
         case .time: return "Time"
         case .skips: return "Skips"
-        case .title: return "Title"
         }
     }
 }
@@ -512,8 +510,8 @@ struct SongExplorerIndex: Sendable {
         for (rank, index) in titleOrder.enumerated() {
             titleRank[index] = rank
         }
-        var sorted: [SongSort: [Int]] = [.title: titleOrder]
-        for option in SongSort.allCases where option != .title {
+        var sorted: [SongSort: [Int]] = [:]
+        for option in SongSort.allCases {
             if checkCancellation && Task.isCancelled { return nil }
             sorted[option] = rows.indices.sorted { lhs, rhs in
                 let left = rows[lhs].song
@@ -535,8 +533,6 @@ struct SongExplorerIndex: Sendable {
                     if left.totalMilliseconds != right.totalMilliseconds {
                         return left.totalMilliseconds > right.totalMilliseconds
                     }
-                case .title:
-                    break
                 }
                 return titleRank[lhs] < titleRank[rhs]
             }
@@ -594,8 +590,6 @@ enum SongsPresentation {
                 if lhs.totalMilliseconds != rhs.totalMilliseconds { return lhs.totalMilliseconds > rhs.totalMilliseconds }
                 return titleOrder(lhs, rhs)
             }
-        case .title:
-            return songs.sorted(by: titleOrder)
         }
     }
 

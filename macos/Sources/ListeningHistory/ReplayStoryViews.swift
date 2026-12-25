@@ -452,7 +452,7 @@ final class ReplayChapterView: FlippedView {
         addSubview(titleView)
         addSubview(footnoteView)
         if chapter.kind == .albums {
-            footnoteView.text = "Play Activity album time · title-based albums"
+            footnoteView.text = "Ranked from Play Activity"
         }
         buildBody()
     }

@@ -112,7 +112,7 @@ final class SongListCellView: NSTableCellView {
             metricsLabel.stringValue = durationText
         case .skips:
             metricsLabel.stringValue = skipsText
-        case .plays, .title:
+        case .plays:
             metricsLabel.stringValue = playsText
         }
         metricsLabel.toolTip = "\(playsText) · \(skipsText) · \(durationText)"
@@ -730,16 +730,24 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             return
         }
         let time = FormatSupport.formatDuration(milliseconds: cell.milliseconds)
+        let monthLabel: String = {
+            let parts = cell.monthKey.split(separator: "-")
+            let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            if parts.count == 2, let m = Int(parts[1]), (1...12).contains(m) {
+                return "\(names[m - 1]) \(parts[0])"
+            }
+            return cell.monthKey
+        }()
         let text: String
         if cell.hasData {
-            text = "\(cell.monthKey) · \(cell.plays) plays · \(cell.skips) skips · \(cell.replays) repeats · \(time)"
+            text = "\(monthLabel) · \(cell.plays) plays · \(cell.skips) skips · \(cell.replays) repeats · \(time)"
             behaviorCaptionLabel.textColor = ExplorerTone.secondaryInk
         } else {
-            text = "\(cell.monthKey) · no source rows (no data)"
+            text = "\(monthLabel) · no listening recorded"
             behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
         }
         behaviorCaptionLabel.stringValue = text
-        behaviorCaptionLabel.toolTip = text
+        behaviorCaptionLabel.toolTip = nil
     }
 
     private func setBehaviorPlaceholder(_ text: String) {
@@ -827,7 +835,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         behaviorHeatmapView.isHidden = heatmap == nil
         if let heatmap {
             let rows = heatmap.years.count
-            behaviorHeightConstraint?.constant = CGFloat(16 + rows * 15)
+            behaviorHeightConstraint?.constant = CGFloat(24 + rows * 33)
             behaviorHeatmapView.update(heatmap: heatmap, mode: behaviorMode)
             behaviorHeatmapView.setAccessibilityLabel(heatmap.accessibilitySummary(mode: behaviorMode))
             let modeName: String
@@ -841,14 +849,14 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             behaviorLegendText = "Each cell = month · number = \(modeName) · dim = no data\(skipNote)\(truncation)"
             behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
             behaviorCaptionLabel.stringValue = behaviorLegendText
-            behaviorCaptionLabel.toolTip = behaviorLegendText
+            behaviorCaptionLabel.toolTip = nil
         } else {
             behaviorHeightConstraint?.constant = 0
             behaviorHeatmapView.update(heatmap: nil, mode: behaviorMode)
             behaviorLegendText = "Not enough monthly data for a heatmap."
             behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
             behaviorCaptionLabel.stringValue = behaviorLegendText
-            behaviorCaptionLabel.toolTip = behaviorLegendText
+            behaviorCaptionLabel.toolTip = nil
         }
     }
 

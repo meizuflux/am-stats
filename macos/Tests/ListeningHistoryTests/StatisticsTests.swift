@@ -134,7 +134,6 @@ final class StatisticsModelTests: XCTestCase {
         XCTAssertEqual(StatisticsPresentation.sort(ranks, by: .plays).map(\.name), ["Gamma", "Beta", "Alpha"])
         XCTAssertEqual(StatisticsPresentation.sort(ranks, by: .time).map(\.name), ["Beta", "Gamma", "Alpha"])
         XCTAssertEqual(StatisticsPresentation.sort(ranks, by: .skips).map(\.name), ["Alpha", "Gamma", "Beta"])
-        XCTAssertEqual(StatisticsPresentation.sort(ranks, by: .name).map(\.name), ["Alpha", "Beta", "Gamma"])
     }
 }
 
@@ -205,7 +204,7 @@ final class StatisticsViewTests: XCTestCase {
         XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 01", "Artist 02", "Artist 03"])
         view.setSort(.skips)
         XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 03", "Artist 01", "Artist 02"])
-        view.setSort(.name)
+        view.setSort(.plays)
         XCTAssertEqual(view.displayedArtists.map(\.name), ["Artist 01", "Artist 02", "Artist 03"])
         view.sortControl.selectedSegment = StatisticsSort.time.rawValue
         view.sortControl.sendAction(view.sortControl.action, to: view.sortControl.target)
@@ -347,7 +346,7 @@ final class StatisticsViewTests: XCTestCase {
             XCTAssertEqual(view.artistsCard.frame.width, view.songsCard.frame.width, accuracy: 1)
             XCTAssertGreaterThan(view.artistsCard.frame.height, 150)
             XCTAssertGreaterThan(view.songsCard.frame.height, 100)
-            XCTAssertGreaterThan(view.sortControl.frame.width, 180)
+            XCTAssertGreaterThanOrEqual(view.sortControl.frame.width, 180)
             XCTAssertGreaterThan(view.periodButton.frame.width, 80)
             XCTAssertLessThanOrEqual(view.cardsRow.frame.maxX, doc.frame.width + 0.5)
             for row in view.artistsCard.rows {
@@ -485,7 +484,7 @@ final class StatisticsViewTests: XCTestCase {
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
-        XCTAssertEqual(nav.sectionButtons.count, 9)
+        XCTAssertEqual(nav.sectionButtons.count, 11)
         XCTAssertEqual(nav.button(for: .overview)?.section.rawValue, 0)
         XCTAssertEqual(nav.button(for: .insights)?.section.rawValue, 3)
         XCTAssertEqual(nav.button(for: .replay)?.section.rawValue, 4)

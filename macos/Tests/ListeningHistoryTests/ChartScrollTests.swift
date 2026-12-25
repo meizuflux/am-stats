@@ -629,21 +629,27 @@ final class ChartScrollTests: XCTestCase {
 
         // A vertical-dominant wheel event traverses the responder chain to the
         // enclosing page scroll view and leaves the chart offset untouched.
-        chart.scrollWheel(with: scrollEvent(dx: 3, dy: -45, precise: true, phase: .changed))
+        chart.scrollWheel(with: scrollEvent(dx: 3, dy: -45, precise: true, phase: .began))
+        chart.scrollWheel(with: scrollEvent(dx: 3, dy: -45, precise: true, phase: .ended))
         XCTAssertEqual(chart.scrollOffset, beforeOffset, accuracy: 0.001)
-        XCTAssertEqual(pageScroll.wheelEvents.count, 1)
+        XCTAssertEqual(pageScroll.wheelEvents.count, 2)
         XCTAssertEqual(pageScroll.wheelEvents.last?.scrollingDeltaY, -45)
 
-        // Horizontal swipes and Shift+wheel stay in the chart.
-        chart.scrollWheel(with: scrollEvent(dx: -30, dy: 0, precise: true, phase: .changed))
+        // Horizontal swipes (new gesture) and Shift+wheel stay in the chart.
+        chart.scrollWheel(with: scrollEvent(dx: -30, dy: 0, precise: true, phase: .began))
         XCTAssertEqual(chart.scrollOffset, beforeOffset + 30, accuracy: 0.001)
+        // Diagonal vertical drift while locked horizontally must NOT leak to the page.
+        chart.scrollWheel(with: scrollEvent(dx: -5, dy: -20, precise: true, phase: .changed))
+        XCTAssertEqual(chart.scrollOffset, beforeOffset + 35, accuracy: 0.001)
+        XCTAssertEqual(pageScroll.wheelEvents.count, 2)
+        chart.scrollWheel(with: scrollEvent(dx: 0, dy: 0, precise: true, phase: .ended))
         chart.scrollWheel(with: scrollEvent(dx: 0, dy: -20, precise: false, shift: true))
         XCTAssertEqual(
             chart.scrollOffset,
-            beforeOffset + 30 + 20 * ChartScrollMetrics.nonPreciseWheelLineDelta,
+            beforeOffset + 35 + 20 * ChartScrollMetrics.nonPreciseWheelLineDelta,
             accuracy: 0.001
         )
-        XCTAssertEqual(pageScroll.wheelEvents.count, 1)
+        XCTAssertEqual(pageScroll.wheelEvents.count, 2)
         XCTAssertFalse(chart.isTransitionLinkActive)
         XCTAssertTrue(chart.mtkView.isPaused)
     }
@@ -750,6 +756,13 @@ final class ChartScrollTests: XCTestCase {
         window.sendEvent(scrollEvent(dx: -20, dy: 0, precise: true, location: outsideChart))
         XCTAssertEqual(pageScroll.wheelEvents.count, 3)
         XCTAssertEqual(chart.scrollOffset, afterMouseWheel, accuracy: 0.001)
+    }
+
+    func testAxisLockRequiresClearDirectionAndDeadzone() {
+        XCTAssertNil(ChartScrollMetrics.lockedAxis(dx: 0.5, dy: 0.1, hasPreciseDeltas: true, shifted: false))
+        XCTAssertEqual(ChartScrollMetrics.lockedAxis(dx: -6, dy: 2, hasPreciseDeltas: true, shifted: false), .horizontal)
+        XCTAssertEqual(ChartScrollMetrics.lockedAxis(dx: 2, dy: -6, hasPreciseDeltas: true, shifted: false), .vertical)
+        XCTAssertEqual(ChartScrollMetrics.lockedAxis(dx: 0, dy: -5, hasPreciseDeltas: true, shifted: true), .horizontal)
     }
 
 }

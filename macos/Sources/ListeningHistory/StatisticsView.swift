@@ -533,7 +533,7 @@ final class StatisticsRankRowView: NSView {
         separator.isHidden = isLast
 
         applyBarColors()
-        barTrack.isHidden = (sort == .name || clamped <= 0)
+        barTrack.isHidden = (clamped <= 0)
         barFillFraction = clamped > 0 ? max(0.025, clamped) : 0.001
         let width = max(0, barTrack.bounds.width) * barFillFraction
         if barFillWidthConstraint?.constant != width {
@@ -902,7 +902,6 @@ final class StatisticsRankCardView: InsightSurfaceView {
             case .plays: return Double(ranks.map(\.plays).max() ?? 0)
             case .time: return Double(ranks.map(\.milliseconds).max() ?? 0)
             case .skips: return Double(ranks.map(\.skips).max() ?? 0)
-            case .name: return 0
             }
         }()
         for (index, rank) in visibleRanks.enumerated() {
@@ -911,7 +910,6 @@ final class StatisticsRankCardView: InsightSurfaceView {
                 case .plays: return Double(rank.plays)
                 case .time: return Double(rank.milliseconds)
                 case .skips: return Double(rank.skips)
-                case .name: return 0
                 }
             }()
             let ratio = maxMetric > 0 ? value / maxMetric : 0
@@ -1242,7 +1240,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
         sortControl.action = #selector(sortChanged(_:))
         sortControl.selectedSegment = StatisticsSort.plays.rawValue
         sortControl.setAccessibilityLabel("Sort displayed rankings")
-        sortControl.setAccessibilityHelp("Sort displayed top artists and songs by plays, time, skips, or name.")
+        sortControl.setAccessibilityHelp("Sort displayed top artists and songs by plays, time, or skips.")
         for (index, option) in StatisticsSort.allCases.enumerated() {
             sortControl.setToolTip("Sort displayed top results by \(option.title.lowercased())", forSegment: index)
         }

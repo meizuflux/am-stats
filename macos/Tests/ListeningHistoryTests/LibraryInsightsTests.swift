@@ -1297,7 +1297,7 @@ final class LibraryNavigationTests: XCTestCase {
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
-        XCTAssertEqual(nav.sectionButtons.count, 9)
+        XCTAssertEqual(nav.sectionButtons.count, 11)
         XCTAssertEqual(nav.sectionButtons.map(\.section), HistorySection.allCases)
         XCTAssertEqual(HistorySection.library.rawValue, 7)
         XCTAssertEqual(HistorySection.songs.rawValue, 8)
@@ -1311,7 +1311,7 @@ final class LibraryNavigationTests: XCTestCase {
         XCTAssertEqual(HistorySection.statistics.rawValue, 5)
         XCTAssertEqual(HistorySection.discovery.rawValue, 6)
         XCTAssertEqual(nav.sectionButtons.map { $0.section.title }, [
-            "Overview", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Songs", "Discovery", "Library"
+            "Overview", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Songs", "Discovery", "Library", "Artists", "Albums"
         ])
         let button = try XCTUnwrap(nav.button(for: .library))
         XCTAssertEqual(button.section, .library)

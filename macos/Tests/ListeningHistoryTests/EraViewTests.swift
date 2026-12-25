@@ -1020,7 +1020,8 @@ final class EraViewTests: XCTestCase {
         XCTAssertTrue(detail.technicalLabel.stringValue.contains("Hellinger artist 0.2912"))
         XCTAssertTrue(detail.trackRows.count == 2)
         XCTAssertEqual(detail.trackRows[0].titleLabel.stringValue, "Nia Okafor")
-        XCTAssertEqual(detail.trackRows[0].detailLabel.stringValue, "nia-okafor-after-rain")
+        XCTAssertEqual(detail.trackRows[0].detailLabel.stringValue, "")
+        XCTAssertTrue(detail.trackRows[0].detailLabel.isHidden)
         XCTAssertTrue(detail.trackRows[0].statsLabel.stringValue.contains("67 plays"))
         XCTAssertFalse(detail.trackRows[0].statsLabel.stringValue.contains("·"))
 

@@ -298,7 +298,7 @@ final class ReplayRankPanel: ReplayPanelView {
         switch kind {
         case .artists: heading = "Top artists"; detail = "by listening time"
         case .tracks: heading = "Top tracks"; detail = "by listening time"
-        default: heading = "Top albums"; detail = "all-context Play Activity"
+        default: heading = "Top albums"; detail = "by listening time"
         }
         let listTop = ReplayPlate.drawHeading(heading, detail: detail, in: bounds, y: 20)
 
@@ -415,13 +415,12 @@ final class ReplayRankPanel: ReplayPanelView {
 
         if isAlbums {
             let footLines = [
-                "Album context: recorded Container Type, not user intent.",
-                "Not exact Apple Replay; albums matched by title."
+                "Includes songs played from playlists or albums. Matched by title."
             ]
             let footWidth = max(60, w - pad * 2)
             let fitted = footLines.map { Self.fittedAlbumFont($0, maxWidth: footWidth, maximum: 10.5, weight: .regular) }
             let footH = ceil((fitted.map { $0.ascender - $0.descender + $0.leading }.max() ?? 12))
-            let footY = h - ReplayPlate.padBottom - footH * 2 - 1
+            let footY = h - ReplayPlate.padBottom - footH - 1
             for (lineIndex, line) in footLines.enumerated() {
                 ReplayDraw.drawLine(line, font: fitted[lineIndex], color: ReplayPalette.tertiary,
                                     in: CGRect(x: pad, y: footY + CGFloat(lineIndex) * footH, width: footWidth, height: footH + 1),

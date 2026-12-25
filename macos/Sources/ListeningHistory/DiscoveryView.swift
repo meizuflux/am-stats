@@ -897,6 +897,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     private(set) var seedGroupButtons: [DiscoverySeedGroupButton] = []
     private(set) var neighborRows: [DiscoveryNeighborRowView] = []
     private var neighborRowPool: [DiscoveryNeighborRowView] = []
+    private var neighborArtworkTask: Task<Void, Never>?
+    private var neighborArtworkGeneration: UInt64 = 0
     private var seedHistory: [String] = []
 
     let scrollView = NSScrollView()
@@ -996,6 +998,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
 
     deinit {
         forgottenLoadTask?.cancel()
+        neighborArtworkTask?.cancel()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1741,6 +1744,11 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     }
 
     private func refreshSeedCard() {
+        // Cancel pending neighbor artwork before starting the seed cover so its
+        // load is always requested first when the seed changes.
+        neighborArtworkTask?.cancel()
+        neighborArtworkTask = nil
+        neighborArtworkGeneration &+= 1
         seedCover.display(using: covers, id: selectedSeed?.id, title: selectedSeed?.title,
                           artist: selectedSeed?.artist, album: selectedSeed?.album)
         if let seed = selectedSeed {
@@ -1780,6 +1788,10 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     }
 
     private func refreshNeighbors() {
+        neighborArtworkTask?.cancel()
+        neighborArtworkTask = nil
+        neighborArtworkGeneration &+= 1
+        let artworkGeneration = neighborArtworkGeneration
         guard let index = searchIndex, let seed = selectedSeed else {
             for view in neighborsStack.arrangedSubviews {
                 neighborsStack.removeArrangedSubview(view)
@@ -1847,7 +1859,6 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
                       let route = MusicRoute.songLink(id: track.id, title: track.title, artist: track.artist) else { return }
                 self.onOpenDetail?(route)
             }
-            row.cover.display(using: covers, id: track.id, title: track.title, artist: track.artist, album: track.album)
             rows.append(row)
         }
         if neighborRows.count > neighbors.count {
@@ -1859,5 +1870,20 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             neighborRows.removeSubrange(neighbors.count...)
         }
         neighborRows = rows
+
+        // Defer neighbor artwork to the next main-actor turn so the seed cover
+        // starts loading first. The generation check prevents a stale task from
+        // painting rows after a newer seed selection.
+        neighborArtworkTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, !Task.isCancelled,
+                  self.neighborArtworkGeneration == artworkGeneration else { return }
+            for (position, row) in self.neighborRows.enumerated() where position < self.neighbors.count {
+                guard self.neighborArtworkGeneration == artworkGeneration else { return }
+                let track = self.neighbors[position].track
+                row.cover.display(using: self.covers, id: track.id, title: track.title,
+                                  artist: track.artist, album: track.album)
+            }
+        }
     }
 }

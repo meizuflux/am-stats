@@ -376,33 +376,55 @@ struct DiscoverySearchIndex: Sendable {
     ) -> (matchCount: Int, groupCount: Int, matches: [DiscoveryTrack], groups: [DiscoverySearchGroup]) {
         let normalizedQuery = DiscoveryPresentation.normalizedKeyComponent(query)
         guard !normalizedQuery.isEmpty else { return (0, 0, [], []) }
-        let capacity = limit ?? 0
-        var matchCount = 0
-        var matches: [DiscoveryTrack] = []
-        matches.reserveCapacity(capacity)
-        var seenGroups = Set<Int>()
-        var groupOrder: [Int] = []
-        groupOrder.reserveCapacity(capacity)
+        var scoredEntries: [(entry: Entry, rank: DiscoverySearchRank)] = []
         var groupMembers: [Int: [DiscoveryTrack]] = [:]
+        var groupBestRank: [Int: DiscoverySearchRank] = [:]
+        var groupFirstIndex: [Int: Int] = [:]
+        var groupOrder: [Int] = []
         for entry in entries {
-            guard entry.foldedTitle.contains(normalizedQuery)
-                || entry.foldedArtist.contains(normalizedQuery)
-                || entry.foldedAlbum.contains(normalizedQuery) else { continue }
-            matchCount += 1
-            if limit.map({ matches.count < $0 }) ?? true { matches.append(entry.track) }
-            if seenGroups.insert(entry.groupID).inserted, limit.map({ groupOrder.count < $0 }) ?? true {
-                groupOrder.append(entry.groupID)
+            guard let tier = DiscoveryPresentation.matchTier(
+                foldedTitle: entry.foldedTitle,
+                foldedArtist: entry.foldedArtist,
+                foldedAlbum: entry.foldedAlbum,
+                normalizedQuery: normalizedQuery
+            ) else { continue }
+            let rank = DiscoverySearchRank(
+                hasLinks: !entry.track.neighbors.isEmpty,
+                matchTier: tier,
+                neighborCount: entry.track.neighbors.count,
+                titleLength: entry.foldedTitle.count,
+                originalIndex: scoredEntries.count
+            )
+            scoredEntries.append((entry, rank))
+            if groupMembers[entry.groupID] == nil {
                 groupMembers[entry.groupID] = [entry.track]
-            } else if groupMembers[entry.groupID] != nil {
+                groupBestRank[entry.groupID] = rank
+                groupFirstIndex[entry.groupID] = rank.originalIndex
+                groupOrder.append(entry.groupID)
+            } else {
                 groupMembers[entry.groupID]?.append(entry.track)
+                if let current = groupBestRank[entry.groupID], rank < current {
+                    groupBestRank[entry.groupID] = rank
+                }
             }
         }
-        let groups: [DiscoverySearchGroup] = groupOrder.compactMap { id in
+        scoredEntries.sort { $0.rank < $1.rank }
+        let limitedMatches = limit.map { Array(scoredEntries.prefix($0)) } ?? scoredEntries
+        let matches = limitedMatches.map(\.entry.track)
+
+        groupOrder.sort { lhs, rhs in
+            let lRank = groupBestRank[lhs]!
+            let rRank = groupBestRank[rhs]!
+            if lRank != rRank { return lRank < rRank }
+            return (groupFirstIndex[lhs] ?? 0) < (groupFirstIndex[rhs] ?? 0)
+        }
+        let limitedGroupIDs = limit.map { Array(groupOrder.prefix($0)) } ?? groupOrder
+        let groups: [DiscoverySearchGroup] = limitedGroupIDs.compactMap { id in
             guard var members = groupMembers[id] else { return nil }
             DiscoveryPresentation.sortGroup(&members)
             return DiscoverySearchGroup(key: groupKeys[id] ?? "\(id)", tracks: members)
         }
-        return (matchCount, seenGroups.count, matches, groups)
+        return (scoredEntries.count, groupOrder.count, matches, groups)
     }
 
     func rankedNeighbors(for track: DiscoveryTrack) -> [DiscoveryResolvedNeighbor] {
@@ -410,6 +432,22 @@ struct DiscoverySearchIndex: Sendable {
             guard neighbor.id != track.id, let resolved = tracksByID[neighbor.id] else { return nil }
             return DiscoveryResolvedNeighbor(track: resolved, score: neighbor.score)
         }
+    }
+}
+
+private struct DiscoverySearchRank: Comparable {
+    let hasLinks: Bool
+    let matchTier: Int
+    let neighborCount: Int
+    let titleLength: Int
+    let originalIndex: Int
+
+    static func < (lhs: DiscoverySearchRank, rhs: DiscoverySearchRank) -> Bool {
+        if lhs.hasLinks != rhs.hasLinks { return lhs.hasLinks }
+        if lhs.matchTier != rhs.matchTier { return lhs.matchTier < rhs.matchTier }
+        if lhs.neighborCount != rhs.neighborCount { return lhs.neighborCount > rhs.neighborCount }
+        if lhs.titleLength != rhs.titleLength { return lhs.titleLength < rhs.titleLength }
+        return lhs.originalIndex < rhs.originalIndex
     }
 }
 
@@ -467,21 +505,82 @@ enum DiscoveryPresentation {
     }
 
     static func matches(_ track: DiscoveryTrack, query: String) -> Bool {
-        matches(track, normalizedQuery: normalizedKeyComponent(query))
+        matchTier(for: track, normalizedQuery: normalizedKeyComponent(query)) != nil
     }
 
-    private static func matches(_ track: DiscoveryTrack, normalizedQuery: String) -> Bool {
-        guard !normalizedQuery.isEmpty else { return false }
-        if normalizedKeyComponent(track.title).contains(normalizedQuery) { return true }
-        if let artist = track.artist, normalizedKeyComponent(artist).contains(normalizedQuery) { return true }
-        if let album = track.album, normalizedKeyComponent(album).contains(normalizedQuery) { return true }
+    static func matchTier(
+        foldedTitle: String,
+        foldedArtist: String,
+        foldedAlbum: String,
+        normalizedQuery: String
+    ) -> Int? {
+        guard !normalizedQuery.isEmpty else { return nil }
+        if foldedTitle == normalizedQuery { return 0 }
+        if let prefixRange = foldedTitle.range(of: normalizedQuery, options: .anchored) {
+            return hasWordBoundary(in: foldedTitle, after: prefixRange.upperBound) ? 1 : 2
+        }
+        if containsWholeWord(in: foldedTitle, query: normalizedQuery) { return 3 }
+        if foldedTitle.contains(normalizedQuery) { return 4 }
+        if foldedArtist.contains(normalizedQuery) || foldedAlbum.contains(normalizedQuery) { return 5 }
+        return nil
+    }
+
+    private static func matchTier(for track: DiscoveryTrack, normalizedQuery: String) -> Int? {
+        let foldedTitle = normalizedKeyComponent(track.title)
+        let foldedArtist = track.artist.map(normalizedKeyComponent) ?? ""
+        let foldedAlbum = track.album.map(normalizedKeyComponent) ?? ""
+        return matchTier(
+            foldedTitle: foldedTitle,
+            foldedArtist: foldedArtist,
+            foldedAlbum: foldedAlbum,
+            normalizedQuery: normalizedQuery
+        )
+    }
+
+    private static func isWordCharacter(_ ch: Character) -> Bool {
+        ch.isLetter || ch.isNumber
+    }
+
+    private static func hasWordBoundary(in text: String, after end: String.Index) -> Bool {
+        guard end < text.endIndex else { return true }
+        return !isWordCharacter(text[end])
+    }
+
+    private static func containsWholeWord(in text: String, query: String) -> Bool {
+        var searchStart = text.startIndex
+        while let range = text.range(of: query, range: searchStart..<text.endIndex) {
+            let leftOK = range.lowerBound == text.startIndex || !isWordCharacter(text[text.index(before: range.lowerBound)])
+            let rightOK = hasWordBoundary(in: text, after: range.upperBound)
+            if leftOK && rightOK { return true }
+            searchStart = text.index(after: range.lowerBound)
+        }
         return false
     }
 
     static func searchResults(_ tracks: [DiscoveryTrack], query: String) -> [DiscoveryTrack] {
         let normalizedQuery = normalizedKeyComponent(query)
         guard !normalizedQuery.isEmpty else { return [] }
-        return tracks.filter { matches($0, normalizedQuery: normalizedQuery) }
+        var ranked: [(track: DiscoveryTrack, rank: DiscoverySearchRank)] = []
+        for (index, track) in tracks.enumerated() {
+            let foldedTitle = normalizedKeyComponent(track.title)
+            let foldedArtist = track.artist.map(normalizedKeyComponent) ?? ""
+            let foldedAlbum = track.album.map(normalizedKeyComponent) ?? ""
+            guard let tier = matchTier(
+                foldedTitle: foldedTitle,
+                foldedArtist: foldedArtist,
+                foldedAlbum: foldedAlbum,
+                normalizedQuery: normalizedQuery
+            ) else { continue }
+            ranked.append((track, DiscoverySearchRank(
+                hasLinks: !track.neighbors.isEmpty,
+                matchTier: tier,
+                neighborCount: track.neighbors.count,
+                titleLength: foldedTitle.count,
+                originalIndex: index
+            )))
+        }
+        ranked.sort { $0.rank < $1.rank }
+        return ranked.map(\.track)
     }
 
     /// Returns search matches grouped by exact normalized known artist + title.

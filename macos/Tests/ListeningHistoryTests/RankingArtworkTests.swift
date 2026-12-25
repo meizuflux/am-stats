@@ -182,13 +182,6 @@ final class RankingArtworkUIIntegrationTests: XCTestCase {
         let nav = controller.navigation
         nav.setSidebarCollapsed(true, animated: false)
 
-        let detailLoaded = await RankingArtworkFixture.waitUntil {
-            InsightTestSupport.allViews(content)
-                .compactMap { $0 as? ArtistRowControl }
-                .contains { $0.cover.toolTip?.contains("Representative Long Cover Song") == true }
-        }
-        XCTAssertTrue(detailLoaded, "representative cover tooltip should populate from songs.json")
-
         for section in [HistorySection.overview, .years] {
             nav.select(section)
             content.layoutSubtreeIfNeeded()
@@ -200,10 +193,8 @@ final class RankingArtworkUIIntegrationTests: XCTestCase {
 
         let rows = InsightTestSupport.allViews(content).compactMap { $0 as? ArtistRowControl }.filter { !$0.isHidden }
         let firstArtist = try XCTUnwrap(rows.first)
-        XCTAssertTrue(firstArtist.cover.toolTip?.contains("Representative song cover") == true)
-        XCTAssertTrue(firstArtist.cover.toolTip?.contains(RankingArtworkFixture.longArtist) == true)
-        XCTAssertEqual(firstArtist.cover.monogram, "AC", "Artist covers use artist-name initials")
-        XCTAssertTrue((firstArtist.cover.accessibilityLabel() ?? "").contains("Representative song cover"))
+        XCTAssertFalse(firstArtist.cover.toolTip?.contains("Representative song cover") == true, "Overview artist rows use monogram avatars, not song covers")
+        XCTAssertTrue(firstArtist.subviews.contains { $0 is ArtistMonogramAvatarView && !$0.isHidden })
 
         let nameLabels = InsightTestSupport.allViews(firstArtist).compactMap { $0 as? NSTextField }
             .filter { $0.stringValue == RankingArtworkFixture.longArtist || $0.stringValue.hasPrefix(RankingArtworkFixture.longGenre) }

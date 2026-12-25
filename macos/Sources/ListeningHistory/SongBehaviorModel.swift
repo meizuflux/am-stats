@@ -445,9 +445,11 @@ final class SongBehaviorHeatmapView: NSView {
     private var trackingArea: NSTrackingArea?
     private var lastLayoutSize: NSSize = .zero
 
-    private let monthLabels = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"]
-    private let yearLabelWidth: CGFloat = 34
-    private let cellGap: CGFloat = 3
+    private let monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    private let yearLabelWidth: CGFloat = 42
+    private let cellGap: CGFloat = 5
+    private let headerHeight: CGFloat = 20
+    private let rowHeight: CGFloat = 33
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -468,9 +470,9 @@ final class SongBehaviorHeatmapView: NSView {
     }
 
     override var intrinsicContentSize: NSSize {
-        guard let heatmap, !heatmap.years.isEmpty else { return NSSize(width: NSView.noIntrinsicMetric, height: 44) }
+        guard let heatmap, !heatmap.years.isEmpty else { return NSSize(width: NSView.noIntrinsicMetric, height: 64) }
         let rows = CGFloat(heatmap.years.count)
-        return NSSize(width: NSView.noIntrinsicMetric, height: 16 + rows * 15)
+        return NSSize(width: NSView.noIntrinsicMetric, height: headerHeight + rows * rowHeight + 4)
     }
 
     override func updateTrackingAreas() {
@@ -496,17 +498,15 @@ final class SongBehaviorHeatmapView: NSView {
 
     private func cellRects(heatmap: SongBehaviorHeatmap) -> [(rect: NSRect, cell: SongBehaviorHeatmapCell)] {
         guard !heatmap.years.isEmpty else { return [] }
-        let top: CGFloat = 14
         let gridWidth = max(10, bounds.width - yearLabelWidth)
-        let cellWidth = max(12, (gridWidth - cellGap * 11) / 12)
-        let rowHeight: CGFloat = 15
+        let cellWidth = max(18, (gridWidth - cellGap * 11) / 12)
         var result: [(NSRect, SongBehaviorHeatmapCell)] = []
         for (row, year) in heatmap.years.enumerated() {
-            let y = top + CGFloat(row) * rowHeight
+            let y = headerHeight + CGFloat(row) * rowHeight
             for monthIndex in 0..<12 {
                 guard let cell = heatmap.cell(year: year, monthIndex: monthIndex) else { continue }
                 let x = yearLabelWidth + CGFloat(monthIndex) * (cellWidth + cellGap)
-                let rect = NSRect(x: x, y: y, width: cellWidth, height: rowHeight - 3)
+                let rect = NSRect(x: x, y: y, width: cellWidth, height: rowHeight - cellGap)
                 result.append((rect, cell))
             }
         }
@@ -517,47 +517,48 @@ final class SongBehaviorHeatmapView: NSView {
         super.draw(dirtyRect)
         guard let heatmap, !heatmap.years.isEmpty else { return }
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: InsightType.system(8.5, .medium),
+            .font: InsightType.digits(11, .medium),
             .foregroundColor: BehaviorTone.mutedInk
         ]
         let monthAttrs: [NSAttributedString.Key: Any] = [
-            .font: InsightType.system(8, .medium),
+            .font: InsightType.system(9.5, .semibold),
             .foregroundColor: BehaviorTone.mutedInk
         ]
         let gridWidth = max(10, bounds.width - yearLabelWidth)
-        let cellWidth = max(12, (gridWidth - cellGap * 11) / 12)
+        let cellWidth = max(18, (gridWidth - cellGap * 11) / 12)
         for monthIndex in 0..<12 {
-            let label = monthLabels[monthIndex] as NSString
+            let text = cellWidth >= 30 ? monthLabels[monthIndex] : String(monthLabels[monthIndex].prefix(1))
+            let label = text as NSString
             let size = label.size(withAttributes: monthAttrs)
             let x = yearLabelWidth + CGFloat(monthIndex) * (cellWidth + cellGap) + (cellWidth - size.width) / 2
-            label.draw(at: NSPoint(x: x, y: 1), withAttributes: monthAttrs)
+            label.draw(at: NSPoint(x: x, y: 2), withAttributes: monthAttrs)
         }
         let maxValue = max(heatmap.maxValue[mode] ?? 0, 1)
         for (rect, cell) in cellRects(heatmap: heatmap) {
-            let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
+            let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
             let value = cell.value(for: mode)
             if !cell.hasData {
-                NSColor(hex: 0x1F1F26).setFill()
+                NSColor(hex: 0x1E1E26).setFill()
                 path.fill()
-                NSColor(hex: 0x2A2A33).setStroke()
-                path.lineWidth = 0.5
+                NSColor(hex: 0x2B2B36).setStroke()
+                path.lineWidth = 0.75
                 path.stroke()
                 continue
             }
             if value <= 0 {
-                NSColor(hex: 0x25252E).setFill()
+                NSColor(hex: 0x252530).setFill()
                 path.fill()
-                NSColor(hex: 0x3A3A46).setStroke()
-                path.lineWidth = 0.5
+                NSColor(hex: 0x383846).setStroke()
+                path.lineWidth = 0.75
                 path.stroke()
                 if cell.skips > 0 && mode == .plays {
-                    NSColor(hex: 0xB9A7FF, alpha: 0.8).setFill()
-                    NSBezierPath(ovalIn: NSRect(x: rect.midX - 1.5, y: rect.midY - 1.5, width: 3, height: 3)).fill()
+                    NSColor(hex: 0xB9A7FF, alpha: 0.75).setFill()
+                    NSBezierPath(ovalIn: NSRect(x: rect.midX - 2.2, y: rect.midY - 2.2, width: 4.4, height: 4.4)).fill()
                 }
                 continue
             }
             let ratio = min(1.0, sqrt(Double(value) / Double(maxValue)))
-            let alpha = 0.18 + 0.74 * ratio
+            let alpha = 0.22 + 0.72 * ratio
             let fill: NSColor
             switch mode {
             case .plays: fill = NSColor(hex: 0x8E7BFF, alpha: alpha)
@@ -567,28 +568,26 @@ final class SongBehaviorHeatmapView: NSView {
             fill.setFill()
             path.fill()
             if hoveredCell == cell {
-                NSColor.white.withAlphaComponent(0.85).setStroke()
-                path.lineWidth = 1.2
+                NSColor.white.withAlphaComponent(0.9).setStroke()
+                path.lineWidth = 1.5
                 path.stroke()
             }
             let text = "\(value)" as NSString
-            let textColor: NSColor = ratio > 0.55 ? NSColor(hex: 0x101014) : NSColor(hex: 0xF1EFF7)
+            let textColor: NSColor = ratio > 0.58 ? NSColor(hex: 0x0F0F14) : NSColor(hex: 0xF5F3FA)
             let textAttrs: [NSAttributedString.Key: Any] = [
-                .font: InsightType.digits(8, .semibold),
+                .font: InsightType.digits(11, .semibold),
                 .foregroundColor: textColor
             ]
             let size = text.size(withAttributes: textAttrs)
-            if size.width <= rect.width - 2 {
+            if size.width <= rect.width - 4 {
                 text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2), withAttributes: textAttrs)
-            }
-            if hoveredCell == cell {
-                NSColor.clear.setFill()
             }
         }
         for (row, year) in heatmap.years.enumerated() {
             let label = "\(year)" as NSString
-            let y = 14 + CGFloat(row) * 15
-            label.draw(at: NSPoint(x: 0, y: y + 1), withAttributes: attrs)
+            let size = label.size(withAttributes: attrs)
+            let y = headerHeight + CGFloat(row) * rowHeight + ((rowHeight - cellGap) - size.height) / 2
+            label.draw(at: NSPoint(x: 0, y: y), withAttributes: attrs)
         }
     }
 

@@ -976,6 +976,7 @@ final class LibraryInsightsView: NSView {
 
     // Summary
     let metricGrid = LibraryMetricGrid()
+    let extendedTabsView = LibraryExtendedTabsView()
 
     // Growth
     let growthCard = InsightSurfaceView()
@@ -1266,7 +1267,7 @@ final class LibraryInsightsView: NSView {
         contentStack.alignment = .width
         contentStack.spacing = 16
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        for view in [header, metricCard, growth, listening, playlists, favorites, activity, footnote] as [NSView] {
+        for view in [header, metricCard, extendedTabsView, growth, listening, playlists, favorites, activity, footnote] as [NSView] {
             contentStack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
@@ -1726,6 +1727,21 @@ final class LibraryInsightsView: NSView {
                               detail: "\(LibraryInsightsPresentation.formatInteger(s.tracksInNoPlaylist)) in no playlist")
         ]
         metricGrid.setTiles(tiles)
+
+        if let ext = insights.extended {
+            extendedTabsView.isHidden = false
+            extendedTabsView.configure(with: ext)
+            growthCard.isHidden = true
+            playlistsCard.isHidden = true
+            favoritesCard.isHidden = true
+            activityCard.isHidden = true
+        } else {
+            extendedTabsView.isHidden = true
+            growthCard.isHidden = false
+            playlistsCard.isHidden = false
+            favoritesCard.isHidden = false
+            activityCard.isHidden = false
+        }
 
         growthMetricControl.selectedSegment = growthMetric.rawValue
         growthRangeControl.selectedSegment = growthRange.rawValue

@@ -254,16 +254,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private var usesSynchronousDayArchive = false
     private var usesSynchronousStatisticsCapture = false
     private var statisticsPreloadTask: Task<Void, Never>?
-    private var preloadedStatisticsLoaded = false
-    private var preloadedStatisticsArchive: StatisticsArchive?
-    private var preloadedSongsData: SongExplorerPreparedData?
-    private var didLoadErasReport = false
-    private var cachedErasReport: ListeningErasReport?
-    private var didLoadReplaySources = false
-    private var cachedReplayArchive: ReplayArchive?
-    private var cachedReplayInsights: [ListeningInsight] = []
-    private var didLoadDiscoveryArchive = false
-    private var cachedDiscoveryArchive: DiscoveryArchive?
+    let sectionLoader = DashboardSectionLoader()
     private var sectionPreloadTask: Task<Void, Never>?
     private var artistsLoadTask: Task<Void, Never>?
     private var albumsLoadTask: Task<Void, Never>?
@@ -841,9 +832,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         statisticsPreloadTask = nil
         usesSynchronousDayArchive = true
         usesSynchronousStatisticsCapture = true
-        preloadedStatisticsLoaded = false
-        preloadedStatisticsArchive = nil
-        preloadedSongsData = nil
+        sectionLoader.resetPreloadedStatisticsAndSongs()
         // Rebuild lazily loaded views so they pick up synchronous archives.
         if let stats = statisticsView {
             if let host = statisticsHost,
@@ -871,38 +860,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
         isDayArchiveLoading = false
-    }
-
-    private func loadUnassignedBreakdownSummary() -> String? {
-        if unassignedBreakdownLoaded { return unassignedBreakdownSummary }
-        unassignedBreakdownLoaded = true
-        guard let sourcePath = store.sourcePath, !sourcePath.isEmpty else { return nil }
-        let reportURL = URL(fileURLWithPath: sourcePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("dashboard-report.json")
-        guard let data = try? Data(contentsOf: reportURL),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let breakdown = root["unassignedArtistBreakdown"] as? [String: Any] else {
-            return nil
-        }
-        func ms(for key: String) -> Int64 {
-            (breakdown[key] as? [String: Any])?["ms"] as? Int64
-                ?? ((breakdown[key] as? [String: Any])?["ms"] as? Int).map(Int64.init)
-                ?? 0
-        }
-        let nonCatalog = ms(for: "nonCatalogAggregate")
-        let radio = ms(for: "radioStream")
-        let unidentified = ms(for: "unidentifiedTracks")
-        let ambiguous = ms(for: "ambiguous")
-        let other = ms(for: "other")
-        var parts: [String] = []
-        if nonCatalog > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: nonCatalog)) non-catalog") }
-        if radio > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: radio)) radio/stream") }
-        if unidentified > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: unidentified)) unidentified tracks") }
-        if ambiguous > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: ambiguous)) ambiguous") }
-        if other > 0 { parts.append("\(FormatSupport.formatDuration(milliseconds: other)) other") }
-        unassignedBreakdownSummary = parts.isEmpty ? nil : parts.joined(separator: " · ")
-        return unassignedBreakdownSummary
     }
 
     /// Loads sibling `days.json` synchronously on demand (used by headless verification captures).
@@ -1546,12 +1503,16 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let title = NSTextField(labelWithString: "Top artists")
         title.font = FontSupport.system(size: 14, weight: .semibold)
         title.textColor = Theme.textPrimary
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        title.setContentHuggingPriority(.required, for: .horizontal)
 
         artistsSubtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         artistsSubtitleLabel.textColor = Theme.textTertiary
         artistsSubtitleLabel.lineBreakMode = .byTruncatingTail
-        artistsSubtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        artistsSubtitleLabel.maximumNumberOfLines = 1
+        artistsSubtitleLabel.setContentCompressionResistancePriority(.init(100), for: .horizontal)
+        artistsSubtitleLabel.setContentHuggingPriority(.init(100), for: .horizontal)
 
         let titleStack = NSStackView(views: [title, artistsSubtitleLabel])
         titleStack.orientation = .horizontal
@@ -1788,19 +1749,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self else { return }
-                if !self.didLoadErasReport {
-                    self.didLoadErasReport = true
-                    self.cachedErasReport = eras
-                }
-                if !self.didLoadReplaySources {
-                    self.didLoadReplaySources = true
-                    self.cachedReplayArchive = replay
-                    self.cachedReplayInsights = insights
-                }
-                if !self.didLoadDiscoveryArchive {
-                    self.didLoadDiscoveryArchive = true
-                    self.cachedDiscoveryArchive = discovery
-                }
+                self.sectionLoader.recordPreloaded(
+                    eras: eras,
+                    replay: replay,
+                    insights: insights,
+                    discovery: discovery
+                )
             }
         }
 
@@ -1822,12 +1776,54 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             }
             await MainActor.run {
                 guard let self else { return }
-                self.preloadedStatisticsArchive = stats
-                self.preloadedStatisticsLoaded = true
-                self.preloadedSongsData = songsData
+                self.sectionLoader.recordPreloadedStatistics(stats, songsData: songsData)
                 if let existingSongs = self.songsView, let songsData, existingSongs.explorer.archive == nil {
                     existingSongs.explorer.applyPrepared(songsData)
                 }
+                self.prefetchTopArtwork(stats: stats, songsData: songsData)
+            }
+        }
+    }
+
+    private func prefetchTopArtwork(stats: StatisticsArchive?, songsData: SongExplorerPreparedData?) {
+        guard let covers, covers.canFetchRemotely, let songs = songsData?.archive.songs, !songs.isEmpty else {
+            return
+        }
+        var catalogIDs: [String] = []
+        var seen = Set<String>()
+        func addID(_ raw: String?) {
+            guard let id = AppleArtworkFetcher.validatedCatalogID(raw), seen.insert(id).inserted else { return }
+            catalogIDs.append(id)
+        }
+
+        // Top 10 songs by all-time plays
+        for song in songs.sorted(by: { $0.totalPlays > $1.totalPlays }).prefix(10) {
+            addID(song.id)
+        }
+
+        // Top 5 artists' top songs (from Statistics "all" period, falling back to Songs totals)
+        if let allPeriod = stats?.periods.first(where: { $0.key == "all" }) ?? stats?.periods.first {
+            for artist in allPeriod.artists.prefix(5) {
+                let target = artist.name.lowercased()
+                if let match = songs
+                    .filter({ ($0.displayArtist ?? "").lowercased() == target })
+                    .max(by: { $0.totalPlays < $1.totalPlays }) {
+                    addID(match.id)
+                }
+            }
+        }
+        // Also warm top 5 songs by total listening time (covers albums heavily played)
+        for song in songs.sorted(by: { $0.totalMilliseconds > $1.totalMilliseconds }).prefix(5) {
+            addID(song.id)
+        }
+
+        guard !catalogIDs.isEmpty else { return }
+        let idsToFetch = catalogIDs
+        Task.detached(priority: .utility) { [weak covers] in
+            guard let covers else { return }
+            for id in idsToFetch {
+                guard !Task.isCancelled else { return }
+                _ = await covers.fetchRemoteImage(catalogID: id)
             }
         }
     }
@@ -1981,13 +1977,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         guard let host = erasHost else { return }
         if let existing = erasView, existing.superview === host { return }
         for view in host.subviews { view.removeFromSuperview() }
-        if !didLoadErasReport {
-            didLoadErasReport = true
-            let expected = store.computeTotalMilliseconds(for: .allTime)
-            cachedErasReport = store.sourcePath.flatMap {
-                ListeningErasReport.load(beside: $0, expectedRecordedMilliseconds: expected)
-            }
-        }
+        let expected = store.computeTotalMilliseconds(for: .allTime)
+        let cachedErasReport = sectionLoader.erasReport(
+            sourcePath: store.sourcePath,
+            expectedRecordedMilliseconds: expected
+        )
         let report = cachedErasReport ?? ListeningErasReport(
             eras: [], gaps: [], suppressedBlocks: [],
             observedWeeks: nil, supportedWeeks: nil, unsupportedWeeks: nil
@@ -2006,13 +2000,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func replaySources() -> (ReplayArchive?, [ListeningInsight]) {
-        if !didLoadReplaySources {
-            didLoadReplaySources = true
-            let archive = ReplayArchive.load(beside: store.sourcePath)
-            cachedReplayArchive = archive
-            cachedReplayInsights = archive?.insights(beside: store.sourcePath) ?? []
-        }
-        return (cachedReplayArchive, cachedReplayInsights)
+        sectionLoader.replaySources(sourcePath: store.sourcePath)
     }
 
     private func loadInsightsView() {
@@ -2083,8 +2071,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         // and view recreation when switching back to Statistics.
         if let existing = statisticsView, existing.superview === host { return }
         for view in host.subviews { view.removeFromSuperview() }
-        let archive = (preloadedStatisticsLoaded ? preloadedStatisticsArchive : nil)
-            ?? StatisticsArchive.load(beside: store.sourcePath)
+        let archive = sectionLoader.statisticsArchive(sourcePath: store.sourcePath)
         let view = StatisticsView(archive: archive, sourcePath: store.sourcePath)
         view.onOpenDetail = { [weak self] route in
             self?.openMusicDetail(route)
@@ -2103,7 +2090,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 self?.applyPendingSongsActionIfReady()
             }
             if existing.explorer.archive == nil {
-                if let songsData = preloadedSongsData {
+                if let songsData = sectionLoader.preloadedSongsData {
                     existing.explorer.applyPrepared(songsData)
                 } else if !usesSynchronousStatisticsCapture {
                     existing.explorer.startAsyncLoad()
@@ -2118,9 +2105,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             view = SongsView(archive: SongsArchive.load(beside: store.sourcePath), sourcePath: store.sourcePath)
         } else {
             view = SongsView(
-                prepared: preloadedSongsData,
+                prepared: sectionLoader.preloadedSongsData,
                 sourcePath: store.sourcePath,
-                loadAsync: preloadedSongsData == nil
+                loadAsync: sectionLoader.preloadedSongsData == nil
             )
         }
         view.explorer.onArchiveUpdated = { [weak self] archive in
@@ -2141,10 +2128,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         // selected seed survive section switches without rebuilding.
         if let existing = discoveryView, existing.superview === host { return }
         for view in host.subviews { view.removeFromSuperview() }
-        if !didLoadDiscoveryArchive {
-            didLoadDiscoveryArchive = true
-            cachedDiscoveryArchive = DiscoveryArchive.load(beside: store.sourcePath)
-        }
+        let cachedDiscoveryArchive = sectionLoader.discoveryArchive(sourcePath: store.sourcePath)
         let view: DiscoveryView
         if usesSynchronousStatisticsCapture {
             view = DiscoveryView(
@@ -2159,8 +2143,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 snapshotPath: store.sourcePath,
                 preloadedArchive: cachedDiscoveryArchive,
                 hasPreloadedArchive: true,
-                preloadedSongs: preloadedSongsData?.archive,
-                hasPreloadedSongs: preloadedSongsData != nil
+                preloadedSongs: sectionLoader.preloadedSongsData?.archive,
+                hasPreloadedSongs: sectionLoader.preloadedSongsData != nil
             )
         }
         view.onOpenDetail = { [weak self] route in
@@ -2390,11 +2374,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 ? "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) + selected"
                 : "Filtered"
         } else if s.totalRankedArtistCount > s.maxVisibleArtists {
-            artistsSubtitle = "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount) · click to filter"
+            artistsSubtitle = "Top \(s.maxVisibleArtists) of \(s.totalRankedArtistCount)"
         } else {
             artistsSubtitle = "Click to filter"
         }
-        if artistsSubtitleLabel.stringValue != artistsSubtitle { artistsSubtitleLabel.stringValue = artistsSubtitle }
+        if artistsSubtitleLabel.stringValue != artistsSubtitle {
+            artistsSubtitleLabel.stringValue = artistsSubtitle
+            artistsSubtitleLabel.toolTip = artistsSubtitle
+        }
         showAllButton.isHidden = (s.selectedArtist == nil)
 
         let visibleArtists = s.visibleArtists
@@ -2416,7 +2403,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                     isSelected: s.selectedArtistIndex == artist.index,
                     hasAnySelection: s.selectedArtistIndex != nil,
                     covers: covers,
-                    representativeSong: catalog?.resolve(title: nil, artist: artist.name)
+                    representativeSong: catalog?.resolve(title: nil, artist: artist.name),
+                    showsMonogramAvatar: true
                 ) { [weak self] clickedIndex in
                     self?.toggleArtist(index: clickedIndex)
                 }
@@ -2430,7 +2418,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             let scale = Double(max(s.maxArtistMilliseconds, unassigned.milliseconds, 1))
             let isSelected = s.selectedArtistIndex == unassigned.index
             let detail: String
-            if s.range == .allTime, let breakdown = loadUnassignedBreakdownSummary() {
+            if s.range == .allTime, let breakdown = sectionLoader.unassignedBreakdownSummary(sourcePath: store.sourcePath) {
                 detail = breakdown
             } else {
                 detail = UnassignedArtistStat.explanation

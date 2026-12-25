@@ -134,6 +134,7 @@ struct LibraryInsights: Codable, Equatable, Sendable {
     let activity: LibraryActivity
     let listening: LibraryListening
     let limitations: [String]
+    let extended: LibraryExtendedInsights?
 
     /// Loads the private library handoff that sits beside the snapshot.
     /// Only `dashboard.json` snapshots have a sibling handoff.

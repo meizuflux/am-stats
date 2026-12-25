@@ -853,10 +853,9 @@ final class EraTrackRowView: NSView {
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        var detailParts: [String] = []
-        if track.linkedArtist != nil { detailParts.append(track.reference) }
-        detailLabel.stringValue = detailParts.joined(separator: " ")
-        detailLabel.isHidden = detailParts.isEmpty
+        // Hide opaque synthetic references like "track-120" when an artist name is shown.
+        detailLabel.stringValue = ""
+        detailLabel.isHidden = true
         detailLabel.lineBreakMode = .byTruncatingTail
 
         var stats: [String] = []
@@ -1126,7 +1125,7 @@ final class EraDetailView: NSView {
     }
 
     private func buildTracksSection() {
-        let title = sectionTitle("Tracks that anchor this era")
+        let title = sectionTitle("Artists that anchor this era")
         tracksStack.orientation = .vertical
         tracksStack.alignment = .leading
         tracksStack.spacing = 12
@@ -1221,12 +1220,14 @@ final class EraDetailView: NSView {
         spanReadout.update(value: ListeningErasPresentation.dayCount(era.dayCount), note: "", caption: "Calendar span")
 
         // What changed
+        let hideDrivers = era.isFirstInBlock && era.artists == nil && era.genres == nil
+        driversSection.isHidden = hideDrivers
         artistDriversColumn.update(era: era, family: era.artists, category: "Artist")
         genreDriversColumn.update(era: era, family: era.genres, category: "Genre")
-        if !era.isDetailed {
+        if hideDrivers {
+            driversIntroLabel.stringValue = ""
+        } else if !era.isDetailed {
             driversIntroLabel.stringValue = "A compact report only carries dates, coverage and confidence."
-        } else if era.isFirstInBlock && era.artists == nil && era.genres == nil {
-            driversIntroLabel.stringValue = "There's no earlier era in this coverage block to compare against."
         } else {
             driversIntroLabel.stringValue = "Artist and genre share compared with the era before this one. Bars point to the change; the thin whisker is the 95% range."
         }
@@ -1330,7 +1331,7 @@ final class EraDetailView: NSView {
             }
         }
 
-        midRuleA.isHidden = !hasMix
+        midRuleA.isHidden = !hasMix || hideDrivers
         midRuleB.isHidden = !hasMix
         midRuleC.isHidden = false
         headerRule.isHidden = false

@@ -172,7 +172,7 @@ final class SongBehaviorViewTests: XCTestCase {
 
         var hoverEvents: [SongBehaviorHeatmapCell?] = []
         view.onHover = { hoverEvents.append($0) }
-        let point = view.convert(NSPoint(x: 40, y: 18), to: nil)
+        let point = view.convert(NSPoint(x: 50, y: 38), to: nil)
         let move = try XCTUnwrap(NSEvent.mouseEvent(
             with: .mouseMoved,
             location: point,

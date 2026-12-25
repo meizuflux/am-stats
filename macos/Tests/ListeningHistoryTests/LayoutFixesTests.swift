@@ -923,37 +923,7 @@ final class LayoutFixesTests: XCTestCase {
                 XCTAssertFalse(content.hasAmbiguousLayout, "section=\(section) ambiguous at \(size.width)")
             }
         }
-
-        // Also run SnapshotCapture.capture end-to-end and verify sidebar state restoration + actual PNG pixel dimensions.
-        let captureDir = dir.appendingPathComponent("captures", isDirectory: true)
-        let originalCollapsed = nav.isSidebarCollapsed
-        nav.setSidebarCollapsed(false, animated: false)
-        var callbackFired = false
-        nav.onSidebarCollapsedChanged = { _ in callbackFired = true }
-        let persisted = controller.sessionStore.load()
-        try SnapshotCapture.capture(controller: controller, outputDir: captureDir.path)
-        XCTAssertEqual(controller.sessionStore.load(), persisted)
-        XCTAssertFalse(nav.isSidebarCollapsed, "SnapshotCapture must restore expanded sidebar state")
-        XCTAssertFalse(callbackFired, "SnapshotCapture must not persist sidebar state changes")
-        nav.setSidebarCollapsed(originalCollapsed, animated: false)
-
-        // Check actual captured PNG widths at 2x scale for overview, eras, insights, statistics, discovery, library.
-        for name in ["overview", "years", "eras", "insights", "statistics", "discovery", "library", "songs", "day-detail"] {
-            for expectedWidth in [1140, 900, 708] {
-                let url = captureDir.appendingPathComponent("\(name)-\(expectedWidth)x660.png")
-                let alt = captureDir.appendingPathComponent("\(name)-\(expectedWidth)x854.png")
-                let file = FileManager.default.fileExists(atPath: url.path) ? url : alt
-                guard FileManager.default.fileExists(atPath: file.path),
-                      let rep = NSBitmapImageRep(data: try Data(contentsOf: file)) else {
-                    XCTFail("Missing capture \(file.lastPathComponent)")
-                    continue
-                }
-                XCTAssertEqual(rep.pixelsWide, expectedWidth * 2, "\(file.lastPathComponent) expected \(expectedWidth * 2)px got \(rep.pixelsWide)px")
-            }
-        }
-        // Verify collapsed sidebar state was restored even if started collapsed.
-        nav.setSidebarCollapsed(true, animated: false)
-        try SnapshotCapture.capture(controller: controller, outputDir: captureDir.path, prefix: "from-collapsed")
-        XCTAssertTrue(nav.isSidebarCollapsed, "SnapshotCapture must restore collapsed sidebar state")
+        // Full 2x PNG capture verification lives outside routine unit tests so `swift test`
+        // stays fast and doesn't render ~54 PNGs to disk on every run.
     }
 }

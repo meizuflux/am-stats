@@ -317,7 +317,7 @@ final class MusicDetailView: NSView {
         backButton.action = #selector(backPressed)
         backButton.identifier = NSUserInterfaceItemIdentifier("music-detail-back")
         backButton.setAccessibilityLabel("Back")
-        backButton.toolTip = "Back to the previous page or return to your filters (Esc or ⌘[)"
+        backButton.toolTip = nil
         backButton.translatesAutoresizingMaskIntoConstraints = false
         backButton.isHidden = true
 
@@ -621,11 +621,22 @@ final class MusicDetailView: NSView {
     }
 
     private func setEyebrow(_ text: String) {
-        eyebrowLabel.attributedStringValue = NSAttributedString(string: text.uppercased(), attributes: [
-            .font: InsightType.system(9.5, .semibold),
-            .foregroundColor: InsightPalette.violetDeep,
-            .kern: 0.75
-        ])
+        let attributed = NSMutableAttributedString()
+        let parts = text.components(separatedBy: " › ")
+        for (idx, part) in parts.enumerated() {
+            let isLast = idx == parts.count - 1
+            attributed.append(NSAttributedString(string: part, attributes: [
+                .font: InsightType.system(12.5, isLast ? .semibold : .medium),
+                .foregroundColor: isLast ? InsightPalette.graphite : InsightPalette.violetDeep
+            ]))
+            if !isLast {
+                attributed.append(NSAttributedString(string: "  ›  ", attributes: [
+                    .font: InsightType.system(12.5, .regular),
+                    .foregroundColor: InsightPalette.tertiary
+                ]))
+            }
+        }
+        eyebrowLabel.attributedStringValue = attributed
     }
 
     private func setNotes(_ notes: [String]) {
@@ -804,7 +815,12 @@ final class MusicDetailView: NSView {
                     rank: index + 1,
                     titleView: button,
                     meta: meta,
-                    artwork: RankedRowArtwork(id: nil, title: album.title, artist: album.artist ?? page.name, album: album.title),
+                    artwork: RankedRowArtwork(
+                        id: album.representativeSongID,
+                        title: album.representativeSongTitle ?? album.title,
+                        artist: album.artist ?? page.name,
+                        album: album.title
+                    ),
                     shareFraction: fraction,
                     color: InsightPalette.violet,
                     shareToolTip: "Share of observed album time for this artist"
@@ -916,7 +932,22 @@ final class MusicDetailView: NSView {
         subtitleLabel.stringValue = "\(artistText) · \(FormatSupport.formatDuration(milliseconds: page.observedMilliseconds)) observed across \(page.observedDayCount) \(page.observedDayCount == 1 ? "day" : "days")"
 
         cover.cornerStyle = .rounded(radius: 10)
-        cover.display(using: covers, artist: page.artist, album: page.title)
+        if let representative = page.tracks.lazy.compactMap({ track -> (id: String, title: String, artist: String?)? in
+            if case let .resolved(id, title, artist, _) = track.songResolution {
+                return (id, title, artist)
+            }
+            return nil
+        }).first {
+            cover.display(
+                using: covers,
+                id: representative.id,
+                title: representative.title,
+                artist: representative.artist ?? page.artist,
+                album: page.title
+            )
+        } else {
+            cover.display(using: covers, artist: page.artist, album: page.title)
+        }
         let coverMessage = "Album cover or representative artwork for \(page.title) · \(artistText)"
         cover.toolTip = coverMessage
         cover.accessibilityText = coverMessage
@@ -1860,12 +1891,10 @@ final class MusicDetailView: NSView {
             .kern: 0.75
         ])
         caption.translatesAutoresizingMaskIntoConstraints = false
-        caption.toolTip = title
+        caption.toolTip = nil
         surface.setAccessibilityRole(.group)
         surface.setAccessibilityLabel(title)
         if let source, !source.isEmpty {
-            caption.toolTip = source
-            surface.toolTip = source
             caption.setAccessibilityHelp("Source: \(source)")
             surface.setAccessibilityHelp("Source: \(source)")
         }

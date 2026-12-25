@@ -460,7 +460,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         let explorer = view.explorer
         XCTAssertEqual(explorer.selectedSongID, "s2")
         XCTAssertEqual(explorer.query, "track 2")
-        explorer.setSort(.title)
+        explorer.setSort(.time)
         view.layoutSubtreeIfNeeded()
         view.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 120))
         view.scrollView.reflectScrolledClipView(view.scrollView.contentView)
