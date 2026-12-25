@@ -710,7 +710,9 @@ final class DashboardStore: @unchecked Sendable {
         period = value
         selectedRange = .allTime
         customDayCount = nil
-        if let artist = selectedArtistIndex, !entries.contains(where: {
+        // Keep artist context when drilling into an empty month so stepping back
+        // to the parent year still shows the same filtered calendar.
+        if value.kind != .month, let artist = selectedArtistIndex, !entries.contains(where: {
             $0.artistIndex == artist && value.days.contains(endDayNumber - $0.daysAgo)
         }) {
             selectedArtistIndex = nil

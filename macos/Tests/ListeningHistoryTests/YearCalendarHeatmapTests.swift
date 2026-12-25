@@ -81,6 +81,83 @@ final class YearCalendarHeatmapTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactHeaderAvoidsCollisionsAndKeepsLabelsReadable() throws {
+        _ = NSApplication.shared
+        let view = YearCalendarHeatmapView(frame: .zero)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 300),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 300))
+        window.contentView = container
+        window.setContentSize(NSSize(width: 520, height: 300))
+        view.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            view.widthAnchor.constraint(equalToConstant: 520),
+            view.topAnchor.constraint(equalTo: container.topAnchor),
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        defer { window.close() }
+
+        let range = CivilDate(year: 2025, month: 1, day: 1).dayNumber...CivilDate(year: 2025, month: 12, day: 31).dayNumber
+        let totals: [Int: Int64] = [CivilDate(year: 2025, month: 1, day: 1).dayNumber: 3_600_000]
+        view.configure(year: 2025, dailyTotals: totals, validRange: range, selectedMonth: nil, selectedDayISO: nil, artistName: "Test")
+        view.gridView.moveFocus(dayDelta: 0)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.frame.width, 520, accuracy: 0.5)
+
+        let labels = allSubviews(view).compactMap { $0 as? NSTextField }.filter { $0.superview is NSStackView }
+        let title = try XCTUnwrap(labels.first { $0.stringValue == "2025 calendar · Test" })
+        let subtitle = try XCTUnwrap(labels.first { $0.stringValue == "Click any month or day to explore" })
+        let hover = try XCTUnwrap(labels.first { $0.stringValue == "Wed, Jan 1, 2025 · 1h" })
+        XCTAssertTrue(subtitle.isHidden)
+        XCTAssertEqual(title.lineBreakMode, .byTruncatingTail)
+        XCTAssertEqual(title.toolTip, title.stringValue)
+        XCTAssertEqual(hover.lineBreakMode, .byTruncatingTail)
+        XCTAssertEqual(hover.toolTip, hover.stringValue)
+        XCTAssertTrue(view.accessibilityLabel()?.contains("for Test") == true)
+        XCTAssertGreaterThanOrEqual(title.frame.width + 0.5, title.intrinsicContentSize.width)
+        XCTAssertGreaterThanOrEqual(hover.frame.width + 0.5, hover.intrinsicContentSize.width)
+
+        let visible = labels.filter { !$0.isHidden && !$0.stringValue.isEmpty }
+        func assertNoHeaderOverlap(_ labels: [NSTextField]) {
+            let frames = labels.map { $0.convert($0.bounds, to: view) }
+            for (label, frame) in zip(labels, frames) {
+                XCTAssertGreaterThanOrEqual(frame.minX, -2.5, "\(label.stringValue) overflows left")
+                XCTAssertLessThanOrEqual(frame.maxX, view.bounds.width + 2.5, "\(label.stringValue) overflows right")
+            }
+            for i in frames.indices {
+                for j in frames.indices where j > i {
+                    XCTAssertFalse(frames[i].intersects(frames[j]), "\(labels[i].stringValue) overlaps \(labels[j].stringValue)")
+                }
+            }
+        }
+        assertNoHeaderOverlap(visible)
+
+        let longArtist = "The Extraordinarily Long Synthetic Orchestral Collective"
+        view.configure(year: 2025, dailyTotals: totals, validRange: range, selectedMonth: nil, selectedDayISO: nil, artistName: longArtist)
+        view.gridView.moveFocus(dayDelta: 0)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertEqual(title.stringValue, "2025 calendar · \(longArtist)")
+        XCTAssertEqual(title.toolTip, title.stringValue)
+        XCTAssertTrue(subtitle.isHidden)
+        XCTAssertGreaterThan(title.frame.width, 80)
+        XCTAssertLessThan(title.frame.width, title.intrinsicContentSize.width)
+        XCTAssertGreaterThanOrEqual(hover.frame.width + 0.5, hover.intrinsicContentSize.width)
+        assertNoHeaderOverlap(visible)
+    }
+
+    @MainActor
+    private func allSubviews(_ root: NSView) -> [NSView] {
+        root.subviews + root.subviews.flatMap { allSubviews($0) }
+    }
+
+    @MainActor
     func testYearSwitchResetsFocusAndRangeChangeClampsFocus() {
         let view = YearCalendarHeatmapView(frame: NSRect(x: 0, y: 0, width: 820, height: 300))
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 820, height: 300))
@@ -280,6 +357,9 @@ final class YearCalendarHeatmapTests: XCTestCase {
         let feb = try XCTUnwrap(children.first { $0.accessibilityLabel() == "Feb 2024" })
         let mar = try XCTUnwrap(children.first { $0.accessibilityLabel() == "Mar 2024" })
         XCTAssertFalse(jan.isAccessibilityEnabled())
+        XCTAssertEqual(jan.accessibilityValue() as? String, "Jan 2024 · Outside export")
+        XCTAssertEqual(feb.accessibilityValue() as? String, "Explore Feb 2024")
+        XCTAssertEqual(mar.accessibilityValue() as? String, "Explore Mar 2024")
         XCTAssertFalse(jan.accessibilityPerformPress())
         XCTAssertTrue(feb.accessibilityPerformPress())
         XCTAssertTrue(mar.accessibilityPerformPress())

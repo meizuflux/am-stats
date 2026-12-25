@@ -15,6 +15,8 @@ final class YearCalendarHeatmapView: NSView {
     private let legendLabel = NSTextField(labelWithString: "Less")
     private let legendMoreLabel = NSTextField(labelWithString: "More")
     private var legendSwatches: [NSView] = []
+    private var isCompactHeader = false
+    private let compactHeaderWidth: CGFloat = 700
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -27,19 +29,29 @@ final class YearCalendarHeatmapView: NSView {
 
         titleLabel.font = FontSupport.system(size: 13.5, weight: .semibold)
         titleLabel.textColor = Theme.textPrimary
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.init(490), for: .horizontal)
 
         subtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         subtitleLabel.textColor = Theme.textTertiary
+        subtitleLabel.maximumNumberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.setContentCompressionResistancePriority(.init(480), for: .horizontal)
 
         hoverLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
         hoverLabel.textColor = Theme.textSecondary
         hoverLabel.alignment = .right
+        hoverLabel.maximumNumberOfLines = 1
         hoverLabel.lineBreakMode = .byTruncatingTail
+        hoverLabel.setContentCompressionResistancePriority(.init(760), for: .horizontal)
 
         legendLabel.font = FontSupport.system(size: 10.5, weight: .regular)
         legendLabel.textColor = Theme.textTertiary
+        legendLabel.setContentCompressionResistancePriority(.init(760), for: .horizontal)
         legendMoreLabel.font = FontSupport.system(size: 10.5, weight: .regular)
         legendMoreLabel.textColor = Theme.textTertiary
+        legendMoreLabel.setContentCompressionResistancePriority(.init(760), for: .horizontal)
 
         let legendStack = NSStackView()
         legendStack.orientation = .horizontal
@@ -65,11 +77,13 @@ final class YearCalendarHeatmapView: NSView {
         leftHeader.orientation = .horizontal
         leftHeader.alignment = .firstBaseline
         leftHeader.spacing = 10
+        leftHeader.setContentCompressionResistancePriority(.init(490), for: .horizontal)
 
         let rightHeader = NSStackView(views: [hoverLabel, legendStack])
         rightHeader.orientation = .horizontal
         rightHeader.alignment = .centerY
         rightHeader.spacing = 14
+        rightHeader.setContentCompressionResistancePriority(.init(760), for: .horizontal)
 
         let header = NSView()
         leftHeader.translatesAutoresizingMaskIntoConstraints = false
@@ -89,6 +103,7 @@ final class YearCalendarHeatmapView: NSView {
         gridView.onHoverText = { [weak self] text in
             guard let self else { return }
             self.hoverLabel.stringValue = text ?? ""
+            self.hoverLabel.toolTip = text
         }
         gridView.onSelectMonth = { [weak self] year, month in
             self?.onSelectMonth?(year, month)
@@ -128,11 +143,13 @@ final class YearCalendarHeatmapView: NSView {
         selectedDayISO: String?,
         artistName: String?
     ) {
-        if let artistName, !artistName.isEmpty {
-            titleLabel.stringValue = "\(year) calendar · \(artistName)"
-        } else {
-            titleLabel.stringValue = "\(year) calendar"
-        }
+        let artist = artistName.flatMap { $0.isEmpty ? nil : $0 }
+        let title = artist.map { "\(year) calendar · \($0)" } ?? "\(year) calendar"
+        titleLabel.stringValue = title
+        titleLabel.toolTip = title
+        let artistContext = artist.map { " for \($0)" } ?? ""
+        updateHeaderLayout()
+        needsLayout = true
         gridView.update(
             year: year,
             dailyTotals: dailyTotals,
@@ -141,7 +158,20 @@ final class YearCalendarHeatmapView: NSView {
             selectedDayISO: selectedDayISO
         )
         let activeDays = dailyTotals.filter { validRange.contains($0.key) && $0.value > 0 }.count
-        setAccessibilityLabel("\(year) listening calendar, \(activeDays) active \(activeDays == 1 ? "day" : "days"). Use arrow keys and Return to explore months or days, Escape to step back.")
+        setAccessibilityLabel("\(year) listening calendar\(artistContext), \(activeDays) active \(activeDays == 1 ? "day" : "days"). Use arrow keys and Return to explore months or days, Escape to step back.")
+    }
+
+    override func layout() {
+        updateHeaderLayout()
+        super.layout()
+    }
+
+    private func updateHeaderLayout() {
+        guard bounds.width > 0 else { return }
+        let compact = bounds.width < compactHeaderWidth
+        guard compact != isCompactHeader else { return }
+        isCompactHeader = compact
+        subtitleLabel.isHidden = compact
     }
 
     func refreshAppearance() {

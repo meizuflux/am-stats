@@ -27,6 +27,28 @@ final class PeriodTests: XCTestCase {
         XCTAssertNil(store.period)
     }
 
+    func testEmptyMonthPreservesArtistContextAndBackToYear() throws {
+        let rows = [
+            DashboardRow(date: "2024-01-10", artist: "A", genre: "Pop", milliseconds: 1000),
+            DashboardRow(date: "2024-03-10", artist: "B", genre: "Rock", milliseconds: 2000)
+        ]
+        let store = DashboardStore(rawRows: rows, endDate: try XCTUnwrap(CivilDate.parseISO("2024-03-15")))
+        let year = try XCTUnwrap(ListeningPeriod.year(2024, in: store))
+        store.selectPeriod(year)
+        XCTAssertTrue(store.toggleArtist(named: "A"))
+        XCTAssertEqual(store.snapshot.totalMilliseconds, 1000)
+
+        let feb = try XCTUnwrap(ListeningPeriod.month(year: 2024, month: 2, in: store))
+        store.selectPeriod(feb)
+        XCTAssertEqual(store.selectedArtistIndex, store.artistNames.firstIndex(of: "A"))
+        XCTAssertEqual(store.snapshot.selectedArtist, "A")
+        XCTAssertEqual(store.snapshot.totalMilliseconds, 0)
+
+        store.selectPeriod(year)
+        XCTAssertEqual(store.snapshot.selectedArtist, "A")
+        XCTAssertEqual(store.snapshot.totalMilliseconds, 1000)
+    }
+
     @MainActor
     func testEraNavigation() throws {
         _ = NSApplication.shared

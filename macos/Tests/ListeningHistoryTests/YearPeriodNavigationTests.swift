@@ -20,6 +20,10 @@ final class YearPeriodNavigationTests: XCTestCase {
                 ])
             }
         }
+        rows.append([
+            "date": "2024-02-15", "artist": "Artist B", "genre": "Rock",
+            "milliseconds": 300_000
+        ])
         let json: [String: Any] = ["schemaVersion": 1, "endDate": "2024-03-15", "rows": rows]
         try JSONSerialization.data(withJSONObject: json).write(to: dir.appendingPathComponent("dashboard.json"))
         let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
@@ -141,6 +145,43 @@ final class YearPeriodNavigationTests: XCTestCase {
         XCTAssertNil(controller.store.snapshot.selectedArtist)
         XCTAssertEqual(controller.currentSection, .years)
         XCTAssertEqual(controller.store.period?.title, "2024")
+    }
+
+    @MainActor
+    func testEmptyMonthKeepsArtistContextAndBackToYear() throws {
+        let (controller, window, content, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+
+        controller.navigation.select(.years)
+        content.layoutSubtreeIfNeeded()
+        let calendar = try XCTUnwrap(descendants(of: content, as: YearCalendarHeatmapView.self).first)
+        let back = try periodBackButton(in: content)
+
+        calendar.onSelectMonth?(2024, 2)
+        controller.toggleArtist("Artist B")
+        XCTAssertEqual(controller.store.period?.title, "Feb 2024")
+        XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
+        content.layoutSubtreeIfNeeded()
+
+        // Artist B has no listening in January; the filter and calendar context stay.
+        calendar.onSelectMonth?(2024, 1)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.period?.title, "Jan 2024")
+        XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
+        XCTAssertEqual(controller.store.snapshot.totalMilliseconds, 0)
+        XCTAssertEqual(back.title, "← 2024")
+        let title = try XCTUnwrap(descendants(of: calendar, as: NSTextField.self).first { $0.stringValue.contains("calendar") })
+        XCTAssertEqual(title.stringValue, "2024 calendar · Artist B")
+        XCTAssertEqual(title.toolTip, title.stringValue)
+
+        back.performClick(nil)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.store.period?.title, "2024")
+        XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist B")
+        XCTAssertGreaterThan(controller.store.snapshot.totalMilliseconds, 0)
+        XCTAssertTrue(back.isHidden)
+        XCTAssertEqual(title.stringValue, "2024 calendar · Artist B")
+        XCTAssertGreaterThan(calendar.gridView.maxMilliseconds, 0)
     }
 
     @MainActor
