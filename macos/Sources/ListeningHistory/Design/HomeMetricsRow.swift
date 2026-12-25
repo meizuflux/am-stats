@@ -144,8 +144,8 @@ final class HomeMetricButton: NSControl {
         comparisonLabel.textColor = Theme.textTertiary
         comparisonLabel.lineBreakMode = .byTruncatingTail
         comparisonLabel.isHidden = true
-        comparisonLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        comparisonLabel.setContentCompressionResistancePriority(.init(200), for: .horizontal)
+        comparisonLabel.setContentHuggingPriority(.required, for: .horizontal)
+        comparisonLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         footnoteLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         footnoteLabel.textColor = Theme.textSecondary
@@ -178,7 +178,7 @@ final class HomeMetricButton: NSControl {
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: hoverChevron.leadingAnchor, constant: -6),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
@@ -209,7 +209,10 @@ final class HomeMetricButton: NSControl {
         footnoteLabel.stringValue = footnote
         footnoteLabel.textColor = isDimmed ? Theme.textTertiary : Theme.textSecondary
         if let delta, !delta.text.isEmpty {
-            comparisonLabel.stringValue = delta.text
+            // Keep the inline delta compact ("−4%", "+17%") so it never truncates;
+            // the comparison period suffix lives once in the header and full text in VoiceOver.
+            let compact = delta.text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? delta.text
+            comparisonLabel.stringValue = compact
             switch delta.direction {
             case .up: comparisonLabel.textColor = Theme.successText
             case .down: comparisonLabel.textColor = Theme.raspberrySoft

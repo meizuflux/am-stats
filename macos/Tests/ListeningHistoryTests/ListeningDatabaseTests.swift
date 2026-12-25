@@ -525,4 +525,93 @@ final class ListeningDatabaseTests: XCTestCase {
         )
         XCTAssertEqual(cached, state)
     }
+
+    func testPartialPeriodMatchedDayPlaysAndSongsDeltas() async throws {
+        let dir = try makeTempDirectory("matched-deltas")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("listening.duckdb")
+
+        let database = try Database(store: .file(at: url))
+        let connection = try database.connect()
+        try connection.execute("""
+            CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+            CREATE TABLE activity_duration (
+                local_date VARCHAR NOT NULL,
+                local_hour TINYINT NOT NULL,
+                artist_key VARCHAR,
+                artist_name VARCHAR,
+                song_key VARCHAR,
+                song_title VARCHAR,
+                duration_ms BIGINT NOT NULL
+            );
+            CREATE TABLE daily_song_plays (
+                local_date VARCHAR NOT NULL,
+                artist_key VARCHAR NOT NULL,
+                artist_name VARCHAR NOT NULL,
+                song_key VARCHAR NOT NULL,
+                song_title VARCHAR NOT NULL,
+                plays BIGINT NOT NULL,
+                skips BIGINT NOT NULL,
+                source VARCHAR NOT NULL
+            );
+            """)
+        let metadata: [(String, String)] = [
+            ("schema_version", "1"),
+            ("activity_start_date", "2026-09-01"),
+            ("activity_end_date", "2026-10-02"),
+            ("activity_event_count", "5"),
+            ("activity_total_ms", "500000"),
+            ("daily_tracks_available", "1"),
+            ("daily_tracks_start_date", "2026-09-01"),
+            ("daily_tracks_through_date", "2026-10-02")
+        ]
+        for (k, v) in metadata {
+            try connection.execute("INSERT INTO metadata VALUES ('\(k)', '\(v)')")
+        }
+        try connection.execute("""
+            INSERT INTO activity_duration VALUES
+            ('2026-09-01', 12, 'a', 'A', 's1', 'S1', 100000),
+            ('2026-09-02', 12, 'a', 'A', 's2', 'S2', 100000),
+            ('2026-09-03', 12, 'a', 'A', 's3', 'S3', 100000),
+            ('2026-09-03', 13, 'a', 'A', 's4', 'S4', 100000),
+            ('2026-10-01', 12, 'a', 'A', 's1', 'S1', 100000),
+            ('2026-10-02', 12, 'a', 'A', 's2', 'S2', 100000),
+            ('2026-10-02', 13, 'a', 'A', 's5', 'S5', 100000);
+            INSERT INTO daily_song_plays VALUES
+            ('2026-09-01', 'a', 'A', 's1', 'S1', 4, 0, 'daily_tracks_exact'),
+            ('2026-09-02', 'a', 'A', 's2', 'S2', 6, 0, 'daily_tracks_exact'),
+            ('2026-09-03', 'a', 'A', 's3', 'S3', 50, 0, 'daily_tracks_exact'),
+            ('2026-10-01', 'a', 'A', 's1', 'S1', 5, 0, 'daily_tracks_exact'),
+            ('2026-10-02', 'a', 'A', 's2', 'S2', 10, 0, 'daily_tracks_exact');
+            """)
+        _ = connection
+        _ = database
+
+        // Request 3 days in Oct (Oct 1–3) against 3 days in Sep (Sep 1–3); Oct 3 is outside coverage.
+        // Matched days must strictly be Oct 1–2 vs Sep 1–2 (ignoring Sep 3's 50 plays & 2 extra songs!).
+        let request = HomeDatabaseRequest(
+            sourcePath: dir.appendingPathComponent("dashboard.json").path,
+            startDate: "2026-10-01",
+            endDate: "2026-10-03",
+            priorStartDate: "2026-09-01",
+            priorEndDate: "2026-09-03",
+            priorLabel: "Sep 1–3, 2026",
+            priorSuffix: "vs Sep 1–3",
+            artist: nil
+        )
+        let loaded = await HomeDatabaseLoader.load(url: url, request: request)
+        let state = try XCTUnwrap(loaded)
+        XCTAssertEqual(state.current.dailyTracksCoverage, .partial)
+        XCTAssertEqual(state.current.activityCoverage, .partial)
+
+        let plays = try XCTUnwrap(state.playsDelta())
+        XCTAssertEqual(plays.priorValue, 10) // 4 + 6, NOT 60
+        XCTAssertEqual(plays.delta.text, "+50% vs Sep 1–2") // 15 vs 10
+        XCTAssertEqual(plays.delta.direction, .up)
+
+        let songs = try XCTUnwrap(state.songsDelta())
+        XCTAssertEqual(songs.priorValue, 2) // s1, s2 (NOT s3, s4 on Sep 3)
+        XCTAssertEqual(songs.delta.text, "+50% vs Sep 1–2") // 3 (s1, s2, s5) vs 2
+        XCTAssertEqual(songs.delta.direction, .up)
+    }
 }

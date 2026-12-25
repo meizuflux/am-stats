@@ -636,13 +636,6 @@ extension DashboardWindowController {
         } else {
             coverageNote = nil
         }
-        homeHeaderView.update(
-            title: title,
-            span: span,
-            coverageNote: coverageNote,
-            activeArtist: s.selectedArtist
-        )
-
         let activeDatabase = database ?? currentHomeDatabaseState(for: s)
         let data = HomeMetricsBuilder.build(
             store: store,
@@ -653,6 +646,20 @@ extension DashboardWindowController {
             songsArchive: homeSongsArchive,
             songScopeIndex: homeSongScopeIndex.isEmpty ? nil : homeSongScopeIndex,
             database: activeDatabase
+        )
+        let comparisonCue: String? = [data.listeningDelta, data.artistsDelta, data.playsDelta, data.songsDelta]
+            .compactMap { delta -> String? in
+                guard let text = delta?.text, let idx = text.firstIndex(of: " ") else { return nil }
+                let suffix = text[idx...].trimmingCharacters(in: .whitespaces)
+                return suffix.isEmpty ? nil : suffix
+            }
+            .first
+        let headerSpan = comparisonCue.map { span.isEmpty ? $0 : "\(span) · \($0)" } ?? span
+        homeHeaderView.update(
+            title: title,
+            span: headerSpan,
+            coverageNote: coverageNote,
+            activeArtist: s.selectedArtist
         )
         homeMetricsRow.update(data: data)
     }

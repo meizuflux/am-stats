@@ -209,6 +209,44 @@ enum ListeningDatabase {
         }.value
     }
 
+    /// Returns the distinct song count from `activity_duration` for an inclusive date range.
+    static func distinctSongsCount(at url: URL, query: ListeningQuery) throws -> Int {
+        guard let start = CivilDate.parseISO(query.startDate),
+              let end = CivilDate.parseISO(query.endDate),
+              CivilDate.isSupported(start), CivilDate.isSupported(end),
+              start.dayNumber <= end.dayNumber else {
+            throw ListeningDatabaseError.invalidRange
+        }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw ListeningDatabaseError.missingDatabase
+        }
+        do {
+            let configuration = Database.Configuration()
+            try configuration.setValue("READ_ONLY", forKey: "access_mode")
+            let database = try Database(store: .file(at: url), configuration: configuration)
+            let connection = try database.connect()
+            let metadata = try readMetadata(connection)
+            guard let versionRaw = metadata["schema_version"], let version = Int(versionRaw) else {
+                throw ListeningDatabaseError.invalidDatabase
+            }
+            guard version == schemaVersion else {
+                throw ListeningDatabaseError.unsupportedSchema(version)
+            }
+            let queryFilter = filter(for: query)
+            let sql = """
+                SELECT CAST(COUNT(DISTINCT CASE WHEN song_key IS NOT NULL
+                    THEN COALESCE(artist_key, '') || CHR(31) || song_key END) AS BIGINT)
+                FROM activity_duration
+                WHERE \(queryFilter.sql)
+                """
+            return Int(try scalarInt64(connection, sql, queryFilter.binds))
+        } catch let error as ListeningDatabaseError {
+            throw error
+        } catch {
+            throw ListeningDatabaseError.invalidDatabase
+        }
+    }
+
     private static func validatedDate(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty, let date = CivilDate.parseISO(raw),
               CivilDate.isSupported(date) else { return nil }

@@ -325,14 +325,14 @@ final class SidebarItemButton: NSButton {
             applyBackground(background)
             layer?.borderColor = nil
             layer?.borderWidth = 0
-            iconView.contentTintColor = Theme.textPrimary
+            iconView.contentTintColor = Theme.raspberrySoft
             captionLabel.textColor = Theme.textPrimary
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         } else {
             applyBackground(NSColor.clear)
             layer?.borderColor = nil
             layer?.borderWidth = 0
-            iconView.contentTintColor = Theme.textSecondary
+            iconView.contentTintColor = Theme.raspberry.withAlphaComponent(0.88)
             captionLabel.textColor = Theme.textSecondary
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         }
@@ -506,11 +506,11 @@ final class SidebarFooterButton: NSButton {
         if isHovered || isPressed {
             let color = isPressed ? Theme.sidebarHover.withAlphaComponent(0.95) : Theme.sidebarGlassHover
             applyBackground(color)
-            iconView.contentTintColor = Theme.textPrimary
+            iconView.contentTintColor = Theme.raspberrySoft
             captionLabel.textColor = Theme.textPrimary
         } else {
             applyBackground(.clear)
-            iconView.contentTintColor = Theme.textSecondary
+            iconView.contentTintColor = Theme.raspberry.withAlphaComponent(0.88)
             captionLabel.textColor = Theme.textSecondary
         }
     }
@@ -587,7 +587,7 @@ final class SidebarFooterButton: NSButton {
 
 /// Collapsible native sidebar with pinned header, scrolling destinations, and pinned footer.
 final class HistoryNavigation: NSView {
-    static let expandedWidth: CGFloat = 192
+    static let expandedWidth: CGFloat = 168
     static let collapsedWidth: CGFloat = 56
     static let sectionTitles = HistorySection.sidebarOrder.map(\.title)
 

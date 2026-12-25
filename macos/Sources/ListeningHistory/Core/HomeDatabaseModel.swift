@@ -122,10 +122,29 @@ struct HomeDatabaseRequest: Hashable, Sendable {
     }
 }
 
+struct HomeMatchedDelta: Equatable, Sendable {
+    let delta: HomeMetricDelta
+    let priorValue: Int64
+    let priorLabel: String
+}
+
 struct HomeDatabaseState: Equatable, Sendable {
     let request: HomeDatabaseRequest
     let current: ListeningSummary
     let prior: ListeningSummary?
+    let matchedSongsDelta: HomeMatchedDelta?
+
+    init(
+        request: HomeDatabaseRequest,
+        current: ListeningSummary,
+        prior: ListeningSummary?,
+        matchedSongsDelta: HomeMatchedDelta? = nil
+    ) {
+        self.request = request
+        self.current = current
+        self.prior = prior
+        self.matchedSongsDelta = matchedSongsDelta
+    }
 
     var priorSuffix: String? { prior == nil ? nil : request.priorSuffix }
     var priorLabel: String? { prior == nil ? nil : request.priorLabel }
@@ -148,6 +167,91 @@ struct HomeDatabaseState: Equatable, Sendable {
             suffix: suffix
         )
     }
+
+    /// Exact matched-day delta for `daily_song_plays`. Uses full totals when both
+    /// windows have full coverage, otherwise sums only matching covered elapsed days
+    /// (for example Oct 1–25 vs Sep 1–25).
+    func playsDelta() -> HomeMatchedDelta? {
+        guard let prior else { return nil }
+        if current.dailyTracksCoverage == .full && prior.dailyTracksCoverage == .full {
+            guard let cur = current.plays, let pri = prior.plays, pri > 0,
+                  let suffix = request.priorSuffix, let label = request.priorLabel,
+                  let delta = HomeMetricsBuilder.makeDelta(current: Double(cur), prior: Double(pri), suffix: suffix) else {
+                return nil
+            }
+            return HomeMatchedDelta(delta: delta, priorValue: pri, priorLabel: label)
+        }
+        guard current.dailyTracksCoverage != .none, prior.dailyTracksCoverage != .none else { return nil }
+        let count = min(current.dailyActivity.count, prior.dailyActivity.count)
+        guard count > 0 else { return nil }
+        var curSum: Int64 = 0
+        var priSum: Int64 = 0
+        var firstIdx: Int?
+        var lastIdx: Int?
+        var matchedDays = 0
+        for i in 0..<count {
+            if let cur = current.dailyActivity[i].plays,
+               let pri = prior.dailyActivity[i].plays {
+                curSum = SafeMath.saturatingAdd(curSum, cur)
+                priSum = SafeMath.saturatingAdd(priSum, pri)
+                if firstIdx == nil { firstIdx = i }
+                lastIdx = i
+                matchedDays += 1
+            }
+        }
+        guard matchedDays > 0, priSum > 0, let firstIdx, let lastIdx else { return nil }
+        let (suffix, label) = Self.matchedLabels(
+            startISO: prior.dailyActivity[firstIdx].date,
+            endISO: prior.dailyActivity[lastIdx].date,
+            isContiguous: matchedDays == (lastIdx - firstIdx + 1),
+            fallbackSuffix: request.priorSuffix,
+            fallbackLabel: request.priorLabel
+        )
+        guard let suffix, let label,
+              let delta = HomeMetricsBuilder.makeDelta(current: Double(curSum), prior: Double(priSum), suffix: suffix) else {
+            return nil
+        }
+        return HomeMatchedDelta(delta: delta, priorValue: priSum, priorLabel: label)
+    }
+
+    /// Exact matched-day delta for distinct songs (`activity_duration`). Uses full
+    /// totals when both windows are fully covered; otherwise uses the precomputed
+    /// matched-day DuckDB distinct count from `HomeDatabaseLoader`.
+    func songsDelta() -> HomeMatchedDelta? {
+        if let matchedSongsDelta { return matchedSongsDelta }
+        guard let prior,
+              current.activityCoverage == .full, prior.activityCoverage == .full,
+              let cur = current.distinctSongs, let pri = prior.distinctSongs, pri > 0,
+              let suffix = request.priorSuffix, let label = request.priorLabel,
+              let delta = HomeMetricsBuilder.makeDelta(current: Double(cur), prior: Double(pri), suffix: suffix) else {
+            return nil
+        }
+        return HomeMatchedDelta(delta: delta, priorValue: Int64(pri), priorLabel: label)
+    }
+
+    static func matchedLabels(
+        startISO: String,
+        endISO: String,
+        isContiguous: Bool,
+        fallbackSuffix: String?,
+        fallbackLabel: String?
+    ) -> (suffix: String?, label: String?) {
+        guard isContiguous,
+              let s = CivilDate.parseISO(startISO),
+              let e = CivilDate.parseISO(endISO) else {
+            return (fallbackSuffix, fallbackLabel)
+        }
+        if s.year == e.year && s.month == e.month {
+            let month = CivilDate.monthNames[s.month - 1]
+            let span = s.day == e.day ? "\(month) \(s.day)" : "\(month) \(s.day)–\(e.day)"
+            return ("vs \(span)", "\(span), \(s.year)")
+        }
+        if s.year == e.year && s.month == 1 && s.day == 1 {
+            let month = CivilDate.monthNames[e.month - 1]
+            return ("vs \(s.year) YTD", "\(s.year) YTD (through \(month) \(e.day))")
+        }
+        return (fallbackSuffix, fallbackLabel)
+    }
 }
 
 enum HomeDatabaseLoader {
@@ -157,10 +261,79 @@ enum HomeDatabaseLoader {
             query: request.currentQuery
         ) else { return nil }
         var prior: ListeningSummary?
+        var matchedSongsDelta: HomeMatchedDelta?
         if let query = request.priorQuery {
             prior = try? await ListeningDatabase.loadAsync(at: url, query: query)
+            if let prior,
+               current.activityCoverage != .none, prior.activityCoverage != .none,
+               (current.activityCoverage == .partial || prior.activityCoverage == .partial) {
+                matchedSongsDelta = await loadMatchedSongsDelta(
+                    url: url,
+                    request: request,
+                    current: current,
+                    prior: prior
+                )
+            }
         }
-        return HomeDatabaseState(request: request, current: current, prior: prior)
+        return HomeDatabaseState(
+            request: request,
+            current: current,
+            prior: prior,
+            matchedSongsDelta: matchedSongsDelta
+        )
+    }
+
+    private static func loadMatchedSongsDelta(
+        url: URL,
+        request: HomeDatabaseRequest,
+        current: ListeningSummary,
+        prior: ListeningSummary
+    ) async -> HomeMatchedDelta? {
+        let count = min(current.dailyActivity.count, prior.dailyActivity.count)
+        guard count > 0 else { return nil }
+        var firstIdx: Int?
+        var lastIdx: Int?
+        var matchedDays = 0
+        for i in 0..<count {
+            if current.dailyActivity[i].milliseconds != nil && prior.dailyActivity[i].milliseconds != nil {
+                if firstIdx == nil { firstIdx = i }
+                lastIdx = i
+                matchedDays += 1
+            }
+        }
+        guard matchedDays > 0, let firstIdx, let lastIdx,
+              matchedDays == (lastIdx - firstIdx + 1) else {
+            return nil
+        }
+        let curStart = current.dailyActivity[firstIdx].date
+        let curEnd = current.dailyActivity[lastIdx].date
+        let priStart = prior.dailyActivity[firstIdx].date
+        let priEnd = prior.dailyActivity[lastIdx].date
+        let curQuery = ListeningQuery(startDate: curStart, endDate: curEnd, artist: request.artist)
+        let priQuery = ListeningQuery(startDate: priStart, endDate: priEnd, artist: request.artist)
+        guard let counts = try? await Task.detached(priority: .userInitiated, operation: {
+            let curCount = try ListeningDatabase.distinctSongsCount(at: url, query: curQuery)
+            let priCount = try ListeningDatabase.distinctSongsCount(at: url, query: priQuery)
+            return (curCount, priCount)
+        }).value, counts.1 > 0 else {
+            return nil
+        }
+        let (suffix, label) = HomeDatabaseState.matchedLabels(
+            startISO: priStart,
+            endISO: priEnd,
+            isContiguous: true,
+            fallbackSuffix: request.priorSuffix,
+            fallbackLabel: request.priorLabel
+        )
+        guard let suffix, let label,
+              let delta = HomeMetricsBuilder.makeDelta(
+                  current: Double(counts.0),
+                  prior: Double(counts.1),
+                  suffix: suffix
+              ) else {
+            return nil
+        }
+        return HomeMatchedDelta(delta: delta, priorValue: Int64(counts.1), priorLabel: label)
     }
 }
 

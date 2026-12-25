@@ -480,7 +480,6 @@ enum HomeMetricsBuilder {
             let current = database.current
             let prior = database.prior
             let priorActivity = prior?.activityCoverage ?? .none
-            let priorDaily = prior?.dailyTracksCoverage ?? .none
             let activityDays = current.dailyActivity.filter { $0.milliseconds != nil }
             let activeDays = activityDays.filter { ($0.milliseconds ?? 0) > 0 }.count
             let playDays = current.dailyActivity.filter { $0.plays != nil }.count
@@ -530,16 +529,12 @@ enum HomeMetricsBuilder {
                 dbPlaysFoot = (playDays > 0
                     ? formatRate(Double(plays) / Double(playDays), unit: "/ day")
                     : "Open breakdown") + (current.dailyTracksCoverage == .partial ? " · partial" : "")
-                dbPlaysDelta = database.delta(
-                    current: plays,
-                    prior: prior?.plays,
-                    coverage: current.dailyTracksCoverage,
-                    priorCoverage: priorDaily
-                )
+                let matchedPlays = database.playsDelta()
+                dbPlaysDelta = matchedPlays?.delta
                 dbPlaysAvailable = true
                 dbPlaysHelp = "Total Daily Tracks plays for this range.\(coverageNote(current.dailyTracksCoverage))"
-                if let delta = dbPlaysDelta, let label = database.priorLabel, let priorPlays = prior?.plays {
-                    dbPlaysHelp += " Compared to \(label) (\(FormatSupport.groupedInteger(Int(clamping: priorPlays)))), \(delta.text)."
+                if let matchedPlays {
+                    dbPlaysHelp += " Compared to \(matchedPlays.priorLabel) (\(FormatSupport.groupedInteger(Int(clamping: matchedPlays.priorValue)))), \(matchedPlays.delta.text)."
                 }
             } else {
                 dbPlays = "—"
@@ -586,16 +581,12 @@ enum HomeMetricsBuilder {
                 } else {
                     dbSongsFoot = "Open songs" + (current.activityCoverage == .partial ? " · partial" : "")
                 }
-                dbSongsDelta = database.delta(
-                    current: Int64(songs),
-                    prior: prior?.distinctSongs.map(Int64.init),
-                    coverage: current.activityCoverage,
-                    priorCoverage: priorActivity
-                )
+                let matchedSongs = database.songsDelta()
+                dbSongsDelta = matchedSongs?.delta
                 dbSongsAvailable = true
                 dbSongsHelp += coverageNote(current.activityCoverage)
-                if let delta = dbSongsDelta, let label = database.priorLabel, let priorSongs = prior?.distinctSongs {
-                    dbSongsHelp += " Compared to \(label) (\(FormatSupport.groupedInteger(priorSongs))), \(delta.text)."
+                if let matchedSongs {
+                    dbSongsHelp += " Compared to \(matchedSongs.priorLabel) (\(FormatSupport.groupedInteger(Int(clamping: matchedSongs.priorValue)))), \(matchedSongs.delta.text)."
                 }
             } else {
                 dbSongs = "—"
