@@ -612,13 +612,10 @@ final class HomeActivityChartView: NSView {
     private func announceActiveBucket() {
         updateAccessibilityValue()
         guard let idx = activeIndex, series.buckets.indices.contains(idx) else { return }
-        let b = series.buckets[idx]
-        let duration = b.isGap ? "No recorded listening" : FormatSupport.formatDuration(milliseconds: b.milliseconds)
         NSAccessibility.post(
             element: self,
             notification: .valueChanged
         )
-        toolTip = "\(b.tooltipLabel) · \(duration)"
     }
 
     // MARK: - Drawing
@@ -1244,10 +1241,7 @@ final class HomeHeatmapView: NSView {
 
     private func announceFocusedCell() {
         updateAccessibilityValue()
-        guard case .available(let grid, _) = availability, let cell = focusedCell else { return }
-        let ms = grid[cell.day][cell.hour]
-        let duration = ms > 0 ? FormatSupport.formatDuration(milliseconds: ms) : "No listening"
-        toolTip = "\(fullWeekdayLabels[cell.day]) · \(hourLabel(cell.hour)) · \(duration)"
+        guard case .available = availability, focusedCell != nil else { return }
         NSAccessibility.post(element: self, notification: .valueChanged)
     }
 
@@ -1447,8 +1441,8 @@ final class HomeChartsPairView: NSView {
     private var wideConstraints: [NSLayoutConstraint] = []
     private var stackedConstraints: [NSLayoutConstraint] = []
     private var isStacked = false
-    static let stackThreshold: CGFloat = 700
-    static let chartHeight: CGFloat = 215
+    static let stackThreshold: CGFloat = HomeLayout.chartsStackThreshold
+    static let chartHeight: CGFloat = HomeLayout.chartsHeight
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1478,7 +1472,7 @@ final class HomeChartsPairView: NSView {
             activityChart.bottomAnchor.constraint(equalTo: bottomAnchor),
             activityChart.heightAnchor.constraint(equalToConstant: Self.chartHeight),
 
-            heatmap.leadingAnchor.constraint(equalTo: activityChart.trailingAnchor, constant: 24),
+            heatmap.leadingAnchor.constraint(equalTo: activityChart.trailingAnchor, constant: HomeLayout.chartsGutter),
             heatmap.trailingAnchor.constraint(equalTo: trailingAnchor),
             heatmap.topAnchor.constraint(equalTo: topAnchor),
             heatmap.bottomAnchor.constraint(equalTo: bottomAnchor),

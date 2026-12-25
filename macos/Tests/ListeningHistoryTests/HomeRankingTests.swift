@@ -35,8 +35,9 @@ final class HomeRankingTests: XCTestCase {
             rankings.needsLayout = true
             rankings.layoutSubtreeIfNeeded()
             XCTAssertEqual(columns.orientation, width == 440 ? .vertical : .horizontal)
-            XCTAssertEqual(songs.arrangedSubviews.count, 6)
-            let row = songs.arrangedSubviews[1]
+            let visibleSongRows = songs.arrangedSubviews.compactMap { $0 as? NSButton }
+            XCTAssertEqual(visibleSongRows.count, 5)
+            let row = visibleSongRows[0]
             let fields = InsightTestSupport.allViews(row).compactMap { $0 as? NSTextField }
             let title = try XCTUnwrap(fields.first { $0.stringValue == "Same title" })
             let value = try XCTUnwrap(fields.first { $0.stringValue == "6 plays" })
@@ -46,11 +47,11 @@ final class HomeRankingTests: XCTestCase {
             rankings.expand(.songs)
             rankings.layoutSubtreeIfNeeded()
             XCTAssertTrue(artists.isHidden)
-            XCTAssertEqual(songs.arrangedSubviews.count, 7)
+            XCTAssertEqual(songs.arrangedSubviews.compactMap { $0 as? NSButton }.count, 6)
             let search = try XCTUnwrap(rankings.arrangedSubviews.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews).compactMap { $0 as? NSSearchField }.first)
             search.stringValue = "artist 2"
             search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
-            XCTAssertEqual(songs.arrangedSubviews.count, 2)
+            XCTAssertEqual(songs.arrangedSubviews.compactMap { $0 as? NSButton }.count, 1)
             var selected: MusicRoute?
             rankings.onOpen = { selected = $0 }
             try XCTUnwrap(songs.arrangedSubviews.last as? NSButton).performClick(nil)
@@ -58,7 +59,7 @@ final class HomeRankingTests: XCTestCase {
             XCTAssertTrue(rankings.collapseIfNeeded())
             XCTAssertEqual(search.stringValue, "")
             XCTAssertFalse(artists.isHidden)
-            XCTAssertEqual(songs.arrangedSubviews.count, 6)
+            XCTAssertEqual(songs.arrangedSubviews.compactMap { $0 as? NSButton }.count, 5)
             XCTAssertFalse(rankings.collapseIfNeeded())
         }
     }
@@ -96,9 +97,9 @@ final class HomeRankingTests: XCTestCase {
         var route: MusicRoute?
         column.onSelect = { route = $0 }
         column.update(items: items, limit: 3, covers: nil)
-        XCTAssertEqual(column.arrangedSubviews.count, 4)
-        let row = try XCTUnwrap(column.arrangedSubviews[1] as? NSButton)
-        row.performClick(nil)
+        let rows = column.arrangedSubviews.compactMap { $0 as? NSButton }
+        XCTAssertEqual(rows.count, 3)
+        rows[0].performClick(nil)
         XCTAssertEqual(route, .song(id: "6", title: "Same title", artist: "Artist"))
         column.update(items: items, limit: 100, covers: nil)
         let last = try XCTUnwrap(column.arrangedSubviews.last as? NSButton)

@@ -1,5 +1,44 @@
 import AppKit
 
+// MARK: - Shared Home Layout & Hover Tracking Helpers
+
+enum HomeLayout {
+    static let metricsHeight: CGFloat = 78
+    static let metricsCompactThreshold: CGFloat = 720
+    static let secondaryMetricAlpha: CGFloat = 0.86
+
+    static let chartsHeight: CGFloat = 215
+    static let chartsStackThreshold: CGFloat = 700
+    static let chartsGutter: CGFloat = 24
+
+    static let rankingRowHeight: CGFloat = 50
+    static let rankingArtworkSize: CGFloat = 40
+    static let rankingColumnGutter: CGFloat = 48
+    static let rankingsStackThreshold: CGFloat = 600
+
+    static let genreWideThreshold: CGFloat = 600
+    static let genreDonutSize = NSSize(width: 240, height: 184)
+}
+
+@MainActor
+enum HomeHoverTracker {
+    /// Replaces an enter/exit tracking area and returns whether the pointer is
+    /// currently inside the view's visible clipped rect after scroll/layout.
+    static func refresh(
+        on view: NSView,
+        replacing existing: inout NSTrackingArea?,
+        options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
+    ) -> Bool {
+        if let existing { view.removeTrackingArea(existing) }
+        let area = NSTrackingArea(rect: .zero, options: options, owner: view, userInfo: nil)
+        view.addTrackingArea(area)
+        existing = area
+        guard let window = view.window, !view.isHidden else { return false }
+        let local = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return view.visibleRect.contains(local)
+    }
+}
+
 // MARK: - Compact Flat Home Metrics Row (~78pt, no bordered cards)
 
 struct HomeMetricDelta: Equatable, Sendable {
@@ -41,6 +80,29 @@ struct HomeMetricsData: Equatable, Sendable {
 
 @MainActor
 final class HomeMetricButton: NSControl {
+    struct Style: Equatable, Sendable {
+        let valueSize: CGFloat
+        let valueWeight: NSFont.Weight
+        let valueAlpha: CGFloat
+        let deltaSize: CGFloat
+        let labelSpacing: CGFloat
+
+        static let primary = Style(
+            valueSize: 36,
+            valueWeight: .bold,
+            valueAlpha: 1.0,
+            deltaSize: 11.5,
+            labelSpacing: 1
+        )
+        static let secondary = Style(
+            valueSize: 30,
+            valueWeight: .semibold,
+            valueAlpha: HomeLayout.secondaryMetricAlpha,
+            deltaSize: 11,
+            labelSpacing: 2
+        )
+    }
+
     private let titleLabel = NSTextField(labelWithString: "")
     private let valueLabel = NSTextField(labelWithString: "—")
     private let footnoteLabel = NSTextField(labelWithString: "")
@@ -50,10 +112,10 @@ final class HomeMetricButton: NSControl {
     private var trackingArea: NSTrackingArea?
     var onPress: (() -> Void)?
     private var isInteractive = false
-    private let isPrimary: Bool
+    private let style: Style
 
-    init(title: String, isPrimary: Bool) {
-        self.isPrimary = isPrimary
+    init(title: String, style: Style) {
+        self.style = style
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 6
@@ -72,12 +134,12 @@ final class HomeMetricButton: NSControl {
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        valueLabel.font = FontSupport.monospacedDigit(size: isPrimary ? 36 : 30, weight: isPrimary ? .bold : .semibold)
-        valueLabel.textColor = isPrimary ? Theme.textPrimary : Theme.textPrimary.withAlphaComponent(0.86)
+        valueLabel.font = FontSupport.monospacedDigit(size: style.valueSize, weight: style.valueWeight)
+        valueLabel.textColor = Theme.textPrimary.withAlphaComponent(style.valueAlpha)
         valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        comparisonLabel.font = FontSupport.monospacedDigit(size: isPrimary ? 11.5 : 11, weight: .semibold)
+        comparisonLabel.font = FontSupport.monospacedDigit(size: style.deltaSize, weight: .semibold)
         comparisonLabel.textColor = Theme.textTertiary
         comparisonLabel.lineBreakMode = .byTruncatingTail
         comparisonLabel.isHidden = true
@@ -99,7 +161,7 @@ final class HomeMetricButton: NSControl {
         let stack = NSStackView(views: [titleLabel, valueRow, footnoteLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = isPrimary ? 1 : 2
+        stack.spacing = style.labelSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
@@ -127,11 +189,7 @@ final class HomeMetricButton: NSControl {
         isDimmed: Bool = false
     ) {
         valueLabel.stringValue = value
-        if isDimmed {
-            valueLabel.textColor = Theme.textTertiary
-        } else {
-            valueLabel.textColor = isPrimary ? Theme.textPrimary : Theme.textPrimary.withAlphaComponent(0.86)
-        }
+        valueLabel.textColor = isDimmed ? Theme.textTertiary : Theme.textPrimary.withAlphaComponent(style.valueAlpha)
         footnoteLabel.stringValue = footnote
         footnoteLabel.textColor = isDimmed ? Theme.textTertiary : Theme.textSecondary
         if let delta, !delta.text.isEmpty {
@@ -151,7 +209,7 @@ final class HomeMetricButton: NSControl {
         if wasInteractive != interactive {
             window?.invalidateCursorRects(for: self)
         }
-        toolTip = help
+        toolTip = nil
         setAccessibilityRole(interactive ? .button : .staticText)
         let parts = [title, value, delta?.text, footnote].compactMap { $0 }.filter { !$0.isEmpty }
         setAccessibilityLabel(parts.joined(separator: ", "))
@@ -161,15 +219,12 @@ final class HomeMetricButton: NSControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
+        let inside = HomeHoverTracker.refresh(on: self, replacing: &trackingArea)
+        let nextHover = isInteractive && inside
+        if nextHover != isHovered {
+            isHovered = nextHover
+            updateHoverAppearance()
+        }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -234,10 +289,10 @@ final class HomeMetricsRow: NSView {
     var onOpenSongs: (() -> Void)?
     var onClearArtistFilter: (() -> Void)?
 
-    private let listeningMetric = HomeMetricButton(title: "Listening time", isPrimary: true)
-    private let playsMetric = HomeMetricButton(title: "Total plays", isPrimary: false)
-    private let artistsMetric = HomeMetricButton(title: "Unique artists", isPrimary: false)
-    private let songsMetric = HomeMetricButton(title: "Unique songs", isPrimary: false)
+    private let listeningMetric = HomeMetricButton(title: "Listening time", style: .primary)
+    private let playsMetric = HomeMetricButton(title: "Total plays", style: .secondary)
+    private let artistsMetric = HomeMetricButton(title: "Unique artists", style: .secondary)
+    private let songsMetric = HomeMetricButton(title: "Unique songs", style: .secondary)
     private let filterChip = FilterChipButton()
 
     private let div1 = HairlineView(axis: .vertical, color: Theme.hairline)
@@ -246,10 +301,11 @@ final class HomeMetricsRow: NSView {
 
     private var wideConstraints: [NSLayoutConstraint] = []
     private var compactConstraints: [NSLayoutConstraint] = []
+    private var songsTrailingToTrailing: NSLayoutConstraint?
     private var songsTrailingToChip: NSLayoutConstraint?
     private var isCompact = false
-    static let compactThreshold: CGFloat = 720
-    static let standardHeight: CGFloat = 78
+    static let compactThreshold: CGFloat = HomeLayout.metricsCompactThreshold
+    static let standardHeight: CGFloat = HomeLayout.metricsHeight
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -268,8 +324,8 @@ final class HomeMetricsRow: NSView {
             addSubview(view)
         }
 
-        let chipGap = songsMetric.trailingAnchor.constraint(lessThanOrEqualTo: filterChip.leadingAnchor, constant: -10)
-        songsTrailingToChip = chipGap
+        let trailingEdge = songsMetric.trailingAnchor.constraint(equalTo: trailingAnchor)
+        songsTrailingToTrailing = trailingEdge
 
         wideConstraints = [
             heightAnchor.constraint(equalToConstant: Self.standardHeight),
@@ -307,8 +363,11 @@ final class HomeMetricsRow: NSView {
             songsMetric.widthAnchor.constraint(equalTo: playsMetric.widthAnchor),
 
             filterChip.trailingAnchor.constraint(equalTo: trailingAnchor),
-            filterChip.topAnchor.constraint(equalTo: topAnchor, constant: 2)
+            filterChip.topAnchor.constraint(equalTo: topAnchor)
         ]
+
+        // Filter chip floats cleanly in the top-right corner without conflicting with wide column widths.
+        songsTrailingToChip = nil
 
         compactConstraints = [
             listeningMetric.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -4),
@@ -340,6 +399,8 @@ final class HomeMetricsRow: NSView {
         NSLayoutConstraint.activate(wideConstraints)
     }
 
+    private func syncWideSongsTrailingConstraint() {}
+
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func clearArtistPressed() {
@@ -357,7 +418,7 @@ final class HomeMetricsRow: NSView {
             div3.isHidden = shouldCompact
             NSLayoutConstraint.deactivate(shouldCompact ? wideConstraints : compactConstraints)
             NSLayoutConstraint.activate(shouldCompact ? compactConstraints : wideConstraints)
-            songsTrailingToChip?.isActive = !shouldCompact && !filterChip.isHidden
+            syncWideSongsTrailingConstraint()
             superview?.needsLayout = true
         }
     }
@@ -400,10 +461,9 @@ final class HomeMetricsRow: NSView {
         if let artist = data.activeArtistFilter, !artist.isEmpty {
             filterChip.setArtist(artist)
             filterChip.isHidden = false
-            songsTrailingToChip?.isActive = !isCompact
         } else {
             filterChip.isHidden = true
-            songsTrailingToChip?.isActive = false
         }
+        syncWideSongsTrailingConstraint()
     }
 }

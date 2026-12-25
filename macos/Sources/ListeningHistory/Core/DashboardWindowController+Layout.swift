@@ -259,10 +259,6 @@ extension DashboardWindowController {
         }
         let sectionDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
         homeRankings.onOpen = { [weak self] route in self?.openMusicDetail(route) }
-        homeRankings.onBreakdown = { [weak self] visible in
-            guard let self else { return }
-            self.breakdownSection.isHidden = !visible
-        }
         homeMetricsRow.onOpenPlays = { [weak self] in
             guard let self else { return }
             if self.homeStatsArchive != nil {
@@ -884,8 +880,8 @@ final class GenreBreakdownContentView: NSView {
             donut.centerYAnchor.constraint(equalTo: centerYAnchor),
             donut.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
             donut.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
-            donut.widthAnchor.constraint(equalToConstant: 240),
-            donut.heightAnchor.constraint(equalToConstant: 184),
+            donut.widthAnchor.constraint(equalToConstant: HomeLayout.genreDonutSize.width),
+            donut.heightAnchor.constraint(equalToConstant: HomeLayout.genreDonutSize.height),
 
             details.leadingAnchor.constraint(equalTo: donut.trailingAnchor, constant: 32),
             details.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -918,7 +914,7 @@ final class GenreBreakdownContentView: NSView {
     }
 
     private func updateLayoutMode() {
-        let shouldWide = prefersWideLayout && (bounds.width == 0 || bounds.width >= 600)
+        let shouldWide = prefersWideLayout && (bounds.width == 0 || bounds.width >= HomeLayout.genreWideThreshold)
         guard shouldWide != isWide else { return }
         isWide = shouldWide
         NSLayoutConstraint.deactivate(shouldWide ? stackedConstraints : wideConstraints)

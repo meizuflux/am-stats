@@ -82,18 +82,13 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     private lazy var songsWidth = songs.widthAnchor.constraint(equalTo: columns.widthAnchor)
     private lazy var artistsWidth = artists.widthAnchor.constraint(equalTo: columns.widthAnchor)
     private let caption = NSTextField(labelWithString: "")
-    private let genreDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
-    private let genresRow = NSView()
-    private let genresItemsStack = NSStackView()
-    private let genresHeaderLabel = NSTextField(labelWithString: "TOP GENRES")
-    private let genre = HomeLinkButton(title: "Breakdown", target: nil, action: nil)
+    private let bottomDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
     private let emptySearch = NSTextField(labelWithString: "No matches in these rankings.")
     private let search = NSSearchField()
     private let back = HomeLinkButton(title: "Show highlights", target: nil, action: nil)
     private let tools = NSStackView()
     private var songItems: [HomeRankItem] = []
     private var artistItems: [HomeRankItem] = []
-    private var currentGenres: [GenreStat] = []
     private var scope: HomeSongScope?
     private var scopeEnd = ""
     private var alwaysShow = false
@@ -104,7 +99,6 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     var onExpansionChange: (() -> Void)?
     private(set) var expanded: ListKind? { didSet { onExpansionChange?() } }
     var onOpen: ((MusicRoute) -> Void)?
-    var onBreakdown: ((Bool) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -116,7 +110,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         columns.orientation = .horizontal
         columns.alignment = .top
         columns.distribution = .fillEqually
-        columns.spacing = 48
+        columns.spacing = HomeLayout.rankingColumnGutter
         columns.addArrangedSubview(songs)
         columns.addArrangedSubview(artists)
         // AppKit retains the previous axis constraints briefly during a stack transition.
@@ -157,58 +151,6 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         caption.lineBreakMode = .byTruncatingTail
         caption.setContentCompressionResistancePriority(.init(48), for: .horizontal)
 
-        // Slim top genres summary row + Breakdown action
-        genresHeaderLabel.attributedStringValue = NSAttributedString(
-            string: "TOP GENRES",
-            attributes: [
-                .font: FontSupport.system(size: 10, weight: .semibold),
-                .foregroundColor: Theme.textTertiary,
-                .kern: 0.7
-            ]
-        )
-        genresHeaderLabel.setContentHuggingPriority(.required, for: .horizontal)
-        genresHeaderLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        genresItemsStack.orientation = .horizontal
-        genresItemsStack.alignment = .centerY
-        genresItemsStack.spacing = 16
-        genresItemsStack.clipsToBounds = true
-        genresItemsStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        genresItemsStack.translatesAutoresizingMaskIntoConstraints = false
-
-        genre.isBordered = false
-        genre.font = FontSupport.system(size: 12, weight: .medium)
-        genre.contentTintColor = Theme.raspberryDeep
-        genre.imagePosition = .imageTrailing
-        genre.imageHugsTitle = true
-        genre.focusRingType = .exterior
-        genre.alignment = .right
-        genre.setButtonType(.pushOnPushOff)
-        genre.target = self
-        genre.action = #selector(toggleBreakdown)
-        genre.setContentHuggingPriority(.required, for: .horizontal)
-        genre.setContentCompressionResistancePriority(.required, for: .horizontal)
-        genre.translatesAutoresizingMaskIntoConstraints = false
-        updateGenreDisclosureIcon()
-
-        genresHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
-        genresRow.translatesAutoresizingMaskIntoConstraints = false
-        genresRow.addSubview(genresHeaderLabel)
-        genresRow.addSubview(genresItemsStack)
-        genresRow.addSubview(genre)
-        NSLayoutConstraint.activate([
-            genresRow.heightAnchor.constraint(equalToConstant: 28),
-            genresHeaderLabel.leadingAnchor.constraint(equalTo: genresRow.leadingAnchor),
-            genresHeaderLabel.centerYAnchor.constraint(equalTo: genresRow.centerYAnchor),
-
-            genresItemsStack.leadingAnchor.constraint(equalTo: genresHeaderLabel.trailingAnchor, constant: 14),
-            genresItemsStack.centerYAnchor.constraint(equalTo: genresRow.centerYAnchor),
-            genresItemsStack.trailingAnchor.constraint(lessThanOrEqualTo: genre.leadingAnchor, constant: -14),
-
-            genre.trailingAnchor.constraint(equalTo: genresRow.trailingAnchor),
-            genre.centerYAnchor.constraint(equalTo: genresRow.centerYAnchor)
-        ])
-
         songs.setAccessibilityHelp("Song plays come from Daily Tracks.")
         artists.setAccessibilityHelp("Artist listening time comes from Play Activity.")
         setAccessibilityHelp("Top songs are ranked by plays from Daily Tracks. Top artists are ranked by listening time from Play Activity.")
@@ -220,70 +162,14 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         addFullWidth(emptySearch)
         addFullWidth(caption)
         setCustomSpacing(4, after: caption)
-        addFullWidth(genreDivider)
-        setCustomSpacing(4, after: genreDivider)
-        addFullWidth(genresRow)
+        addFullWidth(bottomDivider)
         isHidden = true
-    }
-
-    private func updateGenreDisclosureIcon() {
-        let expandedBreakdown = genre.state == .on
-        genresItemsStack.isHidden = expandedBreakdown
-        genre.title = expandedBreakdown ? "Hide breakdown" : "Breakdown"
-        let symbol = expandedBreakdown ? "chevron.down" : "chevron.right"
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        image?.isTemplate = true
-        genre.image = image?.withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
-        genre.contentTintColor = expandedBreakdown ? Theme.textPrimary : Theme.raspberryDeep
-        genre.setAccessibilityLabel(expandedBreakdown ? "Hide genre breakdown" : "Show genre breakdown")
-        genre.setAccessibilityValue(expandedBreakdown ? "Expanded" : "Collapsed")
-    }
-
-    private func rebuildGenreChips(_ genres: [GenreStat]) {
-        let top = Array(genres.filter { !$0.isUnknown && !$0.isOther }.prefix(4))
-        guard top != currentGenres else { return }
-        currentGenres = top
-        for view in genresItemsStack.arrangedSubviews {
-            genresItemsStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        if top.isEmpty {
-            let none = NSTextField(labelWithString: "No genre breakdown")
-            none.font = FontSupport.system(size: 11.5, weight: .regular)
-            none.textColor = Theme.textTertiary
-            genresItemsStack.addArrangedSubview(none)
-            return
-        }
-        for item in top {
-            let dot = NSView()
-            dot.wantsLayer = true
-            dot.layer?.cornerRadius = 3.5
-            dot.layer?.backgroundColor = resolvedCGColor(Theme.genreColor(forKey: item.key, name: item.name))
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            dot.widthAnchor.constraint(equalToConstant: 7).isActive = true
-            dot.heightAnchor.constraint(equalToConstant: 7).isActive = true
-
-            let label = NSTextField(labelWithString: "\(item.name) \(FormatSupport.formatWholePercent(item.share))")
-            label.font = FontSupport.system(size: 12, weight: .medium)
-            label.textColor = Theme.textSecondary
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-            let pair = NSStackView(views: [dot, label])
-            pair.orientation = .horizontal
-            pair.alignment = .centerY
-            pair.spacing = 6
-            pair.setAccessibilityElement(true)
-            pair.setAccessibilityRole(.staticText)
-            pair.setAccessibilityLabel("\(item.name), \(FormatSupport.formatWholePercent(item.share))")
-            genresItemsStack.addArrangedSubview(pair)
-        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func layout() {
-        let stacked = bounds.width > 0 && bounds.width < 600
+        let stacked = bounds.width > 0 && bounds.width < HomeLayout.rankingsStackThreshold
         if stacked != (columns.orientation == .vertical) {
             if !stacked { updateColumnWidths(stacked: false) }
             columns.orientation = stacked ? .vertical : .horizontal
@@ -309,7 +195,6 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         task?.cancel()
         songItems = []
         let sourceHelp = "Song plays come from Daily Tracks. Artist time comes from Play Activity."
-        caption.toolTip = sourceHelp
         caption.setAccessibilityHelp(sourceHelp)
         guard let archive, let scope else {
             songs.setSubtitle(nil)
@@ -366,8 +251,6 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             scope = next
             expanded = nil
             search.stringValue = ""
-            genre.state = .off
-            updateGenreDisclosureIcon()
             loadSongs()
         }
         guard alwaysShow || next != nil else { return }
@@ -384,16 +267,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 shareRatio: Double(artist.milliseconds) / Double(topArtistMs)
             )
         }
-        rebuildGenreChips(snapshot.genreBreakdown)
-        updateGenreDisclosureIcon()
         refresh()
-    }
-
-    var showsBreakdown: Bool { !isHidden && genre.state == .on }
-
-    @objc private func toggleBreakdown() {
-        updateGenreDisclosureIcon()
-        onBreakdown?(showsBreakdown)
     }
 
     var expandedQuery: String { search.stringValue }

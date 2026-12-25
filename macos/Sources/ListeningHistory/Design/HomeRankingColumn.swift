@@ -54,7 +54,6 @@ final class HomeRankingColumn: NSStackView {
         seeAll.target = self
         seeAll.action = #selector(showAll)
         seeAll.setAccessibilityLabel("See all \(title)")
-        seeAll.toolTip = "See all \(title)"
 
         subtitleLabel.font = FontSupport.system(size: 11, weight: .regular)
         subtitleLabel.textColor = Theme.textTertiary
@@ -87,7 +86,6 @@ final class HomeRankingColumn: NSStackView {
     func setSubtitle(_ text: String?) {
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         subtitleLabel.stringValue = trimmed
-        subtitleLabel.toolTip = trimmed.isEmpty ? nil : trimmed
         subtitleLabel.isHidden = trimmed.isEmpty
     }
 
@@ -154,7 +152,6 @@ private final class HomeRankButton: NSButton {
         focusRingType = .exterior
         let summary = [String(rank), item.title, item.subtitle, item.value]
             .compactMap { $0 }.joined(separator: ", ")
-        toolTip = summary
         setAccessibilityLabel(summary)
 
         let number = NSTextField(labelWithString: String(rank))
@@ -190,7 +187,7 @@ private final class HomeRankButton: NSButton {
             field.maximumNumberOfLines = 1
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             labels.addArrangedSubview(field)
-            field.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor).isActive = true
+            field.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true
         }
         addLabel(item.title, font: FontSupport.system(size: 13, weight: .medium), color: Theme.textPrimary)
         if let subtitle = item.subtitle, !subtitle.isEmpty {
@@ -237,17 +234,17 @@ private final class HomeRankButton: NSButton {
         }
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 50),
+            heightAnchor.constraint(equalToConstant: HomeLayout.rankingRowHeight),
 
             number.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             number.widthAnchor.constraint(equalToConstant: 18),
 
             cover.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 8),
-            cover.widthAnchor.constraint(equalToConstant: 40),
-            cover.heightAnchor.constraint(equalToConstant: 40),
+            cover.widthAnchor.constraint(equalToConstant: HomeLayout.rankingArtworkSize),
+            cover.heightAnchor.constraint(equalToConstant: HomeLayout.rankingArtworkSize),
 
             labels.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 10),
-            labels.trailingAnchor.constraint(lessThanOrEqualTo: value.leadingAnchor, constant: -10),
+            labels.trailingAnchor.constraint(equalTo: value.leadingAnchor, constant: -10),
 
             // Right-align metrics vertically across rows; wider column gutter in HomeRankings limits empty gaps.
             value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
@@ -270,26 +267,10 @@ private final class HomeRankButton: NSButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-        // Re-verify whether the pointer is actually still inside this row after scroll/layout.
-        if let window {
-            let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            let inside = !isHidden && visibleRect.contains(local)
-            if inside != isHovered {
-                setHovered(inside)
-                onHoverChange?(inside)
-            }
-        } else if isHovered {
-            setHovered(false)
-            onHoverChange?(false)
+        let inside = HomeHoverTracker.refresh(on: self, replacing: &trackingArea)
+        if inside != isHovered {
+            setHovered(inside)
+            onHoverChange?(inside)
         }
     }
 
