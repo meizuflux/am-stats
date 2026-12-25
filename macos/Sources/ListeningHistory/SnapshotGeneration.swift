@@ -60,13 +60,15 @@ struct SnapshotGeneration {
             && UUID(uuidString: directory.lastPathComponent) != nil
     }
 
-    static func checkedDashboard(in directory: URL, matching input: URL?) throws -> URL {
+    private static func validatedManifest(in directory: URL, matching input: URL?) throws -> Manifest {
         let file = directory.appendingPathComponent("manifest.json")
         guard let data = try? Data(contentsOf: file),
               let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
-              manifest.version == 1, manifest.id.uuidString == directory.lastPathComponent,
+              manifest.version == 1 || manifest.version == 2,
+              manifest.id.uuidString == directory.lastPathComponent,
               input.map({ identity($0) == manifest.source }) ?? true,
-              Set(required).isSubset(of: manifest.reports.keys) else {
+              Set(required).isSubset(of: manifest.reports.keys),
+              Set(manifest.reports.keys).isSubset(of: Set(required + optional)) else {
             throw ImportFailure.validationFailed("Import manifest missing or source mismatch.")
         }
         for name in required + optional {
@@ -78,11 +80,24 @@ struct SnapshotGeneration {
                       Data(SHA256.hash(data: contents)) == metadata.digest else {
                     throw ImportFailure.validationFailed("Missing or changed \(name) report.")
                 }
-            } else if attributes != nil {
+            } else if attributes != nil, !(manifest.version == 1 && name == "topography") {
                 throw ImportFailure.validationFailed("Unexpected \(name) report.")
             }
         }
+        return manifest
+    }
+
+    static func checkedDashboard(in directory: URL, matching input: URL?) throws -> URL {
+        _ = try validatedManifest(in: directory, matching: input)
         return directory.appendingPathComponent("dashboard.json")
+    }
+
+    /// Returns the report URL only when the generation manifest lists it and
+    /// every listed report still verifies. Legacy v1 stray files stay unlisted.
+    static func verifiedTopography(in directory: URL) -> URL? {
+        guard let manifest = try? validatedManifest(in: directory, matching: nil),
+              manifest.reports["topography"] != nil else { return nil }
+        return directory.appendingPathComponent("topography.json")
     }
 
     private func inspect(_ name: String) throws -> Report {
@@ -136,7 +151,7 @@ struct SnapshotGeneration {
               reports["songs"]?.through == reports["song_behavior"]?.through else {
             throw ImportFailure.validationFailed("Dependent reports disagree on coverage.")
         }
-        let manifest = Manifest(version: 1, id: id, generatedAt: Date(), source: source, reports: reports)
+        let manifest = Manifest(version: 2, id: id, generatedAt: Date(), source: source, reports: reports)
         let encoder = JSONEncoder()
         try encoder.encode(manifest).write(to: directory.appendingPathComponent("manifest.json"), options: .atomic)
         let pointer = root.appendingPathComponent("current.json")

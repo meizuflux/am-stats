@@ -79,9 +79,14 @@ struct TopographyArchive: Codable, Sendable, Equatable {
         guard let dashboardPath, !dashboardPath.isEmpty else { return nil }
         let dashboardURL = URL(fileURLWithPath: dashboardPath)
         guard dashboardURL.lastPathComponent == "dashboard.json" else { return nil }
-        let url = dashboardURL
-            .deletingLastPathComponent()
-            .appendingPathComponent(fileName)
+        let directory = dashboardURL.deletingLastPathComponent()
+        let url: URL
+        if SnapshotGeneration.isGeneration(directory) {
+            guard let verified = SnapshotGeneration.verifiedTopography(in: directory) else { return nil }
+            url = verified
+        } else {
+            url = directory.appendingPathComponent(fileName)
+        }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
               !isDirectory.boolValue,

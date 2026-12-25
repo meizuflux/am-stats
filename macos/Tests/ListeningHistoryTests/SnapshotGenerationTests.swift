@@ -49,6 +49,21 @@ private func syntheticTopographyReport() -> [String: Any] {
     ]
 }
 
+private func setManifestVersion(_ version: Int, in directory: URL) throws {
+    let url = directory.appendingPathComponent("manifest.json")
+    let data = try Data(contentsOf: url)
+    var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    manifest["version"] = version
+    try writeSnapshotJSON(manifest, to: url)
+}
+
+private func modifyManifest(_ directory: URL, _ body: (inout [String: Any]) -> Void) throws {
+    let url = directory.appendingPathComponent("manifest.json")
+    var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    body(&manifest)
+    try writeSnapshotJSON(manifest, to: url)
+}
+
 private func writeSyntheticSnapshotReports(
     in directory: URL,
     topography: [String: Any]? = nil,
@@ -105,8 +120,10 @@ final class SnapshotGenerationTests: XCTestCase {
                        dashboard.standardizedFileURL.path)
         let manifestData = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
         let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        XCTAssertEqual(manifest["version"] as? Int, 2)
         let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
         XCTAssertNotNil(reports["topography"])
+        XCTAssertEqual(TopographyArchive.load(beside: dashboard.path)?.byHour.count, 24)
 
         let topographyURL = directory.appendingPathComponent("topography.json")
         let original = try Data(contentsOf: topographyURL)
@@ -182,6 +199,152 @@ final class SnapshotGenerationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("topography.json").path))
         XCTAssertNoThrow(try SnapshotGeneration.current(in: root))
         XCTAssertNoThrow(try SnapshotGeneration.current(in: root, matching: input))
+    }
+
+    func testLegacyV1StrayTopographyOpensDashboardWithoutShowingData() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+        let generation = try SnapshotGeneration(root: root, input: input)
+        try writeSyntheticSnapshotReports(in: generation.directory)
+        let dashboard = try generation.publish(
+            successful: Set(requiredSnapshotReports + ["library_insights"]),
+            cancelled: { false }
+        )
+        let directory = dashboard.deletingLastPathComponent()
+        try writeSnapshotJSON(syntheticTopographyReport(), to: directory.appendingPathComponent("topography.json"))
+        try setManifestVersion(1, in: directory)
+
+        XCTAssertNoThrow(try SnapshotGeneration.current(in: root, matching: input))
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertNil(SnapshotGeneration.verifiedTopography(in: directory))
+        XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
+    }
+
+    func testLegacyV1VerifiesListedTopographyAndTamperingFails() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+        let generation = try SnapshotGeneration(root: root, input: input)
+        try writeSyntheticSnapshotReports(in: generation.directory, topography: syntheticTopographyReport())
+        let dashboard = try generation.publish(
+            successful: Set(requiredSnapshotReports + ["library_insights", "topography"]),
+            cancelled: { false }
+        )
+        let directory = dashboard.deletingLastPathComponent()
+        try setManifestVersion(1, in: directory)
+        XCTAssertEqual(TopographyArchive.load(beside: dashboard.path)?.byHour.count, 24)
+
+        let topographyURL = directory.appendingPathComponent("topography.json")
+        let original = try Data(contentsOf: topographyURL)
+        try Data(repeating: 32, count: original.count).write(to: topographyURL)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
+        try original.write(to: topographyURL)
+        XCTAssertEqual(TopographyArchive.load(beside: dashboard.path)?.byHour.count, 24)
+    }
+
+    func testV2RejectsInjectionAndUnknownManifestVersions() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+        let generation = try SnapshotGeneration(root: root, input: input)
+        try writeSyntheticSnapshotReports(in: generation.directory)
+        let dashboard = try generation.publish(
+            successful: Set(requiredSnapshotReports + ["library_insights"]),
+            cancelled: { false }
+        )
+        let directory = dashboard.deletingLastPathComponent()
+        let injected = directory.appendingPathComponent("topography.json")
+        try writeSnapshotJSON(syntheticTopographyReport(), to: injected)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
+        try FileManager.default.removeItem(at: injected)
+
+        try setManifestVersion(3, in: directory)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
+    }
+
+    func testLegacyV1RejectsUnlistedLibraryInsightsAndDiscovery() throws {
+        for name in ["library_insights", "discovery"] {
+            let root = try snapshotTestDirectory()
+            let input = try snapshotTestDirectory("input")
+            defer {
+                try? FileManager.default.removeItem(at: root)
+                try? FileManager.default.removeItem(at: input)
+            }
+            let generation = try SnapshotGeneration(root: root, input: input)
+            try writeSyntheticSnapshotReports(in: generation.directory)
+            let dashboard = try generation.publish(
+                successful: Set(requiredSnapshotReports + ["library_insights", "discovery"]),
+                cancelled: { false }
+            )
+            let directory = dashboard.deletingLastPathComponent()
+            try modifyManifest(directory) { manifest in
+                var reports = manifest["reports"] as? [String: Any] ?? [:]
+                reports.removeValue(forKey: name)
+                manifest["reports"] = reports
+                manifest["version"] = 1
+            }
+            XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input)) { error in
+                guard case .validationFailed = error as? ImportFailure else {
+                    return XCTFail("Expected validationFailed for unlisted \(name), got \(error)")
+                }
+            }
+            XCTAssertThrowsError(try SnapshotGeneration.current(in: root, matching: input))
+            XCTAssertNil(SnapshotGeneration.verifiedTopography(in: directory))
+            XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
+        }
+    }
+
+    func testUnknownManifestReportKeysAreRejectedInBothVersions() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+        let generation = try SnapshotGeneration(root: root, input: input)
+        try writeSyntheticSnapshotReports(in: generation.directory)
+        let dashboard = try generation.publish(
+            successful: Set(requiredSnapshotReports + ["library_insights", "discovery"]),
+            cancelled: { false }
+        )
+        let directory = dashboard.deletingLastPathComponent()
+        for version in [1, 2] {
+            try modifyManifest(directory) { manifest in
+                var reports = manifest["reports"] as? [String: Any] ?? [:]
+                reports["mystery"] = reports["days"]
+                manifest["reports"] = reports
+                manifest["version"] = version
+            }
+            XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input)) { error in
+                guard case .validationFailed = error as? ImportFailure else {
+                    return XCTFail("Expected validationFailed for v\(version) unknown key, got \(error)")
+                }
+            }
+            XCTAssertNil(SnapshotGeneration.verifiedTopography(in: directory))
+            XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
+        }
+    }
+
+    func testStandaloneFlatTopographyLoadsWithoutManifest() throws {
+        let root = try snapshotTestDirectory("flat")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dashboard = root.appendingPathComponent("dashboard.json")
+        try writeSnapshotJSON(["rows": [String: Any]()], to: dashboard)
+        try writeSnapshotJSON(syntheticTopographyReport(), to: root.appendingPathComponent("topography.json"))
+        XCTAssertEqual(TopographyArchive.load(beside: dashboard.path)?.byHour.count, 24)
     }
 
     func testImportRemovesPrivateReconciliationOverlay() throws {
