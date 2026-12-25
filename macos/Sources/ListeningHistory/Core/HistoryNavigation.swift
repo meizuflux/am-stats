@@ -225,10 +225,19 @@ final class SidebarItemButton: NSButton {
         didSet { updateLayoutMode() }
     }
 
-    private var iconLeadingConstraint: NSLayoutConstraint?
-    private var iconCenterXConstraint: NSLayoutConstraint?
-    private var captionLeadingConstraint: NSLayoutConstraint?
-    private var captionTrailingConstraint: NSLayoutConstraint?
+    /// Animatable alpha for smooth text reveal/hide during sidebar width transitions.
+    var captionAlpha: CGFloat {
+        get { captionLabel.alphaValue }
+        set {
+            if newValue > 0.001 { captionLabel.isHidden = false }
+            captionLabel.alphaValue = newValue
+        }
+    }
+
+    func animateCaptionAlpha(to target: CGFloat) {
+        if target > 0.001 { captionLabel.isHidden = false }
+        captionLabel.animator().alphaValue = target
+    }
 
     override var isEnabled: Bool {
         didSet { updateAppearance() }
@@ -238,6 +247,8 @@ final class SidebarItemButton: NSButton {
         self.section = section
         super.init(frame: .zero)
         wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
         isBordered = false
         title = ""
         focusRingType = .exterior
@@ -263,33 +274,24 @@ final class SidebarItemButton: NSButton {
 
         captionLabel.stringValue = section.title
         captionLabel.font = FontSupport.system(size: 13, weight: .medium)
-        captionLabel.lineBreakMode = .byTruncatingTail
-        captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        captionLabel.lineBreakMode = .byClipping
+        captionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         captionLabel.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(iconView)
         addSubview(captionLabel)
 
-        let iconLeading = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10)
-        let iconCenterX = iconView.centerXAnchor.constraint(equalTo: centerXAnchor)
-        iconCenterX.isActive = false
-        iconLeadingConstraint = iconLeading
-        iconCenterXConstraint = iconCenterX
-        let captionLeading = captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9)
-        let captionTrailing = captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8)
-        captionLeadingConstraint = captionLeading
-        captionTrailingConstraint = captionTrailing
-
+        // Leading=10 with 18pt icon places icon center at 28pt in the sidebar
+        // (matching the midpoint of collapsedWidth=56) so icons never shift horizontally.
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 32),
 
-            iconLeading,
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
             iconView.widthAnchor.constraint(equalToConstant: 18),
             iconView.heightAnchor.constraint(equalToConstant: 18),
 
-            captionLeading,
-            captionTrailing,
+            captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
             captionLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
@@ -300,10 +302,7 @@ final class SidebarItemButton: NSButton {
 
     private func updateLayoutMode() {
         captionLabel.isHidden = isCollapsed
-        captionLeadingConstraint?.isActive = !isCollapsed
-        captionTrailingConstraint?.isActive = !isCollapsed
-        iconLeadingConstraint?.isActive = !isCollapsed
-        iconCenterXConstraint?.isActive = isCollapsed
+        captionLabel.alphaValue = isCollapsed ? 0 : 1
         if section.isWorkInProgress {
             toolTip = "\(section.title) — WIP"
         } else {
@@ -445,13 +444,23 @@ final class SidebarFooterButton: NSButton {
     private var isHovered = false
     private var isPressed = false
     private var trackingArea: NSTrackingArea?
-    private var iconLeadingConstraint: NSLayoutConstraint?
-    private var iconCenterXConstraint: NSLayoutConstraint?
-    private var captionLeadingConstraint: NSLayoutConstraint?
-    private var captionTrailingConstraint: NSLayoutConstraint?
 
     var isCollapsed = false {
         didSet { updateLayoutMode() }
+    }
+
+    var captionAlpha: CGFloat {
+        get { captionLabel.alphaValue }
+        set {
+            if newValue > 0.001 && showsTitle { captionLabel.isHidden = false }
+            captionLabel.alphaValue = newValue
+        }
+    }
+
+    func animateCaptionAlpha(to target: CGFloat) {
+        guard showsTitle else { return }
+        if target > 0.001 { captionLabel.isHidden = false }
+        captionLabel.animator().alphaValue = target
     }
 
     override var isEnabled: Bool {
@@ -464,6 +473,8 @@ final class SidebarFooterButton: NSButton {
         self.defaultToolTip = toolTipText
         super.init(frame: .zero)
         wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
         isBordered = false
         self.title = ""
         focusRingType = .exterior
@@ -483,25 +494,19 @@ final class SidebarFooterButton: NSButton {
 
         captionLabel.stringValue = title
         captionLabel.font = FontSupport.system(size: 12.5, weight: .medium)
-        captionLabel.lineBreakMode = .byTruncatingTail
-        captionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        captionLabel.lineBreakMode = .byClipping
+        captionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         captionLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(captionLabel)
 
-        let iconLeading = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
-        let iconCenter = iconView.centerXAnchor.constraint(equalTo: centerXAnchor)
-        let captionLeading = captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8)
-        let captionTrailing = captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6)
-        iconLeadingConstraint = iconLeading
-        iconCenterXConstraint = iconCenter
-        captionLeadingConstraint = captionLeading
-        captionTrailingConstraint = captionTrailing
-
+        // Matches SidebarItemButton: leading=10 + 18pt icon stays centered at 28pt in collapsed sidebar.
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 30),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 17),
-            iconView.heightAnchor.constraint(equalToConstant: 17),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+            captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
             captionLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
@@ -514,10 +519,7 @@ final class SidebarFooterButton: NSButton {
     private func updateLayoutMode() {
         let showCaption = showsTitle && !isCollapsed
         captionLabel.isHidden = !showCaption
-        captionLeadingConstraint?.isActive = showCaption
-        captionTrailingConstraint?.isActive = showCaption
-        iconLeadingConstraint?.isActive = showCaption
-        iconCenterXConstraint?.isActive = !showCaption
+        captionLabel.alphaValue = showCaption ? 1 : 0
         toolTip = isCollapsed ? labelText : defaultToolTip
     }
 
@@ -682,6 +684,8 @@ final class SidebarArchiveSummaryButton: NSButton {
         self.summary = summary
         super.init(frame: .zero)
         wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
         isBordered = false
         title = ""
         focusRingType = .exterior
@@ -736,9 +740,9 @@ final class SidebarArchiveSummaryButton: NSButton {
         }
 
         let insetX: CGFloat = 10
-        let innerWidth = max(1, bounds.width - insetX * 2)
+        let drawWidth = max(bounds.width - insetX * 2, HistoryNavigation.expandedWidth - 18 - insetX * 2)
         let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
+        style.lineBreakMode = .byClipping
 
         let valueColor = isHovered ? Theme.textPrimary : Theme.textPrimary.withAlphaComponent(0.84)
         let unitColor = isHovered ? Theme.textSecondary : Theme.textTertiary.withAlphaComponent(0.9)
@@ -761,7 +765,7 @@ final class SidebarArchiveSummaryButton: NSButton {
                     .paragraphStyle: style
                 ]
             ))
-            attr.draw(in: NSRect(x: insetX, y: y, width: innerWidth, height: Self.lineHeight))
+            attr.draw(in: NSRect(x: insetX, y: y, width: drawWidth, height: Self.lineHeight))
         }
     }
 
@@ -823,8 +827,6 @@ final class HistoryNavigation: NSView {
     private let archiveWrapper = NSView()
     private let footerColumn = NSStackView()
     private var widthConstraint: NSLayoutConstraint?
-    private var expandedFooterConstraints: [NSLayoutConstraint] = []
-    private var collapsedFooterConstraints: [NSLayoutConstraint] = []
 
     let navScrollView = NSScrollView()
     let navDocument = FlippedView()
@@ -888,6 +890,8 @@ final class HistoryNavigation: NSView {
         self.store = store
         super.init(frame: .zero)
         wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
         layer?.backgroundColor = NSColor.clear.cgColor
         setAccessibilityRole(.group)
         setAccessibilityLabel("Sidebar navigation")
@@ -1057,21 +1061,12 @@ final class HistoryNavigation: NSView {
         addSubview(footerColumn)
         addSubview(rightRule)
 
-        let expandedFooter = [
+        NSLayoutConstraint.activate([
             settingsButton.leadingAnchor.constraint(equalTo: footerView.leadingAnchor, constant: 9),
             settingsButton.trailingAnchor.constraint(equalTo: footerView.trailingAnchor, constant: -9),
             settingsButton.topAnchor.constraint(equalTo: footerView.topAnchor, constant: 8),
             settingsButton.bottomAnchor.constraint(equalTo: footerView.bottomAnchor, constant: -8)
-        ]
-        let collapsedFooter = [
-            settingsButton.centerXAnchor.constraint(equalTo: footerView.centerXAnchor),
-            settingsButton.widthAnchor.constraint(equalToConstant: 38),
-            settingsButton.topAnchor.constraint(equalTo: footerView.topAnchor, constant: 8),
-            settingsButton.bottomAnchor.constraint(equalTo: footerView.bottomAnchor, constant: -8)
-        ]
-        expandedFooterConstraints = expandedFooter
-        collapsedFooterConstraints = collapsedFooter
-        NSLayoutConstraint.activate(expandedFooter)
+        ])
 
         NSLayoutConstraint.activate([
             navScrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -1171,80 +1166,92 @@ final class HistoryNavigation: NSView {
 
     func setSidebarCollapsed(_ collapsed: Bool, animated: Bool = true) {
         guard collapsed != isSidebarCollapsed else { return }
-        // Finish the previous expansion before disabling its title constraints.
+        // Finish the previous transition before starting a new one.
         sidebarSettler.settle()
         isSidebarCollapsed = collapsed
         let targetWidth = collapsed ? Self.collapsedWidth : Self.expandedWidth
         let shouldAnimate = animated
             && window?.isVisible == true
             && !Motion.reducedMotion(reduceMotionOverride)
+        let hasArchive = (archiveSummaryButton != nil)
+
         func applyCollapsedState() {
             for header in self.sectionHeaders {
-                header.superview?.isHidden = true
                 header.alphaValue = 0
+                header.isHidden = true
             }
-            self.groupsStack.spacing = 10
-            NSLayoutConstraint.deactivate(self.expandedFooterConstraints)
-            NSLayoutConstraint.activate(self.collapsedFooterConstraints)
             for button in self.sectionButtons {
                 button.isCollapsed = true
             }
             self.settingsButton.isCollapsed = true
+            self.archiveWrapper.alphaValue = 0
             self.archiveWrapper.isHidden = true
         }
         func applyExpandedState() {
             for header in self.sectionHeaders {
-                header.superview?.isHidden = false
+                header.isHidden = false
                 header.alphaValue = 1
             }
-            self.groupsStack.spacing = 18
-            NSLayoutConstraint.deactivate(self.collapsedFooterConstraints)
-            NSLayoutConstraint.activate(self.expandedFooterConstraints)
             for button in self.sectionButtons {
                 button.isCollapsed = false
             }
             self.settingsButton.isCollapsed = false
-            self.archiveWrapper.isHidden = (self.archiveSummaryButton == nil)
+            self.archiveWrapper.isHidden = !hasArchive
+            self.archiveWrapper.alphaValue = hasArchive ? 1 : 0
         }
-        if collapsed {
-            applyCollapsedState()
-            if shouldAnimate {
-                sidebarSettler.animate(
-                    duration: Motion.standard,
-                    curve: .standard,
-                    changes: { self.widthConstraint?.animator().constant = targetWidth },
-                    settle: {
-                        self.widthConstraint?.constant = targetWidth
-                        self.superview?.layoutSubtreeIfNeeded()
-                    }
-                )
-            } else {
-                widthConstraint?.constant = targetWidth
-                superview?.layoutSubtreeIfNeeded()
-            }
-        } else {
-            if shouldAnimate {
+
+        if shouldAnimate {
+            if !collapsed {
+                // Prepare labels & headers hidden-free at alpha 0 so the widening
+                // sidebar smoothly reveals them without moving icons horizontally.
                 for header in sectionHeaders {
-                    header.superview?.isHidden = true
+                    header.isHidden = false
                     header.alphaValue = 0
                 }
-                sidebarSettler.animate(
-                    duration: Motion.standard,
-                    curve: .standard,
-                    changes: { self.widthConstraint?.animator().constant = targetWidth },
-                    settle: {
-                        self.widthConstraint?.constant = targetWidth
-                        self.superview?.layoutSubtreeIfNeeded()
-                        applyExpandedState()
-                        self.superview?.layoutSubtreeIfNeeded()
-                    }
-                )
-            } else {
-                widthConstraint?.constant = targetWidth
-                superview?.layoutSubtreeIfNeeded()
-                applyExpandedState()
-                superview?.layoutSubtreeIfNeeded()
+                for button in sectionButtons {
+                    button.captionAlpha = 0
+                }
+                settingsButton.captionAlpha = 0
+                if hasArchive {
+                    archiveWrapper.isHidden = false
+                    archiveWrapper.alphaValue = 0
+                }
             }
+            sidebarSettler.animate(
+                duration: Motion.standard,
+                curve: .standard,
+                changes: {
+                    self.widthConstraint?.animator().constant = targetWidth
+                    let targetAlpha: CGFloat = collapsed ? 0 : 1
+                    for header in self.sectionHeaders {
+                        header.animator().alphaValue = targetAlpha
+                    }
+                    for button in self.sectionButtons {
+                        button.animateCaptionAlpha(to: targetAlpha)
+                    }
+                    self.settingsButton.animateCaptionAlpha(to: targetAlpha)
+                    if hasArchive {
+                        self.archiveWrapper.animator().alphaValue = targetAlpha
+                    }
+                },
+                settle: {
+                    self.widthConstraint?.constant = targetWidth
+                    if collapsed {
+                        applyCollapsedState()
+                    } else {
+                        applyExpandedState()
+                    }
+                    self.superview?.layoutSubtreeIfNeeded()
+                }
+            )
+        } else {
+            widthConstraint?.constant = targetWidth
+            if collapsed {
+                applyCollapsedState()
+            } else {
+                applyExpandedState()
+            }
+            superview?.layoutSubtreeIfNeeded()
         }
         onSidebarCollapsedChanged?(collapsed)
     }

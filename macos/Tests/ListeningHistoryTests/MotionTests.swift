@@ -263,6 +263,21 @@ final class MotionTests: XCTestCase {
         XCTAssertFalse(nav.isSidebarCollapsed)
         XCTAssertEqual(nav.frame.width, HistoryNavigation.expandedWidth, accuracy: 1)
         XCTAssertEqual(nav.alphaValue, 1)
+
+        // Icons stay locked at the exact same horizontal center across expanded & collapsed
+        // states (28pt = collapsedWidth / 2) so expanding reveals text without dragging icons.
+        let firstButton = try XCTUnwrap(nav.sectionButtons.first)
+        let navIcon = try XCTUnwrap(InsightTestSupport.allViews(firstButton).compactMap { $0 as? NSImageView }.first)
+        let settingsIcon = try XCTUnwrap(InsightTestSupport.allViews(nav.settingsButton).compactMap { $0 as? NSImageView }.first)
+        let expandedNavIconX = navIcon.convert(navIcon.bounds, to: nav).midX
+        let expandedSettingsIconX = settingsIcon.convert(settingsIcon.bounds, to: nav).midX
+        XCTAssertEqual(expandedNavIconX, HistoryNavigation.collapsedWidth * 0.5, accuracy: 0.5)
+        XCTAssertEqual(expandedSettingsIconX, expandedNavIconX, accuracy: 0.5)
+
+        nav.setSidebarCollapsed(true, animated: false)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertEqual(navIcon.convert(navIcon.bounds, to: nav).midX, expandedNavIconX, accuracy: 0.5)
+        XCTAssertEqual(settingsIcon.convert(settingsIcon.bounds, to: nav).midX, expandedSettingsIconX, accuracy: 0.5)
     }
 
 }
