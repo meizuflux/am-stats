@@ -1,0 +1,1126 @@
+import AppKit
+import QuartzCore
+
+// MARK: - Direct window key equivalents
+
+enum DashboardShortcutCommand: Equatable {
+    case range(TimeRange)
+    case reset
+    case toggleSidebar
+}
+
+enum DashboardShortcuts {
+    /// Pure resolver shared by the window's direct key-equivalent handler and tests.
+    static func resolve(keyEquivalent: String, modifiers: NSEvent.ModifierFlags) -> DashboardShortcutCommand? {
+        let relevant = modifiers.intersection([.command, .option, .control, .shift])
+        if relevant == .command {
+            switch keyEquivalent {
+            case "1": return .range(.days7)
+            case "2": return .range(.days30)
+            case "3": return .range(.days90)
+            case "4": return .range(.allTime)
+            case "0": return .reset
+            case "\\": return .toggleSidebar
+            default: return nil
+            }
+        }
+        if relevant == [.command, .control] && keyEquivalent.lowercased() == "s" {
+            return .toggleSidebar
+        }
+        return nil
+    }
+
+    static func command(for event: NSEvent) -> DashboardShortcutCommand? {
+        guard event.type == .keyDown else { return nil }
+        return resolve(
+            keyEquivalent: event.charactersIgnoringModifiers ?? "",
+            modifiers: event.modifierFlags
+        )
+    }
+}
+
+final class DashboardWindow: NSWindow {
+    weak var dashboardScrollView: NSScrollView?
+    weak var dashboardBarChartView: MetalBarChartView?
+    weak var sidebarNavigation: HistoryNavigation?
+
+    private enum ScrollRoute {
+        case dashboard
+        case chart
+    }
+    private var activeScrollRoute: ScrollRoute?
+
+    // The dashboard has one vertical scrolling surface, except that horizontal
+    // wheel/swipe gestures over the scrollable daily chart belong to the chart.
+    // Latch the chosen target through the gesture and its momentum phase so a
+    // swipe cannot bounce between the page and the chart.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .scrollWheel {
+            switch scrollRoute(for: event) {
+            case .chart:
+                dashboardBarChartView?.scrollWheel(with: event)
+                return
+            case .dashboard:
+                if let scroll = dashboardScrollView {
+                    scroll.scrollWheel(with: event)
+                    return
+                }
+            case nil:
+                break
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    private func scrollRoute(for event: NSEvent) -> ScrollRoute? {
+        guard let scroll = dashboardScrollView,
+              !scroll.isHidden, scroll.alphaValue > 0.01,
+              scroll.bounds.contains(scroll.convert(event.locationInWindow, from: nil)) else {
+            activeScrollRoute = nil
+            return nil
+        }
+        let phase = event.phase
+        let momentum = event.momentumPhase
+        let continuous = !phase.isEmpty || !momentum.isEmpty
+        if !continuous || phase.contains(.began) || phase.contains(.mayBegin) {
+            activeScrollRoute = nil
+        }
+        if activeScrollRoute == nil, event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
+            activeScrollRoute = chartHandlesScroll(event) ? .chart : .dashboard
+        }
+        let route = activeScrollRoute ?? .dashboard
+        if momentum.contains(.ended) || momentum.contains(.cancelled) || phase.contains(.cancelled) {
+            activeScrollRoute = nil
+        }
+        return route
+    }
+
+    private func chartHandlesScroll(_ event: NSEvent) -> Bool {
+        guard let chart = dashboardBarChartView,
+              !chart.isHiddenOrHasHiddenAncestor,
+              chart.isScrollable else {
+            return false
+        }
+        let local = chart.convert(event.locationInWindow, from: nil)
+        guard chart.bounds.contains(local) else { return false }
+        let dx = event.scrollingDeltaX
+        let dy = event.scrollingDeltaY
+        if abs(dx) > abs(dy), abs(dx) > 0 { return true }
+        // Shift + wheel maps a vertical wheel to horizontal chart browsing.
+        if event.modifierFlags.contains(.shift), abs(dy) > 0 { return true }
+        return false
+    }
+
+    var onEscapePressed: (() -> Bool)?
+    var onShortcut: ((DashboardShortcutCommand) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "f",
+           let nav = sidebarNavigation,
+           nav.currentSection.isDashboard, !nav.artist.isHidden {
+            nav.artist.selectText(nil)
+            return true
+        }
+        if let shortcut = DashboardShortcuts.command(for: event), onShortcut?(shortcut) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, onEscapePressed?() == true { // Escape
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+// MARK: - Window controller
+
+final class DashboardWindowController: NSWindowController, NSWindowDelegate {
+    let store: DashboardStore
+    let sessionStore: SessionStateStore
+    let settings: AppSettings
+    var restoredSession: SessionState?
+    var didBuildDashboard = false
+    var isRestoringSession = false
+    var lastWindowFrameSave = Date.distantPast
+    /// Overview's own range and artist filter survive switching into Explore
+    /// sections (Insights, Replay, Statistics, Discovery) and period contexts
+    /// (Years / Listening eras). Only an explicit Reset / ⌘0 clears them.
+    var periodNavigation = PeriodNavigationState()
+    let barChartView = MetalBarChartView()
+    let donutChartView = MetalDonutChartView()
+
+    // Compact top utility strip controls
+    let utilityBar = LayerSurfaceView()
+    let spanLabel = NSTextField(labelWithString: "")
+    let subtitleTail = NSTextField(labelWithString: "")
+    let filterChip = FilterChipButton()
+    let resetButton = AccentButton(title: "Reset")
+    let rangeControl = UtilityRangeControl(
+        labels: ["7D", "30D", "90D", "All", "Custom"],
+        accessibilityLabels: ["Last 7 days", "Last 30 days", "Last 90 days", "All time", "Custom range"],
+        segmentWidths: [34, 34, 34, 34, 50],
+        height: UtilityRangeControl.controlHeight
+    )
+    let rangeControlGroup = LiquidGlassSurfaceView(configuration: .init(
+        style: .regular,
+        cornerRadius: 10,
+        tintColor: Theme.controlGlassTint,
+        interactive: true,
+        fallbackMaterial: .headerView,
+        fallbackColor: Theme.controlSurface,
+        fallbackBorderColor: Theme.border,
+        fallbackBorderWidth: 0.75,
+        groupingSpacing: 8
+    ))
+
+    // Editorial hero & quiet inline supporting metrics
+    let heroTotal = HeroTotalView()
+    let metricArtists = QuietMetricView(title: "ARTISTS")
+    let metricAverage = QuietMetricView(title: "DAILY AVG")
+    let metricPeak = QuietMetricView(title: "PEAK DAY")
+    var heroBandView: HeroBandView?
+
+    // Chart header
+    let chartTitleLabel = NSTextField(labelWithString: "Daily listening")
+    let chartSubtitleLabel = NSTextField(labelWithString: "")
+    let periodBackButton = AccentButton(title: "← All years")
+    let avgLegendLabel = NSTextField(labelWithString: "Avg 0m")
+    let yearCalendarView = YearCalendarHeatmapView()
+
+    // Ranked artists section
+    let artistsSubtitleLabel = NSTextField(labelWithString: "Click to filter")
+    let showAllButton = AccentButton(title: "Show all")
+    let artistsListStack = NSStackView()
+    let unassignedSection = NSStackView()
+    let unassignedRow = UnassignedArtistRowControl()
+    let unassignedNoteLabel = NSTextField(wrappingLabelWithString: "")
+    var artistRowViews: [ArtistRowControl] = []
+
+    // Genre section
+    let genreSubtitleLabel = NSTextField(labelWithString: "")
+    let genreRowsStack = NSStackView()
+    let genreNoteBox = LayerSurfaceView()
+    let genreNoteLabel = NSTextField(wrappingLabelWithString: "")
+    var genreRowViews: [GenreRowView] = []
+
+    // Topography cards (topography.json beside dashboard.json)
+    let topographyView = ListeningTopographyView()
+    let weeklyRhythmView = WeeklyRhythmCardView()
+    let environmentView = ListeningEnvironmentCardView()
+    let topographySection = NSStackView()
+    var topographyLoadTask: Task<Void, Never>?
+
+    // Menu hook to keep Reset menu item enabled state synced
+    weak var resetMenuItem: NSMenuItem? {
+        didSet { updateResetControlState() }
+    }
+    var customRangePopover: NSPopover?
+    private(set) var customRangeController: CustomRangePopoverController?
+
+    /// Reset is available whenever the range, artist filter, period, or day
+    /// selection differs from the default Overview state.
+    var isResetAvailable: Bool {
+        !store.isDefaultState || selectedDayISO != nil || barChartView.selectedIndex != nil
+    }
+
+    var isCustomRangeEditorPresented: Bool {
+        customRangePopover?.isShown == true
+    }
+
+    // Native day drilldown
+    let dayDetailView = DayDetailView()
+    var selectedDayISO: String?
+    private(set) var dayDetailArchive: DayDetailArchive?
+    var isDayArchiveLoading = false
+
+    // All-history music detail flow. One shared overlay host sits above every
+    // section so artist, album and song pages keep the source view untouched.
+    private(set) lazy var musicDetailCoordinator = MusicDetailCoordinator(
+        store: store,
+        makeOrigin: { [weak self] in self?.makeMusicOrigin() ?? MusicOriginState() },
+        onOpenSongs: { [weak self] action in self?.openSongs(with: action) }
+    )
+    var musicNavigation: MusicNavigationModel { musicDetailCoordinator.navigation }
+    var musicDetailView: MusicDetailView? { musicDetailCoordinator.detailView }
+    var pendingSongsAction: MusicSongsAction?
+
+    // Background preloads so opening Statistics or clicking a day never blocks UI.
+    var dayArchiveLoadTask: Task<Void, Never>?
+    var dayDetailLoadGeneration = 0
+    var usesSynchronousDayArchive = false
+    var usesSynchronousStatisticsCapture = false
+    var statisticsPreloadTask: Task<Void, Never>?
+    let sectionLoader = DashboardSectionLoader()
+    enum DiscoveryLoadState: Equatable {
+        case idle
+        case loading
+        case loaded
+        case unavailable
+    }
+
+    var sectionPreloadTask: Task<Void, Never>?
+    var sectionPreloadGeneration: UInt64 = 0
+    var discoveryLoadTask: Task<Void, Never>?
+    var discoveryLoadGeneration: UInt64 = 0
+    var discoveryLoadState: DiscoveryLoadState = .idle
+    var isDiscoveryLoading: Bool { discoveryLoadState == .loading }
+    var isDiscoveryUnavailable: Bool { discoveryLoadState == .unavailable }
+    var artistsLoadTask: Task<Void, Never>?
+    var albumsLoadTask: Task<Void, Never>?
+    var artistsLoadGeneration = 0
+    var albumsLoadGeneration = 0
+    lazy var covers: CoverLibrary? = CoverLibrary(sourcePath: store.sourcePath)
+    var artworkCatalog: ArtworkCatalogIndex?
+    var artworkCatalogTask: Task<Void, Never>?
+
+    var currentSection: HistorySection = .overview
+    var erasView: ListeningErasView?
+    var insightsView: InsightsView?
+    var replayView: NSView?
+    var activeReplayInitialPeriod: String?
+    var statisticsView: StatisticsView?
+    var songsView: SongsView?
+    var discoveryView: DiscoveryView?
+    var libraryView: LibraryInsightsView?
+    var artistsView: ArtistsBrowseView?
+    var albumsView: AlbumsBrowseView?
+
+    let detailContainer = LayerSurfaceView()
+    var erasHost: NSView?
+    var insightsHost: NSView?
+    var replayHost: NSView?
+    var statisticsHost: NSView?
+    var songsHost: NSView?
+    var discoveryHost: NSView?
+    var libraryHost: NSView?
+    var artistsHost: NSView?
+    var albumsHost: NSView?
+    var sectionHostConstraints: [ObjectIdentifier: [NSLayoutConstraint]] = [:]
+    var dashboardConstraints: [NSLayoutConstraint] = []
+    var pendingReplayPeriod: String?
+
+    private(set) lazy var navigation = HistoryNavigation(store: store)
+    let scrollView = NSScrollView()
+    let scrollDocument = FlippedView()
+
+    init(
+        store: DashboardStore,
+        sessionStore: SessionStateStore = .shared,
+        settings: AppSettings = .shared
+    ) {
+        self.store = store
+        self.sessionStore = sessionStore
+        self.settings = settings
+        let savedSession = sessionStore.load()
+        self.restoredSession = savedSession
+
+        let window = DashboardWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1140, height: 854),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Listening History"
+        window.backgroundColor = Theme.canvas
+        DarkAppearance.apply(to: window)
+        window.isReleasedWhenClosed = false
+        NativeChrome.configureWindow(window)
+        let initialContentFrame = window.contentView?.frame
+            ?? NSRect(origin: .zero, size: window.frame.size)
+        let appearanceRoot = LayerSurfaceView(frame: initialContentFrame)
+        appearanceRoot.autoresizingMask = [.width, .height]
+        appearanceRoot.backgroundColorProvider = { Theme.canvas }
+        window.contentView = appearanceRoot
+        appearanceRoot.frame = initialContentFrame
+        window.center()
+
+        super.init(window: window)
+
+        if let savedFrame = savedSession?.windowFrame {
+            let clamped = SessionFrameClamp.resolve(
+                saved: savedFrame,
+                visibleFrames: NSScreen.screens.map(\.visibleFrame)
+            )
+            window.setFrame(clamped, display: false)
+        }
+
+        periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
+
+        window.onEscapePressed = { [weak self] in
+            self?.handleEscape() ?? false
+        }
+        window.onShortcut = { [weak self] command in
+            guard let self else { return false }
+            switch command {
+            case .range(let range):
+                self.setRange(range)
+                return true
+            case .reset:
+                self.resetView()
+                return true
+            case .toggleSidebar:
+                self.navigation.toggleSidebar()
+                return true
+            }
+        }
+
+        if let error = store.loadError {
+            buildErrorUI(message: error)
+        } else {
+            buildDashboardUI()
+            didBuildDashboard = true
+            restoreSessionState()
+            render(store.snapshot)
+            startBackgroundPreloads()
+            startArtworkCatalogLoad()
+            startTopographyLoad()
+        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appSettingsDidChange(_:)),
+            name: .appSettingsDidChange,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appWillTerminate(_:)),
+            name: NSApplication.willTerminateNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidResignActive(_:)),
+            name: NSApplication.didResignActiveNotification,
+            object: nil
+        )
+        if didBuildDashboard {
+            window.delegate = self
+        }
+        applyInitialDarkAppearance()
+    }
+
+    @objc func appWillTerminate(_ notification: Notification) {
+        saveSessionState()
+    }
+
+    @objc func appDidResignActive(_ notification: Notification) {
+        saveSessionState()
+    }
+
+    // MARK: - Session state persistence
+
+    func restoreSessionState() {
+        guard let state = restoredSession else {
+            if settings.startWithSidebarCollapsed {
+                navigation.setSidebarCollapsed(true, animated: false)
+            }
+            return
+        }
+        isRestoringSession = true
+        defer { isRestoringSession = false }
+
+        if let range = state.resolvedRange {
+            periodNavigation.refreshOverviewRange(range, customDays: state.overviewCustomDays)
+            if state.overviewPeriod == nil {
+                if range == .custom {
+                    _ = store.setCustomRange(days: state.overviewCustomDays ?? 30)
+                    periodNavigation.refreshOverviewRange(range, customDays: store.customDayCount)
+                } else {
+                    _ = store.setRange(range)
+                }
+            }
+        }
+        if let section = state.resolvedSection, section != .overview {
+            let available: Bool
+            switch section {
+            case .years:
+                available = !ListeningPeriod.years(in: store).isEmpty
+            case .eras:
+                available = !ListeningPeriod.eras(in: store).isEmpty
+            default:
+                available = true
+            }
+            if available {
+                navigation.select(section)
+            }
+        }
+        if let savedPeriod = state.overviewPeriod, let period = resolvePeriod(savedPeriod) {
+            let expectedSection: HistorySection = period.kind == .year ? .years : .eras
+            if currentSection == expectedSection {
+                store.selectPeriod(period)
+            }
+        }
+        if let collapsed = state.sidebarCollapsed {
+            navigation.setSidebarCollapsed(collapsed, animated: false)
+        } else if settings.startWithSidebarCollapsed {
+            navigation.setSidebarCollapsed(true, animated: false)
+        }
+    }
+
+    func resolvePeriod(_ saved: SessionState.Period) -> ListeningPeriod? {
+        let periods: [ListeningPeriod]
+        switch saved.kind {
+        case "year":
+            periods = ListeningPeriod.years(in: store)
+        case "era":
+            periods = ListeningPeriod.eras(in: store)
+        default:
+            return nil
+        }
+        return periods.first {
+            let kind = $0.kind == .year ? "year" : "era"
+            return kind == saved.kind
+                && $0.days.lowerBound == saved.lowerDay
+                && $0.days.upperBound == saved.upperDay
+        }
+    }
+
+    /// Snapshots the current dashboard UI state. Returns nil before the
+    /// dashboard UI exists (for example an error-only window).
+    func currentSessionState() -> SessionState? {
+        guard didBuildDashboard else { return nil }
+        if currentSection == .overview, store.period == nil {
+            periodNavigation.refreshOverviewRange(store.selectedRange, customDays: store.customDayCount)
+        }
+        let frame = window.map { SessionState.Frame(rect: $0.frame) }
+        var period: SessionState.Period?
+        if let active = store.period, currentSection == .years || currentSection == .eras || currentSection == .overview {
+            let persistable = active.kind == .month ? periodNavigation.drilledParentPeriod : active
+            if let persistable {
+                period = SessionState.Period(
+                    kind: persistable.kind == .year ? "year" : "era",
+                    lowerDay: persistable.days.lowerBound,
+                    upperDay: persistable.days.upperBound
+                )
+            }
+        }
+        return SessionState(
+            windowFrame: frame,
+            section: currentSection.rawValue,
+            sidebarCollapsed: navigation.isSidebarCollapsed,
+            overviewRange: periodNavigation.overviewContext.range.rawValue,
+            overviewCustomDays: periodNavigation.overviewContext.range == .custom
+                ? periodNavigation.overviewContext.customDays : nil,
+            overviewPeriod: period
+        ).sanitized()
+    }
+
+    /// Writes the current UI state immediately. Called on termination,
+    /// deactivation, section/range/sidebar changes, and window close.
+    func saveSessionState() {
+        // Headless previews also change section and frame, independently of sidebar callbacks.
+        guard !isRestoringSession, !usesSynchronousStatisticsCapture else { return }
+        guard let state = currentSessionState() else { return }
+        sessionStore.save(state)
+    }
+
+    func persistFrameIfThrottled() {
+        let now = Date()
+        guard now.timeIntervalSince(lastWindowFrameSave) >= 0.4 else { return }
+        lastWindowFrameSave = now
+        saveSessionState()
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        persistFrameIfThrottled()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        persistFrameIfThrottled()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        saveSessionState()
+    }
+
+    /// Applies the fixed dark layer colors once after the window hierarchy exists.
+    func applyInitialDarkAppearance() {
+        guard let window else { return }
+        window.backgroundColor = Theme.canvas
+        if let content = window.contentView, content.layer != nil {
+            content.setLayerBackground(Theme.canvas)
+        }
+        if detailContainer.layer != nil {
+            detailContainer.setLayerBackground(Theme.canvas)
+        }
+        if utilityBar.layer != nil {
+            utilityBar.setLayerBackground(Theme.canvas)
+        }
+        if genreNoteBox.layer != nil {
+            genreNoteBox.setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
+        }
+        if replayHost?.layer != nil {
+            replayHost?.setLayerBackground(InsightPalette.ink)
+        }
+        rangeControl.refreshAppearance()
+        navigation.refreshAppearance()
+        barChartView.refreshAppearance()
+        donutChartView.refreshAppearance()
+        dayDetailView.refreshAppearance()
+        erasView?.refreshAppearance()
+        insightsView?.refreshAppearance()
+        statisticsView?.refreshAppearance()
+        songsView?.refreshAppearance()
+        discoveryView?.refreshAppearance()
+        artistsView?.refreshAppearance()
+        albumsView?.refreshAppearance()
+        musicDetailCoordinator.refreshAppearance()
+        topographyView.refreshAppearance()
+        weeklyRhythmView.refreshAppearance()
+        environmentView.refreshAppearance()
+        yearCalendarView.refreshAppearance()
+    }
+
+    deinit {
+        topographyLoadTask?.cancel()
+        dayArchiveLoadTask?.cancel()
+        sectionPreloadTask?.cancel()
+        discoveryLoadTask?.cancel()
+        statisticsPreloadTask?.cancel()
+        artworkCatalogTask?.cancel()
+        artistsLoadTask?.cancel()
+        albumsLoadTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    // MARK: - Actions
+
+    @objc func rangeSegmentChanged(_ sender: NSSegmentedControl) {
+        let index = sender.selectedSegment
+        if index == TimeRange.allCases.count {
+            presentCustomRangeEditor()
+            return
+        }
+        guard index >= 0, index < TimeRange.allCases.count else {
+            syncRangeControl(store.snapshot)
+            return
+        }
+        setRange(TimeRange.allCases[index])
+    }
+
+    @objc func resetAction(_ sender: Any?) {
+        resetView()
+    }
+
+    @objc func clearArtistAction(_ sender: Any?) {
+        clearArtistFilter()
+    }
+
+    /// Clears any selected chart day / Day Detail drilldown. Called whenever
+    /// the active time range changes so stale day selection never survives.
+    @discardableResult
+    func clearDaySelectionForRangeChange() -> Bool {
+        let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
+        guard hadDay else { return false }
+        selectedDayISO = nil
+        barChartView.setSelectedIndex(nil, notify: false)
+        updateResetControlState()
+        return true
+    }
+
+    func setRange(_ range: TimeRange) {
+        if range == .custom {
+            setCustomRange(days: store.customDayCount ?? 30)
+            return
+        }
+        if currentSection != .overview {
+            navigation.select(.overview)
+        }
+        let hadDay = clearDaySelectionForRangeChange()
+        let hadDrill = periodNavigation.clearDrill()
+        let changed = store.setRange(range)
+        if changed || hadDay || hadDrill {
+            captureOverviewContextIfNeeded()
+            render(store.snapshot)
+            saveSessionState()
+        } else {
+            captureOverviewContextIfNeeded()
+        }
+    }
+
+    func setCustomRange(days: Int) {
+        if currentSection != .overview {
+            navigation.select(.overview)
+        }
+        let hadDay = clearDaySelectionForRangeChange()
+        let hadDrill = periodNavigation.clearDrill()
+        let changed = store.setCustomRange(days: days)
+        if changed || hadDay || hadDrill {
+            captureOverviewContextIfNeeded()
+            render(store.snapshot)
+            saveSessionState()
+        } else {
+            captureOverviewContextIfNeeded()
+            syncRangeControl(store.snapshot)
+        }
+    }
+
+    func presentCustomRangeEditor() {
+        dismissCustomRangeEditor(syncSelection: false)
+        let maxDays = store.maxCustomRangeDays
+        let initialDays: Int
+        if store.selectedRange == .custom {
+            initialDays = store.customDayCount ?? 30
+        } else if store.selectedRange == .allTime {
+            initialDays = maxDays
+        } else {
+            initialDays = store.selectedRange.dayCount
+        }
+        let editor = CustomRangePopoverController(maxDays: maxDays, initialDays: initialDays)
+        editor.onApply = { [weak self] days in
+            guard let self else { return }
+            self.setCustomRange(days: days)
+            self.dismissCustomRangeEditor(syncSelection: false)
+        }
+        editor.onCancel = { [weak self] in
+            self?.dismissCustomRangeEditor(syncSelection: true)
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = false
+        popover.appearance = DarkAppearance.aqua
+        popover.contentViewController = editor
+        popover.delegate = self
+        customRangeController = editor
+        customRangePopover = popover
+        popover.show(relativeTo: rangeControl.bounds, of: rangeControl, preferredEdge: .maxY)
+    }
+
+    func dismissCustomRangeEditor(syncSelection: Bool) {
+        let popover = customRangePopover
+        customRangePopover = nil
+        customRangeController = nil
+        popover?.delegate = nil
+        popover?.close()
+        if syncSelection {
+            syncRangeControl(store.snapshot)
+        }
+    }
+
+    func syncRangeControl(_ s: DashboardSnapshot) {
+        if let idx = TimeRange.allCases.firstIndex(of: s.range) {
+            rangeControl.selectedSegment = idx
+            rangeControl.setDisplayLabel(nil, forSegment: TimeRange.allCases.count)
+            rangeControl.setAccessibilityLabel("Custom range", forSegment: TimeRange.allCases.count)
+        } else if s.range == .custom {
+            let days = s.customDayCount ?? store.customDayCount ?? 30
+            rangeControl.selectedSegment = TimeRange.allCases.count
+            rangeControl.setDisplayLabel("\(days)D", forSegment: TimeRange.allCases.count)
+            rangeControl.setAccessibilityLabel(
+                "Custom range, \(days) day\(days == 1 ? "" : "s")",
+                forSegment: TimeRange.allCases.count
+            )
+        }
+    }
+
+    func toggleArtist(index: Int) {
+        guard store.toggleArtist(index: index) else { return }
+        render(store.snapshot)
+    }
+
+    func toggleArtist(_ name: String) {
+        guard store.toggleArtist(named: name) else { return }
+        render(store.snapshot)
+    }
+
+    @discardableResult
+    func clearArtistFilter() -> Bool {
+        guard store.clearArtistFilter() else { return false }
+        render(store.snapshot)
+        return true
+    }
+
+    func resetView() {
+        dismissCustomRangeEditor(syncSelection: false)
+        let wasOverview = currentSection == .overview
+        let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
+        selectedDayISO = nil
+        let hadDrill = periodNavigation.reset()
+        barChartView.setSelectedIndex(nil, notify: false)
+        let storeChanged = store.reset()
+        if !wasOverview {
+            navigation.select(.overview)
+        }
+        if !storeChanged && !hadDay && !hadDrill && wasOverview {
+            updateResetControlState()
+            return
+        }
+        render(store.snapshot)
+        saveSessionState()
+    }
+
+    // MARK: - Overview context preservation
+
+    func captureOverviewContextIfNeeded() {
+        guard currentSection == .overview, store.period == nil else { return }
+        periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
+    }
+
+    func restoreOverviewContext() {
+        let overview = periodNavigation.overviewContext
+        if store.period != nil || store.selectedRange != overview.range
+            || (overview.range == .custom && store.customDayCount != overview.customDays) {
+            if overview.range == .custom {
+                _ = store.setCustomRange(days: overview.customDays ?? 30)
+            } else {
+                _ = store.setRange(overview.range)
+            }
+        }
+        if store.selectedArtistIndex != overview.artistIndex {
+            if let artistIndex = overview.artistIndex {
+                _ = store.toggleArtist(index: artistIndex)
+            } else {
+                _ = store.clearArtistFilter()
+            }
+        }
+        periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
+    }
+
+    /// Selects a daily bar by ISO date (or clears selection when nil).
+    /// Returns false when not on a daily chart or when the date is not in the active window.
+    @discardableResult
+    func selectDay(_ isoDay: String?) -> Bool {
+        guard let isoDay else {
+            guard selectedDayISO != nil else { return false }
+            selectedDayISO = nil
+            barChartView.setSelectedIndex(nil, notify: false)
+            updateDayDetail(for: store.snapshot)
+            updateYearCalendar(for: store.snapshot)
+            updateResetControlState()
+            return true
+        }
+        let s = store.snapshot
+        guard s.chartGranularity == .day,
+              let idx = s.chartBuckets.firstIndex(where: { $0.key == isoDay }) else {
+            return false
+        }
+        selectedDayISO = isoDay
+        barChartView.setSelectedIndex(idx, notify: false)
+        updateDayDetail(for: s)
+        updateYearCalendar(for: s)
+        updateResetControlState()
+        return true
+    }
+
+    @discardableResult
+    func clearSelectedDay() -> Bool {
+        selectDay(nil)
+    }
+
+    @discardableResult
+    func stepSelectedDay(_ delta: Int) -> Bool {
+        let s = store.snapshot
+        guard s.chartGranularity == .day,
+              let current = selectedDayISO,
+              let idx = s.chartBuckets.firstIndex(where: { $0.key == current }) else {
+            return false
+        }
+        let next = idx + delta
+        guard s.chartBuckets.indices.contains(next) else { return false }
+        return selectDay(s.chartBuckets[next].key)
+    }
+
+    func drillIntoYear(_ year: Int) {
+        guard let period = ListeningPeriod.year(year, in: store) else { return }
+        let fromOverview = currentSection == .overview && store.period == nil
+        if fromOverview { captureOverviewContextIfNeeded() }
+        periodNavigation.beginYearDrill(fromOverview: fromOverview)
+        selectedDayISO = nil
+        store.selectPeriod(period)
+        render(store.snapshot)
+        saveSessionState()
+    }
+
+    func drillIntoMonth(year: Int, month: Int, selectDayISO: String? = nil) {
+        guard let monthPeriod = ListeningPeriod.month(year: year, month: month, in: store) else { return }
+        let existingYear = store.period?.kind == .year ? store.period : nil
+        periodNavigation.recordMonthDrill(existingYearPeriod: existingYear, targetYear: year) {
+            ListeningPeriod.year(year, in: store)
+        }
+        selectedDayISO = selectDayISO
+        store.selectPeriod(monthPeriod)
+        render(store.snapshot)
+        if let selectDayISO {
+            _ = selectDay(selectDayISO)
+        }
+        saveSessionState()
+    }
+
+    /// Clears a selected day first, then steps back from a drilled month or an
+    /// Overview year. Escape, the period back button and the calendar all share
+    /// this ordered back stack.
+    @discardableResult
+    func stepBack() -> Bool {
+        if clearSelectedDay() {
+            return true
+        }
+        return stepBackFromDrilledPeriod()
+    }
+
+    @objc func periodBackAction(_ sender: Any?) {
+        _ = stepBack()
+    }
+
+    /// Returns true when an active drilled period was left.
+    @discardableResult
+    func stepBackFromDrilledPeriod() -> Bool {
+        guard let destination = periodNavigation.stepBack() else { return false }
+        switch destination {
+        case .parent(let parent):
+            store.selectPeriod(parent)
+        case .overview:
+            restoreOverviewContext()
+        }
+        render(store.snapshot)
+        saveSessionState()
+        return true
+    }
+
+    func updateYearCalendar(for s: DashboardSnapshot) {
+        guard currentSection == .years, let activePeriod = store.period else {
+            yearCalendarView.isHidden = true
+            return
+        }
+        let yearPeriod: ListeningPeriod?
+        let activeMonth: Int?
+        switch activePeriod.kind {
+        case .year:
+            yearPeriod = activePeriod
+            activeMonth = nil
+        case .month:
+            yearPeriod = periodNavigation.drilledParentPeriod
+                ?? ListeningPeriod.year(activePeriod.startYear, in: store)
+            activeMonth = activePeriod.startMonth
+        case .era:
+            yearPeriod = nil
+            activeMonth = nil
+        }
+        guard let yearPeriod else {
+            yearCalendarView.isHidden = true
+            return
+        }
+        let year = yearPeriod.startYear
+        let totals = store.dailyTotals(in: yearPeriod.days, artistIndex: store.selectedArtistIndex)
+        yearCalendarView.isHidden = false
+        yearCalendarView.configure(
+            year: year,
+            dailyTotals: totals,
+            validRange: yearPeriod.days,
+            selectedMonth: activeMonth,
+            selectedDayISO: selectedDayISO,
+            artistName: s.selectedArtist
+        )
+    }
+
+    /// Injects a validated day archive synchronously (used by synthetic tests & verification).
+    func setDayDetailArchiveForTesting(_ archive: DayDetailArchive?) {
+        dayDetailLoadGeneration &+= 1
+        dayArchiveLoadTask?.cancel()
+        dayArchiveLoadTask = nil
+        usesSynchronousDayArchive = true
+        dayDetailArchive = archive
+        isDayArchiveLoading = false
+        updateDayDetail(for: store.snapshot)
+    }
+
+    /// Makes all section loaders synchronous so headless screenshot captures are deterministic.
+    func prepareForScreenshotCapture() {
+        sectionPreloadTask?.cancel()
+        sectionPreloadTask = nil
+        sectionPreloadGeneration &+= 1
+        discoveryLoadTask?.cancel()
+        discoveryLoadTask = nil
+        discoveryLoadGeneration &+= 1
+        sectionLoader.cancelDiscoveryLoad()
+        discoveryLoadState = .idle
+        statisticsPreloadTask?.cancel()
+        statisticsPreloadTask = nil
+        usesSynchronousDayArchive = true
+        usesSynchronousStatisticsCapture = true
+        sectionLoader.resetPreloadedStatisticsAndSongs()
+        // Rebuild lazily loaded views so they pick up synchronous archives.
+        if let stats = statisticsView {
+            if let host = statisticsHost,
+               let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
+                NSLayoutConstraint.deactivate(constraints)
+            }
+            stats.removeFromSuperview()
+            statisticsView = nil
+        }
+        if let songs = songsView {
+            if let host = songsHost,
+               let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
+                NSLayoutConstraint.deactivate(constraints)
+            }
+            songs.removeFromSuperview()
+            songsView = nil
+        }
+        if let discovery = discoveryView {
+            if let host = discoveryHost,
+               let constraints = sectionHostConstraints.removeValue(forKey: ObjectIdentifier(host)) {
+                NSLayoutConstraint.deactivate(constraints)
+            }
+            discovery.removeFromSuperview()
+            discoveryView = nil
+        }
+        for view in discoveryHost?.subviews ?? [] { view.removeFromSuperview() }
+        dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
+        isDayArchiveLoading = false
+    }
+
+    /// Loads sibling `days.json` synchronously on demand (used by headless verification captures).
+    func loadDayDetailArchiveSynchronouslyIfPresent() {
+        dayDetailLoadGeneration &+= 1
+        dayArchiveLoadTask?.cancel()
+        dayArchiveLoadTask = nil
+        usesSynchronousDayArchive = true
+        dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
+        isDayArchiveLoading = false
+        updateDayDetail(for: store.snapshot)
+    }
+
+    func toggleSidebar(animated: Bool = true) {
+        navigation.toggleSidebar(animated: animated)
+    }
+
+    // MARK: - Settings integration
+
+    @objc func appSettingsDidChange(_ notification: Notification) {
+        guard let changed = notification.object as? AppSettings, changed === AppSettings.shared else { return }
+        if let replay = replayView as? ReplayView {
+            replay.reduceMotionOverride = changed.replayReduceMotionOverride
+        }
+        let range = changed.defaultRange
+        guard store.selectedRange != range || store.period != nil else { return }
+        if currentSection == .overview || currentSection == .years {
+            setRange(range)
+        } else {
+            store.setRange(range)
+            saveSessionState()
+        }
+    }
+
+    @discardableResult
+    func handleEscape() -> Bool {
+        if musicDetailCoordinator.handleBack() {
+            return true
+        }
+        if currentSection != .overview && currentSection != .years {
+            navigation.select(.overview)
+            return true
+        }
+        if stepBack() {
+            return true
+        }
+        return clearArtistFilter()
+    }
+
+    // MARK: - All-history music detail
+
+    func makeMusicOrigin() -> MusicOriginState {
+        MusicOriginState(
+            section: currentSection,
+            timeRange: store.selectedRange,
+            customDayCount: store.customDayCount,
+            artistFilter: store.snapshot.selectedArtist,
+            selectedDayISO: selectedDayISO,
+            scrollY: Double(scrollView.contentView.bounds.origin.y)
+        )
+    }
+
+    /// Opens a detail route in the single overlay host above the current
+    /// section. The source view's range, filter, day selection and scroll stay
+    /// untouched; Back closes the overlay and returns to that same state.
+    func openMusicDetail(_ route: MusicRoute, origin: MusicOriginState? = nil) {
+        musicDetailCoordinator.open(route, origin: origin)
+    }
+
+    func openArtistDetail(_ name: String?) {
+        musicDetailCoordinator.openArtist(name)
+    }
+
+    func openAlbumDetail(title: String?, artist: String?) {
+        musicDetailCoordinator.openAlbum(title: title, artist: artist)
+    }
+
+    func openSongDetail(id: String?, title: String?, artist: String?) {
+        musicDetailCoordinator.openSong(id: id, title: title, artist: artist)
+    }
+
+    /// Closes the detail overlay and returns to the untouched source view.
+    func dismissMusicDetail(restoreFocus: Bool = true) {
+        musicDetailCoordinator.dismiss(restoreFocus: restoreFocus)
+    }
+
+    /// Jumps from a detail page's explicit Songs action to the Songs section,
+    /// preserving exact song identity or falling back to a search query once
+    /// the explorer has finished loading its archive.
+    func openSongs(with action: MusicSongsAction) {
+        dismissMusicDetail(restoreFocus: false)
+        pendingSongsAction = action
+        navigation.select(.songs)
+        applyPendingSongsActionIfReady()
+    }
+
+    func applyPendingSongsActionIfReady() {
+        guard let action = pendingSongsAction,
+              let songs = songsView,
+              songs.explorer.archive != nil else { return }
+        pendingSongsAction = nil
+        songs.select(songID: action.songID, query: action.query)
+    }
+
+    /// Opens Replay at a matching archive period, replacing the Replay view.
+    func openReplay(period: String? = nil) {
+        pendingReplayPeriod = period
+        navigation.select(.replay)
+    }
+
+    /// Forces synchronous GPU draw frames for verification screenshots.
+    func redrawChartsNow() {
+        barChartView.redrawNow()
+        donutChartView.redrawNow()
+    }
+}
+
+
+// MARK: - Custom range popover dismissal
+
+extension DashboardWindowController: NSPopoverDelegate {
+    func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover,
+              popover === customRangePopover else { return }
+        customRangePopover = nil
+        customRangeController = nil
+        syncRangeControl(store.snapshot)
+    }
+}
+
+// MARK: - Combo box field editor Escape handling
+
+extension DashboardWindowController: NSComboBoxDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === navigation.artist,
+              commandSelector == #selector(NSResponder.cancelOperation(_:)) else {
+            return false
+        }
+        let hadFilter = store.selectedArtistIndex != nil
+        let cleared = clearArtistFilter()
+        let window = control.window ?? self.window
+        window?.makeFirstResponder(nil)
+        if !cleared && !hadFilter {
+            // Preserve window-level Escape behaviour (day detail / section exit)
+            // when the combo editor is focused but no artist filter is active.
+            _ = handleEscape()
+        }
+        return true
+    }
+}
