@@ -250,7 +250,7 @@ final class PerformanceBenchmarkTests: XCTestCase {
         let replayPath = dir.appendingPathComponent("replay.json")
         try encoder.encode(replayArchive).write(to: replayPath)
         let dashboardPath = dir.appendingPathComponent("dashboard.json").path
-        _ = try XCTUnwrap(ReplayArchive.load(beside: dashboardPath), "Replay benchmark fixture failed ReplayArchive validation")
+        let loadedReplay = try XCTUnwrap(ReplayArchive.load(beside: dashboardPath), "Replay benchmark fixture failed ReplayArchive validation")
 
         // Insights: 40 per recent period.
         var insights: [ListeningInsight] = []
@@ -270,6 +270,9 @@ final class PerformanceBenchmarkTests: XCTestCase {
         }
         try encoder.encode(InsightArchive(schemaVersion: 1, through: endDate.isoString, insights: insights))
             .write(to: dir.appendingPathComponent("insights.json"))
+        let loadedInsights = loadedReplay.loadInsights(beside: dashboardPath)
+        XCTAssertTrue(loadedInsights.isReadable, "Insights benchmark fixture failed production decode")
+        XCTAssertEqual(loadedInsights.insights.count, insights.count, "Insights benchmark fixture decoded unexpected insights")
 
         // Discovery: 6,000 tracks x 16 neighbors.
         var tracks: [DiscoveryTrack] = []
@@ -689,7 +692,9 @@ final class PerformanceBenchmarkTests: XCTestCase {
         // Insights interactions.
         controller.navigation.select(.insights)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
-        let insightsReady = await waitUntil { controller.insightsView != nil }
+        let insightsReady = await waitUntil {
+            InsightTestSupport.isSectionReady(.insights, in: controller)
+        }
         XCTAssertTrue(insightsReady, "Insights did not become ready before benchmark timeout")
         let insights = try XCTUnwrap(controller.insightsView)
         let keys = insights.periodKeys
@@ -705,7 +710,7 @@ final class PerformanceBenchmarkTests: XCTestCase {
         // Discovery interactions.
         controller.navigation.select(.discovery)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
-        let discoveryReady = await waitUntil { controller.discoveryView != nil }
+        let discoveryReady = await waitUntil { self.isMountedDiscoveryReady(controller) }
         XCTAssertTrue(discoveryReady, "Discovery did not become ready before benchmark timeout")
         let discovery = try XCTUnwrap(controller.discoveryView)
         measure("discovery_search_keystrokes", trials: 5) {

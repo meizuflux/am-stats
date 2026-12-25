@@ -24,7 +24,9 @@ enum InsightTestSupport {
         guard controller.currentSection == section else { return false }
         switch section {
         case .eras: return controller.erasView != nil
-        case .insights: return controller.insightsView != nil
+        case .insights:
+            guard let view = controller.insightsView else { return false }
+            return view.missingStateView == nil && !controller.insightsNeedsRetry
         case .replay: return controller.replayView != nil
         case .statistics: return controller.statisticsView != nil
         case .songs: return controller.songsView?.explorer.archive != nil
