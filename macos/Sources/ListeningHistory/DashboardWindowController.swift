@@ -635,6 +635,16 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
+    /// Clears month / year drill state shared by explicit range changes and reset.
+    /// Overview restoration context is intentionally left intact.
+    @discardableResult
+    private func clearDrilledNavigationState() -> Bool {
+        let hadDrill = drilledParentPeriod != nil || drilledFromOverview
+        drilledParentPeriod = nil
+        drilledFromOverview = false
+        return hadDrill
+    }
+
     func setRange(_ range: TimeRange) {
         if range == .custom {
             setCustomRange(days: store.customDayCount ?? 30)
@@ -644,8 +654,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             navigation.select(.overview)
         }
         let hadDay = clearDaySelectionForRangeChange()
+        let hadDrill = clearDrilledNavigationState()
         let changed = store.setRange(range)
-        if changed || hadDay {
+        if changed || hadDay || hadDrill {
             captureOverviewContextIfNeeded()
             render(store.snapshot)
             saveSessionState()
@@ -659,8 +670,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             navigation.select(.overview)
         }
         let hadDay = clearDaySelectionForRangeChange()
+        let hadDrill = clearDrilledNavigationState()
         let changed = store.setCustomRange(days: days)
-        if changed || hadDay {
+        if changed || hadDay || hadDrill {
             captureOverviewContextIfNeeded()
             render(store.snapshot)
             saveSessionState()
@@ -750,8 +762,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let wasOverview = currentSection == .overview
         let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
         selectedDayISO = nil
-        drilledParentPeriod = nil
-        drilledFromOverview = false
+        let hadDrill = clearDrilledNavigationState()
         barChartView.setSelectedIndex(nil, notify: false)
         let storeChanged = store.reset()
         overviewRange = .days30
@@ -760,7 +771,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         if !wasOverview {
             navigation.select(.overview)
         }
-        if !storeChanged && !hadDay && wasOverview {
+        if !storeChanged && !hadDay && !hadDrill && wasOverview {
             updateResetControlState()
             return
         }
