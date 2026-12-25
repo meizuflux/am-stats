@@ -35,15 +35,16 @@ extension DashboardWindowController {
         }
         rangeControl.isHidden = store.period != nil || (calendarScope && !dateMenu.isHidden)
 
+        let activePeriodForTitle = effectiveHomePeriod(for: s)
         let topDateTitle: String
-        if let period = store.period {
+        if let period = activePeriodForTitle {
             topDateTitle = period.title
         } else if s.range == .allTime {
             topDateTitle = "All Time"
         } else {
             topDateTitle = s.dateSpanLabel
         }
-        unifiedTopBar?.updateDate(title: topDateTitle, activeTag: store.period?.startYear ?? s.range.rawValue)
+        unifiedTopBar?.updateDate(title: topDateTitle, activeTag: activePeriodForTitle?.startYear ?? s.range.rawValue)
 
         // Utility strip context
         let spanText: String
@@ -113,7 +114,7 @@ extension DashboardWindowController {
                 value: FormatSupport.formatDuration(milliseconds: s.totalMilliseconds),
                 footnote: totalFootnote
             )
-            let coverage = "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds))\nPlay Activity through \(store.endDate.isoString). This provisional total adds recorded playback durations. Replay uses Daily Tracks, which can cover different dates and excludes Apple radio stations."
+            let coverage = "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds))\nPlay Activity through \(store.endDate.isoString). This provisional total adds recorded playback durations."
             heroTotal.valueLabel.toolTip = "\(heroTotal.valueLabel.stringValue)\n\(coverage)"
             heroTotal.valueLabel.setAccessibilityHelp(coverage)
 
@@ -312,16 +313,17 @@ extension DashboardWindowController {
             }
         }
 
-        // Genre Breakdown (normalize aliases BEFORE computing subtitle count!)
+        // Genre Breakdown (normalize aliases BEFORE computing subtitle count so totals always reconcile!)
         let displayedGenres = HomeMetricsBuilder.normalizedGenreBreakdown(s.genreBreakdown, totalMilliseconds: s.totalMilliseconds)
+        let namedGenreCount = displayedGenres.filter { !$0.isOther }.count
+        let reconciledGenreTotal = namedGenreCount + s.otherGenreMemberCount
         let genreSubtitle: String
         if let selected = s.selectedArtist {
             genreSubtitle = s.otherGenreMemberCount > 0
                 ? "Filtered to \(selected) · \(s.otherGenreMemberCount) in Other"
                 : "Filtered to \(selected)"
-        } else if s.totalGenreCount > displayedGenres.count {
-            let namedCount = displayedGenres.filter { !$0.isOther }.count
-            genreSubtitle = "Top \(namedCount) of \(s.totalGenreCount) · \(s.otherGenreMemberCount) in Other"
+        } else if s.otherGenreMemberCount > 0 && reconciledGenreTotal > namedGenreCount {
+            genreSubtitle = "Top \(namedGenreCount) of \(reconciledGenreTotal) · \(s.otherGenreMemberCount) in Other"
         } else {
             genreSubtitle = "Share of recorded time"
         }
@@ -665,9 +667,9 @@ extension DashboardWindowController {
     }
 
     func presentGenreArtistsPopover(for genre: GenreStat, from anchor: NSView) {
-        let targetName = genre.name.lowercased()
+        let targetName = HomeMetricsBuilder.canonicalGenreName(genre.name).lowercased()
         let matches = store.snapshot.rankedArtists
-            .filter { !$0.isUnknown && $0.genre.lowercased() == targetName }
+            .filter { !$0.isUnknown && HomeMetricsBuilder.canonicalGenreName($0.genre).lowercased() == targetName }
             .prefix(10)
         let menu = NSMenu(title: genre.name)
         let header = NSMenuItem(title: "\(genre.name) · Top Artists", action: nil, keyEquivalent: "")

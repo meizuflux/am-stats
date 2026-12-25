@@ -584,7 +584,8 @@ final class AlbumArtView: NSView {
         context.restoreGraphicsState()
 
         // Hairline edge keeps dark artwork crisp against dark surfaces.
-        NSColor.white.withAlphaComponent(0.11).setStroke()
+        let edgeAlpha: CGFloat = cornerStyle == .circular ? 0.14 : 0.11
+        NSColor.white.withAlphaComponent(edgeAlpha).setStroke()
         let border = cornerPath(in: bounds.insetBy(dx: 0.5, dy: 0.5))
         border.lineWidth = 1
         border.stroke()

@@ -877,9 +877,9 @@ final class DashboardStore: @unchecked Sendable {
             for (aIdx, ms) in dailyPerArtist[slot] where ms > 0 {
                 if artistIsUnknown[aIdx] {
                     hasUnknown = true
-                } else {
-                    attributedCount += 1
+                    continue
                 }
+                attributedCount += 1
                 if ms > topMs || (ms == topMs && topIdx >= 0 && artistNames[aIdx] < artistNames[topIdx]) {
                     topMs = ms
                     topIdx = aIdx

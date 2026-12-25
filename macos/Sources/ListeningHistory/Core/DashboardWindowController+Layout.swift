@@ -138,19 +138,10 @@ extension DashboardWindowController {
             self.discardForwardDates()
             self.periodNavigation.clearDrill()
             if let period {
-                // Entering a period context from Overview (Years / Eras) keeps
-                // Overview's own range + artist filter saved for when we return.
+                // Entering a period context keeps Overview's own range + artist
+                // filter saved for when we return.
                 self.captureOverviewContextIfNeeded()
-                if self.navigation.currentSection == .eras,
-                   let existing = self.erasView,
-                   let selectedIndex = existing.selectedIndex,
-                   existing.report.eras.indices.contains(selectedIndex),
-                   let selectedPeriod = self.makeEraPeriod(for: existing.report.eras[selectedIndex]) {
-                    // Revisiting the cached Eras view keeps its selected era.
-                    self.store.selectPeriod(selectedPeriod)
-                } else {
-                    self.store.selectPeriod(period)
-                }
+                self.store.selectPeriod(period)
             } else {
                 self.restoreOverviewContext()
             }
@@ -211,17 +202,11 @@ extension DashboardWindowController {
         )
 
         // Secondary section hosts fill the full detail container (no dashboard utility bar).
-        let erasHost = NSView()
-        let insightsHost = NSView()
-        let replayHost = LayerSurfaceView()
-        replayHost.backgroundColorProvider = { Theme.ink }
-        let statisticsHost = NSView()
         let songsHost = NSView()
-        let discoveryHost = NSView()
         let libraryHost = NSView()
         let artistsHost = NSView()
         let albumsHost = NSView()
-        for host in [erasHost, insightsHost, replayHost, statisticsHost, songsHost, discoveryHost, libraryHost, artistsHost, albumsHost] {
+        for host in [songsHost, libraryHost, artistsHost, albumsHost] {
             host.translatesAutoresizingMaskIntoConstraints = false
             host.wantsLayer = true
             host.clipsToBounds = true
@@ -235,12 +220,7 @@ extension DashboardWindowController {
                 host.bottomAnchor.constraint(equalTo: mainAreaContainer.bottomAnchor)
             ])
         }
-        self.erasHost = erasHost
-        self.insightsHost = insightsHost
-        self.replayHost = replayHost
-        self.statisticsHost = statisticsHost
         self.songsHost = songsHost
-        self.discoveryHost = discoveryHost
         self.libraryHost = libraryHost
         self.artistsHost = artistsHost
         self.albumsHost = albumsHost
@@ -306,12 +286,7 @@ extension DashboardWindowController {
             }
         }
         homeMetricsRow.onOpenPlays = { [weak self] in
-            guard let self else { return }
-            if self.homeStatsArchive != nil {
-                self.navigation.select(.statistics)
-            } else {
-                self.navigation.select(.songs)
-            }
+            self?.navigation.select(.songs)
         }
         homeMetricsRow.onOpenArtists = { [weak self] in
             self?.navigation.select(.artists)
@@ -925,6 +900,9 @@ final class GenreBreakdownContentView: NSView {
         addSubview(donut)
         addSubview(details)
 
+        let detailsPreferredWidth = details.widthAnchor.constraint(equalToConstant: 520)
+        detailsPreferredWidth.priority = .defaultHigh
+
         wideConstraints = [
             donut.leadingAnchor.constraint(equalTo: leadingAnchor),
             donut.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -934,7 +912,9 @@ final class GenreBreakdownContentView: NSView {
             donut.heightAnchor.constraint(equalToConstant: HomeLayout.genreDonutSize.height),
 
             details.leadingAnchor.constraint(equalTo: donut.trailingAnchor, constant: 32),
-            details.trailingAnchor.constraint(equalTo: trailingAnchor),
+            details.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            details.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
+            detailsPreferredWidth,
             details.topAnchor.constraint(equalTo: topAnchor),
             details.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
         ]

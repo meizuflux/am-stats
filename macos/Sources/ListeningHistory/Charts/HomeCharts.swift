@@ -539,15 +539,28 @@ final class HomeActivityChartView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        let inside = HomeHoverTracker.refresh(
+            on: self,
+            replacing: &trackingArea,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
         )
-        addTrackingArea(area)
-        trackingArea = area
+        if !inside && hoveredIndex != nil {
+            clearHover()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && hoveredIndex != nil {
+            clearHover()
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        if hoveredIndex != nil {
+            clearHover()
+        }
     }
 
     var suspendHover = false
@@ -555,7 +568,6 @@ final class HomeActivityChartView: NSView {
     func clearHover() {
         if hoveredIndex != nil {
             hoveredIndex = nil
-            if !isKeyboardFocused { activeIndex = nil }
             updateAccessibilityValue()
             needsDisplay = true
         }
@@ -565,21 +577,16 @@ final class HomeActivityChartView: NSView {
         guard !suspendHover else { return }
         let pt = convert(event.locationInWindow, from: nil)
         let hit = nearestBucketIndex(at: pt)
-        if hit != hoveredIndex {
+        if hit != hoveredIndex || isKeyboardFocused {
             hoveredIndex = hit
-            if let hit { activeIndex = hit }
+            isKeyboardFocused = false
             updateAccessibilityValue()
             needsDisplay = true
         }
     }
 
     override func mouseExited(with event: NSEvent) {
-        if hoveredIndex != nil {
-            hoveredIndex = nil
-            if !isKeyboardFocused { activeIndex = nil }
-            updateAccessibilityValue()
-            needsDisplay = true
-        }
+        clearHover()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -596,20 +603,28 @@ final class HomeActivityChartView: NSView {
         guard count > 0 else { super.keyDown(with: event); return }
         switch event.keyCode {
         case 123: // Left
+            isKeyboardFocused = true
+            hoveredIndex = nil
             let current = activeIndex ?? count - 1
             activeIndex = max(0, current - 1)
             announceActiveBucket()
             needsDisplay = true
         case 124: // Right
+            isKeyboardFocused = true
+            hoveredIndex = nil
             let current = activeIndex ?? 0
             activeIndex = min(count - 1, current + 1)
             announceActiveBucket()
             needsDisplay = true
         case 115: // Home
+            isKeyboardFocused = true
+            hoveredIndex = nil
             activeIndex = 0
             announceActiveBucket()
             needsDisplay = true
         case 119: // End
+            isKeyboardFocused = true
+            hoveredIndex = nil
             activeIndex = count - 1
             announceActiveBucket()
             needsDisplay = true
@@ -676,6 +691,7 @@ final class HomeActivityChartView: NSView {
         }
 
         // Quiet dashed horizontal average reference line over observed buckets.
+        // Label lives in the header subtitle so it never collides with the line or hover pill.
         let observedMinutes = series.buckets.compactMap { $0.isGap ? nil : $0.minutes }
         if observedMinutes.count >= 2 {
             let avgMinutes = observedMinutes.reduce(0, +) / Double(observedMinutes.count)
@@ -689,18 +705,6 @@ final class HomeActivityChartView: NSView {
                 ctx.addLine(to: CGPoint(x: plot.maxX, y: avgY))
                 ctx.strokePath()
                 ctx.restoreGState()
-                let avgMs = Int64((avgMinutes * 60_000).rounded())
-                let tag = "avg \(FormatSupport.formatDuration(milliseconds: avgMs))"
-                let tagAttrs: [NSAttributedString.Key: Any] = [
-                    .font: FontSupport.monospacedDigit(size: 9.5, weight: .medium),
-                    .foregroundColor: Theme.textTertiary.withAlphaComponent(0.8)
-                ]
-                let tagSize = (tag as NSString).size(withAttributes: tagAttrs)
-                let tagY = max(plot.minY, avgY - tagSize.height - 2)
-                let tagRect = NSRect(x: plot.minX + 2, y: tagY, width: tagSize.width + 6, height: tagSize.height + 1)
-                Theme.canvas.withAlphaComponent(0.82).setFill()
-                NSBezierPath(roundedRect: tagRect, xRadius: 3, yRadius: 3).fill()
-                (tag as NSString).draw(at: NSPoint(x: tagRect.minX + 3, y: tagRect.minY + 0.5), withAttributes: tagAttrs)
             }
         }
 
@@ -911,16 +915,20 @@ final class HomeActivityChartView: NSView {
         ]
         ("Listening activity" as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: titleAttrs)
 
-        let subtitleBase = "\(series.granularity.title) · \(series.spanLabel)"
         let subtitleAttrs: [NSAttributedString.Key: Any] = [
             .font: FontSupport.system(size: 11.5, weight: .regular),
             .foregroundColor: Theme.textTertiary
         ]
-        var extras: [String] = []
-        if let trimmed = series.trimmedNote { extras.append(trimmed) }
-        if series.hasGaps { extras.append("Gaps broken") }
-        let suffix = extras.isEmpty ? "" : " · " + extras.joined(separator: " · ")
-        let subtitleText = series.buckets.isEmpty ? "" : "\(subtitleBase)\(suffix)"
+        var subParts: [String] = [series.granularity.title]
+        let observedMinutes = series.buckets.compactMap { $0.isGap ? nil : $0.minutes }
+        if observedMinutes.count >= 2 {
+            let avgMinutes = observedMinutes.reduce(0, +) / Double(observedMinutes.count)
+            let avgMs = Int64((avgMinutes * 60_000).rounded())
+            subParts.append("Avg \(FormatSupport.formatDuration(milliseconds: avgMs))")
+        }
+        if let trimmed = series.trimmedNote { subParts.append(trimmed) }
+        if series.hasGaps { subParts.append("Gaps broken") }
+        let subtitleText = series.buckets.isEmpty ? "" : subParts.joined(separator: " · ")
 
         // Keep header controls visible during mouse sweep to avoid layout flicker.
         calendarButton.isHidden = false
@@ -1304,15 +1312,28 @@ final class HomeHeatmapView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        let inside = HomeHoverTracker.refresh(
+            on: self,
+            replacing: &trackingArea,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
         )
-        addTrackingArea(area)
-        trackingArea = area
+        if !inside && hoveredCell != nil {
+            clearHover()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && hoveredCell != nil {
+            clearHover()
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        if hoveredCell != nil {
+            clearHover()
+        }
     }
 
     var suspendHover = false
@@ -1320,7 +1341,6 @@ final class HomeHeatmapView: NSView {
     func clearHover() {
         if hoveredCell != nil {
             hoveredCell = nil
-            if !isKeyboardFocused { focusedCell = nil }
             updateAccessibilityValue()
             needsDisplay = true
         }
@@ -1331,21 +1351,16 @@ final class HomeHeatmapView: NSView {
         guard case .available = availability else { return }
         let pt = convert(event.locationInWindow, from: nil)
         let hit = cellAt(point: pt)
-        if hit?.day != hoveredCell?.day || hit?.hour != hoveredCell?.hour {
+        if hit?.day != hoveredCell?.day || hit?.hour != hoveredCell?.hour || isKeyboardFocused {
             hoveredCell = hit
-            if let hit { focusedCell = hit }
+            isKeyboardFocused = false
             updateAccessibilityValue()
             needsDisplay = true
         }
     }
 
     override func mouseExited(with event: NSEvent) {
-        if hoveredCell != nil {
-            hoveredCell = nil
-            if !isKeyboardFocused { focusedCell = nil }
-            updateAccessibilityValue()
-            needsDisplay = true
-        }
+        clearHover()
     }
 
     override func keyDown(with event: NSEvent) {
@@ -1368,6 +1383,8 @@ final class HomeHeatmapView: NSView {
             super.keyDown(with: event)
             return
         }
+        isKeyboardFocused = true
+        hoveredCell = nil
         announceFocusedCell()
         needsDisplay = true
     }
@@ -1569,7 +1586,7 @@ final class HomeHeatmapView: NSView {
             .font: FontSupport.system(size: 11.5, weight: .regular),
             .foregroundColor: Theme.textTertiary
         ]
-        (scopeSubtitle as NSString).draw(at: NSPoint(x: 0, y: 19), withAttributes: subtitleAttrs)
+        var subtitleMaxWidth = bounds.width
 
         if case .available(let matrix, let maxMs) = availability {
             if let cell = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil) {
@@ -1614,6 +1631,7 @@ final class HomeHeatmapView: NSView {
                 var x = bounds.width - totalW
                 let y = CGFloat(20)
                 if x > 140 {
+                    subtitleMaxWidth = max(40, x - 10)
                     ("Less" as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: legendAttrs)
                     x += lessSize.width + 5
                     for c in swatches {
@@ -1627,6 +1645,15 @@ final class HomeHeatmapView: NSView {
                 }
             }
         }
+
+        let subStyle = NSMutableParagraphStyle()
+        subStyle.lineBreakMode = .byTruncatingTail
+        var boundedSubAttrs = subtitleAttrs
+        boundedSubAttrs[.paragraphStyle] = subStyle
+        (scopeSubtitle as NSString).draw(
+            in: NSRect(x: 0, y: 19, width: subtitleMaxWidth, height: 16),
+            withAttributes: boundedSubAttrs
+        )
     }
 }
 

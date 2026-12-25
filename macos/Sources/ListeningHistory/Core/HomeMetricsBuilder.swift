@@ -38,19 +38,20 @@ enum HomeMetricsBuilder {
         index[.all] = HomeSongScopeStats(plays: allPlays, uniqueSongs: allUnique)
         return index
     }
+    /// Canonical display name used to merge equivalent genre aliases consistently.
+    static func canonicalGenreName(_ name: String) -> String {
+        let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "hip-hop", "hip hop", "hip-hop/rap", "rap/hip-hop":
+            return "Hip-Hop/Rap"
+        default:
+            return name
+        }
+    }
+
     /// Merges equivalent genre display labels (e.g. "Hip-Hop" and "Hip-Hop/Rap")
     /// without altering the underlying export totals.
     static func normalizedGenreBreakdown(_ raw: [GenreStat], totalMilliseconds: Int64) -> [GenreStat] {
-        func canonicalName(_ name: String) -> String {
-            let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            switch key {
-            case "hip-hop", "hip hop", "hip-hop/rap", "rap/hip-hop":
-                return "Hip-Hop/Rap"
-            default:
-                return name
-            }
-        }
-
         let denom = Double(max(totalMilliseconds, 1))
         var merged: [String: GenreStat] = [:]
         var tail: [GenreStat] = []
@@ -60,7 +61,7 @@ enum HomeMetricsBuilder {
                 tail.append(item)
                 continue
             }
-            let name = canonicalName(item.name)
+            let name = canonicalGenreName(item.name)
             let lookupKey = name.lowercased()
             if let existing = merged[lookupKey] {
                 let sumMs = SafeMath.saturatingAdd(existing.milliseconds, item.milliseconds)

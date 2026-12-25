@@ -331,16 +331,11 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             guard !Task.isCancelled, let self, self.scope == scope, self.databaseState == nil else { return }
             songItems = result
             let date = CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through
+            songs.setSubtitle(nil)
             if result.isEmpty {
-                songs.setSubtitle(nil)
                 caption.stringValue = "No songs in this period."
                 caption.isHidden = false
-            } else if archive.through < scopeEnd {
-                songs.setSubtitle("Through \(CivilDate.parseISO(archive.through)?.shortMonthDay ?? date)")
-                caption.stringValue = ""
-                caption.isHidden = true
             } else {
-                songs.setSubtitle(nil)
                 caption.stringValue = ""
                 caption.isHidden = true
             }
