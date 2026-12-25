@@ -673,6 +673,93 @@ class FixtureContractTests(unittest.TestCase):
             self.assertTrue(link.is_symlink())
             self.assertEqual(target.read_text(encoding="utf-8"), "original")
 
+    def test_top_by_play_time_deduplicates_excludes_folders_and_picks_cover(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            activity = root / "Apple Music Activity"
+            activity.mkdir()
+            tracks = [
+                {
+                    "Track Identifier": 1,
+                    "Apple Music Track Identifier": 1001,
+                    "Title": "Alpha",
+                    "Album": "A1",
+                    "Artist": "Artist One",
+                },
+                {
+                    "Track Identifier": 2,
+                    "Apple Music Track Identifier": 1002,
+                    "Title": "Alpha",
+                    "Album": "A1",
+                    "Artist": "Artist One",
+                },
+                {
+                    "Track Identifier": 3,
+                    "Apple Music Track Identifier": 1003,
+                    "Title": "Beta",
+                    "Album": "B1",
+                    "Artist": "Artist Two",
+                },
+                {
+                    "Track Identifier": 4,
+                    "Apple Music Track Identifier": 1004,
+                    "Title": "Gamma",
+                    "Album": "C1",
+                    "Artist": "Artist Three",
+                },
+            ]
+            playlists = [
+                {
+                    "Container Identifier": 10,
+                    "Title": "Huge Quiet",
+                    "Container Type": "Playlist",
+                    "Playlist Item Identifiers": [1, 2, 1],
+                },
+                {
+                    "Container Identifier": 11,
+                    "Title": "Short Heavy",
+                    "Container Type": "Playlist",
+                    "Playlist Item Identifiers": [3, 4],
+                },
+                {
+                    "Container Identifier": 12,
+                    "Title": "Folder Wrap",
+                    "Container Type": "Folder",
+                    "Playlist Item Identifiers": [3, 4],
+                },
+                {
+                    "Container Identifier": 13,
+                    "Title": "Unplayed",
+                    "Container Type": "Playlist",
+                    "Playlist Item Identifiers": [4],
+                },
+            ]
+            play_rows = [
+                play_row("Alpha", "A1", 120000),
+                play_row("Beta", "B1", 300000),
+            ]
+            write_json_zip(activity / library_insights.library.TRACKS_ZIP, tracks)
+            write_json_zip(activity / library_insights.library.PLAYLISTS_ZIP, playlists)
+            write_play_activity(activity / library_insights.PLAY_ACTIVITY_CSV, play_rows)
+
+            payload = library_insights.build_insights(root)
+            top = payload["playlists"]["topByPlayTime"]
+            self.assertEqual([item["title"] for item in top], ["Short Heavy", "Huge Quiet"])
+            self.assertEqual(top[0]["listenedMs"], 300000)
+            self.assertEqual(top[0]["representativeSongID"], "1003")
+            self.assertEqual(top[0]["representativeTitle"], "Beta")
+            self.assertEqual(top[0]["representativeArtist"], "Artist Two")
+            self.assertEqual(top[1]["listenedMs"], 120000)
+            self.assertEqual(top[1]["trackCount"], 3)
+            self.assertEqual(top[1]["representativeSongID"], "1001")
+            self.assertEqual(
+                set(payload["playlists"]["largest"][0].keys()),
+                {"title", "trackCount", "addedDate", "lastPlayedDate", "isFavorite", "isShared"},
+            )
+            self.assertTrue(
+                any("playlists.topByPlayTime" in item for item in payload["limitations"])
+            )
+
     def test_cli_missing_input_is_safe(self):
         stderr = io.StringIO()
         stdout = io.StringIO()

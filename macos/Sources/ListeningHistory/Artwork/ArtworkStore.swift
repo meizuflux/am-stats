@@ -103,6 +103,66 @@ enum ArtworkKeyHasher {
         guard !normalized.isEmpty else { return nil }
         return hash(kind: "catalogId", parts: [normalized])
     }
+
+    static func playlist(title: String?) -> String? {
+        let normalized = normalize(title ?? "")
+        guard !normalized.isEmpty else { return nil }
+        return hash(kind: "playlist", parts: [normalized])
+    }
+}
+
+/// Local-only cache for custom playlist covers extracted from Music.app into
+/// `<artworkRoot>/playlists/<sha256>.<ext>`. Uses the same `artwork-key-v1`
+/// hashing as `ArtworkKeyHasher` and never touches the network.
+final class PlaylistArtworkStore: @unchecked Sendable {
+    static let supportedExtensions = ["jpg", "png", "jpeg", "webp", "heic"]
+    let directoryURL: URL
+    private let cache: BoundedImageCache
+
+    init(directoryURL: URL, cacheEntryLimit: Int = 32, cacheByteLimit: Int = 16 * 1024 * 1024) {
+        self.directoryURL = directoryURL
+        self.cache = BoundedImageCache(maxEntries: cacheEntryLimit, maxBytes: cacheByteLimit)
+    }
+
+    static func directoryURL(beside snapshotURL: URL) -> URL {
+        ArtworkStore.artworkRootURL(beside: snapshotURL)
+            .appendingPathComponent("playlists", isDirectory: true)
+    }
+
+    func image(title: String?) async -> NSImage? {
+        guard let key = ArtworkKeyHasher.playlist(title: title), !Task.isCancelled else { return nil }
+        if let cached = cache.get(key) { return cached }
+        let directory = directoryURL
+        let task = Task.detached(priority: .userInitiated) { () -> (NSImage, Int)? in
+            let fm = FileManager.default
+            for ext in Self.supportedExtensions {
+                if Task.isCancelled { return nil }
+                let candidate = directory.appendingPathComponent("\(key).\(ext)", isDirectory: false)
+                guard fm.fileExists(atPath: candidate.path),
+                      let values = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey]),
+                      values.isSymbolicLink != true,
+                      let data = try? Data(contentsOf: candidate),
+                      !data.isEmpty,
+                      let rep = NSBitmapImageRep(data: data),
+                      rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
+                    continue
+                }
+                let image = NSImage(size: NSSize(width: rep.pixelsWide, height: rep.pixelsHigh))
+                image.addRepresentation(rep)
+                let cost = max(data.count, rep.pixelsWide * rep.pixelsHigh * 4)
+                return (image, cost)
+            }
+            return nil
+        }
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard !Task.isCancelled, let (image, cost) = result else { return nil }
+        cache.set(key, image: image, cost: cost)
+        return image
+    }
 }
 
 // MARK: - Bounded thread-safe LRU cache

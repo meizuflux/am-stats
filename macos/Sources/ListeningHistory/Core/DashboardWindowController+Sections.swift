@@ -79,10 +79,20 @@ extension DashboardWindowController {
             self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
             self.sectionLoader.recordPreloadedStatistics(stats, songsData: songsData)
             self.prefetchTopArtwork(stats: stats, songsData: songsData)
-            // Warm the detail index in the background so opening the inspector sidebar is instant.
+            // Warm the detail index and library playlists in the background.
             Task.detached(priority: .utility) { [store = self.store] in
                 guard !Task.isCancelled else { return }
                 _ = await MusicDetailIndexCache.shared.load(store: store, beside: sourcePath)
+            }
+            Task.detached(priority: .utility) { [weak self] in
+                let insights = LibraryInsights.load(beside: sourcePath)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.homeLibraryInsights = insights
+                    self.hasLoadedHomeLibrary = true
+                    self.homePlaylistsView.update(insights: insights, covers: self.covers, resolved: true)
+                }
             }
         }
     }

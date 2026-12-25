@@ -63,6 +63,7 @@ PLAY_ACTIVITY_REQUIRED_COLUMNS = (
     "Album Name",
 )
 TOP_LIST_LIMIT = 5
+TOP_PLAYTIME_PLAYLIST_LIMIT = 10
 DEFAULT_TOP_ARTISTS = 10
 KNOWN_TRANSACTION_TYPES = frozenset(
     {
@@ -353,6 +354,7 @@ def build_playlists(
     playlists: list[dict[str, Any]],
     tracks: list[dict[str, Any]],
     limitations: list[str],
+    matched_key_ms: dict[tuple[str, str], int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     identifier_map: dict[str, set[int]] = defaultdict(set)
     for index, track in enumerate(tracks):
@@ -365,11 +367,13 @@ def build_playlists(
             if identifier:
                 identifier_map[identifier].add(index)
 
+    play_ms_by_key = matched_key_ms or {}
     types: Counter[str] = Counter()
     with_items = 0
     total_items = 0
     referenced: set[int] = set()
     largest_candidates: list[dict[str, Any]] = []
+    playtime_candidates: list[dict[str, Any]] = []
     recent_candidates: list[tuple[dt.datetime, str, int, str]] = []
     favorite_playlists = 0
     unresolved_refs = 0
@@ -381,10 +385,16 @@ def build_playlists(
         if items:
             with_items += 1
         total_items += len(items)
+        resolved_indices: list[int] = []
+        seen_indices: set[int] = set()
         for item in items:
             hits = identifier_map.get(item)
             if hits:
                 referenced.update(hits)
+                for hit in sorted(hits):
+                    if hit not in seen_indices:
+                        seen_indices.add(hit)
+                        resolved_indices.append(hit)
             else:
                 unresolved_refs += 1
         added = parse_datetime(playlist.get("Added Date"))
@@ -405,6 +415,52 @@ def build_playlists(
                 "_titleSort": title.casefold(),
             }
         )
+        if container_type.casefold() != "folder" and resolved_indices:
+            seen_keys: set[tuple[str, str]] = set()
+            listened_ms = 0
+            rep_track: dict[str, Any] | None = None
+            rep_score: tuple[int, int] = (-1, -1)
+            for track_index in resolved_indices:
+                track = tracks[track_index]
+                title_key = library.normalize_text(track.get("Title"))
+                album_key = library.normalize_text(track.get("Album"))
+                key = (title_key, album_key)
+                track_ms = play_ms_by_key.get(key, 0) if (title_key and album_key) else 0
+                if title_key and album_key and key not in seen_keys:
+                    seen_keys.add(key)
+                    listened_ms += track_ms
+                rep_id = library.canonical_id(track.get("Apple Music Track Identifier"))
+                has_metadata = bool(
+                    rep_id or clean_text(track.get("Title")) or clean_text(track.get("Artist"))
+                )
+                score = (track_ms, 1 if rep_id else 0)
+                if has_metadata and score > rep_score:
+                    rep_score = score
+                    rep_track = track
+            if listened_ms > 0:
+                entry: dict[str, Any] = {
+                    "title": title,
+                    "trackCount": len(items),
+                    "addedDate": iso_utc(added),
+                    "lastPlayedDate": iso_utc(last_played),
+                    "isFavorite": is_favorite,
+                    "isShared": is_shared,
+                    "listenedMs": listened_ms,
+                    "_titleSort": title.casefold(),
+                }
+                if rep_track is not None:
+                    rep_song_id = library.canonical_id(
+                        rep_track.get("Apple Music Track Identifier")
+                    )
+                    rep_title = clean_text(rep_track.get("Title"))
+                    rep_artist = clean_text(rep_track.get("Artist"))
+                    if rep_song_id:
+                        entry["representativeSongID"] = rep_song_id
+                    if rep_title:
+                        entry["representativeTitle"] = rep_title
+                    if rep_artist:
+                        entry["representativeArtist"] = rep_artist
+                playtime_candidates.append(entry)
         if added is not None:
             recent_candidates.append((added, title.casefold(), len(items), title))
 
@@ -418,6 +474,17 @@ def build_playlists(
     largest = [
         {key: value for key, value in item.items() if key != "_titleSort"}
         for item in largest_candidates[:TOP_LIST_LIMIT]
+    ]
+    playtime_candidates.sort(
+        key=lambda item: (
+            -item["listenedMs"],
+            item["_titleSort"],
+            item["addedDate"] or "",
+        )
+    )
+    top_by_play_time = [
+        {key: value for key, value in item.items() if key != "_titleSort"}
+        for item in playtime_candidates[:TOP_PLAYTIME_PLAYLIST_LIMIT]
     ]
     recent_candidates.sort(key=lambda item: (-item[0].timestamp(), item[1], item[3]))
     recently_added = [
@@ -453,6 +520,7 @@ def build_playlists(
         "byType": sorted_counts(types, "type"),
         "largest": largest,
         "recentlyAdded": recently_added,
+        "topByPlayTime": top_by_play_time,
     }
     return section, summary
 
@@ -648,6 +716,7 @@ def build_listening(
     ambiguous_rows = 0
     unmatched_rows = 0
     played_track_indices: set[int] = set()
+    matched_key_ms: dict[tuple[str, str], int] = defaultdict(int)
     artist_ms: dict[str, int] = defaultdict(int)
     artist_display: dict[str, str] = {}
     latest_local_date: str | None = None
@@ -715,6 +784,8 @@ def build_listening(
                     library_matching_rows += 1
                     in_library_ms += duration_ms
                     key = (library.normalize_text(song), library.normalize_text(album))
+                    if key[0] and key[1]:
+                        matched_key_ms[key] += duration_ms
                     for track_index in key_to_track_indices.get(key, ()):
                         played_track_indices.add(track_index)
                     if artist_key:
@@ -776,7 +847,7 @@ def build_listening(
     limitations.append(
         "Listening: only AUDIO PLAY_END rows with positive integer Play Duration Milliseconds and a valid local date are included; ambiguous exact title+album matches and unmatched rows are classified as notInLibraryMs."
     )
-    return listening, {"latestDate": latest_local_date}
+    return listening, {"latestDate": latest_local_date, "matchedKeyMs": matched_key_ms}
 
 
 # ---------------------------------------------------------------------------
@@ -819,13 +890,16 @@ def build_insights(
     additions = build_additions(
         tracks, albums, artists, playlists, limitations
     )
-    playlists_section, playlist_summary = build_playlists(
-        playlists, tracks, limitations
-    )
     favorites = build_favorites(favorites_rows, limitations)
     activity, activity_last_date = build_activity(activity_rows, limitations)
     listening, listening_meta = build_listening(
         export_dir / PLAY_ACTIVITY_CSV, tracks, top_artists, limitations
+    )
+    playlists_section, playlist_summary = build_playlists(
+        playlists,
+        tracks,
+        limitations,
+        matched_key_ms=listening_meta.get("matchedKeyMs"),
     )
 
     through_candidates = [
@@ -843,6 +917,9 @@ def build_insights(
     )
     limitations.append(
         "Playlist item references are resolved against current Track Identifier, Apple Music Track Identifier, or Purchased Track Identifier; raw references include duplicates and unresolved entries."
+    )
+    limitations.append(
+        "playlists.topByPlayTime sums unique-matched Play Activity duration for deduplicated tracks currently in each non-folder playlist; Play Activity does not record which playlist initiated playback."
     )
     limitations.append(
         "playlistOnlyTracks counts the Playlist Only Track flag independently of current playlist membership; favoritePlaylists counts playlists with Favorite Status - Playlist true."

@@ -213,7 +213,9 @@ extension DashboardWindowController {
         utilityBarHeightConstraint?.constant = 0
         for view in homeOnlyViews { view.isHidden = !isHome }
         breakdownSplitView?.genresOnly = true
-        genreContentView?.prefersWideLayout = isHome
+        genreContentView?.hidesDonut = true
+        genreContentView?.prefersWideLayout = false
+        homePlaylistsView.update(insights: homeLibraryInsights, covers: covers, resolved: hasLoadedHomeLibrary)
         homeRankings.isHidden = !isHome
         breakdownSection.isHidden = !isHome
     }

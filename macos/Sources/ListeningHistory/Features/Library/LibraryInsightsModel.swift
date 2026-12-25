@@ -53,6 +53,34 @@ struct LibraryPlaylistHighlight: Codable, Equatable, Sendable {
     let lastPlayedDate: String?
     let isFavorite: Bool
     let isShared: Bool
+    let listenedMs: Int?
+    let representativeSongID: String?
+    let representativeTitle: String?
+    let representativeArtist: String?
+
+    init(
+        title: String,
+        trackCount: Int,
+        addedDate: String?,
+        lastPlayedDate: String?,
+        isFavorite: Bool,
+        isShared: Bool,
+        listenedMs: Int? = nil,
+        representativeSongID: String? = nil,
+        representativeTitle: String? = nil,
+        representativeArtist: String? = nil
+    ) {
+        self.title = title
+        self.trackCount = trackCount
+        self.addedDate = addedDate
+        self.lastPlayedDate = lastPlayedDate
+        self.isFavorite = isFavorite
+        self.isShared = isShared
+        self.listenedMs = listenedMs
+        self.representativeSongID = representativeSongID
+        self.representativeTitle = representativeTitle
+        self.representativeArtist = representativeArtist
+    }
 }
 
 struct LibraryRecentPlaylist: Codable, Equatable, Sendable {
@@ -69,6 +97,7 @@ struct LibraryPlaylists: Codable, Equatable, Sendable {
     let byType: [LibraryTypeCount]
     let largest: [LibraryPlaylistHighlight]
     let recentlyAdded: [LibraryRecentPlaylist]
+    let topByPlayTime: [LibraryPlaylistHighlight]?
 }
 
 struct LibraryFavorites: Codable, Equatable, Sendable {

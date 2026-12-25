@@ -64,6 +64,7 @@ extension DashboardWindowController {
         homeMetricsRow.suspendHover = true
         homeMetricsRow.clearHover()
         homeRankings.clearHover()
+        homePlaylistsView.clearHover()
         for row in genreRowViews {
             row.suspendHover = true
             row.setHighlighted(false)
@@ -556,7 +557,15 @@ extension DashboardWindowController {
         let artistsColumn = NSView()
         let genreColumn = makeGenreColumn()
         let verticalRule = HairlineView(axis: .vertical, color: Theme.hairline)
-        let split = BreakdownSplitView(artistsColumn: artistsColumn, verticalRule: verticalRule, genreColumn: genreColumn)
+        homePlaylistsView.onSeeAll = { [weak self] in
+            self?.navigation.select(.library)
+        }
+        let split = BreakdownSplitView(
+            artistsColumn: artistsColumn,
+            verticalRule: verticalRule,
+            genreColumn: genreColumn,
+            playlistsColumn: homePlaylistsView
+        )
         split.genresOnly = true
         breakdownSplitView = split
         return split
@@ -640,11 +649,19 @@ final class GenreBreakdownContentView: NSView {
     private let details: NSView
     private var wideConstraints: [NSLayoutConstraint] = []
     private var stackedConstraints: [NSLayoutConstraint] = []
+    private var listOnlyConstraints: [NSLayoutConstraint] = []
     private var isWide = false
+    private var activeMode: Int = -1
 
     var prefersWideLayout = false {
         didSet {
             if oldValue != prefersWideLayout { updateLayoutMode() }
+        }
+    }
+
+    var hidesDonut = false {
+        didSet {
+            if oldValue != hidesDonut { updateLayoutMode() }
         }
     }
 
@@ -688,7 +705,14 @@ final class GenreBreakdownContentView: NSView {
             details.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
         ]
 
-        NSLayoutConstraint.activate(stackedConstraints)
+        listOnlyConstraints = [
+            details.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -6),
+            details.trailingAnchor.constraint(equalTo: trailingAnchor, constant: 6),
+            details.topAnchor.constraint(equalTo: topAnchor),
+            details.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
+        ]
+
+        updateLayoutMode()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -701,11 +725,20 @@ final class GenreBreakdownContentView: NSView {
     }
 
     private func updateLayoutMode() {
-        let shouldWide = prefersWideLayout && (bounds.width == 0 || bounds.width >= HomeLayout.genreWideThreshold)
-        guard shouldWide != isWide else { return }
+        let shouldWide = !hidesDonut && prefersWideLayout && (bounds.width == 0 || bounds.width >= HomeLayout.genreWideThreshold)
+        let mode = hidesDonut ? 2 : (shouldWide ? 1 : 0)
+        guard mode != activeMode else { return }
+        activeMode = mode
         isWide = shouldWide
-        NSLayoutConstraint.deactivate(shouldWide ? stackedConstraints : wideConstraints)
-        NSLayoutConstraint.activate(shouldWide ? wideConstraints : stackedConstraints)
+        donut.isHidden = hidesDonut
+        NSLayoutConstraint.deactivate(stackedConstraints)
+        NSLayoutConstraint.deactivate(wideConstraints)
+        NSLayoutConstraint.deactivate(listOnlyConstraints)
+        switch mode {
+        case 2: NSLayoutConstraint.activate(listOnlyConstraints)
+        case 1: NSLayoutConstraint.activate(wideConstraints)
+        default: NSLayoutConstraint.activate(stackedConstraints)
+        }
     }
 }
 
@@ -713,8 +746,11 @@ final class BreakdownSplitView: NSView {
     private let artistsColumn: NSView
     private let verticalRule: NSView
     private let genreColumn: NSView
+    private let playlistsColumn: NSView?
     private var horizontalConstraints: [NSLayoutConstraint] = []
     private var verticalConstraints: [NSLayoutConstraint] = []
+    private var genresPairHorizontalConstraints: [NSLayoutConstraint] = []
+    private var genresPairVerticalConstraints: [NSLayoutConstraint] = []
     private var genresOnlyConstraints: [NSLayoutConstraint] = []
     private var isStacked = false
 
@@ -724,10 +760,11 @@ final class BreakdownSplitView: NSView {
         }
     }
 
-    init(artistsColumn: NSView, verticalRule: NSView, genreColumn: NSView) {
+    init(artistsColumn: NSView, verticalRule: NSView, genreColumn: NSView, playlistsColumn: NSView? = nil) {
         self.artistsColumn = artistsColumn
         self.verticalRule = verticalRule
         self.genreColumn = genreColumn
+        self.playlistsColumn = playlistsColumn
         super.init(frame: .zero)
         artistsColumn.translatesAutoresizingMaskIntoConstraints = false
         verticalRule.translatesAutoresizingMaskIntoConstraints = false
@@ -735,6 +772,31 @@ final class BreakdownSplitView: NSView {
         addSubview(artistsColumn)
         addSubview(verticalRule)
         addSubview(genreColumn)
+        if let playlistsColumn {
+            playlistsColumn.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(playlistsColumn)
+            genresPairHorizontalConstraints = [
+                genreColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
+                genreColumn.topAnchor.constraint(equalTo: topAnchor),
+                genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+
+                playlistsColumn.leadingAnchor.constraint(equalTo: genreColumn.trailingAnchor, constant: HomeLayout.rankingColumnGutter),
+                playlistsColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+                playlistsColumn.topAnchor.constraint(equalTo: topAnchor),
+                playlistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+                playlistsColumn.widthAnchor.constraint(equalTo: genreColumn.widthAnchor)
+            ]
+            genresPairVerticalConstraints = [
+                genreColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
+                genreColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+                genreColumn.topAnchor.constraint(equalTo: topAnchor),
+
+                playlistsColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
+                playlistsColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+                playlistsColumn.topAnchor.constraint(equalTo: genreColumn.bottomAnchor, constant: 24),
+                playlistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
+            ]
+        }
 
         horizontalConstraints = [
             artistsColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -770,7 +832,7 @@ final class BreakdownSplitView: NSView {
             genreColumn.topAnchor.constraint(equalTo: topAnchor),
             genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
         ]
-        NSLayoutConstraint.activate(horizontalConstraints)
+        updateActiveConstraints()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -789,13 +851,21 @@ final class BreakdownSplitView: NSView {
     private func updateActiveConstraints() {
         NSLayoutConstraint.deactivate(horizontalConstraints)
         NSLayoutConstraint.deactivate(verticalConstraints)
+        NSLayoutConstraint.deactivate(genresPairHorizontalConstraints)
+        NSLayoutConstraint.deactivate(genresPairVerticalConstraints)
         NSLayoutConstraint.deactivate(genresOnlyConstraints)
         if genresOnly {
             artistsColumn.isHidden = true
             verticalRule.isHidden = true
-            NSLayoutConstraint.activate(genresOnlyConstraints)
+            if playlistsColumn != nil {
+                playlistsColumn?.isHidden = false
+                NSLayoutConstraint.activate(isStacked ? genresPairVerticalConstraints : genresPairHorizontalConstraints)
+            } else {
+                NSLayoutConstraint.activate(genresOnlyConstraints)
+            }
         } else {
             artistsColumn.isHidden = false
+            playlistsColumn?.isHidden = true
             verticalRule.isHidden = isStacked
             NSLayoutConstraint.activate(isStacked ? verticalConstraints : horizontalConstraints)
         }

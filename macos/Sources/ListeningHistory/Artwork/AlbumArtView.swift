@@ -7,6 +7,7 @@ final class CoverLibrary {
     private let snapshot: URL
     let sourcePath: String
     private lazy var loading = Task { [snapshot] in await ArtworkStore.loadAsync(beside: snapshot) }
+    private let playlistStore: PlaylistArtworkStore
     private let remoteFetcher: AppleArtworkFetcher?
     private let isRemoteFetchEnabled: @MainActor () -> Bool
     private let catalogIDResolver: (@Sendable (String?, String?) async -> String?)?
@@ -27,6 +28,9 @@ final class CoverLibrary {
         self.sourcePath = sourcePath
         let snapshotURL = URL(fileURLWithPath: sourcePath)
         self.snapshot = snapshotURL
+        self.playlistStore = PlaylistArtworkStore(
+            directoryURL: PlaylistArtworkStore.directoryURL(beside: snapshotURL)
+        )
         self.remoteFetcher = remoteFetcher ?? AppleArtworkFetcher(
             cacheDirectory: ArtworkStore.artworkRootURL(beside: snapshotURL)
                 .appendingPathComponent("remote", isDirectory: true)
@@ -76,6 +80,10 @@ final class CoverLibrary {
 
     func unregisterRemoteTask(for owner: AlbumArtView) {
         activeRemoteTasks.removeValue(forKey: ObjectIdentifier(owner))
+    }
+
+    func playlistImage(title: String?) async -> NSImage? {
+        await playlistStore.image(title: title)
     }
 
     /// Local-only lookup; never triggers network I/O or waits for visibility/debounce.
@@ -168,6 +176,52 @@ final class AlbumArtView: NSView {
         }
     }
 
+    /// Displays a custom local playlist cover (extracted from Music.app) when present,
+    /// falling back to the representative song's album cover and finally the playlist monogram.
+    func displayPlaylist(
+        using library: CoverLibrary?,
+        playlistTitle: String,
+        fallbackSongID: String? = nil,
+        fallbackTitle: String? = nil,
+        fallbackArtist: String? = nil
+    ) {
+        cancelActiveRequest(clearPending: true)
+        artwork = nil
+        colorSeedText = playlistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        monogram = playlistTitle
+            .split(whereSeparator: { $0.isWhitespace })
+            .prefix(2)
+            .compactMap { $0.first(where: { $0.isLetter || $0.isNumber }) }
+            .map(String.init)
+            .joined()
+        guard let library else {
+            observedRemoteFetchEnabled = false
+            return
+        }
+        let generation = requestGeneration
+        let task = Task { [weak self] in
+            let custom = await library.playlistImage(title: playlistTitle)
+            guard !Task.isCancelled, let self, self.requestGeneration == generation else { return }
+            if let custom {
+                self.artwork = custom
+                self.request = nil
+                return
+            }
+            if fallbackSongID != nil || fallbackTitle != nil || fallbackArtist != nil {
+                self.request = nil
+                self.display(
+                    using: library,
+                    id: fallbackSongID,
+                    title: fallbackTitle ?? playlistTitle,
+                    artist: fallbackArtist
+                )
+            } else {
+                self.request = nil
+            }
+        }
+        request = task
+    }
+
     func display(using library: CoverLibrary?, id: String? = nil, title: String? = nil,
                  artist: String? = nil, album: String? = nil) {
         cancelActiveRequest(clearPending: true)
@@ -177,7 +231,12 @@ final class AlbumArtView: NSView {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\u{1F}")
-        monogram = name.split(whereSeparator: { $0.isWhitespace }).prefix(2).compactMap(\.first).map(String.init).joined()
+        monogram = name
+            .split(whereSeparator: { $0.isWhitespace })
+            .prefix(2)
+            .compactMap { $0.first(where: { $0.isLetter || $0.isNumber }) }
+            .map(String.init)
+            .joined()
         guard let library, !name.isEmpty else {
             observedRemoteFetchEnabled = false
             return

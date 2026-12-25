@@ -113,6 +113,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let homeMetricsRow = HomeMetricsRow(frame: .zero)
     let homeChartsPair = HomeChartsPairView(frame: .zero)
     let homeRankings = HomeRankings(frame: .zero)
+    let homePlaylistsView = HomePlaylistsView(frame: .zero)
+    var homeLibraryInsights: LibraryInsights?
+    var hasLoadedHomeLibrary = false
     let homeDatabaseCoordinator = HomeDatabaseCoordinator()
     private(set) lazy var breakdownSection = makeBreakdownSection()
     var breakdownSplitView: BreakdownSplitView?
