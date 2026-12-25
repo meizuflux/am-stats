@@ -27,6 +27,7 @@ final class HomeRankingColumn: NSStackView {
 
     private var visibleItems: [HomeRankItem] = []
     private var rowViews: [HomeRankButton] = []
+    private weak var hoveredRow: HomeRankButton?
     private let seeAll = HomeLinkButton(title: "See all", target: nil, action: nil)
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
@@ -101,6 +102,7 @@ final class HomeRankingColumn: NSStackView {
         }
         guard visibleItems != visible else { return }
         visibleItems = visible
+        hoveredRow = nil
         for row in rowViews {
             removeArrangedSubview(row)
             row.removeFromSuperview()
@@ -110,6 +112,17 @@ final class HomeRankingColumn: NSStackView {
             let row = HomeRankButton(rank: item.rank, item: item, artworkStyle: artworkStyle, covers: covers)
             row.target = self
             row.action = #selector(selectRow(_:))
+            row.onHoverChange = { [weak self, weak row] inside in
+                guard let self, let row else { return }
+                if inside {
+                    if let previous = self.hoveredRow, previous !== row {
+                        previous.setHovered(false)
+                    }
+                    self.hoveredRow = row
+                } else if self.hoveredRow === row {
+                    self.hoveredRow = nil
+                }
+            }
             addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
             rowViews.append(row)
@@ -121,8 +134,10 @@ final class HomeRankingColumn: NSStackView {
 
 private final class HomeRankButton: NSButton {
     let route: MusicRoute
+    var onHoverChange: ((Bool) -> Void)?
     private let shareRatio: CGFloat
     private let isLeader: Bool
+    private let shareBarFill = NSView()
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
 
@@ -192,11 +207,37 @@ private final class HomeRankButton: NSButton {
         for view in [number, cover, labels, value] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
-            view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+            view.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1).isActive = true
+        }
+
+        if shareRatio > 0.01 {
+            let shareTrack = NSView()
+            shareTrack.translatesAutoresizingMaskIntoConstraints = false
+            shareTrack.setAccessibilityElement(false)
+            shareBarFill.wantsLayer = true
+            shareBarFill.layer?.cornerRadius = 1
+            shareBarFill.layer?.cornerCurve = .continuous
+            shareBarFill.translatesAutoresizingMaskIntoConstraints = false
+            shareBarFill.setAccessibilityElement(false)
+            shareTrack.addSubview(shareBarFill)
+            addSubview(shareTrack, positioned: .below, relativeTo: number)
+
+            NSLayoutConstraint.activate([
+                shareTrack.leadingAnchor.constraint(equalTo: labels.leadingAnchor),
+                shareTrack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+                shareTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+                shareTrack.heightAnchor.constraint(equalToConstant: 2),
+
+                shareBarFill.leadingAnchor.constraint(equalTo: shareTrack.leadingAnchor),
+                shareBarFill.topAnchor.constraint(equalTo: shareTrack.topAnchor),
+                shareBarFill.bottomAnchor.constraint(equalTo: shareTrack.bottomAnchor),
+                shareBarFill.widthAnchor.constraint(equalTo: shareTrack.widthAnchor, multiplier: shareRatio)
+            ])
+            updateShareBarColor()
         }
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 49),
+            heightAnchor.constraint(equalToConstant: 50),
 
             number.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             number.widthAnchor.constraint(equalToConstant: 18),
@@ -215,6 +256,18 @@ private final class HomeRankButton: NSButton {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func updateShareBarColor() {
+        let baseAlpha: CGFloat = isLeader ? 0.68 : 0.30
+        shareBarFill.setLayerBackground(Theme.raspberry.withAlphaComponent(isHovered ? min(1.0, baseAlpha + 0.16) : baseAlpha))
+    }
+
+    func setHovered(_ hovered: Bool) {
+        guard isHovered != hovered else { return }
+        isHovered = hovered
+        if shareRatio > 0.01 { updateShareBarColor() }
+        needsDisplay = true
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
@@ -226,16 +279,44 @@ private final class HomeRankButton: NSButton {
         )
         addTrackingArea(area)
         trackingArea = area
+        // Re-verify whether the pointer is actually still inside this row after scroll/layout.
+        if let window {
+            let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let inside = !isHidden && visibleRect.contains(local)
+            if inside != isHovered {
+                setHovered(inside)
+                onHoverChange?(inside)
+            }
+        } else if isHovered {
+            setHovered(false)
+            onHoverChange?(false)
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && isHovered {
+            setHovered(false)
+            onHoverChange?(false)
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        if isHovered {
+            setHovered(false)
+            onHoverChange?(false)
+        }
     }
 
     override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        needsDisplay = true
+        setHovered(true)
+        onHoverChange?(true)
     }
 
     override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        needsDisplay = true
+        setHovered(false)
+        onHoverChange?(false)
     }
 
     override func resetCursorRects() {
@@ -255,14 +336,6 @@ private final class HomeRankButton: NSButton {
         if isHovered {
             Theme.surfaceHover.withAlphaComponent(0.75).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
-        }
-        // Subtle proportional share wash behind each row bridges wide columns and shows #1 dominance.
-        if shareRatio > 0.01 {
-            let fillWidth = max(24, bounds.width * shareRatio)
-            let barRect = NSRect(x: 0, y: 0, width: fillWidth, height: bounds.height)
-            let alpha: CGFloat = isLeader ? 0.10 : 0.055
-            Theme.raspberry.withAlphaComponent(isHovered ? alpha + 0.04 : alpha).setFill()
-            NSBezierPath(roundedRect: barRect, xRadius: 7, yRadius: 7).fill()
         }
     }
 }

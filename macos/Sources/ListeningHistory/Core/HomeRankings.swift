@@ -442,20 +442,36 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
             if archive == nil { return "Song plays aren’t included in this snapshot." }
             return "No songs recorded in this period."
         }()
+        let isExpanded = expanded != nil
+        func displayItems(_ source: [HomeRankItem]) -> [HomeRankItem] {
+            let filtered = source.filter { matches($0) }
+            guard isExpanded else { return filtered }
+            return filtered.map {
+                HomeRankItem(
+                    rank: $0.rank,
+                    title: $0.title,
+                    subtitle: $0.subtitle,
+                    value: $0.value,
+                    route: $0.route,
+                    song: $0.song,
+                    shareRatio: 0
+                )
+            }
+        }
         if !songs.isHidden {
             songs.update(
-                items: songItems.filter { matches($0) },
-                limit: expanded == nil ? 5 : 100,
+                items: displayItems(songItems),
+                limit: isExpanded ? 100 : 5,
                 covers: covers,
-                emptyMessage: expanded == nil ? songEmptyMessage : nil
+                emptyMessage: isExpanded ? nil : songEmptyMessage
             )
         }
         if !artists.isHidden {
             artists.update(
-                items: artistItems.filter { matches($0) },
-                limit: expanded == nil ? 5 : 100,
+                items: displayItems(artistItems),
+                limit: isExpanded ? 100 : 5,
                 covers: covers,
-                emptyMessage: expanded == nil ? "No artists recorded in this period." : nil
+                emptyMessage: isExpanded ? nil : "No artists recorded in this period."
             )
         }
     }
