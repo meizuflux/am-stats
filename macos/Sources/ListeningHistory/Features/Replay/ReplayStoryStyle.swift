@@ -294,6 +294,11 @@ enum ReplayPlate {
         ReplayDraw.rule(in: CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), color: ReplayPalette.rule)
     }
 
+    static func contentTop(y: CGFloat = 20) -> CGFloat {
+        let font = ReplayType.font(14, .semibold)
+        return y + ceil(font.ascender - font.descender + font.leading) + 14
+    }
+
     /// Draws the standard plate heading and returns the y where content may start.
     @discardableResult
     static func drawHeading(_ title: String, detail: String = "", in bounds: NSRect, y: CGFloat = 20) -> CGFloat {
@@ -309,7 +314,7 @@ enum ReplayPlate {
                                 in: CGRect(x: bounds.width - padX - detailW, y: y + 2, width: detailW, height: detailH + 2),
                                 alignment: .right)
         }
-        return y + titleH + 14
+        return contentTop(y: y)
     }
 }
 

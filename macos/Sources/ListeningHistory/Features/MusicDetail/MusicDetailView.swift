@@ -541,9 +541,19 @@ final class MusicDetailView: NSView {
 
     func show(index: MusicDetailIndex, route: MusicRoute, canGoBack: Bool) {
         self.index = index
-        scopeLabel.stringValue = index.scopeLabel
+        let dates = [index.dashboardEndDateISO, index.songsThroughISO, index.daysThroughISO].compactMap { $0 }
+        var scope = "All Time"
+        if let last = dates.max() {
+            scope += " · Through " + dateText(last)
+            if let songDate = index.songsThroughISO, songDate < last {
+                scope += " · Song plays through " + dateText(songDate)
+            }
+        }
+        scopeLabel.stringValue = scope
+        scopeLabel.toolTip = [index.scopeLabel, MusicDetailIndex.scopeNote].joined(separator: " · ")
+        scopeLabel.setAccessibilityHelp(scopeLabel.toolTip)
         scopeLabel.isHidden = false
-        coverageNoteLabel.stringValue = MusicDetailIndex.scopeNote
+        coverageNoteLabel.isHidden = true
         display(page: index.page(for: route), route: route, canGoBack: canGoBack)
     }
 

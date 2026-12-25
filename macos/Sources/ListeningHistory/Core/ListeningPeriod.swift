@@ -15,6 +15,11 @@ struct ListeningPeriod: Equatable {
     var startYear: Int { CivilDate.fromDayNumber(days.lowerBound).year }
     var startMonth: Int { CivilDate.fromDayNumber(days.lowerBound).month }
 
+    static func latestListeningYear(in store: DashboardStore) -> Self? {
+        guard let latest = store.entries.last(where: { $0.daysAgo >= 0 && $0.milliseconds > 0 }) else { return nil }
+        return year(CivilDate.fromDayNumber(store.endDayNumber - latest.daysAgo).year, in: store)
+    }
+
     static func year(_ year: Int, in store: DashboardStore) -> Self? {
         let start = max(store.allTimeStartDayNumber, CivilDate(year: year, month: 1, day: 1).dayNumber)
         let end = min(store.endDayNumber, CivilDate(year: year, month: 12, day: 31).dayNumber)

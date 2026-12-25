@@ -723,19 +723,66 @@ final class InsightMovementRowsView: NSStackView {
 final class InsightArtistMoverRowView: NSView {
     private let mover: InsightArtistMover
     private let maxShare: Double
+    var onOpenArtist: ((MusicRoute) -> Void)?
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
 
     override var isFlipped: Bool { true }
 
-    init(mover: InsightArtistMover, maxShare: Double) {
+    init(mover: InsightArtistMover, maxShare: Double, onOpenArtist: ((MusicRoute) -> Void)? = nil) {
         self.mover = mover
         self.maxShare = max(0.0001, maxShare)
+        self.onOpenArtist = onOpenArtist
         super.init(frame: .zero)
+        let clickable = onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil
         setAccessibilityElement(true)
-        setAccessibilityRole(.group)
+        setAccessibilityRole(clickable ? .button : .group)
         setAccessibilityLabel(Self.spokenLabel(for: mover))
+        if clickable, let name = mover.name {
+            setAccessibilityHelp("Open artist page for \(name)")
+            toolTip = "Open artist page for \(name)"
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        guard onOpenArtist != nil, MusicRoute.artistLink(mover.name) != nil else { return }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        NSCursor.pointingHand.push()
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if isHovered {
+            isHovered = false
+            NSCursor.pop()
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(local), let route = MusicRoute.artistLink(mover.name), let onOpenArtist else {
+            super.mouseUp(with: event)
+            return
+        }
+        onOpenArtist(route)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let route = MusicRoute.artistLink(mover.name), let onOpenArtist else { return false }
+        onOpenArtist(route)
+        return true
+    }
 
     static func spokenLabel(for mover: InsightArtistMover) -> String {
         let status = mover.status ?? "steady"
@@ -784,7 +831,8 @@ final class InsightArtistMoverRowView: NSView {
         let rightW = min(w * 0.42, ceil(rightAttr.size().width) + 4)
         drawText(rightAttr, in: NSRect(x: w - rightW, y: 1, width: rightW, height: 15))
         drawText(
-            truncated(mover.name ?? "", font: InsightType.system(12.5, .semibold), color: InsightCardTone.ink),
+            truncated(mover.name ?? "", font: InsightType.system(12.5, .semibold),
+                      color: isHovered ? InsightCardTone.accentDeep : InsightCardTone.ink),
             in: NSRect(x: 0, y: 1, width: max(0, w - rightW - 8), height: 16)
         )
 
@@ -830,12 +878,21 @@ final class InsightArtistMoverRowView: NSView {
 final class InsightArtistComparisonView: NSView {
     let movers: [InsightArtistMover]
     let flowView: InsightArtistFlowView?
+    var onOpenArtist: ((MusicRoute) -> Void)? {
+        didSet {
+            flowView?.onOpenArtist = onOpenArtist
+            for row in moverRowViews { row.onOpenArtist = onOpenArtist }
+        }
+    }
+    private var moverRowViews: [InsightArtistMoverRowView] = []
 
-    init(comparison: InsightArtistComparison) {
+    init(comparison: InsightArtistComparison, onOpenArtist: ((MusicRoute) -> Void)? = nil) {
+        self.onOpenArtist = onOpenArtist
         let list = comparison.movers ?? []
         self.movers = list
         let flowModel = InsightMetalRuntime.isAvailable ? InsightArtistFlowModel(movers: list) : nil
         let flow = flowModel.map { InsightArtistFlowView(model: $0, movers: list) }
+        flow?.onOpenArtist = onOpenArtist
         self.flowView = flow
         super.init(frame: .zero)
         let header = NSTextField(labelWithString: "COMPARE ARTISTS")
@@ -878,7 +935,8 @@ final class InsightArtistComparisonView: NSView {
             stack.spacing = 6
             let maxShare = max(0.0001, list.flatMap { [$0.priorShare ?? 0, $0.currentShare ?? 0] }.max() ?? 0.0001)
             for mover in list {
-                let row = InsightArtistMoverRowView(mover: mover, maxShare: maxShare)
+                let row = InsightArtistMoverRowView(mover: mover, maxShare: maxShare, onOpenArtist: onOpenArtist)
+                moverRowViews.append(row)
                 stack.addArrangedSubview(row)
                 row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             }

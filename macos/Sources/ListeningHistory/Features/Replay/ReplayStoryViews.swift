@@ -65,50 +65,38 @@ final class ReplayFactView: FlippedView {
     }
 }
 
-// MARK: - Evidence block
+// MARK: - Optional Replay details
 
-/// Marginalia-style evidence note: an iris rule, a sentence-case label and the
-/// recorded evidence text on paper.
-final class ReplayEvidenceView: FlippedView {
+final class ReplayEvidenceView: NSButton {
     let evidence: String
+    private let popover = NSPopover()
 
     init(evidence: String) {
-        self.evidence = evidence
+        self.evidence = InsightPresentation.humanizedEvidence(evidence)
         super.init(frame: .zero)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel("Evidence: \(evidence)")
-        setAccessibilityValue(evidence)
-        toolTip = "Evidence: \(evidence)"
+        title = "View numbers"
+        bezelStyle = .inline
+        target = self
+        action = #selector(showNumbers)
+        setAccessibilityValue(self.evidence)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private static let labelFont = ReplayType.font(11.5, .semibold)
-    private static let textFont = ReplayType.font(13, .regular)
-
-    override func draw(_ dirtyRect: NSRect) {
-        let ruleH = max(12, bounds.height - 4)
-        ReplayDraw.rule(in: CGRect(x: 0, y: 2, width: 2, height: ruleH), color: ReplayPalette.iris, thickness: 2)
-
-        let labelH = ceil(Self.labelFont.ascender - Self.labelFont.descender + Self.labelFont.leading)
-        let textX: CGFloat = 14
-        let textW = max(20, bounds.width - textX)
-        ReplayDraw.drawLine("Evidence", font: Self.labelFont, color: ReplayPalette.ink,
-                            in: CGRect(x: textX, y: 0, width: textW, height: labelH + 2),
-                            alignment: .left, lineBreak: .byTruncatingTail)
-        let attr = ReplayDraw.attributed(evidence, font: Self.textFont, color: ReplayPalette.secondary,
-                                         lineSpacing: 2.5, lineBreak: .byWordWrapping)
-        ReplayDraw.draw(attr, in: CGRect(x: textX, y: labelH + 4, width: textW, height: max(18, bounds.height - labelH - 4)), truncates: true)
+    @objc private func showNumbers() {
+        if popover.isShown { popover.close(); return }
+        let text = NSTextField(wrappingLabelWithString: evidence)
+        text.isSelectable = true
+        text.font = ReplayType.font(13, .regular)
+        let controller = NSViewController()
+        controller.view = NSView()
+        text.pin(to: controller.view, insets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16))
+        text.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        controller.preferredContentSize = controller.view.fittingSize
+        popover.contentViewController = controller
+        popover.behavior = .transient
+        popover.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
     }
-
-    static func measuredHeight(evidence: String, width: CGFloat) -> CGFloat {
-        let labelH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
-        let textW = width - 14
-        let textH = ReplayTextView.measuredHeight(evidence, font: textFont, width: textW, maxLines: 4, lineSpacing: 2.5)
-        return labelH + 4 + min(textH, 4 * ReplayDraw.lineHeight(textFont) + 12) + 6
-    }
-
 }
 
 // MARK: - Comparison note (Insights chapter)
@@ -302,6 +290,13 @@ final class ReplayHeaderView: FlippedView {
 
 final class ReplayFooterView: FlippedView {
     let progress = ReplayProgressView()
+    let playButton = NSButton()
+    func showPlayback(_ playing: Bool) {
+        let label = playing ? "Pause story" : "Play story"
+        playButton.image = NSImage(systemSymbolName: playing ? "pause.fill" : "play.fill", accessibilityDescription: label)
+        playButton.setAccessibilityLabel(label)
+        playButton.toolTip = label + " (Space)"
+    }
     private let captionLabel = ReplayTextView("", font: ReplayType.digits(12, .semibold), color: ReplayPalette.ink, maxLines: 1)
     private let chapterLabel = ReplayTextView("", font: ReplayType.font(12, .regular), color: ReplayPalette.secondary, maxLines: 1)
     let backButton = ReplayActionButton(glyph: .chevronLeft, look: .circle, label: "Back")
@@ -317,7 +312,10 @@ final class ReplayFooterView: FlippedView {
         super.init(frame: frameRect)
         setAccessibilityElement(false)
         setAccessibilityRole(.group)
-        for view in [progress, captionLabel, chapterLabel, backButton, nextButton, restartButton] as [NSView] {
+        playButton.isBordered = false
+        playButton.contentTintColor = ReplayPalette.ink
+        showPlayback(false)
+        for view in [playButton, progress, captionLabel, chapterLabel, backButton, nextButton, restartButton] as [NSView] {
             addSubview(view)
         }
         progress.onSelect = { [weak self] index in self?.onSelectChapter?(index) }
@@ -382,7 +380,8 @@ final class ReplayFooterView: FlippedView {
         nextButton.frame = CGRect(x: nextX, y: buttonY, width: nextW, height: buttonH)
         backButton.frame = CGRect(x: backX, y: buttonY, width: backW, height: buttonH)
 
-        let progressW = max(100, min(440, backX - 32))
+        playButton.frame = CGRect(x: backX - 40, y: buttonY, width: 32, height: buttonH)
+        let progressW = max(100, min(440, playButton.frame.minX - 18))
         captionLabel.frame = CGRect(x: 0, y: 13, width: 132, height: 16)
         let captionW = ceil(ReplayDraw.textSize(captionLabel.text, font: captionLabel.font, maxWidth: 160).width) + 4
         captionLabel.frame.size.width = max(40, captionW)
@@ -420,10 +419,11 @@ final class ReplayChapterView: FlippedView {
     private var comparisonNote: ReplayComparisonNote?
     private var evidenceView: ReplayEvidenceView?
     private var artworkView: ReplayArtworkView?
-    private var rankPanel: ReplayRankPanel?
+    private(set) var rankPanel: ReplayRankPanel?
     private var genrePanel: ReplayGenrePanel?
     private var calendarPanel: ReplayCalendarPanel?
     private var insightsPanel: ReplayInsightsPanel?
+    private(set) var timelineView: ReplayArtistTimelineView?
     private var recapPanel: ReplayRecapPanel?
     private var rightView: NSView?
     private let footnoteView = ReplayTextView("Daily Tracks · excludes Apple radio", font: ReplayType.font(11.5, .regular),
@@ -434,7 +434,7 @@ final class ReplayChapterView: FlippedView {
     private var revealStartedAt: CFTimeInterval = 0
     private let revealDuration: CFTimeInterval = 0.6
 
-    init(chapter: ReplayChapter, story: ReplayStory, index: Int, total: Int, sourcePath: String? = nil) {
+    init(chapter: ReplayChapter, story: ReplayStory, index: Int, total: Int, sourcePath: String? = nil, timeline: ReplayArtistTimeline? = nil) {
         self.chapter = chapter
         self.story = story
         self.index = index
@@ -449,6 +449,13 @@ final class ReplayChapterView: FlippedView {
         super.init(frame: .zero)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Chapter \(index + 1) of \(total): \(chapter.title). \(chapter.lede)")
+        if let timeline {
+            let view = ReplayArtistTimelineView(timeline: timeline)
+            timelineView = view
+            addSubview(view)
+            setAccessibilityLabel("Monthly artist rankings")
+            return
+        }
         addSubview(folioView)
         addSubview(kickerView)
         addSubview(titleView)
@@ -555,7 +562,7 @@ final class ReplayChapterView: FlippedView {
             let summaryView = ReplayTextView(summary, font: ReplayType.font(15, .regular), color: ReplayPalette.secondary,
                                              maxLines: 10, lineSpacing: 5)
             addSubview(summaryView); detailView = summaryView
-            let panel = ReplayRecapPanel(tiles: tiles)
+            let panel = ReplayRecapPanel(tiles: Array(tiles.dropFirst()))
             addSubview(panel); recapPanel = panel; rightView = panel
         }
     }
@@ -566,6 +573,10 @@ final class ReplayChapterView: FlippedView {
         super.layout()
         let w = bounds.width, h = bounds.height
         guard w > 20, h > 20 else { return }
+        if let timelineView {
+            timelineView.frame = bounds
+            return
+        }
         let gap: CGFloat = w >= 950 ? 36 : (w >= 760 ? 28 : 22)
         let leftW = min(w >= 1000 ? 420 : 380, max(230, floor(w * 0.40)))
         let rightX = leftW + gap
@@ -718,10 +729,9 @@ final class ReplayChapterView: FlippedView {
                 y += size.height + (compact ? 8 : 12)
             }
             if let evidence = evidenceView {
-                let height = ReplayEvidenceView.measuredHeight(evidence: evidence.evidence, width: leftW)
-                let fitHeight = min(height, max(56, maxY - y))
-                evidence.frame = CGRect(x: 0, y: y, width: leftW, height: fitHeight)
-                y += fitHeight
+                let size = evidence.intrinsicContentSize
+                evidence.frame = CGRect(x: 0, y: y, width: min(leftW, size.width), height: size.height)
+                y += size.height
             }
         case .recap:
             if let detail = detailView {
@@ -745,6 +755,7 @@ final class ReplayChapterView: FlippedView {
         super.draw(dirtyRect)
         ReplayPalette.paper.setFill()
         bounds.fill()
+        guard timelineView == nil else { return }
         let w = bounds.width
         let leftW = min(w >= 1000 ? 420 : 380, max(230, floor(w * 0.40)))
         ReplayDraw.rule(in: CGRect(x: 0, y: folioRuleY, width: leftW, height: 1), color: ReplayPalette.rule)
@@ -799,6 +810,7 @@ final class ReplayChapterView: FlippedView {
         calendarPanel?.setRevealProgress(raw)
         insightsPanel?.setRevealProgress(raw)
         recapPanel?.setRevealProgress(raw)
+        timelineView?.setRevealProgress(raw)
     }
 }
 

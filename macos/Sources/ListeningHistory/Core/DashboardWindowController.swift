@@ -111,6 +111,8 @@ final class DashboardWindow: NSWindow {
         return false
     }
 
+    var onNavigateForward: (() -> Bool)?
+    var onNavigateBack: (() -> Bool)?
     var onEscapePressed: (() -> Bool)?
     var onShortcut: ((DashboardShortcutCommand) -> Bool)?
 
@@ -120,6 +122,14 @@ final class DashboardWindow: NSWindow {
            let nav = sidebarNavigation,
            nav.currentSection.isDashboard, !nav.artist.isHidden {
             nav.artist.selectText(nil)
+            return true
+        }
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "[", onNavigateBack?() == true {
+            return true
+        }
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "]", onNavigateForward?() == true {
             return true
         }
         if let shortcut = DashboardShortcuts.command(for: event), onShortcut?(shortcut) == true {
@@ -150,6 +160,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// sections (Insights, Replay, Statistics, Discovery) and period contexts
     /// (Years / Listening eras). Only an explicit Reset / ⌘0 clears them.
     var periodNavigation = PeriodNavigationState()
+    let homeRhythm = HomeRhythmView(frame: .zero)
+    let homeRankings = HomeRankings(frame: .zero)
+    private(set) lazy var breakdownSection = makeBreakdownSection()
     let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()
 
@@ -159,6 +172,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let subtitleTail = NSTextField(labelWithString: "")
     let filterChip = FilterChipButton()
     let resetButton = AccentButton(title: "Reset")
+    private let latestYear: ListeningPeriod?
+    var homeYear: ListeningPeriod?
+    private var showingHomeYear = false
+    let dateMenu = NSPopUpButton(frame: .zero, pullsDown: true)
     let rangeControl = UtilityRangeControl(
         labels: ["7D", "30D", "90D", "All", "Custom"],
         accessibilityLabels: ["Last 7 days", "Last 30 days", "Last 90 days", "All time", "Custom range"],
@@ -318,13 +335,19 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     init(
         store: DashboardStore,
         sessionStore: SessionStateStore = .shared,
-        settings: AppSettings = .shared
+        settings: AppSettings = .shared,
+        afterImport: Bool = false
     ) {
         self.store = store
         self.sessionStore = sessionStore
         self.settings = settings
         let savedSession = sessionStore.load()
-        self.restoredSession = savedSession
+        self.restoredSession = afterImport ? nil : savedSession
+        latestYear = ListeningPeriod.latestListeningYear(in: store)
+        homeYear = latestYear
+        if afterImport {
+            if let homeYear { showingHomeYear = true; store.selectPeriod(homeYear) }
+        }
 
         let window = DashboardWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1140, height: 854),
@@ -358,6 +381,26 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
         periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
 
+        navigation.backButton.target = self
+        navigation.backButton.action = #selector(navigateBack)
+        navigation.forwardButton.target = self
+        navigation.forwardButton.action = #selector(navigateForward)
+        musicDetailCoordinator.onHistoryChange = { [weak self] in self?.updateHistoryButtons() }
+        homeRankings.onExpansionChange = { [weak self] in self?.updateHistoryButtons() }
+        musicDetailCoordinator.onCommitRoute = { [weak self] in
+            self?.forwardDates.removeAll()
+            self?.nextSections.removeAll()
+        }
+        window.onNavigateForward = { [weak self] in
+            guard let self else { return false }
+            return self.stepForward() || self.musicDetailCoordinator.handleForward() || self.traverseSections(forward: true)
+        }
+        window.onNavigateBack = { [weak self] in
+            guard let self else { return false }
+            if self.musicDetailCoordinator.handleBack() { return true }
+            if (self.currentSection == .overview || self.currentSection == .years), self.stepBack() { return true }
+            return self.traverseSections(forward: false)
+        }
         window.onEscapePressed = { [weak self] in
             self?.handleEscape() ?? false
         }
@@ -431,6 +474,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         isRestoringSession = true
         defer { isRestoringSession = false }
 
+        if let year = state.homeCalendarYear,
+           let saved = ListeningPeriod.years(in: store).first(where: { $0.startYear == year }) {
+            homeYear = saved
+            showingHomeYear = true
+        } else {
+            showingHomeYear = state.homeUsesLatestYear == true && homeYear != nil
+        }
         if let range = state.resolvedRange {
             periodNavigation.refreshOverviewRange(range, customDays: state.overviewCustomDays)
             if state.overviewPeriod == nil {
@@ -458,10 +508,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         if let savedPeriod = state.overviewPeriod, let period = resolvePeriod(savedPeriod) {
             let expectedSection: HistorySection = period.kind == .year ? .years : .eras
-            if currentSection == expectedSection {
+            if currentSection == .overview, period == homeYear, state.homeUsesLatestYear != false {
+                showingHomeYear = true
+                store.selectPeriod(period)
+            } else if currentSection == expectedSection {
                 store.selectPeriod(period)
             }
         }
+        if currentSection == .overview { restoreOverviewContext() }
         if let collapsed = state.sidebarCollapsed {
             navigation.setSidebarCollapsed(collapsed, animated: false)
         } else if settings.startWithSidebarCollapsed {
@@ -506,7 +560,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 )
             }
         }
-        return SessionState(
+        var state = SessionState(
             windowFrame: frame,
             section: currentSection.rawValue,
             sidebarCollapsed: navigation.isSidebarCollapsed,
@@ -515,6 +569,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 ? periodNavigation.overviewContext.customDays : nil,
             overviewPeriod: period
         ).sanitized()
+        state.homeCalendarYear = showingHomeYear ? homeYear?.startYear : nil
+        state.homeUsesLatestYear = showingHomeYear && homeYear == latestYear
+        return state
     }
 
     /// Writes the current UI state immediately. Called on termination,
@@ -635,7 +692,24 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
+    @objc func browseCalendar() {
+        navigation.select(.years, preferredYear: store.period?.startYear)
+    }
+
+    @objc func chooseHomeYear(_ item: NSMenuItem) {
+        guard let year = item.representedObject as? ListeningPeriod else { return }
+        discardForwardDates()
+        selectedDayISO = nil
+        periodNavigation.clearDrill()
+        homeYear = year
+        showingHomeYear = true
+        store.selectPeriod(year)
+        render(store.snapshot)
+        saveSessionState()
+    }
+
     func setRange(_ range: TimeRange) {
+        discardForwardDates()
         if range == .custom {
             setCustomRange(days: store.customDayCount ?? 30)
             return
@@ -656,6 +730,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func setCustomRange(days: Int) {
+        discardForwardDates()
         if currentSection != .overview {
             navigation.select(.overview)
         }
@@ -670,6 +745,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             captureOverviewContextIfNeeded()
             syncRangeControl(store.snapshot)
         }
+    }
+
+    @objc func chooseDateRange(_ sender: NSMenuItem) {
+        guard let range = TimeRange(rawValue: sender.tag) else { return }
+        if range == .custom { presentCustomRangeEditor() }
+        else { setRange(range) }
     }
 
     func presentCustomRangeEditor() {
@@ -700,7 +781,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         popover.delegate = self
         customRangeController = editor
         customRangePopover = popover
-        popover.show(relativeTo: rangeControl.bounds, of: rangeControl, preferredEdge: .maxY)
+        let anchor: NSView = dateMenu.isHidden ? rangeControl : dateMenu
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
     }
 
     func dismissCustomRangeEditor(syncSelection: Bool) {
@@ -732,26 +814,31 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     func toggleArtist(index: Int) {
         guard store.toggleArtist(index: index) else { return }
+        discardForwardDates()
         render(store.snapshot)
     }
 
     func toggleArtist(_ name: String) {
         guard store.toggleArtist(named: name) else { return }
+        discardForwardDates()
         render(store.snapshot)
     }
 
     @discardableResult
     func clearArtistFilter() -> Bool {
         guard store.clearArtistFilter() else { return false }
+        discardForwardDates()
         render(store.snapshot)
         return true
     }
 
     func resetView() {
+        discardForwardDates()
         dismissCustomRangeEditor(syncSelection: false)
         let wasOverview = currentSection == .overview
         let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
         selectedDayISO = nil
+        showingHomeYear = false
         let hadDrill = periodNavigation.reset()
         barChartView.setSelectedIndex(nil, notify: false)
         let storeChanged = store.reset()
@@ -769,13 +856,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Overview context preservation
 
     func captureOverviewContextIfNeeded() {
-        guard currentSection == .overview, store.period == nil else { return }
+        guard !isRestoringSession, currentSection == .overview else { return }
+        if store.period != nil {
+            if showingHomeYear, store.period == homeYear {
+                periodNavigation.captureOverview(range: .allTime, customDays: nil, artistIndex: store.selectedArtistIndex)
+            }
+            return
+        }
+        showingHomeYear = false
         periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
     }
 
     func restoreOverviewContext() {
         let overview = periodNavigation.overviewContext
-        if store.period != nil || store.selectedRange != overview.range
+        if showingHomeYear, let homeYear {
+            store.selectPeriod(homeYear)
+        } else if store.period != nil || store.selectedRange != overview.range
             || (overview.range == .custom && store.customDayCount != overview.customDays) {
             if overview.range == .custom {
                 _ = store.setCustomRange(days: overview.customDays ?? 30)
@@ -811,6 +907,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
               let idx = s.chartBuckets.firstIndex(where: { $0.key == isoDay }) else {
             return false
         }
+        discardForwardDates()
         selectedDayISO = isoDay
         barChartView.setSelectedIndex(idx, notify: false)
         updateDayDetail(for: s)
@@ -837,28 +934,194 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         return selectDay(s.chartBuckets[next].key)
     }
 
+    @objc private func navigateBack() { _ = (window as? DashboardWindow)?.onNavigateBack?() }
+    @objc private func navigateForward() { _ = (window as? DashboardWindow)?.onNavigateForward?() }
+
+    func updateHistoryButtons() {
+        let calendar = currentSection == .overview || currentSection == .years
+        let canReturn = calendar && (selectedDayISO != nil || periodNavigation.drilledFromOverview
+            || periodNavigation.drilledParentPeriod != nil || homeRankings.expanded != nil)
+        navigation.backButton.isEnabled = musicDetailCoordinator.isVisible || canReturn || !priorSections.isEmpty
+        navigation.forwardButton.isEnabled = musicDetailCoordinator.canGoForward || !nextSections.isEmpty ||
+            (!musicDetailCoordinator.isVisible && calendar && !forwardDates.isEmpty)
+    }
+
+    private struct DateDestination {
+        let navigation: PeriodNavigationState
+        let period: ListeningPeriod?
+        let day: String?
+        let origin: NSPoint
+    }
+
+    private var forwardDates: [DateDestination] = []
+
+    // Save values and route identities only. Section views remain owned by their
+    // normal caches, so history never retains another window or detail index.
+    private struct SectionVisit {
+        let section: HistorySection
+        let date: DateDestination
+        let ahead: [DateDestination]
+        let overviewScroll: NSPoint
+        let yearScroll: NSPoint
+        let range: TimeRange
+        let days: Int?
+        let artist: Int?
+        let homeYear: ListeningPeriod?
+        let showingYear: Bool
+        let songsQuery: String?
+        let songsSort: SongSort?
+        let songsSelectionID: String?
+        let songsScrollY: CGFloat?
+        let artistsQuery: String?
+        let artistsSort: Int?
+        let albumsQuery: String?
+        let albumsSort: Int?
+        let music: MusicDetailCoordinator.Location
+    }
+
+    private var priorSections: [SectionVisit] = []
+    private var nextSections: [SectionVisit] = []
+    private var restoringVisit = false
+
+    private var visit: SectionVisit {
+        SectionVisit(section: currentSection, date: currentDateDestination, ahead: forwardDates,
+                     overviewScroll: overviewScrollOrigin, yearScroll: yearScrollOrigin,
+                     range: store.selectedRange, days: store.customDayCount, artist: store.selectedArtistIndex,
+                     homeYear: homeYear, showingYear: showingHomeYear,
+                     songsQuery: songsView?.explorer.query,
+                     songsSort: songsView?.explorer.sort,
+                     songsSelectionID: songsView?.explorer.selectedSongID,
+                     songsScrollY: songsView?.scrollView.contentView.bounds.origin.y,
+                     artistsQuery: artistsView?.store.query,
+                     artistsSort: artistsView?.store.sortIndex,
+                     albumsQuery: albumsView?.store.query,
+                     albumsSort: albumsView?.store.sortIndex,
+                     music: musicDetailCoordinator.location)
+    }
+
+    func recordSectionDeparture() {
+        guard !restoringVisit, !isRestoringSession else { return }
+        discardForwardDates()
+        priorSections.append(visit)
+        if priorSections.count > 64 { priorSections.removeFirst() }
+    }
+
+    @discardableResult
+    func traverseSections(forward: Bool) -> Bool {
+        guard let target = forward ? nextSections.popLast() : priorSections.popLast() else { return false }
+        if forward { priorSections.append(visit) } else { nextSections.append(visit) }
+        restoringVisit = true
+        defer { restoringVisit = false; updateHistoryButtons() }
+        homeYear = target.homeYear
+        showingHomeYear = target.showingYear
+        overviewScrollOrigin = target.overviewScroll
+        yearScrollOrigin = target.yearScroll
+        navigation.select(target.section, preferredYear: target.date.period?.startYear)
+        periodNavigation = target.date.navigation
+        forwardDates = target.ahead
+        if target.section == .overview || target.section == .years {
+            if let period = target.date.period { store.selectPeriod(period) }
+            else if let days = target.days, target.range == .custom { _ = store.setCustomRange(days: days) }
+            else { _ = store.setRange(target.range) }
+            if store.selectedArtistIndex != target.artist {
+                if let artist = target.artist { _ = store.toggleArtist(index: artist) }
+                else { _ = store.clearArtistFilter() }
+            }
+            selectedDayISO = target.date.day
+            render(store.snapshot)
+            restoreScroll(target.date.origin)
+        } else if target.section == .songs, let songs = songsView {
+            if let sort = target.songsSort { songs.explorer.setSort(sort) }
+            if let query = target.songsQuery { songs.explorer.setSearchQuery(query) }
+            if let id = target.songsSelectionID { songs.explorer.selectSong(id: id) }
+            if let scrollY = target.songsScrollY {
+                let clip = songs.scrollView.contentView
+                clip.setBoundsOrigin(NSPoint(x: 0, y: scrollY))
+                songs.scrollView.reflectScrolledClipView(clip)
+            }
+        } else if target.section == .artists, let artists = artistsView {
+            if let sort = target.artistsSort { artists.store.setSort(sort) }
+            if let query = target.artistsQuery { artists.store.setQuery(query) }
+        } else if target.section == .albums, let albums = albumsView {
+            if let sort = target.albumsSort { albums.store.setSort(sort) }
+            if let query = target.albumsQuery { albums.store.setQuery(query) }
+        }
+        musicDetailCoordinator.restore(target.music)
+        saveSessionState()
+        return true
+    }
+
+    func discardForwardDates() {
+        if !restoringVisit { nextSections.removeAll() }
+        forwardDates.removeAll()
+        musicDetailCoordinator.discardForwardRoutes()
+    }
+
+    private var currentDateDestination: DateDestination {
+        DateDestination(navigation: periodNavigation, period: store.period,
+                        day: selectedDayISO, origin: scrollView.contentView.bounds.origin)
+    }
+
+    @discardableResult
+    func stepForward() -> Bool {
+        guard !musicDetailCoordinator.isVisible, currentSection == .overview || currentSection == .years,
+              let next = forwardDates.popLast() else { return false }
+        periodNavigation = next.navigation
+        if let period = next.period { store.selectPeriod(period) }
+        selectedDayISO = next.day
+        render(store.snapshot)
+        restoreScroll(next.origin)
+        saveSessionState()
+        return true
+    }
+
+    private var overviewScrollOrigin = NSPoint.zero
+    private var yearScrollOrigin = NSPoint.zero
+
+    private func restoreScroll(_ origin: NSPoint) {
+        scrollView.layoutSubtreeIfNeeded()
+        scrollDocument.scroll(origin)
+    }
+
     func drillIntoYear(_ year: Int) {
+        discardForwardDates()
         guard let period = ListeningPeriod.year(year, in: store) else { return }
         let fromOverview = currentSection == .overview && store.period == nil
-        if fromOverview { captureOverviewContextIfNeeded() }
+        if fromOverview {
+            captureOverviewContextIfNeeded()
+            overviewScrollOrigin = scrollView.contentView.bounds.origin
+        }
         periodNavigation.beginYearDrill(fromOverview: fromOverview)
         selectedDayISO = nil
         store.selectPeriod(period)
         render(store.snapshot)
+        restoreScroll(.zero)
         saveSessionState()
     }
 
     func drillIntoMonth(year: Int, month: Int, selectDayISO: String? = nil) {
+        discardForwardDates()
         guard let monthPeriod = ListeningPeriod.month(year: year, month: month, in: store) else { return }
         let existingYear = store.period?.kind == .year ? store.period : nil
-        periodNavigation.recordMonthDrill(existingYearPeriod: existingYear, targetYear: year) {
-            ListeningPeriod.year(year, in: store)
+        if existingYear != nil {
+            yearScrollOrigin = scrollView.contentView.bounds.origin
+        } else if store.period == nil && currentSection == .overview {
+            captureOverviewContextIfNeeded()
+            overviewScrollOrigin = scrollView.contentView.bounds.origin
+            periodNavigation.beginYearDrill(fromOverview: true)
+        }
+        if store.period != nil || currentSection != .overview {
+            periodNavigation.recordMonthDrill(existingYearPeriod: existingYear, targetYear: year) {
+                ListeningPeriod.year(year, in: store)
+            }
         }
         selectedDayISO = selectDayISO
         store.selectPeriod(monthPeriod)
         render(store.snapshot)
-        if let selectDayISO {
-            _ = selectDay(selectDayISO)
+        restoreScroll(.zero)
+        if let selectDayISO, selectDay(selectDayISO) {
+            scrollView.layoutSubtreeIfNeeded()
+            dayDetailView.scrollToVisible(NSRect(x: 0, y: 0, width: 1, height: min(260, dayDetailView.bounds.height)))
         }
         saveSessionState()
     }
@@ -868,8 +1131,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// this ordered back stack.
     @discardableResult
     func stepBack() -> Bool {
-        if clearSelectedDay() {
-            return true
+        if homeRankings.collapseIfNeeded() { return true }
+        if selectedDayISO != nil {
+            forwardDates.append(currentDateDestination)
+            return clearSelectedDay()
         }
         return stepBackFromDrilledPeriod()
     }
@@ -881,7 +1146,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// Returns true when an active drilled period was left.
     @discardableResult
     func stepBackFromDrilledPeriod() -> Bool {
+        let previous = currentDateDestination
         guard let destination = periodNavigation.stepBack() else { return false }
+        forwardDates.append(previous)
         switch destination {
         case .parent(let parent):
             store.selectPeriod(parent)
@@ -889,6 +1156,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             restoreOverviewContext()
         }
         render(store.snapshot)
+        restoreScroll(destination == .overview ? overviewScrollOrigin : yearScrollOrigin)
         saveSessionState()
         return true
     }

@@ -18,6 +18,8 @@ extension DashboardWindowController {
     }
 
     func applyTopography(_ archive: TopographyArchive?) {
+        homeRhythm.archive = archive
+        homeRhythm.update(store.snapshot, period: store.period)
         guard let archive, archive.totalMs > 0 else {
             topographySection.isHidden = true
             return
@@ -82,7 +84,6 @@ extension DashboardWindowController {
         statisticsPreloadTask = Task { [weak self] in
             async let statsTask = StatisticsArchive.loadPrepared(beside: sourcePath)
             async let songsTask = SongsArchive.loadPrepared(beside: sourcePath)
-            let stats = await statsTask
             let songsResult = await songsTask
             guard !Task.isCancelled else { return }
             let songsData: SongExplorerPreparedData?
@@ -93,12 +94,15 @@ extension DashboardWindowController {
             }
             await MainActor.run {
                 guard let self else { return }
-                self.sectionLoader.recordPreloadedStatistics(stats, songsData: songsData)
+                self.homeRankings.load(songsData?.archive)
                 if let existingSongs = self.songsView, let songsData, existingSongs.explorer.archive == nil {
                     existingSongs.explorer.applyPrepared(songsData)
                 }
-                self.prefetchTopArtwork(stats: stats, songsData: songsData)
             }
+            let stats = await statsTask
+            guard !Task.isCancelled, let self else { return }
+            self.sectionLoader.recordPreloadedStatistics(stats, songsData: songsData)
+            self.prefetchTopArtwork(stats: stats, songsData: songsData)
         }
     }
 
@@ -146,11 +150,14 @@ extension DashboardWindowController {
     }
 
     func show(section: HistorySection) {
+        defer { updateHistoryButtons() }
         let previousSection = currentSection
+        if section != .replay { (replayView as? ReplayView)?.pausePlayback() }
         let sectionChanged = previousSection != section
+        if sectionChanged { recordSectionDeparture() }
         clearPendingSectionFocus()
         if section != .songs { pendingSongsAction = nil }
-        if musicDetailCoordinator.isVisible {
+        if sectionChanged || musicDetailCoordinator.isVisible {
             musicDetailCoordinator.dismiss(restoreFocus: false)
         }
         captureOverviewContextIfNeeded()
@@ -350,6 +357,9 @@ extension DashboardWindowController {
             guard let self, let period = self.makeEraPeriod(for: era) else { return }
             self.store.selectPeriod(period); self.render(self.store.snapshot)
         }
+        view.onOpenArtist = { [weak self] route in
+            self?.openMusicDetail(route)
+        }
         pin(view, to: host); erasView = needsRetry ? nil : view
         applyPendingSectionFocus(to: view.timeline, section: .eras)
     }
@@ -362,11 +372,13 @@ extension DashboardWindowController {
             insightsReadable: load.insightsReadable
         )
         view.onOpenReplay = { [weak self] key in self?.openReplay(period: key) }
+        view.onOpenArtist = { [weak self] route in self?.openMusicDetail(route) }
         pin(view, to: host); insightsView = view; insightsNeedsRetry = needsRetry
     }
     private func mountReplayView(_ archive: ReplayArchive, insights: [ListeningInsight], initial: String?, needsRetry: Bool, host: NSView) {
         for view in host.subviews { view.removeFromSuperview() }
         let view = ReplayView(archive: archive, insights: insights, initialPeriod: initial, sourcePath: store.sourcePath)
+        view.onOpenDetail = { [weak self] route in self?.openMusicDetail(route) }
         view.reduceMotionOverride = AppSettings.shared.replayReduceMotionOverride
         pin(view, to: host); replayView = needsRetry ? nil : view; activeReplayInitialPeriod = initial
         applyPendingSectionFocus(to: view, section: .replay)
@@ -418,6 +430,9 @@ extension DashboardWindowController {
             guard let self, let period = self.makeEraPeriod(for: era) else { return }
             self.store.selectPeriod(period)
             self.render(self.store.snapshot)
+        }
+        view.onOpenArtist = { [weak self] route in
+            self?.openMusicDetail(route)
         }
         pin(view, to: host)
         erasView = view
@@ -527,6 +542,7 @@ extension DashboardWindowController {
             archive.periods.contains(where: { $0.key == key }) ? key : nil
         }
         let view = ReplayView(archive: archive, insights: insights, initialPeriod: initial, sourcePath: store.sourcePath)
+        view.onOpenDetail = { [weak self] route in self?.openMusicDetail(route) }
         view.reduceMotionOverride = AppSettings.shared.replayReduceMotionOverride
         pin(view, to: host)
         replayView = view
@@ -707,14 +723,22 @@ extension DashboardWindowController {
         let store = self.store
         let path = store.sourcePath
         artistsLoadTask = Task { [weak self, weak view] in
-            let result = await MusicDetailIndexCache.shared.load(store: store, beside: path)
-            guard !Task.isCancelled else { return }
-            guard case .loaded(let index) = result else { return }
-            await MainActor.run {
-                guard let self, self.artistsLoadGeneration == generation else { return }
-                self.artistsLoadTask = nil
-                view?.configure(index: index)
+            async let result = MusicDetailIndexCache.shared.load(store: store, beside: path)
+            let preview = await Task.detached(priority: .userInitiated) {
+                MusicArtistBrowseEntry.preview(from: store)
+            }.value
+            guard !Task.isCancelled, self?.artistsLoadGeneration == generation else { return }
+            view?.store.setItems(preview)
+            guard case .loaded(let index) = await result else {
+                guard !Task.isCancelled, self?.artistsLoadGeneration == generation else { return }
+                view?.store.previewOnly = true
+                self?.artistsLoadTask = nil
+                return
             }
+            let entries = await Task.detached(priority: .userInitiated) { index.artistBrowseEntries }.value
+            guard !Task.isCancelled, self?.artistsLoadGeneration == generation else { return }
+            self?.artistsLoadTask = nil
+            view?.configure(index: index, artists: entries)
         }
     }
 

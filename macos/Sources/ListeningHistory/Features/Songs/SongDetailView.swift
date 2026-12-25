@@ -34,7 +34,10 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         }
     }
     var onOpenHistory: ((SongRecord) -> Void)?
-    private let behaviorSection = NSView()
+    let behaviorDisclosure = NSButton(title: "", target: nil, action: nil)
+    private let patternsRow = NSStackView()
+    let behaviorSection = NSView()
+    var onPatternsHeightChange: ((CGFloat) -> Void)?
     private var behaviorHeightConstraint: NSLayoutConstraint?
     private var behaviorLegendText = ""
 
@@ -137,6 +140,23 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         openHistoryButton.setAccessibilityLabel("View all history for selected song")
         openHistoryButton.setAccessibilityHelp("Opens the all-history detail browser for the selected song without changing search, selection or scroll position.")
         headerStack.addArrangedSubview(openHistoryButton)
+        behaviorDisclosure.bezelStyle = .disclosure
+        behaviorDisclosure.setButtonType(.pushOnPushOff)
+        behaviorDisclosure.target = self
+        behaviorDisclosure.action = #selector(togglePatterns)
+        behaviorDisclosure.state = .off
+        behaviorDisclosure.setAccessibilityLabel("Listening patterns")
+        let patternsLabel = NSButton(title: "Listening patterns", target: behaviorDisclosure,
+                                     action: #selector(NSButton.performClick(_:)))
+        patternsLabel.isBordered = false
+        patternsLabel.font = InsightType.system(12, .medium)
+        patternsLabel.setAccessibilityElement(false)
+        patternsRow.spacing = 4
+        patternsRow.addArrangedSubview(behaviorDisclosure)
+        patternsRow.addArrangedSubview(patternsLabel)
+        headerStack.addArrangedSubview(patternsRow)
+        headerStack.addArrangedSubview(behaviorSection)
+        behaviorSection.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
 
         behaviorSummaryLabel.font = InsightType.digits(11.5, .semibold)
         behaviorSummaryLabel.textColor = InsightPalette.graphite
@@ -210,7 +230,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         monthsScroll.documentView = monthsTable
         monthsScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [headerStack, behaviorSection, monthsTitleLabel, tableHeaderRow, monthsScroll, monthsEmptyLabel, placeholderLabel] as [NSView] {
+        for view in [headerStack, monthsTitleLabel, tableHeaderRow, monthsScroll, monthsEmptyLabel, placeholderLabel] as [NSView] {
             addSubview(view)
         }
         monthsTitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -219,13 +239,9 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
             headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
 
-            behaviorSection.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            behaviorSection.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            behaviorSection.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
-
             monthsTitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             monthsTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
-            monthsTitleLabel.topAnchor.constraint(equalTo: behaviorSection.bottomAnchor, constant: 10),
+            monthsTitleLabel.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
 
             tableHeaderRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             tableHeaderRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
@@ -348,7 +364,10 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             openHistoryButton.isHidden = true
             openHistoryButton.isEnabled = false
             openHistoryButton.setAccessibilityLabel("View all history for selected song")
+            patternsRow.isHidden = true
+            behaviorDisclosure.isHidden = true
             behaviorSection.isHidden = true
+            onPatternsHeightChange?(0)
             monthsTitleLabel.isHidden = true
             tableHeaderRow.isHidden = true
             monthsScroll.isHidden = true
@@ -379,7 +398,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         artistLabel.textColor = song.displayArtist == nil ? ExplorerTone.mutedInk : ExplorerTone.secondaryInk
         let duration = FormatSupport.formatDuration(milliseconds: song.totalMilliseconds)
         let monthCount = displayedMonths.count
-        summaryLabel.stringValue = "\(song.totalPlays) plays · \(song.totalSkips) skips · \(duration) · \(monthCount) \(monthCount == 1 ? "month" : "months")"
+        summaryLabel.stringValue = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays") · \(song.totalSkips) \(song.totalSkips == 1 ? "skip" : "skips") · \(duration) · \(monthCount) \(monthCount == 1 ? "month" : "months")"
 
         // Subtle rediscovery highlights derived strictly from recorded monthly rows.
         if let peak = peakEntry, peak.plays > 0 {
@@ -397,7 +416,6 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         highlightsRow.isHidden = peakChip.isHidden && firstHeardChip.isHidden
 
         let hasMonths = !displayedMonths.isEmpty
-        behaviorSection.isHidden = false
         monthsTitleLabel.isHidden = false
         tableHeaderRow.isHidden = !hasMonths
         monthsScroll.isHidden = !hasMonths
@@ -405,8 +423,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         updateBehaviorSection()
         monthsTable.reloadData()
         monthsTable.sizeLastColumnToFit()
-        let behaviorSpeech = behaviorSummaryText.isEmpty ? "" : " \(behaviorSummaryText)."
-        setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).\(behaviorSpeech)")
+        setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).")
 
         if changed, window?.isVisible == true, !Motion.systemReduceMotion {
             Motion.pulse(self, from: 0.74, duration: Motion.micro, curve: .enter, key: "songSwitch")
@@ -419,11 +436,11 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         behaviorArchive = archive
         behaviorLoadState = loadState
         updateBehaviorSection()
-        if let song {
-            let behaviorSpeech = behaviorSummaryText.isEmpty ? "" : " \(behaviorSummaryText)."
-            let artist = song.displayArtist ?? "Artist not listed"
-            setAccessibilityLabel("Song detail for \(song.title) by \(artist): \(summaryLabel.stringValue).\(behaviorSpeech)")
-        }
+    }
+
+    @objc private func togglePatterns() {
+        behaviorSection.isHidden = behaviorDisclosure.state != .on
+        onPatternsHeightChange?(behaviorSection.isHidden ? 0 : behaviorSection.fittingSize.height + headerStack.spacing)
     }
 
     func setBehaviorMode(_ mode: SongBehaviorHeatmapMode) {
@@ -453,6 +470,11 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     }
 
     private func setBehaviorPlaceholder(_ text: String) {
+        patternsRow.isHidden = true
+        behaviorDisclosure.isHidden = true
+        behaviorSection.isHidden = true
+        onPatternsHeightChange?(0)
+        behaviorHeatmap = nil
         behaviorSummaryText = ""
         behaviorSummaryLabel.stringValue = text
         behaviorSummaryLabel.textColor = ExplorerTone.mutedInk
@@ -489,14 +511,11 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             setBehaviorPlaceholder(message)
             return
         }
-        var parts: [String] = [
-            "\(summary.totalPlays) \(summary.totalPlays == 1 ? "play" : "plays")",
-            "\(summary.totalSkips) \(summary.totalSkips == 1 ? "skip" : "skips")"
-        ]
+        patternsRow.isHidden = false
+        behaviorDisclosure.isHidden = false
+        var parts: [String] = []
         if let rate = summary.skipRate, summary.resolvedAttempts > 0 {
             parts.append("\(Int((rate * 100).rounded()))% skip rate")
-        } else if summary.resolvedAttempts == 0 {
-            parts.append("skip rate n/a")
         }
         let repeats = summary.repeatPlays ?? 0
         parts.append("\(repeats) repeat\(repeats == 1 ? "" : "s")")
@@ -509,8 +528,6 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             }
         } else if let natural = summary.naturalEndDayRate, (summary.completionEvidenceDays ?? 0) > 0 {
             parts.append("\(Int((natural * 100).rounded()))% natural-end days")
-        } else {
-            parts.append("completion n/a")
         }
         if summary.confidence == "low" || summary.confidence == "none" {
             parts.append("low sample")
@@ -532,7 +549,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
 
         let heatmap = SongBehaviorHeatmap(song: behavior, through: archive.through)
         behaviorHeatmap = heatmap
-        let hasSkips = (behavior.months ?? []).contains { $0.skips > 0 } || summary.totalSkips > 0
+        let hasSkips = (behavior.months ?? []).contains { $0.skips > 0 }
         behaviorModeControl.isHidden = heatmap == nil
         behaviorHeatmapView.isHidden = heatmap == nil
         if let heatmap {
@@ -547,8 +564,8 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             case .replays: modeName = "replays"
             }
             let truncation = heatmap.truncatedYears ? " · showing most recent \(rows) years" : ""
-            let skipNote = hasSkips ? " · dot marks months with skips" : ""
-            behaviorLegendText = "Each cell = month · number = \(modeName) · dim = no data\(skipNote)\(truncation)"
+            let skipNote = hasSkips && behaviorMode == .plays ? " · Dot = skips" : ""
+            behaviorLegendText = "Monthly \(modeName) · Dim = no data\(skipNote)\(truncation)"
             behaviorCaptionLabel.textColor = ExplorerTone.mutedInk
             behaviorCaptionLabel.stringValue = behaviorLegendText
             behaviorCaptionLabel.toolTip = nil
@@ -560,6 +577,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
             behaviorCaptionLabel.stringValue = behaviorLegendText
             behaviorCaptionLabel.toolTip = nil
         }
+        togglePatterns()
     }
 
     private var lastTableFitWidth: CGFloat = -1

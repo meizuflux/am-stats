@@ -492,6 +492,22 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
         requestRedraw()
     }
 
+    func revealImportedSeries() {
+        guard shouldAnimateTransitions, !series.isEmpty else {
+            settleTransition()
+            requestRedraw()
+            return
+        }
+        activeTransition = MetalBarTransition(
+            keys: series.map(\.key), fromMilliseconds: Array(repeating: 0, count: series.count),
+            toMilliseconds: series.map { Double($0.milliseconds) },
+            fromAverageMilliseconds: 0, toAverageMilliseconds: max(0, dailyAverage) * 60_000,
+            startTime: CACurrentMediaTime(), duration: 0.65, staggerFraction: 0.35
+        )
+        startTransitionLinkIfNeeded()
+        requestRedraw()
+    }
+
     /// Ends any in-flight transition immediately and shows exact destination data.
     func settleTransition() {
         transitionLink?.invalidate()

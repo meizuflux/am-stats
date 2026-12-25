@@ -433,6 +433,7 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(observed.observedMilliseconds, 2_500)
         XCTAssertEqual(observed.observedDayCount, 2)
         XCTAssertEqual(observed.observationDates, [MusicDetailTestSupport.dayISO(0), MusicDetailTestSupport.dayISO(1)])
+        XCTAssertEqual(observed.dailyTime, [MusicDetailTestSupport.dayISO(0): 1500, MusicDetailTestSupport.dayISO(1): 1000])
         XCTAssertEqual(observed.plays.value, 5)
         XCTAssertEqual(observed.plays.state, .complete)
         XCTAssertEqual(observed.albums.map(\.title), ["Greatest Hits"])

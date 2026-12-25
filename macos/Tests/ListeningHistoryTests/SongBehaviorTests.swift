@@ -194,6 +194,33 @@ final class SongBehaviorViewTests: XCTestCase {
     }
 
     @MainActor
+    func testExpandedSixYearPatternsLeaveMonthlyRowsVisible() throws {
+        let raw = try JSONEncoder().encode(behaviorArchive())
+        let extended = String(decoding: raw, as: UTF8.self).replacingOccurrences(of: "2022-01", with: "2019-01")
+        let archive = try XCTUnwrap(SongBehaviorArchive.decode(Data(extended.utf8)))
+        let dir = try tempDir(withBehavior: archive)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let view = EmbeddedSongExplorerHost(archive: songsArchive(), sourcePath: dir.appendingPathComponent("dashboard.json").path)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 708, height: 660))
+        defer { window.close() }
+        view.explorer.selectSong(id: "song-099")
+        let detail = view.explorer.detailView
+        XCTAssertEqual(detail.behaviorHeatmap?.years.count, 6)
+        for width: CGFloat in [708, 1080] {
+            window.setContentSize(NSSize(width: width, height: 660))
+            view.layoutSubtreeIfNeeded()
+            let initialHeight = detail.frame.height
+            detail.behaviorDisclosure.performClick(nil)
+            view.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThanOrEqual(detail.monthsScroll.frame.height, 90)
+            XCTAssertGreaterThan(detail.frame.height, initialHeight)
+            detail.behaviorDisclosure.performClick(nil)
+            view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(detail.frame.height, initialHeight, accuracy: 1)
+        }
+    }
+
+    @MainActor
     func testDetailBehaviorHeatmapSummaryOutliersAndSelection() throws {
         let dir = try tempDir(withBehavior: behaviorArchive())
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -206,14 +233,19 @@ final class SongBehaviorViewTests: XCTestCase {
         XCTAssertNotNil(view.behaviorArchive)
         view.selectSong(id: "song-099")
         XCTAssertEqual(view.detailView.song?.id, "song-099")
-        XCTAssertTrue(view.detailView.behaviorSummaryLabel.stringValue.contains("12 plays"))
+        XCTAssertFalse(view.detailView.behaviorSummaryLabel.stringValue.contains("12 plays"))
+        XCTAssertTrue(view.detailView.behaviorSection.isHidden)
+        XCTAssertFalse(view.detailView.behaviorDisclosure.isHidden)
+        view.detailView.behaviorDisclosure.performClick(nil)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertFalse(view.detailView.behaviorSection.isHidden)
         XCTAssertTrue(view.detailView.behaviorSummaryLabel.stringValue.contains("40% skip rate"))
         XCTAssertTrue(view.detailView.behaviorSummaryLabel.stringValue.contains("85% to end"))
         XCTAssertNotNil(view.detailView.behaviorHeatmap)
         XCTAssertEqual(view.detailView.behaviorHeatmap?.years, [2022, 2023, 2024])
         XCTAssertFalse(view.detailView.behaviorModeControl.isHidden)
-        XCTAssertEqual(view.outliersStrip.buttons.count, 4)
-        XCTAssertFalse(view.outliersStrip.buttons.isEmpty)
+        XCTAssertEqual(view.outliersMenu.itemArray.dropFirst().count, 4)
+        XCTAssertFalse(view.outliersMenu.isHidden)
 
         // Mode switch updates the heatmap and accessibility label.
         view.detailView.behaviorModeControl.setMode(.skips, notify: true)
@@ -223,11 +255,12 @@ final class SongBehaviorViewTests: XCTestCase {
         XCTAssertTrue(view.detailView.behaviorHeatmapView.accessibilityLabel()?.contains("replay") == true)
 
         // Clicking the top replayed outlier selects that song in the detail pane.
-        let replayButton = try XCTUnwrap(view.outliersStrip.buttons.first(where: { $0.songID == "song-002" }))
-        replayButton.performClick(nil)
+        let menu = try XCTUnwrap(view.outliersMenu.menu)
+        let replayIndex = try XCTUnwrap(menu.items.firstIndex { ($0.representedObject as? String) == "song-002" })
+        menu.performActionForItem(at: replayIndex)
         XCTAssertEqual(view.selectedSongID, "song-002")
         XCTAssertEqual(view.detailView.song?.id, "song-002")
-        XCTAssertTrue(view.detailView.behaviorSummaryLabel.stringValue.contains("30 plays"))
+        XCTAssertFalse(view.detailView.behaviorSummaryLabel.stringValue.contains("30 plays"))
         XCTAssertTrue(view.detailView.behaviorSummaryLabel.stringValue.contains("90% to end"))
 
         // Search that hides the outlier is cleared when selecting it by id.
@@ -239,8 +272,8 @@ final class SongBehaviorViewTests: XCTestCase {
         XCTAssertEqual(view.detailView.song?.id, "song-099")
         XCTAssertFalse(view.hasAmbiguousLayout)
         XCTAssertFalse(view.detailView.hasAmbiguousLayout)
-        XCTAssertGreaterThan(view.outliersStrip.frame.height, 30)
-        XCTAssertGreaterThan(view.outliersStrip.frame.width, 400)
+        XCTAssertGreaterThan(view.outliersMenu.frame.height, 0)
+        XCTAssertFalse(view.outliersMenu.isHiddenOrHasHiddenAncestor)
         let months = view.detailView.monthsTable.frame
         XCTAssertLessThanOrEqual(months.maxX, view.detailView.monthsScroll.contentSize.width + 0.5)
     }
@@ -257,8 +290,8 @@ final class SongBehaviorViewTests: XCTestCase {
         XCTAssertNil(missing.behaviorArchive)
         if case .missing = missing.behaviorLoadState {} else { XCTFail("Expected missing") }
         XCTAssertTrue(missing.detailView.behaviorSummaryLabel.stringValue.contains("just song-behavior"))
-        XCTAssertTrue(missing.outliersStrip.buttons.isEmpty)
-        XCTAssertTrue(missing.outliersStrip.subviews.contains { ($0 as? NSTextField)?.stringValue.contains("No behavior data yet") == true })
+        XCTAssertTrue(missing.detailView.behaviorDisclosure.isHidden)
+        XCTAssertTrue(missing.outliersMenu.isHidden)
 
         // Corrupt sibling: distinct invalid state.
         let corruptDir = try tempDir(rawBehavior: "{not json")
@@ -270,7 +303,7 @@ final class SongBehaviorViewTests: XCTestCase {
         XCTAssertNil(corrupt.behaviorArchive)
         if case .invalid = corrupt.behaviorLoadState {} else { XCTFail("Expected invalid") }
         XCTAssertTrue(corrupt.detailView.behaviorSummaryLabel.stringValue.contains("could not be read"))
-        XCTAssertTrue(corrupt.outliersStrip.subviews.contains { ($0 as? NSTextField)?.stringValue.contains("could not be read") == true })
+        XCTAssertTrue(corrupt.outliersMenu.isHidden)
 
         // Loaded sibling without an entry for the selected song: honest uncovered state.
         let archive = behaviorArchive()
@@ -285,7 +318,7 @@ final class SongBehaviorViewTests: XCTestCase {
         XCTAssertNotNil(view.behaviorArchive)
         XCTAssertTrue(view.detailView.behaviorSummaryLabel.stringValue.contains("Not covered"))
         XCTAssertNil(view.detailView.behaviorHeatmap)
-        XCTAssertTrue(view.outliersStrip.buttons.isEmpty)
+        XCTAssertTrue(view.outliersMenu.isHidden)
     }
 
     @MainActor

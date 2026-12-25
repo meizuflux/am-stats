@@ -352,3 +352,75 @@ fragment float4 ribbonFragment(RibbonVarying in [[stage_in]]) {
     alpha = min(alpha, 1.0);
     return float4(rgb * alpha, alpha);
 }
+
+struct ContourPoint {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex ContourPoint contourVertex(uint id [[vertex_id]]) {
+    float2 uv = float2((id << 1) & 2, id & 2);
+    return { float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv };
+}
+
+fragment float4 contourFragment(ContourPoint in [[stage_in]],
+                                constant float *samples [[buffer(0)]],
+                                constant float4 *ramp [[buffer(1)]]) {
+    // Samples sit at hour/month centers. Midnight wraps, January and December clamp.
+    float2 p = in.uv * float2(24, 12) - 0.5;
+    int2 cell = int2(floor(p));
+    int x = (cell.x + 24) % 24, next = (x + 1) % 24;
+    int a = clamp(cell.y, 0, 11) * 24, b = clamp(cell.y + 1, 0, 11) * 24;
+    float2 f = fract(p);
+    float value = mix(mix(samples[a+x], samples[a+next], f.x),
+                      mix(samples[b+x], samples[b+next], f.x), f.y);
+    float t = sqrt(saturate(value));
+    float3 ink = ramp[0].rgb;
+    for (int i = 1; i < 5; ++i) {
+        ink = mix(ink, ramp[i].rgb, saturate((t-ramp[i-1].w)/(ramp[i].w-ramp[i-1].w)));
+    }
+    // Isolines at each tenth of peak duration, with screen-space antialiasing.
+    float level = value * 10;
+    float nearest = round(level);
+    float width = max(fwidth(level), 0.0001);
+    float line = 1 - smoothstep(0.25, 1.35, abs(level-nearest)/width);
+    if (nearest > 0 && nearest < 10) ink = mix(ink, float3(1), line * 0.40);
+    return float4(ink, 1);
+}
+
+// A decorative field of particles, independent of any listening measurements.
+// As pipeline stages finish, strands settle into twelve evenly spaced columns.
+struct ImportDot {
+    float4 position [[position]];
+    float2 local;
+    float4 ink;
+};
+
+vertex ImportDot importVertex(uint v [[vertex_id]], uint id [[instance_id]],
+                              constant float4 &frame [[buffer(0)]]) {
+    float2 corner = float2(v & 1, v >> 1) * 2 - 1;
+    float t = frame.z, phase = frame.w;
+    float n = float(id);
+    float seed = fract(sin(n * 13.71 + 0.31) * 4375.31);
+    float lane = float(id % 12);
+    float x = fract(n * 0.618034 + t * (0.024 + 0.012 * seed));
+    float envelope = sin(M_PI_F * x);
+    float wave = sin(10.0 * x - t + lane * 0.19) * 0.23
+               + cos(17.0 * x + t * 0.7) * 0.07;
+    float y = 0.5 + envelope * (wave + (seed - 0.5) * 0.29);
+    float2 column = float2((lane + 0.5) / 12.0 + (seed - 0.5) * 0.036,
+                           0.18 + 0.64 * fract(n * 0.137));
+    float gather = smoothstep(seed * 0.55, 1.0, phase);
+    float2 center = mix(float2(x, y), column, gather);
+    float radius = 0.85 + seed * seed * 1.8;
+    float2 pos = (center * 2 - 1) + corner * radius * 2 / frame.xy;
+    float3 rgb = mix(float3(0.43, 0.32, 0.96), float3(0.79, 0.75, 1), seed);
+    if (id % 23 == 0) rgb = float3(1, 0.71, 0.43);
+    float opacity = (0.24 + seed * 0.68) * smoothstep(0.0, 0.12, min(center.x, 1-center.x));
+    return {float4(pos, 0, 1), corner, float4(rgb, opacity)};
+}
+
+fragment float4 importFragment(ImportDot in [[stage_in]]) {
+    float alpha = in.ink.a * (1 - smoothstep(0.45, 1.0, length(in.local)));
+    return float4(in.ink.rgb * alpha, alpha);
+}

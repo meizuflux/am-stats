@@ -64,6 +64,8 @@ final class MetalChartEngine {
     let rectPipeline: MTLRenderPipelineState
     let barPipeline: MTLRenderPipelineState
     let donutPipeline: MTLRenderPipelineState
+    let importPipeline: MTLRenderPipelineState?
+    let contourPipeline: MTLRenderPipelineState?
     let ribbonPipeline: MTLRenderPipelineState
 
     private init?() {
@@ -114,6 +116,18 @@ final class MetalChartEngine {
             return nil
         }
 
+        if let vertex = library.makeFunction(name: "importVertex"),
+           let fragment = library.makeFunction(name: "importFragment") {
+            importPipeline = makePremultipliedPipeline(vertex: vertex, fragment: fragment, label: "ImportFlow")
+        } else {
+            importPipeline = nil
+        }
+        if let vertex = library.makeFunction(name: "contourVertex"),
+           let fragment = library.makeFunction(name: "contourFragment") {
+            contourPipeline = makePremultipliedPipeline(vertex: vertex, fragment: fragment, label: "ListeningContours")
+        } else {
+            contourPipeline = nil
+        }
         self.device = device
         self.commandQueue = queue
         self.librarySourceKind = sourceKind

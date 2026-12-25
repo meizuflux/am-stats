@@ -178,15 +178,15 @@ final class UtilityControlTests: XCTestCase {
         let menuItem = NSMenuItem(title: "Reset View", action: nil, keyEquivalent: "0")
         controller.resetMenuItem = menuItem
 
-        // Default state: Reset is visible but disabled/inactive.
-        XCTAssertFalse(reset.isHidden)
+        // Default state: Reset is hidden and disabled/inactive.
+        XCTAssertTrue(reset.isHidden)
         XCTAssertFalse(reset.isEnabled)
         XCTAssertFalse(reset.activeStyle)
         XCTAssertFalse(menuItem.isEnabled)
         XCTAssertTrue(reset.toolTip?.contains("Already at default") == true)
         XCTAssertEqual(reset.accessibilityValue() as? String, "Unavailable")
 
-        // Range change enables Reset and updates the menu item.
+        // Range change shows and enables Reset and updates the menu item.
         controller.setRange(.days90)
         content.layoutSubtreeIfNeeded()
         XCTAssertFalse(reset.isHidden)
@@ -195,36 +195,40 @@ final class UtilityControlTests: XCTestCase {
         XCTAssertTrue(menuItem.isEnabled)
         XCTAssertEqual(reset.accessibilityValue() as? String, "Available")
 
-        // Reset returns to 30D/all artists and disables again without hiding.
+        // Reset returns to 30D/all artists and hides again.
         controller.resetView()
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.store.selectedRange, .days30)
-        XCTAssertFalse(reset.isHidden)
+        XCTAssertTrue(reset.isHidden)
         XCTAssertFalse(reset.isEnabled)
         XCTAssertFalse(menuItem.isEnabled)
 
-        // Day selection alone is resettable while keeping Reset fixed in place.
-        let beforeFrame = reset.frame
+        // Day selection alone is resettable and shows Reset at its expected position.
         XCTAssertTrue(controller.selectDay("2024-03-15"))
+        content.layoutSubtreeIfNeeded()
+        XCTAssertFalse(reset.isHidden)
         XCTAssertTrue(reset.isEnabled)
         XCTAssertTrue(menuItem.isEnabled)
         controller.resetView()
         content.layoutSubtreeIfNeeded()
         XCTAssertNil(controller.selectedDayISO)
+        XCTAssertTrue(reset.isHidden)
         XCTAssertFalse(reset.isEnabled)
-        XCTAssertEqual(reset.frame, beforeFrame)
 
         // Artist filter alone is resettable.
         let artist = try XCTUnwrap(controller.store.snapshot.rankedArtists.first)
         controller.toggleArtist(index: artist.index)
+        XCTAssertFalse(reset.isHidden)
         XCTAssertTrue(reset.isEnabled)
         controller.resetView()
         XCTAssertNil(controller.store.selectedArtistIndex)
+        XCTAssertTrue(reset.isHidden)
         XCTAssertFalse(reset.isEnabled)
 
         // Custom range is resettable and clears the custom day count.
         controller.setCustomRange(days: 14)
         XCTAssertEqual(controller.store.selectedRange, .custom)
+        XCTAssertFalse(reset.isHidden)
         XCTAssertTrue(reset.isEnabled)
         controller.resetView()
         XCTAssertEqual(controller.store.selectedRange, .days30)
@@ -628,7 +632,7 @@ final class UtilityControlTests: XCTestCase {
         let reset = resetButton(in: content)
         let artist = nav.artist
 
-        for control in [range as NSView, reset as NSView, artist as NSView] {
+        for control in [range as NSView, artist as NSView] {
             let point = control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: content)
             let hit = content.hitTest(point)
             XCTAssertTrue(
@@ -637,9 +641,11 @@ final class UtilityControlTests: XCTestCase {
             )
         }
 
-        // The Reset click target resolves and performs reset end-to-end.
+        // The Reset click target appears when active, resolves, and performs reset end-to-end.
+        XCTAssertTrue(reset.isHidden)
         controller.setRange(.days90)
         content.layoutSubtreeIfNeeded()
+        XCTAssertFalse(reset.isHidden)
         let resetPoint = reset.convert(NSPoint(x: reset.bounds.midX, y: reset.bounds.midY), to: content)
         let hitReset = try XCTUnwrap(content.hitTest(resetPoint))
         XCTAssertTrue(hitReset === reset || hitReset.isDescendant(of: reset))
@@ -816,22 +822,24 @@ final class UtilityControlTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(artistFrame.minY, 0)
             XCTAssertLessThanOrEqual(artistFrame.maxY, utilityBar.bounds.height + 0.5)
             XCTAssertLessThanOrEqual(rangeFrame.maxX, utilityBar.bounds.width + 0.5)
-            XCTAssertLessThanOrEqual(resetFrame.maxX, utilityBar.bounds.width + 0.5)
-            XCTAssertFalse(reset.isHidden)
-            XCTAssertGreaterThanOrEqual(resetFrame.minY, 0)
-            XCTAssertLessThanOrEqual(resetFrame.maxY, utilityBar.bounds.height + 0.5)
+            XCTAssertTrue(reset.isHidden)
             XCTAssertEqual(artistFrame.width, 170, accuracy: 0.5)
             XCTAssertEqual(artistFrame.height, 30, accuracy: 0.5)
             XCTAssertEqual(rangeFrame.height, UtilityRangeControl.controlHeight, accuracy: 0.5)
             XCTAssertEqual(rangeFrame.width, 186, accuracy: 0.5)
             XCTAssertLessThanOrEqual(artistFrame.maxX, rangeFrame.minX - 8)
 
-            // Filtered state keeps the chip and controls inside the bar.
+            // Filtered state keeps the chip and controls inside the bar, and reveals Reset.
             if let first = controller.store.snapshot.rankedArtists.first {
                 controller.toggleArtist(index: first.index)
                 content.layoutSubtreeIfNeeded()
                 let filteredRangeFrame = range.convert(range.bounds, to: utilityBar)
                 let filteredArtistFrame = nav.artist.convert(nav.artist.bounds, to: utilityBar)
+                let activeResetFrame = reset.convert(reset.bounds, to: utilityBar)
+                XCTAssertFalse(reset.isHidden)
+                XCTAssertLessThanOrEqual(activeResetFrame.maxX, utilityBar.bounds.width + 0.5)
+                XCTAssertGreaterThanOrEqual(activeResetFrame.minY, 0)
+                XCTAssertLessThanOrEqual(activeResetFrame.maxY, utilityBar.bounds.height + 0.5)
                 XCTAssertLessThanOrEqual(filteredArtistFrame.maxX, utilityBar.bounds.width + 0.5)
                 XCTAssertLessThanOrEqual(filteredRangeFrame.maxX, utilityBar.bounds.width + 0.5)
                 XCTAssertGreaterThanOrEqual(filteredArtistFrame.minX, 0)

@@ -2,22 +2,22 @@ import AppKit
 
 /// Dedicated top-level destination hosting the all-song explorer.
 final class SongsView: NSView {
-    let scrollView = NSScrollView()
+    var scrollView: NSScrollView { explorer.listScroll }
     let document = FlippedView()
     let titleLabel = NSTextField(labelWithString: "Songs")
-    let subtitleLabel = NSTextField(labelWithString: "Search every song and see month-by-month plays, skips and listening patterns.")
+    private let metadataDot = NSTextField(labelWithString: "·")
     let explorer: SongExplorerView
     var onOpenSongDetail: ((MusicRoute, MusicOriginState) -> Void)?
 
     init(archive: SongsArchive?, sourcePath: String?) {
-        explorer = SongExplorerView(archive: archive, sourcePath: sourcePath)
+        explorer = SongExplorerView(archive: archive, sourcePath: sourcePath, browser: true)
         super.init(frame: .zero)
         buildContent()
         configureHistoryAction()
     }
 
     init(prepared: SongExplorerPreparedData?, sourcePath: String?, loadAsync: Bool = false) {
-        explorer = SongExplorerView(prepared: prepared, sourcePath: sourcePath, loadAsync: loadAsync)
+        explorer = SongExplorerView(prepared: prepared, sourcePath: sourcePath, loadAsync: loadAsync, browser: true)
         super.init(frame: .zero)
         buildContent()
         configureHistoryAction()
@@ -45,13 +45,25 @@ final class SongsView: NSView {
         explorer.onOpenSongHistory = { [weak self] song in
             self?.openSelectedSongHistory(song)
         }
+        explorer.onMetadataChanged = { [weak self] in
+            self?.syncMetadataVisibility()
+        }
+        syncMetadataVisibility()
+    }
+
+    private func syncMetadataVisibility() {
+        let hasCount = !explorer.countLabel.stringValue.isEmpty
+        let hasSource = !explorer.sourceLabel.stringValue.isEmpty
+        explorer.countLabel.isHidden = !hasCount
+        explorer.sourceLabel.isHidden = !hasSource
+        metadataDot.isHidden = !(hasCount && hasSource)
     }
 
     /// Opens the selected SongRecord's all-history route, recording the Songs
     /// destination's selection, query, sort and scroll as the Back origin.
     func openSelectedSongHistory(_ song: SongRecord? = nil) {
         guard let selectedID = explorer.selectedSongID,
-              let record = song ?? explorer.detailView.song,
+              let record = song ?? explorer.displayedSongs.first(where: { $0.id == selectedID }),
               record.id == selectedID else { return }
         let origin = MusicOriginState(
             section: .songs,
@@ -68,72 +80,48 @@ final class SongsView: NSView {
         setLayerBackground(InsightPalette.ivory)
         setAccessibilityLabel("Songs")
 
-        scrollView.hasHorizontalScroller = false
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.horizontalScrollElasticity = .none
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(scrollView)
-
         document.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.documentView = document
-
+        addSubview(document)
         titleLabel.font = InsightType.system(28, .bold)
         titleLabel.textColor = InsightPalette.graphite
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        subtitleLabel.font = InsightType.system(13, .regular)
-        subtitleLabel.textColor = InsightPalette.secondary
-        subtitleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        explorer.countLabel.font = InsightType.system(12, .medium)
+        explorer.countLabel.textColor = ExplorerTone.secondaryInk
+        explorer.countLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let headerStack = NSStackView(views: [titleLabel, subtitleLabel])
-        headerStack.orientation = .vertical
-        headerStack.alignment = .leading
-        headerStack.spacing = 4
-        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        metadataDot.font = InsightType.system(12, .medium)
+        metadataDot.textColor = ExplorerTone.mutedInk
+        metadataDot.setContentHuggingPriority(.required, for: .horizontal)
 
-        let contentStack = NSStackView(views: [headerStack, explorer])
-        contentStack.orientation = .vertical
-        contentStack.alignment = .leading
-        contentStack.spacing = 16
-        contentStack.setContentHuggingPriority(.required, for: .vertical)
-        explorer.setContentHuggingPriority(.required, for: .vertical)
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(contentStack)
+        explorer.sourceLabel.font = InsightType.system(12, .regular)
+        explorer.sourceLabel.textColor = ExplorerTone.mutedInk
+        explorer.sourceLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        explorer.sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        for view in [titleLabel, explorer.countLabel, metadataDot, explorer.sourceLabel, explorer] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            document.addSubview(view)
+        }
         NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            document.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
-            document.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
-            document.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
-            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-            document.heightAnchor.constraint(greaterThanOrEqualTo: scrollView.contentView.heightAnchor),
-
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
-            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -28),
-            contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
-            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
-            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
-            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1080),
-
-            headerStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            explorer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            titleLabel.widthAnchor.constraint(lessThanOrEqualTo: headerStack.widthAnchor),
-            subtitleLabel.widthAnchor.constraint(lessThanOrEqualTo: headerStack.widthAnchor)
+            document.leadingAnchor.constraint(equalTo: leadingAnchor),
+            document.trailingAnchor.constraint(equalTo: trailingAnchor),
+            document.topAnchor.constraint(equalTo: topAnchor),
+            document.bottomAnchor.constraint(equalTo: bottomAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 28),
+            titleLabel.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 18),
+            explorer.countLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 12),
+            explorer.countLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
+            metadataDot.leadingAnchor.constraint(equalTo: explorer.countLabel.trailingAnchor, constant: 6),
+            metadataDot.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
+            explorer.sourceLabel.leadingAnchor.constraint(equalTo: metadataDot.trailingAnchor, constant: 6),
+            explorer.sourceLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
+            explorer.sourceLabel.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -28),
+            explorer.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            explorer.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -28),
+            explorer.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 14),
+            explorer.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -12)
         ])
-        let fill = contentStack.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -56)
-        fill.priority = .defaultHigh
-        fill.isActive = true
-        let docFill = document.heightAnchor.constraint(equalTo: scrollView.contentView.heightAnchor)
-        docFill.priority = .init(200)
-        docFill.isActive = true
     }
 }

@@ -202,7 +202,7 @@ final class UX3FixesTests: XCTestCase {
     }
 
     func testSongExplorerCompactSelectionRevealsDetailAt900PaneWidth() throws {
-        let view = SongsView(archive: longSongArchive(), sourcePath: "/tmp/dashboard.json")
+        let view = EmbeddedSongExplorerHost(archive: longSongArchive(), sourcePath: "/tmp/dashboard.json")
         let window = hostWindow(view, size: NSSize(width: 708, height: 660))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
@@ -215,7 +215,9 @@ final class UX3FixesTests: XCTestCase {
 
         XCTAssertTrue(explorer.bodyView.isCompact)
         XCTAssertEqual(explorer.displayedSongs.count, 3)
-        XCTAssertGreaterThan(view.document.frame.height - view.scrollView.contentView.bounds.height, 200)
+        let initialDetail = explorer.detailView.convert(explorer.detailView.bounds, to: view.document)
+        XCTAssertGreaterThan(initialDetail.maxY, view.scrollView.documentVisibleRect.maxY,
+                             "This fixture must require scrolling to reveal the detail card")
 
         let before = view.scrollView.documentVisibleRect
         let row = 1
@@ -243,7 +245,7 @@ final class UX3FixesTests: XCTestCase {
     }
 
     func testSongExplorerWideSplitLayoutKeepsSelectionUnscrolled() throws {
-        let view = SongsView(archive: longSongArchive(), sourcePath: "/tmp/dashboard.json")
+        let view = EmbeddedSongExplorerHost(archive: longSongArchive(), sourcePath: "/tmp/dashboard.json")
         let window = hostWindow(view, size: NSSize(width: 1140, height: 854))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
@@ -266,9 +268,9 @@ final class UX3FixesTests: XCTestCase {
         XCTAssertGreaterThan(detailRect.minX, listRect.maxX)
     }
 
-    // MARK: L1 - Library Imported caption
+    // MARK: L1 - Library summary
 
-    func testLibraryImportedTileCaptionFitsAtDefault1140() throws {
+    func testLibrarySummaryPreservesImportsAndFitsAtDefault1140() throws {
         _ = NSApplication.shared
         let dir = try LibraryInsightsTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -282,12 +284,8 @@ final class UX3FixesTests: XCTestCase {
         let summary = try XCTUnwrap(view.insights?.summary)
         XCTAssertEqual(summary.importedTracks, 320)
         XCTAssertEqual(LibraryInsightsPresentation.formatInteger(summary.importedTracks), "320")
-        let innerWidth = CGFloat(min(1140 - 56, 1000) - 40)
-        XCTAssertEqual(LibraryMetricGrid.columnCount(for: innerWidth), 6)
-        let tileWidth = (innerWidth - 5 * 10) / 6 - 22
-        let captionWidth = ("From imports" as NSString).size(withAttributes: [.font: InsightType.system(10.5, .regular)]).width
-        XCTAssertLessThanOrEqual(captionWidth, tileWidth + 0.5,
-                                 "Imported tile caption must not truncate at 1140")
+        XCTAssertEqual(view.document.frame.width, view.scrollView.contentView.bounds.width, accuracy: 1)
+        XCTAssertFalse(view.scrollView.hasHorizontalScroller)
     }
 
     // MARK: L2 - Selection/hover bands read as non-data
@@ -353,11 +351,9 @@ final class UX3FixesTests: XCTestCase {
         let window = hostWindow(view, size: NSSize(width: 900, height: 660))
         defer { window.close() }
         view.setKindFilter("genre_concentration")
-        let texts = allSubviews(view).compactMap { $0 as? NSTextField }.map(\.stringValue)
-        XCTAssertTrue(texts.contains("1 of 2 genre concentration signals for Mar 2024"), "\(texts)")
+        XCTAssertEqual(view.cardsStack.accessibilityLabel(), "1 of 2 genre concentration signals for Mar 2024")
         view.setKindFilter(nil)
-        let textsAll = allSubviews(view).compactMap { $0 as? NSTextField }.map(\.stringValue)
-        XCTAssertTrue(textsAll.contains("2 signals for Mar 2024"), "\(textsAll)")
+        XCTAssertEqual(view.cardsStack.accessibilityLabel(), "1 signal for Mar 2024")
     }
 
     // MARK: L4 - Import failed/cancelled recovery paths

@@ -1,5 +1,6 @@
 import AppKit
 import Charts
+import Metal
 import SwiftUI
 
 // MARK: - Archive (analysis/topography.py, schemaVersion 1)
@@ -218,11 +219,53 @@ enum TopographyRenderMode: Hashable {
 
 // MARK: - Listening Topography plot
 
+func topographyCellCenter(month: Int, hour: Int, in plot: CGRect) -> CGPoint {
+    CGPoint(x: plot.minX + (CGFloat(hour) + 0.5) * plot.width / 24,
+            y: plot.minY + (CGFloat(month) + 0.5) * plot.height / 12)
+}
+
+// One offscreen pass per selected grid. Resizing reuses the image, and the
+// discrete grid remains available while rendering or on systems without Metal.
+@MainActor
+enum ListeningContours {
+    static func render(_ grid: [[Int64]], completion: @escaping @MainActor @Sendable (CGImage?) -> Void) {
+        guard grid.count == 12, grid.allSatisfy({ $0.count == 24 }),
+              let engine = MetalChartEngine.shared, let pipeline = engine.contourPipeline,
+              let command = engine.commandQueue.makeCommandBuffer() else { return completion(nil) }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: 1440, height: 576, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = .renderTarget
+        guard let texture = engine.device.makeTexture(descriptor: descriptor) else { return completion(nil) }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return completion(nil) }
+        let values = grid.flatMap { $0 }
+        let peak = Float(max(1, values.max() ?? 0))
+        let samples = values.map { Float(max(0, $0)) / peak }
+        let ramp = TopographyStyle.rampStops.map { Theme.simdColor($0.1, alpha: Float($0.0)) }
+        encoder.setRenderPipelineState(pipeline)
+        samples.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+        ramp.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        command.addCompletedHandler { buffer in
+            let image = buffer.status == .completed ? MetalCaptureHelper.cgImage(from: texture) : nil
+            Task { @MainActor in completion(image) }
+        }
+        command.commit()
+    }
+}
+
 @MainActor
 private final class TopographyPlotView: NSView {
+    private var contours: NSImage?
+    private var requestedGrid: [[Int64]]?
     var monthHour: [[Int64]] = []
     var peakMonth = 0, peakHour = 0
-    var mode: TopographyRenderMode = .surface3D
+    var mode: TopographyRenderMode = .heatContours
     var hasData = false
 
     override var isFlipped: Bool { true }
@@ -257,6 +300,16 @@ private final class TopographyPlotView: NSView {
         let cellW = plot.width / 24, cellH = plot.height / 12
         let gap = max(1, min(cellW, cellH) * 0.10), radius = min(cellW, cellH) * 0.22
 
+        if requestedGrid != monthHour {
+            contours = nil
+            requestedGrid = monthHour
+            ListeningContours.render(monthHour) { [weak self, grid = monthHour] image in
+                guard let self, requestedGrid == grid, let image else { return }
+                contours = NSImage(cgImage: image, size: .zero)
+                needsDisplay = true
+            }
+        }
+        contours?.draw(in: plot, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
         for month in 0..<12 {
             let highlighted = month == peakMonth
             drawTopoTextRightAligned(
@@ -265,6 +318,7 @@ private final class TopographyPlotView: NSView {
                 font: InsightType.system(9.5, highlighted ? .semibold : .regular),
                 color: highlighted ? TopographyStyle.amber : TopographyStyle.tertiary
             )
+            guard contours == nil else { continue }
             for hour in 0..<24 {
                 let value = monthHour[month][hour]
                 let rect = CGRect(
@@ -293,7 +347,7 @@ private final class TopographyPlotView: NSView {
             (label as NSString).draw(at: NSPoint(x: drawX, y: plot.maxY + 6), withAttributes: attrs)
         }
 
-        let peakCenter = CGPoint(x: plot.minX + (CGFloat(peakMonth) + 0.5) * cellW, y: plot.minY + (CGFloat(peakHour) + 0.5) * cellH)
+        let peakCenter = topographyCellCenter(month: peakMonth, hour: peakHour, in: plot)
         drawTopographyCalloutPin(at: peakCenter, label: "Peak · \(topographyMonths[min(max(peakMonth, 0), 11)]) · \(topographyClockHour(peakHour))", in: bounds)
     }
 
@@ -548,7 +602,7 @@ private final class WeeklyRhythmPlotView: NSView {
 
 @MainActor
 final class TopographyStore: ObservableObject {
-    @Published var renderMode: TopographyRenderMode = .surface3D {
+    @Published var renderMode: TopographyRenderMode = .heatContours {
         didSet { if oldValue != renderMode { notifyAccessibility() } }
     }
     @Published var selectedYear: String? {
@@ -734,14 +788,14 @@ private struct ListeningTopographyCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("LISTENING TOPOGRAPHY & SEASONAL RHYTHM")
-                    .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.secondary))
+                Text("Listening by month and hour")
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.ink))
                     .lineLimit(1).truncationMode(.tail)
                     .accessibilityLabel("Listening topography and seasonal rhythm")
                 Spacer(minLength: 8)
                 Picker("Render mode", selection: $store.renderMode) {
-                    Text("3D Surface").tag(TopographyRenderMode.surface3D)
-                    Text("Heat Contours").tag(TopographyRenderMode.heatContours)
+                    Text("Terrain").tag(TopographyRenderMode.surface3D)
+                    Text("Contours").tag(TopographyRenderMode.heatContours)
                 }
                 .pickerStyle(.segmented).labelsHidden().controlSize(.small)
                 .font(.system(size: 11, weight: .medium)).fixedSize()
@@ -763,6 +817,10 @@ private struct ListeningTopographyCard: View {
                     accessibilityLabel: store.accessibilityDescription
                 )
                 .frame(maxWidth: .infinity).frame(height: 316)
+                if store.renderMode == .heatContours {
+                    Text("Brighter areas mean more listening time. Contour lines mark 10% steps up to the selected peak.")
+                        .font(.caption).foregroundStyle(Color(nsColor: TopographyStyle.secondary))
+                }
             } else {
                 TopographyEmptyState(
                     title: "No listening topography yet",
@@ -786,8 +844,8 @@ private struct WeeklyRhythmCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("WEEKLY LISTENING RHYTHM")
-                    .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.secondary))
+                Text("Weekly rhythm")
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.ink))
                     .lineLimit(1).truncationMode(.tail)
                     .accessibilityLabel("Weekly listening rhythm")
                 Spacer(minLength: 8)
@@ -852,8 +910,8 @@ private struct ListeningEnvironmentCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Text("LISTENING ENVIRONMENT")
-                    .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.secondary))
+                Text("Listening environment")
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(nsColor: TopographyStyle.ink))
                     .lineLimit(1).truncationMode(.tail)
                     .accessibilityLabel("Listening environment")
                 Spacer(minLength: 8)

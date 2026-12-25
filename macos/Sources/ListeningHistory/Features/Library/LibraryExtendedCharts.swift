@@ -41,11 +41,81 @@ func libraryYearTicks(_ months: [String]) -> [Int] {
         }
     }
 }
-@AxisContentBuilder func libraryValueYAxis(_ format: @escaping (Double) -> String) -> some AxisContent {
-    AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
+func libraryMonthID(_ iso: String) -> Int? {
+    let parts = iso.split(separator: "-")
+    guard parts.count == 2, parts[0].count == 4,
+          let year = Int(parts[0]), let month = Int(parts[1]),
+          (1...12).contains(month) else { return nil }
+    return year * 12 + month - 1
+}
+func libraryMonthISO(fromID id: Int) -> String {
+    String(format: "%04d-%02d", id / 12, id % 12 + 1)
+}
+func libraryIntegerTicks(maxValue: Int) -> [Double] {
+    let cap = max(1, maxValue)
+    if cap <= 4 {
+        return (0...cap).map(Double.init)
+    }
+    let rawStep = Double(cap) / 4.0
+    let magnitude = pow(10.0, floor(log10(rawStep)))
+    let normalized = rawStep / magnitude
+    let multiplier: Double
+    if normalized <= 1 { multiplier = 1 }
+    else if normalized <= 2 { multiplier = 2 }
+    else if normalized <= 5 { multiplier = 5 }
+    else { multiplier = 10 }
+    let step = max(1, Int((multiplier * magnitude).rounded()))
+    var ticks: [Int] = Array(stride(from: 0, through: cap, by: step))
+    if ticks.last ?? 0 < cap { ticks.append(cap) }
+    return ticks.map(Double.init)
+}
+@AxisContentBuilder func libraryMonthOrYearXAxis(minID: Int, maxID: Int) -> some AxisContent {
+    let span = max(0, maxID - minID)
+    if span <= 14 {
+        let step = span <= 5 ? 1 : (span <= 10 ? 2 : 3)
+        let ticks = Array(stride(from: minID, through: maxID, by: step))
+        AxisMarks(values: ticks.map(Double.init)) { value in
+            AxisValueLabel {
+                if let v = value.as(Double.self) {
+                    Text(libraryShortMonth(libraryMonthISO(fromID: Int(v.rounded()))))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                }
+            }
+        }
+    } else {
+        let startYear = minID / 12
+        let endYear = maxID / 12
+        let rawStep = max(1, Int(ceil(Double(max(1, endYear - startYear)) / 6.0)))
+        let years = Array(stride(from: startYear, through: endYear, by: rawStep))
+        let ticks = years.compactMap { year -> Double? in
+            let id = year * 12
+            if id < minID { return year == startYear ? Double(minID) : nil }
+            return id <= maxID ? Double(id) : nil
+        }
+        AxisMarks(values: ticks) { value in
+            AxisValueLabel {
+                if let v = value.as(Double.self) {
+                    let id = Int(v.rounded())
+                    Text(String(id / 12))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                }
+            }
+        }
+    }
+}
+@AxisContentBuilder func libraryIntegerCountYAxis(maxValue: Int) -> some AxisContent {
+    let ticks = libraryIntegerTicks(maxValue: maxValue)
+    AxisMarks(position: .leading, values: ticks) { value in
         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75)).foregroundStyle(Color(nsColor: Theme.hairline).opacity(0.6))
         AxisValueLabel {
-            if let v = value.as(Double.self) { Text(format(v)).font(.system(size: 10).monospacedDigit()).foregroundStyle(Color(nsColor: Theme.textTertiary)) }
+            if let v = value.as(Double.self) {
+                let n = Int(v.rounded())
+                Text(n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)")
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(Color(nsColor: Theme.textTertiary))
+            }
         }
     }
 }
@@ -85,77 +155,97 @@ struct StatRow: View {
     }
 }
 struct GrowthChurnChart: View {
+    struct Entry: Identifiable {
+        let id: Int
+        let point: LibraryExtendedInsights.Growth.MonthPoint
+    }
     let points: [LibraryExtendedInsights.Growth.MonthPoint]
-    @State private var hovered: Int?
-    private var maxCum: Double { Double(max(points.map(\.cumulativeTracks).max() ?? 1, 1)) }
-    private var maxDelta: Double { Double(max(points.map { max($0.added, $0.purged) }.max() ?? 1, 1)) }
-    private var months: [String] { points.map(\.month) }
-    private var accent: Color { LibraryChartPalette.swiftColor(at: 0) }
+    @State private var hoveredID: Int?
+    private var entries: [Entry] {
+        var result: [Entry] = []
+        for point in points.sorted(by: { $0.month < $1.month }) {
+            guard let id = libraryMonthID(point.month) else { continue }
+            if result.last?.id != id {
+                result.append(Entry(id: id, point: point))
+            }
+        }
+        return result
+    }
+    private var accent: Color { Color(nsColor: InsightPalette.violet) }
     var body: some View {
-        let base = maxCum * 0.16, up = maxCum * 0.24, down = maxCum * 0.14
+        let data = entries
+        let maxCount = max(data.map(\.point.cumulativeTracks).max() ?? 1, 1)
+        let minID = data.first?.id ?? 0
+        let maxID = data.last?.id ?? 1
+        let selected = data.first(where: { $0.id == hoveredID }) ?? data.last
         VStack(alignment: .leading, spacing: 6) {
-            Text(readout).font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(Color(nsColor: hovered == nil ? Theme.textTertiary : Theme.textSecondary)).lineLimit(1).frame(height: 15, alignment: .leading)
-            if points.isEmpty {
+            Text(readout(selected)).font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color(nsColor: hoveredID == nil ? Theme.textTertiary : Theme.textSecondary)).lineLimit(1).frame(height: 15, alignment: .leading)
+            if data.isEmpty {
                 Text("No monthly growth data.").font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).frame(maxWidth: .infinity, minHeight: 186)
             } else {
                 Chart {
-                    ForEach(points.indices, id: \.self) { i in
-                        AreaMark(x: .value("Month", Double(i)), yStart: .value("Tracks", 0), yEnd: .value("Tracks", Double(points[i].cumulativeTracks)))
-                            .foregroundStyle(LinearGradient(colors: [accent.opacity(0.28), accent.opacity(0)], startPoint: .top, endPoint: .bottom)).interpolationMethod(.monotone)
+                    ForEach(data) { entry in
+                        AreaMark(x: .value("Month", Double(entry.id)), yStart: .value("Tracks", 0), yEnd: .value("Tracks", Double(entry.point.cumulativeTracks)))
+                            .foregroundStyle(LinearGradient(colors: [accent.opacity(0.28), accent.opacity(0)], startPoint: .top, endPoint: .bottom))
+                            .interpolationMethod(.linear)
                     }
-                    ForEach(points.indices, id: \.self) { i in
-                        let p = points[i]
-                        if p.added > 0 {
-                            BarMark(x: .value("Month", Double(i)), yStart: .value("Tracks", base), yEnd: .value("Tracks", base + Double(p.added) / maxDelta * up), width: .fixed(6)).foregroundStyle(accent.opacity(0.45))
-                        }
-                        if p.purged > 0 {
-                            BarMark(x: .value("Month", Double(i)), yStart: .value("Tracks", max(0, base - Double(p.purged) / maxDelta * down)), yEnd: .value("Tracks", base), width: .fixed(6)).foregroundStyle(LibraryChartPalette.swiftColor(at: 3).opacity(0.55))
-                        }
+                    ForEach(data) { entry in
+                        LineMark(x: .value("Month", Double(entry.id)), y: .value("Tracks", Double(entry.point.cumulativeTracks)))
+                            .foregroundStyle(accent)
+                            .interpolationMethod(.linear)
+                            .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
                     }
-                    ForEach(points.indices, id: \.self) { i in
-                        LineMark(x: .value("Month", Double(i)), y: .value("Tracks", Double(points[i].cumulativeTracks))).foregroundStyle(accent)
-                            .interpolationMethod(.monotone).lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                    if data.count == 1, let only = data.first {
+                        PointMark(x: .value("Month", Double(only.id)), y: .value("Tracks", Double(only.point.cumulativeTracks)))
+                            .foregroundStyle(accent).symbolSize(55)
+                    } else if let last = data.last {
+                        PointMark(x: .value("Month", Double(last.id)), y: .value("Tracks", Double(last.point.cumulativeTracks)))
+                            .foregroundStyle(accent).symbolSize(55)
                     }
-                    if let last = points.indices.last {
-                        PointMark(x: .value("Month", Double(last)), y: .value("Tracks", Double(points[last].cumulativeTracks))).foregroundStyle(accent).symbolSize(55)
-                    }
-                    if let hovered, points.indices.contains(hovered) {
-                        RuleMark(x: .value("Month", Double(hovered))).foregroundStyle(Color(nsColor: Theme.textPrimary).opacity(0.32)).lineStyle(StrokeStyle(lineWidth: 1))
-                        PointMark(x: .value("Month", Double(hovered)), y: .value("Tracks", Double(points[hovered].cumulativeTracks))).foregroundStyle(Color(nsColor: Theme.textPrimary)).symbolSize(55)
+                    if let hoveredID, let match = data.first(where: { $0.id == hoveredID }) {
+                        RuleMark(x: .value("Month", Double(match.id)))
+                            .foregroundStyle(Color(nsColor: Theme.textPrimary).opacity(0.32))
+                            .lineStyle(StrokeStyle(lineWidth: 1))
+                        PointMark(x: .value("Month", Double(match.id)), y: .value("Tracks", Double(match.point.cumulativeTracks)))
+                            .foregroundStyle(Color(nsColor: Theme.textPrimary)).symbolSize(55)
                     }
                 }
-                .chartXScale(domain: 0...Double(max(points.count - 1, 1))).chartYScale(domain: 0...maxCum)
-                .chartXAxis { libraryYearXAxis(months) }.chartYAxis { libraryValueYAxis(axisLabel) }
+                .chartXScale(domain: Double(minID)...Double(max(minID + 1, maxID)))
+                .chartYScale(domain: 0...Double(maxCount))
+                .chartXAxis { libraryMonthOrYearXAxis(minID: minID, maxID: maxID) }
+                .chartYAxis { libraryIntegerCountYAxis(maxValue: maxCount) }
                 .chartOverlay { proxy in
                     GeometryReader { geo in
                         Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in
                             switch phase {
                             case .active(let loc):
                                 guard let plot = proxy.plotFrame else { return }
-                                let frame = geo[plot]; guard frame.width > 0 else { return }
-                                let ratio = min(max((loc.x - frame.minX) / frame.width, 0), 1)
-                                hovered = min(points.count - 1, max(0, Int((ratio * CGFloat(max(points.count - 1, 1))).rounded())))
-                            case .ended: hovered = nil
+                                let frame = geo[plot]
+                                guard frame.contains(loc),
+                                      let x = proxy.value(atX: loc.x - frame.minX, as: Double.self) else { return }
+                                hoveredID = data.min { abs(Double($0.id) - x) < abs(Double($1.id) - x) }?.id
+                            case .ended: hoveredID = nil
                             }
                         }
                     }
                 }
                 .frame(height: 190).accessibilityElement(children: .ignore)
-                .accessibilityLabel("Library growth and monthly churn chart").accessibilityValue(accessibilitySummary)
+                .accessibilityLabel("Library growth by month").accessibilityValue(readout(selected))
+                .focusable()
+                .onMoveCommand { direction in
+                    guard let current = selected,
+                          let index = data.firstIndex(where: { $0.id == current.id }) else { return }
+                    if direction == .left && index > 0 { hoveredID = data[index - 1].id }
+                    if direction == .right && index + 1 < data.count { hoveredID = data[index + 1].id }
+                }
             }
         }
     }
-    private var readout: String {
-        guard let hovered, points.indices.contains(hovered) else { return "Cumulative saved tracks · coral additions · amber purges" }
-        let p = points[hovered]
-        return "\(libraryShortMonth(p.month)): \(FormatSupport.groupedInteger(p.cumulativeTracks)) total · +\(p.added) added · -\(p.purged) purged"
+    private func readout(_ entry: Entry?) -> String {
+        guard let p = entry?.point else { return "" }
+        return "\(libraryShortMonth(p.month)) · \(FormatSupport.groupedInteger(p.cumulativeTracks)) total · \(p.added) saved this month"
     }
-    private var accessibilitySummary: String {
-        guard let last = points.last else { return "No data" }
-        return "\(points.count) months, ending \(libraryShortMonth(last.month)) at \(last.cumulativeTracks) saved tracks, \(FormatSupport.formatDuration(milliseconds: Int64(last.cumulativeDurationMs))) saved"
-    }
-    private func axisLabel(_ value: Double) -> String { let v = Int(value.rounded()); return v >= 1000 ? String(format: "%.1fk", Double(v) / 1000) : "\(v)" }
 }
 struct GenreStreamgraphChart: View {
     let stream: LibraryExtendedInsights.Growth.Streamgraph
@@ -194,36 +284,198 @@ struct GenreStreamgraphChart: View {
     }
 }
 struct PlaylistGrowthChart: View {
-    let playlists: [LibraryExtendedInsights.PlaylistEcosystem.PlaylistCurve]
-    private struct PlotPoint: Identifiable { let id: Int; let x, y: Double; let series: String }
-    private var shown: [LibraryExtendedInsights.PlaylistEcosystem.PlaylistCurve] { Array(playlists.filter { $0.monthlyPoints.count >= 2 || $0.currentCount > 0 }.prefix(6)) }
-    private var months: [String] { Array(Set(shown.flatMap { $0.monthlyPoints.map(\.month) })).sorted() }
-    private var plotPoints: [PlotPoint] {
-        let index = Dictionary(uniqueKeysWithValues: months.enumerated().map { ($0.element, $0.offset) })
-        var result: [PlotPoint] = [], id = 0
-        for playlist in shown {
-            for point in playlist.monthlyPoints {
-                guard let x = index[point.month] else { continue }
-                result.append(PlotPoint(id: id, x: Double(x), y: Double(point.count), series: playlist.title)); id += 1
+    typealias Curve = LibraryExtendedInsights.PlaylistEcosystem.PlaylistCurve
+    let playlists: [Curve]
+    @State private var selectedID: String?
+
+    private func displayLabels(for list: [Curve]) -> [String: String] {
+        var countsByTitle: [String: Int] = [:]
+        for item in list {
+            let base = item.title.isEmpty ? "Untitled playlist" : item.title
+            countsByTitle[base, default: 0] += 1
+        }
+        var seenIndex: [String: Int] = [:]
+        var result: [String: String] = [:]
+        for item in list {
+            let base = item.title.isEmpty ? "Untitled playlist" : item.title
+            guard (countsByTitle[base] ?? 0) > 1 else {
+                result[item.id] = base
+                continue
             }
+            let firstMonth = item.monthlyPoints.first(where: { $0.edits > 0 }).map { libraryShortMonth($0.month) }
+            let countLabel = "\(FormatSupport.groupedInteger(item.currentCount)) \(item.currentCount == 1 ? "track" : "tracks")"
+            let ordinal = (seenIndex[base] ?? 0) + 1
+            seenIndex[base] = ordinal
+            let suffix = firstMonth.map { "\(countLabel), \($0)" } ?? "\(countLabel), #\(ordinal)"
+            result[item.id] = "\(base) (\(suffix))"
+        }
+        // Guarantee uniqueness even when duplicates share both count and start month.
+        var labelOccurrences: [String: Int] = [:]
+        for value in result.values { labelOccurrences[value, default: 0] += 1 }
+        var disambigOrdinal: [String: Int] = [:]
+        for item in list {
+            guard let current = result[item.id], (labelOccurrences[current] ?? 0) > 1 else { continue }
+            let n = (disambigOrdinal[current] ?? 0) + 1
+            disambigOrdinal[current] = n
+            result[item.id] = "\(current) · #\(n)"
         }
         return result
     }
+
     var body: some View {
-        let data = plotPoints, items = shown
-        if data.isEmpty || months.count < 2 {
-            Text("No playlist growth history available.").font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).frame(maxWidth: .infinity, minHeight: 200)
-        } else {
-            Chart(data) { point in
-                LineMark(x: .value("Month", point.x), y: .value("Tracks", point.y)).foregroundStyle(by: .value("Playlist", point.series))
-                    .interpolationMethod(.monotone).lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+        if let playlist = playlists.first(where: { $0.id == selectedID })
+            ?? playlists.first(where: { $0.monthlyPoints.contains { $0.edits > 0 } })
+            ?? playlists.first {
+            let labels = displayLabels(for: playlists)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Picker("Playlist", selection: Binding(get: { playlist.id }, set: { selectedID = $0 })) {
+                        ForEach(playlists, id: \.id) { item in
+                            Text(labels[item.id] ?? (item.title.isEmpty ? "Untitled playlist" : item.title)).tag(item.id)
+                        }
+                    }
+                    Spacer()
+                    Text("Current tracks  \(FormatSupport.groupedInteger(playlist.currentCount))").monospacedDigit()
+                }
+                PlaylistTimeline(curve: playlist).id(playlist.id)
             }
-            .chartForegroundStyleScale(domain: items.map(\.title), mapping: { title in LibraryChartPalette.swiftColor(at: items.firstIndex(where: { $0.title == title }) ?? 0) })
-            .chartXScale(domain: 0...Double(max(months.count - 1, 1))).chartXAxis { libraryYearXAxis(months) }
-            .chartYAxis { libraryValueYAxis { String(Int($0.rounded())) } }
-            .chartLegend(position: .bottom, alignment: .leading, spacing: 6).frame(height: 220)
-            .accessibilityElement(children: .ignore).accessibilityLabel("Playlist growth over time chart")
-            .accessibilityValue("\(items.count) playlists across \(months.count) months")
+        } else {
+            Text("No playlists in this import.").foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct PlaylistTimeline: View {
+    typealias Curve = PlaylistGrowthChart.Curve
+    struct Observation: Identifiable {
+        let id: Int
+        let point: Curve.Point
+        let segment: Int
+    }
+    let observations: [Observation]
+    @State private var selectedMonth: Int?
+
+    init(curve: Curve) {
+        var result: [Observation] = []
+        // Older exports inserted a zero-edit point using the playlist creation date.
+        for point in curve.monthlyPoints.sorted(by: { $0.month < $1.month }) where point.edits > 0 && point.count >= 0 {
+            guard let id = libraryMonthID(point.month) else { continue }
+            guard result.last?.id != id else { continue }
+            let segment: Int
+            if let last = result.last, last.id + 1 == id, last.point.hasSnapshot == point.hasSnapshot {
+                segment = last.segment
+            } else {
+                segment = id
+            }
+            result.append(Observation(id: id, point: point, segment: segment))
+        }
+        observations = result
+    }
+
+    var body: some View {
+        let reconstructed = observations.filter { $0.point.hasSnapshot != false }
+        let additionsOnly = observations.filter { $0.point.hasSnapshot == false }
+        if !observations.isEmpty {
+            let index = observations.firstIndex { $0.id == selectedMonth } ?? observations.count - 1
+            let selected = observations[index]
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Picker("Month", selection: Binding(get: { selected.id }, set: { selectedMonth = $0 })) {
+                        ForEach(observations) { observation in
+                            Text(libraryShortMonth(observation.point.month)).tag(observation.id)
+                        }
+                    }
+                    .fixedSize()
+                    Text(summary(index)).monospacedDigit()
+                }
+                if !reconstructed.isEmpty {
+                    seriesBlock(
+                        title: "Reconstructed size",
+                        series: reconstructed,
+                        color: LibraryChartPalette.swiftColor(at: 1),
+                        selection: selected.id
+                    )
+                }
+                if !additionsOnly.isEmpty {
+                    seriesBlock(
+                        title: "Recorded additions (before first snapshot)",
+                        series: additionsOnly,
+                        color: LibraryChartPalette.swiftColor(at: 3),
+                        selection: selected.id
+                    )
+                }
+                Text("Hover or use the arrow keys to inspect recorded months. Gaps indicate missing observations.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } else {
+            Text("No dated edits for this playlist.").foregroundStyle(.secondary)
+        }
+    }
+
+    private func seriesBlock(title: String, series: [Observation], color: Color, selection: Int) -> some View {
+        let start = series.first!.id
+        let end = series.last!.id
+        let maxCount = max(series.map(\.point.count).max() ?? 1, 1)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color(nsColor: Theme.textSecondary))
+            plot(series, start: start, end: end, maxCount: maxCount, color: color, selection: selection)
+        }
+    }
+
+    private func summary(_ index: Int) -> String {
+        let point = observations[index].point
+        let count = FormatSupport.groupedInteger(point.count)
+        let value: String
+        switch point.hasSnapshot {
+        case .some(true): value = "\(count) tracks"
+        case .some(false): value = "\(count) additions recorded"
+        case nil: value = "Estimated \(count) tracks"
+        }
+        let edits = point.edits == 1 ? "1 edit" : "\(point.edits) edits"
+        guard index > 0 else { return "\(value) · \(edits)" }
+        let previous = observations[index - 1].point
+        guard previous.hasSnapshot == point.hasSnapshot else { return "\(value) · \(edits)" }
+        let delta = point.count - previous.count
+        return "\(value) · \(delta > 0 ? "+" : "")\(delta) since \(libraryShortMonth(previous.month)) · \(edits)"
+    }
+
+    private func plot(_ series: [Observation], start: Int, end: Int, maxCount: Int, color: Color, selection: Int) -> some View {
+        Chart {
+            if series.contains(where: { $0.id == selection }) {
+                RuleMark(x: .value("Selected month", Double(selection))).foregroundStyle(.secondary.opacity(0.45))
+            }
+            ForEach(series) { item in
+                LineMark(x: .value("Month", Double(item.id)), y: .value("Count", item.point.count),
+                         series: .value("Segment", item.segment))
+                    .foregroundStyle(color)
+                PointMark(x: .value("Month", Double(item.id)), y: .value("Count", item.point.count))
+                    .foregroundStyle(color).symbolSize(selection == item.id ? 90 : 28)
+                    .accessibilityLabel(libraryShortMonth(item.point.month))
+            }
+        }
+        .chartXScale(domain: Double(start - 1)...Double(end + 1))
+        .chartYScale(domain: 0...Double(maxCount))
+        .chartXAxis { libraryMonthOrYearXAxis(minID: start, maxID: end) }
+        .chartYAxis { libraryIntegerCountYAxis(maxValue: maxCount) }
+        .frame(height: series.count > 0 && observations.contains(where: { $0.point.hasSnapshot == false }) && observations.contains(where: { $0.point.hasSnapshot != false }) ? 150 : 200)
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        guard case .active(let location) = phase, let frame = proxy.plotFrame,
+                              geometry[frame].contains(location),
+                              let x = proxy.value(atX: location.x - geometry[frame].minX, as: Double.self) else { return }
+                        selectedMonth = series.min { abs(Double($0.id) - x) < abs(Double($1.id) - x) }?.id
+                    }
+            }
+        }
+        .focusable()
+        .onMoveCommand { direction in
+            guard let index = observations.firstIndex(where: { $0.id == selection }) else { return }
+            if direction == .left && index > 0 { selectedMonth = observations[index - 1].id }
+            if direction == .right && index + 1 < observations.count { selectedMonth = observations[index + 1].id }
         }
     }
 }
@@ -257,23 +509,6 @@ struct LibraryColumnChart: View {
             }
             .frame(height: height).accessibilityElement(children: .ignore).accessibilityLabel("Column chart")
             .accessibilityValue(bars.map { "\($0.label): \($0.value)" }.joined(separator: ", "))
-        }
-    }
-}
-struct PlaylistSparkline: View {
-    let values: [Int]
-    let color: Color
-    var body: some View {
-        if values.count >= 2 {
-            Chart {
-                ForEach(values.indices, id: \.self) { idx in
-                    LineMark(x: .value("Month", Double(idx)), y: .value("Tracks", Double(values[idx]))).foregroundStyle(color)
-                        .interpolationMethod(.monotone).lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-                }
-            }
-            .chartXAxis(.hidden).chartYAxis(.hidden).frame(width: 56, height: 18).accessibilityHidden(true)
-        } else {
-            Capsule().fill(color.opacity(values.isEmpty ? 0.25 : 0.7)).frame(width: 56, height: 18).accessibilityHidden(true)
         }
     }
 }

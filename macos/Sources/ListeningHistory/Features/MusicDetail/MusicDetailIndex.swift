@@ -151,14 +151,33 @@ struct MusicDetailIndex: Sendable {
 
         // MARK: Dashboard Play Activity artists and genres
 
-        var activityAccumulators: [String: (display: String, ms: Int64, days: Set<Int>, genreMs: [Int: Int64], unknownGenre: Bool)] = [:]
+        struct ActivityAccumulator {
+            let display: String
+            var ms: Int64 = 0
+            var days = Set<Int>()
+            var genreMs: [Int: Int64] = [:]
+            var unknownGenre = false
+
+            mutating func add(milliseconds: Int64, daysAgo: Int, genre: Int?) {
+                ms = SafeMath.saturatingAdd(ms, milliseconds)
+                days.insert(daysAgo)
+                if let genre {
+                    genreMs[genre] = SafeMath.saturatingAdd(genreMs[genre] ?? 0, milliseconds)
+                } else {
+                    unknownGenre = true
+                }
+            }
+        }
+        var activityAccumulators: [String: ActivityAccumulator] = [:]
         var spellings: [String: [String]] = [:]
         var known: [String: String] = [:]
 
         if dashboardAvailable {
+            var artistKeys = [String?](repeating: nil, count: store.artistNames.count)
             for idx in store.artistNames.indices where !store.artistIsUnknown[idx] {
                 let display = store.artistNames[idx]
                 guard let key = MusicIdentity.normalized(display) else { continue }
+                artistKeys[idx] = key
                 if known[key] == nil { known[key] = display }
                 var list = spellings[key] ?? []
                 if !list.contains(display) { list.append(display) }
@@ -166,19 +185,11 @@ struct MusicDetailIndex: Sendable {
             }
             for entry in store.entries {
                 let idx = entry.artistIndex
-                guard idx >= 0, idx < store.artistNames.count, !store.artistIsUnknown[idx],
-                      let key = MusicIdentity.normalized(store.artistNames[idx]) else { continue }
-                var acc = activityAccumulators[key]
-                    ?? (display: store.artistNames[idx], ms: 0, days: [], genreMs: [:], unknownGenre: false)
-                acc.ms = SafeMath.saturatingAdd(acc.ms, entry.milliseconds)
-                acc.days.insert(entry.daysAgo)
+                guard artistKeys.indices.contains(idx), let key = artistKeys[idx] else { continue }
                 let genreIdx = entry.genreIndex
-                if genreIdx >= 0, genreIdx < store.genreNames.count, !store.genreIsUnknown[genreIdx] {
-                    acc.genreMs[genreIdx] = SafeMath.saturatingAdd(acc.genreMs[genreIdx] ?? 0, entry.milliseconds)
-                } else {
-                    acc.unknownGenre = true
-                }
-                activityAccumulators[key] = acc
+                let knownGenre = store.genreNames.indices.contains(genreIdx) && !store.genreIsUnknown[genreIdx]
+                activityAccumulators[key, default: ActivityAccumulator(display: store.artistNames[idx])]
+                    .add(milliseconds: entry.milliseconds, daysAgo: entry.daysAgo, genre: knownGenre ? genreIdx : nil)
             }
         }
 
@@ -381,7 +392,7 @@ struct MusicDetailIndex: Sendable {
         let dashboardAvailable = dashboardStatus == .available
         let songsAvailable = songsStatus == .available
         let daysAvailable = daysStatus == .available
-        return knownArtists.map { key, displayName in
+        return knownArtists.sorted { $0.key < $1.key }.map { key, displayName in
             let records = songsAvailable ? (songsByArtistKey[key] ?? []) : nil
             let playCount = records.map { records in
                 records.reduce(0) { SafeMath.saturatingAdd($0, $1.totalPlays) }
@@ -397,11 +408,6 @@ struct MusicDetailIndex: Sendable {
                 songCount: records?.count,
                 albumCount: albumCount
             )
-        }.sorted { lhs, rhs in
-            let left = MusicIdentity.normalized(lhs.name) ?? lhs.name
-            let right = MusicIdentity.normalized(rhs.name) ?? rhs.name
-            if left != right { return left < right }
-            return lhs.name < rhs.name
         }
     }
 
@@ -961,7 +967,7 @@ struct MusicDetailIndex: Sendable {
     private func makeObservedSong(rows: [ObservedRow]) -> MusicObservedSong? {
         guard !rows.isEmpty else { return nil }
         var total: Int64 = 0
-        var dateSet = Set<String>()
+        var dailyTime: [String: Int64] = [:]
         var playSum = 0, playMatched = 0
         var skipSum = 0, skipMatched = 0
         var missingAlbumRows = 0
@@ -982,7 +988,7 @@ struct MusicDetailIndex: Sendable {
 
         for row in rows {
             total = SafeMath.saturatingAdd(total, row.milliseconds)
-            dateSet.insert(row.date)
+            dailyTime[row.date] = SafeMath.saturatingAdd(dailyTime[row.date] ?? 0, row.milliseconds)
             if let plays = row.plays {
                 playSum = SafeMath.saturatingAdd(playSum, plays)
                 playMatched = SafeMath.saturatingAdd(playMatched, 1)
@@ -1022,13 +1028,14 @@ struct MusicDetailIndex: Sendable {
             return (lhs.artist ?? "") < (rhs.artist ?? "")
         }
 
-        let dates = dateSet.sorted(by: >)
+        let dates = dailyTime.keys.sorted(by: >)
         return MusicObservedSong(
             observedMilliseconds: total,
-            observedDayCount: dateSet.count,
-            firstObservationDate: dateSet.min(),
-            lastObservationDate: dateSet.max(),
+            observedDayCount: dates.count,
+            firstObservationDate: dates.last,
+            lastObservationDate: dates.first,
             observationDates: dates,
+            dailyTime: dailyTime,
             plays: Self.coverage(sum: playSum, matched: playMatched, total: rows.count),
             skips: Self.coverage(sum: skipSum, matched: skipMatched, total: rows.count),
             albums: albumLinks,

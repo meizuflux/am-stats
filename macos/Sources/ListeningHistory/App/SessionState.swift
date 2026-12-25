@@ -55,6 +55,8 @@ struct SessionState: Codable, Equatable {
     var overviewRange: Int?
     var overviewCustomDays: Int?
     var overviewPeriod: Period?
+    var homeUsesLatestYear: Bool?
+    var homeCalendarYear: Int?
 
     init(
         windowFrame: Frame? = nil,

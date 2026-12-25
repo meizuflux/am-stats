@@ -276,9 +276,9 @@ final class YearCalendarGridView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     static func color(forIntensity raw: CGFloat, inRange: Bool) -> NSColor {
-        guard inRange else { return NSColor.white.withAlphaComponent(0.025) }
+        guard inRange else { return .clear }
         let t = max(0, min(1, raw))
-        if t <= 0 { return NSColor(white: 1.0, alpha: 0.055) }
+        if t <= 0 { return NSColor(white: 1.0, alpha: 0.09) }
         let base = Theme.raspberrySoft.usingColorSpace(.sRGB) ?? Theme.raspberrySoft
         // Smooth perceptually distinct steps so light days remain clearly visible.
         let alpha = 0.24 + 0.72 * pow(t, 0.72)
@@ -413,8 +413,16 @@ final class YearCalendarGridView: NSView {
             let isHoveredDay = cell.iso == hoveredKey
             let intensity = cell.milliseconds > 0 ? CGFloat(cell.milliseconds) / CGFloat(maxMilliseconds) : 0
             let path = NSBezierPath(roundedRect: cell.rect, xRadius: 3.5, yRadius: 3.5)
-            Self.color(forIntensity: intensity, inRange: cell.inRange).setFill()
-            path.fill()
+            if cell.inRange {
+                Self.color(forIntensity: intensity, inRange: true).setFill()
+                path.fill()
+            } else {
+                NSColor.white.withAlphaComponent(0.06).setStroke()
+                let dashed = NSBezierPath(roundedRect: cell.rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
+                dashed.lineWidth = 0.75
+                dashed.setLineDash([2, 2], count: 2, phase: 0)
+                dashed.stroke()
+            }
 
             if isSelectedDay || isFocusedDay {
                 Theme.textPrimary.setStroke()

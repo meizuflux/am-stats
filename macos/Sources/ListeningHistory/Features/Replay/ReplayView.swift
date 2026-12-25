@@ -4,6 +4,10 @@ import QuartzCore
 /// Immersive, chaptered listening-history story deck.
 /// Owns only its own surface; the host controls placement and outer navigation.
 final class ReplayView: NSView {
+    var onOpenDetail: ((MusicRoute) -> Void)?
+    private var playback: Task<Void, Never>?
+    var isPlaying: Bool { playback != nil }
+
     let archive: ReplayArchive
     let insights: [ListeningInsight]
     let periodIndex: ReplayPeriodIndex
@@ -60,6 +64,8 @@ final class ReplayView: NSView {
             self.selectPeriod(key)
             self.refocus()
         }
+        footer.playButton.target = self
+        footer.playButton.action = #selector(togglePlayback)
         footer.onPrevious = { [weak self] in
             self?.previousChapter()
             self?.refocus()
@@ -92,6 +98,7 @@ final class ReplayView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
+            pausePlayback()
             cancelAnimations()
         } else if window?.firstResponder === window || window?.firstResponder == nil {
             window?.makeFirstResponder(self)
@@ -107,6 +114,9 @@ final class ReplayView: NSView {
         let blocked: NSEvent.ModifierFlags = [.command, .option, .control]
         if event.modifierFlags.intersection(blocked).isEmpty {
             switch event.keyCode {
+            case 49:
+                if !event.isARepeat { togglePlayback() }
+                return
             case 123: // Left arrow
                 previousChapter()
                 return
@@ -201,6 +211,7 @@ final class ReplayView: NSView {
     }
 
     func selectPeriod(_ key: String, animated: Bool = true) {
+        pausePlayback()
         guard let period = archive.periods.first(where: { $0.key == key }) else { return }
         let wasAnimated = animated && !selectedPeriodKey.isEmpty && !reduceMotion
         selectedPeriodKey = key
@@ -215,15 +226,44 @@ final class ReplayView: NSView {
         installCurrentChapter(animated: wasAnimated, turn: .period)
     }
 
+    // Playback is opt-in. A manual change returns control to the reader.
+    @objc func togglePlayback() {
+        if isPlaying { pausePlayback(); return }
+        guard chapterCount > 1 else { return }
+        if chapterIndex == chapterCount - 1 { restart() }
+        footer.showPlayback(true)
+        playback = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(7)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                guard !isHiddenOrHasHiddenAncestor, window?.isVisible == true else {
+                    pausePlayback()
+                    return
+                }
+                setChapter(chapterIndex + 1, animated: true, turn: .forward)
+                if chapterIndex == chapterCount - 1 { pausePlayback(); return }
+            }
+        }
+    }
+
+    func pausePlayback() {
+        playback?.cancel()
+        playback = nil
+        footer.showPlayback(false)
+    }
+
     func nextChapter() {
+        pausePlayback()
         setChapter(chapterIndex + 1, animated: true, turn: .forward)
     }
 
     func previousChapter() {
+        pausePlayback()
         setChapter(chapterIndex - 1, animated: true, turn: .backward)
     }
 
     func jumpToChapter(_ index: Int) {
+        pausePlayback()
         guard index != chapterIndex else {
             replayCurrentChapter()
             return
@@ -232,6 +272,7 @@ final class ReplayView: NSView {
     }
 
     func restart() {
+        pausePlayback()
         if chapterIndex == 0 {
             replayCurrentChapter()
         } else {
@@ -259,7 +300,16 @@ final class ReplayView: NSView {
         let previous = chapterView
         previous?.cancelReveal()
 
-        let newView = ReplayChapterView(chapter: chapter, story: story, index: chapterIndex, total: story.chapters.count, sourcePath: sourcePath)
+        let timeline = chapter.kind == .recap
+            ? ReplayArtistTimeline(year: selectedPeriodKey, periods: archive.periods) : nil
+        let newView = ReplayChapterView(chapter: chapter, story: story, index: chapterIndex,
+                                        total: story.chapters.count, sourcePath: sourcePath, timeline: timeline)
+        let open: (MusicRoute) -> Void = { [weak self] route in
+            self?.pausePlayback()
+            self?.onOpenDetail?(route)
+        }
+        newView.timelineView?.onOpenDetail = open
+        newView.rankPanel?.onOpenDetail = open
         newView.wantsLayer = true
         newView.frame = stageRect
         addSubview(newView, positioned: .below, relativeTo: footer)
@@ -366,7 +416,7 @@ final class ReplayView: NSView {
     private func updateFooter(animated: Bool = false) {
         guard let story else { return }
         let chapter = story.chapters[chapterIndex]
-        footer.update(current: chapterIndex, total: story.chapters.count, chapterName: chapter.kicker,
+        footer.update(current: chapterIndex, total: story.chapters.count, chapterName: chapterView?.timelineView == nil ? chapter.kicker : "Artist timeline",
                       chapterNames: story.chapters.map(\.kicker),
                       canPrevious: chapterIndex > 0, canNext: chapterIndex < story.chapters.count - 1,
                       animateProgress: animated)

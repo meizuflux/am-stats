@@ -152,6 +152,7 @@ final class AlbumArtView: NSView {
     private(set) var request: Task<Void, Never>?
     private var pendingDisplay: PendingDisplay?
     private var requestGeneration: UInt64 = 0
+    private var colorSeedText: String = ""
     private var observedRemoteFetchEnabled = false
     nonisolated(unsafe) private var clipObserver: NSObjectProtocol?
     nonisolated(unsafe) private var settingsObserver: NSObjectProtocol?
@@ -172,6 +173,10 @@ final class AlbumArtView: NSView {
         cancelActiveRequest(clearPending: true)
         artwork = nil
         let name = title ?? album ?? artist ?? ""
+        colorSeedText = [title, album, artist]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\u{1F}")
         monogram = name.split(whereSeparator: { $0.isWhitespace }).prefix(2).compactMap(\.first).map(String.init).joined()
         guard let library, !name.isEmpty else {
             observedRemoteFetchEnabled = false
@@ -587,8 +592,9 @@ final class AlbumArtView: NSView {
 
     private func drawPlaceholder(in rect: NSRect) {
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let seed = _monogram.unicodeScalars.reduce(0) { (($0 &* 31) &+ Int($1.value)) & 0xFFFF }
-        let hue = CGFloat((seed * 137) % 360) / 360
+        let seedSource = colorSeedText.isEmpty ? _monogram : colorSeedText
+        let seed = Theme.stableHash(seedSource)
+        let hue = CGFloat((Double(seed % 360) * 137.508).truncatingRemainder(dividingBy: 360.0) / 360.0)
         // Opaque tonal fill in every mode; no materials or transparency needed.
         let saturation: CGFloat = reduceTransparency ? 0.30 : 0.38
         let brightness: CGFloat = 0.34

@@ -45,6 +45,14 @@ enum SongTestSupport {
 }
 
 final class SongsModelTests: XCTestCase {
+    func testRowComparisonUsesSelectedMetricAndHandlesZero() {
+        let a = SongTestSupport.song("a", "A", months: [SongTestSupport.month("2024-01", plays: 3, skips: 0, ms: 200)])
+        let b = SongTestSupport.song("b", "B", months: [SongTestSupport.month("2024-02", plays: 6, skips: 0, ms: 800)])
+        XCTAssertEqual(SongSort.plays.relativeValue(a, leader: b), 0.5)
+        XCTAssertEqual(SongSort.time.relativeValue(a, leader: b), 0.25)
+        XCTAssertEqual(SongSort.skips.relativeValue(a, leader: b), 0)
+    }
+
     func testDecodesContractWithNullableArtistAndNormalizesMonths() throws {
         let json = """
         {"schemaVersion":1,"through":"2024-03-15","songs":[
@@ -174,8 +182,8 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertEqual(view.detailView.monthsTitleLabel.stringValue, "MONTH BY MONTH")
         XCTAssertTrue(view.detailView.summaryLabel.stringValue.contains("209 plays"))
         XCTAssertEqual(view.detailView.monthsTable.numberOfRows, 2)
-        XCTAssertEqual(view.countLabel.stringValue, "150 songs · all songs, beyond top 100")
-        XCTAssertEqual(view.sourceLabel.stringValue, "Through Mar 15, 2024 · 150 songs")
+        XCTAssertEqual(view.countLabel.stringValue, "150 songs")
+        XCTAssertEqual(view.sourceLabel.stringValue, "Through Mar 15, 2024")
         XCTAssertFalse(view.sourceLabel.stringValue.contains("songs.json"))
         XCTAssertTrue(view.sourceLabel.toolTip?.contains("songs.json") == true)
 
@@ -229,11 +237,11 @@ final class SongExplorerViewTests: XCTestCase {
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
         XCTAssertEqual(view.explorer.displayedSongs.count, 150)
-        XCTAssertEqual(view.explorer.sourceLabel.stringValue, "Through Mar 15, 2024 · 150 songs")
+        XCTAssertEqual(view.explorer.sourceLabel.stringValue, "Through Mar 15, 2024")
 
         view.explorer.setSearchQuery("hidden ensemble")
         XCTAssertEqual(view.explorer.displayedSongs.map(\.id), ["song-145"])
-        XCTAssertEqual(view.explorer.detailView.song?.title, "Café Beyond")
+        XCTAssertNil(view.explorer.detailView.superview)
         XCTAssertFalse(view.hasAmbiguousLayout)
     }
 
@@ -242,14 +250,13 @@ final class SongExplorerViewTests: XCTestCase {
         let archive = SongTestSupport.archive()
         let view = SongsView(archive: archive, sourcePath: "/tmp/dashboard.json")
         let explorer = view.explorer
-        XCTAssertEqual(explorer.selectedSongID, "song-149")
+        XCTAssertNil(explorer.selectedSongID)
 
         // Exact identity wins even alongside a search query.
         view.select(songID: "song-145", query: "hidden ensemble")
         XCTAssertEqual(explorer.query, "hidden ensemble")
         XCTAssertEqual(explorer.displayedSongs.map(\.id), ["song-145"])
         XCTAssertEqual(explorer.selectedSongID, "song-145")
-        XCTAssertEqual(explorer.detailView.song?.title, "Café Beyond")
         XCTAssertEqual(explorer.searchField.stringValue, "hidden ensemble")
 
         // A query that would hide the exact song is cleared so identity is kept.
@@ -258,7 +265,6 @@ final class SongExplorerViewTests: XCTestCase {
         view.select(songID: "song-145", query: "track 001")
         XCTAssertEqual(explorer.query, "")
         XCTAssertEqual(explorer.selectedSongID, "song-145")
-        XCTAssertEqual(explorer.detailView.song?.id, "song-145")
         XCTAssertEqual(explorer.displayedSongs.count, 150)
         XCTAssertEqual(explorer.searchField.stringValue, "")
 
@@ -282,20 +288,15 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertEqual(explorer.query, "track 001")
         XCTAssertEqual(explorer.displayedSongs.map(\.id), ["song-001"])
         XCTAssertEqual(explorer.selectedSongID, "song-001")
-        XCTAssertEqual(explorer.detailView.song?.id, "song-001")
 
         // Absent IDs with no query leave the current search and selection untouched.
         view.select(songID: "missing-song")
         explorer.selectSong(id: "missing-song")
         XCTAssertEqual(explorer.query, "track 001")
         XCTAssertEqual(explorer.selectedSongID, "song-001")
-        XCTAssertEqual(explorer.detailView.song?.id, "song-001")
 
-        // Same exact identity keeps the selected detail model intact.
-        let selectedSong = explorer.detailView.song
         view.select(songID: "song-001")
         XCTAssertEqual(explorer.selectedSongID, "song-001")
-        XCTAssertTrue(explorer.detailView.song == selectedSong)
 
         // No loaded archive is a safe no-op.
         let missing = SongsView(archive: nil, sourcePath: nil)
@@ -314,8 +315,8 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertNil(view.explorer.archive)
         let explorer = view.explorer
         XCTAssertEqual(explorer.emptyStateTitleLabel.stringValue, "Song history not found")
-        XCTAssertTrue(explorer.emptyStateMessageLabel.stringValue.contains("songs.json"))
-        XCTAssertTrue(explorer.emptyStateMessageLabel.stringValue.contains("schema version 1"))
+        XCTAssertTrue(explorer.emptyStateMessageLabel.toolTip?.contains("songs.json") == true)
+        XCTAssertFalse(explorer.emptyStateMessageLabel.stringValue.contains("schema"))
         XCTAssertTrue(explorer.emptyStateMessageLabel.stringValue.contains("month-by-month"))
         XCTAssertNil(explorer.listTable.superview)
         XCTAssertFalse(explorer.hasAmbiguousLayout)
@@ -376,9 +377,32 @@ final class SongExplorerViewTests: XCTestCase {
     }
 
     @MainActor
+    func testBrowserFillsPaneAndActivatesOnlyOnRequest() throws {
+        let view = SongsView(archive: SongTestSupport.archive(), sourcePath: nil)
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 708, height: 660))
+        defer { window.close() }
+        let explorer = view.explorer
+        for width: CGFloat in [708, 1140] {
+            window.setContentSize(NSSize(width: width, height: 660))
+            view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(explorer.listContainer.frame.width, explorer.frame.width, accuracy: 1)
+            XCTAssertNil(explorer.detailView.superview)
+            XCTAssertNil(explorer.listScroll.enclosingScrollView)
+        }
+        var origins: [MusicOriginState] = []
+        view.onOpenSongDetail = { _, origin in origins.append(origin) }
+        explorer.setSort(.time)
+        explorer.listTable.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        XCTAssertTrue(origins.isEmpty)
+        explorer.listTable.onActivate?()
+        XCTAssertEqual(origins.first?.selectionID, explorer.displayedSongs[2].id)
+        XCTAssertEqual(origins.first?.sortRawValue, SongSort.time.rawValue)
+    }
+
+    @MainActor
     func testAdaptiveLayoutsAtNarrowAndWideWidths() throws {
-        let view = SongsView(archive: SongTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
+        let view = EmbeddedSongExplorerHost(archive: SongTestSupport.archive(), sourcePath: "/tmp/dashboard.json")
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 708, height: 660))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
 
@@ -394,6 +418,11 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertFalse(explorer.bodyView.hasAmbiguousLayout)
         XCTAssertFalse(view.hasAmbiguousLayout)
 
+        // With the redundant outer card removed, a 900-point pane can fit both columns.
+        window.setContentSize(NSSize(width: 900, height: 660))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertFalse(explorer.bodyView.isCompact)
+        XCTAssertGreaterThan(explorer.detailView.bounds.width, 450)
         window.setContentSize(NSSize(width: 1140, height: 854))
         view.layoutSubtreeIfNeeded()
         XCTAssertFalse(explorer.bodyView.isCompact)
@@ -465,7 +494,7 @@ final class SongExplorerViewTests: XCTestCase {
         }
         XCTAssertFalse(emptyView.isLoading)
         XCTAssertEqual(emptyView.displayedSongs.count, 0)
-        XCTAssertEqual(emptyView.countLabel.stringValue, "0 songs · all songs, beyond top 100")
+        XCTAssertEqual(emptyView.countLabel.stringValue, "0 songs")
         XCTAssertEqual(emptyView.listEmptyLabel.stringValue, "No songs recorded yet.")
     }
 
@@ -534,4 +563,39 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertNotNil(view.detailView.song)
         XCTAssertFalse(view.hasAmbiguousLayout)
     }
+}
+
+
+/// Exercises the embedded split explorer independently of the Songs destination.
+final class EmbeddedSongExplorerHost: NSView {
+    let scrollView = NSScrollView()
+    let document = FlippedView()
+    let explorer: SongExplorerView
+
+    init(archive: SongsArchive, sourcePath: String) {
+        explorer = SongExplorerView(archive: archive, sourcePath: sourcePath)
+        super.init(frame: .zero)
+        addSubview(scrollView)
+        scrollView.documentView = document
+        document.addSubview(explorer)
+        for view in [scrollView, document, explorer] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
+        let clip = scrollView.contentView
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            document.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            document.topAnchor.constraint(equalTo: clip.topAnchor),
+            document.widthAnchor.constraint(equalTo: clip.widthAnchor),
+            explorer.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 28),
+            explorer.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -28),
+            explorer.topAnchor.constraint(equalTo: document.topAnchor, constant: 60),
+            explorer.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 }

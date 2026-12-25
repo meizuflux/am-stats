@@ -171,10 +171,18 @@ def _neighbor_payload(
     included_ids: Sequence[str],
     labels: Mapping[str, TrackLabel],
     model: PPMISVD,
+    listens: Sequence[Listen],
     *,
     neighbors: int,
 ) -> list[dict[str, Any]]:
     """Compute positive cosine neighbors only among included IDs."""
+    # Count a session once even if either recording was on repeat. Intersect
+    # only the exported pairs, keeping storage linear in observed memberships.
+    sessions: dict[str, set[int]] = {key: set() for key in included_ids}
+    for listen in listens:
+        if listen.track in sessions:
+            sessions[listen.track].add(listen.session)
+
     vectors = []
     vector_ids: list[str] = []
     for track_id in included_ids:
@@ -207,7 +215,11 @@ def _neighbor_payload(
                 scored.append((score, other_id))
             scored.sort(key=lambda item: (-item[0], item[1]))
             neighbors_by_id[track_id] = [
-                {"id": other_id, "score": round(score, SCORE_DIGITS)}
+                {
+                    "id": other_id,
+                    "score": round(score, SCORE_DIGITS),
+                    "sharedSessions": len(sessions[track_id] & sessions[other_id]),
+                }
                 for score, other_id in scored[:neighbors]
             ]
 
@@ -257,6 +269,7 @@ def build_payload(
         included_ids,
         labels,
         model,
+        listens,
         neighbors=neighbors,
     )
     payload = {"schemaVersion": SCHEMA_VERSION, "tracks": tracks}

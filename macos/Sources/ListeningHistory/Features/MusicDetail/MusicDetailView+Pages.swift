@@ -5,19 +5,16 @@ extension MusicDetailView {
     // MARK: Artist page
 
     func renderArtist(_ page: MusicArtistPage) {
-        setEyebrow("Artists › \(page.name)")
+        setEyebrow("Artists")
         titleLabel.stringValue = page.name
         titleLabel.toolTip = page.name
         let activity = page.dashboardStatus == .available ? page.playActivity : nil
         let songs = page.songsStatus == .available ? page.songs : []
         let albums = page.daysStatus == .available ? page.albums : []
-        let activityText: String
-        if let activity {
-            activityText = "\(FormatSupport.formatDuration(milliseconds: activity.creditedMilliseconds)) credited Play Activity"
-        } else {
-            activityText = "Play Activity unavailable"
-        }
-        subtitleLabel.stringValue = "\(activityText) · \(page.songs.count) \(page.songs.count == 1 ? "song" : "songs") · \(page.albums.count) \(page.albums.count == 1 ? "album" : "albums")"
+        subtitleLabel.stringValue = [
+            page.songsStatus == .available ? "\(songs.count) \(songs.count == 1 ? "song" : "songs")" : nil,
+            page.daysStatus == .available ? "\(albums.count) \(albums.count == 1 ? "album" : "albums")" : nil
+        ].compactMap { $0 }.joined(separator: " · ")
 
         // Representative artwork preference: most-played resolved song, then an
         // observed album cover, then placeholder. Never used for identity.
@@ -52,29 +49,15 @@ extension MusicDetailView {
         let songPlays = songs.reduce(0) { $0 + $1.totalPlays }
         let albumMilliseconds = albums.reduce(Int64(0)) { $0 + $1.observedMilliseconds }
 
-        // Hero pills: verified totals only
-        if let activity {
-            addPill("\(FormatSupport.formatDuration(milliseconds: activity.creditedMilliseconds)) credited", emphasized: true)
-        }
-        if !songs.isEmpty {
-            addPill("\(FormatSupport.groupedInteger(songPlays)) plays")
-        }
-        if let activity {
-            addPill("\(FormatSupport.groupedInteger(activity.activeDayCount)) active \(activity.activeDayCount == 1 ? "day" : "days")")
-        }
-        if heroPillsStack.arrangedSubviews.isEmpty {
-            addPill("No verified totals")
-        }
-
         // 4-card KPI strip
         let playtimeValue: String
         let playtimeDetail: String
         if let activity {
             playtimeValue = FormatSupport.formatDuration(milliseconds: activity.creditedMilliseconds)
-            playtimeDetail = "credited Play Activity"
+            playtimeDetail = "credited to artist"
         } else if !songs.isEmpty {
             playtimeValue = FormatSupport.formatDuration(milliseconds: songMilliseconds)
-            playtimeDetail = "songs.json total"
+            playtimeDetail = "matched songs only"
         } else {
             playtimeValue = "—"
             playtimeDetail = "unavailable"
@@ -95,9 +78,9 @@ extension MusicDetailView {
             firstDetail = "unavailable"
         }
         setKPIs([
-            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: playtimeDetail, toolTip: "All-history playtime"),
-            makeKPICard(title: "Total Plays", value: playsValue, detail: "songs.json sum", toolTip: "Sum of songs matched to this artist in songs.json"),
-            makeKPICard(title: "Active Days", value: activeDaysValue, detail: "Play Activity", toolTip: "Active days with credited Play Activity"),
+            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: playtimeDetail, toolTip: activity == nil ? "Matched song time from songs.json" : "Credited playtime from dashboard.json"),
+            makeKPICard(title: "Total Plays", value: playsValue, detail: songs.isEmpty ? "unavailable" : "matched songs", toolTip: "Sum of songs matched to this artist in songs.json"),
+            makeKPICard(title: "Active Days", value: activeDaysValue, detail: activity == nil ? "unavailable" : "with listening", toolTip: "Active days with credited Play Activity"),
             makeKPICard(title: "First Listened", value: firstValue, detail: firstDetail, toolTip: "First credited Play Activity day")
         ])
 
@@ -155,7 +138,7 @@ extension MusicDetailView {
                     route: song.route,
                     identifier: "music-detail-song-\(song.id)"
                 )
-                let meta = metaLabel("\(song.totalPlays) plays · \(song.totalSkips) skips · \(FormatSupport.formatDuration(milliseconds: song.totalMilliseconds))")
+                let meta = metaLabel("\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays") · \(song.totalSkips) \(song.totalSkips == 1 ? "skip" : "skips") · \(FormatSupport.formatDuration(milliseconds: song.totalMilliseconds))")
                 let fraction = songMilliseconds > 0
                     ? min(1, max(0, Double(song.totalMilliseconds) / Double(songMilliseconds)))
                     : 0
@@ -170,20 +153,20 @@ extension MusicDetailView {
                 ))
             }
             if page.songs.count > limit {
-                songBody.append(stateLabel("Showing top \(limit) of \(page.songs.count) songs in songs.json."))
+                songBody.append(stateLabel("Showing top \(limit) of \(page.songs.count) songs."))
             }
         }
 
         let albumsCard = makeBentoCard(
             title: "Top Albums",
-            source: "days.json · observed album + credited artist rows",
             body: albumBody
         )
+        albumsCard.toolTip = "days.json · observed album + credited artist rows"
         let songsCard = makeBentoCard(
             title: "Top Songs",
-            source: "songs.json · Daily Tracks plays, skips and time",
             body: songBody
         )
+        songsCard.toolTip = "songs.json · Daily Tracks plays, skips and time"
         let columns = NSStackView(views: [albumsCard, songsCard])
         columns.orientation = .horizontal
         columns.alignment = .top
@@ -197,11 +180,6 @@ extension MusicDetailView {
         if page.dashboardStatus != .available {
             summaryBody.append(stateLabel("Unavailable — dashboard.json could not be loaded."))
         } else if let activity = page.playActivity {
-            summaryBody.append(metricRow("Credited time", FormatSupport.formatDuration(milliseconds: activity.creditedMilliseconds)))
-            summaryBody.append(metricRow("Active days", FormatSupport.groupedInteger(activity.activeDayCount)))
-            if let first = activity.firstDayISO, let last = activity.lastDayISO {
-                summaryBody.append(metricRow("Observed span", "\(dateText(first)) – \(dateText(last))"))
-            }
             if activity.topGenres.isEmpty {
                 summaryBody.append(stateLabel("No genre credits recorded for this artist."))
             } else {
@@ -221,24 +199,24 @@ extension MusicDetailView {
             summaryBody.append(stateLabel("No credited Play Activity rows match this artist."))
         }
         let summaryCard = makeBentoCard(
-            title: "Listening Summary",
-            source: "dashboard.json · credited time and genres · all-history",
+            title: "Genres",
             body: summaryBody
         )
+        summaryCard.toolTip = "dashboard.json · credited time and genres · all-history"
         appendFullWidth(summaryCard, to: sectionsStack)
 
-        setNotes(page.notes)
+        titleLabel.toolTip = ([titleLabel.stringValue] + page.notes).joined(separator: "\n")
         setAccessibilityLabel("Artist detail for \(page.name)")
     }
 
     // MARK: Album page
 
     func renderAlbum(_ page: MusicAlbumPage) {
-        setEyebrow("Albums › \(page.title)")
+        setEyebrow("Albums")
         titleLabel.stringValue = page.title
         titleLabel.toolTip = page.title
         let artistText = page.artist ?? "Artist not credited"
-        subtitleLabel.stringValue = "\(artistText) · \(FormatSupport.formatDuration(milliseconds: page.observedMilliseconds)) observed across \(page.observedDayCount) \(page.observedDayCount == 1 ? "day" : "days")"
+        subtitleLabel.stringValue = artistText
 
         cover.cornerStyle = .rounded(radius: 10)
         if let representative = page.tracks.lazy.compactMap({ track -> (id: String, title: String, artist: String?)? in
@@ -290,28 +268,16 @@ extension MusicDetailView {
         if !page.lastObservedDate.isEmpty {
             firstDetail = "to \(dateText(page.lastObservedDate))"
         } else if !page.firstObservedDate.isEmpty {
-            firstDetail = "days.json"
+            firstDetail = "daily history"
         } else {
             firstDetail = "unavailable"
         }
 
-        // Hero pills: verified observed totals only
-        addPill("\(playtimeValue) observed", emphasized: true)
-        switch page.plays.state {
-        case .complete:
-            addPill("\(FormatSupport.groupedInteger(page.plays.value ?? 0)) plays")
-        case .partial:
-            addPill("\(FormatSupport.groupedInteger(page.plays.value ?? 0)) plays partial")
-        case .unavailable:
-            break
-        }
-        addPill("\(observedDaysValue) observed \(page.observedDayCount == 1 ? "day" : "days")")
-
         // 4-card KPI strip
         setKPIs([
-            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: "days.json observed", toolTip: "Observed album time in days.json"),
-            makeKPICard(title: "Total Plays", value: playsKPI.value, detail: playsKPI.detail, toolTip: playsKPI.help),
-            makeKPICard(title: "Observed Days", value: observedDaysValue, detail: "days.json", toolTip: "Days with observed rows for this album"),
+            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: "observed time", toolTip: "Observed album time in days.json"),
+            makeKPICard(title: "Total Plays", value: playsKPI.value, detail: page.plays.state == .complete ? "observed plays" : playsKPI.detail, toolTip: playsKPI.help),
+            makeKPICard(title: "Observed Days", value: observedDaysValue, detail: "with listening", toolTip: "Days with observed rows for this album"),
             makeKPICard(title: "First Observed", value: firstObserved, detail: firstDetail, toolTip: "First and last observed dates for this album")
         ])
 
@@ -390,40 +356,33 @@ extension MusicDetailView {
             }
         }
         let tracksCard = makeBentoCard(
-            title: "Track Breakdown",
-            source: "days.json · observed titles for this album credit",
+            title: "Tracks",
             body: trackBody
         )
+        tracksCard.toolTip = "days.json · observed titles for this album credit"
         appendFullWidth(tracksCard, to: sectionsStack)
 
         // Observed coverage card
         var coverageBody: [NSView] = []
-        coverageBody.append(metricRow("Observed time", FormatSupport.formatDuration(milliseconds: page.observedMilliseconds)))
-        coverageBody.append(metricRow("Observed days", FormatSupport.groupedInteger(page.observedDayCount)))
-        if !page.firstObservedDate.isEmpty, !page.lastObservedDate.isEmpty {
-            coverageBody.append(metricRow("Observed span", "\(dateText(page.firstObservedDate)) – \(dateText(page.lastObservedDate))"))
-        }
-        coverageBody.append(metricRow("Plays", counterText(page.plays, noun: "play")))
         coverageBody.append(metricRow("Skips", counterText(page.skips, noun: "skip")))
-        coverageBody.append(metricRow("Rows / tracks", "\(page.rowCount) \(page.rowCount == 1 ? "row" : "rows") · \(page.tracks.count) \(page.tracks.count == 1 ? "track" : "tracks")"))
         if page.untitledRowCount > 0 {
             coverageBody.append(stateLabel("\(page.untitledRowCount) \(page.untitledRowCount == 1 ? "row" : "rows") lack a title and are included in observed time but not listed as tracks."))
         }
         let coverageCard = makeBentoCard(
-            title: "Observed coverage",
-            source: "days.json · \(page.artist ?? "No credited artist")",
+            title: "Listening details",
             body: coverageBody
         )
+        coverageCard.toolTip = "days.json · \(page.artist ?? "No credited artist")"
         appendFullWidth(coverageCard, to: sectionsStack)
 
-        setNotes(page.notes)
+        titleLabel.toolTip = ([titleLabel.stringValue] + page.notes).joined(separator: "\n")
         setAccessibilityLabel("Album detail for \(page.title) by \(artistText)")
     }
 
     // MARK: Song page
 
     func renderSong(_ page: MusicSongPage) {
-        setEyebrow("Songs › \(page.title)")
+        setEyebrow(page.record == nil ? "Songs › \(page.title)" : "Songs")
 
         let openSongs = makeActionButton(
             title: "Open in Songs",
@@ -477,123 +436,22 @@ extension MusicDetailView {
             cover.accessibilityText = coverMessage
         }
 
-        // Hero pills: verified totals only
-        if let record = page.record {
-            addPill("\(FormatSupport.formatDuration(milliseconds: record.totalMilliseconds)) Daily Tracks", emphasized: true)
-            addPill("\(FormatSupport.groupedInteger(record.totalPlays)) plays")
-            addPill("\(FormatSupport.groupedInteger(record.totalSkips)) skips")
-        } else if let observed {
-            addPill("\(FormatSupport.formatDuration(milliseconds: observed.observedMilliseconds)) observed", emphasized: true)
-            if observed.plays.state != .unavailable {
-                addPill("\(FormatSupport.groupedInteger(observed.plays.value ?? 0)) plays")
+        if page.record == nil {
+            // A day-only match has no monthly record. Present its own counters once.
+            if let observed {
+                addPill(FormatSupport.formatDuration(milliseconds: observed.observedMilliseconds), emphasized: true)
+                if observed.plays.state != .unavailable { addPill(counterText(observed.plays, noun: "play")) }
+                if observed.skips.state != .unavailable { addPill(counterText(observed.skips, noun: "skip")) }
             }
-            addPill("\(FormatSupport.groupedInteger(observed.observedDayCount)) observed \(observed.observedDayCount == 1 ? "day" : "days")")
-        } else {
-            addPill("No verified totals")
+            setNotes(page.notes)
+        } else if page.notes.contains(where: { $0.hasPrefix("Song ID ") }) {
+            setNotes(["The original song ID was unavailable. Matched by song details."])
         }
 
-        // 4-card KPI strip
-        let playtimeValue: String
-        let playtimeDetail: String
-        if let record = page.record {
-            playtimeValue = FormatSupport.formatDuration(milliseconds: record.totalMilliseconds)
-            playtimeDetail = "Daily Tracks time"
-        } else if let observed {
-            playtimeValue = FormatSupport.formatDuration(milliseconds: observed.observedMilliseconds)
-            playtimeDetail = "days.json observed"
-        } else {
-            playtimeValue = "—"
-            playtimeDetail = "unavailable"
-        }
-
-        let playsValue: String
-        let playsDetail: String
-        let playsHelp: String?
-        if let record = page.record {
-            playsValue = FormatSupport.groupedInteger(record.totalPlays)
-            playsDetail = "songs.json"
-            playsHelp = "\(FormatSupport.groupedInteger(record.totalPlays)) plays in songs.json"
-        } else if let observed {
-            let kpi = kpiCounter(observed.plays, noun: "play")
-            playsValue = kpi.value
-            playsDetail = kpi.detail
-            playsHelp = kpi.help
-        } else {
-            playsValue = "—"
-            playsDetail = "unavailable"
-            playsHelp = nil
-        }
-
-        let skipsValue: String
-        let skipsDetail: String
-        let skipsHelp: String?
-        if let record = page.record {
-            skipsValue = FormatSupport.groupedInteger(record.totalSkips)
-            skipsDetail = "songs.json"
-            skipsHelp = "\(FormatSupport.groupedInteger(record.totalSkips)) skips in songs.json"
-        } else if let observed {
-            let kpi = kpiCounter(observed.skips, noun: "skip")
-            skipsValue = kpi.value
-            skipsDetail = kpi.detail
-            skipsHelp = kpi.help
-        } else {
-            skipsValue = "—"
-            skipsDetail = "unavailable"
-            skipsHelp = nil
-        }
-
-        let firstValue: String
-        let firstDetail: String
-        if let observed, let first = observed.firstObservationDate {
-            firstValue = dateText(first)
-            if let last = observed.lastObservationDate {
-                firstDetail = "to \(dateText(last))"
-            } else {
-                firstDetail = "days.json observed"
+        if let observed {
+            if !observed.dailyTime.isEmpty {
+                appendFullWidth(SongListeningCalendar(dailyTime: observed.dailyTime), to: sectionsStack)
             }
-        } else {
-            firstValue = "—"
-            firstDetail = "no day detail"
-        }
-
-        setKPIs([
-            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: playtimeDetail, toolTip: "All-history song playtime"),
-            makeKPICard(title: "Total Plays", value: playsValue, detail: playsDetail, toolTip: playsHelp ?? "All-history plays"),
-            makeKPICard(title: "Skips", value: skipsValue, detail: skipsDetail, toolTip: skipsHelp ?? "All-history skips"),
-            makeKPICard(title: "First Observed", value: firstValue, detail: firstDetail, toolTip: "First day observed in day detail")
-        ])
-
-        let contextSource = "days.json · observed dates and album credits, not added to Daily Tracks totals"
-        if page.daysStatus != .available {
-            let historyCard = makeBentoCard(
-                title: "Observed History",
-                source: contextSource,
-                body: [stateLabel("Unavailable — \(page.daysStatus.description(for: "days.json")) Observed dates and album credits need day-detail rows.")]
-            )
-            appendFullWidth(historyCard, to: sectionsStack)
-        } else if let observed {
-            var songContextBody: [NSView] = []
-            songContextBody.append(metricRow("Observed time", FormatSupport.formatDuration(milliseconds: observed.observedMilliseconds)))
-            songContextBody.append(metricRow("Observed days", FormatSupport.groupedInteger(observed.observedDayCount)))
-            songContextBody.append(metricRow("Plays", counterText(observed.plays, noun: "play")))
-            songContextBody.append(metricRow("Skips", counterText(observed.skips, noun: "skip")))
-            if let first = observed.firstObservationDate, let last = observed.lastObservationDate {
-                songContextBody.append(metricRow("Observed span", "\(dateText(first)) – \(dateText(last))"))
-            }
-            if observed.rowsWithMissingAlbum > 0 {
-                songContextBody.append(stateLabel("\(observed.rowsWithMissingAlbum) \(observed.rowsWithMissingAlbum == 1 ? "row has" : "rows have") no album credit."))
-            }
-            if !observed.observationDates.isEmpty {
-                let dates = observed.observationDates.map(dateText).joined(separator: " · ")
-                songContextBody.append(metricRow("Observed dates", dates))
-            }
-            let historyCard = makeBentoCard(
-                title: "Observed History",
-                source: contextSource,
-                body: songContextBody
-            )
-            appendFullWidth(historyCard, to: sectionsStack)
-
             if !observed.albums.isEmpty {
                 var albumBody: [NSView] = []
                 for album in observed.albums {
@@ -606,32 +464,17 @@ extension MusicDetailView {
                     let meta = metaLabel("\(album.artist ?? "Artist not credited") · \(FormatSupport.formatDuration(milliseconds: album.observedMilliseconds)) · \(album.observedDayCount) \(album.observedDayCount == 1 ? "day" : "days")")
                     albumBody.append(linkRow(button: button, meta: meta))
                 }
+                if observed.rowsWithMissingAlbum > 0 {
+                    albumBody.append(stateLabel("Some listening history has no album credit."))
+                }
                 let albumCard = makeBentoCard(
-                    title: "Observed Albums",
-                    source: "days.json · observed album + credited artist rows",
+                    title: "Albums",
+                    source: "From daily listening history",
                     body: albumBody
                 )
                 appendFullWidth(albumCard, to: sectionsStack)
             }
-        } else {
-            let historyCard = makeBentoCard(
-                title: "Observed History",
-                source: contextSource,
-                body: [stateLabel("No day-detail rows match this song.")]
-            )
-            appendFullWidth(historyCard, to: sectionsStack)
         }
-
-        if page.record == nil, page.songsStatus != .available {
-            let unavailableCard = makeBentoCard(
-                title: "Daily Tracks",
-                source: "songs.json",
-                body: [stateLabel("Unavailable — \(page.songsStatus.description(for: "songs.json"))")]
-            )
-            appendFullWidth(unavailableCard, to: sectionsStack)
-        }
-
-        setNotes(page.notes)
         setAccessibilityLabel("Song detail for \(page.title) by \(page.artist ?? "artist not listed")")
     }
 
@@ -737,14 +580,14 @@ extension MusicDetailView {
         for candidate in candidates {
             let button = makeNavigationButton(
                 title: "\(candidate.title) — \(candidate.artist ?? "Artist not listed")",
-                accessibilityLabel: "Choose song \(candidate.title) by \(candidate.artist ?? "artist not listed"), \(candidate.totalPlays) plays",
+                accessibilityLabel: "Choose song \(candidate.title) by \(candidate.artist ?? "artist not listed"), \(candidate.totalPlays) \(candidate.totalPlays == 1 ? "play" : "plays")",
                 toolTip: "Choose \(candidate.title) by \(candidate.artist ?? "artist not listed") · Song ID \(candidate.id)",
                 route: candidate.route,
                 identifier: "music-detail-song-candidate-\(candidate.id)"
             )
             button.setAccessibilityHelp("Song ID \(candidate.id)")
             candidateButtons.append(button)
-            let meta = metaLabel("\(candidate.totalPlays) plays · \(candidate.totalSkips) skips · \(FormatSupport.formatDuration(milliseconds: candidate.totalMilliseconds))")
+            let meta = metaLabel("\(candidate.totalPlays) \(candidate.totalPlays == 1 ? "play" : "plays") · \(candidate.totalSkips) \(candidate.totalSkips == 1 ? "skip" : "skips") · \(FormatSupport.formatDuration(milliseconds: candidate.totalMilliseconds))")
             meta.toolTip = "Song ID \(candidate.id)"
             let row = linkRow(button: button, meta: meta)
             appendFullWidth(row, to: rowStack)

@@ -23,7 +23,6 @@ from typing import Any, Callable
 from amstats.ingestion import library
 
 TOP_GENRES_STREAMGRAPH = 7
-TOP_PLAYLIST_CURVES = 25
 TOP_CHORD_PLAYLISTS = 12
 TOP_SAVED_ARTISTS = 50
 TOP_SAVED_ALBUMS = 30
@@ -306,7 +305,7 @@ def _build_playlist_ecosystem(
     in_two_plus = sum(1 for c in membership.values() if c >= 2)
     in_three_plus = sum(1 for c in membership.values() if c >= 3)
 
-    # Reconstruct exact playlist growth curves from updateContainer snapshots + appendContainerItems.
+    # Reconstruct playlist growth curves from updateContainer snapshots + appendContainerItems.
     pl_events: dict[str, list[tuple[str, str, int, int]]] = defaultdict(list)
     # tuple: (date_iso, kind ['snapshot'|'append'], value, edit_inc)
     pl_stats: dict[str, dict[str, Any]] = defaultdict(
@@ -324,14 +323,14 @@ def _build_playlist_ecosystem(
     collab_counts: Counter[str] = Counter()
 
     sorted_activity = sorted(
-        (row for row in activity_rows if isinstance(row, dict)),
-        key=lambda r: str(r.get("Transaction Date") or ""),
+        ((parse_dt(row.get("Transaction Date")), row)
+         for row in activity_rows if isinstance(row, dict)),
+        key=lambda event: (event[0] is None, event[0]),
     )
-    for row in sorted_activity:
+    for tx_dt, row in sorted_activity:
         ttype = library.clean_display(row.get("Transaction Type")) or ""
         if "Collaboration" in ttype:
             collab_counts[ttype] += 1
-        tx_dt = parse_dt(row.get("Transaction Date"))
         if tx_dt is None:
             continue
         date_iso = tx_dt.date().isoformat()
@@ -343,7 +342,7 @@ def _build_playlist_ecosystem(
             n = len(items) if isinstance(items, list) else 0
             gm["appendEvents"] += 1
             gm["itemsAppended"] += n
-            if pid:
+            if pid and isinstance(items, list):
                 pl_events[pid].append((date_iso, "append", n, 1))
                 st = pl_stats[pid]
                 st["edits"] += 1
@@ -376,31 +375,34 @@ def _build_playlist_ecosystem(
             continue
         # Walk chronological events maintaining running track count per month.
         running = 0
-        month_end: dict[str, int] = {}
+        # Before the first snapshot we know only how many items were appended.
+        # The current size cannot be backdated to the playlist's creation.
+        has_snapshot = False
+        month_end: dict[str, tuple[int, bool]] = {}
         month_edits: Counter[str] = Counter()
         for date_iso, kind, value, inc in evs:
             month = date_iso[:7]
             if kind == "snapshot":
+                has_snapshot = True
                 running = value
             else:
                 running += value
-            month_end[month] = running
+            month_end[month] = (running, has_snapshot)
             month_edits[month] += inc
-        if not month_end and meta["addedDate"]:
-            month_end[meta["addedDate"][:7]] = meta["currentCount"]
         monthly_points = []
-        prev = 0
+        prev, prev_known = 0, False
         for m in sorted(month_end):
-            cnt = month_end[m]
+            cnt, known = month_end[m]
             monthly_points.append(
                 {
                     "month": m,
                     "count": cnt,
-                    "delta": cnt - prev,
-                    "edits": month_edits.get(m, 0),
+                    "delta": cnt - prev if known == prev_known else 0,
+                    "edits": month_edits[m],
+                    "hasSnapshot": known,
                 }
             )
-            prev = cnt
+            prev, prev_known = cnt, known
         curves.append(
             {
                 **meta,
@@ -460,7 +462,7 @@ def _build_playlist_ecosystem(
             "globalByMonth": [
                 {"month": m, **vals} for m, vals in sorted(global_by_month.items())
             ],
-            "playlists": curves[:TOP_PLAYLIST_CURVES],
+            "playlists": curves,
         },
         "chordMatrix": {
             "playlists": [

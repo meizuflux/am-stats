@@ -841,16 +841,6 @@ final class LibraryInsightsViewTests: XCTestCase {
     }
 
     @MainActor
-    func testMetricGridNarrowWidthClearsStaleHeight() throws {
-        XCTAssertEqual(LibraryMetricGrid.columnCount(for: 800), 6)
-        XCTAssertEqual(LibraryMetricGrid.columnCount(for: 600), 3)
-        XCTAssertEqual(LibraryMetricGrid.columnCount(for: 420), 2)
-        let layout = LibraryMetricGridLayout(gap: 10, tileHeight: 86)
-        XCTAssertEqual(layout.gap, 10)
-        XCTAssertEqual(layout.tileHeight, 86)
-    }
-
-    @MainActor
     func testResponsiveLayoutAcrossWidthsWithoutAmbiguity() throws {
         let (view, window, dir) = try makeHostedView()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
@@ -868,10 +858,7 @@ final class LibraryInsightsViewTests: XCTestCase {
             XCTAssertGreaterThan(view.document.frame.height, 900)
             XCTAssertEqual(view.scrollView.frame.width, view.frame.width, accuracy: 0.5)
 
-            let contentWidth = min(width - 56, 1000)
-            let innerWidth = contentWidth - 40
-            let expectedInnerColumns = innerWidth >= 760 ? 6 : (innerWidth >= 520 ? 3 : 2)
-            XCTAssertEqual(LibraryMetricGrid.columnCount(for: innerWidth), expectedInnerColumns)
+            XCTAssertEqual(view.document.frame.width, view.scrollView.contentView.bounds.width, accuracy: 1)
         }
 
         view.frame = NSRect(x: 0, y: 0, width: 1400, height: 900)
@@ -1071,7 +1058,7 @@ final class LibraryNavigationTests: XCTestCase {
         XCTAssertEqual(HistorySection.statistics.rawValue, 5)
         XCTAssertEqual(HistorySection.discovery.rawValue, 6)
         XCTAssertEqual(nav.sectionButtons.map { $0.section.title }, [
-            "Overview", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Songs", "Discovery", "Library", "Artists", "Albums"
+            "Home", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Songs", "Discovery", "Library", "Artists", "Albums"
         ])
         let button = try XCTUnwrap(nav.button(for: .library))
         XCTAssertEqual(button.section, .library)

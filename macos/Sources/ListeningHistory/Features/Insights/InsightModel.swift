@@ -171,6 +171,30 @@ enum InsightPresentation {
         }
     }
 
+    /// Preserve archive ranking within each topic, including older kind names.
+    static func highlights(_ ranked: [ListeningInsight]) -> [ListeningInsight] {
+        let topics: [[String]] = [
+            ["artist_rank_change", "artist_momentum"],
+            ["rotation"],
+            ["weekday_rhythm", "daily_rhythm"],
+            ["year_over_year", "volume_comparison"],
+            ["artist_dominance", "top_five_share"],
+            ["breadth", "genre_shift"],
+            ["streak_record", "streak", "daily_consistency"],
+        ]
+        var result: [ListeningInsight] = []
+        for topic in topics {
+            if let item = ranked.first(where: {
+                topic.contains($0.kind.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "-", with: "_"))
+            }) {
+                result.append(item)
+                if result.count == 4 { break }
+            }
+        }
+        return result
+    }
+
     static func filterInsights(_ ranked: [ListeningInsight], kind: String?) -> [ListeningInsight] {
         guard let kind, !kind.isEmpty else { return ranked }
         return ranked.filter { $0.kind.trimmingCharacters(in: .whitespacesAndNewlines) == kind }

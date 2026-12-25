@@ -5,7 +5,9 @@ extension DashboardWindowController {
     // MARK: - State Rendering
 
     func updateResetControlState() {
+        updateHistoryButtons()
         let available = isResetAvailable
+        if resetButton.isHidden != !available { resetButton.isHidden = !available }
         if resetButton.isEnabled != available { resetButton.isEnabled = available }
         if resetButton.activeStyle != available { resetButton.activeStyle = available }
         resetButton.toolTip = available
@@ -20,7 +22,17 @@ extension DashboardWindowController {
 
     func render(_ s: DashboardSnapshot) {
         navigation.update(s)
-        rangeControl.isHidden = store.period != nil
+        let calendarScope = store.period?.kind == .year || (store.period == nil && s.range == .allTime)
+        dateMenu.isHidden = currentSection != .overview || homeYear == nil || (store.period != nil && !calendarScope)
+        if !dateMenu.isHidden {
+            let title = calendarScope ? (store.period?.title ?? "All Time") : "Years"
+            dateMenu.item(at: 0)?.title = title
+            dateMenu.setAccessibilityValue(title)
+            for item in dateMenu.itemArray.dropFirst() where !item.isSeparatorItem {
+                item.state = item.tag == (store.period?.startYear ?? s.range.rawValue) ? .on : .off
+            }
+        }
+        rangeControl.isHidden = store.period != nil || (calendarScope && !dateMenu.isHidden)
 
         // Utility strip context
         let spanText: String
@@ -28,7 +40,7 @@ extension DashboardWindowController {
         if let period = store.period {
             switch period.kind {
             case .year:
-                spanText = "Your \(period.title) · \(period.span)"
+                spanText = period.span
             case .month:
                 spanText = "\(period.title) · \(period.span)"
             case .era:
@@ -53,13 +65,13 @@ extension DashboardWindowController {
             filterChip.setArtist(artist)
             filterChip.isHidden = false
         } else {
-            subtitleTail.isHidden = subtitleTail.stringValue.isEmpty
+            subtitleTail.isHidden = subtitleTail.stringValue.isEmpty || currentSection == .overview
             filterChip.isHidden = true
         }
 
         syncRangeControl(s)
-        rangeControlGroup.isHidden = false
         updateResetControlState()
+        rangeControlGroup.isHidden = dateMenu.isHidden && rangeControl.isHidden && resetButton.isHidden
 
         // Editorial Hero Total
         let heroEyebrow: String?
@@ -68,7 +80,7 @@ extension DashboardWindowController {
         } else if let period = store.period {
             switch period.kind {
             case .year:
-                heroEyebrow = "YEAR \(period.title)"
+                heroEyebrow = period.title
             case .month:
                 heroEyebrow = period.title.uppercased()
             case .era:
@@ -77,17 +89,15 @@ extension DashboardWindowController {
         } else {
             heroEyebrow = nil
         }
-        let totalFootnote: String = s.selectedArtist != nil
-            ? "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) · \(FormatSupport.formatPercent(s.selectedArtistShareOfWindow)) of window"
-            : (s.range.isAllTime
-                ? "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(s.dayCount) days · \(s.activeDaysCount) active"
-                : "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds)) across \(s.dayCount) days")
+        let totalFootnote = s.selectedArtist != nil
+            ? "\(FormatSupport.formatPercent(s.selectedArtistShareOfWindow)) of listening time"
+            : "across \(FormatSupport.groupedInteger(s.dayCount)) \(s.dayCount == 1 ? "day" : "days")"
         heroTotal.update(
             eyebrow: heroEyebrow,
             value: FormatSupport.formatDuration(milliseconds: s.totalMilliseconds),
             footnote: totalFootnote
         )
-        let coverage = "Play Activity through \(store.endDate.isoString). This provisional total adds recorded playback durations. Replay uses Daily Tracks, which can cover different dates and excludes Apple radio stations."
+        let coverage = "\(FormatSupport.formatMinutes(milliseconds: s.totalMilliseconds))\nPlay Activity through \(store.endDate.isoString). This provisional total adds recorded playback durations. Replay uses Daily Tracks, which can cover different dates and excludes Apple radio stations."
         heroTotal.valueLabel.toolTip = "\(heroTotal.valueLabel.stringValue)\n\(coverage)"
         heroTotal.valueLabel.setAccessibilityHelp(coverage)
 
@@ -99,26 +109,30 @@ extension DashboardWindowController {
             if let genre = s.selectedArtistGenre, let rank = s.selectedArtistRank {
                 return "\(genre) · #\(rank) of \(s.totalRankedArtistCount)"
             }
-            return "Across \(s.windowGenreCount) genres"
+            return "\(FormatSupport.groupedInteger(s.windowGenreCount)) \(s.windowGenreCount == 1 ? "genre" : "genres")"
         }()
         metricArtists.update(
-            value: "\(s.uniqueArtistsCount)",
+            value: FormatSupport.groupedInteger(s.uniqueArtistsCount),
             suffix: s.selectedArtist != nil ? "of \(s.windowUniqueArtistsCount)" : nil,
             footnote: artistsFootnote
         )
 
-        let activePct = s.dayCount > 0 ? Double(s.activeDaysCount) / Double(s.dayCount) : 0
         metricAverage.update(
             value: FormatSupport.formatDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded())),
             suffix: "/ day",
-            footnote: "\(FormatSupport.groupedInteger(s.activeDaysCount))/\(FormatSupport.groupedInteger(s.dayCount)) active · \(FormatSupport.formatWholePercent(activePct))"
+            footnote: "\(FormatSupport.groupedInteger(s.activeDaysCount)) active \(s.activeDaysCount == 1 ? "day" : "days")"
         )
 
         if let peak = s.peakDay, peak.milliseconds > 0 {
             let peakLabel = s.range.isAllTime
                 ? "\(peak.shortLabel), \(String(peak.isoDay.prefix(4)))"
                 : peak.shortLabel
-            metricPeak.update(value: peakLabel, footnote: FormatSupport.formatMinutes(milliseconds: peak.milliseconds))
+            metricPeak.update(value: peakLabel, footnote: FormatSupport.formatDuration(milliseconds: peak.milliseconds))
+            if peak.milliseconds > 86_400_000 {
+                metricPeak.valueLabel.toolTip = "Recorded durations exceed 24 hours. Playback records can overlap."
+            } else {
+                metricPeak.valueLabel.toolTip = peakLabel
+            }
         } else {
             metricPeak.update(value: "—", footnote: "No time in range")
         }
@@ -130,11 +144,11 @@ extension DashboardWindowController {
         let chartSubtitle: String
         switch s.chartGranularity {
         case .day:
-            chartSubtitle = "Hover for preview · Click any day for details"
+            chartSubtitle = "Click a day for details"
         case .month:
-            chartSubtitle = "Hover for preview · Click any month to explore"
+            chartSubtitle = "Click a month to explore"
         case .year:
-            chartSubtitle = "Hover for preview · Click any year to explore"
+            chartSubtitle = "Click a year to explore"
         }
         if chartSubtitleLabel.stringValue != chartSubtitle { chartSubtitleLabel.stringValue = chartSubtitle }
         if let parent = periodNavigation.drilledParentPeriod {
@@ -142,8 +156,9 @@ extension DashboardWindowController {
             periodBackButton.setAccessibilityLabel("Back to \(parent.title)")
             periodBackButton.isHidden = false
         } else if periodNavigation.drilledFromOverview {
-            periodBackButton.title = "← All time"
-            periodBackButton.setAccessibilityLabel("Back to all time")
+            let origin = periodNavigation.overviewContext.range == .allTime ? "All time" : "Home"
+            periodBackButton.title = "← \(origin)"
+            periodBackButton.setAccessibilityLabel(origin == "All time" ? "Back to all time" : "Back to Home")
             periodBackButton.isHidden = false
         } else {
             periodBackButton.isHidden = true
@@ -173,6 +188,25 @@ extension DashboardWindowController {
         }
         updateDayDetail(for: s)
         updateResetControlState()
+
+        // Only calendar periods can be ranked from the monthly song archive.
+        let scope: HomeSongScope?
+        if s.selectedArtist == nil && s.range == .allTime && !s.selectedArtistIsUnknown {
+            if let period = store.period {
+                switch period.kind {
+                case .year: scope = .year(period.startYear)
+                case .month: scope = .month(period.startYear, period.startMonth)
+                case .era: scope = nil
+                }
+            } else {
+                scope = .all
+            }
+        } else {
+            scope = nil
+        }
+        homeRhythm.update(s, period: store.period)
+        homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers)
+        breakdownSection.isHidden = scope != nil && !homeRankings.showsBreakdown
 
         // Ranked Artists
         let artistsSubtitle: String

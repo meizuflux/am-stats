@@ -154,6 +154,9 @@ final class ImportView: NSView {
     private var skippedOptionalStepIndices: Set<Int> = []
     private(set) var logText: String = ""
     let contentStack = NSStackView()
+    private let flow = ImportFlowView(frame: .zero)
+    private let diagnostics = NSStackView()
+    private let detailsButton = NSButton(title: "Details", target: nil, action: nil)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -174,6 +177,8 @@ final class ImportView: NSView {
         subtitleLabel.stringValue = "Source: \(inputPath)\nWriting to: \(dataDir)"
         logText = ""
         logTextView.string = ""
+        detailsButton.state = .off
+        toggleDetails()
         apply(.idle)
     }
 
@@ -271,7 +276,6 @@ final class ImportView: NSView {
         logScrollView.wantsLayer = true
         logScrollView.layer?.cornerRadius = 8
         logScrollView.layer?.cornerCurve = .continuous
-        logScrollView.heightAnchor.constraint(equalToConstant: 148).isActive = true
 
         logTextView.isEditable = false
         logTextView.isSelectable = true
@@ -347,20 +351,55 @@ final class ImportView: NSView {
         buttons.alignment = .centerY
         buttons.spacing = 10
 
+        detailsButton.bezelStyle = .inline
+        detailsButton.setButtonType(.pushOnPushOff)
+        detailsButton.target = self
+        detailsButton.action = #selector(toggleDetails)
+        detailsButton.setAccessibilityIdentifier("import.details")
+        detailsButton.setAccessibilityHelp("Show import steps and log in place of the animation")
+        statusRow.addArrangedSubview(NSView())
+        statusRow.addArrangedSubview(detailsButton)
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let stepScroll = NSScrollView()
+        stepScroll.drawsBackground = false
+        stepScroll.hasVerticalScroller = true
+        stepScroll.documentView = stepsStack
+        diagnostics.orientation = .horizontal
+        diagnostics.alignment = .top
+        diagnostics.spacing = 12
+        diagnostics.addArrangedSubview(stepScroll)
+        diagnostics.addArrangedSubview(logScrollView)
+        diagnostics.isHidden = true
+
+        // Both presentations share a fixed footprint so toggling keeps actions in place.
+        let preview = NSView()
+        for view in [flow, diagnostics] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            preview.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: preview.trailingAnchor),
+                view.topAnchor.constraint(equalTo: preview.topAnchor),
+                view.bottomAnchor.constraint(equalTo: preview.bottomAnchor)
+            ])
+        }
+
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
         contentStack.spacing = 12
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.addArrangedSubview(titleLabel)
         contentStack.addArrangedSubview(subtitleLabel)
+        contentStack.addArrangedSubview(preview)
         contentStack.addArrangedSubview(statusRow)
-        contentStack.addArrangedSubview(stepsStack)
         contentStack.addArrangedSubview(errorBox)
-        contentStack.addArrangedSubview(logScrollView)
         contentStack.addArrangedSubview(artworkOptionStack)
         contentStack.addArrangedSubview(buttons)
 
         addSubview(contentStack)
+        let preferredWidth = contentStack.widthAnchor.constraint(equalToConstant: 720)
+        preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
             contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -369,12 +408,19 @@ final class ImportView: NSView {
             contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
             subtitleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             errorBox.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            stepsStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            logScrollView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            preferredWidth,
+            statusRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            preview.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            preview.heightAnchor.constraint(equalToConstant: 145),
+            stepScroll.widthAnchor.constraint(equalTo: preview.widthAnchor, multiplier: 0.4),
+            stepScroll.heightAnchor.constraint(equalTo: preview.heightAnchor),
+            stepsStack.widthAnchor.constraint(equalTo: stepScroll.contentView.widthAnchor),
+            stepsStack.topAnchor.constraint(equalTo: stepScroll.contentView.topAnchor),
+            stepsStack.leadingAnchor.constraint(equalTo: stepScroll.contentView.leadingAnchor),
+            logScrollView.heightAnchor.constraint(equalTo: preview.heightAnchor),
             artworkOptionStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             fetchArtworkDisclosure.widthAnchor.constraint(equalTo: artworkOptionStack.widthAnchor)
         ])
-        contentStack.setCustomSpacing(18, after: stepsStack)
         contentStack.setCustomSpacing(14, after: errorBox)
         applyAppearanceColors()
         apply(.idle)
@@ -396,6 +442,8 @@ final class ImportView: NSView {
         state = newState
         switch newState {
         case .idle:
+            titleLabel.stringValue = "Import your listening history"
+            flow.setProgress(step: 0, total: max(1, steps.count), running: false)
             skippedOptionalStepIndices.removeAll()
             statusLabel.stringValue = "Ready to import."
             progressIndicator.stopAnimation(nil)
@@ -411,8 +459,12 @@ final class ImportView: NSView {
             openDashboardButton.isHidden = true
             resetRows(to: .pending)
         case .running(let stepIndex, let total, let stepTitle):
+            titleLabel.stringValue = "Importing your listening history"
+            flow.setProgress(step: stepIndex, total: total, running: !flow.isHidden)
             activeStepIndex = stepIndex
-            statusLabel.stringValue = "Step \(stepIndex + 1) of \(total): \(stepTitle)"
+            statusLabel.stringValue = total > 0
+                ? "Step \(stepIndex + 1) of \(total): \(stepTitle)"
+                : stepTitle
             progressIndicator.isHidden = false
             progressIndicator.startAnimation(nil)
             errorBox.isHidden = true
@@ -427,7 +479,9 @@ final class ImportView: NSView {
             openDashboardButton.isHidden = true
             updateRows(active: stepIndex)
         case .failed(let message, let details):
-            statusLabel.stringValue = "Import failed."
+            titleLabel.stringValue = "Import failed"
+            flow.setProgress(step: activeStepIndex ?? 0, total: max(1, steps.count), running: false)
+            statusLabel.stringValue = "Choose another export folder or retry the import."
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
             errorLabel.stringValue = message
@@ -444,8 +498,10 @@ final class ImportView: NSView {
             if let index = activeStepIndex, index < stepRows.count {
                 stepRows[index].setStatus(.failed)
             }
-        case .succeeded(let dataDir):
-            statusLabel.stringValue = "Import complete. Dashboard validated and ready in \(dataDir)."
+        case .succeeded:
+            titleLabel.stringValue = "Your listening history is ready"
+            flow.setProgress(step: max(0, steps.count - 1), total: max(1, steps.count), running: false)
+            statusLabel.stringValue = "Import complete. Your dashboard is ready to open."
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
             errorBox.isHidden = true
@@ -461,7 +517,9 @@ final class ImportView: NSView {
                 row.setStatus(skippedOptionalStepIndices.contains(index) ? .skipped : .done)
             }
         case .cancelled:
-            statusLabel.stringValue = "Import cancelled. No dashboard was changed."
+            titleLabel.stringValue = "Import cancelled"
+            flow.setProgress(step: activeStepIndex ?? 0, total: max(1, steps.count), running: false)
+            statusLabel.stringValue = "No dashboard was changed."
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
             errorBox.isHidden = true
@@ -536,6 +594,16 @@ final class ImportView: NSView {
 
     func setFetchArtworkEnabled(_ enabled: Bool) {
         fetchArtworkCheckbox.state = enabled ? .on : .off
+    }
+
+    @objc private func toggleDetails() {
+        flow.isHidden = detailsButton.state == .on
+        diagnostics.isHidden = !flow.isHidden
+        subtitleLabel.isHidden = diagnostics.isHidden
+        if case let .running(index, total, _) = state {
+            flow.setProgress(step: index, total: total, running: !flow.isHidden)
+        }
+        if flow.isHidden { logTextView.scrollToEndOfDocument(nil) }
     }
 
     @objc private func cancelClicked() { onCancel?() }

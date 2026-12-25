@@ -756,12 +756,10 @@ final class EraViewTests: XCTestCase {
 
         // Gaps are empty band space, not clickable eras.
         let gapRects = timeline.gapRects(in: bounds)
-        for (index, gapRect) in gapRects.enumerated() {
-            XCTAssertGreaterThan(gapRect.width, 0)
-            let gap = report.gaps[index]
-            let totalDays = CGFloat(eras.last!.end.dayNumber - eras.first!.start.dayNumber + 1)
-            let expectedWidth = bounds.width * CGFloat(gap.dayCount) / totalDays
-            XCTAssertEqual(gapRect.width, expectedWidth, accuracy: 2.0, "gap width should match unobserved days")
+        // Breaks have a fixed visual cost even when the day counts differ.
+        XCTAssertGreaterThan(Set(report.gaps.map(\.dayCount)).count, 1)
+        for gapRect in gapRects {
+            XCTAssertEqual(gapRect.width, 42, accuracy: 0.01)
             let mid = NSPoint(x: gapRect.midX, y: gapRect.midY)
             XCTAssertNil(timeline.eraIndex(at: mid))
             for rect in rects { XCTAssertFalse(rect.intersects(gapRect)) }
@@ -808,14 +806,19 @@ final class EraViewTests: XCTestCase {
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
         let timeline = view.timeline
-        view.selectEra(at: 5, animated: false, notify: false)
+        view.selectEra(at: 1, animated: false, notify: false)
         for width in [CGFloat(844), CGFloat(652)] {
             let bounds = NSRect(x: 0, y: 0, width: width, height: timeline.bounds.height)
             let placements = timeline.labelPlacements(in: bounds)
-            let selectedPlacement = placements.first(where: { $0.eraIndex == 5 })
+            let selectedPlacement = placements.first(where: { $0.eraIndex == 1 })
             XCTAssertNotNil(selectedPlacement)
             XCTAssertEqual(selectedPlacement?.isInside, false)
-            XCTAssertTrue(placements.allSatisfy { !$0.isInside })
+            // The one-day era still needs an external target after gap compression.
+            XCTAssertTrue(placements.contains { $0.isInside })
+            let plates = timeline.eraRects(in: bounds)
+            for placement in placements where placement.isInside {
+                XCTAssertTrue(plates[placement.eraIndex].contains(placement.rect))
+            }
             XCTAssertEqual(placements.count, 12)
             for p in placements {
                 XCTAssertGreaterThanOrEqual(p.rect.minX, -0.5)
@@ -825,8 +828,8 @@ final class EraViewTests: XCTestCase {
                 }
             }
             // Even narrow eras can be selected by clicking their external label.
-            if abs(width - timeline.bounds.width) < 1, let placement = placements.first(where: { $0.eraIndex == 5 }) {
-                XCTAssertEqual(timeline.eraIndex(at: NSPoint(x: placement.rect.midX, y: placement.rect.midY)), 5)
+            if abs(width - timeline.bounds.width) < 1, let placement = placements.first(where: { $0.eraIndex == 1 }) {
+                XCTAssertEqual(timeline.eraIndex(at: NSPoint(x: placement.rect.midX, y: placement.rect.midY)), 1)
                 let before = view.selectedIndex
                 timeline.selectFromPointer(NSPoint(x: placement.rect.midX, y: placement.rect.midY))
                 XCTAssertEqual(view.selectedIndex, before)

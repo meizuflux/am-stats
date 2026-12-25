@@ -20,11 +20,13 @@ enum HistorySection: Int, CaseIterable, Sendable {
         .overview, .years, .eras, .insights, .replay, .statistics, .songs, .discovery, .library, .artists, .albums
     ]
 
+    var isSecondary: Bool { self == .years || self == .statistics || self == .eras }
+
     var isDashboard: Bool { self == .overview || self == .years || self == .eras }
 
     var title: String {
         switch self {
-        case .overview: return "Overview"
+        case .overview: return "Home"
         case .years: return "Years"
         case .eras: return "Listening eras"
         case .insights: return "Insights"
@@ -59,7 +61,7 @@ enum HistorySection: Int, CaseIterable, Sendable {
         case .overview: return "Summary of recorded listening time"
         case .years: return "Browse listening history by calendar year"
         case .eras: return "Explore detected listening eras"
-        case .insights: return "Ranked signals and evidence from your Replay archive."
+        case .insights: return "Explore listening patterns, eras and statistics."
         case .replay: return "Step through listening history as a visual story."
         case .statistics: return "Historical plays, skips and ranked artists and songs."
         case .artists: return "Browse every credited artist across all recorded history."
@@ -229,7 +231,7 @@ final class SidebarItemButton: NSButton {
         addSubview(iconView)
         addSubview(captionLabel)
 
-        let iconLeading = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10)
+        let iconLeading = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: section.isSecondary ? 24 : 10)
         iconLeadingConstraint = iconLeading
         let captionLeading = captionLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9)
         let captionTrailing = captionLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8)
@@ -258,7 +260,7 @@ final class SidebarItemButton: NSButton {
         captionLabel.isHidden = isCollapsed
         captionLeadingConstraint?.isActive = !isCollapsed
         captionTrailingConstraint?.isActive = !isCollapsed
-        iconLeadingConstraint?.constant = 10
+        iconLeadingConstraint?.constant = !isCollapsed && section.isSecondary ? 24 : 10
         toolTip = isCollapsed ? section.title : section.toolTipText
     }
 
@@ -384,10 +386,10 @@ final class HistoryNavigation: NSView {
     static let expandedWidth: CGFloat = 192
     static let collapsedWidth: CGFloat = 56
     static let sectionTitles = HistorySection.allCases.map(\.title)
-    private static let overviewSections: [HistorySection] = [.overview]
-    private static let librarySections: [HistorySection] = [.artists, .albums, .songs, .library]
+    private static let overviewSections: [HistorySection] = [.overview, .years, .replay]
+    private static let librarySections: [HistorySection] = [.songs, .artists, .albums, .library]
     private static let analyticsSections: [HistorySection] = [
-        .years, .eras, .insights, .replay, .statistics, .discovery
+        .insights, .eras, .statistics, .discovery
     ]
 
     private(set) var currentSection: HistorySection = .overview
@@ -400,6 +402,8 @@ final class HistoryNavigation: NSView {
     private var brandTitleTrailingConstraint: NSLayoutConstraint?
 
     let collapseButton = NSButton()
+    let backButton = NSButton()
+    let forwardButton = NSButton()
     private let brandBadge = BrandBadgeView()
     private let brandTitle = NSTextField(labelWithString: "Listening")
     private let overviewHeader = NSTextField(labelWithString: "")
@@ -488,8 +492,8 @@ final class HistoryNavigation: NSView {
         collapseButton.translatesAutoresizingMaskIntoConstraints = false
 
         overviewHeader.attributedStringValue = Self.headerString("OVERVIEW")
-        libraryHeader.attributedStringValue = Self.headerString("LIBRARY")
-        analyticsHeader.attributedStringValue = Self.headerString("ANALYTICS")
+        libraryHeader.attributedStringValue = Self.headerString("MUSIC")
+        analyticsHeader.attributedStringValue = Self.headerString("EXPLORE")
 
         func makeStack() -> NSStackView {
             let stack = NSStackView()
@@ -515,7 +519,7 @@ final class HistoryNavigation: NSView {
             }
             if section == .eras && eras.isEmpty {
                 button.isEnabled = false
-                button.toolTip = "Generate a matching eras.json beside dashboard.json to explore eras."
+                button.toolTip = "No listening eras available yet."
             }
             button.isSelectedItem = (section == .overview)
             sectionButtons.append(button)
@@ -531,6 +535,7 @@ final class HistoryNavigation: NSView {
         add(Self.overviewSections, to: overviewStack)
         add(Self.librarySections, to: libraryStack)
         add(Self.analyticsSections, to: analyticsStack)
+        syncSelectionHighlight()
 
         // Artist combobox configured here; placed into detail utility strip by controller.
         artist.placeholderString = ""
@@ -560,6 +565,22 @@ final class HistoryNavigation: NSView {
         addSubview(brandBadge)
         addSubview(brandTitle)
         addSubview(collapseButton)
+        for (button, symbol, title, shortcut) in [(backButton, "chevron.left", "Back", "⌘["),
+                                                   (forwardButton, "chevron.right", "Forward", "⌘]")] {
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+            button.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+            button.isBordered = false
+            button.contentTintColor = Theme.textSecondary
+            button.setAccessibilityLabel(title)
+            button.toolTip = "\(title) (\(shortcut))"
+            button.isEnabled = false
+            button.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(button)
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: 26),
+                button.heightAnchor.constraint(equalToConstant: 24)
+            ])
+        }
         addSubview(overviewHeader)
         addSubview(overviewStack)
         addSubview(libraryHeader)
@@ -593,6 +614,10 @@ final class HistoryNavigation: NSView {
             collapseButton.widthAnchor.constraint(equalToConstant: 26),
             collapseButton.heightAnchor.constraint(equalToConstant: 26),
 
+            backButton.centerYAnchor.constraint(equalTo: overviewHeader.centerYAnchor),
+            forwardButton.centerYAnchor.constraint(equalTo: overviewHeader.centerYAnchor),
+            forwardButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            backButton.trailingAnchor.constraint(equalTo: forwardButton.leadingAnchor, constant: -2),
             overviewHeader.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             overviewHeader.topAnchor.constraint(equalTo: brandBadge.bottomAnchor, constant: 22),
 
@@ -635,8 +660,8 @@ final class HistoryNavigation: NSView {
         collapseButton.contentTintColor = Theme.textSecondary
         brandTitle.textColor = Theme.textPrimary
         overviewHeader.attributedStringValue = Self.headerString("OVERVIEW")
-        libraryHeader.attributedStringValue = Self.headerString("LIBRARY")
-        analyticsHeader.attributedStringValue = Self.headerString("ANALYTICS")
+        libraryHeader.attributedStringValue = Self.headerString("MUSIC")
+        analyticsHeader.attributedStringValue = Self.headerString("EXPLORE")
         for button in sectionButtons { button.refreshAppearance() }
         artist.refreshAppearance()
     }
@@ -646,9 +671,12 @@ final class HistoryNavigation: NSView {
     }
 
     func select(_ section: HistorySection) {
+        select(section, preferredYear: nil)
+    }
+
+    func select(_ section: HistorySection, preferredYear: Int?) {
         currentSection = section
-        syncSelectionHighlight()
-        switchSection()
+        switchSection(preferredYear: preferredYear)
     }
 
     @objc private func sectionButtonPressed(_ sender: SidebarItemButton) {
@@ -669,6 +697,8 @@ final class HistoryNavigation: NSView {
         // Finish the previous expansion before disabling its title constraints.
         sidebarSettler.settle()
         isSidebarCollapsed = collapsed
+        backButton.isHidden = collapsed
+        forwardButton.isHidden = collapsed
         let targetWidth = collapsed ? Self.collapsedWidth : Self.expandedWidth
         let shouldAnimate = animated
             && window?.isVisible == true
@@ -761,12 +791,20 @@ final class HistoryNavigation: NSView {
     }
 
     private func syncSelectionHighlight() {
+        // Keep deep destinations addressable by saved sessions and keyboard
+        // shortcuts without making every report a permanent sidebar item.
+        let exploring = [.insights, .eras, .statistics].contains(currentSection)
         for button in sectionButtons {
+            switch button.section {
+            case .years: button.isHidden = currentSection != .years
+            case .eras, .statistics: button.isHidden = !exploring
+            default: break
+            }
             button.isSelectedItem = (button.section == currentSection)
         }
     }
 
-    @objc func switchSection() {
+    private func switchSection(preferredYear: Int?) {
         let section = currentSection
         artist.isHidden = !section.isDashboard
         artist.isEnabled = section.isDashboard
@@ -781,7 +819,7 @@ final class HistoryNavigation: NSView {
         case .years:
             setPeriods(years)
             previews.isHidden = periods.isEmpty
-            onPeriod?(periods.last)
+            onPeriod?(periods.first { $0.startYear == preferredYear } ?? periods.last)
         case .eras:
             setPeriods(eras)
             previews.isHidden = periods.isEmpty

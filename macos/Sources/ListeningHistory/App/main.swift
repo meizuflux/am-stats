@@ -145,14 +145,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: - Dashboard window
 
-    private func openDashboard(snapshotURL: URL) {
+    private func openDashboard(snapshotURL: URL, afterImport: Bool = false) {
         let store = DashboardStore.load(path: snapshotURL.path)
         if let error = store.loadError {
             showWelcome(error: "Could not open that dashboard snapshot.\n\(error)")
             return
         }
         let settings = AppSettings.shared
-        store.setRange(settings.defaultRange)
+        if !afterImport { store.setRange(settings.defaultRange) }
         ArtworkFetchPolicy.setImportInProgress(false)
         currentImportRunner?.cancel()
         currentImportRunner = nil
@@ -166,11 +166,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         importView = nil
 
         windowController?.close()
-        let controller = DashboardWindowController(store: store)
+        let controller = DashboardWindowController(store: store, afterImport: afterImport)
         controller.resetMenuItem = resetMenuItem
         windowController = controller
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
+        if afterImport {
+            controller.barChartView.revealImportedSeries()
+            Motion.pulse(controller.detailContainer, duration: Motion.emphasis)
+            controller.saveSessionState()
+        }
         NSApp.activate(ignoringOtherApps: true)
         refreshRecentMenu()
     }
@@ -328,6 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         ArtworkFetchPolicy.setImportInProgress(true)
         let runner = ProcessImportRunner()
+        currentImportRunner?.cancel()
         currentImportRunner = runner
         let job = ImportJob(input: input, dataDir: dataDir, skipDiscovery: options.skipDiscovery)
         currentImportJob = job
@@ -336,12 +342,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         let onProgress: @Sendable (ImportProgress) -> Void = { [weak self] progress in
             DispatchQueue.main.async {
-                self?.importView?.setStep(progress)
+                guard let self, self.currentImportRunner === runner else { return }
+                self.importView?.setStep(progress)
             }
         }
         let onOutput: @Sendable (String) -> Void = { [weak self] line in
             DispatchQueue.main.async {
-                self?.importView?.appendLog(line)
+                guard let self, self.currentImportRunner === runner else { return }
+                self.importView?.appendLog(line)
             }
         }
         let skipDiscovery = options.skipDiscovery
@@ -363,7 +371,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 result = .failure(.validationFailed(error.localizedDescription))
             }
             DispatchQueue.main.async {
-                self?.finishImport(result, input: input, dataDir: dataDir)
+                guard let self, self.currentImportRunner === runner else { return }
+                self.finishImport(result, input: input, dataDir: dataDir)
             }
         }
     }
@@ -390,10 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             currentImportJob = nil
             currentDataDir = published
             importView?.apply(.succeeded(dataDir: published.path))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                guard let self, self.importView != nil, self.onboardingWindow != nil else { return }
-                self.openDashboard(snapshotURL: dashboardURL)
-            }
+            openDashboard(snapshotURL: dashboardURL, afterImport: true)
         case .failure(let failure):
             if failure == .cancelled {
                 importView?.apply(.cancelled)

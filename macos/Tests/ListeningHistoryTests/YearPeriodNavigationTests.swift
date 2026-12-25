@@ -40,6 +40,100 @@ final class YearPeriodNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testBackThroughSectionsRestoresCalendarAndForwardBranch() throws {
+        let (controller, window, _, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        let shell = try XCTUnwrap(window as? DashboardWindow)
+        controller.setCustomRange(days: 180)
+        controller.drillIntoMonth(year: 2024, month: 2, selectDayISO: "2024-02-15")
+        controller.navigation.select(.songs)
+        controller.navigation.select(.library)
+        XCTAssertTrue(controller.navigation.backButton.isEnabled)
+        XCTAssertFalse(controller.navigation.forwardButton.isEnabled)
+        controller.navigation.backButton.performClick(nil)
+        XCTAssertTrue(controller.navigation.forwardButton.isEnabled)
+        XCTAssertEqual(controller.currentSection, .songs)
+        XCTAssertTrue(shell.onNavigateBack?() == true)
+        XCTAssertEqual(controller.currentSection, .overview)
+        XCTAssertEqual(controller.store.period?.startMonth, 2)
+        XCTAssertEqual(controller.selectedDayISO, "2024-02-15")
+        XCTAssertTrue(shell.onNavigateBack?() == true)
+        XCTAssertNil(controller.selectedDayISO)
+        XCTAssertTrue(shell.onNavigateForward?() == true)
+        XCTAssertEqual(controller.selectedDayISO, "2024-02-15")
+        XCTAssertTrue(shell.onNavigateForward?() == true)
+        XCTAssertEqual(controller.currentSection, .songs)
+        controller.navigation.select(.artists)
+        XCTAssertFalse(shell.onNavigateForward?() == true)
+    }
+
+    @MainActor
+    func testForwardRestoresMonthAndDayUntilNewRange() throws {
+        let (controller, window, _, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        controller.setCustomRange(days: 180)
+        XCTAssertFalse(controller.rangeControl.isHidden)
+        XCTAssertFalse(controller.dateMenu.isHidden)
+        controller.drillIntoMonth(year: 2024, month: 2, selectDayISO: "2024-02-15")
+        XCTAssertTrue(controller.stepBack())
+        XCTAssertTrue(controller.stepBack())
+        XCTAssertEqual(controller.store.customDayCount, 180)
+        XCTAssertTrue(controller.stepForward())
+        XCTAssertEqual(controller.store.period?.startMonth, 2)
+        XCTAssertNil(controller.makeMusicOrigin().selectedDayISO)
+        XCTAssertTrue(controller.stepForward())
+        XCTAssertEqual(controller.makeMusicOrigin().selectedDayISO, "2024-02-15")
+        XCTAssertTrue(controller.stepBack())
+        let week = try XCTUnwrap(controller.dateMenu.menu?.item(withTag: 7))
+        controller.chooseDateRange(week)
+        XCTAssertEqual(controller.store.selectedRange, .days7)
+        XCTAssertFalse(controller.stepForward())
+    }
+
+    @MainActor
+    func testSavedHomeYearIsIndependentOfYearsSelection() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sessions = SessionStateStore(defaults: defaults)
+        let (first, window, _, dir) = try makeController(sessionStore: sessions)
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        first.chooseHomeYear(try XCTUnwrap(first.dateMenu.menu?.item(withTag: 2023)))
+        XCTAssertEqual(first.dateMenu.item(at: 0)?.title, "2023")
+        XCTAssertTrue(first.navigation.button(for: .years)?.isHidden == true)
+        let calendar = try XCTUnwrap(first.dateMenu.menu?.item(withTitle: "Browse Calendar…"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(calendar.action), to: calendar.target, from: calendar))
+        XCTAssertEqual(first.currentSection, .years)
+        XCTAssertEqual(first.store.period?.startYear, 2023)
+        XCTAssertFalse(try XCTUnwrap(first.navigation.button(for: .years)).isHidden)
+        first.drillIntoYear(2022)
+        first.saveSessionState()
+        let (second, other, _, otherDir) = try makeController(sessionStore: sessions)
+        defer { other.close(); try? FileManager.default.removeItem(at: otherDir) }
+        XCTAssertEqual(second.store.period?.startYear, 2022)
+        second.navigation.select(.overview)
+        XCTAssertEqual(second.store.period?.startYear, 2023)
+        second.resetView()
+        second.navigation.select(.years)
+        second.navigation.select(.overview)
+        XCTAssertNil(second.store.period)
+        XCTAssertEqual(second.store.selectedRange, .days30)
+    }
+
+    @MainActor
+    func testDirectMonthFromOverviewReturnsWithoutInventingYear() throws {
+        let (controller, window, _, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        controller.setCustomRange(days: 180)
+        controller.drillIntoMonth(year: 2024, month: 2)
+        XCTAssertEqual(controller.store.period?.kind, .month)
+        XCTAssertTrue(controller.stepBack())
+        XCTAssertNil(controller.store.period)
+        XCTAssertEqual(controller.store.customDayCount, 180)
+        XCTAssertFalse(controller.stepBack())
+    }
+
+    @MainActor
     private func descendants<T: NSView>(of view: NSView, as type: T.Type) -> [T] {
         var result: [T] = []
         if let match = view as? T { result.append(match) }

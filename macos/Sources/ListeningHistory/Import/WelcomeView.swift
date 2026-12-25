@@ -110,7 +110,7 @@ final class RecentSourcesStore {
     var state: State { store.state }; var recentSources: [RecentSource] { store.recentSources }
     var showsUseExistingLocal: Bool { store.showsUseExistingLocal }
 
-    let titleLabel = NSTextField(labelWithString: "Your listening, held locally.")
+    let titleLabel = NSTextField(labelWithString: "Explore your listening history")
     let brandBadge = BrandBadgeView(frame: .zero)
     let dropZone = WelcomeDropZoneView()
     let importButton = NSButton(title: "Import Apple Music Export Folder…", target: nil, action: nil)
@@ -306,14 +306,12 @@ final class RecentSourcesStore {
                     Text("LISTENING HISTORY").welcomeFont(11, .semibold, color: Theme.raspberryDeep)
                 }
                 WelcomeAppKitView(view: owner.titleLabel)
-                Text("A private listening observatory for your own Apple Music history. Explore time, artists, eras, and discovery — all computed on this Mac.")
-                    .welcomeFont(14.5, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-                Text("Private by design  ·  Local-only analysis  ·  No listening data is bundled")
-                    .welcomeFont(11.5, .medium, color: Theme.textTertiary).padding(.bottom, 7)
+                Text("Choose your extracted Apple Music export to see your year in music. Analysis runs on this Mac.")
+                    .welcomeFont(14, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(spacing: 6) {
-                        Text("Drop an Apple Music export folder or dashboard.json here").welcomeFont(14, .semibold, color: Theme.textPrimary)
-                        Text("Everything is analyzed offline on this Mac. Nothing leaves your computer.").welcomeFont(12, color: Theme.textSecondary)
+                        Text("Drop your export folder here").welcomeFont(14, .semibold, color: Theme.textPrimary)
+                        Text("You can also drop a saved dashboard.json.").welcomeFont(12, color: Theme.textSecondary)
                     }
                     .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.vertical, 16)
                     .frame(maxWidth: .infinity, minHeight: 104)
@@ -350,8 +348,6 @@ final class RecentSourcesStore {
                         }
                     }
                 }
-                Text("No account. Analysis runs offline; optional Apple artwork lookup applies only to displayed items.")
-                    .welcomeFont(11.5, color: Theme.textTertiary)
             }
             .frame(maxWidth: 720, alignment: .leading)
             .padding(.horizontal, 36)

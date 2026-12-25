@@ -247,7 +247,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
 
         // Rankings header with sort within displayed results.
         let rankingsTitle = NSTextField(labelWithString: "Ranked artists & songs")
-        rankingsTitle.font = InsightType.system(16.5, .semibold)
+        rankingsTitle.font = InsightType.system(16, .semibold)
         rankingsTitle.textColor = InsightPalette.graphite
         rankingsTitle.lineBreakMode = .byTruncatingTail
         rankingsTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

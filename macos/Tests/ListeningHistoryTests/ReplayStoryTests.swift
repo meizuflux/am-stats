@@ -375,6 +375,42 @@ final class ReplayViewInteractionTests: XCTestCase {
                          charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)!
     }
 
+    func testAnnualArtistTimelineAndChapterPlayback() throws {
+        let (view, window) = makeReplay(initialPeriod: "2024", size: NSSize(width: 708, height: 660))
+        defer { window.orderOut(nil) }
+        view.reduceMotionOverride = true
+        view.keyDown(with: keyEvent(49, characters: " "))
+        XCTAssertTrue(view.isPlaying)
+        view.footer.playButton.performClick(nil)
+        XCTAssertFalse(view.isPlaying)
+        view.togglePlayback()
+        view.jumpToChapter(view.chapterCount - 1)
+        XCTAssertFalse(view.isPlaying)
+        view.finishAnimations()
+        view.layoutSubtreeIfNeeded()
+        let timeline = try XCTUnwrap(view.chapterView?.timelineView)
+        timeline.selectMonth(2)
+        XCTAssertEqual(timeline.selectedMonth, 2)
+        timeline.keyDown(with: keyEvent(124, characters: ""))
+        XCTAssertEqual(timeline.selectedMonth, 3)
+        let buttons = timeline.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
+        var opened: [MusicRoute] = []
+        view.onOpenDetail = { opened.append($0) }
+        let artist = try XCTUnwrap(buttons.first)
+        artist.performClick(nil)
+        XCTAssertEqual(opened.first, .artist(name: artist.title))
+        XCTAssertEqual(timeline.accessibilityValue() as? String, "April")
+        view.selectPeriod("2024-03", animated: false)
+        view.jumpToChapter(view.chapterCount - 1)
+        XCTAssertNil(view.chapterView?.timelineView)
+        for (index, kind) in [(2, MusicDetailKind.artist), (3, .song), (4, .album)] {
+            view.jumpToChapter(index)
+            let rank = try XCTUnwrap(view.chapterView?.rankPanel)
+            try XCTUnwrap(rank.rowButtons.first).performClick(nil)
+            XCTAssertEqual(opened.last?.kind, kind)
+        }
+    }
+
     func testInitialPeriodAndYearChipSelection() {
         let (view, window) = makeReplay(initialPeriod: "2024-03")
         _ = window
@@ -656,8 +692,15 @@ final class ReplayViewInteractionTests: XCTestCase {
                     XCTAssertGreaterThan(right.frame.width, stageWidth * 0.5)
                     XCTAssertEqual(right.frame.height, stageHeight, accuracy: 1)
                 }
-                // Heading and title are real text views with accessible labels.
-                XCTAssertTrue(chapter.subviews.contains { $0 is ReplayTextView })
+                if let timeline = chapter.timelineView {
+                    XCTAssertEqual(timeline.frame, chapter.bounds)
+                    XCTAssertEqual(timeline.accessibilityLabel(), "Top artists by month")
+                    for button in timeline.subviews where !button.isHidden {
+                        XCTAssertTrue(timeline.bounds.contains(button.frame))
+                    }
+                } else {
+                    XCTAssertTrue(chapter.subviews.contains { $0 is ReplayTextView })
+                }
             }
             window.orderOut(nil)
         }

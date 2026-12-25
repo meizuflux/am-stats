@@ -189,7 +189,7 @@ class SyntheticExportTest(unittest.TestCase):
             seen = set()
             scores = []
             for neighbor in track["neighbors"]:
-                self.assertEqual(set(neighbor), {"id", "score"})
+                self.assertEqual(set(neighbor), {"id", "score", "sharedSessions"})
                 self.assertIn(neighbor["id"], included)
                 self.assertNotEqual(neighbor["id"], track["id"])
                 self.assertNotIn(neighbor["id"], seen)
@@ -349,7 +349,7 @@ class SeededDeterminismTest(unittest.TestCase):
                     )
                 )
         first, summary = discovery.build_payload(
-            listens,
+            listens + listens,
             track_rows,
             neighbors=4,
             dimensions=8,
@@ -357,7 +357,7 @@ class SeededDeterminismTest(unittest.TestCase):
             seed=7,
         )
         second, _ = discovery.build_payload(
-            listens,
+            listens + listens,
             track_rows,
             neighbors=4,
             dimensions=8,
@@ -365,6 +365,19 @@ class SeededDeterminismTest(unittest.TestCase):
             seed=7,
         )
         self.assertEqual(first, second)
+        pairs = [
+            (track["id"], link)
+            for track in first["tracks"]
+            for link in track["neighbors"]
+        ]
+        self.assertTrue(any(link["sharedSessions"] == 0 for _, link in pairs))
+        self.assertTrue(any(link["sharedSessions"] > 0 for _, link in pairs))
+        for key, link in pairs:
+            self.assertEqual(
+                link["sharedSessions"],
+                len({x.session for x in listens if x.track == key}
+                    & {x.session for x in listens if x.track == link["id"]}),
+            )
         self.assertGreater(summary["vocabulary_tracks"], 128)
         self.assertEqual(summary["included_tracks"], summary["vocabulary_tracks"])
         self.assertEqual(len(first["tracks"]), summary["included_tracks"])

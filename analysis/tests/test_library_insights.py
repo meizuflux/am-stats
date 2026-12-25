@@ -18,7 +18,7 @@ _ANALYSIS_DIR = Path(__file__).resolve().parent.parent
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
-from amstats.reports import library_insights
+from amstats.reports import library_extended, library_insights
 
 
 def write_json_zip(path: Path, payload) -> None:
@@ -213,6 +213,34 @@ REQUIRED_SECTIONS = {
     "listening": dict,
     "limitations": list,
 }
+
+
+class PlaylistTimelineTests(unittest.TestCase):
+    def test_sparse_activity_and_unknown_initial_size(self):
+        # Same display name, 26th playlist, and mixed timestamps in reverse order.
+        playlists = [{"Container Identifier": str(i), "Title": "Mix",
+                      "Added Date": "2020-01-01", "Playlist Item Identifiers": ["a", "b"]}
+                     for i in range(1, 28)]
+        def append(date):
+            return {"Transaction Type": "appendContainerItems", "Transaction Date": date,
+                    "Playlist Identifier": "27", "Playlist Item Identifiers Appended": ["c"]}
+        rows = [
+            append("2024-03-01T00:30:00Z"),
+            {"Transaction Type": "updateContainer", "Transaction Date": "2024-03-01T01:00:00+01:00",
+             "Playlist": {"Container Identifier": "27", "Playlist Item Identifiers": ["a", "b"]}},
+            append("2024-01-02"),
+            append("2024-07-01"),
+        ]
+        result = library_extended._build_playlist_ecosystem(
+            playlists, rows, library_insights.parse_datetime, None)
+        curves = {p["id"]: p for p in result["growth"]["playlists"]}
+        self.assertEqual(len(curves), 27)
+        self.assertEqual(curves["1"]["monthlyPoints"], [])
+        self.assertEqual(curves["27"]["monthlyPoints"], [
+            {"month": "2024-01", "count": 1, "edits": 1, "delta": 1, "hasSnapshot": False},
+            {"month": "2024-03", "count": 3, "edits": 2, "delta": 0, "hasSnapshot": True},
+            {"month": "2024-07", "count": 4, "edits": 1, "delta": 1, "hasSnapshot": True},
+        ])
 
 
 class DateParsingTests(unittest.TestCase):

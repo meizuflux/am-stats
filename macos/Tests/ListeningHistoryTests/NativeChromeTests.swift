@@ -288,7 +288,7 @@ final class NativeChromeTests: XCTestCase {
         ], endDate: try! XCTUnwrap(CivilDate.parseISO("2024-01-01"))))
         let overview = nav.button(for: .overview)
         XCTAssertEqual(overview?.accessibilityRole(), .button)
-        XCTAssertEqual(overview?.accessibilityLabel(), "Overview")
+        XCTAssertEqual(overview?.accessibilityLabel(), "Home")
         XCTAssertNotNil(overview?.toolTip)
     }
 

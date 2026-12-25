@@ -840,26 +840,7 @@ enum ReplayStoryBuilder {
         let tagged = period.genreMilliseconds > 0 ? period.genreMilliseconds : listedGenreSum
         let streakDays = max(0, period.streakDays)
 
-        var sentences: [String] = []
-        sentences.append("\(ReplayStoryFormat.duration(milliseconds: totalMillis)) across \(ReplayStoryFormat.integer(plays)) \(plays == 1 ? "play" : "plays"), on \(ReplayStoryFormat.integer(max(0, period.activeDays))) active \(period.activeDays == 1 ? "day" : "days").")
-        if let top = artists.first {
-            let extra = artists.count > 1 ? ", ahead of \(artists[1].name)" : ""
-            sentences.append("\(top.name) was your most-played artist\(extra).")
-        }
-        if let top = songs.first {
-            sentences.append("\(top.name) led your tracks.")
-        }
-        if let top = genres.first, tagged > 0 {
-            sentences.append("\(top.name) shaped \(ReplayStoryFormat.percent(share(top.milliseconds, of: tagged))) of your tagged listening.")
-        }
-        if streakDays > 1, let start = period.streakStart, let end = period.streakEnd,
-           CivilDate.parseISO(start) != nil, CivilDate.parseISO(end) != nil {
-            let range = ReplayStoryFormat.shortRange(firstISO: start, lastISO: end)
-                .replacingOccurrences(of: " ", with: "\u{00A0}")
-                .replacingOccurrences(of: "\u{00A0}–\u{00A0}", with: " – ")
-            sentences.append("Your longest streak ran for \(streakDays) days, \(range).")
-        }
-        let summary = sentences.joined(separator: " ")
+        let summary = "\(ReplayStoryFormat.duration(milliseconds: totalMillis)) across \(ReplayStoryFormat.integer(plays)) \(plays == 1 ? "play" : "plays"), on \(ReplayStoryFormat.integer(max(0, period.activeDays))) active \(period.activeDays == 1 ? "day" : "days")."
 
         var tiles: [ReplayRecapTile] = []
         tiles.append(ReplayRecapTile(

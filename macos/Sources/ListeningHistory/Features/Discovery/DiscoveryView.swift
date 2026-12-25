@@ -60,6 +60,8 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
     let neighborsTitleLabel = NSTextField(labelWithString: "Ranked similar songs")
     let neighborsCountLabel = NSTextField(labelWithString: "")
     let neighborsStack = NSStackView()
+    private let connections = DiscoveryConnectionView(frame: .zero)
+    private let connectionToggle = NSButton(title: "Group by artist", target: nil, action: nil)
     let neighborsEmptyLabel = NSTextField(wrappingLabelWithString: "")
     let explanationLabel = NSTextField(wrappingLabelWithString: DiscoveryCopy.similarityExplanation)
     let sourceLabel = NSTextField(labelWithString: "")
@@ -464,7 +466,16 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         explanationBox.addSubview(explanationCaption)
         explanationBox.addSubview(explanationLabel)
 
-        let neighborsStackView = NSStackView(views: [neighborsHeader, neighborsStack, neighborsEmptyLabel, explanationBox])
+        connectionToggle.bezelStyle = .inline
+        connectionToggle.target = self
+        connectionToggle.action = #selector(toggleConnections)
+        connections.onSelect = { [weak self] id in self?.selectSeed(id: id) }
+        connections.onOpenArtist = { [weak self] route in self?.onOpenDetail?(route) }
+        connections.translatesAutoresizingMaskIntoConstraints = false
+        connections.isHidden = true
+        let neighborsStackView = NSStackView(views: [
+            neighborsHeader, connectionToggle, connections, neighborsStack, neighborsEmptyLabel, explanationBox
+        ])
         neighborsStackView.orientation = .vertical
         neighborsStackView.alignment = .leading
         neighborsStackView.spacing = 10
@@ -487,6 +498,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             neighborsCountLabel.trailingAnchor.constraint(equalTo: neighborsHeader.trailingAnchor),
             neighborsCountLabel.centerYAnchor.constraint(equalTo: neighborsHeader.centerYAnchor),
 
+            connections.widthAnchor.constraint(equalTo: neighborsStackView.widthAnchor),
             neighborsStack.widthAnchor.constraint(equalTo: neighborsStackView.widthAnchor),
             neighborsEmptyLabel.widthAnchor.constraint(equalTo: neighborsStackView.widthAnchor),
             explanationBox.widthAnchor.constraint(equalTo: neighborsStackView.widthAnchor),
@@ -920,7 +932,25 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
         }
     }
 
+    private var groupingByArtist = false
+
+    @objc private func toggleConnections() {
+        groupingByArtist.toggle()
+        updateConnections()
+    }
+
+    private func updateConnections() {
+        connectionToggle.isHidden = neighbors.isEmpty || !connections.available
+        let grouped = groupingByArtist && !connectionToggle.isHidden
+        connections.isHidden = !grouped
+        neighborsStack.isHidden = grouped || neighbors.isEmpty
+        connectionToggle.title = grouped ? "Show ranked list" : "Group by artist"
+        neighborsTitleLabel.stringValue = grouped ? "Similar songs by artist" : "Ranked similar songs"
+        connections.configure(grouped ? neighbors : [])
+    }
+
     private func refreshNeighbors() {
+        defer { updateConnections() }
         neighborArtworkTask?.cancel()
         neighborArtworkTask = nil
         neighborArtworkGeneration &+= 1

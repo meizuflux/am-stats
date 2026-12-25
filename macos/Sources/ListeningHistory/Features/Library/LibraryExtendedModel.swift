@@ -169,6 +169,8 @@ struct LibraryExtendedInsights: Codable, Equatable, Sendable {
                 let count: Int
                 let delta: Int
                 let edits: Int
+                /// Absent in legacy exports. False counts additions from an unknown base.
+                var hasSnapshot: Bool? = nil
             }
             let id: String
             let title: String

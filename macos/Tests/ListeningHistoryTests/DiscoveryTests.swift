@@ -6,8 +6,8 @@ enum DiscoveryTestSupport {
     static func archive() -> DiscoveryArchive {
         DiscoveryArchive(schemaVersion: 1, tracks: [
             DiscoveryTrack(id: "a", title: "Neon Harbor", artist: "Aurora Lane", neighbors: [
-                DiscoveryNeighbor(id: "b", score: 0.72),
-                DiscoveryNeighbor(id: "c", score: 0.91),
+                DiscoveryNeighbor(id: "b", score: 0.72, sharedSessions: 0),
+                DiscoveryNeighbor(id: "c", score: 0.91, sharedSessions: 3),
                 DiscoveryNeighbor(id: "d", score: 0.45)
             ]),
             DiscoveryTrack(id: "b", title: "Paper Moons", artist: nil, neighbors: [
@@ -162,6 +162,9 @@ final class DiscoveryModelTests: XCTestCase {
         let results = DiscoveryPresentation.rankedNeighbors(for: seed, in: archive)
         XCTAssertEqual(results.map(\.track.id), ["c", "b", "d"])
         XCTAssertEqual(results.map(\.score), [0.91, 0.72, 0.45])
+        XCTAssertEqual(results.map(\.sharedSessions), [3, 0, nil])
+        XCTAssertEqual(DiscoveryResolvedNeighbor(track: seed, score: 0.6, sharedSessions: 1).explanation,
+                       "Played together in 1 session")
         XCTAssertEqual(DiscoveryPresentation.artistText(nil), "Unknown artist")
         XCTAssertEqual(DiscoveryPresentation.artistText("Aurora Lane"), "Aurora Lane")
         XCTAssertEqual(DiscoveryPresentation.scoreText(0.82), "0.82")
@@ -462,14 +465,14 @@ final class DiscoveryViewTests: XCTestCase {
         XCTAssertEqual(view.neighborRows.map(\.rankLabel.stringValue), ["1", "2", "3"])
         XCTAssertEqual(view.neighborRows.map(\.titleLabel.stringValue), ["Velvet Static", "Paper Moons", "Quiet Tides"])
         XCTAssertEqual(view.neighborRows.map(\.artistLabel.stringValue), ["Aurora Lane", "Unknown artist", "Moss & Co"])
-        XCTAssertEqual(view.neighborRows.map(\.scoreLabel.stringValue), ["0.91", "0.72", "0.45"])
-        XCTAssertTrue(view.neighborRows.allSatisfy { $0.similarityLabel.stringValue == "cosine similarity" })
+        XCTAssertEqual(view.neighborRows.map(\.scoreLabel.stringValue), ["Played together", "Indirect match", "Similar listening"])
+        XCTAssertEqual(view.neighborRows.map(\.similarityLabel.stringValue), ["in 3 sessions", "No shared sessions", "patterns"])
         XCTAssertFalse(view.neighborsStack.isHidden)
         XCTAssertTrue(view.neighborsEmptyLabel.isHidden)
         XCTAssertEqual(view.neighborsCountLabel.stringValue, "3 neighbors")
         XCTAssertTrue(view.neighborRows[1].accessibilityLabel()?.contains("Unknown artist") ?? false)
-        XCTAssertTrue(view.neighborRows[0].accessibilityLabel()?.contains("cosine similarity 0.91") ?? false)
-        XCTAssertTrue(view.neighborRows[0].accessibilityLabel()?.contains("not audio") ?? false)
+        XCTAssertTrue(view.neighborRows[0].accessibilityLabel()?.contains("Played together in 3 sessions") ?? false)
+        XCTAssertTrue(view.neighborRows[0].scoreLabel.toolTip?.contains("Cosine similarity 0.91") ?? false)
         XCTAssertEqual(view.seedSummaryLabel.stringValue, "3 ranked neighbors")
 
         // Native search-clearing and action wiring.

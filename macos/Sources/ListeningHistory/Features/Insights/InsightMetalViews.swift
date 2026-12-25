@@ -487,6 +487,7 @@ private func resolvedCGColor(_ color: NSColor) -> CGColor {
 final class InsightFlowMoverLabelView: NSView {
     let mover: InsightArtistMover
     var onHover: ((Int?, Bool) -> Void)?
+    var onOpenArtist: ((MusicRoute) -> Void)?
     let moverIndex: Int
     private let nameField = NSTextField(labelWithString: "")
     private let detailField = NSTextField(labelWithString: "")
@@ -511,8 +512,12 @@ final class InsightFlowMoverLabelView: NSView {
         addSubview(nameField)
         addSubview(detailField)
         setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
+        let clickable = MusicRoute.artistLink(mover.name) != nil
+        setAccessibilityRole(clickable ? .button : .staticText)
         setAccessibilityLabel(InsightArtistMoverRowView.spokenLabel(for: mover))
+        if clickable, let name = mover.name {
+            toolTip = "Open artist page for \(name)"
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -565,11 +570,34 @@ final class InsightFlowMoverLabelView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        if onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil {
+            nameField.textColor = InsightCardTone.accentDeep
+            NSCursor.pointingHand.push()
+        }
         onHover?(moverIndex, true)
     }
 
     override func mouseExited(with event: NSEvent) {
+        if onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil {
+            nameField.textColor = InsightCardTone.ink
+            NSCursor.pop()
+        }
         onHover?(moverIndex, false)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(local), let route = MusicRoute.artistLink(mover.name), let onOpenArtist else {
+            super.mouseUp(with: event)
+            return
+        }
+        onOpenArtist(route)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let route = MusicRoute.artistLink(mover.name), let onOpenArtist else { return false }
+        onOpenArtist(route)
+        return true
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -643,6 +671,11 @@ final class InsightArtistFlowView: NSView {
     let model: InsightArtistFlowModel
     let movers: [InsightArtistMover]
     let canvas: InsightArtistFlowCanvasView
+    var onOpenArtist: ((MusicRoute) -> Void)? {
+        didSet {
+            for label in rightLabels { label.onOpenArtist = onOpenArtist }
+        }
+    }
     private let leftLabels: [NSTextField]
     private let rightLabels: [InsightFlowMoverLabelView]
     private let tooltip = InsightFlowTooltipView(frame: .zero)

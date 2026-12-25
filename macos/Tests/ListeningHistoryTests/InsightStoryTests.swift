@@ -239,10 +239,10 @@ final class InsightStoryTests: XCTestCase {
             for token in ["currentMs", "priorMs", "changePct", "windowDays", "yearsApart", "priorCutoff", "RECORDED EVIDENCE", "Derived · Score", "Score 68.50", "68.5"] {
                 XCTAssertFalse(joined.contains(token), "Found debug token \(token) in visible card text: \(joined)")
             }
-            XCTAssertTrue(joined.contains("Clear signal"))
+            XCTAssertFalse(joined.contains("Clear signal"))
             XCTAssertTrue(joined.contains("Listening time fell 17%"))
-            XCTAssertTrue(joined.contains("WHAT STANDS OUT"))
-            XCTAssertTrue(joined.contains("Active days held even at 20"))
+            XCTAssertFalse(joined.contains("WHAT STANDS OUT"))
+            XCTAssertFalse(joined.contains("Active days held even at 20"))
             XCTAssertTrue(joined.contains("Compare artists") || joined.contains("Artist movers"))
             XCTAssertTrue(joined.contains("Open Replay"))
             let subLabels = Self.allAccessibilityLabels(in: card).joined(separator: " | ")
@@ -270,6 +270,9 @@ final class InsightStoryTests: XCTestCase {
             card.layoutSubtreeIfNeeded()
             XCTAssertTrue(card.disclosureButton.isExpanded)
             XCTAssertFalse(card.disclosurePanel.isHidden)
+            let expandedText = Self.allVisibleStrings(in: card).joined(separator: " | ")
+            XCTAssertTrue(expandedText.contains("WHAT STANDS OUT"))
+            XCTAssertTrue(expandedText.contains("Active days held even at 20"))
             XCTAssertGreaterThan(card.frame.height, collapsedHeight)
             XCTAssertTrue(card.methodologyLabel.stringValue.contains("same calendar month"))
             XCTAssertTrue(card.evidenceLabel.stringValue.contains("Current listening"))
@@ -450,7 +453,7 @@ final class InsightStoryTests: XCTestCase {
             XCTAssertNotNil(card.metricsView)
             XCTAssertNotNil(card.heroView)
             XCTAssertLessThanOrEqual(card.openButton.frame.maxX, card.bounds.width + 0.5)
-            XCTAssertGreaterThan(card.openButton.frame.width, 70)
+            XCTAssertGreaterThan(view.openReplayButton.frame.width, 70)
             XCTAssertGreaterThan(card.frame.height, 260)
 
             let visible = Self.allVisibleStrings(in: card).joined(separator: " | ")

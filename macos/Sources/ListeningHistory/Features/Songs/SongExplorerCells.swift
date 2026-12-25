@@ -21,7 +21,51 @@ enum ExplorerTone {
 
 // MARK: - Table cells
 
+/// All visible rows use the same denominator for the active search and sort.
+private final class SongComparisonView: NSView {
+    var fraction: CGFloat = 0 { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSRect(x: 0, y: bounds.midY - 2, width: bounds.width, height: 4)
+        Theme.meterTrack.setFill()
+        NSBezierPath(roundedRect: track, xRadius: 2, yRadius: 2).fill()
+        guard fraction > 0 else { return }
+        var fill = track
+        fill.size.width *= min(1, fraction)
+        InsightPalette.violet.withAlphaComponent(0.78).setFill()
+        NSBezierPath(roundedRect: fill, xRadius: 2, yRadius: 2).fill()
+    }
+}
+
+extension SongSort {
+    func relativeValue(_ song: SongRecord, leader: SongRecord) -> Double {
+        func value(_ record: SongRecord) -> Double {
+            switch self {
+            case .plays: Double(record.totalPlays)
+            case .skips: Double(record.totalSkips)
+            case .time: Double(record.totalMilliseconds)
+            }
+        }
+        let maximum = value(leader)
+        return maximum > 0 ? value(song) / maximum : 0
+    }
+}
+
 final class SongListCellView: NSTableCellView {
+    private let rankLabel = NSTextField(labelWithString: "")
+    private let trend = SongComparisonView()
+    private var coverInset: NSLayoutConstraint!
+    private var trendWidth: NSLayoutConstraint!
+
+    override func layout() {
+        let width: CGFloat = rankLabel.isHidden || bounds.width < 520 ? 0 : min(180, bounds.width * 0.2)
+        if trendWidth.constant != width {
+            trendWidth.constant = width
+            trend.isHidden = width == 0
+        }
+        super.layout()
+    }
+
     let cover = AlbumArtView(cornerStyle: .rounded(radius: 6))
     static let identifier = NSUserInterfaceItemIdentifier("SongListCellView")
 
@@ -54,21 +98,35 @@ final class SongListCellView: NSTableCellView {
         separator.layer?.backgroundColor = ExplorerTone.hairline.withAlphaComponent(0.5).cgColor
 
         cover.setAccessibilityElement(false)
-        for view in [cover, titleLabel, artistLabel, metricsLabel, separator] as [NSView] {
+        rankLabel.font = InsightType.digits(12, .medium)
+        rankLabel.alignment = .right
+        rankLabel.textColor = ExplorerTone.mutedInk
+        rankLabel.lineBreakMode = .byTruncatingTail
+        trend.toolTip = "Relative to the top song in these results"
+        for view in [rankLabel, trend, cover, titleLabel, artistLabel, metricsLabel, separator] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        coverInset = cover.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10)
+        trendWidth = trend.widthAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
-            cover.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            coverInset,
+            rankLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rankLabel.widthAnchor.constraint(equalToConstant: 44),
+            rankLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            trendWidth,
+            trend.trailingAnchor.constraint(equalTo: metricsLabel.leadingAnchor, constant: -10),
+            trend.heightAnchor.constraint(equalToConstant: 24),
+            trend.centerYAnchor.constraint(equalTo: centerYAnchor),
             cover.centerYAnchor.constraint(equalTo: centerYAnchor),
             cover.widthAnchor.constraint(equalToConstant: 36),
             cover.heightAnchor.constraint(equalTo: cover.widthAnchor),
             titleLabel.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 9),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: metricsLabel.leadingAnchor, constant: -10),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trend.leadingAnchor, constant: -10),
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
 
             artistLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            artistLabel.trailingAnchor.constraint(lessThanOrEqualTo: metricsLabel.leadingAnchor, constant: -10),
+            artistLabel.trailingAnchor.constraint(lessThanOrEqualTo: trend.leadingAnchor, constant: -10),
             artistLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
 
             metricsLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
@@ -95,7 +153,12 @@ final class SongListCellView: NSTableCellView {
         metricsLabel.textColor = ExplorerTone.mutedInk
     }
 
-    func configure(song: SongRecord, sort: SongSort = .plays, isLast: Bool = false, covers: CoverLibrary? = nil) {
+    func configure(song: SongRecord, sort: SongSort = .plays, isLast: Bool = false, covers: CoverLibrary? = nil, rank: Int? = nil, leader: SongRecord? = nil) {
+        rankLabel.stringValue = rank.map { String($0) } ?? ""
+        rankLabel.isHidden = rank == nil
+        coverInset.constant = rank == nil ? 10 : 58
+        trend.fraction = leader.map { sort.relativeValue(song, leader: $0) } ?? 0
+        needsLayout = true
         cover.display(using: covers, id: song.id, title: song.title, artist: song.displayArtist)
         titleLabel.stringValue = song.title
         titleLabel.toolTip = song.title
@@ -120,7 +183,8 @@ final class SongListCellView: NSTableCellView {
 
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("\(song.title), \(artist), \(playsText), \(skipsText), \(durationText)")
+        let prefix = rank.map { "Rank \($0), " } ?? ""
+        setAccessibilityLabel("\(prefix)\(song.title), \(artist), \(playsText), \(skipsText), \(durationText)")
     }
 
     private static func integer(_ value: Int) -> String {

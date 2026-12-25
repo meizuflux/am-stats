@@ -101,6 +101,7 @@ extension DashboardWindowController {
 
         navigation.onPeriod = { [weak self] period in
             guard let self else { return }
+            self.discardForwardDates()
             self.periodNavigation.clearDrill()
             if let period {
                 // Entering a period context from Overview (Years / Eras) keeps
@@ -230,7 +231,8 @@ extension DashboardWindowController {
             self?.openMusicDetail(route)
         }
         let sectionDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
-        let breakdownSection = makeBreakdownSection()
+        homeRankings.onOpen = { [weak self] route in self?.openMusicDetail(route) }
+        homeRankings.onBreakdown = { [weak self] visible in self?.breakdownSection.isHidden = !visible }
         let topographySection = makeTopographySection()
 
         yearCalendarView.onSelectMonth = { [weak self] year, month in
@@ -253,7 +255,9 @@ extension DashboardWindowController {
             dayDetailView,
             yearCalendarView,
             sectionDivider,
+            homeRankings,
             breakdownSection,
+            homeRhythm,
             topographySection
         ])
         mainStack.orientation = .vertical
@@ -301,6 +305,8 @@ extension DashboardWindowController {
             dayDetailView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             yearCalendarView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             sectionDivider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            homeRhythm.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            homeRankings.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             breakdownSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             topographySection.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
         ])
@@ -317,6 +323,7 @@ extension DashboardWindowController {
             let bucket = s.chartBuckets[index]
             switch s.chartGranularity {
             case .day:
+                self.discardForwardDates()
                 self.selectedDayISO = bucket.key
                 self.updateDayDetail(for: s)
                 self.updateYearCalendar(for: s)
@@ -350,7 +357,7 @@ extension DashboardWindowController {
         spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         spanLabel.textColor = Theme.textSecondary
         spanLabel.lineBreakMode = .byTruncatingTail
-        spanLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        spanLabel.setContentCompressionResistancePriority(.init(49), for: .horizontal)
 
         subtitleTail.font = FontSupport.system(size: 12, weight: .regular)
         subtitleTail.textColor = Theme.textTertiary
@@ -361,7 +368,7 @@ extension DashboardWindowController {
         filterChip.action = #selector(clearArtistAction(_:))
         filterChip.isHidden = true
         filterChip.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
-        filterChip.setContentCompressionResistancePriority(.init(49), for: .horizontal)
+        filterChip.setContentCompressionResistancePriority(.init(47), for: .horizontal)
         filterChip.cell?.lineBreakMode = .byTruncatingTail
 
         let leftStack = NSStackView(views: [spanLabel, subtitleTail, filterChip])
@@ -385,7 +392,44 @@ extension DashboardWindowController {
         resetButton.toolTip = "Reset to 30 days and all artists (⌘0)"
         resetButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let rangeStack = NSStackView(views: [rangeControl, resetButton])
+        dateMenu.controlSize = .regular
+        dateMenu.isBordered = false
+        dateMenu.font = FontSupport.system(size: 12, weight: .medium)
+        dateMenu.contentTintColor = Theme.textPrimary
+        dateMenu.imagePosition = .imageLeading
+        dateMenu.addItem(withTitle: "All Time")
+        if let calendarSymbol = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11.5, weight: .medium)) {
+            calendarSymbol.isTemplate = true
+            dateMenu.item(at: 0)?.image = calendarSymbol
+        }
+        dateMenu.setAccessibilityLabel("Listening period")
+        dateMenu.toolTip = "Choose a year, rolling range, or calendar"
+        let all = NSMenuItem(title: "All Time", action: #selector(chooseDateRange(_:)), keyEquivalent: "")
+        all.target = self
+        all.tag = TimeRange.allTime.rawValue
+        dateMenu.menu?.addItem(all)
+        for period in ListeningPeriod.years(in: store).reversed() {
+            let item = NSMenuItem(title: period.title, action: #selector(chooseHomeYear(_:)), keyEquivalent: "")
+            item.representedObject = period
+            item.target = self
+            item.tag = period.startYear
+            dateMenu.menu?.addItem(item)
+        }
+        dateMenu.menu?.addItem(.separator())
+        for range in [TimeRange.days7, .days30, .days90, .custom] {
+            let title = range == .custom ? "Custom Days…" : "Last " + range.label
+            let item = NSMenuItem(title: title, action: #selector(chooseDateRange(_:)), keyEquivalent: "")
+            item.tag = range.rawValue
+            item.target = self
+            dateMenu.menu?.addItem(item)
+        }
+        dateMenu.menu?.addItem(.separator())
+        let calendar = NSMenuItem(title: "Browse Calendar…", action: #selector(browseCalendar), keyEquivalent: "")
+        calendar.target = self
+        calendar.tag = -1
+        dateMenu.menu?.addItem(calendar)
+        let rangeStack = NSStackView(views: [rangeControl, dateMenu, resetButton])
         rangeStack.orientation = .horizontal
         rangeStack.alignment = .centerY
         rangeStack.spacing = 4
@@ -394,12 +438,12 @@ extension DashboardWindowController {
         rangeControlGroup.translatesAutoresizingMaskIntoConstraints = false
         rangeControlGroup.addSubview(rangeStack)
         NSLayoutConstraint.activate([
-            rangeStack.leadingAnchor.constraint(equalTo: rangeControlGroup.leadingAnchor, constant: 4),
-            rangeStack.trailingAnchor.constraint(equalTo: rangeControlGroup.trailingAnchor, constant: -4),
+            rangeStack.leadingAnchor.constraint(equalTo: rangeControlGroup.leadingAnchor, constant: 6),
+            rangeStack.trailingAnchor.constraint(equalTo: rangeControlGroup.trailingAnchor, constant: -6),
             rangeStack.centerYAnchor.constraint(equalTo: rangeControlGroup.centerYAnchor),
             rangeStack.topAnchor.constraint(greaterThanOrEqualTo: rangeControlGroup.topAnchor, constant: 2),
             rangeStack.bottomAnchor.constraint(lessThanOrEqualTo: rangeControlGroup.bottomAnchor, constant: -2),
-            rangeControlGroup.heightAnchor.constraint(equalToConstant: 32)
+            rangeControlGroup.heightAnchor.constraint(equalToConstant: 30)
         ])
 
         let artistField = navigation.artist
@@ -407,7 +451,10 @@ extension DashboardWindowController {
         artistField.font = FontSupport.system(size: 11.5, weight: .regular)
         artistField.delegate = self
         artistField.translatesAutoresizingMaskIntoConstraints = false
-        artistField.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        let preferredWidth = artistField.widthAnchor.constraint(equalToConstant: 170)
+        preferredWidth.priority = .defaultHigh
+        preferredWidth.isActive = true
+        artistField.widthAnchor.constraint(greaterThanOrEqualToConstant: 112).isActive = true
         artistField.heightAnchor.constraint(equalToConstant: 30).isActive = true
         artistField.toolTip = "Find artist in this period (⌘F)"
         artistField.setAccessibilityHelp("Type to find an artist. Return selects a match, Escape clears the filter. (⌘F)")
@@ -721,27 +768,40 @@ extension DashboardWindowController {
         weeklyRhythmView.translatesAutoresizingMaskIntoConstraints = false
         environmentView.translatesAutoresizingMaskIntoConstraints = false
 
-        let row = NSStackView(views: [weeklyRhythmView, environmentView])
-        row.orientation = .horizontal
-        row.alignment = .top
-        row.distribution = .fillEqually
-        row.spacing = 20
-        row.translatesAutoresizingMaskIntoConstraints = false
-
+        let disclosure = NSButton(title: "", target: self,
+                                  action: #selector(toggleListeningPatterns(_:)))
+        disclosure.bezelStyle = .disclosure
+        disclosure.setButtonType(.pushOnPushOff)
+        disclosure.state = .off
+        disclosure.setAccessibilityLabel("Listening patterns across all history")
+        let label = NSButton(title: "Listening patterns · All history", target: disclosure,
+                             action: #selector(NSButton.performClick(_:)))
+        label.isBordered = false
+        label.font = FontSupport.system(size: 15, weight: .semibold)
+        label.refusesFirstResponder = true
+        label.setAccessibilityElement(false)
+        let header = NSStackView(views: [disclosure, label])
+        header.spacing = 6
         topographySection.orientation = .vertical
         topographySection.alignment = .leading
-        topographySection.spacing = 20
-        topographySection.addArrangedSubview(topographyView)
-        topographySection.addArrangedSubview(row)
+        topographySection.spacing = 14
+        topographySection.addArrangedSubview(header)
+        for card in [topographyView, weeklyRhythmView, environmentView] as [NSView] {
+            card.isHidden = true
+            topographySection.addArrangedSubview(card)
+            card.widthAnchor.constraint(equalTo: topographySection.widthAnchor).isActive = true
+        }
         topographySection.isHidden = true
         topographySection.translatesAutoresizingMaskIntoConstraints = false
 
-        NSLayoutConstraint.activate([
-            topographyView.widthAnchor.constraint(equalTo: topographySection.widthAnchor),
-            row.widthAnchor.constraint(equalTo: topographySection.widthAnchor)
-        ])
-
         return topographySection
+    }
+
+    @objc func toggleListeningPatterns(_ sender: NSButton) {
+        let collapsed = sender.state != .on
+        for card in [topographyView, weeklyRhythmView, environmentView] as [NSView] {
+            card.isHidden = collapsed
+        }
     }
 }
 

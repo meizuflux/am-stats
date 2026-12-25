@@ -7,6 +7,7 @@ import SwiftUI
 /// One artist row for `ArtistsBrowseView`; optional fields mean "not covered".
 struct MusicArtistBrowseEntry: Equatable, Sendable {
     let name: String
+    let searchKey: String
     let creditedMilliseconds: Int64?
     let playCount: Int?
     let songCount: Int?
@@ -19,6 +20,7 @@ struct MusicArtistBrowseEntry: Equatable, Sendable {
         albumCount: Int? = nil
     ) {
         self.name = name
+        searchKey = MusicIdentity.normalized(name) ?? name.lowercased()
         self.creditedMilliseconds = creditedMilliseconds
         self.playCount = playCount
         self.songCount = songCount
@@ -112,14 +114,18 @@ private let browsePageSize = 100
 /// Caches filtered and sorted rows; recomputes only when inputs change.
 @MainActor
 final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
+    @Published var previewOnly = false
     @Published private(set) var query = ""
     @Published private(set) var sortIndex = 0
     @Published private(set) var items: [Item] = []
     @Published private(set) var visible: [Item] = []
-    @Published private(set) var displayLimit = browsePageSize
+    @Published private(set) var displayLimit: Int
+    let pageSize: Int
     private let matches: @MainActor (Item, String) -> Bool
     private let order: @MainActor (Item, Item, Int) -> Bool
-    init(items: [Item] = [], matches: @escaping @MainActor (Item, String) -> Bool, order: @escaping @MainActor (Item, Item, Int) -> Bool) {
+    init(items: [Item] = [], pageSize: Int = browsePageSize, matches: @escaping @MainActor (Item, String) -> Bool, order: @escaping @MainActor (Item, Item, Int) -> Bool) {
+        self.pageSize = pageSize
+        self.displayLimit = pageSize
         self.items = items
         self.matches = matches
         self.order = order
@@ -137,19 +143,21 @@ final class BrowseStore<Item: Equatable & Identifiable>: ObservableObject {
     }
     func setItems(_ value: [Item]) {
         guard value != items else { return }
+        let previousLimit = displayLimit
         items = value
         recompute()
+        displayLimit = max(pageSize, min(previousLimit, visible.count))
     }
     func showMore() {
         let remaining = visible.count - displayLimit
         guard remaining > 0 else { return }
-        displayLimit += min(browsePageSize, remaining)
+        displayLimit += min(pageSize, remaining)
     }
     private func recompute() {
         let needle = MusicIdentity.normalized(query)
         let filtered = needle.map { needle in items.filter { matches($0, needle) } } ?? items
         visible = filtered.sorted { order($0, $1, sortIndex) }
-        displayLimit = browsePageSize
+        displayLimit = pageSize
     }
 }
 
@@ -182,71 +190,172 @@ protocol MusicBrowseModel: Equatable, Identifiable {
 private func browseFont(_ font: NSFont) -> Font { Font(font as CTFont) }
 
 @MainActor
+private struct BrowseSortControl: NSViewRepresentable {
+    let titles: [String]
+    let accessibilityLabel: String
+    let accessibilityHint: String
+    let accessibilityIdentifier: String
+    @Binding var selection: Int
+
+    final class Coordinator: NSObject {
+        var onChange: (Int) -> Void
+        init(onChange: @escaping (Int) -> Void) { self.onChange = onChange }
+        @objc func changed(_ sender: NSSegmentedControl) {
+            onChange(sender.selectedSegment)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator { index in
+            if selection != index { selection = index }
+        }
+    }
+
+    func makeNSView(context: Context) -> UtilityRangeControl {
+        let widths = titles.map { max(56, ceil(CGFloat($0.count) * 7.2 + 20)) }
+        let control = UtilityRangeControl(
+            labels: titles,
+            accessibilityLabels: titles.map { "Sort by \($0.lowercased())" },
+            segmentWidths: widths,
+            height: UtilityRangeControl.controlHeight
+        )
+        control.target = context.coordinator
+        control.action = #selector(Coordinator.changed(_:))
+        control.selectedSegment = selection
+        control.setAccessibilityLabel(accessibilityLabel)
+        control.setAccessibilityHelp(accessibilityHint)
+        control.setAccessibilityIdentifier(accessibilityIdentifier)
+        for (idx, title) in titles.enumerated() {
+            control.setToolTip("Sort by \(title.lowercased())", forSegment: idx)
+        }
+        control.setContentHuggingPriority(.required, for: .horizontal)
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return control
+    }
+
+    func updateNSView(_ control: UtilityRangeControl, context: Context) {
+        context.coordinator.onChange = { index in
+            if selection != index { selection = index }
+        }
+        if control.selectedSegment != selection {
+            control.selectedSegment = selection
+        }
+    }
+}
+
+@MainActor
 private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
     @ObservedObject var store: BrowseStore<Item>
     let index: MusicDetailIndex?
     let covers: CoverLibrary?
     let onOpen: (MusicRoute) -> Void
+    @FocusState private var isSearchFocused: Bool
     private var trimmedQuery: String { store.query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var remaining: Int { max(0, store.visible.count - store.displayLimit) }
     private var coverage: String { Item.coverage(index) }
+    private var showsControls: Bool {
+        if !store.items.isEmpty || !trimmedQuery.isEmpty { return true }
+        return Item.self == MusicArtistBrowseEntry.self && index == nil
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             if !coverage.isEmpty {
                 Text(coverage)
                     .font(browseFont(Typography.system(11.5))).foregroundStyle(Color(nsColor: Theme.textTertiary)).fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 8).padding(.horizontal, 24)
+                    .padding(.top, 8).padding(.horizontal, 28)
             }
             ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(store.visible.prefix(store.displayLimit))) { item in
-                        let row = Item.row(item, sortIndex: store.sortIndex)
-                        MusicBrowseRowView(row: row, covers: covers) { onOpen(row.route) }
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if Item.self == MusicArtistBrowseEntry.self {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 14)], spacing: 16) {
+                            ForEach(Array(store.visible.prefix(store.displayLimit))) { item in
+                                let row = Item.row(item, sortIndex: store.sortIndex)
+                                ArtistTile(row: row, covers: covers) { onOpen(row.route) }
+                            }
+                        }
+                    } else if Item.self == MusicAlbumBrowseEntry.self {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 14)], spacing: 16) {
+                            ForEach(Array(store.visible.prefix(store.displayLimit))) { item in
+                                let row = Item.row(item, sortIndex: store.sortIndex)
+                                AlbumTile(row: row, covers: covers) { onOpen(row.route) }
+                            }
+                        }
+                    } else {
+                        ForEach(Array(store.visible.prefix(store.displayLimit))) { item in
+                            let row = Item.row(item, sortIndex: store.sortIndex)
+                            MusicBrowseRowView(row: row, covers: covers) { onOpen(row.route) }
+                        }
                     }
                     if remaining > 0 {
-                        let nextBatch = min(browsePageSize, remaining)
+                        let nextBatch = min(store.pageSize, remaining)
                         Button { store.showMore() } label: {
-                            Text("Show \(nextBatch) more (\(FormatSupport.groupedInteger(remaining)) remaining)")
-                                .font(browseFont(Typography.system(12.5, .medium))).foregroundStyle(Color(nsColor: Theme.raspberryDeep))
-                                .padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: Theme.surfaceSubtle)))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: Theme.raspberryBorder), lineWidth: 1))
-                        }.buttonStyle(.plain)
+                            Text("Show \(FormatSupport.groupedInteger(nextBatch)) more")
+                                .font(browseFont(Typography.system(12.5, .medium)))
+                                .foregroundStyle(Color(nsColor: Theme.raspberryDeep))
+                                .padding(.horizontal, 6).padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Show \(FormatSupport.groupedInteger(nextBatch)) more \(Item.title.lowercased())")
                     }
                     if let empty = Item.emptyState(displayed: store.visible.count, total: store.items.count, trimmed: trimmedQuery, index: index, inventory: index != nil) {
                         emptyCard(empty)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 4).padding(.horizontal, 24).padding(.bottom, 20)
-            }.padding(.top, 10)
+                .padding(.top, 4).padding(.horizontal, 28).padding(.bottom, 20)
+            }.padding(.top, showsControls ? 8 : 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: Theme.canvas))
     }
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(Item.title)
-                    .font(browseFont(Typography.system(24, .semibold))).foregroundStyle(Color(nsColor: Theme.textPrimary)).fixedSize(horizontal: true, vertical: false)
-                Text(Item.countText(displayed: store.visible.count, total: store.items.count, trimmed: trimmedQuery, index: index, inventory: index != nil))
-                    .font(browseFont(Typography.system(12, .medium))).foregroundStyle(Color(nsColor: Theme.textSecondary)).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 8)
-                Text("Sort")
-                    .font(browseFont(Typography.system(11.5, .medium))).foregroundStyle(Color(nsColor: Theme.textTertiary)).fixedSize()
-                Picker("Sort", selection: Binding(get: { store.sortIndex }, set: { store.setSort($0) })) {
-                    ForEach(Array(Item.sortTitles.indices), id: \.self) { index in
-                        Text(Item.sortTitles[index]).tag(index)
+                    .font(browseFont(Typography.system(28, .bold)))
+                    .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                    .fixedSize(horizontal: true, vertical: false)
+                if Item.self == MusicArtistBrowseEntry.self && index == nil {
+                    if store.previewOnly {
+                        Text("Listening time only")
+                            .font(browseFont(Typography.system(12, .medium)))
+                            .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                    } else {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        Text(store.items.isEmpty ? "Loading artists…" : "Loading details…")
+                            .font(browseFont(Typography.system(12, .medium)))
+                            .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                            .lineLimit(1)
                     }
                 }
-                .labelsHidden().pickerStyle(.menu).controlSize(.regular)
-                .frame(minWidth: 112, alignment: .leading)
-                .accessibilityLabel("Sort \(Item.title.lowercased())").accessibilityHint(Item.sortHelp)
-                .accessibilityIdentifier("\(Item.title.lowercased())-browse-sort")
+                let count = Item.countText(displayed: store.visible.count, total: store.items.count, trimmed: trimmedQuery, index: index, inventory: index != nil)
+                if !count.isEmpty {
+                    Text(count)
+                        .font(browseFont(Typography.system(12, .medium)))
+                        .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
             }
-            searchField
-        }.padding(.top, 22).padding(.horizontal, 24)
+            if showsControls {
+                VStack(alignment: .leading, spacing: 9) {
+                    searchField
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        BrowseSortControl(
+                            titles: Item.sortTitles,
+                            accessibilityLabel: "Sort \(Item.title.lowercased())",
+                            accessibilityHint: Item.sortHelp,
+                            accessibilityIdentifier: "\(Item.title.lowercased())-browse-sort",
+                            selection: Binding(get: { store.sortIndex }, set: { store.setSort($0) })
+                        )
+                        .fixedSize()
+                    }
+                }
+            }
+        }.padding(.top, 18).padding(.horizontal, 28)
     }
     private var searchField: some View {
         HStack(spacing: 6) {
@@ -254,6 +363,7 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(nsColor: Theme.textTertiary))
             TextField(Item.searchPlaceholder, text: Binding(get: { store.query }, set: { store.setQuery($0) }))
                 .textFieldStyle(.plain).font(browseFont(Typography.system(12.5))).foregroundStyle(Color(nsColor: Theme.textPrimary))
+                .focused($isSearchFocused)
                 .accessibilityLabel(Item.searchPlaceholder).accessibilityHint(Item.searchHelp).accessibilityIdentifier("\(Item.title.lowercased())-browse-search")
             if !store.query.isEmpty {
                 Button { store.setQuery("") } label: {
@@ -261,9 +371,12 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
                 }.buttonStyle(.plain).accessibilityLabel("Clear search")
             }
         }
-        .padding(.horizontal, 8).frame(height: 28).frame(maxWidth: 280, alignment: .leading)
+        .padding(.horizontal, 9).frame(height: 28).frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(nsColor: Theme.surface)))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color(nsColor: Theme.borderSubtle), lineWidth: 1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color(nsColor: isSearchFocused ? Theme.raspberry : Theme.borderSubtle), lineWidth: isSearchFocused ? 1.5 : 1)
+        )
     }
     private func emptyCard(_ state: (title: String, message: String)) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -277,6 +390,93 @@ private struct MusicBrowseRootView<Item: MusicBrowseModel>: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(nsColor: Theme.surface)))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color(nsColor: Theme.borderSubtle), lineWidth: 1))
         .accessibilityElement(children: .ignore).accessibilityLabel("\(state.title). \(state.message)")
+    }
+}
+
+@MainActor
+private struct AlbumTile: View {
+    let row: MusicBrowseRowModel
+    let covers: CoverLibrary?
+    let onTap: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(spacing: 4) {
+                BrowseCoverView(
+                    covers: covers,
+                    id: row.coverID,
+                    title: row.coverTitle,
+                    artist: row.coverArtist,
+                    album: row.coverAlbum,
+                    accessibilityText: row.coverAccessibility,
+                    cornerStyle: .rounded(radius: 10)
+                )
+                .frame(width: 112, height: 112)
+                .padding(.bottom, 5)
+                Text(row.title)
+                    .font(browseFont(Typography.system(13.5, .semibold)))
+                    .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(row.subtitle)
+                    .font(browseFont(Typography.system(12)))
+                    .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(row.metric)
+                    .font(browseFont(Typography.digits(12, .medium)))
+                    .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                    .lineLimit(1)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 12).fill(isHovered ? Color(nsColor: Theme.surfaceHover) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(row.help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.accessibilityLabel)
+        .accessibilityHint(row.help)
+    }
+}
+
+@MainActor
+private struct ArtistTile: View {
+    let row: MusicBrowseRowModel
+    let covers: CoverLibrary?
+    let onTap: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(spacing: 5) {
+                BrowseCoverView(covers: covers, id: nil, title: nil, artist: row.title, album: nil,
+                                accessibilityText: row.coverAccessibility, cornerStyle: .circular)
+                    .frame(width: 112, height: 112)
+                    .padding(.bottom, 5)
+                Text(row.title)
+                    .font(browseFont(Typography.system(13.5, .semibold)))
+                    .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                    .lineLimit(1)
+                Text(row.metric)
+                    .font(browseFont(Typography.digits(12, .medium)))
+                    .foregroundStyle(Color(nsColor: Theme.textSecondary))
+                    .lineLimit(1)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 12).fill(isHovered ? Color(nsColor: Theme.surfaceHover) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(row.help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.accessibilityLabel)
+        .accessibilityHint(row.help)
     }
 }
 
@@ -356,7 +556,9 @@ class MusicBrowseHostView<Item: MusicBrowseModel>: NSView {
         didSet { if oldValue !== covers { refreshRootView() } }
     }
     override init(frame frameRect: NSRect) {
-        store = BrowseStore(matches: { Item.matches($0, $1) }, order: { Item.order($0, $1, sortIndex: $2) })
+        let initialPageSize = (Item.self == MusicArtistBrowseEntry.self || Item.self == MusicAlbumBrowseEntry.self) ? 12 : browsePageSize
+        store = BrowseStore(pageSize: initialPageSize,
+                            matches: { Item.matches($0, $1) }, order: { Item.order($0, $1, sortIndex: $2) })
         super.init(frame: frameRect)
         wantsLayer = true
         setLayerBackground(Theme.canvas)
@@ -399,11 +601,11 @@ final class ArtistsBrowseView: MusicBrowseHostView<MusicArtistBrowseEntry> {
 extension MusicArtistBrowseEntry: MusicBrowseModel {
     static let title = "Artists", searchPlaceholder = "Search artists", searchHelp = "Filter artists by name"
     static let sortTitles = ArtistBrowseSort.allCases.map(\.title)
-    static let sortHelp = "Sort artists by credited playtime, song plays or name"
-    static func matches(_ entry: MusicArtistBrowseEntry, _ needle: String) -> Bool { MusicIdentity.normalized(entry.name)?.contains(needle) ?? false }
+    static let sortHelp = "Sort artists by listening time, plays, or name"
+    static func matches(_ entry: MusicArtistBrowseEntry, _ needle: String) -> Bool { entry.searchKey.contains(needle) }
     static func order(_ lhs: MusicArtistBrowseEntry, _ rhs: MusicArtistBrowseEntry, sortIndex: Int) -> Bool {
         switch ArtistBrowseSort(rawValue: sortIndex) ?? .playtime {
-        case .name: return MusicBrowseFormat.nameOrder(lhs.name, rhs.name)
+        case .name: break
         case .playtime:
             let left = lhs.creditedMilliseconds ?? Int64.min, right = rhs.creditedMilliseconds ?? Int64.min
             if left != right { return left > right }
@@ -413,51 +615,45 @@ extension MusicArtistBrowseEntry: MusicBrowseModel {
             let leftTime = lhs.creditedMilliseconds ?? Int64.min, rightTime = rhs.creditedMilliseconds ?? Int64.min
             if leftTime != rightTime { return leftTime > rightTime }
         }
-        let leftName = MusicBrowseFormat.normalized(lhs.name), rightName = MusicBrowseFormat.normalized(rhs.name)
+        let leftName = lhs.searchKey, rightName = rhs.searchKey
         if leftName != rightName { return leftName < rightName }
         return lhs.name < rhs.name
     }
     static func row(_ entry: MusicArtistBrowseEntry, sortIndex: Int) -> MusicBrowseRowModel {
-        let parts: [String?] = [
-            entry.creditedMilliseconds.map { "\(FormatSupport.formatDuration(milliseconds: $0)) credited" } ?? "No credited Play Activity time",
-            entry.songCount.map { MusicBrowseFormat.count($0, singular: "song") },
-            entry.albumCount.map { MusicBrowseFormat.count($0, singular: "album") }
-        ]
-        let subtitle = parts.compactMap { $0 }.joined(separator: " · ")
         let playsSort = (ArtistBrowseSort(rawValue: sortIndex) ?? .playtime) == .plays
         let metric = playsSort
             ? entry.playCount.map { "\(FormatSupport.groupedInteger($0)) \($0 == 1 ? "play" : "plays")" } ?? "—"
             : entry.creditedMilliseconds.map { FormatSupport.formatDuration(milliseconds: $0) } ?? "—"
         return MusicBrowseRowModel(
-            route: entry.route, title: entry.name, subtitle: subtitle, metric: metric,
+            route: entry.route, title: entry.name, subtitle: "", metric: metric,
             coverID: nil, coverTitle: nil, coverArtist: entry.name, coverAlbum: nil,
             coverAccessibility: "Artist cover or placeholder for \(entry.name)",
             cornerStyle: .circular, coverSize: 44, rowHeight: 64,
-            accessibilityLabel: "Artist \(entry.name), \(subtitle), \(metric)", help: "Open artist page for \(entry.name)"
+            accessibilityLabel: "Artist \(entry.name), \(metric)", help: "Open artist page for \(entry.name)"
         )
     }
     static func coverage(_ index: MusicDetailIndex?) -> String {
-        index == nil ? "" : "All-history artists from your recorded listening."
+        ""
     }
     static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> String {
         guard index != nil else { return "" }
-        if !inventory { return "Artist inventory unavailable" }
+        if !inventory { return "Unavailable" }
         if total == 0 { return "0 artists" }
         if !trimmed.isEmpty {
             return "\(FormatSupport.groupedInteger(displayed)) of \(MusicBrowseFormat.count(total, singular: "artist"))"
         }
-        return "\(MusicBrowseFormat.count(total, singular: "artist")) · all-history"
+        return "\(MusicBrowseFormat.count(total, singular: "artist")) · All Time"
     }
     static func emptyState(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> (title: String, message: String)? {
         guard index != nil, displayed == 0 else { return nil }
         if !inventory {
-            return ("Artist inventory unavailable", "This MusicDetailIndex snapshot does not expose its artist list to the browse view yet, so no artists are listed.")
+            return ("Artists unavailable", "Artist browsing isn't available for this export yet.")
         }
         if total == 0 {
             let unavailable = index.map { $0.dashboardStatus != .available && $0.songsStatus != .available && $0.daysStatus != .available } ?? false
             return unavailable
-                ? ("Artist browsing unavailable", "dashboard.json, songs.json and days.json could not be read, so there are no recorded artists to list.")
-                : ("No artists recorded", "No credited artists appear in the available dashboard.json, songs.json or days.json sources.")
+                ? ("Artists unavailable", "Import your listening history to browse artists.")
+                : ("No artists yet", "No artists appear in your imported listening history yet.")
         }
         return ("No artists match \"\(trimmed)\"", "Try a different name, or clear the search to see all \(MusicBrowseFormat.count(total, singular: "artist")).")
     }
@@ -475,9 +671,9 @@ final class AlbumsBrowseView: MusicBrowseHostView<MusicAlbumBrowseEntry> {
 }
 
 extension MusicAlbumBrowseEntry: MusicBrowseModel {
-    static let title = "Albums", searchPlaceholder = "Search albums or artists", searchHelp = "Filter observed albums by title or credited artist"
+    static let title = "Albums", searchPlaceholder = "Search albums or artists", searchHelp = "Filter albums by title or artist"
     static let sortTitles = AlbumBrowseSort.allCases.map(\.title)
-    static let sortHelp = "Sort observed albums by playtime, track count or title"
+    static let sortHelp = "Sort albums by playtime, track count, or title"
     static func matches(_ entry: MusicAlbumBrowseEntry, _ needle: String) -> Bool {
         MusicIdentity.normalized(entry.title)?.contains(needle) == true
             || MusicIdentity.normalized(entry.artist)?.contains(needle) == true
@@ -503,50 +699,46 @@ extension MusicAlbumBrowseEntry: MusicBrowseModel {
         return (lhs.artist ?? "") < (rhs.artist ?? "")
     }
     static func row(_ entry: MusicAlbumBrowseEntry, sortIndex: Int) -> MusicBrowseRowModel {
-        var subtitle = "\(entry.creditedArtistText) · \(MusicBrowseFormat.count(entry.trackCount, singular: "track"))"
-        if let days = entry.observedDayCount {
-            subtitle += " · \(MusicBrowseFormat.count(days, singular: "observed day"))"
-        }
-        let observed = FormatSupport.formatDuration(milliseconds: entry.observedMilliseconds)
+        let sort = AlbumBrowseSort(rawValue: sortIndex) ?? .playtime
         let trackPhrase = MusicBrowseFormat.count(entry.trackCount, singular: "track")
+        let playtime = FormatSupport.formatDuration(milliseconds: entry.observedMilliseconds)
+        let metric = sort == .tracks ? trackPhrase : playtime
         let artistPhrase = entry.artist.map { "by \($0)" } ?? "with no credited artist"
         let coverArtistPhrase = entry.artist.map { "by \($0)" } ?? "no credited artist"
+        let detailSummary = sort == .tracks ? "\(trackPhrase), \(playtime)" : "\(playtime), \(trackPhrase)"
         return MusicBrowseRowModel(
-            route: entry.route, title: entry.title, subtitle: subtitle, metric: observed,
+            route: entry.route, title: entry.title, subtitle: entry.creditedArtistText, metric: metric,
             coverID: entry.representativeSongID, coverTitle: entry.representativeSongTitle,
             coverArtist: entry.artist, coverAlbum: entry.title,
-            coverAccessibility: "Album cover or placeholder for \(entry.title), \(coverArtistPhrase)",
-            cornerStyle: .rounded(radius: 8), coverSize: 48, rowHeight: 68,
-            accessibilityLabel: "Album \(entry.title) \(artistPhrase), \(observed) observed, \(trackPhrase)",
+            coverAccessibility: "Album cover for \(entry.title), \(coverArtistPhrase)",
+            cornerStyle: .rounded(radius: 10), coverSize: 112, rowHeight: 68,
+            accessibilityLabel: "Album \(entry.title) \(artistPhrase), \(detailSummary)",
             help: "Open album page for \(entry.title)"
         )
     }
     static func coverage(_ index: MusicDetailIndex?) -> String {
-        guard let index else { return "" }
-        return index.daysStatus == .available
-            ? "All-history albums grouped by title and credited artist."
-            : "Album browsing requires day detail beside dashboard.json."
+        ""
     }
     static func countText(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> String {
-        guard index != nil else { return "" }
-        if !inventory { return "Album inventory unavailable" }
-        if total == 0 { return "0 observed albums" }
+        guard let index else { return "" }
+        if !inventory || (total == 0 && index.daysStatus != .available) { return "" }
+        if total == 0 { return "0 albums" }
         if !trimmed.isEmpty {
-            return "\(FormatSupport.groupedInteger(displayed)) of \(MusicBrowseFormat.count(total, singular: "observed album"))"
+            return "\(FormatSupport.groupedInteger(displayed)) of \(MusicBrowseFormat.count(total, singular: "album"))"
         }
-        return "\(MusicBrowseFormat.count(total, singular: "observed album")) · days.json"
+        return "\(MusicBrowseFormat.count(total, singular: "album")) · All Time"
     }
     static func emptyState(displayed: Int, total: Int, trimmed: String, index: MusicDetailIndex?, inventory: Bool) -> (title: String, message: String)? {
-        guard index != nil, displayed == 0 else { return nil }
-        if let index, index.daysStatus != .available {
-            return ("Observed albums unavailable", "Album browsing is built from observed day-detail rows. \(index.daysStatus.description(for: "days.json"))")
+        guard let index, displayed == 0 else { return nil }
+        if index.daysStatus != .available {
+            return ("No album history", "Re-import your Apple Music export with daily listening history to browse albums.")
         }
         if !inventory {
-            return ("Album inventory unavailable", "This MusicDetailIndex snapshot does not expose its observed album list to the browse view yet, so no albums are listed.")
+            return ("No album history", "Album browsing isn't available for this export yet.")
         }
         if total == 0 {
-            return ("No observed albums", "No day-detail rows in days.json include an album title yet. Albums appear only when observed rows carry an album credit.")
+            return ("No album history", "No album titles were included in your imported daily listening history.")
         }
-        return ("No albums match \"\(trimmed)\"", "Try a different album title or credited artist, or clear the search to see all \(MusicBrowseFormat.count(total, singular: "observed album")).")
+        return ("No albums match \"\(trimmed)\"", "Try a different album title or artist, or clear the search to see all \(MusicBrowseFormat.count(total, singular: "album")).")
     }
 }

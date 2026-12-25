@@ -12,7 +12,13 @@ extension MetalBarChartView {
         let desiredSteps = 4
         let rawStep = maxV / Double(desiredSteps)
         let niceStep: Double
-        if rawStep <= 10 {
+        if maxV >= 600 {
+            // Choose round hour intervals while retaining minutes for geometry.
+            let hours = rawStep / 60
+            let magnitude = pow(10.0, floor(log10(hours)))
+            let factor = [1.0, 2, 2.5, 3, 4, 5, 6, 8, 10].first { $0 * magnitude >= hours } ?? 10
+            niceStep = (factor * magnitude).rounded(.up) * 60
+        } else if rawStep <= 10 {
             niceStep = 10
         } else if rawStep <= 20 {
             niceStep = 20
@@ -36,6 +42,17 @@ extension MetalBarChartView {
 
     func xTickIndices() -> [Int] {
         guard !series.isEmpty else { return [] }
+        if granularity == .year && contentSlotWidth > 0 {
+            // Leave room for a four-digit year and a gap. Anchor sparse
+            // labels in content coordinates so they stay put during scrolling.
+            let step = Int(ceil(44 / contentSlotWidth))
+            let peak = step > 1 && cachedPeakMilliseconds > 0
+                ? series.firstIndex { $0.milliseconds == cachedPeakMilliseconds } ?? 0 : 0
+            let start = max(0, Int(scrollOffset / contentSlotWidth))
+            let end = min(series.count, Int(ceil((scrollOffset + geometryPlotWidth) / contentSlotWidth)))
+            let first = start + (peak % step - start % step + step) % step
+            return Array(stride(from: first, to: end, by: step))
+        }
         if isScrollable {
             if granularity == .day && range == .days7 {
                 return Array(0..<series.count)
@@ -93,7 +110,9 @@ extension MetalBarChartView {
         cachedYTicks = yTickValues()
         cachedXIndices = xTickIndices()
         let yTexts = cachedYTicks.map { tick in
-            tick <= 0.5 ? "0" : "\(Int(tick.rounded()))m"
+            if tick <= 0.5 { return "0" }
+            if yAxisUpperBound >= 600 { return "\(Int((tick / 60).rounded()))h" }
+            return "\(Int(tick.rounded()))m"
         }
         syncTickLabels(&yTickLabels, texts: yTexts, font: yTickFont, alignment: .right, parent: self)
         syncTickLabels(
@@ -179,7 +198,7 @@ extension MetalBarChartView {
             )
         }
         let xIndices = cachedXIndices
-        let weekdays = granularity == .day && range == .days7
+        let centerLabels = granularity == .year || (granularity == .day && range == .days7)
         let slotW = contentSlotWidth > 0 ? contentSlotWidth : rect.width / CGFloat(series.count)
         let contentW = contentWidth > 0 ? contentWidth : rect.width
         for (i, label) in xTickLabels.enumerated() where i < xIndices.count {
@@ -189,10 +208,10 @@ extension MetalBarChartView {
             let size = label.frame.size
             let x: CGFloat
             let alignment: NSTextAlignment
-            if !weekdays && dataIdx == 0 {
+            if !centerLabels && dataIdx == 0 {
                 x = -scrollOffset
                 alignment = .left
-            } else if !weekdays && dataIdx == series.count - 1 {
+            } else if !centerLabels && dataIdx == series.count - 1 {
                 x = contentW - scrollOffset - size.width
                 alignment = .right
             } else {
@@ -287,7 +306,7 @@ extension MetalBarChartView {
             return
         }
 
-        let result = encodeBars(into: encoder, engine: engine, respectBusyTestHook: true)
+        let result = encodeBars(into: encoder, target: drawable.texture, engine: engine, respectBusyTestHook: true)
         encoder.endEncoding()
         switch result {
         case .busy:
@@ -333,7 +352,7 @@ extension MetalBarChartView {
 
         guard let commandBuffer = engine.commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        let result = encodeBars(into: encoder, engine: engine, respectBusyTestHook: false)
+        let result = encodeBars(into: encoder, target: texture, engine: engine, respectBusyTestHook: false)
         encoder.endEncoding()
         if case .encoded(_, let rectSlot, let barSlot) = result {
             if let rectSlot {
@@ -351,6 +370,7 @@ extension MetalBarChartView {
 
     func encodeBars(
         into encoder: MTLRenderCommandEncoder,
+        target: MTLTexture,
         engine: MetalChartEngine,
         respectBusyTestHook: Bool
     ) -> EncodeResult {
@@ -531,6 +551,13 @@ extension MetalBarChartView {
             barSlot = slot
             barBuffer = buffer
         }
+
+        // The scroll buffer includes offscreen neighbors. Keep bars and hover
+        // bands out of the fixed y-axis gutter at any display or capture scale.
+        let scale = CGFloat(target.width) / max(1, bounds.width)
+        let left = min(target.width - 1, max(0, Int(ceil(rect.minX * scale))))
+        let right = min(target.width, max(left + 1, Int(floor(rect.maxX * scale))))
+        encoder.setScissorRect(MTLScissorRect(x: left, y: 0, width: right - left, height: target.height))
 
         // 1. Draw gridlines, baseline, selection/hover column bands.
         if let rBuf = rectBuffer {

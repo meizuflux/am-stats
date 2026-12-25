@@ -147,9 +147,23 @@ private struct EraReadout: View {
     let caption: String
     let value: String
     var note: String = ""
+    var onTap: (() -> Void)? = nil
+    @State private var isHovered = false
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(value).eraText(EraType.figures(19, .semibold), EraPalette.paper).lineLimit(1).truncationMode(.tail)
+            if let onTap {
+                Button(action: onTap) {
+                    Text(value)
+                        .eraText(EraType.figures(19, .semibold), isHovered ? InsightPalette.violetDeep : EraPalette.paper)
+                        .underline(isHovered)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                .buttonStyle(.plain)
+                .onHover { isHovered = $0 }
+                .accessibilityLabel("Open artist page for \(value)")
+            } else {
+                Text(value).eraText(EraType.figures(19, .semibold), EraPalette.paper).lineLimit(1).truncationMode(.tail)
+            }
             Text(caption)
                 .eraText(EraType.text(11.5, .regular), EraPalette.ash)
                 .lineLimit(1).truncationMode(.tail).help(Text(verbatim: caption)).padding(.top, 3)
@@ -159,31 +173,8 @@ private struct EraReadout: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: onTap == nil ? .ignore : .contain)
         .accessibilityLabel(note.isEmpty ? "\(caption): \(value)" : "\(caption): \(value), \(note)")
-    }
-}
-private struct EraProgressBar: View {
-    let fraction: Double
-    let fillColor: NSColor
-    var body: some View {
-        let track = Color(era: EraPalette.meterTrack)
-        let fill = Color(era: fillColor)
-        return GeometryReader { geometry in
-            let clamped = min(max(fraction, 0), 1)
-            let width = geometry.size.width
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous).fill(track)
-                if clamped > 0 {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous).fill(fill)
-                        .frame(width: min(width, max(min(width, 5), width * CGFloat(clamped))))
-                }
-            }
-        }
-        .frame(height: 5)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Share")
-        .accessibilityValue(ListeningErasPresentation.percent(min(max(fraction, 0), 1)))
     }
 }
 /// Diverging share-change bar with a 95% confidence whisker.
@@ -240,10 +231,10 @@ struct EraMastheadContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Listening eras")
-                .eraText(EraType.display(40, .semibold), EraPalette.paper)
+                .eraText(EraType.text(28, .bold), EraPalette.paper)
                 .lineLimit(1).accessibilityAddTraits(.isHeader)
             Text(Self.subtitle(for: report))
-                .eraText(EraType.text(15, .regular), EraPalette.ash)
+                .eraText(EraType.text(13, .regular), EraPalette.ash)
                 .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 640, alignment: .leading).padding(.top, 2)
             EraFlowLayout(horizontalSpacing: 22, verticalSpacing: 7) {
@@ -297,6 +288,7 @@ struct EraMastheadContent: View {
 @MainActor final class ListeningErasStore: ObservableObject {
     let report: ListeningErasReport
     @Published var selectedIndex: Int?
+    var onOpenArtist: ((MusicRoute) -> Void)?
     init(report: ListeningErasReport) { self.report = report }
     var selectedEra: ListeningErasReport.Era? {
         guard let selectedIndex, report.eras.indices.contains(selectedIndex) else { return nil }
@@ -307,11 +299,13 @@ struct EraMastheadContent: View {
         return report.eras[selectedIndex - 1].title
     }
 }
-private struct EraReadoutSpec { let caption: String; let value: String; var note: String = "" }
 private struct EraDriverRow: View {
     let driver: ListeningErasReport.Driver
     let isRising: Bool
     let maxMagnitude: Double
+    var isArtist: Bool = false
+    var onOpenArtist: ((MusicRoute) -> Void)? = nil
+    @State private var isHovered = false
     static func detailText(for driver: ListeningErasReport.Driver) -> String {
         var parts: [String] = []
         if let previous = driver.previousPlays, let current = driver.currentPlays {
@@ -325,26 +319,40 @@ private struct EraDriverRow: View {
         return parts.joined(separator: " ")
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let tooltip = Self.detailText(for: driver)
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(driver.name)
-                    .eraText(EraType.text(13.5, .semibold), EraPalette.paper)
-                    .lineLimit(1).truncationMode(.tail).help(Text(verbatim: driver.name))
+                if isArtist, let onOpenArtist {
+                    Button { onOpenArtist(.artist(name: driver.name)) } label: {
+                        HStack(spacing: 4) {
+                            Text(driver.name)
+                                .eraText(EraType.text(13, .semibold), isHovered ? InsightPalette.violetDeep : EraPalette.paper)
+                                .underline(isHovered)
+                                .lineLimit(1).truncationMode(.tail)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Color(era: isHovered ? InsightPalette.violetDeep : EraPalette.ashDim))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isHovered = $0 }
+                    .accessibilityLabel("Open artist page for \(driver.name)")
+                    .accessibilityHint("Shows listening history for \(driver.name)")
+                } else {
+                    Text(driver.name)
+                        .eraText(EraType.text(13, .semibold), EraPalette.paper)
+                        .lineLimit(1).truncationMode(.tail)
+                }
                 Spacer(minLength: 0)
                 Text(String(format: "%+.1f points", driver.deltaPP))
-                    .eraText(EraType.figures(13, .semibold), isRising ? EraPalette.mint : EraPalette.coral)
+                    .eraText(EraType.figures(12.5, .semibold), isRising ? EraPalette.mint : EraPalette.coral)
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
             EraDriverPlot(driver: driver, isRising: isRising, maxMagnitude: max(maxMagnitude, 0.01))
-                .frame(height: 20).padding(.top, 5)
-            let detail = Self.detailText(for: driver)
-            if !detail.isEmpty {
-                Text(detail).eraText(EraType.text(12, .regular), EraPalette.ash)
-                    .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-            }
+                .frame(height: 14)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .help(tooltip.isEmpty ? driver.name : tooltip)
     }
 }
 private struct EraDriverColumn: View {
@@ -403,76 +411,6 @@ private struct EraDriverColumn: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
-private struct EraShareRow: View {
-    let caption: String
-    let name: String
-    let fraction: Double
-    let fillColor: NSColor
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(caption).eraText(EraType.text(11.5, .regular), EraPalette.ash).lineLimit(1)
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(name)
-                    .eraText(EraType.text(14, .semibold), EraPalette.paper)
-                    .lineLimit(1).truncationMode(.tail).help(Text(verbatim: name))
-                Spacer(minLength: 0)
-                Text(ListeningErasPresentation.percent(fraction))
-                    .eraText(EraType.figures(13, .semibold), EraPalette.paper)
-                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.top, 4)
-            EraProgressBar(fraction: fraction, fillColor: fillColor).padding(.top, 8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(caption): \(name), \(ListeningErasPresentation.percent(fraction))")
-    }
-}
-private struct EraIntervalRow: View {
-    let interval: ListeningErasReport.DisplayInterval
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(interval.label).eraText(EraType.text(12.5, .regular), EraPalette.ash)
-                .lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: 0)
-            Text(ListeningErasPresentation.intervalRange(interval))
-                .eraText(EraType.figures(12.5, .semibold), EraPalette.paper)
-                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(.vertical, 3)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(interval.label): \(ListeningErasPresentation.intervalRange(interval))")
-    }
-}
-private struct EraTrackRow: View {
-    let track: ListeningErasReport.Track
-    private var title: String { track.linkedArtist ?? track.reference }
-    private var stats: String {
-        var parts: [String] = []
-        if let plays = track.plays {
-            parts.append("\(ListeningErasPresentation.groupedInteger(plays)) \(plays == 1 ? "play" : "plays")")
-        }
-        if let duration = track.durationMs {
-            parts.append(FormatSupport.formatDuration(milliseconds: duration))
-        }
-        return parts.joined(separator: ", ")
-    }
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(title).eraText(EraType.text(13.5, .medium), EraPalette.paper)
-                .lineLimit(1).truncationMode(.tail).help(Text(verbatim: title))
-            Spacer(minLength: 0)
-            Text(stats).eraText(EraType.figures(12, .regular), EraPalette.ash)
-                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(.vertical, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(stats.isEmpty ? title : "\(title), \(stats)")
-    }
-}
-
 struct EraDetailContent: View {
     @ObservedObject var store: ListeningErasStore
     var body: some View {
@@ -485,23 +423,24 @@ struct EraDetailContent: View {
         .background(Color(era: EraPalette.sheet))
     }
     private func detail(for era: ListeningErasReport.Era, previousTitle: String?) -> some View {
-        let hideDrivers = era.isFirstInBlock && era.artists == nil && era.genres == nil
-        let notes = ListeningErasPresentation.mixNotes(for: era)
-        let hasLeft = era.topArtist != nil || era.topGenre != nil
-        let hasRightColumn = era.unknownArtistShare != nil || era.unknownGenreShare != nil || !notes.isEmpty
-        let hasMix = hasLeft || hasRightColumn
         return VStack(alignment: .leading, spacing: 26) {
             header(era, previousTitle: previousTitle)
-            EraRuleView()
-            if !hideDrivers {
+            if !era.isFirstInBlock && (era.artists != nil || era.genres != nil) {
+                EraRuleView()
                 driversSection(era)
-                if hasMix { EraRuleView() }
+            } else if era.topArtist != nil || era.topGenre != nil {
+                EraColumnsLayout(threshold: 480, gap: 24) {
+                    if let artist = era.topArtist {
+                        EraReadout(caption: "Leading artist", value: artist.name,
+                                   note: ListeningErasPresentation.percent(artist.fraction),
+                                   onTap: store.onOpenArtist.map { open in { open(.artist(name: artist.name)) } })
+                    }
+                    if let genre = era.topGenre {
+                        EraReadout(caption: "Leading genre", value: genre.name,
+                                   note: ListeningErasPresentation.percent(genre.fraction))
+                    }
+                }
             }
-            mixSection(era, notes: notes, hasLeft: hasLeft, hasRightColumn: hasRightColumn, hasMix: hasMix)
-            if hasMix { EraRuleView() }
-            boundarySection(era, previousTitle: previousTitle)
-            EraRuleView()
-            tracksSection(era)
         }
         .padding(EdgeInsets(top: 30, leading: 30, bottom: 32, trailing: 30))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -537,153 +476,63 @@ struct EraDetailContent: View {
         }
     }
     private func driversSection(_ era: ListeningErasReport.Era) -> some View {
-        let intro = era.isDetailed
-            ? "Artist and genre share compared with the era before this one. Bars point to the change; the thin whisker is the 95% range."
-            : "A compact report only carries dates, coverage and confidence."
-        return VStack(alignment: .leading, spacing: 0) {
-            Text("What changed").eraText(EraType.display(22, .semibold), EraPalette.paper).lineLimit(1)
-            Text(intro).eraText(EraType.text(13, .regular), EraPalette.ash)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-            EraColumnsLayout(threshold: 540, gap: 44) {
-                EraDriverColumn(title: "Artists", category: "Artist", era: era, family: era.artists)
-                EraDriverColumn(title: "Genres", category: "Genre", era: era, family: era.genres)
-            }
-            .padding(.top, 20)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    private func mixSection(
-        _ era: ListeningErasReport.Era,
-        notes: String,
-        hasLeft: Bool,
-        hasRightColumn: Bool,
-        hasMix: Bool
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Who you played").eraText(EraType.display(22, .semibold), EraPalette.paper).lineLimit(1)
-            if hasMix {
-                EraColumnsLayout(threshold: 560, gap: 52) {
-                    if hasLeft {
-                        VStack(alignment: .leading, spacing: 20) {
-                            if let artist = era.topArtist {
-                                EraShareRow(caption: "Most played artist", name: artist.name, fraction: artist.fraction, fillColor: EraPalette.iris)
-                            }
-                            if let genre = era.topGenre {
-                                EraShareRow(caption: "Most played genre", name: genre.name, fraction: genre.fraction, fillColor: EraPalette.teal)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if hasRightColumn {
-                        VStack(alignment: .leading, spacing: 20) {
-                            if let share = era.unknownArtistShare {
-                                EraShareRow(caption: "Unknown artist share", name: "Not linked to a known artist", fraction: share, fillColor: EraPalette.ashDim)
-                            }
-                            if let share = era.unknownGenreShare {
-                                EraShareRow(caption: "Unknown genre share", name: "Not linked to a known genre", fraction: share, fillColor: EraPalette.ashDim)
-                            }
-                            if !notes.isEmpty {
-                                Text(notes).eraText(EraType.text(12.5, .regular), EraPalette.ash)
-                                    .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(.top, 20)
-            } else {
-                Text("Artist and genre mix isn't included in this report.")
-                    .eraText(EraType.text(13, .regular), EraPalette.ash)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    private func boundaryReadouts(for era: ListeningErasReport.Era) -> [EraReadoutSpec] {
-        guard era.isDetailed, !era.isFirstInBlock, let boundary = era.boundary else { return [] }
-        var readouts: [EraReadoutSpec] = []
-        if let exact = boundary.recoveryExact {
-            readouts.append(EraReadoutSpec(caption: "Break in exact week", value: ListeningErasPresentation.percent(exact)))
-        }
-        if let near = boundary.recoveryNear {
-            readouts.append(EraReadoutSpec(caption: "Within one week", value: ListeningErasPresentation.percent(near)))
-        }
-        if let artist = boundary.hellingerArtist {
-            readouts.append(EraReadoutSpec(caption: "Artist mix distance",
-                                           value: ListeningErasPresentation.decimal(artist, places: 4),
-                                           note: "0 identical, 1 nothing shared"))
-        }
-        if let genre = boundary.hellingerGenre {
-            readouts.append(EraReadoutSpec(caption: "Genre mix distance", value: ListeningErasPresentation.decimal(genre, places: 4)))
-        }
-        return readouts
-    }
-    private func boundarySection(_ era: ListeningErasReport.Era, previousTitle: String?) -> some View {
-        let readouts = boundaryReadouts(for: era)
-        let intervals = ListeningErasReport.orderedIntervals(for: era)
-        let technical = ListeningErasPresentation.technicalBoundaryNote(for: era)
-        return VStack(alignment: .leading, spacing: 0) {
-            Text("Why the break sits here").eraText(EraType.display(22, .semibold), EraPalette.paper).lineLimit(1)
-            VStack(alignment: .leading, spacing: 8) {
-                Text(ListeningErasPresentation.confidenceSentence(for: era))
-                    .eraText(EraType.text(14, .medium), EraPalette.paper)
-                Text(ListeningErasPresentation.boundarySentence(for: era, previousTitle: previousTitle))
-                    .eraText(EraType.text(13.5, .regular), EraPalette.ash).lineSpacing(4)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-            if !readouts.isEmpty {
-                EraGridLayout(maxColumns: 4, minColumnWidth: 122, hSpacing: 26, vSpacing: 16) {
-                    ForEach(readouts.indices, id: \.self) { index in
-                        EraReadout(caption: readouts[index].caption, value: readouts[index].value, note: readouts[index].note)
-                    }
-                }
-                .padding(.top, 20)
-            }
-            if !intervals.isEmpty {
-                Text("95% bootstrap ranges").eraText(EraType.text(12.5, .semibold), EraPalette.ash)
-                    .lineLimit(1).padding(.top, 20)
-                EraGridLayout(maxColumns: 2, minColumnWidth: 240, hSpacing: 36, vSpacing: 4) {
-                    ForEach(intervals.indices, id: \.self) { index in
-                        EraIntervalRow(interval: intervals[index])
-                    }
-                }
-                .padding(.top, 10)
-            }
-            if !technical.isEmpty {
-                Text(technical).eraText(EraType.text(11.5, .regular), EraPalette.ashDim)
-                    .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 18)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    private func tracksSection(_ era: ListeningErasReport.Era) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Artists that anchor this era").eraText(EraType.display(22, .semibold), EraPalette.paper).lineLimit(1)
-            if era.tracks.isEmpty {
+        let artistRows = era.isDetailed ? (era.artists.map { $0.rising + $0.falling } ?? []) : []
+        let artistRisingCount = era.artists?.rising.count ?? 0
+        let genreRows = era.isDetailed ? (era.genres.map { $0.rising + $0.falling } ?? []) : []
+        let genreRisingCount = era.genres?.rising.count ?? 0
+        let maxArtistMagnitude = max(era.artists?.maxAbsDeltaPP ?? 0.01, 0.01)
+        let maxGenreMagnitude = max(era.genres?.maxAbsDeltaPP ?? 0.01, 0.01)
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("What changed").eraText(EraType.display(20, .semibold), EraPalette.paper).lineLimit(1)
                 Text(era.isDetailed
-                    ? "No safely artist-linked tracks were reported for this era."
-                    : "Representative tracks aren't included in this compact report.")
-                    .eraText(EraType.text(13, .regular), EraPalette.ash)
+                     ? "Largest artist share shifts compared with the previous era (percentage points)."
+                     : "Detailed artist shifts aren't included in this compact report.")
+                    .eraText(EraType.text(12.5, .regular), EraPalette.ash)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 16)
-            } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(era.tracks.indices, id: \.self) { index in
-                        if index > 0 { EraRuleView(color: EraPalette.hairlineSoft) }
-                        EraTrackRow(track: era.tracks[index])
+            }
+            if era.isDetailed && !artistRows.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(artistRows.indices, id: \.self) { index in
+                        EraDriverRow(
+                            driver: artistRows[index],
+                            isRising: index < artistRisingCount,
+                            maxMagnitude: maxArtistMagnitude,
+                            isArtist: true,
+                            onOpenArtist: store.onOpenArtist
+                        )
                     }
                 }
-                .padding(.top, 16)
+            } else if era.isDetailed {
+                Text(era.isFirstInBlock
+                     ? "First era in this stretch of listening — no earlier era to compare."
+                     : "No major artist share shifts cleared the threshold.")
+                    .eraText(EraType.text(12.5, .regular), EraPalette.ash)
+            }
+            if era.isDetailed && !genreRows.isEmpty {
+                DisclosureGroup("Genre shifts (\(genreRows.count))") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(genreRows.indices, id: \.self) { index in
+                            EraDriverRow(
+                                driver: genreRows[index],
+                                isRising: index < genreRisingCount,
+                                maxMagnitude: maxGenreMagnitude
+                            )
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+                .font(eraFont(EraType.text(12.5, .medium)))
+                .foregroundStyle(Color(era: EraPalette.ash))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     static func storyLine(for era: ListeningErasReport.Era, previousTitle: String?) -> String {
+        if era.isFirstInBlock {
+            return previousTitle == nil ? "Your first sustained stretch of listening." :
+                "A new stretch of listening begins here. The gap makes comparison unreliable."
+        }
         let previous = previousTitle ?? "the previous era"
         let rising = (era.artists?.rising ?? []).max(by: { abs($0.deltaPP) < abs($1.deltaPP) })
         let falling = (era.artists?.falling ?? []).max(by: { abs($0.deltaPP) < abs($1.deltaPP) })
@@ -695,7 +544,7 @@ struct EraDetailContent: View {
         func signed(_ delta: Double) -> String { String(format: "%.1f", abs(delta)) }
         var sentence = ""
         if let artist = era.topArtist {
-            sentence = "\(artist.name) led known exposure at \(ListeningErasPresentation.percent(artist.fraction))"
+            sentence = "\(artist.name) led listening at \(ListeningErasPresentation.percent(artist.fraction))"
             if let move = bigMove, move.name == artist.name {
                 sentence += ", \(move.delta >= 0 ? "up" : "down") \(signed(move.delta)) points from \(previous)"
             } else if let move = bigMove {
@@ -711,7 +560,6 @@ struct EraDetailContent: View {
         }
         if !sentence.isEmpty { return sentence }
         if !era.isDetailed { return "This compact report gives the span, coverage and confidence for this era." }
-        if era.isFirstInBlock { return "The first modeled era in this coverage block." }
         return "No artist mix details were reported for this era."
     }
 }
@@ -796,6 +644,9 @@ final class ListeningErasView: NSView {
     let coverageSection: EraHostingView<EraCoverageContent>
     let emptyStateCard: EraHostingView<EraEmptyContent>
     var onSelectEra: ((ListeningErasReport.Era) -> Void)?
+    var onOpenArtist: ((MusicRoute) -> Void)? {
+        didSet { store.onOpenArtist = onOpenArtist }
+    }
     private(set) var selectedIndex: Int?
     private(set) var lastTransitionAnimated = false
     private var reduceMotionOverride: Bool?

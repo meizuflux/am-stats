@@ -194,6 +194,7 @@ struct MusicObservedSong: Equatable, Sendable {
     let firstObservationDate: String?
     let lastObservationDate: String?
     let observationDates: [String]
+    let dailyTime: [String: Int64]
     let plays: MusicCounterCoverage
     let skips: MusicCounterCoverage
     let albums: [MusicAlbumLink]

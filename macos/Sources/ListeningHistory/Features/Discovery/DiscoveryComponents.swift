@@ -610,7 +610,7 @@ final class DiscoveryNeighborRowView: NSView {
     let titleLabel = NSTextField(labelWithString: "")
     let artistLabel = NSTextField(labelWithString: "")
     let scoreLabel = NSTextField(labelWithString: "")
-    let similarityLabel = NSTextField(labelWithString: "cosine similarity")
+    let similarityLabel = NSTextField(labelWithString: "")
     var onPivotToSeed: ((String) -> Void)?
     var onOpenDetail: (() -> Void)?
 
@@ -653,7 +653,7 @@ final class DiscoveryNeighborRowView: NSView {
         let scoreColumn = NSView()
         scoreColumn.translatesAutoresizingMaskIntoConstraints = false
 
-        scoreLabel.font = InsightType.digits(14.5, .semibold)
+        scoreLabel.font = InsightType.system(12, .semibold)
         scoreLabel.textColor = InsightPalette.violetDeep
         scoreLabel.alignment = .right
         scoreLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -773,7 +773,12 @@ final class DiscoveryNeighborRowView: NSView {
         artistLabel.textColor = neighbor.track.artist == nil ? DiscoveryTone.mutedInk : DiscoveryTone.secondaryInk
         artistLabel.stringValue = artistText
         artistLabel.toolTip = artistText
-        scoreLabel.stringValue = DiscoveryPresentation.scoreText(neighbor.score)
+        scoreLabel.stringValue = neighbor.reason.title
+        similarityLabel.stringValue = neighbor.reason.detail
+        scoreLabel.toolTip = neighbor.scoreHelp
+        similarityLabel.toolTip = neighbor.scoreHelp
+        meterTrack.toolTip = neighbor.scoreHelp
+        setAccessibilityHelp(neighbor.scoreHelp)
         meterFill.layer?.backgroundColor = (rank == 1 ? InsightPalette.violet : InsightPalette.violet.withAlphaComponent(0.68)).cgColor
         meterFill.isHidden = scoreRatio <= 0
         let multiplier = max(0.001, scoreRatio > 0 ? max(0.03, scoreRatio) : 0.001)
@@ -787,8 +792,7 @@ final class DiscoveryNeighborRowView: NSView {
 
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        let scoreText = DiscoveryPresentation.scoreText(neighbor.score)
-        setAccessibilityLabel("Similar song \(rank), \(neighbor.track.title), \(artistText), cosine similarity \(scoreText). \(DiscoveryCopy.similarityExplanation)")
+        setAccessibilityLabel("Similar song \(rank), \(neighbor.track.title), \(artistText), \(neighbor.explanation)")
     }
 
     @objc private func pivotPressed() {

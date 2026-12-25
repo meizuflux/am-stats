@@ -82,7 +82,15 @@ final class InsightViewTests: XCTestCase {
         XCTAssertEqual(view.coverageCard.sourceLabel.stringValue, "Through Mar 15, 2024 · 5 insights")
         XCTAssertFalse(view.coverageCard.sourceLabel.stringValue.contains(".json"))
         XCTAssertTrue(view.coverageCard.sourceLabel.toolTip?.contains("replay.json + insights.json") == true)
-        XCTAssertTrue(view.cards.allSatisfy { $0.openButton.frame.width > 0 && $0.openButton.frame.height > 0 })
+        XCTAssertTrue(view.cards.allSatisfy { $0.openButton.isHiddenOrHasHiddenAncestor || $0.openButton.superview == nil })
+        XCTAssertTrue(view.coverageCard.isHidden)
+        XCTAssertTrue(view.coverageSummary.stringValue.contains("6"))
+        view.coverageDisclosure.performClick(nil)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertFalse(view.coverageCard.isHidden)
+        XCTAssertGreaterThan(view.coverageCard.frame.height, 90)
+        view.coverageDisclosure.performClick(nil)
+        XCTAssertTrue(view.coverageCard.isHidden)
 
         var opened: [String] = []
         view.onOpenReplay = { opened.append($0) }
@@ -97,7 +105,7 @@ final class InsightViewTests: XCTestCase {
         XCTAssertTrue(view.nextButton.isEnabled)
         XCTAssertFalse(view.cardsStack.isHidden)
         XCTAssertTrue(view.emptyPeriodCard.isHidden)
-        view.cards[0].openButton.performClick(nil)
+        view.openReplayButton.performClick(nil)
         XCTAssertEqual(opened.last, "2024-02")
 
         view.selectPeriod(key: "2023-12")
@@ -169,22 +177,21 @@ final class InsightViewTests: XCTestCase {
             let clip = view.scrollView.contentView
             let doc = try XCTUnwrap(view.scrollView.documentView)
             XCTAssertEqual(doc.frame.width, clip.bounds.width, accuracy: 1)
-            XCTAssertGreaterThanOrEqual(doc.frame.height, clip.bounds.height)
-            if size.height < 700 {
-                XCTAssertGreaterThan(doc.frame.height, clip.bounds.height + 80)
-            }
+            // Curated highlights can fit without scrolling. Check that both
+            // ends of the content remain reachable at either window size.
+            XCTAssertGreaterThan(doc.frame.height, 0)
+            XCTAssertGreaterThanOrEqual(view.coverageCard.convert(view.coverageCard.bounds, to: doc).minY, 0)
             let stack = try XCTUnwrap(view.cardsStack.superview)
             XCTAssertLessThanOrEqual(stack.frame.width, 961)
             XCTAssertGreaterThanOrEqual(stack.frame.width, 800)
             XCTAssertGreaterThanOrEqual(stack.frame.width, min(view.bounds.width - 56, 960) - 1)
             XCTAssertGreaterThan(view.openReplayButton.frame.width, 70)
-            XCTAssertGreaterThan(view.coverageCard.frame.height, 90)
+            XCTAssertTrue(view.coverageCard.isHidden)
             XCTAssertEqual(view.cards.count, 2)
             for card in view.cards {
-                XCTAssertGreaterThan(card.frame.height, 120)
+                XCTAssertGreaterThanOrEqual(card.frame.height, card.fittingSize.height - 1)
                 XCTAssertLessThanOrEqual(card.frame.width, doc.frame.width)
-                XCTAssertGreaterThan(card.openButton.frame.minX, 0)
-                XCTAssertLessThan(card.openButton.frame.maxX, card.bounds.width)
+                XCTAssertLessThanOrEqual(card.disclosureButton.frame.maxX, card.bounds.width)
                 XCTAssertGreaterThan(card.titleLabel.frame.height, 12)
                 XCTAssertGreaterThan(card.disclosureButton.frame.height, 8)
             }
@@ -274,15 +281,15 @@ final class InsightViewTests: XCTestCase {
             XCTAssertGreaterThan(view.periodButton.frame.width, 100)
             for card in view.cards {
                 XCTAssertLessThanOrEqual(card.frame.maxX, doc.frame.width + 0.5)
-                XCTAssertGreaterThan(card.openButton.frame.width, 90)
+                XCTAssertGreaterThan(card.disclosureButton.frame.width, 70)
             }
         }
 
-        // Reversible kind filter + Latest button + keyboard arrows.
+        // Reversible kind filter + period picker + keyboard arrows.
         let view = InsightsView(archive: archive, insights: insights, sourcePath: dashboard)
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 660))
         defer { window.close() }
-        XCTAssertTrue(view.latestButton.isHidden)
+        XCTAssertFalse(view.nextButton.isEnabled)
         XCTAssertEqual(view.cards.count, 2)
 
         view.setKindFilter("daily_rhythm")
@@ -301,10 +308,10 @@ final class InsightViewTests: XCTestCase {
                                      isARepeat: false, keyCode: 124)!
         view.keyDown(with: left)
         XCTAssertEqual(view.selectedPeriodKey, "2024-02")
-        XCTAssertFalse(view.latestButton.isHidden)
+        XCTAssertTrue(view.nextButton.isEnabled)
         view.keyDown(with: right)
         XCTAssertEqual(view.selectedPeriodKey, "2024-03")
-        XCTAssertTrue(view.latestButton.isHidden)
+        XCTAssertFalse(view.nextButton.isEnabled)
 
         // Coverage note & active fraction helpers (deduplicated partial label).
         let march = try XCTUnwrap(archive.periods.first { $0.key == "2024-03" })
@@ -407,6 +414,25 @@ final class InsightViewTests: XCTestCase {
     #endif
 
     @MainActor
+    func testLegacyHighlightsChooseDistinctTopicsAndKeepFullArchiveAvailable() throws {
+        let kinds = ["active_day_intensity", "year_overview", "streak", "streak_record",
+                     "rotation", "rotation", "weekday_rhythm", "volume_comparison", "artist_rank_change"]
+        let insights = kinds.enumerated().map { index, kind in
+            ListeningInsight(id: String(index), kind: kind, period: "2024-03", title: kind,
+                             detail: "Detail", evidence: "Evidence", score: Double(90 - index), comparison: nil)
+        }
+        let view = InsightsView(archive: InsightTestSupport.archive(), insights: insights, sourcePath: nil)
+        XCTAssertEqual(view.displayedInsights.map(\.id), ["8", "4", "6", "7"])
+        let all = try XCTUnwrap(InsightTestSupport.allViews(view).compactMap { $0 as? InsightFilterPill }
+            .first { $0.title == "All (9)" })
+        all.performClick(nil)
+        XCTAssertEqual(view.displayedInsights.map(\.id), insights.map(\.id))
+        view.resetForReentry()
+        XCTAssertEqual(view.displayedInsights.map(\.id), ["8", "4", "6", "7"])
+        XCTAssertEqual(InsightPresentation.highlights(Array(insights.prefix(4))).map(\.id), ["2"])
+    }
+
+    @MainActor
     func testNineFilterKindsWrapWithoutClippingOrGrowingWindow() throws {
         let kinds = ["active_day_intensity", "artist_dominance", "breadth", "daily_consistency",
                      "streak", "top_five_share", "volume_comparison", "weekday_rhythm", "year_over_year"]
@@ -422,7 +448,7 @@ final class InsightViewTests: XCTestCase {
             window.setContentSize(NSSize(width: width, height: 660))
             view.layoutSubtreeIfNeeded()
             XCTAssertEqual(view.bounds.width, CGFloat(width), accuracy: 1)
-            XCTAssertEqual(row.subviews.count, 10)
+            XCTAssertEqual(row.subviews.count, 11)
             for (index, button) in row.subviews.enumerated() {
                 XCTAssertTrue(row.bounds.contains(button.frame))
                 XCTAssertGreaterThanOrEqual(button.frame.width, button.intrinsicContentSize.width)
@@ -464,8 +490,8 @@ final class InsightViewTests: XCTestCase {
             print("INSIGHTS_MEASURE [\(label)] coverageH=\(m.coverageHeight) cardTop=\(m.cardTop) headline=\(m.headlineTop)...\(m.headlineBottom) viewportH=\(viewportHeight)")
             XCTAssertLessThanOrEqual(m.cardTop, 360, "\(label) first card should start well above fold")
             XCTAssertLessThanOrEqual(m.headlineBottom, viewportHeight - 160, "\(label) first headline must be fully visible on open with room below")
-            XCTAssertLessThan(m.coverageHeight, 140, "\(label) compact coverage card should tighten vertical space")
-            XCTAssertGreaterThan(m.coverageHeight, 90, "\(label) compact coverage card must keep metrics legible")
+            XCTAssertTrue(m.view.coverageCard.isHidden)
+            XCTAssertLessThan(m.cardTop, 300)
             // Partial-period state, metrics, source info via tooltip/VoiceOver, and nav controls remain intact.
             XCTAssertEqual(m.view.coverageCard.coverage?.isPartial, true, label)
             XCTAssertEqual(m.view.coverageCard.coverage?.activeDaysText, "6 / 15", label)
@@ -481,11 +507,14 @@ final class InsightViewTests: XCTestCase {
             XCTAssertFalse(m.view.hasAmbiguousLayout, label)
         }
 
-        // Wide layout (1140x854) preserves full editorial coverage card with source row visible.
+        // The same disclosure exposes the full coverage card at wide sizes.
         let wide = try measure(NSSize(width: 1140, height: 854))
         defer { wide.window.close() }
         print("INSIGHTS_MEASURE [1140x854 wide] coverageH=\(wide.coverageHeight) cardTop=\(wide.cardTop) headline=\(wide.headlineTop)...\(wide.headlineBottom)")
-        XCTAssertGreaterThan(wide.coverageHeight, 150, "Wide layout should preserve full coverage card")
+        XCTAssertTrue(wide.view.coverageCard.isHidden)
+        wide.view.coverageDisclosure.performClick(nil)
+        wide.view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(wide.view.coverageCard.frame.height, 150)
         XCTAssertFalse(wide.view.coverageCard.sourceLabel.isHiddenInAncestor)
         XCTAssertFalse(wide.view.hasAmbiguousLayout)
     }

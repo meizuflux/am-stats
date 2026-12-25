@@ -259,9 +259,55 @@ final class ReplayRankPanel: ReplayPanelView {
             setAccessibilityLabel("\(heading). \(summary)")
             toolTip = ranking.items.map { "\($0.rank). \($0.name) — \($0.durationText)" }.joined(separator: "\n")
         }
+        for (index, item) in ranking.items.prefix(8).enumerated() {
+            let button = NSButton(title: "", target: self, action: #selector(openRow(_:)))
+            button.tag = index
+            button.isBordered = false
+            button.bezelStyle = .regularSquare
+            button.setAccessibilityLabel("\(item.rank). \(item.name), \(isAlbums ? item.albumContextRowAccessibilityText : item.durationText)")
+            button.toolTip = "Open " + item.name
+            button.focusRingType = .exterior
+            addSubview(button)
+            rowButtons.append(button)
+        }
+        setAccessibilityChildren(rowButtons)
         if isAlbums, let sourcePath {
             loadAlbumArtwork(sourcePath: sourcePath)
         }
+    }
+
+    var onOpenDetail: ((MusicRoute) -> Void)?
+    private(set) var rowButtons: [NSButton] = []
+
+    @objc private func openRow(_ sender: NSButton) {
+        guard ranking.items.indices.contains(sender.tag) else { return }
+        let name = ranking.items[sender.tag].name
+        let route: MusicRoute?
+        switch kind {
+        case .artists: route = .artistLink(name)
+        case .tracks: route = .songLink(id: nil, title: name, artist: nil)
+        case .albums: route = .titleOnlyAlbum(name)
+        default: return
+        }
+        if let route { onOpenDetail?(route) }
+    }
+
+    private var rowHeight: CGFloat {
+        let available = max(40, bounds.height - ReplayPlate.contentTop() - (kind == .albums ? 48 : 16))
+        return min(66, available / CGFloat(max(1, rowButtons.count)))
+    }
+
+    override func layout() {
+        super.layout()
+        for (index, button) in rowButtons.enumerated() {
+            button.frame = NSRect(x: 12, y: ReplayPlate.contentTop() + CGFloat(index) * rowHeight,
+                                  width: max(0, bounds.width - 24), height: rowHeight)
+        }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for button in rowButtons { addCursorRect(button.frame, cursor: .pointingHand) }
     }
 
     deinit {
@@ -368,10 +414,7 @@ final class ReplayRankPanel: ReplayPanelView {
             return
         }
 
-        let albumFooterH: CGFloat = isAlbums ? 32 : 0
-        let listBottom: CGFloat = 16 + albumFooterH
-        let available = max(40, h - listTop - listBottom)
-        let rowH = min(66, available / CGFloat(items.count))
+        let rowH = rowHeight
         let maxMs = max(1, items[0].milliseconds)
         let trailingW: CGFloat = isAlbums ? Self.albumTrailingWidth(panelWidth: w) : min(108, max(78, w * 0.22))
         let rankW: CGFloat = 26
@@ -846,7 +889,7 @@ final class ReplayInsightsPanel: ReplayPanelView {
             let titleMeasured = min(titleH * 2 + 2, ceil(titleAttr.boundingRect(with: CGSize(width: textW, height: .greatestFiniteMagnitude),
                                                                                  options: [.usesLineFragmentOrigin, .usesFontLeading]).height))
             ReplayDraw.draw(titleAttr, in: CGRect(x: textX, y: rowY, width: textW, height: titleMeasured + 2), truncates: true)
-            var y = rowY + titleMeasured + 6
+            let y = rowY + titleMeasured + 6
             let detailFont = ReplayType.font(12.5, .regular)
             let detailAttr = ReplayDraw.attributed(insight.detail, font: detailFont, color: ReplayPalette.secondary,
                                                    lineSpacing: 1.5, lineBreak: .byWordWrapping)
@@ -856,12 +899,6 @@ final class ReplayInsightsPanel: ReplayPanelView {
                                                                               options: [.usesLineFragmentOrigin, .usesFontLeading]).height))
             if rowY + titleMeasured + 6 + detailMeasured <= rowY + rowH - 8 {
                 ReplayDraw.draw(detailAttr, in: CGRect(x: textX, y: y, width: textW, height: detailMeasured + 2), truncates: true)
-                y += detailMeasured + 6
-            }
-            if rowY + rowH - 12 >= y, !insight.evidence.isEmpty {
-                ReplayDraw.drawLine("Evidence: \(insight.evidence)", font: ReplayType.font(11.5, .regular),
-                                    color: ReplayPalette.tertiary,
-                                    in: CGRect(x: textX, y: y, width: textW, height: 15))
             }
             if index < items.count - 1 {
                 ReplayDraw.rule(in: CGRect(x: pad, y: rowY + rowH - 6, width: w - pad * 2, height: 1), color: ReplayPalette.ruleSoft)

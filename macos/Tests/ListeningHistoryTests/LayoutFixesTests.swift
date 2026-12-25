@@ -287,8 +287,10 @@ final class LayoutFixesTests: XCTestCase {
         XCTAssertEqual(neighborRow.accessibilityRole(), .group)
         let neighborLabel = try XCTUnwrap(neighborRow.accessibilityLabel())
         XCTAssertTrue(neighborLabel.contains("Paper Moons"))
-        XCTAssertTrue(neighborLabel.contains("0.91"))
-        XCTAssertTrue(neighborLabel.contains("not audio"))
+        XCTAssertTrue(neighborLabel.contains(neighbor.explanation))
+        let help = try XCTUnwrap(neighborRow.accessibilityHelp())
+        XCTAssertTrue(help.contains("0.91"))
+        XCTAssertTrue(help.contains("not audio"))
 
         let insight = ListeningInsight(
             id: "i", kind: "daily_rhythm", period: "2024-03",
@@ -681,7 +683,7 @@ final class LayoutFixesTests: XCTestCase {
     // MARK: L1 - Insights period strip affordance
 
     @MainActor
-    func testInsightsPeriodStripOffersScrollButtonsAndRevealsSelectedChip() throws {
+    func testInsightsPeriodPickerReachesEveryMonthAndStepsAtBothEnds() throws {
         _ = NSApplication.shared
         func period(_ key: String) -> ReplayPeriod {
             ReplayPeriod(
@@ -706,43 +708,20 @@ final class LayoutFixesTests: XCTestCase {
         let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 708, height: 660))
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
-        let scroll = view.timelineScroll
-        let document = try XCTUnwrap(scroll.documentView)
-        let clip = scroll.contentView
-        XCTAssertGreaterThan(document.frame.width, clip.bounds.width + 100, "Fixture should overflow the strip")
-
-        XCTAssertFalse(view.timelineBackButton.isHidden)
-        XCTAssertFalse(view.timelineForwardButton.isHidden)
-        XCTAssertFalse((view.timelineBackButton.accessibilityLabel() ?? "").isEmpty)
-        XCTAssertFalse((view.timelineForwardButton.accessibilityLabel() ?? "").isEmpty)
-        XCTAssertEqual(view.timelineForwardButton.accessibilityLabel(), "Scroll periods later")
-        XCTAssertEqual(view.timelineBackButton.accessibilityLabel(), "Scroll periods earlier")
-
-        // Latest period is selected at load, so there should be earlier content to reveal.
-        XCTAssertTrue(view.timelineBackButton.isEnabled)
-        let latest = try XCTUnwrap(view.timelineChipView(for: "2024-12"))
-        for width in [1000, 652, 708] {
-            window.setContentSize(NSSize(width: width, height: 660))
-            window.contentView?.layoutSubtreeIfNeeded()
-            XCTAssertTrue(clip.bounds.insetBy(dx: -1, dy: -1).contains(latest.convert(latest.bounds, to: document)))
-        }
-        let before = clip.bounds.origin.x
-        view.timelineBackButton.performClick(nil)
-        XCTAssertLessThan(clip.bounds.origin.x, before, "Earlier button should scroll the strip")
-
-        // Selecting the oldest offscreen period scrolls its chip into view.
-        view.selectPeriod(key: "2021-01")
+        XCTAssertEqual(view.periodButton.menuItems.count, 48)
+        XCTAssertEqual(view.selectedPeriodKey, "2024-12")
+        XCTAssertTrue(view.previousButton.isEnabled)
+        XCTAssertFalse(view.nextButton.isEnabled)
+        view.previousButton.performClick(nil)
+        XCTAssertEqual(view.selectedPeriodKey, "2024-11")
+        view.periodButton.onSelect?("2021-01")
         view.layoutSubtreeIfNeeded()
-        let oldestChip = try XCTUnwrap(view.timelineChipView(for: "2021-01"))
-        let chipRect = oldestChip.convert(oldestChip.bounds, to: document)
-        XCTAssertTrue(clip.bounds.insetBy(dx: -1, dy: -1).intersects(chipRect), "Selected offscreen chip should be scrolled into view")
-        XCTAssertLessThan(clip.bounds.origin.x, 5, "Oldest chip should be at the start of the strip")
-        XCTAssertFalse(view.timelineBackButton.isEnabled)
-        XCTAssertTrue(view.timelineForwardButton.isEnabled)
-
-        let oldestX = clip.bounds.origin.x
-        view.timelineForwardButton.performClick(nil)
-        XCTAssertGreaterThan(clip.bounds.origin.x, oldestX, "Later button should advance the strip")
+        XCTAssertEqual(view.selectedPeriodKey, "2021-01")
+        XCTAssertFalse(view.previousButton.isEnabled)
+        XCTAssertTrue(view.nextButton.isEnabled)
+        view.nextButton.performClick(nil)
+        XCTAssertEqual(view.selectedPeriodKey, "2021-02")
+        XCTAssertGreaterThan(view.periodButton.frame.width, 100)
     }
 
     // MARK: L2 - Disabled control contrast

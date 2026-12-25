@@ -117,12 +117,9 @@ final class EraTimelineView: NSView {
     // MARK: Geometry
 
     private var dayBounds: (first: Int, count: Int)? {
-        var first = eras.map({ $0.start.dayNumber }).min()
-        var last = eras.map({ $0.end.dayNumber }).max()
-        for block in suppressedBlocks {
-            first = min(first ?? block.start.dayNumber, block.start.dayNumber)
-            last = max(last ?? block.end.dayNumber, block.end.dayNumber)
-        }
+        // Sparse outliers outside the modeled eras belong in coverage only.
+        let first = eras.first?.start.dayNumber
+        let last = eras.last?.end.dayNumber
         guard let first, let last, last >= first else { return nil }
         return (first, last - first + 1)
     }
@@ -132,7 +129,18 @@ final class EraTimelineView: NSView {
     }
 
     private func x(forDay day: Int, first: Int, count: Int, track: NSRect) -> CGFloat {
-        track.minX + CGFloat(day - first) / CGFloat(max(1, count)) * track.width
+        // Reserve a compact, equal break for each unobserved interval. Use the
+        // same projection for the ruler, sparse marks, mouse and AX hit targets.
+        let gapWidth = min(42, track.width * 0.25 / CGFloat(max(1, gaps.count)))
+        let modeledDays = count - gaps.reduce(0) { $0 + $1.dayCount }
+        let dayWidth = (track.width - CGFloat(gaps.count) * gapWidth) / CGFloat(max(1, modeledDays))
+        let clamped = min(first + count, max(first, day))
+        var offset = CGFloat(clamped - first) * dayWidth
+        for gap in gaps {
+            let elapsed = min(gap.dayCount, max(0, clamped - gap.start.dayNumber))
+            offset += CGFloat(elapsed) * (gapWidth / CGFloat(gap.dayCount) - dayWidth)
+        }
+        return track.minX + offset
     }
 
     private func spanRect(from start: Int, to endExclusive: Int, in bounds: NSRect) -> NSRect {
@@ -162,9 +170,11 @@ final class EraTimelineView: NSView {
     }
 
     func suppressedRects(in bounds: NSRect) -> [NSRect] {
-        guard dayBounds != nil else { return [] }
+        guard let dayBounds else { return [] }
         let base = bandRect(in: bounds)
         return suppressedBlocks.map { block in
+            guard block.end.dayNumber >= dayBounds.first,
+                  block.start.dayNumber < dayBounds.first + dayBounds.count else { return .zero }
             let span = spanRect(from: block.start.dayNumber, to: block.end.dayNumber + 1, in: bounds)
             return NSRect(x: span.minX + 1, y: base.minY + Zone.bandHeight + 5,
                           width: max(2, span.width - 2), height: Zone.suppressedHeight)
@@ -430,7 +440,8 @@ final class EraTimelineView: NSView {
         var candidates: [(text: String, x: CGFloat)] = []
         let startText = "\(CivilDate.monthNames[startDate.month - 1]) \(startDate.year)"
         candidates.append((startText, bounds.minX))
-        let monthPixels = bounds.width / CGFloat(max(1, dayBounds.count)) * 30.4
+        let observed = dayBounds.count - gaps.reduce(0) { $0 + $1.dayCount }
+        let monthPixels = bounds.width / CGFloat(max(1, observed)) * 30.4
         let stepChoices = [1, 2, 3, 6, 12]
         let step = stepChoices.first(where: { CGFloat($0) * monthPixels >= 72 }) ?? 12
         var year = startDate.year
@@ -441,7 +452,8 @@ final class EraTimelineView: NSView {
             guardCount += 1
             let date = CivilDate(year: year, month: month, day: 1)
             if date.dayNumber > endDate.dayNumber { break }
-            if date.dayNumber >= startDate.dayNumber, monthTickIndex % step == 0 {
+            if date.dayNumber >= startDate.dayNumber, monthTickIndex % step == 0,
+               !gaps.contains(where: { ($0.start.dayNumber...$0.end.dayNumber).contains(date.dayNumber) }) {
                 let x = x(forDay: date.dayNumber, first: dayBounds.first, count: dayBounds.count, track: band)
                 let text: String
                 if date.month == 1 {
@@ -479,13 +491,34 @@ final class EraTimelineView: NSView {
     }
 
     private func drawGapBaseline(bounds: NSRect, band: NSRect) {
-        // A hairline runs under the whole record so empty time still reads as time.
+        // A dashed baseline and light cross-hatch marks denote compressed unobserved breaks
+        // without implying inactivity.
         EraPalette.hairline.setFill()
         NSRect(x: bounds.minX, y: band.maxY, width: bounds.width, height: 1).fill()
+        for rect in gapRects(in: bounds) where rect.width >= 3 {
+            let breakPath = NSBezierPath()
+            breakPath.lineWidth = 1
+            EraPalette.ashDim.withAlphaComponent(0.32).setStroke()
+            let inset = rect.insetBy(dx: 1, dy: 6)
+            breakPath.move(to: NSPoint(x: inset.minX, y: inset.midY))
+            breakPath.line(to: NSPoint(x: inset.maxX, y: inset.midY))
+            breakPath.setLineDash([3, 3], count: 2, phase: 0)
+            breakPath.stroke()
+
+            let edge = NSBezierPath()
+            edge.lineWidth = 1
+            EraPalette.ashDim.withAlphaComponent(0.45).setStroke()
+            edge.move(to: NSPoint(x: rect.minX + 0.5, y: band.minY + 4))
+            edge.line(to: NSPoint(x: rect.minX + 0.5, y: band.maxY - 4))
+            edge.move(to: NSPoint(x: rect.maxX - 0.5, y: band.minY + 4))
+            edge.line(to: NSPoint(x: rect.maxX - 0.5, y: band.maxY - 4))
+            edge.stroke()
+        }
     }
 
     private func drawEraPlates(bounds: NSRect, band: NSRect) {
         let rects = eraRects(in: bounds)
+        let placements = labelPlacements(in: bounds)
         for (index, rect) in rects.enumerated() where eras.indices.contains(index) {
             let era = eras[index]
             let selected = selectedIndex == index
@@ -520,7 +553,7 @@ final class EraTimelineView: NSView {
             }
 
             // Inside label.
-            if let placement = labelPlacements(in: bounds).first(where: { $0.eraIndex == index && $0.isInside }) {
+            if let placement = placements.first(where: { $0.eraIndex == index && $0.isInside }) {
                 let titleFont = EraType.text(12.5, selected ? .semibold : .medium)
                 let titleColor = selected ? NSColor.white : EraPalette.paper.withAlphaComponent(0.94)
                 let textRect = placement.rect
@@ -540,7 +573,7 @@ final class EraTimelineView: NSView {
 
     private func drawSuppressedMarks(bounds: NSRect, band: NSRect) {
         let rects = suppressedRects(in: bounds)
-        for rect in rects {
+        for rect in rects where !rect.isEmpty {
             EraPalette.amber.withAlphaComponent(0.85).setFill()
             NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height).fill()
             // Small end caps read as a measured block, not a modeled era.
@@ -599,10 +632,10 @@ final class EraTimelineView: NSView {
         var gapNotes: [Note] = []
         for (index, rect) in gapRects(in: bounds).enumerated() where gaps.indices.contains(index) {
             let gap = gaps[index]
-            let candidates = ["\(ListeningErasPresentation.dayCount(gap.dayCount)) unobserved", "\(gap.dayCount) days", "\(gap.dayCount)d"]
-            let fitLimit = min(bounds.width, max(rect.width + 44, 40))
+            let candidates = ["\(ListeningErasPresentation.dayCount(gap.dayCount)) gap", "\(gap.dayCount) days", "\(gap.dayCount)d"]
+            let fitLimit = min(bounds.width, max(rect.width + 52, 48))
             for text in candidates {
-                let width = textWidth(text, font: font) + 10
+                let width = textWidth(text, font: font) + 8
                 if width <= fitLimit {
                     gapNotes.append(Note(text: text, color: EraPalette.ashDim, midX: rect.midX, rowY: Zone.annotationY))
                     break

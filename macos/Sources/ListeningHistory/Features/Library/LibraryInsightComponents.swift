@@ -87,63 +87,6 @@ struct LibraryHairline: View {
     }
 }
 
-// MARK: - Metric grid
-enum LibraryMetricGrid {
-    static func columnCount(for width: CGFloat) -> Int {
-        if width >= 760 { return 6 }
-        if width >= 520 { return 3 }
-        return 2
-    }
-}
-struct LibraryMetricTileData: Identifiable {
-    let caption, value, detail: String
-    var id: String { caption }
-}
-struct LibraryMetricGridLayout: Layout {
-    var gap: CGFloat = 10; var tileHeight: CGFloat = 86
-    private func arrangement(width: CGFloat, count: Int) -> (frames: [CGRect], height: CGFloat) {
-        guard count > 0, width >= 120 else { return ([], 0) }
-        let columns = LibraryMetricGrid.columnCount(for: width)
-        let rows = Int(ceil(Double(count) / Double(columns)))
-        let tileWidth = max(1, (width - CGFloat(columns - 1) * gap) / CGFloat(columns))
-        let frames = (0..<count).map { index -> CGRect in
-            CGRect(x: CGFloat(index % columns) * (tileWidth + gap),
-                   y: CGFloat(index / columns) * (tileHeight + gap),
-                   width: tileWidth, height: tileHeight)
-        }
-        return (frames, CGFloat(rows) * tileHeight + CGFloat(max(0, rows - 1)) * gap)
-    }
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 600
-        return CGSize(width: proposal.width ?? width, height: arrangement(width: width, count: subviews.count).height)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (index, frame) in arrangement(width: bounds.width, count: subviews.count).frames.enumerated() where index < subviews.count {
-            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                                  proposal: ProposedViewSize(frame.size))
-        }
-    }
-}
-struct LibraryMetricTileView: View {
-    let caption: String; let value: String; let detail: String
-    var body: some View {
-        let summary = "\(caption): \(value), \(detail)"
-        VStack(alignment: .leading, spacing: 3) {
-            Text(caption.uppercased()).libraryText(InsightType.system(9.5, .semibold), InsightPalette.tertiary)
-                .kerning(0.65).lineLimit(1).truncationMode(.tail).help(Text(verbatim: caption))
-            Text(value).libraryText(InsightType.digits(20, .semibold), InsightPalette.graphite)
-                .lineLimit(1).truncationMode(.tail)
-            Text(detail).libraryText(InsightType.system(10.5, .regular), InsightPalette.secondary)
-                .lineLimit(1).truncationMode(.tail).help(Text(verbatim: detail))
-        }
-        .padding(.top, 11).padding(.leading, 12).padding(.trailing, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(Color(nsColor: InsightPalette.surfaceMuted.withAlphaComponent(0.72))))
-        .accessibilityElement(children: .ignore).accessibilityLabel(summary).help(Text(verbatim: summary))
-    }
-}
-
 // MARK: - Pill selector
 struct LibraryPillSelector: View {
     let titles: [String]; let selection: Binding<Int>; let accessibilityLabel: String; let tooltip: String

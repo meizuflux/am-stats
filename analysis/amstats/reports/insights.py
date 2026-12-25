@@ -2291,25 +2291,28 @@ def _weekday_rhythm(period: dict[str, Any]) -> Candidate | None:
                 "tone": "weekend" if index >= 5 else "weekday",
             }
         )
-    heavier = "Weekends" if weekend_share >= weekday_share else "Weekdays"
+    # Comparing totals would give five weekdays a built-in advantage.
+    weekend_mean = weekend_ms / weekend_active
+    weekday_mean = weekday_ms / weekday_active
+    gap = abs(weekend_mean - weekday_mean)
+    longer = "weekends" if weekend_mean > weekday_mean else "weekdays"
+    statement = (
+        f"You listened longer on {longer}"
+        if gap >= 60_000
+        else "Your weekday and weekend listening averages were within a minute"
+    )
     drivers = [
-        f"Weekends carried {_share_text(weekend_share)} of listening time across {_share_text(weekend_active_share)} of active days.",
-        f"{peak_day} was your highest-volume day, with {format_duration(peak_ms)} ({_share_text(peak_share)} of observed daily listening).",
+        f"{peak_day} led the week with {format_duration(peak_ms)} in total.",
+        f"Weekends accounted for {_share_text(weekend_share)} of listening time across {_share_text(weekend_active_share)} of active days.",
     ]
-    if weekday_active > 0 and weekend_active > 0:
-        drivers.append(
-            f"{heavier} averaged {format_duration((weekend_ms if heavier == 'Weekends' else weekday_ms) / max(1, (weekend_active if heavier == 'Weekends' else weekday_active)))} per active day."
-        )
-    heavy_share = weekend_share if heavier == "Weekends" else weekday_share
-    heavy_active_share = weekend_active_share if heavier == "Weekends" else 1.0 - weekend_active_share
     presentation = _presentation(
         kicker="Weekly rhythm",
-        statement=f"{heavier} took {_share_text(max(weekend_share, weekday_share))} of your observed listening time",
-        context=f"{label} · {active_total} active days with daily rows",
+        statement=statement,
+        context=f"{label} · {weekend_active} active weekend days and {weekday_active} active weekdays",
         stat={
-            "value": format_pct(heavy_share, 0),
-            "label": f"of observed listening time fell on {heavier.lower()}",
-            "caption": f"vs {format_pct(heavy_active_share, 0)} of active days on {heavier.lower()}",
+            "value": _compact_duration(gap) if gap >= 60_000 else "<1m",
+            "label": "difference per active day",
+            "caption": f"{_compact_duration(weekend_mean)} on weekends · {_compact_duration(weekday_mean)} on weekdays",
         },
         metrics=[
             _metric("Weekend time", _compact_duration(weekend_ms), f"{weekend_active} active days"),

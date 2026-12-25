@@ -316,6 +316,12 @@ final class MusicDetailNavigationTests: XCTestCase {
         view.show(index: index, route: .song(id: "s1", title: nil, artist: nil), canGoBack: true)
         XCTAssertFalse(view.songDetailView.isHidden)
         XCTAssertEqual(view.songDetailView.song?.id, "s1")
+        XCTAssertTrue(view.kpiRow.isHidden, "The song summary already supplies plays, skips and duration")
+        XCTAssertFalse(view.songDetailView.summaryLabel.stringValue.isEmpty)
+        let calendar = try XCTUnwrap(view.sectionsStack.arrangedSubviews.compactMap { $0 as? SongListeningCalendar }.first)
+        calendar.disclosure.performClick(nil)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(calendar.bounds.height, 200)
         XCTAssertEqual(view.displayedTitle, "Track 1")
         XCTAssertTrue(view.cover.isHidden)
         XCTAssertTrue(view.identityRow.isHidden)
@@ -469,11 +475,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         let queryBefore = explorer.query
         let sortBefore = explorer.sort.rawValue
 
-        let button = explorer.detailView.openHistoryButton
-        XCTAssertFalse(button.isHidden)
-        XCTAssertTrue(button.isEnabled)
-        XCTAssertEqual(button.accessibilityLabel(), "View all history for Track 2")
-        button.performClick(nil)
+        XCTAssertTrue(explorer.listTable.accessibilityPerformPress())
 
         let (route, origin) = try XCTUnwrap(opened.first)
         XCTAssertEqual(route, .song(id: "s2", title: "Track 2", artist: "Artist A"))
@@ -498,14 +500,13 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(explorer.selectedSongID, "s2")
         XCTAssertEqual(explorer.query, "track 2")
 
-        // No selection: the action is hidden, disabled and a safe no-op.
+        // No selection leaves the table without an actionable song.
         let openedCount = opened.count
         explorer.setSearchQuery("no matching song")
         XCTAssertNil(explorer.selectedSongID)
         XCTAssertNil(explorer.detailView.song)
-        XCTAssertTrue(button.isHidden)
-        XCTAssertFalse(button.isEnabled)
-        button.performClick(nil)
+        XCTAssertEqual(explorer.listTable.selectedRow, -1)
+        explorer.listTable.onActivate?()
         view.openSelectedSongHistory()
         XCTAssertEqual(opened.count, openedCount)
     }
@@ -549,7 +550,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         songsView.select(songID: "s2", query: "track 2")
         XCTAssertEqual(explorer.selectedSongID, "s2")
         XCTAssertEqual(explorer.query, "track 2")
-        explorer.detailView.openHistoryButton.performClick(nil)
+        XCTAssertTrue(explorer.listTable.accessibilityPerformPress())
 
         var loadedPage: MusicDetailPage?
         for _ in 0..<400 {
@@ -567,12 +568,20 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(songPage.record?.title, "Track 2")
         XCTAssertEqual(controller.musicDetailView?.displayedTitle, "Track 2")
 
+        let shell = try XCTUnwrap(window as? DashboardWindow)
+        nav.select(.library)
+        XCTAssertFalse(controller.musicDetailCoordinator.isVisible)
+        XCTAssertTrue(shell.onNavigateBack?() == true)
+        XCTAssertEqual(controller.currentSection, .songs)
+        XCTAssertTrue(controller.musicDetailCoordinator.isVisible)
+        XCTAssertEqual(controller.musicNavigation.current, .song(id: "s2", title: "Track 2", artist: "Artist A"))
+
         let detailView = try XCTUnwrap(controller.musicDetailView)
         XCTAssertTrue(detailView.performBack())
         XCTAssertEqual(controller.currentSection, .songs)
         XCTAssertEqual(explorer.selectedSongID, "s2")
         XCTAssertEqual(explorer.query, "track 2")
-        XCTAssertEqual(explorer.detailView.song?.id, "s2")
+        XCTAssertEqual(explorer.displayedSongs[try XCTUnwrap(explorer.listTable.selectedRowIndexes.first)].id, "s2")
     }
 
     // MARK: Missing / empty / partial view states
@@ -1041,7 +1050,7 @@ final class MusicDetailNavigationTests: XCTestCase {
 
         let songsView = try XCTUnwrap(controller.songsView)
         songsView.select(songID: "s2", query: "track 2")
-        let sourceButton = songsView.explorer.detailView.openHistoryButton
+        let sourceButton = songsView.explorer.listTable
         XCTAssertTrue(window.makeFirstResponder(sourceButton))
 
         // Navigation stays uncommitted until the async load completes; dismissing cancels cleanly.
@@ -1051,7 +1060,7 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertEqual(controller.musicNavigation.depth, 0)
 
         XCTAssertTrue(window.makeFirstResponder(sourceButton))
-        sourceButton.performClick(nil)
+        sourceButton.onActivate?()
         for _ in 0..<400 {
             if case .song(let songPage)? = controller.musicDetailView?.currentPage, songPage.record?.id == "s2" {
                 break
@@ -1224,6 +1233,18 @@ final class MusicDetailNavigationTests: XCTestCase {
         for _ in 0..<50 { await Task.yield() }
         XCTAssertEqual(coordinator.navigation.depth, 1)
         XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
+
+        XCTAssertTrue(coordinator.handleForward())
+        XCTAssertEqual(coordinator.navigation.current, .album(title: "Greatest Hits", artist: "Artist A", artistIsKnown: true))
+        XCTAssertTrue(coordinator.handleBack())
+        XCTAssertTrue(coordinator.handleBack())
+        XCTAssertFalse(coordinator.isVisible)
+        XCTAssertTrue(coordinator.handleForward())
+        XCTAssertEqual(coordinator.navigation.current, .artist(name: "Artist A"))
+        XCTAssertTrue(coordinator.isVisible)
+        detailView.onNavigate?(.song(id: "s1", title: "Track 1", artist: "Artist A"))
+        XCTAssertFalse(coordinator.handleForward())
+        XCTAssertTrue(coordinator.handleBack())
 
         // Start a suspended replacement load at depth 1, then Back to origin (closes overlay).
         gate.arm()

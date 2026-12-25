@@ -778,6 +778,16 @@ class NewDescriptiveKindTests(unittest.TestCase):
         self.assertIn("across", row["detail"].lower())
         self.assertNotIn("probability", row["detail"].lower())
 
+    def test_weekday_rhythm_compares_active_day_means_not_totals(self):
+        for hours, expected in [(2, "longer on weekends"), (1, "within a minute"), (0.5, "longer on weekdays")]:
+            rows = [
+                {"date": (date(2025, 1, 6) + timedelta(days=i)).isoformat(),
+                 "milliseconds": int(HOUR_MS * (hours if i >= 5 else 1)), "plays": 1}
+                for i in range(7)
+            ]
+            candidate = insights._weekday_rhythm(period("2025-01", rows))
+            self.assertIn(expected, candidate.presentation["statement"])
+
     def test_weekday_rhythm_skips_sparse_or_one_sided_days(self):
         sparse = period(
             "2025-02",

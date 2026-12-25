@@ -25,6 +25,49 @@ final class MusicDetailCoordinator {
 
     private var loadTask: Task<Void, Never>?
     private var loadGeneration = 0
+    private var forwardRoutes: [(route: MusicRoute, origin: MusicOriginState?)] = []
+    var onHistoryChange: (() -> Void)?
+    var canGoForward: Bool { !forwardRoutes.isEmpty }
+    var onCommitRoute: (() -> Void)?
+
+    func discardForwardRoutes() {
+        forwardRoutes.removeAll()
+        onHistoryChange?()
+    }
+
+    struct Location {
+        let stack: [MusicRoute]
+        let origin: MusicOriginState?
+        let forward: [(route: MusicRoute, origin: MusicOriginState?)]
+    }
+
+    var location: Location {
+        Location(stack: navigation.stack, origin: navigation.origin, forward: forwardRoutes)
+    }
+
+    func restore(_ location: Location) {
+        forwardRoutes = location.forward
+        guard let first = location.stack.first, let index = currentIndex else { return }
+        capturePreviousResponder()
+        navigation.open(first, from: location.origin)
+        for route in location.stack.dropFirst() { navigation.push(route) }
+        if let route = navigation.current { render(index, route: route, canGoBack: true) }
+    }
+
+    @discardableResult
+    func handleForward() -> Bool {
+        guard let index = currentIndex, hostView != nil,
+              let next = forwardRoutes.popLast() else { return false }
+        cancelPendingLoad()
+        if isVisible {
+            navigation.push(next.route)
+        } else {
+            capturePreviousResponder()
+            navigation.open(next.route, from: next.origin)
+        }
+        render(index, route: next.route, canGoBack: true)
+        return true
+    }
     private weak var previousResponder: NSResponder?
 
     var isVisible: Bool {
@@ -96,6 +139,8 @@ final class MusicDetailCoordinator {
                     }
                     return
                 }
+                self.discardForwardRoutes()
+                self.onCommitRoute?()
                 self.navigation.open(route, from: state)
                 self.currentIndex = index
                 if let current = self.navigation.current {
@@ -123,6 +168,7 @@ final class MusicDetailCoordinator {
     /// Closes the detail overlay, cancels pending work, and optionally restores
     /// the previously focused responder beneath the overlay.
     func dismiss(restoreFocus: Bool = true) {
+        discardForwardRoutes()
         _ = navigation.close()
         cancelPendingLoad()
         detailView?.cancelPendingBehaviorLoad()
@@ -134,7 +180,8 @@ final class MusicDetailCoordinator {
     /// Returns `true` when handled.
     @discardableResult
     func handleBack() -> Bool {
-        guard isVisible, navigation.canGoBack else { return false }
+        guard isVisible, let current = navigation.current else { return false }
+        forwardRoutes.append((current, navigation.origin))
         cancelPendingLoad()
         switch navigation.back() {
         case .route(let route):
@@ -188,10 +235,13 @@ final class MusicDetailCoordinator {
         view.show(index: index, route: route, canGoBack: canGoBack)
         view.layoutSubtreeIfNeeded()
         host.window?.makeFirstResponder(view)
+        onHistoryChange?()
     }
 
     private func handleNavigate(_ route: MusicRoute) {
         guard let view = detailView, let index = currentIndex else { return }
+        discardForwardRoutes()
+        onCommitRoute?()
         switch view.currentPage {
         case .songChoices, .albumChoices:
             navigation.replaceTop(with: route)
@@ -234,6 +284,7 @@ final class MusicDetailCoordinator {
     }
 
     private func hideOverlay(restoreFocus: Bool) {
+        defer { onHistoryChange?() }
         hostView?.isHidden = true
         let saved = previousResponder
         previousResponder = nil

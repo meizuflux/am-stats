@@ -5,6 +5,7 @@ import Foundation
 struct DiscoveryNeighbor: Codable, Equatable, Sendable {
     let id: String
     let score: Double
+    var sharedSessions: Int? = nil
 }
 
 struct DiscoveryTrack: Codable, Equatable, Sendable {
@@ -117,6 +118,7 @@ struct DiscoveryArchive: Codable, Equatable, Sendable {
                       neighbor.id != track.id,
                       includedIDs.contains(neighbor.id),
                       seenNeighbors.insert(neighbor.id).inserted,
+                      (neighbor.sharedSessions ?? 0) >= 0,
                       neighbor.score.isFinite,
                       neighbor.score >= -1,
                       neighbor.score <= 1 else {
@@ -149,6 +151,21 @@ struct DiscoveryArchive: Codable, Equatable, Sendable {
 struct DiscoveryResolvedNeighbor: Equatable, Sendable {
     let track: DiscoveryTrack
     let score: Double
+    var sharedSessions: Int? = nil
+
+    var reason: (title: String, detail: String) {
+        guard let count = sharedSessions else { return ("Similar listening", "patterns") }
+        if count == 0 { return ("Indirect match", "No shared sessions") }
+        return ("Played together", count == 1 ? "in 1 session" : "in \(count) sessions")
+    }
+
+    var explanation: String {
+        reason.title + (sharedSessions == 0 ? ". " : " ") + reason.detail
+    }
+
+    var scoreHelp: String {
+        "Cosine similarity \(DiscoveryPresentation.scoreText(score)). \(DiscoveryPresentation.similarityExplanation)"
+    }
 }
 
 /// A song from the listening history that was played often but not in the
@@ -451,7 +468,7 @@ struct DiscoverySearchIndex: Sendable {
     func rankedNeighbors(for track: DiscoveryTrack) -> [DiscoveryResolvedNeighbor] {
         track.neighbors.compactMap { neighbor in
             guard neighbor.id != track.id, let resolved = tracksByID[neighbor.id] else { return nil }
-            return DiscoveryResolvedNeighbor(track: resolved, score: neighbor.score)
+            return DiscoveryResolvedNeighbor(track: resolved, score: neighbor.score, sharedSessions: neighbor.sharedSessions)
         }
     }
 }
@@ -657,7 +674,7 @@ enum DiscoveryPresentation {
         let tracksByID = Dictionary(uniqueKeysWithValues: archive.tracks.map { ($0.id, $0) })
         return track.neighbors.compactMap { neighbor in
             guard neighbor.id != track.id, let resolved = tracksByID[neighbor.id] else { return nil }
-            return DiscoveryResolvedNeighbor(track: resolved, score: neighbor.score)
+            return DiscoveryResolvedNeighbor(track: resolved, score: neighbor.score, sharedSessions: neighbor.sharedSessions)
         }.sorted { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             let order = lhs.track.title.localizedCaseInsensitiveCompare(rhs.track.title)
@@ -681,14 +698,15 @@ enum DiscoveryPresentation {
         guard let through, !through.isEmpty else { return forgottenFavoritesSubtitle }
         let throughDay = CivilDate.parseISO(through)
         let throughText = throughDay?.monthDayYear ?? through
-        var text = "Songs you played at least five times, with last listening in six or more monthly buckets before the songs.json cutoff (\(throughText)). Month buckets are not exact days or current inactivity."
+        let criteria = "Songs with at least five plays, last played six or more monthly buckets before"
+        let caveat = "Calendar months can’t tell you the exact days since a play or whether you still listen."
         if let dashboardEndDate,
            let dashboardDay = CivilDate.parseISO(dashboardEndDate),
            let throughDay,
            dashboardDay.dayNumber > throughDay.dayNumber {
-            text += " Dashboard listening runs through \(dashboardDay.monthDayYear); newer activity is not in songs.json."
+            return "\(criteria) \(throughText). \(caveat) The dashboard runs through \(dashboardDay.monthDayYear). Newer activity is not in songs.json."
         }
-        return text
+        return "\(criteria) the songs.json cutoff (\(throughText)). \(caveat)"
     }
 
     static func monthLabel(_ month: String) -> String {

@@ -52,10 +52,11 @@ final class InsightNavigationTests: XCTestCase {
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
         defer { window.close() }
 
+        XCTAssertEqual(nav.sectionButtons.filter { !$0.isHidden }.count, 8)
         XCTAssertEqual(nav.sectionButtons.count, 11)
         XCTAssertEqual(nav.sectionButtons.map(\.section), HistorySection.allCases)
         XCTAssertEqual(nav.sectionButtons.map { $0.section.title }, [
-            "Overview", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Songs", "Discovery", "Library", "Artists", "Albums"
+            "Home", "Years", "Listening eras", "Insights", "Replay", "Statistics", "Songs", "Discovery", "Library", "Artists", "Albums"
         ])
         XCTAssertEqual(nav.currentSection, .overview)
         XCTAssertFalse(scroll.isHidden)
@@ -74,6 +75,8 @@ final class InsightNavigationTests: XCTestCase {
         XCTAssertEqual(nav.frame.width, HistoryNavigation.expandedWidth, accuracy: 1)
 
         nav.select(.insights)
+        XCTAssertFalse(try XCTUnwrap(nav.button(for: .statistics)).isHidden)
+        XCTAssertFalse(try XCTUnwrap(nav.button(for: .eras)).isHidden)
         content.layoutSubtreeIfNeeded()
         let insightsReady = await InsightTestSupport.waitUntil { controller.insightsView != nil }
         XCTAssertTrue(insightsReady, "Insights did not become ready before timeout")
@@ -155,13 +158,13 @@ final class InsightNavigationTests: XCTestCase {
         firstReplay.finishAnimations()
         XCTAssertEqual(firstReplay.chapterIndex, 2)
 
-        // Entering again from an insight card reuses the cached deck and jumps to
+        // Entering again from Insights reuses the cached deck and jumps to
         // the requested period (resetting the chapter to that period's overview).
         nav.select(.insights)
         content.layoutSubtreeIfNeeded()
         let secondInsights = try XCTUnwrap(controller.insightsView)
         secondInsights.selectPeriod(key: "2024-01")
-        secondInsights.cards.first?.openButton.performClick(nil)
+        secondInsights.openReplayButton.performClick(nil)
         content.layoutSubtreeIfNeeded()
         let secondReplay = try XCTUnwrap(controller.replayView as? ReplayView)
         XCTAssertTrue(secondReplay === firstReplay, "Replay deck should be cached across section switches")
@@ -330,8 +333,9 @@ final class InsightNavigationTests: XCTestCase {
             let clip = insights.scrollView.contentView
             let doc = try XCTUnwrap(insights.scrollView.documentView)
             XCTAssertEqual(doc.frame.width, clip.bounds.width, accuracy: 1)
-            XCTAssertGreaterThan(doc.frame.height, clip.bounds.height)
+            XCTAssertFalse(insights.cards.isEmpty)
             for card in insights.cards {
+                XCTAssertLessThanOrEqual(card.convert(card.bounds, to: doc).maxY, doc.frame.height + 1)
                 XCTAssertGreaterThan(card.frame.width, 600)
                 XCTAssertLessThanOrEqual(card.frame.maxX, doc.frame.width + 0.5)
                 XCTAssertGreaterThan(card.titleLabel.frame.height, 15)
@@ -373,7 +377,7 @@ final class InsightNavigationTests: XCTestCase {
         let view = try XCTUnwrap(controller.insightsView)
         view.selectPeriod(key: "2024-02")
         XCTAssertEqual(view.cards.map(\.insight.period), ["2024-02"])
-        view.cards[0].openButton.performClick(nil)
+        view.openReplayButton.performClick(nil)
         let replayReady = await InsightTestSupport.waitUntil { controller.replayView != nil }
         XCTAssertTrue(replayReady, "Replay did not become ready before timeout")
         XCTAssertEqual(controller.currentSection, .replay)

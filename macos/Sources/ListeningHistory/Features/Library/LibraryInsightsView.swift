@@ -30,25 +30,6 @@ final class LibraryHostingView<Content: View>: NSHostingView<Content> {
         NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
     }
 }
-@MainActor
-struct LibraryExtendedTabsRepresentable: NSViewRepresentable {
-    let extended: LibraryExtendedInsights
-    func makeNSView(context: Context) -> LibraryExtendedTabsView {
-        let view = LibraryExtendedTabsView()
-        view.configure(with: extended)
-        return view
-    }
-    func updateNSView(_ nsView: LibraryExtendedTabsView, context: Context) { nsView.configure(with: extended) }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: LibraryExtendedTabsView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        let widthConstraint = nsView.widthAnchor.constraint(equalToConstant: width)
-        widthConstraint.isActive = true
-        defer { widthConstraint.isActive = false }
-        nsView.invalidateIntrinsicContentSize(); nsView.layoutSubtreeIfNeeded()
-        return CGSize(width: width, height: max(ceil(nsView.fittingSize.height), 1))
-    }
-}
-
 // MARK: - SwiftUI page
 @MainActor
 private struct LibraryInsightsPage: View {
@@ -60,7 +41,7 @@ private struct LibraryInsightsPage: View {
                 header(insights)
                 metricCard(insights)
                 if let extended = insights.extended {
-                    LibraryExtendedTabsRepresentable(extended: extended)
+                    LibraryHistoryView(insights: extended)
                 } else {
                     growthCard(insights)
                 }
@@ -68,7 +49,7 @@ private struct LibraryInsightsPage: View {
                 if insights.extended == nil {
                     playlistsCard(insights); favoritesCard(insights); activityCard(insights)
                 }
-                footnote(insights)
+                DisclosureGroup("About this export") { footnote(insights) }
             }
             .frame(maxWidth: 1000, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
@@ -100,32 +81,23 @@ private struct LibraryInsightsPage: View {
             HStack(alignment: .center, spacing: 12) {
                 Text("Library").font(libraryFont(InsightType.system(28, .bold)))
                     .foregroundStyle(Color(nsColor: InsightPalette.graphite)).lineLimit(1).truncationMode(.tail)
-                LibraryTag(text: "SAVED LIBRARY · INDEPENDENT OF LISTENING",
-                           fontSize: 9.5, horizontalInset: 8, verticalInset: 3.5)
                 Spacer(minLength: 0)
+                Text(throughText).libraryText(InsightType.digits(11.5, .medium), InsightPalette.tertiary)
             }
-            block("What you've saved, independent of what you've played.", InsightType.system(13, .regular))
-            Text(throughText).libraryText(InsightType.digits(11.5, .medium), InsightPalette.tertiary)
-                .lineLimit(1).truncationMode(.tail).help(Text(verbatim: throughText))
         }
     }
     private func metricCard(_ insights: LibraryInsights) -> some View {
         let s = insights.summary
-        let tiles: [LibraryMetricTileData] = [
-            .init(caption: "Tracks", value: P.formatInteger(s.tracks), detail: "\(P.formatInteger(s.importedTracks)) imported"),
-            .init(caption: "Albums", value: P.formatInteger(s.albums), detail: "Saved albums"),
-            .init(caption: "Artists", value: P.formatInteger(s.artists), detail: "Saved artists"),
-            .init(caption: "Playlists", value: P.formatInteger(s.playlists), detail: "\(P.formatInteger(s.playlistsWithItems)) with items"),
-            .init(caption: "Imported", value: P.formatInteger(s.importedTracks), detail: "From imports"),
-            .init(caption: "Playlist-only", value: P.formatInteger(s.playlistOnlyTracks),
-                  detail: "\(P.formatInteger(s.tracksInNoPlaylist)) in no playlist")
-        ]
-        return LibraryPanelCard(spacing: 12) {
-            LibraryCaption(text: "AT A GLANCE")
-            LibraryMetricGridLayout {
-                ForEach(tiles) { tile in
-                    LibraryMetricTileView(caption: tile.caption, value: tile.value, detail: tile.detail)
+        let metrics = [("Tracks", s.tracks), ("Artists", s.artists), ("Albums", s.albums), ("Playlists", s.playlists)]
+        return HStack(spacing: 12) {
+            ForEach(metrics, id: \.0) { name, count in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).libraryText(InsightType.system(12, .medium), InsightPalette.secondary)
+                    Text(P.formatInteger(count)).libraryText(InsightType.digits(22, .semibold), InsightPalette.graphite)
+                        .lineLimit(1).minimumScaleFactor(0.65)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -353,7 +325,9 @@ private struct LibraryInsightsPage: View {
         let through = insights.throughDate.map { P.formatDate($0) } ?? "unknown date"
         let sourceTooltip = P.sourceSummary(throughDate: insights.throughDate)
         return VStack(alignment: .leading, spacing: 6) {
-            LibraryCaption(text: "LIMITATIONS")
+            let summary = insights.summary
+            Text("\(P.formatInteger(summary.importedTracks)) imported tracks · \(P.formatInteger(summary.playlistOnlyTracks)) only in playlists")
+                .libraryText(InsightType.system(12, .regular), InsightPalette.secondary)
             if insights.limitations.isEmpty {
                 LibraryEmptyText(text: "No limitations reported for this snapshot.", fontSize: 11.5,
                                  color: InsightPalette.tertiary)
