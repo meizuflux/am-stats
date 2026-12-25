@@ -149,9 +149,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// Overview's own range and artist filter survive switching into Explore
     /// sections (Insights, Replay, Statistics, Discovery) and period contexts
     /// (Years / Listening eras). Only an explicit Reset / ⌘0 clears them.
-    private var overviewRange: TimeRange = .days30
-    private var overviewCustomDays: Int?
-    private var overviewArtistIndex: Int?
+    private var periodNavigation = PeriodNavigationState()
     let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()
 
@@ -192,8 +190,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private let periodBackButton = AccentButton(title: "← All years")
     private let avgLegendLabel = NSTextField(labelWithString: "Avg 0m")
     private let yearCalendarView = YearCalendarHeatmapView()
-    private var drilledParentPeriod: ListeningPeriod?
-    private var drilledFromOverview = false
 
     // Ranked artists section
     private let artistsSubtitleLabel = NSTextField(labelWithString: "Click to filter")
@@ -354,9 +350,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             window.setFrame(clamped, display: false)
         }
 
-        overviewRange = store.selectedRange
-        overviewCustomDays = store.customDayCount
-        overviewArtistIndex = store.selectedArtistIndex
+        periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
 
         window.onEscapePressed = { [weak self] in
             self?.handleEscape() ?? false
@@ -432,12 +426,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         defer { isRestoringSession = false }
 
         if let range = state.resolvedRange {
-            overviewRange = range
-            overviewCustomDays = range == .custom ? state.overviewCustomDays : nil
+            periodNavigation.refreshOverviewRange(range, customDays: state.overviewCustomDays)
             if state.overviewPeriod == nil {
                 if range == .custom {
                     _ = store.setCustomRange(days: state.overviewCustomDays ?? 30)
-                    overviewCustomDays = store.customDayCount
+                    periodNavigation.refreshOverviewRange(range, customDays: store.customDayCount)
                 } else {
                     _ = store.setRange(range)
                 }
@@ -493,13 +486,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     func currentSessionState() -> SessionState? {
         guard didBuildDashboard else { return nil }
         if currentSection == .overview, store.period == nil {
-            overviewRange = store.selectedRange
-            overviewCustomDays = store.selectedRange == .custom ? store.customDayCount : nil
+            periodNavigation.refreshOverviewRange(store.selectedRange, customDays: store.customDayCount)
         }
         let frame = window.map { SessionState.Frame(rect: $0.frame) }
         var period: SessionState.Period?
         if let active = store.period, currentSection == .years || currentSection == .eras || currentSection == .overview {
-            let persistable = active.kind == .month ? drilledParentPeriod : active
+            let persistable = active.kind == .month ? periodNavigation.drilledParentPeriod : active
             if let persistable {
                 period = SessionState.Period(
                     kind: persistable.kind == .year ? "year" : "era",
@@ -512,8 +504,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             windowFrame: frame,
             section: currentSection.rawValue,
             sidebarCollapsed: navigation.isSidebarCollapsed,
-            overviewRange: overviewRange.rawValue,
-            overviewCustomDays: overviewRange == .custom ? overviewCustomDays : nil,
+            overviewRange: periodNavigation.overviewContext.range.rawValue,
+            overviewCustomDays: periodNavigation.overviewContext.range == .custom
+                ? periodNavigation.overviewContext.customDays : nil,
             overviewPeriod: period
         ).sanitized()
     }
@@ -635,16 +628,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
-    /// Clears month / year drill state shared by explicit range changes and reset.
-    /// Overview restoration context is intentionally left intact.
-    @discardableResult
-    private func clearDrilledNavigationState() -> Bool {
-        let hadDrill = drilledParentPeriod != nil || drilledFromOverview
-        drilledParentPeriod = nil
-        drilledFromOverview = false
-        return hadDrill
-    }
-
     func setRange(_ range: TimeRange) {
         if range == .custom {
             setCustomRange(days: store.customDayCount ?? 30)
@@ -654,7 +637,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             navigation.select(.overview)
         }
         let hadDay = clearDaySelectionForRangeChange()
-        let hadDrill = clearDrilledNavigationState()
+        let hadDrill = periodNavigation.clearDrill()
         let changed = store.setRange(range)
         if changed || hadDay || hadDrill {
             captureOverviewContextIfNeeded()
@@ -670,7 +653,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             navigation.select(.overview)
         }
         let hadDay = clearDaySelectionForRangeChange()
-        let hadDrill = clearDrilledNavigationState()
+        let hadDrill = periodNavigation.clearDrill()
         let changed = store.setCustomRange(days: days)
         if changed || hadDay || hadDrill {
             captureOverviewContextIfNeeded()
@@ -762,12 +745,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let wasOverview = currentSection == .overview
         let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
         selectedDayISO = nil
-        let hadDrill = clearDrilledNavigationState()
+        let hadDrill = periodNavigation.reset()
         barChartView.setSelectedIndex(nil, notify: false)
         let storeChanged = store.reset()
-        overviewRange = .days30
-        overviewCustomDays = nil
-        overviewArtistIndex = nil
         if !wasOverview {
             navigation.select(.overview)
         }
@@ -783,30 +763,27 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     private func captureOverviewContextIfNeeded() {
         guard currentSection == .overview, store.period == nil else { return }
-        overviewRange = store.selectedRange
-        overviewCustomDays = store.selectedRange == .custom ? store.customDayCount : nil
-        overviewArtistIndex = store.selectedArtistIndex
+        periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
     }
 
     private func restoreOverviewContext() {
-        if store.period != nil || store.selectedRange != overviewRange
-            || (overviewRange == .custom && store.customDayCount != overviewCustomDays) {
-            if overviewRange == .custom {
-                _ = store.setCustomRange(days: overviewCustomDays ?? 30)
+        let overview = periodNavigation.overviewContext
+        if store.period != nil || store.selectedRange != overview.range
+            || (overview.range == .custom && store.customDayCount != overview.customDays) {
+            if overview.range == .custom {
+                _ = store.setCustomRange(days: overview.customDays ?? 30)
             } else {
-                _ = store.setRange(overviewRange)
+                _ = store.setRange(overview.range)
             }
         }
-        if store.selectedArtistIndex != overviewArtistIndex {
-            if let overviewArtistIndex {
-                _ = store.toggleArtist(index: overviewArtistIndex)
+        if store.selectedArtistIndex != overview.artistIndex {
+            if let artistIndex = overview.artistIndex {
+                _ = store.toggleArtist(index: artistIndex)
             } else {
                 _ = store.clearArtistFilter()
             }
         }
-        overviewRange = store.selectedRange
-        overviewCustomDays = store.selectedRange == .custom ? store.customDayCount : nil
-        overviewArtistIndex = store.selectedArtistIndex
+        periodNavigation.captureOverview(range: store.selectedRange, customDays: store.customDayCount, artistIndex: store.selectedArtistIndex)
     }
 
     /// Selects a daily bar by ISO date (or clears selection when nil).
@@ -855,11 +832,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     private func drillIntoYear(_ year: Int) {
         guard let period = ListeningPeriod.year(year, in: store) else { return }
-        if currentSection == .overview && store.period == nil {
-            captureOverviewContextIfNeeded()
-            drilledFromOverview = true
-        }
-        drilledParentPeriod = nil
+        let fromOverview = currentSection == .overview && store.period == nil
+        if fromOverview { captureOverviewContextIfNeeded() }
+        periodNavigation.beginYearDrill(fromOverview: fromOverview)
         selectedDayISO = nil
         store.selectPeriod(period)
         render(store.snapshot)
@@ -868,10 +843,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     private func drillIntoMonth(year: Int, month: Int, selectDayISO: String? = nil) {
         guard let monthPeriod = ListeningPeriod.month(year: year, month: month, in: store) else { return }
-        if let existing = store.period, existing.kind == .year {
-            drilledParentPeriod = existing
-        } else if drilledParentPeriod?.startYear != year {
-            drilledParentPeriod = ListeningPeriod.year(year, in: store)
+        let existingYear = store.period?.kind == .year ? store.period : nil
+        periodNavigation.recordMonthDrill(existingYearPeriod: existingYear, targetYear: year) {
+            ListeningPeriod.year(year, in: store)
         }
         selectedDayISO = selectDayISO
         store.selectPeriod(monthPeriod)
@@ -900,20 +874,16 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// Returns true when an active drilled period was left.
     @discardableResult
     private func stepBackFromDrilledPeriod() -> Bool {
-        if let parent = drilledParentPeriod {
-            drilledParentPeriod = nil
+        guard let destination = periodNavigation.stepBack() else { return false }
+        switch destination {
+        case .parent(let parent):
             store.selectPeriod(parent)
-            render(store.snapshot)
-            saveSessionState()
-            return true
-        } else if drilledFromOverview {
-            drilledFromOverview = false
+        case .overview:
             restoreOverviewContext()
-            render(store.snapshot)
-            saveSessionState()
-            return true
         }
-        return false
+        render(store.snapshot)
+        saveSessionState()
+        return true
     }
 
     private func updateYearCalendar(for s: DashboardSnapshot) {
@@ -928,7 +898,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             yearPeriod = activePeriod
             activeMonth = nil
         case .month:
-            yearPeriod = drilledParentPeriod ?? ListeningPeriod.year(activePeriod.startYear, in: store)
+            yearPeriod = periodNavigation.drilledParentPeriod
+                ?? ListeningPeriod.year(activePeriod.startYear, in: store)
             activeMonth = activePeriod.startMonth
         case .era:
             yearPeriod = nil
@@ -1220,8 +1191,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
         navigation.onPeriod = { [weak self] period in
             guard let self else { return }
-            self.drilledParentPeriod = nil
-            self.drilledFromOverview = false
+            self.periodNavigation.clearDrill()
             if let period {
                 // Entering a period context from Overview (Years / Eras) keeps
                 // Overview's own range + artist filter saved for when we return.
@@ -2587,11 +2557,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             chartSubtitle = "Hover for preview · Click any year to explore"
         }
         if chartSubtitleLabel.stringValue != chartSubtitle { chartSubtitleLabel.stringValue = chartSubtitle }
-        if let parent = drilledParentPeriod {
+        if let parent = periodNavigation.drilledParentPeriod {
             periodBackButton.title = "← \(parent.title)"
             periodBackButton.setAccessibilityLabel("Back to \(parent.title)")
             periodBackButton.isHidden = false
-        } else if drilledFromOverview {
+        } else if periodNavigation.drilledFromOverview {
             periodBackButton.title = "← All time"
             periodBackButton.setAccessibilityLabel("Back to all time")
             periodBackButton.isHidden = false
