@@ -77,6 +77,26 @@ class ReplayReconciliationTests(unittest.TestCase):
         self.assertEqual((y2024["playActivityUtcMs"], y2024["playActivityLocalMs"], y2024["deltaShiftMs"]), (20, 120, 100))
         self.assertEqual(y2023["utcDeltaMs"], 0)
         self.assertEqual(y2023["localDeltaMs"], -100)
+    def test_local_date_sensitivity_scopes_shifts_and_exclusions_to_common_utc_range(self) -> None:
+        daily_rows = [daily(**{"Date Played": "2023-12-31", "Play Duration Milliseconds": "100"}), daily(**{"Date Played": "2024-01-01", "Play Duration Milliseconds": "100"})]
+        play_rows = [play(**{"Event Start Timestamp": "2023-12-30T23:30:00Z", "UTC Offset In Seconds": "3600", "Play Duration Milliseconds": "10"}), play(**{"Event Start Timestamp": "2024-01-02T00:30:00Z", "UTC Offset In Seconds": "-3600", "Play Duration Milliseconds": "20"}), play(**{"Event Start Timestamp": "2023-12-31T23:30:00Z", "UTC Offset In Seconds": "3600", "Play Duration Milliseconds": "30"}), play(**{"Event Start Timestamp": "2024-01-01T12:00:00Z", "UTC Offset In Seconds": "", "Play Duration Milliseconds": "40"}), play(**{"Event Start Timestamp": "2024-01-01T13:00:00Z", "Play Duration Milliseconds": "50"}), play(**{"Event Start Timestamp": "2023-12-30T12:00:00Z", "UTC Offset In Seconds": "", "Play Duration Milliseconds": "15"}), play(**{"Event Start Timestamp": "2024-01-02T12:00:00Z", "UTC Offset In Seconds": "999999", "Play Duration Milliseconds": "25"})]
+        report = self.report(daily_rows, play_rows)
+        sensitivity, overall = report["localDateSensitivity"], report["localDateSensitivity"]["overall"]
+        self.assertEqual(report["commonRange"], {"startDate": "2023-12-31", "endDate": "2024-01-01", "dayCount": 2})
+        self.assertEqual((overall["playActivityUtcMs"], overall["playActivityLocalMs"], overall["dailyMs"]), (120, 110, 200))
+        self.assertEqual((overall["utcDeltaMs"], overall["localDeltaMs"], overall["deltaShiftMs"]), (-80, -90, -10))
+        self.assertEqual((overall["shiftedDateRows"], overall["shiftedDateMs"]), (1, 30))
+        self.assertEqual((overall["localDateExcludedRows"], overall["localDateExcludedMs"]), (1, 40))
+        self.assertEqual(overall["localDateExcludedByReason"]["missing_offset"], {"rows": 1, "ms": 40})
+        self.assertEqual(overall["localDateExcludedByReason"]["out_of_range_offset"], {"rows": 0, "ms": 0})
+        self.assertEqual(report["exclusions"]["localDateSensitivity"]["byReason"], overall["localDateExcludedByReason"])
+        y2023, y2024 = sensitivity["byYear"]["2023"], sensitivity["byYear"]["2024"]
+        self.assertEqual((y2023["shiftedDateRows"], y2023["shiftedDateMs"], y2023["localDateExcludedRows"], y2023["localDateExcludedMs"]), (1, 30, 0, 0))
+        self.assertEqual((y2024["shiftedDateRows"], y2024["shiftedDateMs"], y2024["localDateExcludedRows"], y2024["localDateExcludedMs"]), (0, 0, 1, 40))
+        self.assertEqual((y2023["utcDeltaMs"], y2023["localDeltaMs"], y2023["deltaShiftMs"]), (-70, -90, -20))
+        self.assertEqual((y2024["utcDeltaMs"], y2024["localDeltaMs"], y2024["deltaShiftMs"]), (-10, 0, 10))
+        for key in ("shiftedDateRows", "shiftedDateMs", "localDateExcludedRows", "localDateExcludedMs", "utcDeltaMs", "localDeltaMs", "deltaShiftMs"):
+            self.assertEqual(sum(year[key] for year in sensitivity["byYear"].values()), overall[key])
     def test_exclusions_radio_out_of_range_invalids_and_privacy(self) -> None:
         marker = "PRIV_SECRET_TOKEN_987"
         daily_rows = [daily(**{"Date Played": "2023-12-31", "Play Duration Milliseconds": "700", "Track Identifier": marker, "Track Description": f"{marker} - {marker}"}), daily(**{"Date Played": "2024-01-01", "Play Duration Milliseconds": "1000"}), daily(**{"Date Played": "2024-01-02", "Play Duration Milliseconds": "0"}), daily(**{"Date Played": "2024-01-03", "Play Duration Milliseconds": "500"}), daily(**{"Track Description": "Beats 1", "Play Duration Milliseconds": "1234"}), daily(**{"Media type": "VIDEO"}), daily(**{"Date Played": "20240230"}), daily(**{"Play Duration Milliseconds": "-5"}), daily(**{"Play Duration Milliseconds": "1.5"})]

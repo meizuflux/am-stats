@@ -123,10 +123,7 @@ def _stream_play(path: Path) -> dict[str, Any]:
     categories: Counter[str] = Counter()
     local_reasons: Counter[str] = Counter()
     local_reason_ms: Counter[str] = Counter()
-    shifted_year_rows: Counter[str] = Counter()
-    shifted_year_ms: Counter[str] = Counter()
-    excluded_year_rows: Counter[str] = Counter()
-    excluded_year_ms: Counter[str] = Counter()
+    local_day: dict[str, dict[str, Any]] = defaultdict(lambda: {"shiftedRows": 0, "shiftedMs": 0, "excludedRows": 0, "excludedMs": 0, "reasonRows": Counter(), "reasonMs": Counter()})
     stats = Counter()
     try:
         with open(path, "r", encoding="utf-8-sig", newline="") as handle:
@@ -164,26 +161,26 @@ def _stream_play(path: Path) -> dict[str, Any]:
                 local_dt, status = dashboard.parse_local_event_start(timestamp, row.get("UTC Offset In Seconds"))
                 if local_dt is None:
                     reason = status if status in LOCAL_REASONS else "invalid_offset"
-                    stats["localExcludedRows"] += 1
-                    stats["localExcludedMs"] += millis
                     local_reasons[reason] += 1
                     local_reason_ms[reason] += millis
-                    excluded_year_rows[utc_date[:4]] += 1
-                    excluded_year_ms[utc_date[:4]] += millis
+                    day = local_day[utc_date]
+                    day["excludedRows"] += 1
+                    day["excludedMs"] += millis
+                    day["reasonRows"][reason] += 1
+                    day["reasonMs"][reason] += millis
                     continue
                 local_date = local_dt.date().isoformat()
                 local_ms[local_date] += millis
                 local_rows[local_date] += 1
                 if local_date != utc_date:
-                    stats["shiftedRows"] += 1
-                    stats["shiftedMs"] += millis
-                    shifted_year_rows[utc_date[:4]] += 1
-                    shifted_year_ms[utc_date[:4]] += millis
+                    day = local_day[utc_date]
+                    day["shiftedRows"] += 1
+                    day["shiftedMs"] += millis
     except ReplayReconciliationError:
         raise
     except (OSError, UnicodeError, csv.Error):
         raise ReplayReconciliationError("Play Activity CSV could not be read") from None
-    return {"utcMs": utc_ms, "utcRows": utc_rows, "catMs": cat_ms, "localMs": local_ms, "localRows": local_rows, "stats": stats, "excluded": excluded, "durationCategories": categories, "localReasons": local_reasons, "localReasonMs": local_reason_ms, "shiftedYearRows": shifted_year_rows, "shiftedYearMs": shifted_year_ms, "excludedYearRows": excluded_year_rows, "excludedYearMs": excluded_year_ms}
+    return {"utcMs": utc_ms, "utcRows": utc_rows, "catMs": cat_ms, "localMs": local_ms, "localRows": local_rows, "stats": stats, "excluded": excluded, "durationCategories": categories, "localReasons": local_reasons, "localReasonMs": local_reason_ms, "localDay": local_day}
 
 
 def _split_range(date_ms: dict[str, int], date_rows: dict[str, int], start: dt.date | None, end: dt.date | None) -> dict[str, int]:
@@ -250,17 +247,37 @@ def reconcile(input_path: str | Path) -> dict[str, Any]:
     daily_invalid = {name: daily["durationCategories"].get(name, 0) for name in DAILY_DURATION_CATEGORIES}
     play_invalid = {name: play["durationCategories"].get(name, 0) for name in DURATION_CATEGORIES}
     daily_reasons = {name: daily["excluded"].get(name, 0) for name in ("nonAudio", "radio", "invalidDate", "invalidDuration")}
-    local_reason_payload = {reason: {"rows": play["localReasons"].get(reason, 0), "ms": play["localReasonMs"].get(reason, 0)} for reason in LOCAL_REASONS}
     local_by_year: dict[str, int] = defaultdict(int)
+    shifted_rows = shifted_ms = excluded_rows = excluded_ms = 0
+    reason_totals = {reason: {"rows": 0, "ms": 0} for reason in LOCAL_REASONS}
+    shifted_by_year: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    excluded_by_year: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     if start is not None and end is not None:
+        start_iso, end_iso = start.isoformat(), end.isoformat()
         for date_iso, millis in play["localMs"].items():
-            if start <= dt.date.fromisoformat(date_iso) <= end:
+            if start_iso <= date_iso <= end_iso:
                 local_by_year[date_iso[:4]] += millis
+        for date_iso, day in play["localDay"].items():
+            if not (start_iso <= date_iso <= end_iso):
+                continue
+            year = date_iso[:4]
+            shifted_rows += day["shiftedRows"]
+            shifted_ms += day["shiftedMs"]
+            excluded_rows += day["excludedRows"]
+            excluded_ms += day["excludedMs"]
+            shifted_by_year[year][0] += day["shiftedRows"]
+            shifted_by_year[year][1] += day["shiftedMs"]
+            excluded_by_year[year][0] += day["excludedRows"]
+            excluded_by_year[year][1] += day["excludedMs"]
+            for reason in LOCAL_REASONS:
+                reason_totals[reason]["rows"] += day["reasonRows"].get(reason, 0)
+                reason_totals[reason]["ms"] += day["reasonMs"].get(reason, 0)
+    local_reason_payload = reason_totals
     years, local_overall_pa = sorted(yearly), sum(local_by_year.values())
     local_by_year_payload = {}
     for year in years:
         local_pa, utc_pa, daily_ms = local_by_year.get(year, 0), yearly[year]["playActivityMs"], yearly[year]["dailyMs"]
-        local_by_year_payload[year] = {"playActivityUtcMs": utc_pa, "playActivityLocalMs": local_pa, "dailyMs": daily_ms, "utcDeltaMs": utc_pa - daily_ms, "localDeltaMs": local_pa - daily_ms, "deltaShiftMs": local_pa - utc_pa, "shiftedDateRows": play["shiftedYearRows"].get(year, 0), "shiftedDateMs": play["shiftedYearMs"].get(year, 0), "localDateExcludedRows": play["excludedYearRows"].get(year, 0), "localDateExcludedMs": play["excludedYearMs"].get(year, 0)}
+        local_by_year_payload[year] = {"playActivityUtcMs": utc_pa, "playActivityLocalMs": local_pa, "dailyMs": daily_ms, "utcDeltaMs": utc_pa - daily_ms, "localDeltaMs": local_pa - daily_ms, "deltaShiftMs": local_pa - utc_pa, "shiftedDateRows": shifted_by_year[year][0], "shiftedDateMs": shifted_by_year[year][1], "localDateExcludedRows": excluded_by_year[year][0], "localDateExcludedMs": excluded_by_year[year][1]}
     latest_delta = earliest_delta = None
     if daily_dates and play_dates:
         latest_delta = (dt.date.fromisoformat(play_dates[-1]) - dt.date.fromisoformat(daily_dates[-1])).days
@@ -275,7 +292,7 @@ def reconcile(input_path: str | Path) -> dict[str, Any]:
         "yearly": {year: _scope_payload(yearly[year]) for year in years},
         "localDateSensitivity": {
             "definition": "Play Activity re-keyed by local calendar date (UTC start plus recorded UTC offset) over the same common retained range; invalid or out-of-range local dates are excluded from this sensitivity variant.",
-            "overall": {"playActivityUtcMs": overall["playActivityMs"], "playActivityLocalMs": local_overall_pa, "dailyMs": overall["dailyMs"], "utcDeltaMs": overall["playActivityMs"] - overall["dailyMs"], "localDeltaMs": local_overall_pa - overall["dailyMs"], "deltaShiftMs": local_overall_pa - overall["playActivityMs"], "shiftedDateRows": stats["shiftedRows"], "shiftedDateMs": stats["shiftedMs"], "localDateExcludedRows": stats["localExcludedRows"], "localDateExcludedMs": stats["localExcludedMs"], "localDateExcludedByReason": local_reason_payload, "outOfRange": local_out},
+            "overall": {"playActivityUtcMs": overall["playActivityMs"], "playActivityLocalMs": local_overall_pa, "dailyMs": overall["dailyMs"], "utcDeltaMs": overall["playActivityMs"] - overall["dailyMs"], "localDeltaMs": local_overall_pa - overall["dailyMs"], "deltaShiftMs": local_overall_pa - overall["playActivityMs"], "shiftedDateRows": shifted_rows, "shiftedDateMs": shifted_ms, "localDateExcludedRows": excluded_rows, "localDateExcludedMs": excluded_ms, "localDateExcludedByReason": local_reason_payload, "outOfRange": local_out},
             "byYear": local_by_year_payload},
         "trailingLag": {
             "dailyTracksRetainedBounds": {"earliestDate": daily_dates[0] if daily_dates else None, "latestDate": daily_dates[-1] if daily_dates else None},
@@ -285,7 +302,7 @@ def reconcile(input_path: str | Path) -> dict[str, Any]:
         "exclusions": {
             "dailyTracks": {"rowsScanned": daily["scanned"], "retainedRows": daily["retainedRows"], "retainedMs": daily["retainedMs"], "zeroDurationRetainedRows": daily["zeroRows"], "excludedRows": daily["scanned"] - daily["retainedRows"], "byReason": daily_reasons, "radioExcludedMs": daily["radioMs"], "invalidDurationByCategory": daily_invalid, "outOfRange": daily_out, "inRangeRows": daily["retainedRows"] - daily_out["excludedRows"], "inRangeMs": daily["retainedMs"] - daily_out["excludedMs"], "rowsConserved": daily["retainedRows"] + sum(daily_reasons.values()) == daily["scanned"]},
             "playActivity": {"rowsScanned": stats["scanned"], "audioPlayEndRows": stats["audioPlayEnd"], "otherEventRows": play["excluded"].get("otherEvent", 0), "nonAudioPlayEndRows": play["excluded"].get("nonAudioPlayEnd", 0), "retainedRows": stats["retainedRows"], "retainedMs": stats["retainedMs"], "invalidDurationRows": invalid_duration_rows, "invalidDurationByCategory": play_invalid, "missingTimestampRows": play["excluded"].get("missingTimestamp", 0), "invalidTimestampRows": play["excluded"].get("invalidTimestamp", 0), "outOfRange": play_out, "inRangeRows": stats["retainedRows"] - play_out["excludedRows"], "inRangeMs": stats["retainedMs"] - play_out["excludedMs"], "rowsConserved": play_rows_conserved},
-            "localDateSensitivity": {"retainedRows": stats["retainedRows"], "excludedRows": stats["localExcludedRows"], "excludedMs": stats["localExcludedMs"], "byReason": local_reason_payload, "outOfRange": local_out}},
+            "localDateSensitivity": {"retainedRows": stats["retainedRows"], "excludedRows": excluded_rows, "excludedMs": excluded_ms, "byReason": local_reason_payload, "outOfRange": local_out}},
         "definitions": {
             "dailyMs": "Retained non-radio AUDIO Daily Tracks rows with valid Date Played and non-negative integer Play Duration Milliseconds, keyed by Date Played local calendar date.",
             "playActivityMs": "Positive integer AUDIO PLAY_END Play Activity rows with a valid timezone-aware Event Start Timestamp, keyed by its UTC calendar date.",
