@@ -5,6 +5,7 @@ final class HomeRankingColumn: NSStackView {
     var onSeeAll: (() -> Void)?
 
     private var visibleItems: [HomeRankItem] = []
+    private var rowViews: [HomeRankButton] = []
     private let seeAll = NSButton(title: "See all", target: nil, action: nil)
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let artworkStyle: AlbumArtView.CornerStyle
@@ -15,7 +16,7 @@ final class HomeRankingColumn: NSStackView {
         orientation = .vertical
         alignment = .leading
         spacing = 0
-        detachesHiddenViews = false
+        detachesHiddenViews = true
 
         let heading = NSTextField(labelWithString: title)
         heading.font = FontSupport.system(size: 14.5, weight: .semibold)
@@ -34,8 +35,10 @@ final class HomeRankingColumn: NSStackView {
 
         let header = NSStackView(views: [heading, NSView(), seeAll])
         header.alignment = .firstBaseline
+        header.setContentHuggingPriority(.required, for: .vertical)
         addArrangedSubview(header)
         header.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+        header.heightAnchor.constraint(equalToConstant: 24).isActive = true
         setCustomSpacing(8, after: header)
 
         emptyLabel.font = FontSupport.system(size: 12, weight: .regular)
@@ -62,17 +65,18 @@ final class HomeRankingColumn: NSStackView {
         }
         guard visibleItems != visible else { return }
         visibleItems = visible
-        // Keep header (0) and emptyLabel (1).
-        for row in arrangedSubviews.dropFirst(2) {
+        for row in rowViews {
             removeArrangedSubview(row)
             row.removeFromSuperview()
         }
+        rowViews.removeAll(keepingCapacity: true)
         for item in visible {
             let row = HomeRankButton(rank: item.rank, item: item, artworkStyle: artworkStyle, covers: covers)
             row.target = self
             row.action = #selector(selectRow(_:))
             addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+            rowViews.append(row)
         }
     }
 

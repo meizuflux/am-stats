@@ -19,9 +19,17 @@ extension DashboardWindowController {
 
     func applyTopography(_ archive: TopographyArchive?) {
         homeRhythm.archive = archive
-        homeRhythm.update(store.snapshot, period: store.period)
+        if currentSection == .overview {
+            homeRhythm.isHidden = true
+        } else {
+            homeRhythm.update(store.snapshot, period: store.period)
+        }
         homeChartsPair.topographyArchive = archive
-        homeChartsPair.heatmap.update(snapshot: store.snapshot, period: store.period, archive: archive)
+        homeChartsPair.heatmap.update(
+            snapshot: store.snapshot,
+            period: effectiveHomePeriod(for: store.snapshot),
+            archive: archive
+        )
         guard let archive, archive.totalMs > 0 else {
             hasTopographyData = false
             topographySection.isHidden = true

@@ -863,6 +863,7 @@ final class HomeHeatmapView: NSView {
     }
 
     private var availability: Availability = .missingArchive
+    private var scopeSubtitle = "By day of week and local hour"
     private var hoveredCell: (day: Int, hour: Int)?
     private var focusedCell: (day: Int, hour: Int)?
     private var isKeyboardFocused = false
@@ -910,6 +911,15 @@ final class HomeHeatmapView: NSView {
     }
 
     func update(snapshot: DashboardSnapshot, period: ListeningPeriod?, archive: TopographyArchive?) {
+        let nextSubtitle: String
+        if let period {
+            nextSubtitle = "\(period.title) · by day of week and local hour"
+        } else if snapshot.range == .allTime {
+            nextSubtitle = "All time · by day of week and local hour"
+        } else {
+            nextSubtitle = "By day of week and local hour"
+        }
+
         let next: Availability
         if snapshot.selectedArtistIndex != nil {
             next = .scopedUnavailable(
@@ -937,9 +947,19 @@ final class HomeHeatmapView: NSView {
                 let maxMs = grid.flatMap { $0 }.max() ?? 0
                 if maxMs > 0 {
                     next = .available(grid, maxMs: maxMs)
+                } else if let period {
+                    next = .scopedUnavailable(
+                        reason: "No local-hour listening recorded for \(period.title).",
+                        showAllTimeAction: false
+                    )
                 } else {
                     next = .missingArchive
                 }
+            } else if let period {
+                next = .scopedUnavailable(
+                    reason: "Re-export topography for \(period.title) weekday × hour data.",
+                    showAllTimeAction: true
+                )
             } else {
                 next = .missingArchive
             }
@@ -947,7 +967,12 @@ final class HomeHeatmapView: NSView {
             next = .missingArchive
         }
 
-        if next != availability {
+        let availabilityChanged = next != availability
+        let subtitleChanged = nextSubtitle != scopeSubtitle
+        guard availabilityChanged || subtitleChanged else { return }
+
+        scopeSubtitle = nextSubtitle
+        if availabilityChanged {
             availability = next
             if case .scopedUnavailable(_, let showAction) = next {
                 allTimeButton.isHidden = !showAction
@@ -960,9 +985,9 @@ final class HomeHeatmapView: NSView {
                 hoveredCell = nil
                 focusedCell = nil
             }
-            updateAccessibilityValue()
-            needsDisplay = true
         }
+        updateAccessibilityValue()
+        needsDisplay = true
     }
 
     func refreshAppearance() {
@@ -1295,7 +1320,7 @@ final class HomeHeatmapView: NSView {
             .font: FontSupport.system(size: 11.5, weight: .regular),
             .foregroundColor: Theme.textTertiary
         ]
-        ("By day of week and local hour" as NSString).draw(at: NSPoint(x: 0, y: 19), withAttributes: subtitleAttrs)
+        (scopeSubtitle as NSString).draw(at: NSPoint(x: 0, y: 19), withAttributes: subtitleAttrs)
 
         if case .available(let matrix, _) = availability,
            let cell = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil) {

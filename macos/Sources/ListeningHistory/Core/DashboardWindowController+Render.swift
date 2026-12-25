@@ -202,12 +202,17 @@ extension DashboardWindowController {
 
         // Only calendar periods can be ranked from the monthly song archive.
         let isHome = currentSection == .overview
-        let scope = currentHomeSongScope(for: s)
+        let effectivePeriod = effectiveHomePeriod(for: s)
+        let scope = currentHomeSongScope(for: s, effectivePeriod: effectivePeriod)
         applyHomeOrCalendarChrome()
         updateHomeResponsiveSpacing()
         updateHomeMetrics(for: s, scope: scope)
-        homeChartsPair.update(snapshot: s, period: store.period, selectedDayISO: selectedDayISO)
-        homeRhythm.update(s, period: store.period)
+        homeChartsPair.update(snapshot: s, period: effectivePeriod, selectedDayISO: selectedDayISO)
+        if isHome {
+            homeRhythm.isHidden = true
+        } else {
+            homeRhythm.update(s, period: store.period)
+        }
         homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers, alwaysShow: isHome)
         breakdownSection.isHidden = isHome ? !homeRankings.showsBreakdown : false
         topographySection.isHidden = isHome || !hasTopographyData
@@ -440,17 +445,36 @@ extension DashboardWindowController {
         presentDayDetail(wasHidden: wasHidden)
     }
 
-    func currentHomeSongScope(for s: DashboardSnapshot) -> HomeSongScope? {
-        guard s.selectedArtist == nil && s.range == .allTime && !s.selectedArtistIsUnknown else {
+    func effectiveHomePeriod(for s: DashboardSnapshot) -> ListeningPeriod? {
+        if let period = store.period { return period }
+        guard s.range != .allTime else { return nil }
+        let start = CivilDate.fromDayNumber(s.windowStartDayNumber)
+        let end = CivilDate.fromDayNumber(s.endDayNumber)
+        let tomorrow = CivilDate.fromDayNumber(s.endDayNumber + 1)
+        let endsAtCutoff = s.endDayNumber == store.endDayNumber
+        if start.year == end.year && start.month == end.month && start.day == 1
+            && (endsAtCutoff || tomorrow.day == 1) {
+            return ListeningPeriod.month(year: start.year, month: start.month, in: store)
+        }
+        if start.year == end.year && start.month == 1 && start.day == 1
+            && (endsAtCutoff || (end.month == 12 && end.day == 31)) {
+            return ListeningPeriod.year(start.year, in: store)
+        }
+        return nil
+    }
+
+    func currentHomeSongScope(for s: DashboardSnapshot, effectivePeriod: ListeningPeriod? = nil) -> HomeSongScope? {
+        guard s.selectedArtist == nil && !s.selectedArtistIsUnknown else {
             return nil
         }
-        if let period = store.period {
+        if let period = effectivePeriod ?? effectiveHomePeriod(for: s) {
             switch period.kind {
             case .year: return .year(period.startYear)
             case .month: return .month(period.startYear, period.startMonth)
             case .era: return nil
             }
         }
+        guard s.range == .allTime else { return nil }
         return .all
     }
 
