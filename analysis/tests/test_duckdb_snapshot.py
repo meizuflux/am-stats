@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Focused synthetic tests for the private versioned DuckDB snapshot."""
+
+from __future__ import annotations
+
+import contextlib
+import csv
+import io
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from amstats.reports import dashboard  # noqa: E402
+from amstats.storage import duckdb_snapshot, export_cache  # noqa: E402
+from tests import test_reconcile  # noqa: E402
+from amstats.identity import reconcile  # noqa: E402
+
+try:
+    import duckdb
+except ImportError:  # pragma: no cover - dependency is declared in pyproject
+    duckdb = None
+
+
+def write_zip(path: Path, payload: object) -> None:
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(path.name[: -len(".zip")], json.dumps(payload))
+
+
+def write_daily(path: Path, rows: list[dict[str, str]]) -> None:
+    fields = [
+        "Track Identifier", "Media type", "Date Played", "Play Count",
+        "Skip Count", "Track Description",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def build_month_boundary_export(root: Path, *, daily: bool = True) -> Path:
+    activity = root / "export" / "Apple Music Activity"
+    activity.mkdir(parents=True)
+    write_zip(
+        activity / dashboard.library.TRACKS_ZIP,
+        [
+            {
+                "Title": "Alpha Song",
+                "Album": "Album One",
+                "Artist": "Artist A",
+                "Genre": "Rock",
+                "Playlist Only Track": False,
+                "Track Play Count": 0,
+            },
+            {
+                "Title": " alpha   song ",
+                "Album": "album one",
+                "Artist": "artist a",
+                "Genre": "rock",
+                "Playlist Only Track": False,
+                "Track Play Count": 0,
+            },
+        ],
+    )
+    write_zip(activity / dashboard.library.PLAYLISTS_ZIP, [])
+    fields = [
+        "Event Type", "Media Type", "Event Start Timestamp",
+        "UTC Offset In Seconds", "Play Duration Milliseconds",
+        "Media Duration In Milliseconds", "Song Name", "Album Name", "Item Type",
+    ]
+    rows = [
+        # 2024-02-01 03:00 UTC with -04:00 => local 2024-01-31 23:00.
+        {
+            "Event Type": "PLAY_END", "Media Type": "AUDIO",
+            "Event Start Timestamp": "2024-02-01T03:00:00Z",
+            "UTC Offset In Seconds": "-14400",
+            "Play Duration Milliseconds": "60000",
+            "Media Duration In Milliseconds": "180000",
+            "Song Name": "Alpha Song", "Album Name": "Album One",
+            "Item Type": "ITUNES_STORE_CONTENT",
+        },
+        # 2024-01-31 23:30 UTC with +01:00 => local 2024-02-01 00:30.
+        {
+            "Event Type": "PLAY_END", "Media Type": "AUDIO",
+            "Event Start Timestamp": "2024-01-31T23:30:00Z",
+            "UTC Offset In Seconds": "3600",
+            "Play Duration Milliseconds": "30000",
+            "Media Duration In Milliseconds": "180000",
+            "Song Name": " alpha   song ", "Album Name": " ALBUM ONE ",
+            "Item Type": "ITUNES_STORE_CONTENT",
+        },
+        # Local 2024-02-01 12:00, unresolved metadata remains unassigned.
+        {
+            "Event Type": "PLAY_END", "Media Type": "AUDIO",
+            "Event Start Timestamp": "2024-02-01T12:00:00Z",
+            "UTC Offset In Seconds": "0",
+            "Play Duration Milliseconds": "20000",
+            "Media Duration In Milliseconds": "100000",
+            "Song Name": "Unknown Song", "Album Name": "Unknown Album",
+            "Item Type": "STREAM",
+        },
+        # Excluded malformed duration must not enter the database.
+        {
+            "Event Type": "PLAY_END", "Media Type": "AUDIO",
+            "Event Start Timestamp": "2024-02-01T12:00:00Z",
+            "UTC Offset In Seconds": "0",
+            "Play Duration Milliseconds": "0",
+            "Media Duration In Milliseconds": "100000",
+            "Song Name": "Alpha Song", "Album Name": "Album One",
+            "Item Type": "STREAM",
+        },
+    ]
+    with (activity / dashboard.library.PLAY_ACTIVITY_CSV).open(
+        "w", encoding="utf-8", newline=""
+    ) as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    daily_path = activity / dashboard.library.DAILY_TRACKS_CSV
+    if daily:
+        write_daily(
+            daily_path,
+            [
+                {"Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240131", "Play Count": "2", "Skip Count": "1", "Track Description": "Artist A - Alpha Song"},
+                {"Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240131", "Play Count": "1", "Skip Count": "0", "Track Description": "ARTIST A - ALPHA SONG"},
+                {"Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240201", "Play Count": "3", "Skip Count": "0", "Track Description": "Artist A - Alpha Song"},
+                {"Track Identifier": "t2", "Media type": "AUDIO", "Date Played": "20240201", "Play Count": "4", "Skip Count": "0", "Track Description": "Artist B - Beta Song"},
+                {"Track Identifier": "t2b", "Media type": "AUDIO", "Date Played": "20240201", "Play Count": "9", "Skip Count": "0", "Track Description": "Artist B - Beta Song"},
+                {"Track Identifier": "t3", "Media type": "VIDEO", "Date Played": "20240201", "Play Count": "5", "Skip Count": "0", "Track Description": "Artist C - Ignored Video"},
+            ],
+        )
+    else:
+        daily_path.write_text("", encoding="utf-8")
+    return root / "export"
+
+
+@unittest.skipIf(duckdb is None, "duckdb dependency missing")
+class DuckDBSnapshotTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_polars_daily_batches_group_keys_and_exclude_ambiguity(self) -> None:
+        path = self.root / "daily.csv"
+        write_daily(
+            path,
+            [
+                {"Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240131", "Play Count": "2", "Skip Count": "1", "Track Description": "Alpha - Song One"},
+                {"Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240131", "Play Count": "3", "Skip Count": "1", "Track Description": "  alpha - song   one "},
+                {"Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240201", "Play Count": "4", "Skip Count": "0", "Track Description": "Alpha - Song One"},
+                {"Track Identifier": "t2", "Media type": "AUDIO", "Date Played": "20240201", "Play Count": "7", "Skip Count": "1", "Track Description": "Beta - Song Two"},
+                {"Track Identifier": "t3", "Media type": "AUDIO", "Date Played": "20240201", "Play Count": "9", "Skip Count": "0", "Track Description": "Beta - Song Two"},
+                {"Track Identifier": "t4", "Media type": "VIDEO", "Date Played": "20240201", "Play Count": "5", "Skip Count": "0", "Track Description": "Alpha - Song One"},
+            ],
+        )
+        records, stats, coverage = duckdb_snapshot.load_daily_tracks_records(
+            path, batch_size=1
+        )
+        self.assertTrue(stats["available"])
+        self.assertEqual(stats["rowsScanned"], 6)
+        self.assertEqual(stats["includedRows"], 5)
+        self.assertEqual(stats["invalidRows"], 0)
+        self.assertEqual(stats["ambiguousKeys"], 1)
+        self.assertEqual(stats["matchedKeys"], 2)
+        self.assertEqual(stats["through"], "2024-02-01")
+        self.assertEqual(coverage["startDate"], "2024-01-31")
+        self.assertEqual(coverage["through"], "2024-02-01")
+        self.assertEqual(
+            [
+                (r["local_date"], r["artist_key"], r["song_key"], r["plays"], r["skips"])
+                for r in records
+            ],
+            [
+                ("2024-01-31", "alpha", "song one", 5, 2),
+                ("2024-02-01", "alpha", "song one", 4, 0),
+            ],
+        )
+        counts, legacy_stats = dashboard.load_daily_tracks_day_counts(path)
+        self.assertEqual(
+            counts,
+            {
+                ("2024-01-31", "song one", "alpha"): {"plays": 5, "skips": 2},
+                ("2024-02-01", "song one", "alpha"): {"plays": 4, "skips": 0},
+            },
+        )
+        self.assertEqual(legacy_stats["matchedKeys"], 2)
+        self.assertEqual(legacy_stats["ambiguousKeys"], 1)
+
+    def test_cli_database_month_boundaries_counts_cache_and_privacy(self) -> None:
+        export = build_month_boundary_export(self.root)
+        out = self.root / "out"
+        cache = self.root / "cache"
+        args = [
+            "--input", str(export),
+            "--output", str(out / "dashboard.json"),
+            "--days-output", str(out / "days.json"),
+            "--duckdb-output", str(out / "listening.duckdb"),
+        ]
+        with mock.patch.dict(os.environ, {export_cache.ENV_CACHE: str(cache)}):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dashboard.main(args), 0)
+            self.assertEqual(
+                sorted(path.name for path in out.iterdir()),
+                ["dashboard-report.json", "dashboard.json", "days.json", "listening.duckdb"],
+            )
+            db_path = out / "listening.duckdb"
+            self.assertEqual(stat.S_IMODE(db_path.stat().st_mode), 0o600)
+            raw = db_path.read_bytes()
+            con = duckdb.connect(str(db_path), read_only=True)
+            try:
+                metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+                self.assertEqual(metadata["schema_version"], "1")
+                self.assertEqual(metadata["activity_start_date"], "2024-01-31")
+                self.assertEqual(metadata["activity_end_date"], "2024-02-01")
+                self.assertEqual(metadata["activity_event_count"], "3")
+                self.assertEqual(metadata["activity_total_ms"], "110000")
+                self.assertEqual(metadata["daily_tracks_available"], "1")
+                self.assertEqual(metadata["daily_tracks_start_date"], "2024-01-31")
+                self.assertEqual(metadata["daily_tracks_through_date"], "2024-02-01")
+                activity = con.execute(
+                    "SELECT local_date, local_hour, artist_key, song_key, duration_ms "
+                    "FROM activity_duration ORDER BY local_date, local_hour, song_key"
+                ).fetchall()
+                self.assertEqual(
+                    activity,
+                    [
+                        ("2024-01-31", 23, "artist a", "alpha song", 60000),
+                        ("2024-02-01", 0, "artist a", "alpha song", 30000),
+                        ("2024-02-01", 12, None, "unknown song", 20000),
+                    ],
+                )
+                plays = con.execute(
+                    "SELECT local_date, artist_key, song_key, plays, skips "
+                    "FROM daily_song_plays ORDER BY local_date, artist_key, song_key"
+                ).fetchall()
+                self.assertEqual(
+                    plays,
+                    [
+                        ("2024-01-31", "artist a", "alpha song", 3, 1),
+                        ("2024-02-01", "artist a", "alpha song", 3, 0),
+                    ],
+                )
+            finally:
+                con.close()
+            dashboard_payload = json.loads((out / "dashboard.json").read_text())
+            self.assertEqual(
+                metadata["activity_total_ms"],
+                str(sum(row["milliseconds"] for row in dashboard_payload["rows"])),
+            )
+
+            # A warm export-cache hit must restore the DuckDB bytes too.
+            db_path.unlink()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dashboard.main(args), 0)
+            self.assertEqual(db_path.read_bytes(), raw)
+
+        # A second fresh run with missing Daily Tracks keeps coverage honest.
+        export_missing = build_month_boundary_export(self.root / "no-daily", daily=False)
+        out_missing = self.root / "out-missing"
+        with mock.patch.dict(os.environ, {export_cache.ENV_CACHE: "off"}):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    dashboard.main(
+                        [
+                            "--input", str(export_missing),
+                            "--output", str(out_missing / "dashboard.json"),
+                            "--duckdb-output", str(out_missing / "listening.duckdb"),
+                        ]
+                    ),
+                    0,
+                )
+        con = duckdb.connect(str(out_missing / "listening.duckdb"), read_only=True)
+        try:
+            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+            self.assertEqual(metadata["daily_tracks_available"], "0")
+            self.assertEqual(metadata["daily_tracks_start_date"], "")
+            self.assertEqual(metadata["daily_tracks_through_date"], "")
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM daily_song_plays").fetchone()[0], 0)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM activity_duration").fetchone()[0], 3)
+        finally:
+            con.close()
+
+    def test_reconcile_snapshot_adds_default_database_with_final_attribution(self) -> None:
+        fixture = test_reconcile.build_fixture(self.root / "input")
+        snapshot = self.root / "snapshot"
+        report = self.root / "reconciliation.json"
+        with test_reconcile.FakeModules().patch():
+            result = reconcile.run_reconciliation(
+                fixture,
+                report,
+                dashboard_output_path=snapshot / "dashboard.json",
+            )
+        db_path = snapshot / "listening.duckdb"
+        self.assertEqual(result["duckdbOutputPath"], db_path)
+        self.assertTrue(db_path.is_file())
+        con = duckdb.connect(str(db_path), read_only=True)
+        try:
+            total = con.execute("SELECT SUM(duration_ms) FROM activity_duration").fetchone()[0]
+            self.assertEqual(total, 105000)
+            recovered = con.execute(
+                "SELECT artist_name, duration_ms FROM activity_duration "
+                "WHERE song_title = 'Missing Both'"
+            ).fetchone()
+            self.assertEqual(recovered, ("Recovered Artist", 15000))
+            meta = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+            self.assertEqual(meta["schema_version"], "1")
+            self.assertEqual(meta["daily_tracks_available"], "0")
+        finally:
+            con.close()
+
+    def test_database_closes_before_atomic_publication_and_aborts_cleanly(self) -> None:
+        destination = self.root / "db" / "listening.duckdb"
+        builder = duckdb_snapshot.SnapshotDatabase(destination)
+        builder.add_event(
+            {
+                "date": "2024-02-01",
+                "local_hour": 0,
+                "title": "Song",
+                "artist": "Artist",
+                "duration_ms": 1000,
+            }
+        )
+        builder.close()
+        self.assertFalse(destination.exists())
+        self.assertNotIn(destination.name, [p.name for p in destination.parent.iterdir()])
+        with self.assertRaises(RuntimeError):
+            builder.add_event({})
+        builder.publish()
+        self.assertTrue(destination.is_file())
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
+        self.assertEqual(
+            [p.name for p in destination.parent.iterdir()], ["listening.duckdb"]
+        )
+
+        aborted = duckdb_snapshot.SnapshotDatabase(self.root / "aborted" / "listening.duckdb")
+        aborted.add_event(
+            {
+                "date": "2024-02-02",
+                "local_hour": 1,
+                "title": "Song",
+                "artist": "Artist",
+                "duration_ms": 2000,
+            }
+        )
+        aborted.close()
+        aborted.abort()
+        self.assertEqual(list(aborted.destination.parent.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

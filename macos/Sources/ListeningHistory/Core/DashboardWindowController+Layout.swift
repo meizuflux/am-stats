@@ -258,6 +258,7 @@ extension DashboardWindowController {
             homeRankings,
             breakdownSection,
             homeRhythm,
+            homeDatabase,
             topographySection
         ])
         mainStack.orientation = .vertical
@@ -306,6 +307,7 @@ extension DashboardWindowController {
             yearCalendarView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             sectionDivider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeRhythm.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            homeDatabase.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeRankings.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             breakdownSection.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             topographySection.widthAnchor.constraint(equalTo: mainStack.widthAnchor)

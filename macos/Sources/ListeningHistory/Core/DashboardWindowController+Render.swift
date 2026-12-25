@@ -205,6 +205,16 @@ extension DashboardWindowController {
             scope = nil
         }
         homeRhythm.update(s, period: store.period)
+        let databaseStart = CivilDate.fromDayNumber(s.windowStartDayNumber).isoString
+        let databaseEnd = CivilDate.fromDayNumber(s.endDayNumber).isoString
+        homeDatabase.configure(
+            sourcePath: store.sourcePath,
+            query: ListeningQuery(
+                startDate: databaseStart,
+                endDate: databaseEnd,
+                artist: s.selectedArtistIsUnknown ? nil : s.selectedArtist
+            )
+        )
         homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers)
         breakdownSection.isHidden = scope != nil && !homeRankings.showsBreakdown
 

@@ -162,6 +162,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var periodNavigation = PeriodNavigationState()
     let homeRhythm = HomeRhythmView(frame: .zero)
     let homeRankings = HomeRankings(frame: .zero)
+    let homeDatabase = HomeListeningDatabaseView(frame: .zero)
     private(set) lazy var breakdownSection = makeBreakdownSection()
     let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()

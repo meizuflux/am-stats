@@ -70,7 +70,7 @@ final class DiscoveryConnectionView: FlippedView {
             guard let first = group.first else { continue }
             let name = DiscoveryPresentation.artistText(first.track.artist)
             let artistView: NSView
-            if let route = MusicRoute.artistLink(first.track.artist), onOpenArtist != nil {
+            if MusicRoute.artistLink(first.track.artist) != nil, onOpenArtist != nil {
                 let artistButton = NSButton(title: name, target: self, action: #selector(openArtist(_:)))
                 artistButton.identifier = .init(name)
                 artistButton.isBordered = false
@@ -79,7 +79,7 @@ final class DiscoveryConnectionView: FlippedView {
                 artistButton.contentTintColor = InsightPalette.graphite
                 artistButton.lineBreakMode = .byTruncatingTail
                 artistButton.focusRingType = .exterior
-                artistButton.toolTip = "Open artist page for \(route.accessibilityTitle)"
+                artistButton.toolTip = "Open artist page for \(name)"
                 artistButton.setAccessibilityLabel("Open artist page for \(name)")
                 artistView = artistButton
             } else {
