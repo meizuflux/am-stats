@@ -2,7 +2,42 @@ import Foundation
 
 /// Pure, unit-testable builder for Home KPI row metrics, period-over-period
 /// comparisons, and display-level genre alias normalization.
+struct HomeSongScopeStats: Sendable, Equatable {
+    var plays: Int
+    var uniqueSongs: Int
+}
+
 enum HomeMetricsBuilder {
+    /// Precomputes O(1) plays and unique-song counts for All Time, every year, and every month.
+    static func buildSongScopeIndex(from archive: SongsArchive) -> [HomeSongScope: HomeSongScopeStats] {
+        var index: [HomeSongScope: HomeSongScopeStats] = [:]
+        var allPlays = 0
+        var allUnique = 0
+        for song in archive.songs {
+            if song.totalPlays > 0 { allUnique += 1 }
+            allPlays = SafeMath.saturatingAdd(allPlays, song.totalPlays)
+            var seenYears = Set<Int>()
+            for m in song.months where m.plays > 0 {
+                let parts = m.month.split(separator: "-")
+                guard parts.count == 2, let y = Int(parts[0]), let mo = Int(parts[1]) else { continue }
+                let monthKey = HomeSongScope.month(y, mo)
+                var ms = index[monthKey] ?? HomeSongScopeStats(plays: 0, uniqueSongs: 0)
+                ms.plays = SafeMath.saturatingAdd(ms.plays, m.plays)
+                ms.uniqueSongs += 1
+                index[monthKey] = ms
+
+                let yearKey = HomeSongScope.year(y)
+                var ys = index[yearKey] ?? HomeSongScopeStats(plays: 0, uniqueSongs: 0)
+                ys.plays = SafeMath.saturatingAdd(ys.plays, m.plays)
+                if seenYears.insert(y).inserted {
+                    ys.uniqueSongs += 1
+                }
+                index[yearKey] = ys
+            }
+        }
+        index[.all] = HomeSongScopeStats(plays: allPlays, uniqueSongs: allUnique)
+        return index
+    }
     /// Merges equivalent genre display labels (e.g. "Hip-Hop" and "Hip-Hop/Rap")
     /// without altering the underlying export totals.
     static func normalizedGenreBreakdown(_ raw: [GenreStat], totalMilliseconds: Int64) -> [GenreStat] {
@@ -109,7 +144,8 @@ enum HomeMetricsBuilder {
         effectivePeriod: ListeningPeriod?,
         scope: HomeSongScope?,
         statsArchive: StatisticsArchive?,
-        songsArchive: SongsArchive?
+        songsArchive: SongsArchive?,
+        songScopeIndex: [HomeSongScope: HomeSongScopeStats]? = nil
     ) -> HomeMetricsData {
         let listeningValue = formatGroupedDuration(milliseconds: s.totalMilliseconds)
         let dailyAvg = formatGroupedDuration(milliseconds: Int64(s.dailyAverageMilliseconds.rounded()))
@@ -122,6 +158,7 @@ enum HomeMetricsBuilder {
         var songsDelta: HomeMetricDelta?
         var priorKey: String?
         var priorDisplayLabel: String?
+        var priorSuffix: String = ""
         var periodEndDayNumber: Int?
         var periodFullEndDayNumber: Int?
 
@@ -153,6 +190,7 @@ enum HomeMetricsBuilder {
                         let prevEntries = store.entries(inDays: prevStart...prevEnd)
                         let prevMs = prevEntries.reduce(Int64(0)) { SafeMath.saturatingAdd($0, $1.milliseconds) }
                         let suffix = isPartialMonth ? "vs \(shortLabel) 1–\(compareEndDay)" : "vs \(shortLabel)"
+                        priorSuffix = suffix
                         listeningDelta = makeDelta(current: Double(s.totalMilliseconds), prior: Double(prevMs), suffix: suffix)
                         if listeningDelta != nil, let label = priorDisplayLabel {
                             listeningHelp += " Prior period: \(label) (\(formatGroupedDuration(milliseconds: prevMs)))."
@@ -161,7 +199,7 @@ enum HomeMetricsBuilder {
                         for entry in prevEntries where !store.artistIsUnknown[entry.artistIndex] && entry.milliseconds > 0 {
                             prevArtistSet.insert(entry.artistIndex)
                         }
-                        artistsDelta = makeDelta(current: Double(s.uniqueArtistsCount), prior: Double(prevArtistSet.count))
+                        artistsDelta = makeDelta(current: Double(s.uniqueArtistsCount), prior: Double(prevArtistSet.count), suffix: suffix)
                     }
 
                 case .year:
@@ -183,6 +221,7 @@ enum HomeMetricsBuilder {
                         let prevEntries = store.entries(inDays: prevYearStart...prevEnd)
                         let prevMs = prevEntries.reduce(Int64(0)) { SafeMath.saturatingAdd($0, $1.milliseconds) }
                         let suffix = isPartialYear ? "vs \(py) YTD" : "vs \(py)"
+                        priorSuffix = suffix
                         listeningDelta = makeDelta(current: Double(s.totalMilliseconds), prior: Double(prevMs), suffix: suffix)
                         if listeningDelta != nil, let label = priorDisplayLabel {
                             listeningHelp += " Prior period: \(label) (\(formatGroupedDuration(milliseconds: prevMs)))."
@@ -191,7 +230,7 @@ enum HomeMetricsBuilder {
                         for entry in prevEntries where !store.artistIsUnknown[entry.artistIndex] && entry.milliseconds > 0 {
                             prevArtistSet.insert(entry.artistIndex)
                         }
-                        artistsDelta = makeDelta(current: Double(s.uniqueArtistsCount), prior: Double(prevArtistSet.count))
+                        artistsDelta = makeDelta(current: Double(s.uniqueArtistsCount), prior: Double(prevArtistSet.count), suffix: suffix)
                     }
 
                 case .era:
@@ -220,6 +259,7 @@ enum HomeMetricsBuilder {
                        let comp = window.comparison,
                        !comp.hasZeroDenominator,
                        !comp.currentIsPartial {
+                        priorSuffix = "vs prior \(length)d"
                         listeningDelta = makeDelta(
                             current: Double(comp.currentMilliseconds),
                             prior: Double(comp.priorMilliseconds),
@@ -227,7 +267,8 @@ enum HomeMetricsBuilder {
                         )
                         artistsDelta = makeDelta(
                             current: Double(s.uniqueArtistsCount),
-                            prior: Double(priorArtistSet.count)
+                            prior: Double(priorArtistSet.count),
+                            suffix: "vs prior \(length)d"
                         )
                     }
                 }
@@ -253,6 +294,23 @@ enum HomeMetricsBuilder {
             var resolvedPlaysCount: Int?
             var resolvedPlaysThrough: String?
             var resolvedPlaysDays: Int?
+            let priorScopeKey: HomeSongScope? = {
+                switch scope {
+                case .all: return nil
+                case .year(let y): return .year(y - 1)
+                case .month(let y, let m): return m == 1 ? .year(y - 1) : .month(y, m - 1)
+                }
+            }()
+            let resolvedPriorScope: HomeSongScope? = {
+                guard let priorKey else { return nil }
+                if priorKey.count == 4, let y = Int(priorKey) { return .year(y) }
+                let parts = priorKey.split(separator: "-")
+                if parts.count == 2, let y = Int(parts[0]), let m = Int(parts[1]) { return .month(y, m) }
+                return priorScopeKey
+            }()
+            let cachedScopeStats = songScopeIndex?[scope]
+            let cachedPriorStats = resolvedPriorScope.flatMap { songScopeIndex?[$0] }
+
             if let statsPeriod = statsArchive?.periods.first(where: { $0.key == statsKey }) {
                 resolvedPlaysCount = statsPeriod.plays
                 resolvedPlaysThrough = statsArchive?.through
@@ -266,12 +324,17 @@ enum HomeMetricsBuilder {
                 let throughNote = (resolvedPlaysThrough.map { $0 < s.endDateISO ? " (through \(CivilDate.parseISO($0)?.monthDayYear ?? $0))" : "" }) ?? ""
                 playsHelp = "Total plays from Daily Tracks for \(statsKey == "all" ? "All Time" : statsKey)\(throughNote). Click to open Statistics."
             } else if let archive = songsArchive {
-                let prefix = scope.prefix
-                let totalPlays = archive.songs.reduce(0) { sum, song in
-                    let count = prefix.isEmpty ? song.totalPlays : song.months.reduce(0) {
-                        $0 + ($1.month.hasPrefix(prefix) ? $1.plays : 0)
+                let totalPlays: Int
+                if let cached = cachedScopeStats {
+                    totalPlays = cached.plays
+                } else {
+                    let prefix = scope.prefix
+                    totalPlays = archive.songs.reduce(0) { sum, song in
+                        let count = prefix.isEmpty ? song.totalPlays : song.months.reduce(0) {
+                            $0 + ($1.month.hasPrefix(prefix) ? $1.plays : 0)
+                        }
+                        return sum + count
                     }
-                    return sum + count
                 }
                 resolvedPlaysCount = totalPlays
                 resolvedPlaysThrough = archive.through
@@ -310,7 +373,9 @@ enum HomeMetricsBuilder {
                     let priorPlays: Int?
                     if let prevStats = statsArchive?.periods.first(where: { $0.key == priorKey }) {
                         priorPlays = prevStats.plays
-                    } else if let archive = songsArchive {
+                    } else if let cached = cachedPriorStats, cached.plays > 0 {
+                        priorPlays = cached.plays
+                    } else if let archive = songsArchive, songScopeIndex == nil {
                         let sum = archive.songs.reduce(0) { total, song in
                             total + song.months.reduce(0) { $0 + ($1.month.hasPrefix(priorKey) ? $1.plays : 0) }
                         }
@@ -319,7 +384,7 @@ enum HomeMetricsBuilder {
                         priorPlays = nil
                     }
                     if let priorPlays {
-                        playsDelta = makeDelta(current: Double(count), prior: Double(priorPlays))
+                        playsDelta = makeDelta(current: Double(count), prior: Double(priorPlays), suffix: priorSuffix)
                         if let priorDisplayLabel, playsDelta != nil {
                             playsHelp += " Compared to \(priorDisplayLabel) (\(FormatSupport.groupedInteger(priorPlays)))."
                         }
@@ -330,19 +395,25 @@ enum HomeMetricsBuilder {
             }
 
             if let archive = songsArchive {
-                let prefix = scope.prefix
-                let uniqueCount = archive.songs.reduce(0) { sum, song in
-                    let played = prefix.isEmpty ? song.totalPlays > 0 : song.months.contains {
-                        $0.month.hasPrefix(prefix) && $0.plays > 0
+                let uniqueCount: Int
+                if let cached = cachedScopeStats {
+                    uniqueCount = cached.uniqueSongs
+                } else {
+                    let prefix = scope.prefix
+                    uniqueCount = archive.songs.reduce(0) { sum, song in
+                        let played = prefix.isEmpty ? song.totalPlays > 0 : song.months.contains {
+                            $0.month.hasPrefix(prefix) && $0.plays > 0
+                        }
+                        return sum + (played ? 1 : 0)
                     }
-                    return sum + (played ? 1 : 0)
                 }
                 songsValue = FormatSupport.groupedInteger(uniqueCount)
                 songsAvailable = true
                 let throughNote = archive.through < s.endDateISO
                     ? " (through \(CivilDate.parseISO(archive.through)?.monthDayYear ?? archive.through))"
                     : ""
-                songsHelp = "Unique songs played in this period from Daily Tracks\(throughNote). Click to browse Songs."
+                let scopeNote = scope == .all ? "" : " (opens All-Time catalog)"
+                songsHelp = "Unique songs played in this period from Daily Tracks\(throughNote). Click to browse Songs\(scopeNote)."
                 if uniqueCount > 0, let plays = resolvedPlaysCount {
                     songsFootnote = formatRate(Double(plays) / Double(uniqueCount), unit: "plays / song")
                 } else {
@@ -355,12 +426,19 @@ enum HomeMetricsBuilder {
                     return (periodEndDayNumber ?? 0) >= fullEnd && through.dayNumber >= fullEnd
                 }()
                 if songsArchiveComplete, let priorKey {
-                    let priorUnique = archive.songs.reduce(0) { sum, song in
-                        let played = song.months.contains { $0.month.hasPrefix(priorKey) && $0.plays > 0 }
-                        return sum + (played ? 1 : 0)
+                    let priorUnique: Int
+                    if let cached = cachedPriorStats {
+                        priorUnique = cached.uniqueSongs
+                    } else if songScopeIndex == nil {
+                        priorUnique = archive.songs.reduce(0) { sum, song in
+                            let played = song.months.contains { $0.month.hasPrefix(priorKey) && $0.plays > 0 }
+                            return sum + (played ? 1 : 0)
+                        }
+                    } else {
+                        priorUnique = 0
                     }
                     if priorUnique > 0 {
-                        songsDelta = makeDelta(current: Double(uniqueCount), prior: Double(priorUnique))
+                        songsDelta = makeDelta(current: Double(uniqueCount), prior: Double(priorUnique), suffix: priorSuffix)
                         if let priorDisplayLabel, songsDelta != nil {
                             songsHelp += " Compared to \(priorDisplayLabel) (\(FormatSupport.groupedInteger(priorUnique)))."
                         }
@@ -391,7 +469,8 @@ enum HomeMetricsBuilder {
             }
             return "\(FormatSupport.groupedInteger(s.windowGenreCount)) \(s.windowGenreCount == 1 ? "genre" : "genres")"
         }()
-        var artistsHelp = "Unique credited artists in this period. Click to browse Artists."
+        let artistScopeNote = (effectivePeriod != nil || s.range != .allTime) ? " (opens All-Time catalog)" : ""
+        var artistsHelp = "Unique credited artists in this period. Click to browse Artists\(artistScopeNote)."
         if let priorDisplayLabel, artistsDelta != nil {
             artistsHelp += " Compared to \(priorDisplayLabel)."
         }

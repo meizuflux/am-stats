@@ -120,7 +120,7 @@ final class DashboardWindow: NSWindow {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers == "f",
            let nav = sidebarNavigation,
-           nav.currentSection.isDashboard, !nav.artist.isHidden {
+           nav.currentSection.isDashboard, !nav.artist.isHiddenOrHasHiddenAncestor {
             nav.artist.selectText(nil)
             return true
         }
@@ -166,6 +166,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// sections (Insights, Replay, Statistics, Discovery) and period contexts
     /// (Years / Listening eras). Only an explicit Reset / ⌘0 clears them.
     var periodNavigation = PeriodNavigationState()
+    let homeHeaderView = HomeHeaderView()
     let homeMetricsRow = HomeMetricsRow(frame: .zero)
     let homeChartsPair = HomeChartsPairView(frame: .zero)
     let homeRhythm = HomeRhythmView(frame: .zero)
@@ -176,8 +177,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let barChartView = MetalBarChartView()
     let donutChartView = MetalDonutChartView()
     var homeSongsArchive: SongsArchive?
+    var homeSongScopeIndex: [HomeSongScope: HomeSongScopeStats] = [:]
     var homeStatsArchive: StatisticsArchive?
     var hasTopographyData = false
+    var calendarNeedsRefresh = false
     var utilityBarHeightConstraint: NSLayoutConstraint?
     var homeOnlyViews: [NSView] = []
     var calendarOnlyViews: [NSView] = []
@@ -261,9 +264,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private(set) var customRangeController: CustomRangePopoverController?
 
     /// Reset is available whenever the range, artist filter, period, or day
-    /// selection differs from the default Overview state.
+    /// selection differs from the active section's default state.
     var isResetAvailable: Bool {
-        !store.isDefaultState || selectedDayISO != nil || barChartView.selectedIndex != nil
+        if currentSection == .overview {
+            let atDefaultPeriod: Bool
+            if let homeYear {
+                atDefaultPeriod = store.period == homeYear
+            } else {
+                atDefaultPeriod = store.period == nil && store.selectedRange == .allTime
+            }
+            return !atDefaultPeriod
+                || store.selectedArtistIndex != nil
+                || store.snapshot.selectedArtistIsUnknown
+                || selectedDayISO != nil
+                || barChartView.selectedIndex != nil
+        }
+        return !store.isDefaultState || selectedDayISO != nil || barChartView.selectedIndex != nil
     }
 
     var isCustomRangeEditorPresented: Bool {
@@ -780,6 +796,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         periodNavigation.clearDrill()
         homeYear = year
         showingHomeYear = true
+        if !currentSection.isDashboard {
+            navigation.select(.overview)
+        }
         store.selectPeriod(year)
         render(store.snapshot)
         saveSessionState()
@@ -915,10 +934,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let wasOverview = currentSection == .overview
         let hadDay = selectedDayISO != nil || barChartView.selectedIndex != nil
         selectedDayISO = nil
-        showingHomeYear = false
         let hadDrill = periodNavigation.reset()
         barChartView.setSelectedIndex(nil, notify: false)
-        let storeChanged = store.reset()
+        let storeChanged: Bool
+        if let homeYear {
+            let hadFilter = store.clearArtistFilter()
+            let hadPeriod = store.period != homeYear
+            showingHomeYear = true
+            store.selectPeriod(homeYear)
+            storeChanged = hadFilter || hadPeriod
+        } else {
+            let hadFilter = store.clearArtistFilter()
+            let hadRange = store.period != nil || store.selectedRange != .allTime
+            showingHomeYear = false
+            store.setRange(.allTime)
+            storeChanged = hadFilter || hadRange
+        }
         if !wasOverview {
             navigation.select(.overview)
         }
@@ -1498,34 +1529,75 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func presentTopBarFilterMenu(from anchor: NSButton) {
-        let menu = NSMenu(title: "Controls")
-        for range in [TimeRange.days7, .days30, .days90, .allTime] {
-            let item = NSMenuItem(title: range == .allTime ? "All Time" : "Last \(range.label)", action: #selector(chooseDateRange(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = range.rawValue
-            item.state = (store.period == nil && store.selectedRange == range) ? .on : .off
-            menu.addItem(item)
+        let menu = NSMenu(title: "View & Filters")
+
+        // Filter by Artist submenu (top 20 artists in current snapshot + active selection)
+        let artistSubmenu = NSMenu(title: "Filter by Artist")
+        let allArtists = NSMenuItem(title: "All Artists", action: #selector(clearArtistAction(_:)), keyEquivalent: "")
+        allArtists.target = self
+        allArtists.state = (store.selectedArtistIndex == nil && !store.snapshot.selectedArtistIsUnknown) ? .on : .off
+        artistSubmenu.addItem(allArtists)
+        let snapshotArtists = store.snapshot.rankedArtists.filter { !$0.isUnknown }
+        var shownIndices = Set<Int>()
+        if !snapshotArtists.isEmpty {
+            artistSubmenu.addItem(.separator())
+            for artist in snapshotArtists.prefix(20) {
+                let item = NSMenuItem(title: artist.name, action: #selector(chooseTopBarArtist(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = artist.index
+                item.state = store.selectedArtistIndex == artist.index ? .on : .off
+                artistSubmenu.addItem(item)
+                shownIndices.insert(artist.index)
+            }
         }
-        let custom = NSMenuItem(title: "Custom Days…", action: #selector(chooseDateRange(_:)), keyEquivalent: "")
-        custom.target = self
-        custom.tag = TimeRange.custom.rawValue
-        menu.addItem(custom)
-        menu.addItem(.separator())
-        if store.selectedArtistIndex != nil {
+        if let selected = store.selectedArtistIndex, !shownIndices.contains(selected),
+           store.artistNames.indices.contains(selected) {
+            artistSubmenu.addItem(.separator())
+            let item = NSMenuItem(title: store.artistNames[selected], action: #selector(chooseTopBarArtist(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = selected
+            item.state = .on
+            artistSubmenu.addItem(item)
+        }
+        let artistMenuItem = NSMenuItem(title: "Filter by Artist", action: nil, keyEquivalent: "")
+        artistMenuItem.submenu = artistSubmenu
+        menu.addItem(artistMenuItem)
+
+        if store.selectedArtistIndex != nil || store.snapshot.selectedArtistIsUnknown {
             let clear = NSMenuItem(title: "Clear Artist Filter", action: #selector(clearArtistAction(_:)), keyEquivalent: "")
             clear.target = self
             menu.addItem(clear)
         }
+
+        menu.addItem(.separator())
+        let trimItem = NSMenuItem(title: "Trim Empty Leading Years", action: #selector(toggleTrimLeadingYearsAction), keyEquivalent: "")
+        trimItem.target = self
+        trimItem.state = homeChartsPair.trimLeadingSparse ? .on : .off
+        menu.addItem(trimItem)
+
         let reset = NSMenuItem(title: "Reset View", action: #selector(resetAction(_:)), keyEquivalent: "")
         reset.target = self
         reset.isEnabled = isResetAvailable
         menu.addItem(reset)
+
         menu.addItem(.separator())
         let sidebarTitle = navigation.isSidebarCollapsed ? "Show Sidebar" : "Hide Sidebar"
         let toggle = NSMenuItem(title: sidebarTitle, action: #selector(toggleSidebarMenuAction), keyEquivalent: "")
         toggle.target = self
         menu.addItem(toggle)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+    }
+
+    @objc private func chooseTopBarArtist(_ item: NSMenuItem) {
+        let index = item.tag
+        if currentSection != .overview && currentSection != .years {
+            navigation.select(.overview)
+        }
+        toggleArtist(index: index)
+    }
+
+    @objc private func toggleTrimLeadingYearsAction() {
+        homeChartsPair.toggleTrimLeadingSparse()
     }
 
     @objc private func toggleSidebarMenuAction() {

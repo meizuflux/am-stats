@@ -104,9 +104,11 @@ extension DashboardWindowController {
             } else {
                 songsData = nil
             }
+            let scopeIndex = songsData.map { HomeMetricsBuilder.buildSongScopeIndex(from: $0.archive) } ?? [:]
             await MainActor.run {
                 guard let self else { return }
                 self.homeSongsArchive = songsData?.archive
+                self.homeSongScopeIndex = scopeIndex
                 self.homeRankings.load(songsData?.archive)
                 self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
                 if let existingSongs = self.songsView, let songsData, existingSongs.explorer.archive == nil {
@@ -119,6 +121,11 @@ extension DashboardWindowController {
             self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
             self.sectionLoader.recordPreloadedStatistics(stats, songsData: songsData)
             self.prefetchTopArtwork(stats: stats, songsData: songsData)
+            // Warm the detail index in the background so opening the inspector sidebar is instant.
+            Task.detached(priority: .utility) { [store = self.store] in
+                guard !Task.isCancelled else { return }
+                _ = await MusicDetailIndexCache.shared.load(store: store, beside: sourcePath)
+            }
         }
     }
 
@@ -212,6 +219,10 @@ extension DashboardWindowController {
 
         switch section {
         case .overview, .years:
+            if section == .years && calendarNeedsRefresh {
+                calendarNeedsRefresh = false
+                render(store.snapshot)
+            }
             if sectionChanged { reveal(scrollView) } else { Motion.settle(scrollView) }
         case .eras:
             loadErasView()

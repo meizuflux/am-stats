@@ -8,6 +8,7 @@ final class SongListeningCalendar: NSView {
     private let months: [CivilDate]
     private var position: Int
     private let alwaysExpanded: Bool
+    private let hidesSingleMonthHeader: Bool
     var visibleMonth: CivilDate? { months.indices.contains(position) ? months[position] : nil }
 
     private let stack = NSStackView()
@@ -22,9 +23,10 @@ final class SongListeningCalendar: NSView {
         NSSize(width: NSView.noIntrinsicMetric, height: height)
     }
 
-    init(dailyTime: [String: Int64], alwaysExpanded: Bool = false) {
+    init(dailyTime: [String: Int64], alwaysExpanded: Bool = false, hidesSingleMonthHeader: Bool = false) {
         self.dailyTime = dailyTime.filter { CivilDate.parseISO($0.key) != nil }
         self.alwaysExpanded = alwaysExpanded
+        self.hidesSingleMonthHeader = hidesSingleMonthHeader
         months = Set(self.dailyTime.keys.compactMap(CivilDate.parseISO).map {
             CivilDate(year: $0.year, month: $0.month, day: 1)
         }).sorted { $0.dayNumber < $1.dayNumber }
@@ -180,12 +182,14 @@ final class SongListeningCalendar: NSView {
         next.isEnabled = position + 1 < months.count
         next.contentTintColor = next.isEnabled ? Theme.textSecondary : Theme.textTertiary.withAlphaComponent(0.35)
         monthTitle.stringValue = "\(CivilDate.monthNames[month.month - 1]) \(month.year)"
-        let navigation = NSStackView(views: [previous, monthTitle, next])
-        navigation.orientation = .horizontal
-        navigation.alignment = .centerY
-        navigation.distribution = .fill
-        monthTitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        addRow(navigation, height: 24)
+        if !(hidesSingleMonthHeader && months.count == 1) {
+            let navigation = NSStackView(views: [previous, monthTitle, next])
+            navigation.orientation = .horizontal
+            navigation.alignment = .centerY
+            navigation.distribution = .fill
+            monthTitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            addRow(navigation, height: 24)
+        }
 
         let weekdayHeaders = ["M", "T", "W", "T", "F", "S", "S"]
         let weekdays = NSStackView(views: weekdayHeaders.map { letter in
@@ -235,6 +239,7 @@ final class SongListeningCalendar: NSView {
                     button.setAccessibilityLabel("\(date.tooltipLabel), no matching data")
                 }
                 week.addArrangedSubview(button)
+                button.heightAnchor.constraint(equalTo: week.heightAnchor).isActive = true
             }
             addRow(week, height: 28)
             start += 7
@@ -260,23 +265,60 @@ final class SongListeningCalendar: NSView {
 private final class CalendarDayButton: NSButton {
     private let dayNumber: Int
     private let intensity: CGFloat?
+    private let label = NSTextField(labelWithString: "")
     var isSelectedDay = false {
-        didSet { if oldValue != isSelectedDay { needsDisplay = true } }
+        didSet {
+            if oldValue != isSelectedDay { applyStyle() }
+        }
     }
 
     init(day: Int, intensity: CGFloat?, target: AnyObject?, action: Selector?) {
         self.dayNumber = day
         self.intensity = intensity
         super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.cornerCurve = .continuous
         isBordered = false
         title = ""
         focusRingType = .exterior
-        setButtonType(.pushOnPushOff)
+        setButtonType(.momentaryChange)
         self.target = target
         self.action = action
+
+        label.stringValue = String(day)
+        label.alignment = .center
+        label.font = FontSupport.monospacedDigit(size: 11, weight: intensity != nil ? .semibold : .regular)
+        label.textColor = intensity != nil ? Theme.textPrimary : Theme.textTertiary.withAlphaComponent(0.65)
+        label.isBezeled = false
+        label.drawsBackground = false
+        label.isEditable = false
+        label.isSelectable = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+        applyStyle()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        applyStyle()
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: 28)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyStyle()
+    }
 
     override func resetCursorRects() {
         if intensity != nil && isEnabled {
@@ -284,32 +326,38 @@ private final class CalendarDayButton: NSButton {
         }
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+    private static func srgbColor(_ color: NSColor) -> NSColor {
+        color.usingColorSpace(.sRGB) ?? color
+    }
+
+    private func applyStyle() {
+        guard let layer else { return }
+        layer.cornerRadius = 6
+        layer.cornerCurve = .continuous
         if let intensity {
-            let fill = Theme.surfaceSubtle.blended(withFraction: intensity, of: Theme.raspberry) ?? Theme.raspberry
-            fill.setFill()
-            path.fill()
+            let base = Self.srgbColor(Theme.raspberryBorder)
+            let hot = Self.srgbColor(Theme.raspberry)
+            let peak = Self.srgbColor(Theme.raspberrySoft)
+            let fill: NSColor
+            if intensity < 0.72 {
+                let t = max(0, min(1, (intensity - 0.38) / 0.34))
+                fill = base.blended(withFraction: t, of: hot) ?? hot
+            } else {
+                let t = max(0, min(1, (intensity - 0.72) / 0.28))
+                fill = hot.blended(withFraction: t, of: peak) ?? hot
+            }
+            layer.backgroundColor = resolvedCGColor(fill)
             if isSelectedDay {
-                Theme.textPrimary.setStroke()
-                path.lineWidth = 1.5
-                path.stroke()
+                layer.borderColor = resolvedCGColor(Theme.textPrimary)
+                layer.borderWidth = 1.6
+            } else {
+                layer.borderColor = nil
+                layer.borderWidth = 0
             }
         } else {
-            Theme.surfaceSubtle.withAlphaComponent(0.32).setFill()
-            path.fill()
+            layer.backgroundColor = resolvedCGColor(Theme.surfaceSubtle.withAlphaComponent(0.32))
+            layer.borderColor = nil
+            layer.borderWidth = 0
         }
-
-        let label = String(dayNumber)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.monospacedDigit(size: 11, weight: intensity != nil ? .semibold : .regular),
-            .foregroundColor: intensity != nil ? Theme.textPrimary : Theme.textTertiary.withAlphaComponent(0.65)
-        ]
-        let size = (label as NSString).size(withAttributes: attrs)
-        (label as NSString).draw(
-            at: NSPoint(x: bounds.midX - size.width * 0.5, y: bounds.midY - size.height * 0.5),
-            withAttributes: attrs
-        )
     }
 }

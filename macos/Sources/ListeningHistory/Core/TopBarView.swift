@@ -205,7 +205,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         searchField.font = FontSupport.system(size: 12.5, weight: .regular)
         searchField.textColor = Theme.textPrimary
         searchField.placeholderAttributedString = NSAttributedString(
-            string: "Search listening history",
+            string: "Search songs…",
             attributes: [
                 .font: FontSupport.system(size: 12.5, weight: .regular),
                 .foregroundColor: Theme.textTertiary
@@ -214,8 +214,8 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         searchField.lineBreakMode = .byTruncatingTail
         searchField.cell?.usesSingleLineMode = true
         searchField.cell?.isScrollable = true
-        searchField.setAccessibilityLabel("Search listening history")
-        searchField.toolTip = "Search songs and artists across your history (Return to open)"
+        searchField.setAccessibilityLabel("Search songs")
+        searchField.toolTip = "Search songs (Return to open)"
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchPill.addSubview(searchIcon)
@@ -236,6 +236,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         shareButton.translatesAutoresizingMaskIntoConstraints = false
         sharePill.addSubview(shareButton)
 
+        sharePill.isHidden = true
         rightCluster.addSubview(datePill)
         rightCluster.addSubview(filterPill)
         rightCluster.addSubview(searchPill)
@@ -270,7 +271,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
             searchPill.centerYAnchor.constraint(equalTo: rightCluster.centerYAnchor),
             searchPill.heightAnchor.constraint(equalToConstant: 28),
             searchPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
-            searchPill.trailingAnchor.constraint(equalTo: sharePill.leadingAnchor, constant: -8),
+            searchPill.trailingAnchor.constraint(equalTo: rightCluster.trailingAnchor, constant: -2),
 
             searchIcon.leadingAnchor.constraint(equalTo: searchPill.leadingAnchor, constant: 9),
             searchIcon.centerYAnchor.constraint(equalTo: searchPill.centerYAnchor),

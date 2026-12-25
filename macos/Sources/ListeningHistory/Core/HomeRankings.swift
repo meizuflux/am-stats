@@ -85,6 +85,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     private let bottomDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
     private let emptySearch = NSTextField(labelWithString: "No matches in these rankings.")
     private let search = NSSearchField()
+    private let resultCount = NSTextField(labelWithString: "")
     private let back = HomeLinkButton(title: "Show highlights", target: nil, action: nil)
     private let tools = NSStackView()
     private var songItems: [HomeRankItem] = []
@@ -99,6 +100,13 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     var onExpansionChange: (() -> Void)?
     private(set) var expanded: ListKind? { didSet { onExpansionChange?() } }
     var onOpen: ((MusicRoute) -> Void)?
+    var recoveryActionTitle: String?
+    var onRecoveryAction: (() -> Void)?
+
+    func clearHover() {
+        songs.clearHover()
+        artists.clearHover()
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -139,11 +147,16 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         back.setContentHuggingPriority(.required, for: .horizontal)
         back.setContentCompressionResistancePriority(.required, for: .horizontal)
         search.delegate = self
+        resultCount.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        resultCount.textColor = Theme.textTertiary
+        resultCount.setContentHuggingPriority(.required, for: .horizontal)
+        resultCount.setContentCompressionResistancePriority(.required, for: .horizontal)
         tools.orientation = .horizontal
         tools.alignment = .centerY
         tools.spacing = 12
         tools.addArrangedSubview(back)
         tools.addArrangedSubview(search)
+        tools.addArrangedSubview(resultCount)
         tools.isHidden = true
 
         caption.font = FontSupport.system(size: 11, weight: .regular)
@@ -277,6 +290,13 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         search.stringValue = query
         search.placeholderString = kind == .songs ? "Search top songs" : "Search top artists"
         refresh()
+        layoutSubtreeIfNeeded()
+        if let scrollView = enclosingScrollView {
+            let targetY = convert(NSPoint.zero, to: scrollView.documentView).y - 12
+            let maxY = max(0, (scrollView.documentView?.bounds.height ?? 0) - scrollView.contentView.bounds.height)
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, min(maxY, targetY))))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
         window?.makeFirstResponder(search)
     }
 
@@ -319,26 +339,23 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         }()
         let isExpanded = expanded != nil
         func displayItems(_ source: [HomeRankItem]) -> [HomeRankItem] {
-            let filtered = source.filter { matches($0) }
-            guard isExpanded else { return filtered }
-            return filtered.map {
-                HomeRankItem(
-                    rank: $0.rank,
-                    title: $0.title,
-                    subtitle: $0.subtitle,
-                    value: $0.value,
-                    route: $0.route,
-                    song: $0.song,
-                    shareRatio: 0
-                )
-            }
+            source.filter { matches($0) }
         }
+        if isExpanded {
+            let total = (expanded == .songs ? songItems : artistItems).count
+            let shown = displayItems(expanded == .songs ? songItems : artistItems).count
+            resultCount.stringValue = query.isEmpty ? "\(total)" : "\(shown) of \(total)"
+        }
+        let recoveryTitle = scope == nil ? recoveryActionTitle : nil
+        let recoveryHandler = scope == nil ? onRecoveryAction : nil
         if !songs.isHidden {
             songs.update(
                 items: displayItems(songItems),
                 limit: isExpanded ? 100 : 5,
                 covers: covers,
-                emptyMessage: isExpanded ? nil : songEmptyMessage
+                emptyMessage: isExpanded ? nil : songEmptyMessage,
+                emptyActionTitle: isExpanded ? nil : recoveryTitle,
+                onEmptyAction: isExpanded ? nil : recoveryHandler
             )
         }
         if !artists.isHidden {

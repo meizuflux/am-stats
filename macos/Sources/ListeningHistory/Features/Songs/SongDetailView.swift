@@ -47,6 +47,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
     }
     var expandsPatternsByDefault = false
     var hidesPatternsSection = false
+    var hidesSingleMonthSummary = false
     let artistButton = HomeLinkButton(title: "", target: nil, action: nil)
     let singleMonthSummaryLabel = NSTextField(wrappingLabelWithString: "")
     private let patternsHeadingLabel = NSTextField(labelWithString: "Listening patterns")
@@ -566,7 +567,7 @@ final class SongDetailView: InsightSurfaceView, NSTableViewDataSource, NSTableVi
         tableHeaderRow.isHidden = !showMonthTable
         monthsScroll.isHidden = !showMonthTable
         monthsEmptyLabel.isHidden = !displayedMonths.isEmpty
-        if !showMonthTable && !displayedMonths.isEmpty {
+        if !showMonthTable && !displayedMonths.isEmpty && !hidesSingleMonthSummary {
             let monthName = SongsPresentation.monthTitle(displayedMonths[0].month)
             let playsText = "\(song.totalPlays) \(song.totalPlays == 1 ? "play" : "plays")"
             singleMonthSummaryLabel.stringValue = "First seen \(monthName) · Peak \(monthName) · \(playsText)"

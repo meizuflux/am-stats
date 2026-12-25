@@ -435,15 +435,15 @@ final class ArtistRowControl: NSControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard trackingArea == nil else { return }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        let inside = HomeHoverTracker.refresh(
+            on: self,
+            replacing: &trackingArea,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
         )
-        addTrackingArea(area)
-        trackingArea = area
+        if !inside && isHovered {
+            isHovered = false
+            updateBackground()
+        }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -687,15 +687,15 @@ final class UnassignedArtistRowControl: NSControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard trackingArea == nil else { return }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        let inside = HomeHoverTracker.refresh(
+            on: self,
+            replacing: &trackingArea,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
         )
-        addTrackingArea(area)
-        trackingArea = area
+        if !inside && isHovered {
+            isHovered = false
+            updateBackground()
+        }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -740,6 +740,7 @@ final class GenreRowView: NSView {
     private var genre: GenreStat?
     var genreKey: String? { genre?.key }
     var onHoverChanged: ((String?) -> Void)?
+    var onSelectGenre: ((GenreStat) -> Void)?
 
     private var isHovered = false {
         didSet { updateHoverAppearance() }
@@ -877,15 +878,15 @@ final class GenreRowView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard trackingArea == nil else { return }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
+        let inside = HomeHoverTracker.refresh(
+            on: self,
+            replacing: &trackingArea,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
         )
-        addTrackingArea(area)
-        trackingArea = area
+        if !inside && isHovered {
+            isHovered = false
+            onHoverChanged?(nil)
+        }
     }
 
     var suspendHover = false
@@ -899,6 +900,17 @@ final class GenreRowView: NSView {
     override func mouseExited(with event: NSEvent) {
         isHovered = false
         onHoverChanged?(nil)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let genre, !genre.isOther, !genre.isUnknown else { return }
+        onSelectGenre?(genre)
+    }
+
+    override func resetCursorRects() {
+        if let genre, !genre.isOther, !genre.isUnknown {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
     }
 
     private func updateHoverAppearance() {

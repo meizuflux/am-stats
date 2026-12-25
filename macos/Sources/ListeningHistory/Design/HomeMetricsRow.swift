@@ -104,6 +104,7 @@ final class HomeMetricButton: NSControl {
     }
 
     private let titleLabel = NSTextField(labelWithString: "")
+    private let hoverChevron = NSImageView()
     private let valueLabel = NSTextField(labelWithString: "—")
     private let footnoteLabel = NSTextField(labelWithString: "")
     private let comparisonLabel = NSTextField(labelWithString: "")
@@ -137,14 +138,14 @@ final class HomeMetricButton: NSControl {
         valueLabel.font = FontSupport.monospacedDigit(size: style.valueSize, weight: style.valueWeight)
         valueLabel.textColor = Theme.textPrimary.withAlphaComponent(style.valueAlpha)
         valueLabel.lineBreakMode = .byTruncatingTail
-        valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         comparisonLabel.font = FontSupport.monospacedDigit(size: style.deltaSize, weight: .semibold)
         comparisonLabel.textColor = Theme.textTertiary
         comparisonLabel.lineBreakMode = .byTruncatingTail
         comparisonLabel.isHidden = true
         comparisonLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        comparisonLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        comparisonLabel.setContentCompressionResistancePriority(.init(200), for: .horizontal)
 
         footnoteLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         footnoteLabel.textColor = Theme.textSecondary
@@ -165,12 +166,27 @@ final class HomeMetricButton: NSControl {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
+        hoverChevron.translatesAutoresizingMaskIntoConstraints = false
+        hoverChevron.contentTintColor = Theme.textTertiary
+        hoverChevron.isHidden = true
+        if let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold)) {
+            chevron.isTemplate = true
+            hoverChevron.image = chevron
+        }
+        addSubview(hoverChevron)
+
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: hoverChevron.leadingAnchor, constant: -6),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2)
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
+
+            hoverChevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            hoverChevron.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            hoverChevron.widthAnchor.constraint(equalToConstant: 10),
+            hoverChevron.heightAnchor.constraint(equalToConstant: 12)
         ])
 
         setAccessibilityElement(true)
@@ -227,7 +243,17 @@ final class HomeMetricButton: NSControl {
         }
     }
 
+    var suspendHover = false
+
+    func clearHover() {
+        if isHovered {
+            isHovered = false
+            updateHoverAppearance()
+        }
+    }
+
     override func mouseEntered(with event: NSEvent) {
+        guard !suspendHover else { return }
         guard isInteractive else { return }
         isHovered = true
         updateHoverAppearance()
@@ -276,8 +302,97 @@ final class HomeMetricButton: NSControl {
     private func updateHoverAppearance() {
         if isInteractive && isHovered {
             setLayerBackground(Theme.surfaceHover.withAlphaComponent(0.65))
+            hoverChevron.isHidden = false
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
+            hoverChevron.isHidden = true
+        }
+    }
+}
+
+// MARK: - Quiet Editorial Context Header Above KPIs
+
+@MainActor
+final class HomeHeaderView: NSView {
+    var onClearArtistFilter: (() -> Void)?
+
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let spanLabel = NSTextField(labelWithString: "")
+    private let coverageLabel = NSTextField(labelWithString: "")
+    private let filterChip = FilterChipButton()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.font = FontSupport.system(size: 22, weight: .bold)
+        titleLabel.textColor = Theme.textPrimary
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        spanLabel.font = FontSupport.system(size: 12.5, weight: .regular)
+        spanLabel.textColor = Theme.textTertiary
+        spanLabel.lineBreakMode = .byTruncatingTail
+        spanLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        coverageLabel.font = FontSupport.system(size: 11.5, weight: .medium)
+        coverageLabel.textColor = Theme.textTertiary
+        coverageLabel.lineBreakMode = .byTruncatingTail
+        coverageLabel.isHidden = true
+        coverageLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        filterChip.target = self
+        filterChip.action = #selector(clearArtistPressed)
+        filterChip.isHidden = true
+        filterChip.translatesAutoresizingMaskIntoConstraints = false
+
+        let left = NSStackView(views: [titleLabel, spanLabel])
+        left.orientation = .horizontal
+        left.alignment = .firstBaseline
+        left.spacing = 10
+        left.translatesAutoresizingMaskIntoConstraints = false
+
+        let right = NSStackView(views: [coverageLabel, filterChip])
+        right.orientation = .horizontal
+        right.alignment = .centerY
+        right.spacing = 10
+        right.detachesHiddenViews = true
+        right.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(left)
+        addSubview(right)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
+            left.leadingAnchor.constraint(equalTo: leadingAnchor),
+            left.centerYAnchor.constraint(equalTo: centerYAnchor),
+            left.trailingAnchor.constraint(lessThanOrEqualTo: right.leadingAnchor, constant: -12),
+            right.trailingAnchor.constraint(equalTo: trailingAnchor),
+            right.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func clearArtistPressed() {
+        onClearArtistFilter?()
+    }
+
+    func update(title: String, span: String, coverageNote: String?, activeArtist: String?) {
+        titleLabel.stringValue = title
+        spanLabel.stringValue = span
+        spanLabel.isHidden = span.isEmpty
+        if let coverageNote, !coverageNote.isEmpty {
+            coverageLabel.stringValue = coverageNote
+            coverageLabel.isHidden = false
+        } else {
+            coverageLabel.stringValue = ""
+            coverageLabel.isHidden = true
+        }
+        if let activeArtist, !activeArtist.isEmpty {
+            filterChip.setArtist(activeArtist)
+            filterChip.isHidden = false
+        } else {
+            filterChip.isHidden = true
         }
     }
 }
@@ -293,7 +408,6 @@ final class HomeMetricsRow: NSView {
     private let playsMetric = HomeMetricButton(title: "Total plays", style: .secondary)
     private let artistsMetric = HomeMetricButton(title: "Unique artists", style: .secondary)
     private let songsMetric = HomeMetricButton(title: "Unique songs", style: .secondary)
-    private let filterChip = FilterChipButton()
 
     private let div1 = HairlineView(axis: .vertical, color: Theme.hairline)
     private let div2 = HairlineView(axis: .vertical, color: Theme.hairline)
@@ -301,11 +415,23 @@ final class HomeMetricsRow: NSView {
 
     private var wideConstraints: [NSLayoutConstraint] = []
     private var compactConstraints: [NSLayoutConstraint] = []
-    private var songsTrailingToTrailing: NSLayoutConstraint?
-    private var songsTrailingToChip: NSLayoutConstraint?
     private var isCompact = false
     static let compactThreshold: CGFloat = HomeLayout.metricsCompactThreshold
     static let standardHeight: CGFloat = HomeLayout.metricsHeight
+
+    var suspendHover = false {
+        didSet {
+            for metric in [listeningMetric, playsMetric, artistsMetric, songsMetric] {
+                metric.suspendHover = suspendHover
+            }
+        }
+    }
+
+    func clearHover() {
+        for metric in [listeningMetric, playsMetric, artistsMetric, songsMetric] {
+            metric.clearHover()
+        }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -315,17 +441,9 @@ final class HomeMetricsRow: NSView {
         artistsMetric.onPress = { [weak self] in self?.onOpenArtists?() }
         songsMetric.onPress = { [weak self] in self?.onOpenSongs?() }
 
-        filterChip.target = self
-        filterChip.action = #selector(clearArtistPressed)
-        filterChip.isHidden = true
-        filterChip.translatesAutoresizingMaskIntoConstraints = false
-
-        for view in [listeningMetric, div1, playsMetric, div2, artistsMetric, div3, songsMetric, filterChip] as [NSView] {
+        for view in [listeningMetric, div1, playsMetric, div2, artistsMetric, div3, songsMetric] as [NSView] {
             addSubview(view)
         }
-
-        let trailingEdge = songsMetric.trailingAnchor.constraint(equalTo: trailingAnchor)
-        songsTrailingToTrailing = trailingEdge
 
         wideConstraints = [
             heightAnchor.constraint(equalToConstant: Self.standardHeight),
@@ -360,52 +478,37 @@ final class HomeMetricsRow: NSView {
             songsMetric.trailingAnchor.constraint(equalTo: trailingAnchor),
             songsMetric.topAnchor.constraint(equalTo: topAnchor),
             songsMetric.bottomAnchor.constraint(equalTo: bottomAnchor),
-            songsMetric.widthAnchor.constraint(equalTo: playsMetric.widthAnchor),
-
-            filterChip.trailingAnchor.constraint(equalTo: trailingAnchor),
-            filterChip.topAnchor.constraint(equalTo: topAnchor)
+            songsMetric.widthAnchor.constraint(equalTo: playsMetric.widthAnchor)
         ]
-
-        // Filter chip floats cleanly in the top-right corner without conflicting with wide column widths.
-        songsTrailingToChip = nil
 
         compactConstraints = [
             listeningMetric.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -4),
             listeningMetric.topAnchor.constraint(equalTo: topAnchor),
             listeningMetric.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.5, constant: -8),
-            listeningMetric.heightAnchor.constraint(equalToConstant: 70),
+            listeningMetric.heightAnchor.constraint(equalToConstant: 72),
 
             playsMetric.leadingAnchor.constraint(equalTo: listeningMetric.trailingAnchor, constant: 16),
             playsMetric.trailingAnchor.constraint(equalTo: trailingAnchor),
             playsMetric.topAnchor.constraint(equalTo: topAnchor),
-            playsMetric.heightAnchor.constraint(equalToConstant: 70),
+            playsMetric.heightAnchor.constraint(equalToConstant: 72),
 
             artistsMetric.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -4),
-            artistsMetric.topAnchor.constraint(equalTo: listeningMetric.bottomAnchor, constant: 10),
+            artistsMetric.topAnchor.constraint(equalTo: listeningMetric.bottomAnchor, constant: 12),
             artistsMetric.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.5, constant: -8),
-            artistsMetric.heightAnchor.constraint(equalToConstant: 64),
+            artistsMetric.heightAnchor.constraint(equalToConstant: 72),
             artistsMetric.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             songsMetric.leadingAnchor.constraint(equalTo: artistsMetric.trailingAnchor, constant: 16),
             songsMetric.trailingAnchor.constraint(equalTo: trailingAnchor),
-            songsMetric.topAnchor.constraint(equalTo: playsMetric.bottomAnchor, constant: 10),
-            songsMetric.heightAnchor.constraint(equalToConstant: 64),
-            songsMetric.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            filterChip.trailingAnchor.constraint(equalTo: trailingAnchor),
-            filterChip.topAnchor.constraint(equalTo: topAnchor, constant: 2)
+            songsMetric.topAnchor.constraint(equalTo: playsMetric.bottomAnchor, constant: 12),
+            songsMetric.heightAnchor.constraint(equalToConstant: 72),
+            songsMetric.bottomAnchor.constraint(equalTo: bottomAnchor)
         ]
 
         NSLayoutConstraint.activate(wideConstraints)
     }
 
-    private func syncWideSongsTrailingConstraint() {}
-
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    @objc private func clearArtistPressed() {
-        onClearArtistFilter?()
-    }
 
     override func layout() {
         super.layout()
@@ -418,7 +521,6 @@ final class HomeMetricsRow: NSView {
             div3.isHidden = shouldCompact
             NSLayoutConstraint.deactivate(shouldCompact ? wideConstraints : compactConstraints)
             NSLayoutConstraint.activate(shouldCompact ? compactConstraints : wideConstraints)
-            syncWideSongsTrailingConstraint()
             superview?.needsLayout = true
         }
     }
@@ -458,12 +560,5 @@ final class HomeMetricsRow: NSView {
             help: data.songsHelp,
             isDimmed: !data.songsAvailable
         )
-        if let artist = data.activeArtistFilter, !artist.isEmpty {
-            filterChip.setArtist(artist)
-            filterChip.isHidden = false
-        } else {
-            filterChip.isHidden = true
-        }
-        syncWideSongsTrailingConstraint()
     }
 }

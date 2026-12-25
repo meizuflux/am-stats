@@ -397,7 +397,7 @@ extension MusicDetailView {
             self?.onOpenSongs?(MusicSongsAction(songID: page.record?.id, query: page.title))
         }
         openSongsAction.isHidden = true
-        songOpenSongsButton.title = "Open in Songs"
+        songOpenSongsButton.title = "View in Songs"
         songOpenSongsButton.setAccessibilityLabel(openSongsAction.accessibilityLabel())
         songOpenSongsButton.target = openSongsAction
         songOpenSongsButton.action = #selector(NSButton.performClick(_:))
@@ -424,6 +424,7 @@ extension MusicDetailView {
             songDetailView.isCompactEditorial = isSidebarMode
             songDetailView.expandsPatternsByDefault = activeScope.isAllTime
             songDetailView.hidesPatternsSection = !activeScope.isAllTime
+            songDetailView.hidesSingleMonthSummary = !activeScope.isAllTime
             songDetailView.onOpenArtist = registeredArtistButton.map { button in { button.performClick(nil) } }
             if activeScope.isAllTime {
                 ensureBehaviorLoaded()
@@ -488,9 +489,13 @@ extension MusicDetailView {
             }
         }
 
-        // Right inspector sidebar: Listening calendar (always expanded), Appears on, coverage footer.
+        // Right inspector sidebar: Listening calendar (always expanded), Appears on, View in Songs button.
         if let observed, !observed.dailyTime.isEmpty {
-            let calendar = SongListeningCalendar(dailyTime: observed.dailyTime, alwaysExpanded: true)
+            let calendar = SongListeningCalendar(
+                dailyTime: observed.dailyTime,
+                alwaysExpanded: true,
+                hidesSingleMonthHeader: !activeScope.isAllTime
+            )
             songCalendarView = calendar
             appendFullWidth(calendar, to: songInspectorStack)
         }
@@ -525,8 +530,8 @@ extension MusicDetailView {
             }
         }
 
-        // Quiet coverage footer at bottom of inspector.
-        if !scopeLabel.stringValue.isEmpty {
+        // Coverage footer only on All Time (scoped sidebar already says "Showing <period>" once at the top).
+        if activeScope.isAllTime && !scopeLabel.stringValue.isEmpty {
             if !songInspectorStack.arrangedSubviews.isEmpty {
                 appendFullWidth(HairlineView(axis: .horizontal, color: Theme.hairline), to: songInspectorStack)
             }
@@ -534,6 +539,12 @@ extension MusicDetailView {
             songCoverageLabel.setAccessibilityHelp(scopeLabel.toolTip)
             appendFullWidth(songCoverageLabel, to: songInspectorStack)
         }
+
+        // Single clean "View in Songs" action at the bottom of the sidebar.
+        if !songInspectorStack.arrangedSubviews.isEmpty {
+            songInspectorStack.setCustomSpacing(16, after: songInspectorStack.arrangedSubviews[songInspectorStack.arrangedSubviews.count - 1])
+        }
+        appendFullWidth(songOpenSongsButton, to: songInspectorStack)
 
         setAccessibilityLabel("Song detail for \(page.title) by \(page.artist ?? "artist not listed")")
     }

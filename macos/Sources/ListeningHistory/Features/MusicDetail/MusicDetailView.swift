@@ -644,23 +644,15 @@ final class MusicDetailView: NSView {
     func updateScopeBar(activeScope: MusicDetailScope, originScope: MusicDetailScope) {
         self.activeScope = activeScope
         self.originScope = originScope
-        let showBar = !activeScope.isAllTime || !originScope.isAllTime
+        let showBar = !activeScope.isAllTime
         for (bar, label, button) in [
             (songScopeBar, songScopeLabel, songExploreButton),
             (headerScopeBar, headerScopeLabel, headerExploreButton)
         ] {
             bar.isHidden = !showBar
+            button.isHidden = true
             guard showBar else { continue }
-            label.stringValue = activeScope.isAllTime ? "Showing All Time" : "Showing \(activeScope.label)"
-            if activeScope.isAllTime {
-                button.title = "Show \(originScope.label)"
-                button.setAccessibilityLabel("Show \(originScope.label)")
-                button.action = #selector(returnToScopePressed)
-            } else {
-                button.title = "Explore more"
-                button.setAccessibilityLabel("Explore more in All Time")
-                button.action = #selector(exploreMorePressed)
-            }
+            label.stringValue = "Showing \(activeScope.label)"
         }
     }
 
@@ -700,6 +692,66 @@ final class MusicDetailView: NSView {
         onReturnToScope?()
     }
 
+    /// Immediately renders a lightweight placeholder view when the sidebar opens
+    /// before `MusicDetailIndex` finishes loading off the main actor.
+    func showOptimisticPreview(route: MusicRoute, scope: MusicDetailScope, covers: CoverLibrary?) {
+        self.covers = covers
+        self.activeScope = scope
+        self.originScope = scope
+        resetContent()
+        updateScopeBar(activeScope: scope, originScope: scope)
+
+        switch route {
+        case .song(let id, let title, let artist):
+            heroCard.isHidden = true
+            kpiRow.isHidden = true
+            notesLabel.isHidden = true
+            scopeBox.isHidden = true
+            sectionsStack.isHidden = true
+            songPageLayout.isHidden = false
+            songBackButton.isHidden = isSidebarMode ? !canPop : !canGoBack
+            songDetailView.isHidden = true
+            songDayOnlyHero.isHidden = false
+            let displayTitle = title ?? "Song"
+            let displayArtist = artist ?? ""
+            songDayOnlyTitle.stringValue = displayTitle
+            songDayOnlyArtistButton.isHidden = true
+            songDayOnlyArtistLabel.stringValue = displayArtist
+            songDayOnlyArtistLabel.isHidden = displayArtist.isEmpty
+            songDayOnlyStats.stringValue = "Loading details…"
+            songDayOnlyCover.display(using: covers, id: id, title: title, artist: artist)
+            songOpenSongsButton.title = "View in Songs"
+            songOpenSongsButton.target = self
+            songOpenSongsButton.action = #selector(openSongsPreviewPressed)
+            pendingPreviewSongsAction = MusicSongsAction(songID: id, query: title)
+            appendFullWidth(songOpenSongsButton, to: songInspectorStack)
+
+        case .artist(let name):
+            setEyebrow("Artists")
+            titleLabel.stringValue = name
+            subtitleLabel.stringValue = "Loading details…"
+            cover.cornerStyle = .circular
+            cover.display(using: covers, artist: name)
+            scopeBox.isHidden = true
+
+        case .album(let title, let artist, _):
+            setEyebrow("Albums")
+            titleLabel.stringValue = title
+            subtitleLabel.stringValue = [artist, "Loading details…"].compactMap { $0 }.joined(separator: " · ")
+            cover.cornerStyle = .rounded(radius: 10)
+            cover.display(using: covers, artist: artist, album: title)
+            scopeBox.isHidden = true
+        }
+        needsLayout = true
+    }
+
+    private var pendingPreviewSongsAction: MusicSongsAction?
+
+    @objc private func openSongsPreviewPressed() {
+        guard let action = pendingPreviewSongsAction else { return }
+        onOpenSongs?(action)
+    }
+
     func show(page: MusicDetailPage, route: MusicRoute? = nil, canGoBack: Bool) {
         display(page: page, route: route, canGoBack: canGoBack)
     }
@@ -737,15 +789,22 @@ final class MusicDetailView: NSView {
         songBackButton.translatesAutoresizingMaskIntoConstraints = false
 
         songOpenSongsButton.isBordered = false
-        songOpenSongsButton.font = FontSupport.system(size: 12.5, weight: .medium)
+        songOpenSongsButton.wantsLayer = true
+        songOpenSongsButton.layer?.cornerRadius = 8
+        songOpenSongsButton.layer?.cornerCurve = .continuous
+        songOpenSongsButton.setLayerBackground(Theme.raspberryTint)
+        songOpenSongsButton.layer?.borderWidth = 0.75
+        songOpenSongsButton.setLayerBorder(Theme.raspberryBorder)
+        songOpenSongsButton.font = FontSupport.system(size: 12.5, weight: .semibold)
         songOpenSongsButton.contentTintColor = Theme.raspberryDeep
         songOpenSongsButton.focusRingType = .exterior
         songOpenSongsButton.identifier = NSUserInterfaceItemIdentifier("music-detail-open-songs-song")
         songOpenSongsButton.translatesAutoresizingMaskIntoConstraints = false
+        songOpenSongsButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
 
         configureCloseButton(songCloseButton, identifier: "music-detail-close-song")
 
-        let songLeadingActions = NSStackView(views: [songBackButton, songOpenSongsButton])
+        let songLeadingActions = NSStackView(views: [songBackButton])
         songLeadingActions.orientation = .horizontal
         songLeadingActions.alignment = .centerY
         songLeadingActions.spacing = 12
@@ -913,6 +972,7 @@ final class MusicDetailView: NSView {
         songDetailView.isFlatEditorial = false
         songDetailView.expandsPatternsByDefault = false
         songDetailView.hidesPatternsSection = false
+        songDetailView.hidesSingleMonthSummary = false
         songDetailView.onOpenArtist = nil
         songMonthsHeightConstraint?.constant = 0
         songDetailView.update(song: nil)

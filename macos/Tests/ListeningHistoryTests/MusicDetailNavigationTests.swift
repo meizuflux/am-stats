@@ -1320,29 +1320,48 @@ final class MusicDetailNavigationTests: XCTestCase {
         XCTAssertTrue(emptyAlbum.tracks.isEmpty)
         XCTAssertTrue(emptyAlbum.notes.contains { $0.contains("Feb 2024") })
 
-        // Explore more button shows when scoped, toggles to All Time, and hides when origin is All Time.
+        // Scoped sidebar shows "Showing Feb 2024" once at top (no Explore more button) and View in Songs at bottom.
         let view = MusicDetailView()
         view.isSidebarMode = true
-        var explored = 0
-        var returned = 0
-        view.onExploreMore = { explored += 1 }
-        view.onReturnToScope = { returned += 1 }
-
         view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: feb, originScope: feb, store: store, canGoBack: true)
         XCTAssertFalse(view.songScopeBar.isHidden)
         XCTAssertEqual(view.songScopeLabel.stringValue, "Showing Feb 2024")
-        XCTAssertEqual(view.songExploreButton.title, "Explore more")
-        view.songExploreButton.performClick(nil)
-        XCTAssertEqual(explored, 1)
-
-        view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: .allTime, originScope: feb, store: store, canGoBack: true)
-        XCTAssertFalse(view.songScopeBar.isHidden)
-        XCTAssertEqual(view.songExploreButton.title, "Show Feb 2024")
-        view.songExploreButton.performClick(nil)
-        XCTAssertEqual(returned, 1)
+        XCTAssertTrue(view.songExploreButton.isHidden)
+        XCTAssertEqual(view.songOpenSongsButton.title, "View in Songs")
+        XCTAssertTrue(view.songInspectorStack.arrangedSubviews.last === view.songOpenSongsButton)
 
         view.show(index: index, route: .song(id: "s1", title: "Track 1", artist: "Artist A"), scope: .allTime, originScope: .allTime, store: store, canGoBack: true)
         XCTAssertTrue(view.songScopeBar.isHidden)
+
+        // Real regression check: calendar day buttons must have full 28pt height and visible red fill on active days.
+        let calendar = SongListeningCalendar(
+            dailyTime: ["2024-02-04": 120_000, "2024-02-10": 600_000],
+            alwaysExpanded: true,
+            hidesSingleMonthHeader: true
+        )
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 324, height: 320))
+        calendar.pin(to: host)
+        let (window, _) = InsightTestSupport.host(host, size: NSSize(width: 324, height: 320))
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+
+        let dayButtons = InsightTestSupport.allViews(calendar).compactMap { $0 as? NSButton }.filter {
+            $0.identifier?.rawValue.hasPrefix("2024-02-") == true
+        }
+        XCTAssertEqual(dayButtons.count, 29)
+        for button in dayButtons {
+            XCTAssertEqual(button.frame.height, 28, accuracy: 0.5, "Day button \(button.identifier?.rawValue ?? "") collapsed!")
+            XCTAssertGreaterThan(button.frame.width, 20)
+        }
+        let activeButton = try XCTUnwrap(dayButtons.first { $0.identifier?.rawValue == "2024-02-10" })
+        let bg = try XCTUnwrap(activeButton.layer?.backgroundColor).converted(
+            to: CGColorSpace(name: CGColorSpace.sRGB)!,
+            intent: .defaultIntent,
+            options: nil
+        )
+        let comps = try XCTUnwrap(bg?.components)
+        XCTAssertGreaterThan(comps[0], 0.5, "Active calendar day tile must have visible raspberry red fill")
+        XCTAssertGreaterThan(comps[0], comps[2] * 1.5)
     }
 
 }

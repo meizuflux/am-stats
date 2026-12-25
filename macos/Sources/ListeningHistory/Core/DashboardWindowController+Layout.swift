@@ -58,6 +58,13 @@ extension DashboardWindowController {
     @objc func beginScrolling() {
         barChartView.suspendHover = true
         donutChartView.suspendHover = true
+        homeChartsPair.activityChart.suspendHover = true
+        homeChartsPair.heatmap.suspendHover = true
+        homeChartsPair.activityChart.clearHover()
+        homeChartsPair.heatmap.clearHover()
+        homeMetricsRow.suspendHover = true
+        homeMetricsRow.clearHover()
+        homeRankings.clearHover()
         for row in genreRowViews {
             row.suspendHover = true
             row.setHighlighted(false)
@@ -69,6 +76,9 @@ extension DashboardWindowController {
     @objc func endScrolling() {
         barChartView.suspendHover = false
         donutChartView.suspendHover = false
+        homeChartsPair.activityChart.suspendHover = false
+        homeChartsPair.heatmap.suspendHover = false
+        homeMetricsRow.suspendHover = false
         for row in genreRowViews { row.suspendHover = false }
     }
 
@@ -282,6 +292,19 @@ extension DashboardWindowController {
         }
         let sectionDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
         homeRankings.onOpen = { [weak self] route in self?.openMusicDetail(route) }
+        homeRankings.onRecoveryAction = { [weak self] in
+            guard let self else { return }
+            if let year = self.homeYear {
+                self.discardForwardDates()
+                self.selectedDayISO = nil
+                self.periodNavigation.clearDrill()
+                self.store.selectPeriod(year)
+                self.render(self.store.snapshot)
+                self.saveSessionState()
+            } else {
+                self.setRange(.allTime)
+            }
+        }
         homeMetricsRow.onOpenPlays = { [weak self] in
             guard let self else { return }
             if self.homeStatsArchive != nil {
@@ -295,6 +318,9 @@ extension DashboardWindowController {
         }
         homeMetricsRow.onOpenSongs = { [weak self] in
             self?.navigation.select(.songs)
+        }
+        homeHeaderView.onClearArtistFilter = { [weak self] in
+            _ = self?.clearArtistFilter()
         }
         homeMetricsRow.onClearArtistFilter = { [weak self] in
             _ = self?.clearArtistFilter()
@@ -325,6 +351,7 @@ extension DashboardWindowController {
         let mainStack = NSStackView(views: [
             navigation.previews,
             navigation.insight,
+            homeHeaderView,
             homeMetricsRow,
             homeChartsPair,
             heroBand,
@@ -342,6 +369,7 @@ extension DashboardWindowController {
         mainStack.spacing = 18
         mainStack.setCustomSpacing(14, after: navigation.previews)
         mainStack.setCustomSpacing(12, after: navigation.insight)
+        mainStack.setCustomSpacing(10, after: homeHeaderView)
         mainStack.setCustomSpacing(18, after: homeMetricsRow)
         mainStack.setCustomSpacing(18, after: homeChartsPair)
         mainStack.setCustomSpacing(24, after: heroBand)
@@ -352,7 +380,7 @@ extension DashboardWindowController {
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         scrollDocument.addSubview(mainStack)
         mainStackRef = mainStack
-        homeOnlyViews = [homeMetricsRow, homeChartsPair]
+        homeOnlyViews = [homeHeaderView, homeMetricsRow, homeChartsPair]
         calendarOnlyViews = [heroBand, chartSection, sectionDivider, homeRhythm]
 
         let barHeight = utilityBar.heightAnchor.constraint(equalToConstant: 0)
@@ -385,13 +413,12 @@ extension DashboardWindowController {
 
             topConstraint,
             bottomConstraint,
-            mainStack.centerXAnchor.constraint(equalTo: scrollDocument.centerXAnchor),
-            mainStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollDocument.leadingAnchor, constant: 24),
-            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollDocument.trailingAnchor, constant: -24),
-            mainStack.widthAnchor.constraint(lessThanOrEqualToConstant: 1200),
+            mainStack.leadingAnchor.constraint(equalTo: scrollDocument.leadingAnchor, constant: 24),
+            mainStack.trailingAnchor.constraint(equalTo: scrollDocument.trailingAnchor, constant: -24),
 
             navigation.previews.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             navigation.insight.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            homeHeaderView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeMetricsRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeChartsPair.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             heroBand.widthAnchor.constraint(equalTo: mainStack.widthAnchor),

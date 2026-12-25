@@ -156,15 +156,41 @@ final class MusicDetailCoordinator {
     /// `.loaded`, keeping the stack aligned with the visible overlay if a load
     /// is cancelled or stale.
     func open(_ route: MusicRoute, origin: MusicOriginState? = nil, scope: MusicDetailScope? = nil) {
-        guard hostView != nil else { return }
+        guard let host = hostView else { return }
         let state = origin ?? makeOrigin()
         let targetScope = scope ?? makeScope()
         if !isVisible {
             capturePreviousResponder()
         }
         cancelPendingLoad()
+        guard let view = ensureDetailView() else { return }
+
+        // Fast path in sidebar mode: index is already cached in memory — open synchronously in frame 0.
+        if isSidebarMode, let cachedIndex = currentIndex {
+            discardForwardRoutes()
+            onCommitRoute?()
+            originScope = targetScope
+            activeScope = targetScope
+            navigation.open(route, from: state)
+            if let current = navigation.current {
+                render(cachedIndex, route: current, canGoBack: navigation.canGoBack)
+            }
+            return
+        }
+
+        // Optimistic UI in sidebar mode: open immediately with route preview while loading index off-main.
+        if isSidebarMode {
+            let wasHidden = host.isHidden
+            host.isHidden = false
+            view.isHidden = false
+            view.canPop = false
+            view.showOptimisticPreview(route: route, scope: targetScope, covers: covers)
+            if wasHidden {
+                onVisibilityChange?(true)
+            }
+        }
+
         let generation = loadGeneration
-        _ = ensureDetailView()
         let store = store
         let path = store.sourcePath
         let loader = indexLoader
@@ -175,7 +201,9 @@ final class MusicDetailCoordinator {
                 guard let self, self.loadGeneration == generation else { return }
                 self.loadTask = nil
                 guard case .loaded(let index) = result else {
-                    if !self.isVisible {
+                    if self.isSidebarMode {
+                        self.hideOverlay(restoreFocus: true)
+                    } else if !self.isVisible {
                         self.previousResponder = nil
                     }
                     return

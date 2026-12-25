@@ -31,6 +31,8 @@ final class HomeRankingColumn: NSStackView {
     private let seeAll = HomeLinkButton(title: "See all", target: nil, action: nil)
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
+    private let emptyActionButton = HomeLinkButton(title: "", target: nil, action: nil)
+    private var onEmptyAction: (() -> Void)?
     private let artworkStyle: AlbumArtView.CornerStyle
 
     init(title: String, artworkStyle: AlbumArtView.CornerStyle = .rounded(radius: 6)) {
@@ -77,11 +79,25 @@ final class HomeRankingColumn: NSStackView {
         emptyLabel.isHidden = true
         addArrangedSubview(emptyLabel)
         emptyLabel.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+
+        emptyActionButton.isBordered = false
+        emptyActionButton.font = FontSupport.system(size: 12, weight: .semibold)
+        emptyActionButton.contentTintColor = Theme.raspberryDeep
+        emptyActionButton.focusRingType = .exterior
+        emptyActionButton.target = self
+        emptyActionButton.action = #selector(emptyActionPressed)
+        emptyActionButton.isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func showAll() { onSeeAll?() }
+    @objc private func emptyActionPressed() { onEmptyAction?() }
+
+    func clearHover() {
+        hoveredRow?.setHovered(false)
+        hoveredRow = nil
+    }
 
     func setSubtitle(_ text: String?) {
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -89,25 +105,53 @@ final class HomeRankingColumn: NSStackView {
         subtitleLabel.isHidden = trimmed.isEmpty
     }
 
-    func update(items: [HomeRankItem], limit: Int, covers: CoverLibrary?, emptyMessage: String? = nil) {
+    func update(
+        items: [HomeRankItem],
+        limit: Int,
+        covers: CoverLibrary?,
+        emptyMessage: String? = nil,
+        emptyActionTitle: String? = nil,
+        onEmptyAction: (() -> Void)? = nil
+    ) {
         seeAll.isHidden = items.count <= limit
         let visible = Array(items.prefix(max(0, limit)))
         if let emptyMessage, visible.isEmpty {
             emptyLabel.stringValue = emptyMessage
             emptyLabel.isHidden = false
+            if let emptyActionTitle, let onEmptyAction {
+                emptyActionButton.title = emptyActionTitle
+                emptyActionButton.setAccessibilityLabel(emptyActionTitle)
+                self.onEmptyAction = onEmptyAction
+                if emptyActionButton.superview !== self {
+                    addArrangedSubview(emptyActionButton)
+                    setCustomSpacing(6, after: emptyLabel)
+                }
+                emptyActionButton.isHidden = false
+            } else {
+                self.onEmptyAction = nil
+                emptyActionButton.isHidden = true
+                if emptyActionButton.superview === self {
+                    removeArrangedSubview(emptyActionButton)
+                    emptyActionButton.removeFromSuperview()
+                }
+            }
         } else {
             emptyLabel.isHidden = true
+            self.onEmptyAction = nil
+            emptyActionButton.isHidden = true
+            if emptyActionButton.superview === self {
+                removeArrangedSubview(emptyActionButton)
+                emptyActionButton.removeFromSuperview()
+            }
         }
         guard visibleItems != visible else { return }
         visibleItems = visible
+        hoveredRow?.setHovered(false)
         hoveredRow = nil
-        for row in rowViews {
-            removeArrangedSubview(row)
-            row.removeFromSuperview()
-        }
-        rowViews.removeAll(keepingCapacity: true)
-        for item in visible {
-            let row = HomeRankButton(rank: item.rank, item: item, artworkStyle: artworkStyle, covers: covers)
+
+        // Pool HomeRankButton rows in memory while keeping only visible rows arranged.
+        while rowViews.count < visible.count {
+            let row = HomeRankButton(artworkStyle: artworkStyle)
             row.target = self
             row.action = #selector(selectRow(_:))
             row.onHoverChange = { [weak self, weak row] inside in
@@ -121,28 +165,52 @@ final class HomeRankingColumn: NSStackView {
                     self.hoveredRow = nil
                 }
             }
-            addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
             rowViews.append(row)
+        }
+        for (idx, row) in rowViews.enumerated() {
+            if idx < visible.count {
+                let item = visible[idx]
+                row.configure(rank: item.rank, item: item, artworkStyle: artworkStyle, covers: covers)
+                row.isHidden = false
+                if row.superview !== self {
+                    addArrangedSubview(row)
+                    row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+                }
+            } else {
+                row.isHidden = true
+                if row.superview === self {
+                    removeArrangedSubview(row)
+                    row.removeFromSuperview()
+                }
+            }
         }
     }
 
-    @objc private func selectRow(_ sender: HomeRankButton) { onSelect?(sender.route) }
+    @objc private func selectRow(_ sender: HomeRankButton) {
+        guard let route = sender.route else { return }
+        onSelect?(route)
+    }
 }
 
 private final class HomeRankButton: NSButton {
-    let route: MusicRoute
+    private(set) var route: MusicRoute?
     var onHoverChange: ((Bool) -> Void)?
-    private let shareRatio: CGFloat
-    private let isLeader: Bool
+    private let number = NSTextField(labelWithString: "")
+    private let cover: AlbumArtView
+    private let titleField = NSTextField(labelWithString: "")
+    private let subtitleField = NSTextField(labelWithString: "")
+    private let labels = NSStackView()
+    private let valueField = NSTextField(labelWithString: "")
+    private let shareTrack = NSView()
     private let shareBarFill = NSView()
+    private var shareWidthConstraint: NSLayoutConstraint?
+    private var shareRatio: CGFloat = 0
+    private var isLeader = false
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
 
-    init(rank: Int, item: HomeRankItem, artworkStyle: AlbumArtView.CornerStyle, covers: CoverLibrary?) {
-        route = item.route
-        shareRatio = CGFloat(max(0, min(1, item.shareRatio)))
-        isLeader = rank == 1
+    init(artworkStyle: AlbumArtView.CornerStyle) {
+        cover = AlbumArtView(cornerStyle: artworkStyle)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 7
@@ -150,37 +218,22 @@ private final class HomeRankButton: NSButton {
         title = ""
         isBordered = false
         focusRingType = .exterior
-        let summary = [String(rank), item.title, item.subtitle, item.value]
-            .compactMap { $0 }.joined(separator: ", ")
-        setAccessibilityLabel(summary)
 
-        let number = NSTextField(labelWithString: String(rank))
         number.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
         number.textColor = Theme.textTertiary
         number.alignment = .right
 
-        let cover = AlbumArtView(cornerStyle: artworkStyle)
-        if let song = item.song {
-            cover.display(using: covers, id: song.id, title: song.title, artist: song.displayArtist)
-            cover.accessibilityText = artworkStyle == .circular
-                ? "Portrait artwork for \(item.title)"
-                : "Cover artwork for \(item.title)"
-        } else {
-            cover.display(using: covers, artist: item.title)
-            cover.accessibilityText = artworkStyle == .circular
-                ? "Portrait for \(item.title)"
-                : "Artwork for \(item.title)"
-        }
-
-        let labels = NSStackView()
         labels.orientation = .vertical
         labels.alignment = .leading
         labels.spacing = 1
+        labels.detachesHiddenViews = true
         labels.setHuggingPriority(.defaultLow, for: .horizontal)
         labels.setClippingResistancePriority(.defaultLow, for: .horizontal)
 
-        func addLabel(_ text: String, font: NSFont, color: NSColor) {
-            let field = NSTextField(labelWithString: text)
+        for (field, font, color) in [
+            (titleField, FontSupport.system(size: 13, weight: .medium), Theme.textPrimary),
+            (subtitleField, FontSupport.system(size: 11.5, weight: .regular), Theme.textSecondary)
+        ] {
             field.font = font
             field.textColor = color
             field.lineBreakMode = .byTruncatingTail
@@ -189,49 +242,31 @@ private final class HomeRankButton: NSButton {
             labels.addArrangedSubview(field)
             field.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true
         }
-        addLabel(item.title, font: FontSupport.system(size: 13, weight: .medium), color: Theme.textPrimary)
-        if let subtitle = item.subtitle, !subtitle.isEmpty {
-            addLabel(subtitle, font: FontSupport.system(size: 11.5, weight: .regular), color: Theme.textSecondary)
-        }
 
-        let value = NSTextField(labelWithString: item.value)
-        value.font = FontSupport.monospacedDigit(size: 12, weight: .medium)
-        value.textColor = Theme.textSecondary
-        value.alignment = .right
-        value.setContentHuggingPriority(.required, for: .horizontal)
-        value.setContentCompressionResistancePriority(.required, for: .horizontal)
+        valueField.font = FontSupport.monospacedDigit(size: 12, weight: .medium)
+        valueField.textColor = Theme.textSecondary
+        valueField.alignment = .right
+        valueField.setContentHuggingPriority(.required, for: .horizontal)
+        valueField.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        for view in [number, cover, labels, value] {
+        for view in [number, cover, labels, valueField] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
             view.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1).isActive = true
         }
 
-        if shareRatio > 0.01 {
-            let shareTrack = NSView()
-            shareTrack.translatesAutoresizingMaskIntoConstraints = false
-            shareTrack.setAccessibilityElement(false)
-            shareBarFill.wantsLayer = true
-            shareBarFill.layer?.cornerRadius = 1
-            shareBarFill.layer?.cornerCurve = .continuous
-            shareBarFill.translatesAutoresizingMaskIntoConstraints = false
-            shareBarFill.setAccessibilityElement(false)
-            shareTrack.addSubview(shareBarFill)
-            addSubview(shareTrack, positioned: .below, relativeTo: number)
+        shareTrack.translatesAutoresizingMaskIntoConstraints = false
+        shareTrack.setAccessibilityElement(false)
+        shareBarFill.wantsLayer = true
+        shareBarFill.layer?.cornerRadius = 1
+        shareBarFill.layer?.cornerCurve = .continuous
+        shareBarFill.translatesAutoresizingMaskIntoConstraints = false
+        shareBarFill.setAccessibilityElement(false)
+        shareTrack.addSubview(shareBarFill)
+        addSubview(shareTrack, positioned: .below, relativeTo: number)
 
-            NSLayoutConstraint.activate([
-                shareTrack.leadingAnchor.constraint(equalTo: labels.leadingAnchor),
-                shareTrack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-                shareTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
-                shareTrack.heightAnchor.constraint(equalToConstant: 2),
-
-                shareBarFill.leadingAnchor.constraint(equalTo: shareTrack.leadingAnchor),
-                shareBarFill.topAnchor.constraint(equalTo: shareTrack.topAnchor),
-                shareBarFill.bottomAnchor.constraint(equalTo: shareTrack.bottomAnchor),
-                shareBarFill.widthAnchor.constraint(equalTo: shareTrack.widthAnchor, multiplier: shareRatio)
-            ])
-            updateShareBarColor()
-        }
+        let widthC = shareBarFill.widthAnchor.constraint(equalToConstant: 0)
+        shareWidthConstraint = widthC
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: HomeLayout.rankingRowHeight),
@@ -244,14 +279,69 @@ private final class HomeRankButton: NSButton {
             cover.heightAnchor.constraint(equalToConstant: HomeLayout.rankingArtworkSize),
 
             labels.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 10),
-            labels.trailingAnchor.constraint(equalTo: value.leadingAnchor, constant: -10),
+            labels.trailingAnchor.constraint(equalTo: valueField.leadingAnchor, constant: -10),
+            valueField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
 
-            // Right-align metrics vertically across rows; wider column gutter in HomeRankings limits empty gaps.
-            value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
+            shareTrack.leadingAnchor.constraint(equalTo: labels.leadingAnchor),
+            shareTrack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            shareTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+            shareTrack.heightAnchor.constraint(equalToConstant: 2),
+
+            shareBarFill.leadingAnchor.constraint(equalTo: shareTrack.leadingAnchor),
+            shareBarFill.topAnchor.constraint(equalTo: shareTrack.topAnchor),
+            shareBarFill.bottomAnchor.constraint(equalTo: shareTrack.bottomAnchor),
+            widthC
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(rank: Int, item: HomeRankItem, artworkStyle: AlbumArtView.CornerStyle, covers: CoverLibrary?) {
+        route = item.route
+        shareRatio = CGFloat(max(0, min(1, item.shareRatio)))
+        isLeader = rank == 1
+        number.stringValue = String(rank)
+        titleField.stringValue = item.title
+        if let subtitle = item.subtitle, !subtitle.isEmpty {
+            subtitleField.stringValue = subtitle
+            subtitleField.isHidden = false
+        } else {
+            subtitleField.stringValue = ""
+            subtitleField.isHidden = true
+        }
+        valueField.stringValue = item.value
+        let summary = [String(rank), item.title, item.subtitle, item.value]
+            .compactMap { $0 }.joined(separator: ", ")
+        setAccessibilityLabel(summary)
+
+        if let song = item.song {
+            cover.display(using: covers, id: song.id, title: song.title, artist: song.displayArtist)
+            cover.accessibilityText = artworkStyle == .circular
+                ? "Portrait artwork for \(item.title)"
+                : "Cover artwork for \(item.title)"
+        } else {
+            cover.display(using: covers, artist: item.title)
+            cover.accessibilityText = artworkStyle == .circular
+                ? "Portrait for \(item.title)"
+                : "Artwork for \(item.title)"
+        }
+
+        shareTrack.isHidden = shareRatio <= 0.01
+        updateShareBarColor()
+        updateShareBarWidth()
+    }
+
+    override func layout() {
+        super.layout()
+        updateShareBarWidth()
+    }
+
+    private func updateShareBarWidth() {
+        let trackW = shareTrack.bounds.width
+        if trackW > 0 {
+            shareWidthConstraint?.constant = shareRatio > 0.01 ? max(4, trackW * shareRatio) : 0
+        }
+    }
 
     private func updateShareBarColor() {
         let baseAlpha: CGFloat = isLeader ? 0.68 : 0.30
