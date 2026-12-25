@@ -74,10 +74,12 @@ enum InsightPresentation {
         let insightName = "insights.json"
         let throughText = formattedDate(through)
         let entries = "\(formattedInteger(insightCount)) \(insightCount == 1 ? "insight" : "insights")"
-        if let sourcePath, URL(fileURLWithPath: sourcePath).lastPathComponent == "dashboard.json" {
-            return "Source · \(archiveName) + \(insightName) beside dashboard.json · through \(throughText) · \(entries)"
-        }
-        return "Source · \(archiveName) + \(insightName) · through \(throughText) · \(entries)"
+        return FormatSupport.sourceSummary(
+            files: "\(archiveName) + \(insightName)",
+            besideDashboard: FormatSupport.isDashboardPath(sourcePath),
+            through: throughText,
+            details: [entries]
+        )
     }
 
     static func formattedInteger(_ value: Int) -> String {

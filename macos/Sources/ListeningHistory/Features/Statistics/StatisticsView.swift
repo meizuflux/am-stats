@@ -25,7 +25,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     }
     private var rankingsCache: [String: [StatisticsSort: PeriodRankings]] = [:]
     private var foldedRankNames: [String: String] = [:]
-    private var periodMenuBase: [InsightPeriodMenuButton.InsightPeriodMenuItem] = []
+    private var periodMenuBase: [PeriodPickerItem] = []
     var cachedRankingPeriodCount: Int { rankingsCache.count }
     let missingStateView: StatisticsMissingStateView?
     private let periodControlGroup = NSView()
@@ -35,7 +35,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
     let document = FlippedView()
     let previousButton = InsightIconButton(symbolName: "chevron.left", accessibilityLabel: "Older period", toolTip: "Older period")
     let nextButton = InsightIconButton(symbolName: "chevron.right", accessibilityLabel: "Newer period", toolTip: "Newer period")
-    let periodButton = InsightPeriodMenuButton()
+    let periodButton = PeriodPickerButton()
     let sortControl = UtilityRangeControl(
         labels: StatisticsSort.allCases.map(\.title),
         accessibilityLabels: StatisticsSort.allCases.map { "Sort by \($0.title.lowercased())" },
@@ -132,6 +132,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             periodControlGroup.setLayerBorder(StatisticsTone.hairline)
         }
         sortControl.refreshAppearance()
+        periodButton.refreshAppearance()
         needsDisplay = true
     }
 
@@ -494,7 +495,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             periodMenuBase = menuPeriods.map { item in
                 let itemTitle = StatisticsPresentation.periodTitle(for: item.key)
                 let duration = FormatSupport.formatDuration(milliseconds: item.milliseconds)
-                return InsightPeriodMenuButton.InsightPeriodMenuItem(
+                return PeriodPickerItem(
                     key: item.key,
                     title: "\(itemTitle) · \(item.plays) plays · \(duration)",
                     selected: false
@@ -502,7 +503,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             }
         }
         periodButton.menuItems = periodMenuBase.map { item in
-            InsightPeriodMenuButton.InsightPeriodMenuItem(
+            PeriodPickerItem(
                 key: item.key,
                 title: item.title,
                 selected: item.key == key

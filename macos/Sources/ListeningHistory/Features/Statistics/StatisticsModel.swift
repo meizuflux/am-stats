@@ -227,10 +227,12 @@ enum StatisticsPresentation {
     static func sourceSummary(sourcePath: String?, through: String, periodCount: Int) -> String {
         let throughText = CivilDate.parseISO(through)?.monthDayYear ?? through
         let periods = "\(periodCount) \(periodCount == 1 ? "period" : "periods")"
-        if let sourcePath, URL(fileURLWithPath: sourcePath).lastPathComponent == "dashboard.json" {
-            return "Source · \(StatisticsArchive.fileName) beside dashboard.json · through \(throughText) · \(periods)"
-        }
-        return "Source · \(StatisticsArchive.fileName) · through \(throughText) · \(periods)"
+        return FormatSupport.sourceSummary(
+            files: StatisticsArchive.fileName,
+            besideDashboard: FormatSupport.isDashboardPath(sourcePath),
+            through: throughText,
+            details: [periods]
+        )
     }
 }
 

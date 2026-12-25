@@ -686,7 +686,12 @@ enum DiscoveryPresentation {
     static func sourceSummary(trackCount: Int, neighborCount: Int) -> String {
         let tracksText = "\(trackCount) \(trackCount == 1 ? "song" : "songs")"
         let neighborsText = "\(neighborCount) ranked \(neighborCount == 1 ? "link" : "links")"
-        return "\(DiscoveryArchive.fileName) beside dashboard.json · \(tracksText) · \(neighborsText)"
+        return FormatSupport.sourceSummary(
+            files: DiscoveryArchive.fileName,
+            besideDashboard: true,
+            details: [tracksText, neighborsText],
+            includeSourcePrefix: false
+        )
     }
 
     static let forgottenFavoritesTitle = "Forgotten favorites"

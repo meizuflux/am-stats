@@ -149,12 +149,7 @@ struct ArtworkCatalogIndex: Sendable {
     }
 
     private static func normalized(_ value: String?) -> String? {
-        guard let value else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let folded = FormatSupport.fold(trimmed)
-        let collapsed = folded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return collapsed.isEmpty ? nil : collapsed
+        MusicIdentity.normalized(value)
     }
 
     private static func isPreferred(_ lhs: SongRecord, over rhs: SongRecord) -> Bool {

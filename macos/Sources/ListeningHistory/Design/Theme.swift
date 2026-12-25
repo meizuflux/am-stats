@@ -203,6 +203,23 @@ enum Theme {
         return SIMD4<Float>(Float(r), Float(g), Float(b), alpha ?? Float(a))
     }
 
+    // Extended Library chart palette tokens (dark-mode series and health buckets)
+    static let chartSeriesCoralRose = NSColor(srgbRed: 0.96, green: 0.31, blue: 0.44, alpha: 1)
+    static let chartSeriesTeal = NSColor(srgbRed: 0.22, green: 0.80, blue: 0.72, alpha: 1)
+    static let chartSeriesForestGreen = NSColor(srgbRed: 0.36, green: 0.70, blue: 0.50, alpha: 1)
+    static let chartSeriesAmber = NSColor(srgbRed: 0.96, green: 0.67, blue: 0.25, alpha: 1)
+    static let chartSeriesPink = NSColor(srgbRed: 0.95, green: 0.45, blue: 0.72, alpha: 1)
+    static let chartSeriesSkyBlue = NSColor(srgbRed: 0.36, green: 0.64, blue: 0.98, alpha: 1)
+    static let chartSeriesLime = NSColor(srgbRed: 0.56, green: 0.84, blue: 0.42, alpha: 1)
+    static let chartSeriesSlate = NSColor(srgbRed: 0.52, green: 0.55, blue: 0.64, alpha: 1)
+
+    static let chartHealthBucketSlate = NSColor(srgbRed: 0.30, green: 0.32, blue: 0.38, alpha: 1)
+    static let chartHealthBucketRose = NSColor(srgbRed: 0.96, green: 0.45, blue: 0.56, alpha: 1)
+    static let chartHealthBucketCoral = NSColor(srgbRed: 0.96, green: 0.55, blue: 0.36, alpha: 1)
+    static let chartHealthBucketGold = NSColor(srgbRed: 0.96, green: 0.69, blue: 0.28, alpha: 1)
+    static let chartHealthBucketTeal = NSColor(srgbRed: 0.22, green: 0.80, blue: 0.72, alpha: 1)
+    static let chartHealthBucketBlue = NSColor(srgbRed: 0.42, green: 0.62, blue: 0.96, alpha: 1)
+
     static let cardCornerRadius: CGFloat = 14
     static let cardShadowOpacity: Float = 0.26
     static let cardShadowRadius: CGFloat = 12

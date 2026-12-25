@@ -673,9 +673,11 @@ enum SongsPresentation {
     static func sourceSummary(sourcePath: String?, through: String, songCount: Int) -> String {
         let throughText = CivilDate.parseISO(through)?.monthDayYear ?? through
         let label = "\(songCount) \(songCount == 1 ? "song" : "songs")"
-        if let sourcePath, URL(fileURLWithPath: sourcePath).lastPathComponent == "dashboard.json" {
-            return "Source · \(SongsArchive.fileName) beside dashboard.json · through \(throughText) · \(label)"
-        }
-        return "Source · \(SongsArchive.fileName) · through \(throughText) · \(label)"
+        return FormatSupport.sourceSummary(
+            files: SongsArchive.fileName,
+            besideDashboard: FormatSupport.isDashboardPath(sourcePath),
+            through: throughText,
+            details: [label]
+        )
     }
 }

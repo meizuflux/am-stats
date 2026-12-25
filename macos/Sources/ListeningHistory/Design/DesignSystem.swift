@@ -4,67 +4,6 @@ import QuartzCore
 /// Shared AppKit UI primitives built on `Theme`, `FontSupport`, and layout helpers.
 
 @MainActor
-final class AppBadgeView: NSView {
-    let textLabel = NSTextField(labelWithString: "")
-    private let backgroundColor: NSColor
-    private let borderColor: NSColor?
-    private let padding: NSEdgeInsets
-
-    var text: String {
-        get { textLabel.stringValue }
-        set { textLabel.stringValue = newValue; invalidateIntrinsicContentSize() }
-    }
-
-    init(text: String = "", textColor: NSColor = Theme.raspberryDeep,
-         backgroundColor: NSColor = Theme.raspberryTint, borderColor: NSColor? = nil,
-         font: NSFont = FontSupport.system(size: 10.5, weight: .semibold),
-         padding: NSEdgeInsets = NSEdgeInsets(top: 3.5, left: 8, bottom: 3.5, right: 8),
-         accessibilityLabel: String? = nil) {
-        self.backgroundColor = backgroundColor
-        self.borderColor = borderColor
-        self.padding = padding
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = borderColor == nil ? 0 : 1
-        textLabel.stringValue = text
-        textLabel.font = font
-        textLabel.textColor = textColor
-        textLabel.lineBreakMode = .byTruncatingTail
-        textLabel.setAccessibilityElement(false)
-        textLabel.pin(to: self, insets: padding)
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        if let accessibilityLabel {
-            setAccessibilityElement(true)
-            setAccessibilityRole(.staticText)
-            setAccessibilityLabel(accessibilityLabel)
-        } else {
-            setAccessibilityElement(false)
-        }
-        refreshAppearance()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        let size = textLabel.intrinsicContentSize
-        return NSSize(width: ceil(size.width) + padding.left + padding.right,
-                      height: ceil(size.height) + padding.top + padding.bottom)
-    }
-
-    override func layout() {
-        super.layout()
-        layer?.cornerRadius = bounds.height / 2
-    }
-
-    func refreshAppearance() {
-        setLayerBackground(backgroundColor)
-        if let borderColor { setLayerBorder(borderColor) }
-    }
-}
-
-@MainActor
 final class AppMetricTileView: NSView {
     let captionLabel = NSTextField(labelWithString: "")
     let valueLabel = NSTextField(labelWithString: "")

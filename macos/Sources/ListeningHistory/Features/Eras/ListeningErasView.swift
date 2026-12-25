@@ -360,62 +360,6 @@ private struct EraDriverRow: View {
         .help(tooltip.isEmpty ? driver.name : tooltip)
     }
 }
-private struct EraDriverColumn: View {
-    let title: String
-    let category: String
-    let era: ListeningErasReport.Era
-    let family: ListeningErasReport.DriverFamily?
-    private var rows: [ListeningErasReport.Driver] {
-        guard era.isDetailed, let family else { return [] }
-        return family.rising + family.falling
-    }
-    private var emptyText: String {
-        if !era.isDetailed { return "\(category) changes aren't included in this compact report." }
-        if era.isFirstInBlock && family == nil { return "First era in its coverage block, so there's no earlier era to compare." }
-        guard family != nil else { return "\(category) changes weren't reported in this file." }
-        return era.isFirstInBlock
-            ? "First era in its coverage block, so there's no earlier era to compare."
-            : "No \(category.lowercased()) changes cleared the materiality threshold."
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title).eraText(EraType.text(14, .semibold), EraPalette.paper).lineLimit(1)
-            if era.isDetailed, let family {
-                Text(ListeningErasPresentation.driverCountSentence(family, category: category))
-                    .eraText(EraType.text(12.5, .regular), EraPalette.ash)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-                if rows.isEmpty {
-                    Text(emptyText).eraText(EraType.text(13, .regular), EraPalette.ash)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                } else {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(rows.indices, id: \.self) { index in
-                            EraDriverRow(
-                                driver: rows[index],
-                                isRising: index < family.rising.count,
-                                maxMagnitude: max(family.maxAbsDeltaPP, 0.01)
-                            )
-                        }
-                    }
-                    .padding(.top, 6)
-                }
-                let footer = ListeningErasPresentation.driverFooter(family, category: category)
-                if !footer.isEmpty {
-                    Text(footer).eraText(EraType.text(12, .regular), EraPalette.ashDim)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
-                }
-            } else {
-                Text(emptyText).eraText(EraType.text(13, .regular), EraPalette.ash)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
 struct EraDetailContent: View {
     @ObservedObject var store: ListeningErasStore
     var body: some View {

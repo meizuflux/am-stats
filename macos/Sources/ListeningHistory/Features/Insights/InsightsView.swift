@@ -32,7 +32,7 @@ final class InsightsView: NSView {
     let missingStatisticsButton = InsightReplayButton(title: "Open Statistics", symbolName: "chart.bar", style: .quiet)
     let previousButton = InsightIconButton(symbolName: "chevron.left", accessibilityLabel: "Older period", toolTip: "Older period (←)")
     let nextButton = InsightIconButton(symbolName: "chevron.right", accessibilityLabel: "Newer period", toolTip: "Newer period (→)")
-    let periodButton = InsightPeriodPickerButton()
+    let periodButton = PeriodPickerButton()
     let coverageDisclosure = NSButton()
     let coverageSummary = NSTextField(labelWithString: "")
     let coverageCard = InsightCoverageCard()
@@ -149,6 +149,7 @@ final class InsightsView: NSView {
 
     func refreshAppearance() {
         if layer != nil { setLayerBackground(InsightsTone.canvas) }
+        periodButton.refreshAppearance()
         needsDisplay = true
     }
 
@@ -449,7 +450,7 @@ final class InsightsView: NSView {
             let suffix = count == 0 ? "no insights" : "\(count) \(count == 1 ? "insight" : "insights")"
             let kindTag = InsightPresentation.isYearKey(item.key) ? " · Year" : ""
             let partialTag = item.partial ? " · Partial" : ""
-            return InsightPeriodPickerButton.InsightPeriodMenuItem(
+            return PeriodPickerItem(
                 key: item.key,
                 title: "\(InsightPresentation.periodTitle(for: item.key))\(kindTag)\(partialTag) · \(suffix)",
                 selected: item.key == key

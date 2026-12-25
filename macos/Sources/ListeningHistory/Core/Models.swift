@@ -112,6 +112,14 @@ enum TimeRange: Int, CaseIterable, Sendable {
             : start.monthDayYear
         return "\(startText) – \(end.monthDayYear)"
     }
+
+    static func rangeLabel(firstISO: String, lastISO: String) -> String {
+        guard let first = CivilDate.parseISO(firstISO),
+              let last = CivilDate.parseISO(lastISO) else {
+            return "\(firstISO) – \(lastISO)"
+        }
+        return rangeLabel(start: first, end: last)
+    }
 }
 
 enum ChartGranularity: String, Sendable {
@@ -481,6 +489,28 @@ enum FormatSupport {
 
     static func formatWholePercent(_ share: Double) -> String {
         "\(Int((share * 100.0).rounded()))%"
+    }
+
+    static func isDashboardPath(_ path: String?) -> Bool {
+        guard let path else { return false }
+        return URL(fileURLWithPath: path).lastPathComponent == "dashboard.json"
+    }
+
+    /// Builds the shared provenance summary, e.g.
+    /// `Source · statistics.json beside dashboard.json · through Mar 15, 2024 · 3 periods`.
+    static func sourceSummary(
+        files: String,
+        besideDashboard: Bool,
+        through: String? = nil,
+        details: [String] = [],
+        includeSourcePrefix: Bool = true
+    ) -> String {
+        var parts: [String] = []
+        if includeSourcePrefix { parts.append("Source") }
+        parts.append(besideDashboard ? "\(files) beside dashboard.json" : files)
+        if let through { parts.append("through \(through)") }
+        parts.append(contentsOf: details)
+        return parts.joined(separator: " · ")
     }
 
     static func fold(_ value: String) -> String {

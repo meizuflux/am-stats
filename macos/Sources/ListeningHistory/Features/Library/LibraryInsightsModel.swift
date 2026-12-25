@@ -687,6 +687,10 @@ enum LibraryInsightsPresentation {
 
     static func sourceSummary(throughDate: String?) -> String {
         let through = throughDate.map { formatDate($0) } ?? "unknown date"
-        return "Source · \(LibraryInsights.fileName) beside dashboard.json · through \(through)"
+        return FormatSupport.sourceSummary(
+            files: LibraryInsights.fileName,
+            besideDashboard: true,
+            through: through
+        )
     }
 }

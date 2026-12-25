@@ -86,15 +86,7 @@ enum ReplayStoryFormat {
     }
 
     static func rangeLabel(firstISO: String, lastISO: String) -> String {
-        guard let first = CivilDate.parseISO(firstISO), let last = CivilDate.parseISO(lastISO) else {
-            return "\(firstISO) – \(lastISO)"
-        }
-        if first == last { return "\(first.monthDayYear)" }
-        let start = first.year == last.year
-            ? "\(CivilDate.monthNames[first.month - 1]) \(first.day)"
-            : "\(CivilDate.monthNames[first.month - 1]) \(first.day), \(first.year)"
-        let end = "\(CivilDate.monthNames[last.month - 1]) \(last.day), \(last.year)"
-        return "\(start) – \(end)"
+        TimeRange.rangeLabel(firstISO: firstISO, lastISO: lastISO)
     }
 
     static func shortRange(firstISO: String, lastISO: String) -> String {
