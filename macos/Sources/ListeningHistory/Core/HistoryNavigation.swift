@@ -400,6 +400,8 @@ final class HistoryNavigation: NSView {
     private var collapseCenterXConstraint: NSLayoutConstraint?
     private var brandTitleLeadingConstraint: NSLayoutConstraint?
     private var brandTitleTrailingConstraint: NSLayoutConstraint?
+    private var expandedNavConstraints: [NSLayoutConstraint] = []
+    private var collapsedNavConstraints: [NSLayoutConstraint] = []
 
     let collapseButton = NSButton()
     let backButton = NSButton()
@@ -576,10 +578,6 @@ final class HistoryNavigation: NSView {
             button.isEnabled = false
             button.translatesAutoresizingMaskIntoConstraints = false
             addSubview(button)
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 26),
-                button.heightAnchor.constraint(equalToConstant: 24)
-            ])
         }
         addSubview(overviewHeader)
         addSubview(overviewStack)
@@ -599,6 +597,26 @@ final class HistoryNavigation: NSView {
         brandTitleLeadingConstraint = titleLeading
         brandTitleTrailingConstraint = titleTrailing
 
+        let expandedNav = [
+            backButton.widthAnchor.constraint(equalToConstant: 26),
+            backButton.heightAnchor.constraint(equalToConstant: 24),
+            forwardButton.widthAnchor.constraint(equalToConstant: 26),
+            forwardButton.heightAnchor.constraint(equalToConstant: 24),
+            forwardButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            backButton.trailingAnchor.constraint(equalTo: forwardButton.leadingAnchor, constant: -2)
+        ]
+        let collapsedNav = [
+            backButton.widthAnchor.constraint(equalToConstant: 22),
+            backButton.heightAnchor.constraint(equalToConstant: 22),
+            forwardButton.widthAnchor.constraint(equalToConstant: 22),
+            forwardButton.heightAnchor.constraint(equalToConstant: 22),
+            backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            forwardButton.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: 2)
+        ]
+        expandedNavConstraints = expandedNav
+        collapsedNavConstraints = collapsedNav
+        NSLayoutConstraint.activate(expandedNav)
+
         NSLayoutConstraint.activate([
             brandBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 15),
             brandBadge.topAnchor.constraint(equalTo: topAnchor, constant: NativeChrome.sidebarTopInset),
@@ -616,8 +634,6 @@ final class HistoryNavigation: NSView {
 
             backButton.centerYAnchor.constraint(equalTo: overviewHeader.centerYAnchor),
             forwardButton.centerYAnchor.constraint(equalTo: overviewHeader.centerYAnchor),
-            forwardButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            backButton.trailingAnchor.constraint(equalTo: forwardButton.leadingAnchor, constant: -2),
             overviewHeader.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
             overviewHeader.topAnchor.constraint(equalTo: brandBadge.bottomAnchor, constant: 22),
 
@@ -697,8 +713,6 @@ final class HistoryNavigation: NSView {
         // Finish the previous expansion before disabling its title constraints.
         sidebarSettler.settle()
         isSidebarCollapsed = collapsed
-        backButton.isHidden = collapsed
-        forwardButton.isHidden = collapsed
         let targetWidth = collapsed ? Self.collapsedWidth : Self.expandedWidth
         let shouldAnimate = animated
             && window?.isVisible == true
@@ -714,6 +728,8 @@ final class HistoryNavigation: NSView {
             self.brandTitleTrailingConstraint?.isActive = false
             self.collapseTrailingConstraint?.isActive = false
             self.collapseCenterXConstraint?.isActive = true
+            NSLayoutConstraint.deactivate(self.expandedNavConstraints)
+            NSLayoutConstraint.activate(self.collapsedNavConstraints)
             for button in self.sectionButtons {
                 button.isCollapsed = true
             }
@@ -727,6 +743,8 @@ final class HistoryNavigation: NSView {
             }
             self.collapseCenterXConstraint?.isActive = false
             self.collapseTrailingConstraint?.isActive = true
+            NSLayoutConstraint.deactivate(self.collapsedNavConstraints)
+            NSLayoutConstraint.activate(self.expandedNavConstraints)
             self.brandTitleLeadingConstraint?.isActive = true
             self.brandTitleTrailingConstraint?.isActive = true
             for button in self.sectionButtons {

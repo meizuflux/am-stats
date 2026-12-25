@@ -234,8 +234,11 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         onBreakdown?(showsBreakdown)
     }
 
-    func expand(_ kind: ListKind) {
+    var expandedQuery: String { search.stringValue }
+
+    func expand(_ kind: ListKind, query: String = "") {
         expanded = kind
+        search.stringValue = query
         search.placeholderString = kind == .songs ? "Search top songs" : "Search top artists"
         refresh()
         window?.makeFirstResponder(search)

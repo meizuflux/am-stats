@@ -23,9 +23,9 @@ extension DashboardWindowController {
     func render(_ s: DashboardSnapshot) {
         navigation.update(s)
         let calendarScope = store.period?.kind == .year || (store.period == nil && s.range == .allTime)
-        dateMenu.isHidden = currentSection != .overview || homeYear == nil || (store.period != nil && !calendarScope)
+        dateMenu.isHidden = currentSection != .overview || homeYear == nil
         if !dateMenu.isHidden {
-            let title = calendarScope ? (store.period?.title ?? "All Time") : "Years"
+            let title = calendarScope ? (store.period?.title ?? "All Time") : (store.period?.title ?? "Years")
             dateMenu.item(at: 0)?.title = title
             dateMenu.setAccessibilityValue(title)
             for item in dateMenu.itemArray.dropFirst() where !item.isSeparatorItem {
@@ -63,7 +63,8 @@ extension DashboardWindowController {
         if let artist = s.selectedArtist {
             subtitleTail.isHidden = true
             filterChip.setArtist(artist)
-            filterChip.isHidden = false
+            let compactBar = utilityBar.bounds.width > 0 && utilityBar.bounds.width < 660
+            filterChip.isHidden = compactBar && !navigation.artist.isHidden
         } else {
             subtitleTail.isHidden = subtitleTail.stringValue.isEmpty || currentSection == .overview
             filterChip.isHidden = true

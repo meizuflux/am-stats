@@ -200,7 +200,7 @@ private struct BrowseSortControl: NSViewRepresentable {
     final class Coordinator: NSObject {
         var onChange: (Int) -> Void
         init(onChange: @escaping (Int) -> Void) { self.onChange = onChange }
-        @objc func changed(_ sender: NSSegmentedControl) {
+        @MainActor @objc func changed(_ sender: NSSegmentedControl) {
             onChange(sender.selectedSegment)
         }
     }

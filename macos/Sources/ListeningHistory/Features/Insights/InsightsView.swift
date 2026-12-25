@@ -516,6 +516,7 @@ final class InsightsView: NSView {
             cards = built
         }
         for card in cards {
+            card.onOpenArtist = onOpenArtist
             cardsStack.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: cardsStack.widthAnchor).isActive = true
         }

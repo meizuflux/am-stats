@@ -288,10 +288,8 @@ enum ReplayPlate {
 
     static func draw(in bounds: NSRect) {
         guard bounds.width > 1, bounds.height > 1 else { return }
-        ReplayPalette.plate.setFill()
-        bounds.fill()
-        ReplayDraw.rule(in: CGRect(x: 0, y: 0, width: bounds.width, height: 1), color: ReplayPalette.rule)
-        ReplayDraw.rule(in: CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), color: ReplayPalette.rule)
+        ReplayPalette.plate.withAlphaComponent(0.92).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 16, yRadius: 16).fill()
     }
 
     static func contentTop(y: CGFloat = 20) -> CGFloat {

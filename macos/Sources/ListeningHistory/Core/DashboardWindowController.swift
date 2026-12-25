@@ -263,7 +263,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     )
     var musicNavigation: MusicNavigationModel { musicDetailCoordinator.navigation }
     var musicDetailView: MusicDetailView? { musicDetailCoordinator.detailView }
+    struct SongsVisitRestore {
+        let query: String?
+        let sort: SongSort?
+        let selectionID: String?
+        let scrollY: CGFloat?
+    }
     var pendingSongsAction: MusicSongsAction?
+    var pendingSongsVisitRestore: SongsVisitRestore?
 
     // Background preloads so opening Statistics or clicking a day never blocks UI.
     var dayArchiveLoadTask: Task<Void, Never>?
@@ -390,15 +397,42 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         musicDetailCoordinator.onCommitRoute = { [weak self] in
             self?.forwardDates.removeAll()
             self?.nextSections.removeAll()
+            self?.forwardOrder.removeAll()
+            self?.forwardRankings = nil
         }
         window.onNavigateForward = { [weak self] in
             guard let self else { return false }
-            return self.stepForward() || self.musicDetailCoordinator.handleForward() || self.traverseSections(forward: true)
+            while let kind = self.forwardOrder.popLast() {
+                switch kind {
+                case .rankings:
+                    if let saved = self.forwardRankings {
+                        self.forwardRankings = nil
+                        self.homeRankings.expand(saved.kind, query: saved.query)
+                        self.updateHistoryButtons()
+                        return true
+                    }
+                case .music:
+                    if self.musicDetailCoordinator.handleForward() { return true }
+                case .date:
+                    if self.stepForward() { return true }
+                case .section:
+                    if self.traverseSections(forward: true) { return true }
+                }
+            }
+            return self.musicDetailCoordinator.handleForward()
+                || self.stepForward()
+                || self.traverseSections(forward: true)
         }
         window.onNavigateBack = { [weak self] in
             guard let self else { return false }
-            if self.musicDetailCoordinator.handleBack() { return true }
-            if (self.currentSection == .overview || self.currentSection == .years), self.stepBack() { return true }
+            if self.musicDetailCoordinator.handleBack() {
+                self.forwardOrder.append(.music)
+                self.updateHistoryButtons()
+                return true
+            }
+            if (self.currentSection == .overview || self.currentSection == .years), self.stepBack() {
+                return true
+            }
             return self.traverseSections(forward: false)
         }
         window.onEscapePressed = { [weak self] in
@@ -595,6 +629,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
+        if store.snapshot.selectedArtist != nil {
+            let compactBar = utilityBar.bounds.width > 0 && utilityBar.bounds.width < 660
+            filterChip.isHidden = compactBar && !navigation.artist.isHidden
+        }
         persistFrameIfThrottled()
     }
 
@@ -942,9 +980,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let canReturn = calendar && (selectedDayISO != nil || periodNavigation.drilledFromOverview
             || periodNavigation.drilledParentPeriod != nil || homeRankings.expanded != nil)
         navigation.backButton.isEnabled = musicDetailCoordinator.isVisible || canReturn || !priorSections.isEmpty
-        navigation.forwardButton.isEnabled = musicDetailCoordinator.canGoForward || !nextSections.isEmpty ||
-            (!musicDetailCoordinator.isVisible && calendar && !forwardDates.isEmpty)
+        navigation.forwardButton.isEnabled = musicDetailCoordinator.canGoForward || !nextSections.isEmpty
+            || (calendar && (forwardRankings != nil || !forwardDates.isEmpty))
     }
+
+    private enum ForwardStep { case date, music, rankings, section }
+    private var forwardOrder: [ForwardStep] = []
+    private var forwardRankings: (kind: HomeRankings.ListKind, query: String)?
 
     private struct DateDestination {
         let navigation: PeriodNavigationState
@@ -1009,7 +1051,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     @discardableResult
     func traverseSections(forward: Bool) -> Bool {
         guard let target = forward ? nextSections.popLast() : priorSections.popLast() else { return false }
-        if forward { priorSections.append(visit) } else { nextSections.append(visit) }
+        if forward {
+            priorSections.append(visit)
+        } else {
+            nextSections.append(visit)
+            forwardOrder.append(.section)
+        }
         restoringVisit = true
         defer { restoringVisit = false; updateHistoryButtons() }
         homeYear = target.homeYear
@@ -1030,14 +1077,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             selectedDayISO = target.date.day
             render(store.snapshot)
             restoreScroll(target.date.origin)
-        } else if target.section == .songs, let songs = songsView {
-            if let sort = target.songsSort { songs.explorer.setSort(sort) }
-            if let query = target.songsQuery { songs.explorer.setSearchQuery(query) }
-            if let id = target.songsSelectionID { songs.explorer.selectSong(id: id) }
-            if let scrollY = target.songsScrollY {
-                let clip = songs.scrollView.contentView
-                clip.setBoundsOrigin(NSPoint(x: 0, y: scrollY))
-                songs.scrollView.reflectScrolledClipView(clip)
+        } else if target.section == .songs {
+            let restore = SongsVisitRestore(
+                query: target.songsQuery,
+                sort: target.songsSort,
+                selectionID: target.songsSelectionID,
+                scrollY: target.songsScrollY
+            )
+            if let songs = songsView, songs.explorer.archive != nil {
+                pendingSongsVisitRestore = nil
+                applySongsVisitRestore(restore, to: songs)
+            } else {
+                pendingSongsVisitRestore = restore
+                if let songs = songsView {
+                    if let sort = restore.sort { songs.explorer.setSort(sort) }
+                    if let query = restore.query { songs.explorer.setSearchQuery(query) }
+                }
             }
         } else if target.section == .artists, let artists = artistsView {
             if let sort = target.artistsSort { artists.store.setSort(sort) }
@@ -1052,7 +1107,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func discardForwardDates() {
-        if !restoringVisit { nextSections.removeAll() }
+        if !restoringVisit {
+            nextSections.removeAll()
+            forwardOrder.removeAll()
+            forwardRankings = nil
+        }
         forwardDates.removeAll()
         musicDetailCoordinator.discardForwardRoutes()
     }
@@ -1131,9 +1190,18 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// this ordered back stack.
     @discardableResult
     func stepBack() -> Bool {
-        if homeRankings.collapseIfNeeded() { return true }
+        if let expandedKind = homeRankings.expanded {
+            let query = homeRankings.expandedQuery
+            if homeRankings.collapseIfNeeded() {
+                forwardRankings = (expandedKind, query)
+                forwardOrder.append(.rankings)
+                updateHistoryButtons()
+                return true
+            }
+        }
         if selectedDayISO != nil {
             forwardDates.append(currentDateDestination)
+            forwardOrder.append(.date)
             return clearSelectedDay()
         }
         return stepBackFromDrilledPeriod()
@@ -1149,6 +1217,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         let previous = currentDateDestination
         guard let destination = periodNavigation.stepBack() else { return false }
         forwardDates.append(previous)
+        forwardOrder.append(.date)
         switch destination {
         case .parent(let parent):
             store.selectPeriod(parent)
@@ -1307,7 +1376,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             return true
         }
         if currentSection != .overview && currentSection != .years {
-            navigation.select(.overview)
+            if !traverseSections(forward: false) {
+                navigation.select(.overview)
+            }
             return true
         }
         if stepBack() {
@@ -1364,11 +1435,27 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func applyPendingSongsActionIfReady() {
-        guard let action = pendingSongsAction,
-              let songs = songsView,
-              songs.explorer.archive != nil else { return }
-        pendingSongsAction = nil
-        songs.select(songID: action.songID, query: action.query)
+        guard let songs = songsView, songs.explorer.archive != nil else { return }
+        if let action = pendingSongsAction {
+            pendingSongsAction = nil
+            pendingSongsVisitRestore = nil
+            songs.select(songID: action.songID, query: action.query)
+        } else if let restore = pendingSongsVisitRestore {
+            pendingSongsVisitRestore = nil
+            applySongsVisitRestore(restore, to: songs)
+        }
+    }
+
+    private func applySongsVisitRestore(_ restore: SongsVisitRestore, to songs: SongsView) {
+        if let sort = restore.sort { songs.explorer.setSort(sort) }
+        if let query = restore.query { songs.explorer.setSearchQuery(query) }
+        if let id = restore.selectionID { songs.explorer.selectSong(id: id) }
+        if let scrollY = restore.scrollY {
+            songs.layoutSubtreeIfNeeded()
+            let clip = songs.scrollView.contentView
+            clip.setBoundsOrigin(NSPoint(x: 0, y: scrollY))
+            songs.scrollView.reflectScrolledClipView(clip)
+        }
     }
 
     /// Opens Replay at a matching archive period, replacing the Replay view.

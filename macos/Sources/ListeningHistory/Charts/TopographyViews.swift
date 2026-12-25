@@ -1,6 +1,6 @@
 import AppKit
 import Charts
-import Metal
+@preconcurrency import Metal
 import SwiftUI
 
 // MARK: - Archive (analysis/topography.py, schemaVersion 1)

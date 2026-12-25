@@ -469,6 +469,21 @@ final class InsightStoryTests: XCTestCase {
             XCTAssertFalse(card.disclosurePanel.isHidden)
             XCTAssertLessThanOrEqual(card.disclosurePanel.frame.maxX, card.bounds.width + 0.5)
             XCTAssertLessThanOrEqual(card.openButton.frame.maxX, card.bounds.width + 0.5)
+
+            // Artist comparison divider must remain a hairline even when hosted with spare height.
+            if let artistsView = card.artistsView {
+                let tallCard = InsightCardView(insight: structured, rank: 1)
+                let (tallWindow, _) = InsightTestSupport.host(tallCard, size: NSSize(width: 820, height: 640))
+                defer { tallWindow.close() }
+                tallCard.layoutSubtreeIfNeeded()
+                if let stack = tallCard.subviews.compactMap({ $0 as? NSStackView }).first,
+                   let idx = stack.arrangedSubviews.firstIndex(where: { $0 === tallCard.artistsView }),
+                   idx > 0 {
+                    let divider = stack.arrangedSubviews[idx - 1]
+                    XCTAssertLessThanOrEqual(divider.frame.height, 1.0, "Divider above artist comparison must stay hairline height")
+                }
+                _ = artistsView
+            }
         }
     }
 

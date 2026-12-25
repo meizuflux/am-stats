@@ -544,16 +544,18 @@ final class StatisticsViewTests: XCTestCase {
         XCTAssertEqual(controller.currentSection, .insights)
         XCTAssertTrue(view.superview?.isHidden ?? true)
 
-        // Escape returns to Overview from Statistics.
+        // Escape pops the section history stack back to Overview.
         nav.select(.statistics)
         content.layoutSubtreeIfNeeded()
         let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
             charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
-        window.keyDown(with: escape)
-        content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(controller.currentSection, .overview)
-        XCTAssertEqual(nav.currentSection, .overview)
+        for expected in [HistorySection.insights, .discovery, .statistics, .overview] {
+            window.keyDown(with: escape)
+            content.layoutSubtreeIfNeeded()
+            XCTAssertEqual(controller.currentSection, expected)
+            XCTAssertEqual(nav.currentSection, expected)
+        }
         XCTAssertFalse(scroll.isHidden)
         XCTAssertFalse(nav.artist.isHidden)
 

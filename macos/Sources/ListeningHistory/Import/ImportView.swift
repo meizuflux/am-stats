@@ -52,6 +52,8 @@ final class ImportStepRow: NSView {
             detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
             heightAnchor.constraint(equalToConstant: 30)
         ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
         setStatus(.pending)
     }
 
@@ -61,18 +63,29 @@ final class ImportStepRow: NSView {
 
     func setStatus(_ newStatus: ImportStepRowStatus) {
         status = newStatus
+        let statusText: String
         switch newStatus {
         case .pending:
             indicatorLabel.stringValue = "○"
+            statusText = "pending"
         case .active:
             indicatorLabel.stringValue = "●"
+            statusText = "in progress"
         case .done:
             indicatorLabel.stringValue = "✓"
+            statusText = "completed"
         case .failed:
             indicatorLabel.stringValue = "✕"
+            statusText = "failed"
         case .skipped:
             indicatorLabel.stringValue = "–"
+            statusText = "skipped"
         }
+        indicatorLabel.setAccessibilityElement(false)
+        let detail = detailLabel.stringValue
+        setAccessibilityLabel(detail.isEmpty
+            ? "\(titleLabel.stringValue), \(statusText)"
+            : "\(titleLabel.stringValue), \(detail), \(statusText)")
         applyAppearance()
     }
 
@@ -153,6 +166,9 @@ final class ImportView: NSView {
     private(set) var activeStepIndex: Int?
     private var skippedOptionalStepIndices: Set<Int> = []
     private(set) var logText: String = ""
+    private var logLines: [String] = []
+    private var logFlushScheduled = false
+    private static let maxLogLines = 500
     let contentStack = NSStackView()
     private let flow = ImportFlowView(frame: .zero)
     private let diagnostics = NSStackView()
@@ -175,6 +191,8 @@ final class ImportView: NSView {
         stepRows = steps.map { ImportStepRow(title: $0.title, isOptional: $0.isOptional) }
         for row in stepRows { stepsStack.addArrangedSubview(row) }
         subtitleLabel.stringValue = "Source: \(inputPath)\nWriting to: \(dataDir)"
+        logLines.removeAll()
+        logFlushScheduled = false
         logText = ""
         logTextView.string = ""
         detailsButton.state = .off
@@ -202,7 +220,24 @@ final class ImportView: NSView {
         backToWelcomeButton.contentTintColor = Theme.textPrimary
         openFolderButton.contentTintColor = Theme.textPrimary
         openDashboardButton.bezelColor = Theme.raspberry
+        updateDetailsButtonAppearance()
         for row in stepRows { row.applyAppearance() }
+    }
+
+    private func updateDetailsButtonAppearance() {
+        let expanded = detailsButton.state == .on
+        let color = expanded ? Theme.textPrimary : Theme.textSecondary
+        detailsButton.attributedTitle = NSAttributedString(string: "Details", attributes: [
+            .font: FontSupport.system(size: 11.5, weight: .medium),
+            .foregroundColor: color
+        ])
+        detailsButton.image = NSImage(
+            systemSymbolName: expanded ? "chevron.down" : "chevron.right",
+            accessibilityDescription: nil
+        )
+        detailsButton.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        detailsButton.imagePosition = .imageTrailing
+        detailsButton.contentTintColor = color
     }
 
     private func build() {
@@ -351,10 +386,13 @@ final class ImportView: NSView {
         buttons.alignment = .centerY
         buttons.spacing = 10
 
-        detailsButton.bezelStyle = .inline
+        detailsButton.isBordered = false
         detailsButton.setButtonType(.pushOnPushOff)
+        detailsButton.font = FontSupport.system(size: 11.5, weight: .medium)
+        detailsButton.contentTintColor = Theme.textSecondary
         detailsButton.target = self
         detailsButton.action = #selector(toggleDetails)
+        updateDetailsButtonAppearance()
         detailsButton.setAccessibilityIdentifier("import.details")
         detailsButton.setAccessibilityHelp("Show import steps and log in place of the animation")
         statusRow.addArrangedSubview(NSView())
@@ -551,11 +589,25 @@ final class ImportView: NSView {
 
     func appendLog(_ line: String) {
         recordOptionalStepSkipIfNeeded(in: line)
-        if logText.isEmpty {
-            logText = line
-        } else {
-            logText += "\n" + line
+        logLines.append(line)
+        if logLines.count > Self.maxLogLines {
+            logLines.removeFirst(logLines.count - Self.maxLogLines)
         }
+        logText = logLines.joined(separator: "\n")
+        if window == nil || !logTextView.isHiddenOrHasHiddenAncestor {
+            flushLogNow()
+            return
+        }
+        guard !logFlushScheduled else { return }
+        logFlushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.flushLogNow()
+        }
+    }
+
+    private func flushLogNow() {
+        logFlushScheduled = false
+        guard logTextView.string != logText else { return }
         logTextView.string = logText
         logTextView.scrollToEndOfDocument(nil)
     }
@@ -600,10 +652,11 @@ final class ImportView: NSView {
         flow.isHidden = detailsButton.state == .on
         diagnostics.isHidden = !flow.isHidden
         subtitleLabel.isHidden = diagnostics.isHidden
+        updateDetailsButtonAppearance()
         if case let .running(index, total, _) = state {
             flow.setProgress(step: index, total: total, running: !flow.isHidden)
         }
-        if flow.isHidden { logTextView.scrollToEndOfDocument(nil) }
+        if flow.isHidden { flushLogNow() }
     }
 
     @objc private func cancelClicked() { onCancel?() }

@@ -592,7 +592,7 @@ final class DiscoveryView: NSView, NSSearchFieldDelegate {
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
             document.heightAnchor.constraint(greaterThanOrEqualTo: scrollView.contentView.heightAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 24),
+            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 18),
             bottomPin,
             contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),

@@ -1144,7 +1144,7 @@ final class MusicDetailView: NSView {
         case .unavailable:
             return ("—", "not covered", help)
         case .complete:
-            return (FormatSupport.groupedInteger(coverage.value ?? 0), "days.json", help)
+            return (FormatSupport.groupedInteger(coverage.value ?? 0), "daily history", help)
         case .partial:
             return (
                 FormatSupport.groupedInteger(coverage.value ?? 0),

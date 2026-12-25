@@ -830,11 +830,20 @@ final class InsightArtistMoverRowView: NSView {
         let rightAttr = rightAligned(rightText, font: rightFont, color: statusColor)
         let rightW = min(w * 0.42, ceil(rightAttr.size().width) + 4)
         drawText(rightAttr, in: NSRect(x: w - rightW, y: 1, width: rightW, height: 15))
-        drawText(
-            truncated(mover.name ?? "", font: InsightType.system(12.5, .semibold),
-                      color: isHovered ? InsightCardTone.accentDeep : InsightCardTone.ink),
-            in: NSRect(x: 0, y: 1, width: max(0, w - rightW - 8), height: 16)
-        )
+        let clickable = onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil
+        let nameColor = isHovered && clickable ? InsightCardTone.accentDeep : InsightCardTone.ink
+        let nameMaxW = max(0, w - rightW - (clickable ? 20 : 8))
+        let nameAttr = truncated(mover.name ?? "", font: InsightType.system(12.5, .semibold), color: nameColor)
+        drawText(nameAttr, in: NSRect(x: 0, y: 1, width: nameMaxW, height: 16))
+        if clickable,
+           let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+               .withSymbolConfiguration(
+                   NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+                       .applying(.init(paletteColors: [isHovered ? InsightCardTone.accentDeep : InsightCardTone.tertiary]))
+               ) {
+            let chevronX = min(nameMaxW + 3, ceil(nameAttr.size().width) + 4)
+            chevron.draw(in: NSRect(x: chevronX, y: 4, width: 9, height: 10))
+        }
 
         // Paired share bars: prior on top (muted), current below (accent).
         let priorFrac = min(1, max(0, (mover.priorShare ?? 0) / maxShare))
@@ -948,6 +957,7 @@ final class InsightArtistComparisonView: NSView {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 4
+        stack.setHuggingPriority(.required, for: .vertical)
         stack.setCustomSpacing(7, after: headingRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)

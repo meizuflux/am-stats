@@ -898,14 +898,14 @@ private struct DayArtistRowView: View {
                         .dayText(11.5, .semibold, row.isSelected ? Theme.raspberryDeep : Theme.textSecondary, digits: true)
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         .padding(.leading, 8).padding(.trailing, 6)
-                }.frame(height: 23.5)
+                }.frame(height: 24)
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 1.5).fill(Color(nsColor: Theme.surfaceSubtle))
                         RoundedRectangle(cornerRadius: 1.5).fill(fillColor)
                             .frame(width: geo.size.width * clampedRatio)
                     }
-                }.frame(height: 2.5).padding(.leading, 19).padding(.trailing, 6).padding(.bottom, 4)
+                }.frame(height: 2).padding(.leading, 19).padding(.trailing, 6).padding(.bottom, 4)
             }
             .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(backgroundColor))
@@ -972,11 +972,15 @@ private struct DayDetailWrappingLabel: NSViewRepresentable {
             let fitting = nsView.fittingSize
             return CGSize(width: fitting.width, height: fitting.height)
         }
-        let rect = nsView.attributedStringValue.boundingRect(
+        nsView.preferredMaxLayoutWidth = width
+        let attrHeight = ceil(nsView.attributedStringValue.boundingRect(
             with: NSSize(width: width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        return CGSize(width: width, height: ceil(rect.height))
+        ).height)
+        let cellHeight = nsView.cell.map {
+            ceil($0.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)).height)
+        } ?? 0
+        return CGSize(width: width, height: max(attrHeight, cellHeight))
     }
 }
 

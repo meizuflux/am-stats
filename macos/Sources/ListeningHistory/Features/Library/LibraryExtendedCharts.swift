@@ -65,9 +65,8 @@ func libraryIntegerTicks(maxValue: Int) -> [Double] {
     else if normalized <= 5 { multiplier = 5 }
     else { multiplier = 10 }
     let step = max(1, Int((multiplier * magnitude).rounded()))
-    var ticks: [Int] = Array(stride(from: 0, through: cap, by: step))
-    if ticks.last ?? 0 < cap { ticks.append(cap) }
-    return ticks.map(Double.init)
+    let top = ((cap + step - 1) / step) * step
+    return Array(stride(from: 0, through: top, by: step)).map(Double.init)
 }
 @AxisContentBuilder func libraryMonthOrYearXAxis(minID: Int, maxID: Int) -> some AxisContent {
     let span = max(0, maxID - minID)
@@ -184,6 +183,7 @@ struct GrowthChurnChart: View {
             if data.isEmpty {
                 Text("No monthly growth data.").font(.system(size: 12)).foregroundStyle(Color(nsColor: Theme.textSecondary)).frame(maxWidth: .infinity, minHeight: 186)
             } else {
+                let yMax = libraryIntegerTicks(maxValue: maxCount).last ?? Double(maxCount)
                 Chart {
                     ForEach(data) { entry in
                         AreaMark(x: .value("Month", Double(entry.id)), yStart: .value("Tracks", 0), yEnd: .value("Tracks", Double(entry.point.cumulativeTracks)))
@@ -211,8 +211,8 @@ struct GrowthChurnChart: View {
                             .foregroundStyle(Color(nsColor: Theme.textPrimary)).symbolSize(55)
                     }
                 }
-                .chartXScale(domain: Double(minID)...Double(max(minID + 1, maxID)))
-                .chartYScale(domain: 0...Double(maxCount))
+                .chartXScale(domain: Double(minID)...(Double(max(minID + 1, maxID)) + 0.15))
+                .chartYScale(domain: 0...yMax)
                 .chartXAxis { libraryMonthOrYearXAxis(minID: minID, maxID: maxID) }
                 .chartYAxis { libraryIntegerCountYAxis(maxValue: maxCount) }
                 .chartOverlay { proxy in
@@ -442,21 +442,25 @@ struct PlaylistTimeline: View {
     }
 
     private func plot(_ series: [Observation], start: Int, end: Int, maxCount: Int, color: Color, selection: Int) -> some View {
-        Chart {
+        let yMax = libraryIntegerTicks(maxValue: maxCount).last ?? Double(maxCount)
+        return Chart {
             if series.contains(where: { $0.id == selection }) {
                 RuleMark(x: .value("Selected month", Double(selection))).foregroundStyle(.secondary.opacity(0.45))
             }
             ForEach(series) { item in
+                let basis = item.point.hasSnapshot == false ? "recorded additions" : (item.point.hasSnapshot == true ? "tracks" : "estimated tracks")
+                let countText = "\(FormatSupport.groupedInteger(item.point.count)) \(basis)"
                 LineMark(x: .value("Month", Double(item.id)), y: .value("Count", item.point.count),
                          series: .value("Segment", item.segment))
                     .foregroundStyle(color)
                 PointMark(x: .value("Month", Double(item.id)), y: .value("Count", item.point.count))
                     .foregroundStyle(color).symbolSize(selection == item.id ? 90 : 28)
                     .accessibilityLabel(libraryShortMonth(item.point.month))
+                    .accessibilityValue("\(countText), \(item.point.edits == 1 ? "1 edit" : "\(item.point.edits) edits")")
             }
         }
         .chartXScale(domain: Double(start - 1)...Double(end + 1))
-        .chartYScale(domain: 0...Double(maxCount))
+        .chartYScale(domain: 0...yMax)
         .chartXAxis { libraryMonthOrYearXAxis(minID: start, maxID: end) }
         .chartYAxis { libraryIntegerCountYAxis(maxValue: maxCount) }
         .frame(height: series.count > 0 && observations.contains(where: { $0.point.hasSnapshot == false }) && observations.contains(where: { $0.point.hasSnapshot != false }) ? 150 : 200)
@@ -536,11 +540,60 @@ final class PlaylistChordDiagramView: NSView {
     private var hoveredIndex: Int?
     private var tracking: NSTrackingArea?
     override var isFlipped: Bool { false }
-    override init(frame frameRect: NSRect) { super.init(frame: frameRect) }
+    override var acceptsFirstResponder: Bool { (chord?.playlists.count ?? 0) >= 2 }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Shared playlist tracks diagram")
+        setAccessibilityHelp("Use left and right arrow keys to inspect each playlist's shared tracks.")
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func configure(_ chord: LibraryExtendedInsights.PlaylistEcosystem.ChordMatrix) {
         guard self.chord != chord else { return }
-        self.chord = chord; hoveredIndex = nil; toolTip = nil; needsDisplay = true
+        self.chord = chord; hoveredIndex = nil; toolTip = nil
+        updateAccessibilityValue()
+        needsDisplay = true
+    }
+    private func summaryText(for idx: Int) -> String {
+        guard let chord, chord.playlists.indices.contains(idx) else { return "" }
+        let pl = chord.playlists[idx]
+        let count = min(chord.playlists.count, chord.matrix.count)
+        let shared = (0..<count).filter { $0 != idx && idx < chord.matrix.count && $0 < chord.matrix[idx].count && chord.matrix[idx][$0] > 0 }
+            .map { "\(chord.playlists[$0].title): \(chord.matrix[idx][$0])" }.joined(separator: ", ")
+        return shared.isEmpty
+            ? "\(pl.title) (\(pl.count) tracks)"
+            : "\(pl.title) (\(pl.count) tracks) · Shared — \(shared)"
+    }
+    private func updateAccessibilityValue() {
+        guard let chord, chord.playlists.count >= 2 else {
+            setAccessibilityValue("Not enough playlists to show shared tracks.")
+            return
+        }
+        if let hoveredIndex {
+            setAccessibilityValue(summaryText(for: hoveredIndex))
+            return
+        }
+        let overview = chord.playlists.prefix(8).enumerated().map { idx, _ in summaryText(for: idx) }.joined(separator: "; ")
+        setAccessibilityValue(overview)
+    }
+    override func keyDown(with event: NSEvent) {
+        guard let chord, chord.playlists.count >= 2 else { super.keyDown(with: event); return }
+        let count = min(chord.playlists.count, 8)
+        switch event.keyCode {
+        case 123: // left
+            hoveredIndex = ((hoveredIndex ?? 0) - 1 + count) % count
+        case 124: // right
+            hoveredIndex = ((hoveredIndex ?? -1) + 1) % count
+        default:
+            super.keyDown(with: event); return
+        }
+        if let hoveredIndex {
+            toolTip = summaryText(for: hoveredIndex)
+            updateAccessibilityValue()
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            needsDisplay = true
+        }
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

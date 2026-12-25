@@ -156,6 +156,7 @@ final class RecentSourcesStore {
         recentEmptyLabel.isHidden = true
         registerForDraggedTypes([.fileURL])
         hostingView = NSHostingView(rootView: WelcomeRootView(store: store, owner: self))
+        hostingView.sizingOptions = []
         hostingView.pin(to: self)
         applyStateAppearance()
     }
@@ -285,8 +286,15 @@ final class RecentSourcesStore {
     func updateNSView(_ nsView: NSTextField, context: Context) { nsView.needsLayout = true }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        let rect = nsView.attributedStringValue.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
-        return CGSize(width: width, height: ceil(rect.height))
+        nsView.preferredMaxLayoutWidth = width
+        let attrHeight = ceil(nsView.attributedStringValue.boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        ).height)
+        let cellHeight = nsView.cell.map {
+            ceil($0.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)).height)
+        } ?? 0
+        return CGSize(width: width, height: max(attrHeight, cellHeight))
     }
 }
 @MainActor private extension View {
@@ -316,6 +324,9 @@ final class RecentSourcesStore {
                     .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.vertical, 16)
                     .frame(maxWidth: .infinity, minHeight: 104)
                     .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Drop zone. Drop your Apple Music export folder or a saved dashboard snapshot here.")
+                    .accessibilityHint("Or use the Choose Export Folder button below.")
                     HStack(spacing: 10) {
                         WelcomeAppKitView(view: owner.importButton).fixedSize()
                         WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()

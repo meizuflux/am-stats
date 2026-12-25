@@ -156,7 +156,10 @@ extension DashboardWindowController {
         let sectionChanged = previousSection != section
         if sectionChanged { recordSectionDeparture() }
         clearPendingSectionFocus()
-        if section != .songs { pendingSongsAction = nil }
+        if section != .songs {
+            pendingSongsAction = nil
+            pendingSongsVisitRestore = nil
+        }
         if sectionChanged || musicDetailCoordinator.isVisible {
             musicDetailCoordinator.dismiss(restoreFocus: false)
         }
@@ -258,6 +261,9 @@ extension DashboardWindowController {
             child.topAnchor.constraint(equalTo: host.topAnchor),
             child.bottomAnchor.constraint(equalTo: host.bottomAnchor)
         ]
+        if let previous = sectionHostConstraints[ObjectIdentifier(host)] {
+            NSLayoutConstraint.deactivate(previous)
+        }
         sectionHostConstraints[ObjectIdentifier(host)] = constraints
         if !host.isHidden {
             NSLayoutConstraint.activate(constraints)
@@ -283,12 +289,23 @@ extension DashboardWindowController {
     func setHost(_ host: NSView?, visible: Bool) {
         guard let host else { return }
         host.isHidden = !visible
-        let constraints = sectionHostConstraints[ObjectIdentifier(host)] ?? []
+        let key = ObjectIdentifier(host)
+        let constraints = sectionHostConstraints[key] ?? []
         guard !constraints.isEmpty else { return }
-        let active = constraints.contains { $0.isActive }
-        if visible && !active {
-            NSLayoutConstraint.activate(constraints)
-        } else if !visible && active {
+        if visible {
+            let valid = constraints.filter {
+                guard let first = $0.firstItem as? NSView, let second = $0.secondItem as? NSView else { return false }
+                if first === host { return second.superview === host }
+                if second === host { return first.superview === host }
+                return first.isDescendant(of: host) && second.isDescendant(of: host)
+            }
+            if valid.count != constraints.count {
+                NSLayoutConstraint.deactivate(constraints)
+                sectionHostConstraints[key] = valid.isEmpty ? nil : valid
+            }
+            guard !valid.isEmpty, !valid.contains(where: { $0.isActive }) else { return }
+            NSLayoutConstraint.activate(valid)
+        } else if constraints.contains(where: { $0.isActive }) {
             NSLayoutConstraint.deactivate(constraints)
         }
     }

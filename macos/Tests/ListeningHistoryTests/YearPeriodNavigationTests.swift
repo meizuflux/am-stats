@@ -388,4 +388,77 @@ final class YearPeriodNavigationTests: XCTestCase {
         XCTAssertEqual(controller.store.selectedRange, .days30)
         XCTAssertTrue(back.isHidden)
     }
+
+    @MainActor
+    func testForwardRestoresSeeAllWithQueryAndEscapePopsPriorSection() throws {
+        let (controller, window, _, dir) = try makeController()
+        defer { window.close(); try? FileManager.default.removeItem(at: dir) }
+        let shell = try XCTUnwrap(window as? DashboardWindow)
+
+        // Escape pops priorSections instead of jumping directly to Overview.
+        controller.navigation.select(.songs)
+        controller.navigation.select(.replay)
+        XCTAssertEqual(controller.currentSection, .replay)
+        XCTAssertTrue(controller.handleEscape())
+        XCTAssertEqual(controller.currentSection, .songs)
+        XCTAssertTrue(controller.handleEscape())
+        XCTAssertEqual(controller.currentSection, .overview)
+
+        // Collapsing "See all" via Back and pressing Forward re-expands with the same query.
+        let songs = [
+            SongRecord(id: "s1", title: "Track One", artist: "Artist Alpha", months: [
+                SongMonth(month: "2024-03", plays: 10, skips: 0, milliseconds: 60_000)
+            ]),
+            SongRecord(id: "s2", title: "Track Two", artist: "Artist Beta", months: [
+                SongMonth(month: "2024-03", plays: 5, skips: 0, milliseconds: 60_000)
+            ])
+        ]
+        controller.homeRankings.load(SongsArchive(schemaVersion: 1, through: "2024-03-15", songs: songs))
+        controller.setRange(.allTime)
+        controller.homeRankings.expand(.songs, query: "alpha")
+        XCTAssertEqual(controller.homeRankings.expanded, .songs)
+        XCTAssertEqual(controller.homeRankings.expandedQuery, "alpha")
+        XCTAssertTrue(shell.onNavigateBack?() == true)
+        XCTAssertNil(controller.homeRankings.expanded)
+        XCTAssertTrue(controller.navigation.forwardButton.isEnabled)
+        XCTAssertTrue(shell.onNavigateForward?() == true)
+        XCTAssertEqual(controller.homeRankings.expanded, .songs)
+        XCTAssertEqual(controller.homeRankings.expandedQuery, "alpha")
+    }
+
+    @MainActor
+    func testBackToDiscardedSongsViewReplaysQuerySortAndSelectionWhenArchiveLoads() async throws {
+        let dir = try InsightTestSupport.makeDirectory(replay: false, insights: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = SongTestSupport.archive()
+        try SongTestSupport.write(archive, to: dir)
+        let store = DashboardStore.load(path: dir.appendingPathComponent("dashboard.json").path)
+        let controller = DashboardWindowController(store: store)
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 1140, height: 854))
+        defer { window.close() }
+
+        controller.navigation.select(.songs)
+        let initialSongs = try XCTUnwrap(controller.songsView)
+        let loaded = await InsightTestSupport.waitUntil { initialSongs.explorer.archive != nil }
+        XCTAssertTrue(loaded)
+        initialSongs.explorer.setSort(.skips)
+        initialSongs.explorer.setSearchQuery("track 00")
+        let targetID = try XCTUnwrap(initialSongs.explorer.displayedSongs.first?.id)
+        initialSongs.explorer.selectSong(id: targetID)
+
+        controller.navigation.select(.overview)
+        // Simulate discarding the cached Songs view (e.g., snapshot reload).
+        controller.songsView?.removeFromSuperview()
+        controller.songsView = nil
+
+        XCTAssertTrue(controller.traverseSections(forward: false))
+        XCTAssertEqual(controller.currentSection, .songs)
+        let rebuilt = try XCTUnwrap(controller.songsView)
+        let reloaded = await InsightTestSupport.waitUntil { rebuilt.explorer.archive != nil }
+        XCTAssertTrue(reloaded)
+        XCTAssertEqual(rebuilt.explorer.sort, .skips)
+        XCTAssertEqual(rebuilt.explorer.query, "track 00")
+        XCTAssertEqual(rebuilt.explorer.selectedSongID, targetID)
+    }
 }

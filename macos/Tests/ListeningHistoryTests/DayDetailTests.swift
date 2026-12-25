@@ -236,6 +236,12 @@ final class DayDetailTests: XCTestCase {
         XCTAssertEqual(summary.unassignedTotalMilliseconds, 180_000)
         XCTAssertTrue(summary.songs.isEmpty)
         XCTAssertTrue(controller.dayDetailView.statusBannerLabel.stringValue.contains("days.json"))
+        controller.dayDetailView.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(
+            controller.dayDetailView.statusBannerLabel.frame.height,
+            26,
+            "Legacy fallback banner must wrap to full height instead of clipping to one line"
+        )
     }
 
     // MARK: - No false day mapping on monthly bars

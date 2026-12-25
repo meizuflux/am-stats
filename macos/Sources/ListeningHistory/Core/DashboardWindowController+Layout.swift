@@ -572,34 +572,7 @@ extension DashboardWindowController {
         let artistsColumn = makeRankedArtistsColumn()
         let genreColumn = makeGenreColumn()
         let verticalRule = HairlineView(axis: .vertical, color: Theme.hairline)
-
-        let split = NSView()
-        artistsColumn.translatesAutoresizingMaskIntoConstraints = false
-        genreColumn.translatesAutoresizingMaskIntoConstraints = false
-        split.addSubview(artistsColumn)
-        split.addSubview(verticalRule)
-        split.addSubview(genreColumn)
-
-        NSLayoutConstraint.activate([
-            artistsColumn.leadingAnchor.constraint(equalTo: split.leadingAnchor),
-            artistsColumn.topAnchor.constraint(equalTo: split.topAnchor),
-            artistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: split.bottomAnchor),
-
-            verticalRule.leadingAnchor.constraint(equalTo: artistsColumn.trailingAnchor, constant: 24),
-            verticalRule.topAnchor.constraint(equalTo: split.topAnchor, constant: 4),
-            verticalRule.bottomAnchor.constraint(equalTo: split.bottomAnchor, constant: -4),
-
-            genreColumn.leadingAnchor.constraint(equalTo: verticalRule.trailingAnchor, constant: 24),
-            genreColumn.trailingAnchor.constraint(equalTo: split.trailingAnchor),
-            genreColumn.topAnchor.constraint(equalTo: split.topAnchor),
-            genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: split.bottomAnchor),
-
-            genreColumn.widthAnchor.constraint(greaterThanOrEqualToConstant: 248),
-            genreColumn.widthAnchor.constraint(lessThanOrEqualToConstant: 330),
-            genreColumn.widthAnchor.constraint(equalTo: artistsColumn.widthAnchor, multiplier: 0.56).withPriority(.defaultLow)
-        ])
-
-        return split
+        return BreakdownSplitView(artistsColumn: artistsColumn, verticalRule: verticalRule, genreColumn: genreColumn)
     }
 
     func makeRankedArtistsColumn() -> NSView {
@@ -802,6 +775,78 @@ extension DashboardWindowController {
         for card in [topographyView, weeklyRhythmView, environmentView] as [NSView] {
             card.isHidden = collapsed
         }
+    }
+}
+
+private final class BreakdownSplitView: NSView {
+    private let artistsColumn: NSView
+    private let verticalRule: NSView
+    private let genreColumn: NSView
+    private var horizontalConstraints: [NSLayoutConstraint] = []
+    private var verticalConstraints: [NSLayoutConstraint] = []
+    private var isStacked = false
+
+    init(artistsColumn: NSView, verticalRule: NSView, genreColumn: NSView) {
+        self.artistsColumn = artistsColumn
+        self.verticalRule = verticalRule
+        self.genreColumn = genreColumn
+        super.init(frame: .zero)
+        artistsColumn.translatesAutoresizingMaskIntoConstraints = false
+        verticalRule.translatesAutoresizingMaskIntoConstraints = false
+        genreColumn.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(artistsColumn)
+        addSubview(verticalRule)
+        addSubview(genreColumn)
+
+        horizontalConstraints = [
+            artistsColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
+            artistsColumn.topAnchor.constraint(equalTo: topAnchor),
+            artistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+
+            verticalRule.leadingAnchor.constraint(equalTo: artistsColumn.trailingAnchor, constant: 24),
+            verticalRule.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            verticalRule.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+
+            genreColumn.leadingAnchor.constraint(equalTo: verticalRule.trailingAnchor, constant: 24),
+            genreColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+            genreColumn.topAnchor.constraint(equalTo: topAnchor),
+            genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+
+            genreColumn.widthAnchor.constraint(greaterThanOrEqualToConstant: 248),
+            genreColumn.widthAnchor.constraint(lessThanOrEqualToConstant: 330),
+            genreColumn.widthAnchor.constraint(equalTo: artistsColumn.widthAnchor, multiplier: 0.56).withPriority(.defaultLow)
+        ]
+        verticalConstraints = [
+            artistsColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
+            artistsColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+            artistsColumn.topAnchor.constraint(equalTo: topAnchor),
+
+            genreColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
+            genreColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+            genreColumn.topAnchor.constraint(equalTo: artistsColumn.bottomAnchor, constant: 24),
+            genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
+        ]
+        NSLayoutConstraint.activate(horizontalConstraints)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        let shouldStack = bounds.width > 0 && bounds.width < 620
+        if shouldStack != isStacked {
+            isStacked = shouldStack
+            verticalRule.isHidden = shouldStack
+            if shouldStack {
+                NSLayoutConstraint.deactivate(horizontalConstraints)
+                NSLayoutConstraint.activate(verticalConstraints)
+            } else {
+                NSLayoutConstraint.deactivate(verticalConstraints)
+                NSLayoutConstraint.activate(horizontalConstraints)
+            }
+        }
+        super.layout()
     }
 }
 

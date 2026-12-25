@@ -234,7 +234,7 @@ final class UtilityControlTests: XCTestCase {
         XCTAssertEqual(controller.store.selectedRange, .days30)
         XCTAssertNil(controller.store.customDayCount)
         XCTAssertFalse(reset.isEnabled)
-        XCTAssertFalse(reset.isHidden)
+        XCTAssertTrue(reset.isHidden)
     }
 
     @MainActor
@@ -816,7 +816,6 @@ final class UtilityControlTests: XCTestCase {
             let reset = resetButton(in: utilityBar)
             let artistFrame = nav.artist.convert(nav.artist.bounds, to: utilityBar)
             let rangeFrame = range.convert(range.bounds, to: utilityBar)
-            let resetFrame = reset.convert(reset.bounds, to: utilityBar)
             XCTAssertGreaterThanOrEqual(artistFrame.minX, 0)
             XCTAssertLessThanOrEqual(artistFrame.maxX, utilityBar.bounds.width + 0.5)
             XCTAssertGreaterThanOrEqual(artistFrame.minY, 0)

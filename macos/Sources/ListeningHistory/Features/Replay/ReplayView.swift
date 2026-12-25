@@ -416,8 +416,10 @@ final class ReplayView: NSView {
     private func updateFooter(animated: Bool = false) {
         guard let story else { return }
         let chapter = story.chapters[chapterIndex]
-        footer.update(current: chapterIndex, total: story.chapters.count, chapterName: chapterView?.timelineView == nil ? chapter.kicker : "Artist timeline",
-                      chapterNames: story.chapters.map(\.kicker),
+        let names = story.chapters.map { $0.kind == .recap ? "Artist timeline" : $0.kicker }
+        let currentName = chapterView?.timelineView == nil ? chapter.kicker : "Artist timeline"
+        footer.update(current: chapterIndex, total: story.chapters.count, chapterName: currentName,
+                      chapterNames: names,
                       canPrevious: chapterIndex > 0, canNext: chapterIndex < story.chapters.count - 1,
                       animateProgress: animated)
     }

@@ -770,6 +770,8 @@ final class DiscoveryNeighborRowView: NSView {
         titleLabel.stringValue = neighbor.track.title
         titleLabel.toolTip = neighbor.track.title
         let artistText = DiscoveryPresentation.artistAlbumText(artist: neighbor.track.artist, album: neighbor.track.album)
+        cover.display(using: nil, id: neighbor.track.id, title: neighbor.track.title,
+                      artist: neighbor.track.artist, album: neighbor.track.album)
         artistLabel.textColor = neighbor.track.artist == nil ? DiscoveryTone.mutedInk : DiscoveryTone.secondaryInk
         artistLabel.stringValue = artistText
         artistLabel.toolTip = artistText

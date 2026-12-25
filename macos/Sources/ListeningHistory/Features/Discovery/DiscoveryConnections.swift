@@ -70,16 +70,23 @@ final class DiscoveryConnectionView: FlippedView {
             guard let first = group.first else { continue }
             let name = DiscoveryPresentation.artistText(first.track.artist)
             let artistView: NSView
-            if let route = MusicRoute.artistLink(first.track.artist), onOpenArtist != nil {
+            if MusicRoute.artistLink(first.track.artist) != nil, onOpenArtist != nil {
                 let artistButton = NSButton(title: name, target: self, action: #selector(openArtist(_:)))
                 artistButton.identifier = .init(name)
                 artistButton.isBordered = false
                 artistButton.alignment = .left
                 artistButton.font = .systemFont(ofSize: 13, weight: .semibold)
                 artistButton.contentTintColor = InsightPalette.graphite
+                if let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold)) {
+                    chevron.isTemplate = true
+                    artistButton.image = chevron
+                    artistButton.imagePosition = .imageTrailing
+                    artistButton.imageHugsTitle = true
+                }
                 artistButton.lineBreakMode = .byTruncatingTail
                 artistButton.focusRingType = .exterior
-                artistButton.toolTip = "Open artist page for \(route.accessibilityTitle)"
+                artistButton.toolTip = "Open artist page for \(name)"
                 artistButton.setAccessibilityLabel("Open artist page for \(name)")
                 artistView = artistButton
             } else {

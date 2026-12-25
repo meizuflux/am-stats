@@ -48,12 +48,19 @@ private struct LibraryInsightsPage: View {
                 listeningCard(insights)
                 if insights.extended == nil {
                     playlistsCard(insights); favoritesCard(insights); activityCard(insights)
+                } else {
+                    DisclosureGroup("Playlists, favorites and activity") {
+                        VStack(alignment: .leading, spacing: 14) {
+                            playlistsCard(insights); favoritesCard(insights); activityCard(insights)
+                        }
+                        .padding(.top, 8)
+                    }
                 }
                 DisclosureGroup("About this export") { footnote(insights) }
             }
             .frame(maxWidth: 1000, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 30)
+            .padding(.horizontal, 28).padding(.top, 18).padding(.bottom, 30)
             .frame(maxWidth: .infinity, alignment: .center)
         }
     }
