@@ -672,6 +672,102 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(cancelledCacheEntries, 0)
     }
 
+    // MARK: Duration conservation
+
+    func testObservedSongDurationConservationIncludesMissingAlbumMilliseconds() {
+        let days = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(1), [
+                MusicDetailTestSupport.dayRow(title: "Shared Track", album: "Album A", artist: "Artist A", ms: 1_000, plays: 2, skips: 0)
+            ]),
+            (MusicDetailTestSupport.dayISO(0), [
+                MusicDetailTestSupport.dayRow(title: "Shared Track", album: "Album A", artist: "Artist A", ms: 500),
+                MusicDetailTestSupport.dayRow(title: "Shared Track", album: "Album B", artist: "Artist A", ms: 700),
+                MusicDetailTestSupport.dayRow(title: "Shared Track", album: nil, artist: "Artist A", ms: 300, plays: 1),
+                MusicDetailTestSupport.dayRow(title: "Shared Track", album: "  ", artist: "Artist A", ms: 500)
+            ])
+        ])
+        let index = MusicDetailTestSupport.index(store: MusicDetailTestSupport.store([]), days: days)
+
+        guard case .song(let song) = index.page(for: .song(id: nil, title: "Shared Track", artist: "Artist A")),
+              let observed = song.observed else {
+            return XCTFail("Expected observed song page")
+        }
+        let albumTotal = observed.albums.reduce(Int64(0)) { $0 + $1.observedMilliseconds }
+        XCTAssertEqual(observed.observedMilliseconds, 3_000)
+        XCTAssertEqual(observed.albums.map(\.title), ["Album A", "Album B"])
+        XCTAssertEqual(observed.albums.map(\.observedMilliseconds), [1_500, 700])
+        XCTAssertEqual(albumTotal, 2_200)
+        XCTAssertEqual(observed.missingAlbumMilliseconds, 800)
+        XCTAssertEqual(observed.rowsWithMissingAlbum, 2)
+        XCTAssertEqual(albumTotal + observed.missingAlbumMilliseconds, observed.observedMilliseconds)
+        XCTAssertEqual(index.missingAlbumMilliseconds, 800)
+    }
+
+    func testObservedAlbumAndIndexDurationConservationIncludeUntitledAndMissingBothRows() {
+        let dayOne = [
+            MusicDetailTestSupport.dayRow(title: "Track 1", album: "Album A", artist: "Artist A", ms: 1_000, plays: 2, skips: 0),
+            MusicDetailTestSupport.dayRow(title: nil, album: "Album A", artist: "Artist A", ms: 400, plays: 1, skips: 1),
+            MusicDetailTestSupport.dayRow(title: nil, album: "Album B", artist: "Artist A", ms: 250)
+        ]
+        let dayZero = [
+            MusicDetailTestSupport.dayRow(title: "Track 1", album: nil, artist: "Artist A", ms: 300, plays: 1, skips: 0),
+            MusicDetailTestSupport.dayRow(title: nil, album: nil, artist: "Artist A", ms: 150),
+            MusicDetailTestSupport.dayRow(title: nil, album: nil, artist: "Artist B", ms: 50)
+        ]
+        let inputTotal = (dayOne + dayZero).reduce(Int64(0)) { $0 + $1.milliseconds }
+        let store = MusicDetailTestSupport.store([
+            MusicDetailTestSupport.row(0, artist: "Artist A", genre: "Pop", milliseconds: 9_999)
+        ])
+        let songs = MusicDetailTestSupport.songs([
+            MusicDetailTestSupport.song("s1", "Track 1", artist: "Artist A", months: [
+                MusicDetailTestSupport.month("2024-03", plays: 9, ms: 5_000)
+            ])
+        ])
+        let days = MusicDetailTestSupport.days([
+            (MusicDetailTestSupport.dayISO(1), dayOne),
+            (MusicDetailTestSupport.dayISO(0), dayZero)
+        ])
+        let index = MusicDetailTestSupport.index(store: store, songs: songs, days: days)
+
+        guard case .album(let albumA) = index.page(for: .album(title: "Album A", artist: "Artist A", artistIsKnown: true)),
+              case .album(let albumB) = index.page(for: .album(title: "Album B", artist: "Artist A", artistIsKnown: true)),
+              case .song(let song) = index.page(for: .song(id: "s1", title: nil, artist: nil)),
+              let observed = song.observed else {
+            return XCTFail("Expected album and observed song pages")
+        }
+        let albumATrackTotal = albumA.tracks.reduce(Int64(0)) { $0 + $1.observedMilliseconds }
+        XCTAssertEqual(albumA.observedMilliseconds, 1_400)
+        XCTAssertEqual(albumATrackTotal, 1_000)
+        XCTAssertEqual(albumA.untitledMilliseconds, 400)
+        XCTAssertEqual(albumATrackTotal + albumA.untitledMilliseconds, albumA.observedMilliseconds)
+        XCTAssertEqual(albumA.rowCount, 2)
+        XCTAssertEqual(albumA.untitledRowCount, 1)
+        XCTAssertEqual(albumA.tracks.count, 1)
+        XCTAssertEqual(albumA.plays.value, 3)
+        XCTAssertEqual(albumA.skips.value, 1)
+        XCTAssertEqual(albumB.observedMilliseconds, 250)
+        XCTAssertEqual(albumB.untitledMilliseconds, 250)
+        XCTAssertEqual(albumB.rowCount, 1)
+        XCTAssertEqual(albumB.untitledRowCount, 1)
+        XCTAssertTrue(albumB.tracks.isEmpty)
+
+        // Missing-album time is split by song, while index level also keeps rows with neither label.
+        XCTAssertEqual(observed.observedMilliseconds, 1_300)
+        XCTAssertEqual(observed.albums.map(\.title), ["Album A"])
+        XCTAssertEqual(observed.albums.first?.observedMilliseconds, 1_000)
+        XCTAssertEqual(observed.missingAlbumMilliseconds, 300)
+        XCTAssertEqual(observed.rowsWithMissingAlbum, 1)
+        XCTAssertEqual((observed.albums.first?.observedMilliseconds ?? 0) + observed.missingAlbumMilliseconds, observed.observedMilliseconds)
+        XCTAssertEqual(index.missingAlbumMilliseconds, 500)
+        XCTAssertEqual(albumA.observedMilliseconds + albumB.observedMilliseconds + index.missingAlbumMilliseconds, inputTotal)
+
+        // Other sources stay separate from observed day-detail conservation.
+        XCTAssertEqual(song.record?.totalMilliseconds, 5_000)
+        XCTAssertEqual(song.record?.totalPlays, 9)
+        XCTAssertEqual(albumA.plays.state, .complete)
+        XCTAssertEqual(albumA.skips.state, .complete)
+    }
+
     // MARK: Focused review regressions
 
     func testUncreditedAlbumTracksResolveOnlyUncreditedSongs() throws {

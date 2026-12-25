@@ -178,6 +178,7 @@ struct MusicAlbumPage: Equatable, Sendable {
     let lastObservedDate: String
     let rowCount: Int
     let untitledRowCount: Int
+    let untitledMilliseconds: Int64
     let plays: MusicCounterCoverage
     let skips: MusicCounterCoverage
     let tracks: [MusicAlbumTrack]
@@ -197,6 +198,7 @@ struct MusicObservedSong: Equatable, Sendable {
     let skips: MusicCounterCoverage
     let albums: [MusicAlbumLink]
     let rowsWithMissingAlbum: Int
+    let missingAlbumMilliseconds: Int64
 }
 
 struct MusicSongPage: Equatable, Sendable {

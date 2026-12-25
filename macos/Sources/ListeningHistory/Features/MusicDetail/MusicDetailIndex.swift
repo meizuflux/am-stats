@@ -21,6 +21,9 @@ struct MusicDetailIndex: Sendable {
     let dashboardEndDateISO: String?
     let songsThroughISO: String?
     let daysThroughISO: String?
+    /// Observed day-detail time whose rows have no album credit, including rows
+    /// that also lack a title and therefore appear on no album or song page.
+    let missingAlbumMilliseconds: Int64
 
     static let scopeNote = "Detail pages cover all recorded history, not the current Overview filter. Play Activity, Daily Tracks and day-detail totals come from different sources and are never added together."
 
@@ -52,6 +55,7 @@ struct MusicDetailIndex: Sendable {
         var dates: Set<String> = []
         var rowCount: Int = 0
         var untitledRowCount: Int = 0
+        var untitledMilliseconds: Int64 = 0
         var playSum: Int = 0
         var playMatched: Int = 0
         var skipSum: Int = 0
@@ -239,6 +243,7 @@ struct MusicDetailIndex: Sendable {
         var observedRowsByTitle: [String: [ObservedRow]] = [:]
         var observedRowsByTitleArtist: [TitleArtistKey: [ObservedRow]] = [:]
         var artistRowCounts: [String: Int] = [:]
+        var missingAlbumMilliseconds: Int64 = 0
 
         if let days = normalizedDays {
             let sortedDates = days.days.keys.sorted()
@@ -276,7 +281,10 @@ struct MusicDetailIndex: Sendable {
                         }
                     }
 
-                    guard let albumDisplay, let albumKey else { continue }
+                    guard let albumDisplay, let albumKey else {
+                        missingAlbumMilliseconds = SafeMath.saturatingAdd(missingAlbumMilliseconds, row.milliseconds)
+                        continue
+                    }
                     let key = AlbumKey(title: albumKey, artist: artistKey)
                     var acc = builtAlbums[key]
                         ?? AlbumAccumulator(titleDisplay: albumDisplay, artistDisplay: artistDisplay)
@@ -307,6 +315,7 @@ struct MusicDetailIndex: Sendable {
                         acc.tracks[titleKey] = track
                     } else {
                         acc.untitledRowCount = SafeMath.saturatingAdd(acc.untitledRowCount, 1)
+                        acc.untitledMilliseconds = SafeMath.saturatingAdd(acc.untitledMilliseconds, row.milliseconds)
                     }
                     builtAlbums[key] = acc
                 }
@@ -335,6 +344,7 @@ struct MusicDetailIndex: Sendable {
         self.observedByTitle = observedRowsByTitle
         self.observedByTitleArtist = observedRowsByTitleArtist
         self.observedArtistRowCounts = artistRowCounts
+        self.missingAlbumMilliseconds = missingAlbumMilliseconds
     }
 
     // MARK: Coverage summary
@@ -709,6 +719,7 @@ struct MusicDetailIndex: Sendable {
             lastObservedDate: dates.last ?? "",
             rowCount: acc.rowCount,
             untitledRowCount: acc.untitledRowCount,
+            untitledMilliseconds: acc.untitledMilliseconds,
             plays: plays,
             skips: skips,
             tracks: tracks,
@@ -954,6 +965,7 @@ struct MusicDetailIndex: Sendable {
         var playSum = 0, playMatched = 0
         var skipSum = 0, skipMatched = 0
         var missingAlbumRows = 0
+        var missingAlbumMilliseconds: Int64 = 0
 
         struct ObservedAlbumAccumulator {
             let title: String
@@ -989,6 +1001,7 @@ struct MusicDetailIndex: Sendable {
                 groups[groupKey] = group
             } else {
                 missingAlbumRows = SafeMath.saturatingAdd(missingAlbumRows, 1)
+                missingAlbumMilliseconds = SafeMath.saturatingAdd(missingAlbumMilliseconds, row.milliseconds)
             }
         }
 
@@ -1019,7 +1032,8 @@ struct MusicDetailIndex: Sendable {
             plays: Self.coverage(sum: playSum, matched: playMatched, total: rows.count),
             skips: Self.coverage(sum: skipSum, matched: skipMatched, total: rows.count),
             albums: albumLinks,
-            rowsWithMissingAlbum: missingAlbumRows
+            rowsWithMissingAlbum: missingAlbumRows,
+            missingAlbumMilliseconds: missingAlbumMilliseconds
         )
     }
 
