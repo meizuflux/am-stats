@@ -27,10 +27,6 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.storage import private_io  # noqa: E402
 from amstats import common  # noqa: E402
 from amstats.eligibility import (  # noqa: E402

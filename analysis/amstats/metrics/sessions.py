@@ -27,9 +27,6 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-_ANALYSIS_DIR = Path(__file__).resolve().parents[2]
-if str(_ANALYSIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_ANALYSIS_DIR))
 
 from amstats.storage import private_io
 from dataclasses import dataclass
@@ -466,8 +463,7 @@ def render_report(diag: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    private_io.write_text_atomic(path, text)
+_atomic_write = private_io.write_text_atomic
 
 
 def main(argv: Sequence[str] | None = None) -> int:

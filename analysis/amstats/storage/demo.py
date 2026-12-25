@@ -9,8 +9,8 @@ local word banks; no personal data is used.
 
 Typical use (from the repository root):
     just demo
-    uv run --project analysis python analysis/demo.py --no-pipeline
-    uv run --project analysis python analysis/demo.py --clean
+    uv run --project analysis python -m amstats.storage.demo --no-pipeline
+    uv run --project analysis python -m amstats.storage.demo --clean
 
 Stdout prints aggregate counts, timings, and launch instructions only.
 """

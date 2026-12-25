@@ -7,8 +7,7 @@ are kept outside this import path."""
 
 from __future__ import annotations
 
-import importlib
-from types import ModuleType
+from ._lazy import lazy_dir, lazy_getattr
 
 __all__ = (
     "discovery",
@@ -21,11 +20,9 @@ __all__ = (
 )
 
 
-def __getattr__(name: str) -> ModuleType:
-    if name in __all__:
-        return importlib.import_module(f".{name}", __name__)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def __getattr__(name: str):
+    return lazy_getattr(__name__, __all__, name)
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return lazy_dir(globals(), __all__)

@@ -24,10 +24,6 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.storage import private_io  # noqa: E402
 from amstats import common  # noqa: E402
 from amstats.identity import enrichment  # noqa: E402
@@ -76,14 +72,6 @@ ClockCallable = Callable[[], float]
 
 class ItunesLookupError(Exception):
     """Safe, identifier-free and personal-data-free error."""
-
-
-def is_valid_country(value: Any) -> bool:
-    return common.is_valid_country(value)
-
-
-def normalize_country(value: str) -> str:
-    return common.normalize_country(value, error_cls=ItunesLookupError)
 
 
 # Shared helpers live in enrichment.py; alias them so module-local seams remain.
@@ -252,7 +240,7 @@ class ItunesLookupClient:
         sleep_fn: SleepCallable = time.sleep,
         clock: ClockCallable = time.time,
     ) -> None:
-        self.country = normalize_country(country)
+        self.country = common.normalize_country(country, error_cls=ItunesLookupError)
         self.min_interval_seconds = max(0.0, float(min_interval_seconds))
         self.max_retries = max(0, int(max_retries))
         self._http_get = http_get
@@ -767,7 +755,7 @@ def main(
 ) -> int:
     args = build_parser().parse_args(argv)
     try:
-        country = normalize_country(args.country)
+        country = common.normalize_country(args.country, error_cls=ItunesLookupError)
         if args.max_batches is not None and args.max_batches < 0:
             raise ItunesLookupError("--max-batches must be non-negative")
 

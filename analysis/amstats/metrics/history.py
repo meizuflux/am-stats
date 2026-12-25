@@ -7,8 +7,8 @@ It intentionally never prints personal records, identifiers, or track/album name
 to stdout; aggregate summary figures only are printed to the console.
 
 Run from the repository root:
-    python3 analysis/history.py
-    python3 analysis/history.py --input temp --output-prefix analysis/local/history
+    uv run --project analysis python -m amstats.metrics.history
+    uv run --project analysis python -m amstats.metrics.history --input temp --output-prefix analysis/local/history
 """
 
 from __future__ import annotations
@@ -236,10 +236,6 @@ def _format_datetime(dt: datetime | None, utc_suffix: bool = False) -> str | Non
     return base
 
 
-def _pct(part: int | float, total: int | float, digits: int = 6) -> float:
-    return common.pct_ratio(part, total, digits)
-
-
 def _nearest_rank(sorted_values: list[int], permille: int) -> int | None:
     if not sorted_values:
         return None
@@ -313,7 +309,7 @@ def _finalize_bucket(
         "rows": bucket["rows"],
         "sum_ms": bucket["sum_ms"],
         "hours": round(bucket["sum_ms"] / HOUR_MS, 6),
-        "pct_of_total_ms": _pct(bucket["sum_ms"], total_ms),
+        "pct_of_total_ms": common.pct_ratio(bucket["sum_ms"], total_ms),
         "active_days": len(bucket["dates"]),
     }
 
@@ -355,9 +351,7 @@ def _finalize_context_store(
             },
             "sum_ms": stat["sum_ms"],
             "hours": round(stat["sum_ms"] / HOUR_MS, 6),
-            "pct_of_total_qualifying_ms": _pct(
-                stat["sum_ms"], total_qualifying_ms
-            ),
+            "pct_of_total_qualifying_ms": common.pct_ratio(stat["sum_ms"], total_qualifying_ms),
             "mean_ms": (
                 round(stat["sum_ms"] / stat["qualifying_rows"], 3)
                 if stat["qualifying_rows"]
@@ -830,14 +824,14 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
     missing_by_field = {
         header[idx]: {
             "missing_rows": missing_counts[idx],
-            "missing_pct": _pct(missing_counts[idx], rows_scanned),
+            "missing_pct": common.pct_ratio(missing_counts[idx], rows_scanned),
         }
         for idx in range(ncols)
     }
     critical_missing = {
         name: {
             "missing_rows": missing_counts[col_index[name]],
-            "missing_pct": _pct(missing_counts[col_index[name]], rows_scanned),
+            "missing_pct": common.pct_ratio(missing_counts[col_index[name]], rows_scanned),
         }
         for name in CRITICAL_FIELDS
     }
@@ -1128,7 +1122,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
             },
             "sum_ms": stat["sum_ms"],
             "hours": round(stat["sum_ms"] / HOUR_MS, 6),
-            "pct_of_total_qualifying_ms": _pct(stat["sum_ms"], qualifying_sum_ms),
+            "pct_of_total_qualifying_ms": common.pct_ratio(stat["sum_ms"], qualifying_sum_ms),
             "mean_ms": (
                 round(stat["sum_ms"] / stat["qualifying_rows"], 3)
                 if stat["qualifying_rows"]
@@ -1177,7 +1171,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
             },
             "sum_ms": seg["sum_ms"],
             "hours": round(seg["sum_ms"] / HOUR_MS, 6),
-            "pct_of_total_qualifying_ms": _pct(seg["sum_ms"], qualifying_sum_ms),
+            "pct_of_total_qualifying_ms": common.pct_ratio(seg["sum_ms"], qualifying_sum_ms),
             "mean_ms": (
                 round(seg["sum_ms"] / seg["qualifying_rows"], 3)
                 if seg["qualifying_rows"]
@@ -1197,7 +1191,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
         "qualifying_rows": pause_scrub_rows,
         "sum_ms": pause_scrub_sum_ms,
         "hours": round(pause_scrub_sum_ms / HOUR_MS, 6),
-        "pct_of_total_qualifying_ms": _pct(pause_scrub_sum_ms, qualifying_sum_ms),
+        "pct_of_total_qualifying_ms": common.pct_ratio(pause_scrub_sum_ms, qualifying_sum_ms),
         "mean_ms": (
             round(pause_scrub_sum_ms / pause_scrub_rows, 3)
             if pause_scrub_rows
@@ -1224,8 +1218,8 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
                 "qualifying_rows": pair[1],
                 "sum_ms": pair_ms,
                 "hours": round(pair_ms / HOUR_MS, 6),
-                "pct_of_pair_eligible_ms": _pct(pair_ms, pair_eligible_ms),
-                "pct_of_total_qualifying_ms": _pct(pair_ms, qualifying_sum_ms),
+                "pct_of_pair_eligible_ms": common.pct_ratio(pair_ms, pair_eligible_ms),
+                "pct_of_total_qualifying_ms": common.pct_ratio(pair_ms, qualifying_sum_ms),
                 "active_days": len(pair[2]),
             }
         )
@@ -1389,10 +1383,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
                     "valid_rows": valid_timestamp_rows,
                     "missing_rows": missing_timestamp_rows,
                     "invalid_rows": invalid_timestamp_rows,
-                    "missing_or_invalid_pct_of_rows": _pct(
-                        missing_timestamp_rows + invalid_timestamp_rows,
-                        rows_scanned,
-                    ),
+                    "missing_or_invalid_pct_of_rows": common.pct_ratio(missing_timestamp_rows + invalid_timestamp_rows, rows_scanned),
                 },
                 "local_valid_rows": local_all_valid_rows,
                 "local_excluded_rows": rows_scanned - local_all_valid_rows,
@@ -1407,7 +1398,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
                 "distribution_valid_rows": {
                     key: {
                         "rows": offset_distribution[key],
-                        "pct_of_rows": _pct(offset_distribution[key], rows_scanned),
+                        "pct_of_rows": common.pct_ratio(offset_distribution[key], rows_scanned),
                     }
                     for key in sorted(offset_distribution, key=int)
                 },
@@ -1428,9 +1419,7 @@ def analyze_csv(csv_path: str | os.PathLike[str], top_n: int = DEFAULT_TOP_N) ->
             "exact_duplicate_rows": {
                 "distinct_row_contents": rows_scanned - exact_duplicate_extra_rows,
                 "extra_duplicate_rows_beyond_first": exact_duplicate_extra_rows,
-                "extra_duplicate_pct_of_rows": _pct(
-                    exact_duplicate_extra_rows, rows_scanned
-                ),
+                "extra_duplicate_pct_of_rows": common.pct_ratio(exact_duplicate_extra_rows, rows_scanned),
                 "method": "SHA-256 over normalized row cells (separator \\x1f).",
             },
             "missing_cells": {
@@ -1464,14 +1453,6 @@ def _md_cell(value: Any) -> str:
 
 def _display_label(label: str) -> str:
     return label if label else "(empty)"
-
-
-def _fmt_int(value: int | None) -> str:
-    return common.fmt_int(value, missing="-")
-
-
-def _fmt_pct(value: float | None) -> str:
-    return common.fmt_pct(value, digits=2, scale=1.0, missing="-")
 
 
 def _fmt_hours(ms: int | None) -> str:
@@ -1518,20 +1499,20 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add()
     add("## Scope, method, and exact denominators")
     add()
-    add(f"- Source file: `{_md_cell(source['file_name'])}` ({_fmt_int(source['bytes'])} bytes, {_fmt_int(source['columns'])} columns, {_fmt_int(source['rows_scanned'])} data rows scanned).")
+    add(f"- Source file: `{_md_cell(source['file_name'])}` ({common.fmt_int(source['bytes'])} bytes, {common.fmt_int(source['columns'])} columns, {common.fmt_int(source['rows_scanned'])} data rows scanned).")
     add(f"- Parser: {_md_cell(source['parser'])}")
-    add(f"- Malformed rows padded/truncated while retaining fields: {_fmt_int(source['malformed_rows_padded_or_truncated'])}.")
+    add(f"- Malformed rows padded/truncated while retaining fields: {common.fmt_int(source['malformed_rows_padded_or_truncated'])}.")
     add()
     add("**Read this first: PLAY_END rows are end events/segments, not plays.** No row/play pairing or deduplication is performed. The recorded baseline below counts only `Event Type = PLAY_END` and `Media Type = AUDIO` rows with a finite positive integer `Play Duration Milliseconds`; every such row is included without deduplication or caps, including flagged anomalies.")
     add()
     add("Key denominators:")
     add()
-    add(f"- Total data rows scanned: **{_fmt_int(source['rows_scanned'])}**.")
-    add(f"- AUDIO PLAY_END rows (all durations): **{_fmt_int(rec['exclusions']['audio_play_end_rows_total'])}**.")
-    add(f"- Qualifying recorded-time rows (AUDIO PLAY_END with finite positive integer duration): **{_fmt_int(rec['qualifying_rows'])}**; summed recorded time **{_fmt_int(rec['recorded_sum_ms'])} ms** ({_fmt_hours(rec['recorded_sum_ms'])}).")
-    add(f"- Local time-breakdown denominator (qualifying rows with valid timestamp and valid +/-14h integer offset): **{_fmt_int(local_denom['rows'])}** rows, **{_fmt_int(local_denom['sum_ms'])} ms**; excluded from local breakdowns: {_fmt_int(local_denom['excluded_rows'])} rows / {_fmt_int(local_denom['excluded_sum_ms'])} ms.")
-    add(f"- Distinct local active days (unique local dates among the local breakdown rows): **{_fmt_int(rec['distinct_active_days'])}**; local date range {rec['local_date_range']['min']} to {rec['local_date_range']['max']}.")
-    add(f"- Top-pairs denominator (qualifying rows with non-empty trimmed Song Name and Album Name): **{_fmt_int(rec['top_song_album_pairs']['eligible_rows'])}** rows / **{_fmt_int(rec['top_song_album_pairs']['eligible_sum_ms'])} ms**; excluded {_fmt_int(rec['top_song_album_pairs']['excluded_rows_missing_song_or_album'])} rows / {_fmt_int(rec['top_song_album_pairs']['excluded_sum_ms_missing_song_or_album'])} ms.")
+    add(f"- Total data rows scanned: **{common.fmt_int(source['rows_scanned'])}**.")
+    add(f"- AUDIO PLAY_END rows (all durations): **{common.fmt_int(rec['exclusions']['audio_play_end_rows_total'])}**.")
+    add(f"- Qualifying recorded-time rows (AUDIO PLAY_END with finite positive integer duration): **{common.fmt_int(rec['qualifying_rows'])}**; summed recorded time **{common.fmt_int(rec['recorded_sum_ms'])} ms** ({_fmt_hours(rec['recorded_sum_ms'])}).")
+    add(f"- Local time-breakdown denominator (qualifying rows with valid timestamp and valid +/-14h integer offset): **{common.fmt_int(local_denom['rows'])}** rows, **{common.fmt_int(local_denom['sum_ms'])} ms**; excluded from local breakdowns: {common.fmt_int(local_denom['excluded_rows'])} rows / {common.fmt_int(local_denom['excluded_sum_ms'])} ms.")
+    add(f"- Distinct local active days (unique local dates among the local breakdown rows): **{common.fmt_int(rec['distinct_active_days'])}**; local date range {rec['local_date_range']['min']} to {rec['local_date_range']['max']}.")
+    add(f"- Top-pairs denominator (qualifying rows with non-empty trimmed Song Name and Album Name): **{common.fmt_int(rec['top_song_album_pairs']['eligible_rows'])}** rows / **{common.fmt_int(rec['top_song_album_pairs']['eligible_sum_ms'])} ms**; excluded {common.fmt_int(rec['top_song_album_pairs']['excluded_rows_missing_song_or_album'])} rows / {common.fmt_int(rec['top_song_album_pairs']['excluded_sum_ms_missing_song_or_album'])} ms.")
     add("- Historical listening is retained independently of library status, library flags, playlist membership/references, and favorites; inclusion never requires membership, and absence or presence of flags is never interpreted as abandonment, dislike, ownership, or manual intent.")
     add()
 
@@ -1540,7 +1521,7 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add("### Event types (all rows)")
     add()
     event_rows = [
-        [ _display_label(key), _fmt_int(count), _fmt_pct(_pct(count, source["rows_scanned"])) ]
+        [ _display_label(key), common.fmt_int(count), common.fmt_pct(common.pct_ratio(count, source["rows_scanned"]), digits=2, scale=1.0, missing="-") ]
         for key, count in scope["event_type_counts"].items()
     ]
     lines.extend(_table(["Event Type", "Rows", "% of rows"], event_rows))
@@ -1551,8 +1532,8 @@ def build_markdown_report(result: dict[str, Any]) -> str:
         [
             _display_label(key.split("|", 1)[0]),
             _display_label(key.split("|", 1)[1]) if "|" in key else "",
-            _fmt_int(count),
-            _fmt_pct(_pct(count, source["rows_scanned"])),
+            common.fmt_int(count),
+            common.fmt_pct(common.pct_ratio(count, source["rows_scanned"]), digits=2, scale=1.0, missing="-"),
         ]
         for key, count in scope["event_media_type_counts"].items()
     ]
@@ -1561,7 +1542,7 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add("### End Reason Type (all rows)")
     add()
     er_rows = [
-        [_display_label(key), _fmt_int(count), _fmt_pct(_pct(count, source["rows_scanned"]))]
+        [_display_label(key), common.fmt_int(count), common.fmt_pct(common.pct_ratio(count, source["rows_scanned"]), digits=2, scale=1.0, missing="-")]
         for key, count in scope["end_reason_type_counts"].items()
     ]
     lines.extend(_table(["End Reason Type", "Rows", "% of rows"], er_rows))
@@ -1570,7 +1551,7 @@ def build_markdown_report(result: dict[str, Any]) -> str:
         add("### Item Type (all rows, audit context)")
         add()
         it_rows = [
-            [_display_label(key), _fmt_int(count)]
+            [_display_label(key), common.fmt_int(count)]
             for key, count in scope["item_type_counts"].items()
         ]
         lines.extend(_table(["Item Type", "Rows"], it_rows))
@@ -1583,21 +1564,21 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     dr = scope["date_range"]
     ts_audit = dr["timestamp_audit"]
     add(f"- UTC Event Start Timestamp range (valid timestamps): **{dr['utc']['min']}** to **{dr['utc']['max']}**.")
-    add(f"- Timestamps: {_fmt_int(ts_audit['valid_rows'])} valid, {_fmt_int(ts_audit['missing_rows'])} missing, {_fmt_int(ts_audit['invalid_rows'])} invalid ({_fmt_pct(ts_audit['missing_or_invalid_pct_of_rows'])} missing or invalid).")
-    add(f"- Local datetime range (valid timestamp + valid offset, all rows): **{dr['local']['min']}** to **{dr['local']['max']}**; {_fmt_int(dr['local_valid_rows'])} rows included, {_fmt_int(dr['local_excluded_rows'])} excluded from local conversions.")
+    add(f"- Timestamps: {common.fmt_int(ts_audit['valid_rows'])} valid, {common.fmt_int(ts_audit['missing_rows'])} missing, {common.fmt_int(ts_audit['invalid_rows'])} invalid ({common.fmt_pct(ts_audit['missing_or_invalid_pct_of_rows'], digits=2, scale=1.0, missing="-")} missing or invalid).")
+    add(f"- Local datetime range (valid timestamp + valid offset, all rows): **{dr['local']['min']}** to **{dr['local']['max']}**; {common.fmt_int(dr['local_valid_rows'])} rows included, {common.fmt_int(dr['local_excluded_rows'])} excluded from local conversions.")
     add()
     oa = scope["offset_audit"]
     add("### UTC Offset In Seconds audit")
     add()
-    add(f"- Valid offsets: {_fmt_int(oa['rows_valid'])} rows across {_fmt_int(oa['distinct_valid_offsets'])} distinct offsets; missing {_fmt_int(oa['rows_missing'])}; non-integer/invalid {_fmt_int(oa['rows_invalid_non_integer'])}; out-of-range {_fmt_int(oa['rows_out_of_range'])}.")
+    add(f"- Valid offsets: {common.fmt_int(oa['rows_valid'])} rows across {common.fmt_int(oa['distinct_valid_offsets'])} distinct offsets; missing {common.fmt_int(oa['rows_missing'])}; non-integer/invalid {common.fmt_int(oa['rows_invalid_non_integer'])}; out-of-range {common.fmt_int(oa['rows_out_of_range'])}.")
     add(f"- Range definition: {_md_cell(oa['valid_range_definition'])}")
     add()
     offset_rows = [
         [
             key,
             f"{int(key) / 3600.0:+.2f} h",
-            _fmt_int(item["rows"]),
-            _fmt_pct(item["pct_of_rows"]),
+            common.fmt_int(item["rows"]),
+            common.fmt_pct(item["pct_of_rows"], digits=2, scale=1.0, missing="-"),
         ]
         for key, item in sorted(oa["distribution_valid_rows"].items(), key=lambda kv: int(kv[0]))
     ]
@@ -1608,12 +1589,12 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     event_type_columns = list(scope["event_type_counts"].keys())
     year_rows = []
     for year, info in scope["coverage_by_utc_year"].items():
-        row = [year, _fmt_int(info["rows"])]
+        row = [year, common.fmt_int(info["rows"])]
         for ev in event_type_columns:
-            row.append(_fmt_int(info["event_type_counts"].get(ev, 0)))
+            row.append(common.fmt_int(info["event_type_counts"].get(ev, 0)))
         row.extend(
             [
-                _fmt_int(info["audio_play_end_rows"]),
+                common.fmt_int(info["audio_play_end_rows"]),
                 info["first_utc"] or "-",
                 info["last_utc"] or "-",
             ]
@@ -1632,16 +1613,16 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add("## 3. Duplicate and missing field audit")
     add()
     eid = dup["event_id"]
-    add(f"- Event ID: {_fmt_int(eid['missing_rows'])} missing; {_fmt_int(eid['distinct_nonempty_ids'])} distinct non-empty IDs; {_fmt_int(eid['duplicate_ids'])} duplicate IDs covering {_fmt_int(eid['rows_involved_in_duplicate_ids'])} rows ({_fmt_int(eid['extra_rows_beyond_first'])} extra rows beyond first occurrence; max multiplicity {_fmt_int(eid['max_rows_for_one_id'])}). Duplicates are not removed from any metric.")
+    add(f"- Event ID: {common.fmt_int(eid['missing_rows'])} missing; {common.fmt_int(eid['distinct_nonempty_ids'])} distinct non-empty IDs; {common.fmt_int(eid['duplicate_ids'])} duplicate IDs covering {common.fmt_int(eid['rows_involved_in_duplicate_ids'])} rows ({common.fmt_int(eid['extra_rows_beyond_first'])} extra rows beyond first occurrence; max multiplicity {common.fmt_int(eid['max_rows_for_one_id'])}). Duplicates are not removed from any metric.")
     ex = dup["exact_duplicate_rows"]
-    add(f"- Exact duplicate rows: {_fmt_int(ex['extra_duplicate_rows_beyond_first'])} extra copies beyond first ({_fmt_pct(ex['extra_duplicate_pct_of_rows'])} of rows), leaving {_fmt_int(ex['distinct_row_contents'])} distinct row contents ({_md_cell(ex['method'])}).")
+    add(f"- Exact duplicate rows: {common.fmt_int(ex['extra_duplicate_rows_beyond_first'])} extra copies beyond first ({common.fmt_pct(ex['extra_duplicate_pct_of_rows'], digits=2, scale=1.0, missing="-")} of rows), leaving {common.fmt_int(ex['distinct_row_contents'])} distinct row contents ({_md_cell(ex['method'])}).")
     mc = dup["missing_cells"]
-    add(f"- Missing cells: {_fmt_int(mc['total_missing_cells'])} total; {_fmt_int(mc['columns_with_any_missing'])} columns have at least one missing cell; {_fmt_int(mc['columns_fully_populated'])} columns are fully populated; {_fmt_int(mc['columns_fully_empty'])} columns are fully empty.")
+    add(f"- Missing cells: {common.fmt_int(mc['total_missing_cells'])} total; {common.fmt_int(mc['columns_with_any_missing'])} columns have at least one missing cell; {common.fmt_int(mc['columns_fully_populated'])} columns are fully populated; {common.fmt_int(mc['columns_fully_empty'])} columns are fully empty.")
     add()
     add("### Critical field missingness")
     add()
     critical_rows = [
-        [field, _fmt_int(info["missing_rows"]), _fmt_pct(info["missing_pct"])]
+        [field, common.fmt_int(info["missing_rows"]), common.fmt_pct(info["missing_pct"], digits=2, scale=1.0, missing="-")]
         for field, info in mc["critical_fields"].items()
     ]
     lines.extend(_table(["Field", "Missing rows", "% of rows"], critical_rows))
@@ -1655,7 +1636,7 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     ]
     nonempty_missing.sort(key=lambda item: (-item[1]["missing_rows"], item[0]))
     top_missing_rows = [
-        [field, _fmt_int(info["missing_rows"]), _fmt_pct(info["missing_pct"])]
+        [field, common.fmt_int(info["missing_rows"]), common.fmt_pct(info["missing_pct"], digits=2, scale=1.0, missing="-")]
         for field, info in nonempty_missing[:20]
     ]
     lines.extend(_table(["Field", "Missing rows", "% of rows"], top_missing_rows))
@@ -1673,15 +1654,15 @@ def build_markdown_report(result: dict[str, Any]) -> str:
             [
                 _display_label(ev),
                 _display_label(media) if sep else "",
-                _fmt_int(stat["rows"]),
-                _fmt_int(buckets["positive_integer"]),
-                _fmt_int(stat["positive_integer_sum_ms"]),
-                _fmt_int(buckets["zero"]),
-                _fmt_int(buckets["negative"]),
-                _fmt_int(buckets["missing"]),
-                _fmt_int(buckets["non_integer"]),
-                _fmt_int(buckets["non_finite"]),
-                _fmt_int(buckets["non_numeric"]),
+                common.fmt_int(stat["rows"]),
+                common.fmt_int(buckets["positive_integer"]),
+                common.fmt_int(stat["positive_integer_sum_ms"]),
+                common.fmt_int(buckets["zero"]),
+                common.fmt_int(buckets["negative"]),
+                common.fmt_int(buckets["missing"]),
+                common.fmt_int(buckets["non_integer"]),
+                common.fmt_int(buckets["non_finite"]),
+                common.fmt_int(buckets["non_numeric"]),
             ]
         )
     lines.extend(
@@ -1708,8 +1689,8 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     ap_rows = [
         [
             bucket,
-            _fmt_int(count),
-            _fmt_pct(_pct(count, ap_dur["rows"])),
+            common.fmt_int(count),
+            common.fmt_pct(common.pct_ratio(count, ap_dur["rows"]), digits=2, scale=1.0, missing="-"),
         ]
         for bucket, count in ap_dur["duration_buckets"].items()
     ]
@@ -1717,10 +1698,10 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add()
     pos = ap_dur["positive_integer"]
     add(
-        f"Finite positive integer AUDIO PLAY_END rows: **{_fmt_int(pos['count'])}**, sum **{_fmt_int(pos['sum_ms'])} ms** "
-        f"({_fmt_hours(pos['sum_ms'])}), min {_fmt_int(pos['min_ms'])} ms, median {_fmt_int(pos['median_ms'])} ms, "
-        f"mean {_fmt_int(pos['mean_ms'])} ms, p90 {_fmt_int(pos['p90_ms'])} ms, p99 {_fmt_int(pos['p99_ms'])} ms, "
-        f"p999 {_fmt_int(pos['p999_ms'])} ms, max {_fmt_int(pos['max_ms'])} ms."
+        f"Finite positive integer AUDIO PLAY_END rows: **{common.fmt_int(pos['count'])}**, sum **{common.fmt_int(pos['sum_ms'])} ms** "
+        f"({_fmt_hours(pos['sum_ms'])}), min {common.fmt_int(pos['min_ms'])} ms, median {common.fmt_int(pos['median_ms'])} ms, "
+        f"mean {common.fmt_int(pos['mean_ms'])} ms, p90 {common.fmt_int(pos['p90_ms'])} ms, p99 {common.fmt_int(pos['p99_ms'])} ms, "
+        f"p999 {common.fmt_int(pos['p999_ms'])} ms, max {common.fmt_int(pos['max_ms'])} ms."
     )
     add()
     add("### Flagged anomalies (reported separately; positive-integer rows remain in comparable sums)")
@@ -1733,31 +1714,31 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     anomaly_rows = [
         [
             "Play duration > media duration",
-            _fmt_int(gt_media["rows"]),
-            _fmt_int(gt_media["excess_ms"]),
+            common.fmt_int(gt_media["rows"]),
+            common.fmt_int(gt_media["excess_ms"]),
             "Included in comparable sum; excess ms is excess over recorded media duration",
         ],
         [
             "Play duration > 24h",
-            _fmt_int(gt24["rows"]),
-            _fmt_int(gt24["sum_ms"]),
-            f"Threshold {_fmt_int(gt24['threshold_ms'])} ms; included in comparable sum",
+            common.fmt_int(gt24["rows"]),
+            common.fmt_int(gt24["sum_ms"]),
+            f"Threshold {common.fmt_int(gt24['threshold_ms'])} ms; included in comparable sum",
         ],
         [
             "Play duration > 7d",
-            _fmt_int(gt7d["rows"]),
-            _fmt_int(gt7d["sum_ms"]),
-            f"Threshold {_fmt_int(gt7d['threshold_ms'])} ms; included in comparable sum",
+            common.fmt_int(gt7d["rows"]),
+            common.fmt_int(gt7d["sum_ms"]),
+            f"Threshold {common.fmt_int(gt7d['threshold_ms'])} ms; included in comparable sum",
         ],
         [
             "Negative play duration",
-            _fmt_int(neg["rows"]),
-            _fmt_int(neg["sum_ms"]),
-            f"Excluded from sums; min {_fmt_int(neg['min_ms'])} ms",
+            common.fmt_int(neg["rows"]),
+            common.fmt_int(neg["sum_ms"]),
+            f"Excluded from sums; min {common.fmt_int(neg['min_ms'])} ms",
         ],
         [
             "Zero play duration",
-            _fmt_int(zero["rows"]),
+            common.fmt_int(zero["rows"]),
             "0",
             "Excluded from comparable time sums",
         ],
@@ -1767,30 +1748,30 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     media_buckets = ap_anom["media_duration_buckets_for_qualifying_rows"]
     add(
         "Media duration comparison basis (qualifying rows): "
-        + ", ".join(f"{bucket}={_fmt_int(count)}" for bucket, count in media_buckets.items())
-        + f"; less than media duration={_fmt_int(ap_anom['play_duration_lt_media_duration_rows'])}, "
-        + f"equal={_fmt_int(ap_anom['play_duration_eq_media_duration_rows'])}. "
+        + ", ".join(f"{bucket}={common.fmt_int(count)}" for bucket, count in media_buckets.items())
+        + f"; less than media duration={common.fmt_int(ap_anom['play_duration_lt_media_duration_rows'])}, "
+        + f"equal={common.fmt_int(ap_anom['play_duration_eq_media_duration_rows'])}. "
         + "Only positive-integer media durations are compared; zero/missing/other media durations are counted but not compared."
     )
     add()
 
     add("## 5. Recorded AUDIO PLAY_END time baseline")
     add()
-    add(f"- Qualifying `PLAY_END` + `AUDIO` rows with finite positive integer `Play Duration Milliseconds`: **{_fmt_int(rec['qualifying_rows'])}**.")
-    add(f"- Comparable recorded time sum: **{_fmt_int(rec['recorded_sum_ms'])} ms** = **{_fmt_hours(rec['recorded_sum_ms'])}** (hours shown at 3,600,000 ms/hour). No deduplication, no caps, no anomaly removal.")
-    add(f"- Distinct local active days: **{_fmt_int(rec['distinct_active_days'])}**; local qualifying date range {rec['local_date_range']['min']} to {rec['local_date_range']['max']}.")
-    add(f"- Local date differs from UTC date for **{_fmt_int(rec['rows_where_local_date_differs_from_utc_date'])}** qualifying rows; local year differs from UTC year for **{_fmt_int(rec['rows_where_local_year_differs_from_utc_year'])}** qualifying rows.")
+    add(f"- Qualifying `PLAY_END` + `AUDIO` rows with finite positive integer `Play Duration Milliseconds`: **{common.fmt_int(rec['qualifying_rows'])}**.")
+    add(f"- Comparable recorded time sum: **{common.fmt_int(rec['recorded_sum_ms'])} ms** = **{_fmt_hours(rec['recorded_sum_ms'])}** (hours shown at 3,600,000 ms/hour). No deduplication, no caps, no anomaly removal.")
+    add(f"- Distinct local active days: **{common.fmt_int(rec['distinct_active_days'])}**; local qualifying date range {rec['local_date_range']['min']} to {rec['local_date_range']['max']}.")
+    add(f"- Local date differs from UTC date for **{common.fmt_int(rec['rows_where_local_date_differs_from_utc_date'])}** qualifying rows; local year differs from UTC year for **{common.fmt_int(rec['rows_where_local_year_differs_from_utc_year'])}** qualifying rows.")
     add()
     add("### Exclusions and reconciliation")
     add()
     exclusions = rec["exclusions"]
     nonpos = exclusions["audio_play_end_non_positive_or_invalid_rows"]
-    add(f"- AUDIO PLAY_END rows excluded from time sum because duration is non-positive/missing/invalid: {_fmt_int(nonpos['rows'])} rows (" + ", ".join(f"{bucket}={_fmt_int(count)}" for bucket, count in nonpos["by_bucket"].items()) + ").")
-    add(f"- Non-AUDIO PLAY_END rows excluded from audio baseline: {_fmt_int(exclusions['play_end_non_audio_rows'])}.")
-    add(f"- Rows that are neither AUDIO PLAY_END nor non-AUDIO PLAY_END (e.g., PLAY_START, LYRIC_DISPLAY): {_fmt_int(exclusions['rows_that_are_neither_audio_nor_non_audio_play_end'])}.")
-    add(f"- Local breakdown rows excluded for missing/invalid timestamp or offset: {_fmt_int(local_denom['excluded_rows'])} rows / {_fmt_int(local_denom['excluded_sum_ms'])} ms; reconciliation rows={local_denom['reconciles_rows']}, ms={local_denom['reconciles_ms']}.")
-    add(f"- Top-pair rows excluded for missing Song Name or Album Name: {_fmt_int(exclusions['top_pairs_excluded_rows_missing_song_or_album'])} rows / {_fmt_int(exclusions['top_pairs_excluded_sum_ms_missing_song_or_album'])} ms.")
-    add(f"- Offset distribution among qualifying rows (seconds): " + ", ".join(f"{key}={_fmt_int(value)}" for key, value in rec["offset_seconds_distribution_qualifying_rows"].items()) + ".")
+    add(f"- AUDIO PLAY_END rows excluded from time sum because duration is non-positive/missing/invalid: {common.fmt_int(nonpos['rows'])} rows (" + ", ".join(f"{bucket}={common.fmt_int(count)}" for bucket, count in nonpos["by_bucket"].items()) + ").")
+    add(f"- Non-AUDIO PLAY_END rows excluded from audio baseline: {common.fmt_int(exclusions['play_end_non_audio_rows'])}.")
+    add(f"- Rows that are neither AUDIO PLAY_END nor non-AUDIO PLAY_END (e.g., PLAY_START, LYRIC_DISPLAY): {common.fmt_int(exclusions['rows_that_are_neither_audio_nor_non_audio_play_end'])}.")
+    add(f"- Local breakdown rows excluded for missing/invalid timestamp or offset: {common.fmt_int(local_denom['excluded_rows'])} rows / {common.fmt_int(local_denom['excluded_sum_ms'])} ms; reconciliation rows={local_denom['reconciles_rows']}, ms={local_denom['reconciles_ms']}.")
+    add(f"- Top-pair rows excluded for missing Song Name or Album Name: {common.fmt_int(exclusions['top_pairs_excluded_rows_missing_song_or_album'])} rows / {common.fmt_int(exclusions['top_pairs_excluded_sum_ms_missing_song_or_album'])} ms.")
+    add(f"- Offset distribution among qualifying rows (seconds): " + ", ".join(f"{key}={common.fmt_int(value)}" for key, value in rec["offset_seconds_distribution_qualifying_rows"].items()) + ".")
     add()
 
     add("## 6. Time breakdowns (local = UTC event start + signed offset)")
@@ -1808,11 +1789,11 @@ def build_markdown_report(result: dict[str, Any]) -> str:
         rows = [
             [
                 key,
-                _fmt_int(info["rows"]),
-                _fmt_int(info["sum_ms"]),
+                common.fmt_int(info["rows"]),
+                common.fmt_int(info["sum_ms"]),
                 _fmt_hours(info["sum_ms"]),
-                _fmt_pct(info["pct_of_total_ms"]),
-                _fmt_int(info["active_days"]),
+                common.fmt_pct(info["pct_of_total_ms"], digits=2, scale=1.0, missing="-"),
+                common.fmt_int(info["active_days"]),
             ]
             for key, info in store.items()
         ]
@@ -1836,15 +1817,15 @@ def build_markdown_report(result: dict[str, Any]) -> str:
         if not peak:
             return "none"
         return (
-            f"hour {peak['hour']} ({_fmt_int(peak['sum_ms'])} ms, "
-            f"{_fmt_pct(peak['pct_of_total_ms'])})"
+            f"hour {peak['hour']} ({common.fmt_int(peak['sum_ms'])} ms, "
+            f"{common.fmt_pct(peak['pct_of_total_ms'], digits=2, scale=1.0, missing="-")})"
         )
 
     add("### Sensitivity check: excluding >24h durations (raw baseline retained)")
     add()
     add(f"- Question: {_md_cell(sens['question'])} Raw baseline above is unchanged and still includes every positive-integer row.")
-    add(f"- Qualifying rows with duration > {_fmt_int(sens['threshold_ms'])} ms: {_fmt_int(sens['all_qualifying_gt_24h_rows'])} row(s) / {_fmt_int(sens['all_qualifying_gt_24h_sum_ms'])} ms total; local-valid portion {_fmt_int(sens['local_gt_24h_rows'])} row(s) / {_fmt_int(sens['local_gt_24h_sum_ms'])} ms.")
-    add(f"- Raw total: {_fmt_int(sens['raw_total_ms'])} ms; trimmed total excluding >24h rows: {_fmt_int(sens['trimmed_total_ms'])} ms ({_fmt_hours(sens['trimmed_total_ms'])}).")
+    add(f"- Qualifying rows with duration > {common.fmt_int(sens['threshold_ms'])} ms: {common.fmt_int(sens['all_qualifying_gt_24h_rows'])} row(s) / {common.fmt_int(sens['all_qualifying_gt_24h_sum_ms'])} ms total; local-valid portion {common.fmt_int(sens['local_gt_24h_rows'])} row(s) / {common.fmt_int(sens['local_gt_24h_sum_ms'])} ms.")
+    add(f"- Raw total: {common.fmt_int(sens['raw_total_ms'])} ms; trimmed total excluding >24h rows: {common.fmt_int(sens['trimmed_total_ms'])} ms ({_fmt_hours(sens['trimmed_total_ms'])}).")
     add(f"- Peak local hour raw: {_fmt_peak(sens['raw_peak_local_hour'])}; excluding >24h: {_fmt_peak(sens['trimmed_peak_local_hour'])}; peak local hour changes: **{'yes' if sens['peak_local_hour_changes'] else 'no'}**.")
     add()
 
@@ -1865,14 +1846,14 @@ def build_markdown_report(result: dict[str, Any]) -> str:
         exact_rows.append(
             [
                 _display_label(reason),
-                _fmt_int(info["total_audio_play_end_rows"]),
-                _fmt_int(info["qualifying_rows"]),
-                _fmt_int(buckets["zero"]),
-                _fmt_int(buckets["negative"]),
-                _fmt_int(other_invalid),
-                _fmt_int(info["sum_ms"]),
+                common.fmt_int(info["total_audio_play_end_rows"]),
+                common.fmt_int(info["qualifying_rows"]),
+                common.fmt_int(buckets["zero"]),
+                common.fmt_int(buckets["negative"]),
+                common.fmt_int(other_invalid),
+                common.fmt_int(info["sum_ms"]),
                 _fmt_hours(info["sum_ms"]),
-                _fmt_pct(info["pct_of_total_qualifying_ms"]),
+                common.fmt_pct(info["pct_of_total_qualifying_ms"], digits=2, scale=1.0, missing="-"),
                 _fmt_seconds(info["mean_ms"]),
                 _fmt_seconds(info["median_ms"]),
             ]
@@ -1904,11 +1885,11 @@ def build_markdown_report(result: dict[str, Any]) -> str:
             [
                 segment,
                 ", ".join(_display_label(r) for r in info["observed_end_reasons"]) or "-",
-                _fmt_int(info["total_audio_play_end_rows"]),
-                _fmt_int(info["qualifying_rows"]),
-                _fmt_int(info["sum_ms"]),
+                common.fmt_int(info["total_audio_play_end_rows"]),
+                common.fmt_int(info["qualifying_rows"]),
+                common.fmt_int(info["sum_ms"]),
                 _fmt_hours(info["sum_ms"]),
-                _fmt_pct(info["pct_of_total_qualifying_ms"]),
+                common.fmt_pct(info["pct_of_total_qualifying_ms"], digits=2, scale=1.0, missing="-"),
                 _fmt_seconds(info["mean_ms"]),
                 _fmt_seconds(info["median_ms"]),
             ]
@@ -1932,9 +1913,9 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add()
     rollup = rec["end_reason_comparison"]["pause_or_scrub_rollup"]
     add(
-        f"Non-additive pause-or-scrub rollup: {_fmt_int(rollup['qualifying_rows'])} qualifying rows, "
-        f"{_fmt_int(rollup['sum_ms'])} ms ({_fmt_hours(rollup['sum_ms'])}), "
-        f"{_fmt_pct(rollup['pct_of_total_qualifying_ms'])} of total qualifying ms, "
+        f"Non-additive pause-or-scrub rollup: {common.fmt_int(rollup['qualifying_rows'])} qualifying rows, "
+        f"{common.fmt_int(rollup['sum_ms'])} ms ({_fmt_hours(rollup['sum_ms'])}), "
+        f"{common.fmt_pct(rollup['pct_of_total_qualifying_ms'], digits=2, scale=1.0, missing="-")} of total qualifying ms, "
         f"mean {_fmt_seconds(rollup['mean_ms'])}, median {_fmt_seconds(rollup['median_ms'])}."
     )
     add()
@@ -1955,15 +1936,15 @@ def build_markdown_report(result: dict[str, Any]) -> str:
         ct_rows = [
             [
                 key,
-                _fmt_int(info["audio_play_end_rows"]),
-                _fmt_int(info["qualifying_rows"]),
-                _fmt_int(info["excluded_non_positive_or_invalid_rows"]),
-                _fmt_int(info["sum_ms"]),
+                common.fmt_int(info["audio_play_end_rows"]),
+                common.fmt_int(info["qualifying_rows"]),
+                common.fmt_int(info["excluded_non_positive_or_invalid_rows"]),
+                common.fmt_int(info["sum_ms"]),
                 _fmt_hours(info["sum_ms"]),
-                _fmt_pct(info["pct_of_total_qualifying_ms"]),
+                common.fmt_pct(info["pct_of_total_qualifying_ms"], digits=2, scale=1.0, missing="-"),
                 _fmt_seconds(info["mean_ms"]),
                 _fmt_seconds(info["median_ms"]),
-                _fmt_int(info["active_days"]),
+                common.fmt_int(info["active_days"]),
             ]
             for key, info in ct_out.items()
         ]
@@ -1987,9 +1968,9 @@ def build_markdown_report(result: dict[str, Any]) -> str:
         add()
         recon = pcc["reconciliation"]
         add(
-            f"Container Type reconciliation: qualifying rows {_fmt_int(recon['by_container_type_qualifying_rows'])} vs total {_fmt_int(recon['qualifying_rows'])} ({recon['reconciles_qualifying_rows']}); "
-            f"recorded ms {_fmt_int(recon['by_container_type_sum_ms'])} vs total {_fmt_int(recon['qualifying_sum_ms'])} ({recon['reconciles_sum_ms']}); "
-            f"all AUDIO PLAY_END rows {_fmt_int(recon['by_container_type_audio_play_end_rows'])} vs total {_fmt_int(recon['audio_play_end_rows_total'])} ({recon['reconciles_audio_play_end_rows']})."
+            f"Container Type reconciliation: qualifying rows {common.fmt_int(recon['by_container_type_qualifying_rows'])} vs total {common.fmt_int(recon['qualifying_rows'])} ({recon['reconciles_qualifying_rows']}); "
+            f"recorded ms {common.fmt_int(recon['by_container_type_sum_ms'])} vs total {common.fmt_int(recon['qualifying_sum_ms'])} ({recon['reconciles_sum_ms']}); "
+            f"all AUDIO PLAY_END rows {common.fmt_int(recon['by_container_type_audio_play_end_rows'])} vs total {common.fmt_int(recon['audio_play_end_rows_total'])} ({recon['reconciles_audio_play_end_rows']})."
         )
         add()
         add("Container Type interpretations and flags:")
@@ -2008,14 +1989,14 @@ def build_markdown_report(result: dict[str, Any]) -> str:
         co_rows = [
             [
                 key,
-                _fmt_int(info["audio_play_end_rows"]),
-                _fmt_int(info["qualifying_rows"]),
-                _fmt_int(info["sum_ms"]),
+                common.fmt_int(info["audio_play_end_rows"]),
+                common.fmt_int(info["qualifying_rows"]),
+                common.fmt_int(info["sum_ms"]),
                 _fmt_hours(info["sum_ms"]),
-                _fmt_pct(info["pct_of_total_qualifying_ms"]),
+                common.fmt_pct(info["pct_of_total_qualifying_ms"], digits=2, scale=1.0, missing="-"),
                 _fmt_seconds(info["mean_ms"]),
                 _fmt_seconds(info["median_ms"]),
-                _fmt_int(info["active_days"]),
+                common.fmt_int(info["active_days"]),
             ]
             for key, info in co_out.items()
         ]
@@ -2051,7 +2032,7 @@ def build_markdown_report(result: dict[str, Any]) -> str:
     add()
     tp = rec["top_song_album_pairs"]
     add(f"- Grouping: {_md_cell(tp['grouping'])}")
-    add(f"- Eligible rows/ms: {_fmt_int(tp['eligible_rows'])} rows / {_fmt_int(tp['eligible_sum_ms'])} ms across {_fmt_int(tp['distinct_pairs'])} distinct pairs; excluded {_fmt_int(tp['excluded_rows_missing_song_or_album'])} rows / {_fmt_int(tp['excluded_sum_ms_missing_song_or_album'])} ms with missing Song Name or Album Name. Showing top {_fmt_int(tp['limit'])} by `sum_ms`.")
+    add(f"- Eligible rows/ms: {common.fmt_int(tp['eligible_rows'])} rows / {common.fmt_int(tp['eligible_sum_ms'])} ms across {common.fmt_int(tp['distinct_pairs'])} distinct pairs; excluded {common.fmt_int(tp['excluded_rows_missing_song_or_album'])} rows / {common.fmt_int(tp['excluded_sum_ms_missing_song_or_album'])} ms with missing Song Name or Album Name. Showing top {common.fmt_int(tp['limit'])} by `sum_ms`.")
     add(f"- {_md_cell(tp['active_days_note'])}")
     add()
     if tp["items"]:
@@ -2060,11 +2041,11 @@ def build_markdown_report(result: dict[str, Any]) -> str:
                 item["rank"],
                 item["song"],
                 item["album"],
-                _fmt_int(item["qualifying_rows"]),
-                _fmt_int(item["sum_ms"]),
+                common.fmt_int(item["qualifying_rows"]),
+                common.fmt_int(item["sum_ms"]),
                 _fmt_hours(item["sum_ms"]),
-                _fmt_pct(item["pct_of_total_qualifying_ms"]),
-                _fmt_int(item["active_days"]),
+                common.fmt_pct(item["pct_of_total_qualifying_ms"], digits=2, scale=1.0, missing="-"),
+                common.fmt_int(item["active_days"]),
             ]
             for item in tp["items"]
         ]

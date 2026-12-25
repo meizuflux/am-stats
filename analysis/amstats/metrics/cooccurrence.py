@@ -52,17 +52,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats import common  # noqa: E402
+from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
 from amstats.metrics import sessions as sessions_module  # noqa: E402
 
-EXPECTED_SEGMENTS = 172_949
-EXPECTED_RECORDED_MS = 13_280_322_659
 DAY_MS = 86_400_000
 
 PRIMARY_MODE = "AUTO_OFF"
@@ -754,25 +749,21 @@ def analyze_events(
     }
 
 
-def _fmt_num(value: float, digits: int = 2) -> str:
-    return common.fmt_num(value, digits, inf="inf")
-
-
 def _edge_line(row: dict[str, Any], include_rep: bool = False) -> str:
     a, b = row["pair"]
     ctx = row["contexts"]
     base = (
         f"| {a} | {b} | {row['observed']} | {row['days']} | "
-        f"{_fmt_num(row['expected'])} | {_fmt_num(row['ratio'])} | "
-        f"{_fmt_num(row['log2_effect'])} [{_fmt_num(row['ci_low'])}, {_fmt_num(row['ci_high'])}] | "
-        f"{_fmt_num(row['p'], 4)} | {_fmt_num(row.get('q', 1.0), 4)} | "
+        f"{common.fmt_num(row['expected'])} | {common.fmt_num(row['ratio'])} | "
+        f"{common.fmt_num(row['log2_effect'])} [{common.fmt_num(row['ci_low'])}, {common.fmt_num(row['ci_high'])}] | "
+        f"{common.fmt_num(row['p'], 4)} | {common.fmt_num(row.get('q', 1.0), 4)} | "
         f"{ctx.get('same_context', 0)}/{ctx.get('playlist_context', 0)}/{ctx.get('cross_context', 0)} |"
     )
     if include_rep:
         rep = row["replication"]
         base += (
-            f" {rep['sessions']} | {rep['days']} | {_fmt_num(rep['log2_effect'])} | "
-            f"{_fmt_num(row.get('replication_q', 1.0), 4)} |"
+            f" {rep['sessions']} | {rep['days']} | {common.fmt_num(rep['log2_effect'])} | "
+            f"{common.fmt_num(row.get('replication_q', 1.0), 4)} |"
         )
     return base
 
@@ -907,8 +898,7 @@ def render_markdown(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    private_io.write_text_atomic(path, text)
+_atomic_write = private_io.write_text_atomic
 
 
 def main(argv: Sequence[str] | None = None) -> int:

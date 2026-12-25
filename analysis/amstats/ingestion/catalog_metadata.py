@@ -9,7 +9,7 @@ storefront-scoped cache keys, and cached song validation.
 Populate the cache first with the existing opt-in command (network is only
 used there, never here)::
 
-    uv run --project analysis python analysis/enrichment.py \
+    uv run --project analysis python -m amstats.identity.enrichment \
         --input temp --storefront us \
         --cache analysis/local/enrichment/cache.json \
         --output analysis/local/enrichment/overlay.json \
@@ -17,7 +17,7 @@ used there, never here)::
 
 Then build the private local lookup file offline::
 
-    uv run --project analysis python analysis/catalog_metadata.py \
+    uv run --project analysis python -m amstats.ingestion.catalog_metadata \
         --input temp --storefront us \
         --cache analysis/local/enrichment/cache.json \
         --output analysis/local/catalog-metadata.json
@@ -52,10 +52,6 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
 
 from amstats.identity import enrichment  # noqa: E402
 from amstats.ingestion import library  # noqa: E402

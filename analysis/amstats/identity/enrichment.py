@@ -41,10 +41,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.storage import private_io  # noqa: E402
 from amstats.reports import dashboard  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
@@ -193,8 +189,7 @@ def _parse_iso_ts(value: str | None) -> float | None:
     return parsed.timestamp()
 
 
-def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> Path:
-    return private_io.write_json_atomic(path, payload)
+write_json_atomic = private_io.write_json_atomic
 
 
 def _default_http_get(

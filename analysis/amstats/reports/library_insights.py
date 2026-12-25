@@ -24,10 +24,6 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.reports import dashboard  # noqa: E402
 from amstats.reports import library_extended  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
@@ -899,9 +895,7 @@ def build_insights(
 # Output and CLI
 
 
-def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> Path:
-    """Write 0600 UTF-8 JSON atomically via the shared private I/O helper."""
-    return private_io.write_json_atomic(path, payload)
+write_json_atomic = private_io.write_json_atomic
 
 
 def format_summary(payload: dict[str, Any], output_path: str | os.PathLike[str]) -> str:

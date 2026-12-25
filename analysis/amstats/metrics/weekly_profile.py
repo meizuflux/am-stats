@@ -12,7 +12,7 @@ Private reports are written under ignored ``analysis/local/``. Stdout contains
 aggregate diagnostics only: no names, labels, identifiers, or rows.
 
 Run from the repository root:
-    uv run --project analysis python analysis/weekly_profile.py --input temp
+    uv run --project analysis python -m amstats.metrics.weekly_profile --input temp
 """
 
 from __future__ import annotations
@@ -30,12 +30,9 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.storage import event_cache  # noqa: E402
 from amstats import common  # noqa: E402
+from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
@@ -46,8 +43,6 @@ DEFAULT_OUT_DIR = "analysis/local"
 REPORT_STEM = "weekly_profile"
 SCHEMA_VERSION = 1
 
-EXPECTED_SEGMENTS = 172_949
-EXPECTED_RECORDED_MS = 13_280_322_659
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000
 WEEK_MS = 7 * DAY_MS
@@ -107,18 +102,14 @@ class PlayRecord:
     mode: str
 
 
-def _date_from_local_ms(local_ms: int) -> date:
-    return common.date_from_local_ms(local_ms)
-
-
 def local_monday(utc_ms: int, offset_s: int) -> date:
     """Local calendar date from UTC ms + recorded offset, mapped to Monday."""
-    local = _date_from_local_ms(utc_ms + offset_s * 1000)
+    local = common.date_from_local_ms(utc_ms + offset_s * 1000)
     return local - timedelta(days=local.weekday())
 
 
 def _local_date(utc_ms: int, offset_s: int) -> date:
-    return _date_from_local_ms(utc_ms + offset_s * 1000)
+    return common.date_from_local_ms(utc_ms + offset_s * 1000)
 
 
 def _common_attribute(segments: Sequence[Any], name: str) -> Any:
@@ -335,16 +326,12 @@ def _week_summary(
     }
 
 
-def _quantile(sorted_values: Sequence[float], q: float) -> float:
-    return common.quantile(sorted_values, q, empty=0.0)
-
-
 def _distribution(values: Sequence[float]) -> dict[str, float]:
     ordered = sorted(values)
     return {
         "median": round(statistics.median(ordered), 6),
-        "p2_5": round(_quantile(ordered, 0.025), 6),
-        "p97_5": round(_quantile(ordered, 0.975), 6),
+        "p2_5": round(common.quantile(ordered, 0.025, empty=0.0), 6),
+        "p97_5": round(common.quantile(ordered, 0.975, empty=0.0), 6),
     }
 
 
@@ -928,18 +915,6 @@ def build_profile(
     }
 
 
-def _fmt_int(value: int | float | None) -> str:
-    return common.fmt_int(value, missing="-")
-
-
-def _fmt_pct(value: float | None) -> str:
-    return common.fmt_pct(value, digits=2, missing="-")
-
-
-def _fmt_num(value: float | None, digits: int = 2) -> str:
-    return common.fmt_num(value, digits, missing="-")
-
-
 def _md_cell(value: Any) -> str:
     if value is None:
         return "-"
@@ -990,34 +965,34 @@ def render_markdown(report: dict[str, Any]) -> str:
     add("")
     add("| Item | Value |")
     add("|---|---:|")
-    add(f"| Input segments | {_fmt_int(rec['observed_segments'])} |")
-    add(f"| Expected baseline segments | {_fmt_int(rec['expected_segments'])} |")
+    add(f"| Input segments | {common.fmt_int(rec['observed_segments'])} |")
+    add(f"| Expected baseline segments | {common.fmt_int(rec['expected_segments'])} |")
     add(f"| Segments match expected | {'yes' if rec['segments_match_expected'] else 'no'} |")
-    add(f"| Recorded duration ms | {_fmt_int(rec['observed_recorded_ms'])} |")
-    add(f"| Expected baseline duration ms | {_fmt_int(rec['expected_recorded_ms'])} |")
+    add(f"| Recorded duration ms | {common.fmt_int(rec['observed_recorded_ms'])} |")
+    add(f"| Expected baseline duration ms | {common.fmt_int(rec['expected_recorded_ms'])} |")
     add(f"| Duration match expected | {'yes' if rec['recorded_ms_match_expected'] else 'no'} |")
     add(f"| Segments conserved through plays | {'yes' if rec['segments_conserved'] else 'no'} |")
     add(f"| Duration conserved through plays | {'yes' if rec['duration_conserved'] else 'no'} |")
-    add(f"| Reconstructed plays | {_fmt_int(rec['plays_total'])} |")
-    add(f"| Calendar weeks in span | {_fmt_int(summary['total_weeks_in_span'])} |")
-    add(f"| Observed weeks | {_fmt_int(summary['observed_weeks'])} |")
-    add(f"| Gap weeks | {_fmt_int(summary['gap_weeks'])} |")
-    add(f"| Support-adequate observed weeks | {_fmt_int(summary['support_adequate_weeks'])} |")
-    add(f"| Longest gap (weeks) | {_fmt_int(summary['longest_gap_weeks'])} |")
-    add(f"| Total recorded hours | {_fmt_num(summary['hours'], 2)} |")
-    add(f"| Known-artist coverage (plays) | {_fmt_pct(summary['coverage']['known_artist_share'])} |")
-    add(f"| Known-genre coverage (plays) | {_fmt_pct(summary['coverage']['known_genre_share'])} |")
+    add(f"| Reconstructed plays | {common.fmt_int(rec['plays_total'])} |")
+    add(f"| Calendar weeks in span | {common.fmt_int(summary['total_weeks_in_span'])} |")
+    add(f"| Observed weeks | {common.fmt_int(summary['observed_weeks'])} |")
+    add(f"| Gap weeks | {common.fmt_int(summary['gap_weeks'])} |")
+    add(f"| Support-adequate observed weeks | {common.fmt_int(summary['support_adequate_weeks'])} |")
+    add(f"| Longest gap (weeks) | {common.fmt_int(summary['longest_gap_weeks'])} |")
+    add(f"| Total recorded hours | {common.fmt_num(summary['hours'], 2)} |")
+    add(f"| Known-artist coverage (plays) | {common.fmt_pct(summary['coverage']['known_artist_share'], digits=2, missing="-")} |")
+    add(f"| Known-genre coverage (plays) | {common.fmt_pct(summary['coverage']['known_genre_share'], digits=2, missing="-")} |")
     if summary.get("artist"):
-        add(f"| Overall effective artists (known) | {_fmt_num(summary['artist']['effective'])} |")
-        add(f"| Overall top-1 artist share | {_fmt_pct(summary['artist']['top1_share'])} |")
+        add(f"| Overall effective artists (known) | {common.fmt_num(summary['artist']['effective'])} |")
+        add(f"| Overall top-1 artist share | {common.fmt_pct(summary['artist']['top1_share'], digits=2, missing="-")} |")
     if summary.get("genre"):
-        add(f"| Overall effective genres (known) | {_fmt_num(summary['genre']['effective'])} |")
+        add(f"| Overall effective genres (known) | {common.fmt_num(summary['genre']['effective'])} |")
     modes = summary.get("modes")
     if modes:
         for key in MODE_SUMMARY_FIELDS:
-            add(f"| Mode share: {key} | {_fmt_pct(modes['summary'][key])} |")
+            add(f"| Mode share: {key} | {common.fmt_pct(modes['summary'][key], digits=2, missing="-")} |")
     add(
-        f"| Over-24 h primary plays | {_fmt_int(summary['over_24h_plays'])} |"
+        f"| Over-24 h primary plays | {common.fmt_int(summary['over_24h_plays'])} |"
     )
     add(f"| Turnover at minimum support {params['minimum_support_plays']} plays | "
         + ", ".join(f"{k}={v}" for k, v in summary["turnover_status_counts"].items())
@@ -1038,11 +1013,11 @@ def render_markdown(report: dict[str, Any]) -> str:
     top_genres = summary.get("top_genres", [])
     for index in range(max(len(top_artists), len(top_genres))):
         artist_cell = _md_cell(top_artists[index]["label"]) if index < len(top_artists) else "-"
-        artist_plays = _fmt_int(top_artists[index]["plays"]) if index < len(top_artists) else "-"
-        artist_share = _fmt_pct(top_artists[index]["share"]) if index < len(top_artists) else "-"
+        artist_plays = common.fmt_int(top_artists[index]["plays"]) if index < len(top_artists) else "-"
+        artist_share = common.fmt_pct(top_artists[index]["share"], digits=2, missing="-") if index < len(top_artists) else "-"
         genre_cell = _md_cell(top_genres[index]["label"]) if index < len(top_genres) else "-"
-        genre_plays = _fmt_int(top_genres[index]["plays"]) if index < len(top_genres) else "-"
-        genre_share = _fmt_pct(top_genres[index]["share"]) if index < len(top_genres) else "-"
+        genre_plays = common.fmt_int(top_genres[index]["plays"]) if index < len(top_genres) else "-"
+        genre_share = common.fmt_pct(top_genres[index]["share"], digits=2, missing="-") if index < len(top_genres) else "-"
         add(
             f"| {index + 1} | {artist_cell} | {artist_plays} | {artist_share} | "
             f"{genre_cell} | {genre_plays} | {genre_share} |"
@@ -1094,14 +1069,14 @@ def render_markdown(report: dict[str, Any]) -> str:
         )
         status = "observed" if week["support_adequate"] else "observed (sparse)"
         add(
-            f"| {key} | {status} | {_fmt_int(week['plays'])} | "
-            f"{_fmt_num(week['hours'], 2)} | "
-            f"{_fmt_pct(coverage['known_artist_share'])} | "
-            f"{_fmt_pct(coverage['known_genre_share'])} | "
-            f"{_fmt_pct(artist['top1_share'] if artist else None)} | "
-            f"{_fmt_num(artist['effective'] if artist else None)} | "
-            f"{_fmt_pct(modes['manual_strict_share'])} | "
-            f"{_fmt_pct(modes['auto_off_share'])} | "
+            f"| {key} | {status} | {common.fmt_int(week['plays'])} | "
+            f"{common.fmt_num(week['hours'], 2)} | "
+            f"{common.fmt_pct(coverage['known_artist_share'], digits=2, missing="-")} | "
+            f"{common.fmt_pct(coverage['known_genre_share'], digits=2, missing="-")} | "
+            f"{common.fmt_pct(artist['top1_share'] if artist else None, digits=2, missing="-")} | "
+            f"{common.fmt_num(artist['effective'] if artist else None)} | "
+            f"{common.fmt_pct(modes['manual_strict_share'], digits=2, missing="-")} | "
+            f"{common.fmt_pct(modes['auto_off_share'], digits=2, missing="-")} | "
             f"{_fmt_turnover_cell(week)} | "
             f"{_md_cell(top_artist)} | {_md_cell(top_genre)} |"
         )
@@ -1133,15 +1108,15 @@ def render_markdown(report: dict[str, Any]) -> str:
             artist_turn = week["turnover"]["artist"]
             genre_block = week["turnover"].get("genre")
             genre_median = (
-                _fmt_num(genre_block["turnover"]["median"], 3)
+                common.fmt_num(genre_block["turnover"]["median"], 3)
                 if genre_block
                 else "-"
             )
             add(
                 f"| {week['week_start']} | "
-                f"{_fmt_num(artist_turn['turnover']['median'], 3)} "
-                f"[{_fmt_num(artist_turn['turnover']['p2_5'], 3)}, "
-                f"{_fmt_num(artist_turn['turnover']['p97_5'], 3)}] | "
+                f"{common.fmt_num(artist_turn['turnover']['median'], 3)} "
+                f"[{common.fmt_num(artist_turn['turnover']['p2_5'], 3)}, "
+                f"{common.fmt_num(artist_turn['turnover']['p97_5'], 3)}] | "
                 f"{_md_cell(_driver_text(artist_turn['drivers']))} | "
                 f"{genre_median} | "
                 f"{_md_cell(_driver_text(genre_block['drivers']) if genre_block else '-')} |"
@@ -1151,23 +1126,23 @@ def render_markdown(report: dict[str, Any]) -> str:
     add("")
     sens = report["sensitivity_excluding_over_24h"]
     add(
-        f"- Plays excluded: **{_fmt_int(sens['excluded_plays'])}**; duration excluded: "
-        f"**{_fmt_int(sens['excluded_recorded_ms'])} ms**."
+        f"- Plays excluded: **{common.fmt_int(sens['excluded_plays'])}**; duration excluded: "
+        f"**{common.fmt_int(sens['excluded_recorded_ms'])} ms**."
     )
     if sens.get("summary"):
         add(
-            f"- Remaining: **{_fmt_int(sens['summary']['plays'])} plays**, "
-            f"**{_fmt_num(sens['summary']['hours'], 2)} h**, "
-            f"observed weeks **{_fmt_int(sens['summary']['observed_weeks'])}**, "
-            f"gap weeks **{_fmt_int(sens['summary']['gap_weeks'])}**."
+            f"- Remaining: **{common.fmt_int(sens['summary']['plays'])} plays**, "
+            f"**{common.fmt_num(sens['summary']['hours'], 2)} h**, "
+            f"observed weeks **{common.fmt_int(sens['summary']['observed_weeks'])}**, "
+            f"gap weeks **{common.fmt_int(sens['summary']['gap_weeks'])}**."
         )
         add(
-            f"- Known-artist share **{_fmt_pct(sens['summary']['known_artist_share'])}**; "
-            f"known-genre share **{_fmt_pct(sens['summary']['known_genre_share'])}**; "
-            f"overall effective artists **{_fmt_num(sens['summary']['artist_effective'])}**."
+            f"- Known-artist share **{common.fmt_pct(sens['summary']['known_artist_share'], digits=2, missing="-")}**; "
+            f"known-genre share **{common.fmt_pct(sens['summary']['known_genre_share'], digits=2, missing="-")}**; "
+            f"overall effective artists **{common.fmt_num(sens['summary']['artist_effective'])}**."
         )
     add(
-        f"- Affected weeks: **{_fmt_int(sens['affected_week_count'])}**; "
+        f"- Affected weeks: **{common.fmt_int(sens['affected_week_count'])}**; "
         f"turnover weeks changed: **{len(sens['changed_turnover_weeks'])}**."
     )
     add("")
@@ -1183,12 +1158,12 @@ def render_markdown(report: dict[str, Any]) -> str:
             alt = item["excluding_over_24h"]
             add(
                 f"| {item['week_start']} | "
-                f"{_fmt_int(primary['plays'])} / {_fmt_int(alt['plays'])} | "
-                f"{_fmt_num(primary['hours'], 2)} / {_fmt_num(alt['hours'], 2)} | "
-                f"{_fmt_num(primary['artist_effective'])} / {_fmt_num(alt['artist_effective'])} | "
-                f"{_fmt_pct(primary['artist_top1_share'])} / {_fmt_pct(alt['artist_top1_share'])} | "
-                f"{_fmt_num(primary['artist_turnover_median'], 3)} / "
-                f"{_fmt_num(alt['artist_turnover_median'], 3)} |"
+                f"{common.fmt_int(primary['plays'])} / {common.fmt_int(alt['plays'])} | "
+                f"{common.fmt_num(primary['hours'], 2)} / {common.fmt_num(alt['hours'], 2)} | "
+                f"{common.fmt_num(primary['artist_effective'])} / {common.fmt_num(alt['artist_effective'])} | "
+                f"{common.fmt_pct(primary['artist_top1_share'], digits=2, missing="-")} / {common.fmt_pct(alt['artist_top1_share'], digits=2, missing="-")} | "
+                f"{common.fmt_num(primary['artist_turnover_median'], 3)} / "
+                f"{common.fmt_num(alt['artist_turnover_median'], 3)} |"
             )
         add("")
     add("## 7. Definitions and limitations")
@@ -1239,15 +1214,15 @@ def format_summary(report: dict[str, Any]) -> str:
             f"longest_gap={summary['longest_gap_weeks']}"
         ),
         (
-            f"coverage: known_artist={_fmt_pct(summary['coverage']['known_artist_share'])} "
-            f"known_genre={_fmt_pct(summary['coverage']['known_genre_share'])}"
+            f"coverage: known_artist={common.fmt_pct(summary['coverage']['known_artist_share'], digits=2, missing="-")} "
+            f"known_genre={common.fmt_pct(summary['coverage']['known_genre_share'], digits=2, missing="-")}"
         ),
         (
-            f"modes: manual_strict={_fmt_pct(modes['manual_strict_share'])} "
-            f"auto_off={_fmt_pct(modes['auto_off_share'])} "
-            f"shuffle_off={_fmt_pct(modes['shuffle_off_share'])} "
-            f"autoplay_on={_fmt_pct(modes['autoplay_on_share'])} "
-            f"unknown={_fmt_pct(modes['unknown_mode_share'])}"
+            f"modes: manual_strict={common.fmt_pct(modes['manual_strict_share'], digits=2, missing="-")} "
+            f"auto_off={common.fmt_pct(modes['auto_off_share'], digits=2, missing="-")} "
+            f"shuffle_off={common.fmt_pct(modes['shuffle_off_share'], digits=2, missing="-")} "
+            f"autoplay_on={common.fmt_pct(modes['autoplay_on_share'], digits=2, missing="-")} "
+            f"unknown={common.fmt_pct(modes['unknown_mode_share'], digits=2, missing="-")}"
         ),
         (
             "turnover_status: "

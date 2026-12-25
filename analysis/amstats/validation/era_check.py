@@ -63,7 +63,7 @@ Private reports go under ignored ``analysis/local/era_check.md`` and
 ``analysis/local/era_check.json``. Stdout contains aggregate counts only.
 
 Run from the repository root:
-    uv run --project analysis python analysis/era_check.py
+    uv run --project analysis python -m amstats.validation.era_check
 """
 
 from __future__ import annotations
@@ -81,15 +81,11 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 _THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.storage import private_io  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
 from amstats.metrics import sessions as sessions_module  # noqa: E402
+from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
 
-EXPECTED_SEGMENTS = 172_949
-EXPECTED_RECORDED_MS = 13_280_322_659
 DAY_MS = 86_400_000
 WEEK_DAYS = 7
 
@@ -1426,11 +1422,30 @@ def render_markdown(
     add("")
     add("## Validation and coverage")
     add("")
-    add(
-        f"- Input segments **{validation['segments']}** (expected {EXPECTED_SEGMENTS}); "
-        f"recorded ms **{validation['recorded_ms']}** (expected {EXPECTED_RECORDED_MS}); "
-        f"match **{validation['matches']}**."
-    )
+    if validation.get("baseline_checked"):
+        expected_segments = validation.get("expected_segments")
+        expected_recorded_ms = validation.get("expected_recorded_ms")
+        seg_expectation = (
+            f"expected {expected_segments:,}"
+            if expected_segments is not None
+            else "expected not set"
+        )
+        ms_expectation = (
+            f"expected {expected_recorded_ms:,}"
+            if expected_recorded_ms is not None
+            else "expected not set"
+        )
+        add(
+            f"- Input segments **{validation['segments']:,}** ({seg_expectation}); "
+            f"recorded ms **{validation['recorded_ms']:,}** ({ms_expectation}); "
+            f"match **{validation['matches']}**."
+        )
+    else:
+        add(
+            f"- Input segments **{validation['segments']:,}**; "
+            f"recorded ms **{validation['recorded_ms']:,}**; "
+            "baseline check **not requested** (conservation-only validation)."
+        )
     add(
         f"- Reconstructed plays **{validation['plays']}**; sessions **{validation['sessions']}**; "
         f"primary eligible facts **{validation['facts']}**; primary weekly records "
@@ -1617,8 +1632,7 @@ def render_markdown(
     return "\n".join(lines)
 
 
-def write_atomic(path: Path, text: str) -> None:
-    private_io.write_text_atomic(path, text)
+write_atomic = private_io.write_text_atomic
 
 
 def run_cli(
@@ -1628,13 +1642,25 @@ def run_cli(
     *,
     n_perm: int = PERMUTATIONS,
     widths: Sequence[int] = WIDTHS,
+    expected_segments: int | None = None,
+    expected_recorded_ms: int | None = None,
 ) -> dict[str, Any]:
     events = events_module.load_events(input_root)
     segments = len(events)
     recorded_ms = sum(e.duration_ms for e in events)
-    if segments != EXPECTED_SEGMENTS or recorded_ms != EXPECTED_RECORDED_MS:
+    baseline_checked = (
+        expected_segments is not None or expected_recorded_ms is not None
+    )
+    if expected_segments is not None and segments != expected_segments:
         raise EraCheckError(
-            f"validation mismatch: segments={segments} recorded_ms={recorded_ms}"
+            f"validation mismatch: segments={segments} "
+            f"expected_segments={expected_segments} recorded_ms={recorded_ms}"
+        )
+    if expected_recorded_ms is not None and recorded_ms != expected_recorded_ms:
+        raise EraCheckError(
+            f"validation mismatch: segments={segments} "
+            f"recorded_ms={recorded_ms} "
+            f"expected_recorded_ms={expected_recorded_ms}"
         )
     plays = sessions_module.reconstruct(events)
     facts = extract_play_facts(plays)
@@ -1642,6 +1668,9 @@ def run_cli(
     validation = {
         "segments": segments,
         "recorded_ms": recorded_ms,
+        "expected_segments": expected_segments,
+        "expected_recorded_ms": expected_recorded_ms,
+        "baseline_checked": baseline_checked,
         "matches": True,
         "plays": len(plays),
         "sessions": len({p.session_id for p in plays}),
@@ -1672,6 +1701,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=str(_THIS_DIR / "local" / "era_check.json"),
     )
     parser.add_argument("--permutations", type=int, default=PERMUTATIONS)
+    parser.add_argument("--expected-segments", type=int, default=None)
+    parser.add_argument("--expected-recorded-ms", type=int, default=None)
     args = parser.parse_args(argv)
     try:
         payload = run_cli(
@@ -1679,6 +1710,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             Path(args.output),
             Path(args.json_output),
             n_perm=args.permutations,
+            expected_segments=args.expected_segments,
+            expected_recorded_ms=args.expected_recorded_ms,
         )
     except EraCheckError as exc:
         print(f"era_check: error: {exc}", file=sys.stderr)

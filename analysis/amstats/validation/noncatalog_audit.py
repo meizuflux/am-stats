@@ -28,10 +28,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats import common  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.reports import dashboard  # noqa: E402
@@ -78,10 +74,6 @@ class NonCatRow:
     exact_lib_ext: str
     has_nonempty_song: bool
     has_nonempty_album: bool
-
-
-def _pct(part: int | float, whole: int | float, digits: int = 2) -> float:
-    return common.pct_ratio(part, whole, digits)
 
 
 def _hours(ms: int) -> float:
@@ -226,8 +218,8 @@ def tolerance_sweep_with_neg_control(
             neg_ms_rates.append(100.0 * nms / total_ms if total_ms else 0.0)
         mean_neg_ev = sum(neg_ev_rates) / len(neg_ev_rates) if neg_ev_rates else 0.0
         mean_neg_ms = sum(neg_ms_rates) / len(neg_ms_rates) if neg_ms_rates else 0.0
-        obs_ev_pct = _pct(obs_ev, total_ev)
-        obs_ms_pct = _pct(obs_ms, total_ms)
+        obs_ev_pct = common.pct_ratio(obs_ev, total_ev, digits=2)
+        obs_ms_pct = common.pct_ratio(obs_ms, total_ms, digits=2)
         out[str(tol)] = {
             "toleranceMs": tol,
             "observedEvents": obs_ev,
@@ -581,13 +573,12 @@ def _dimension_summary(rows: list[NonCatRow], getter: Any) -> dict[str, dict[str
         ms[k] += r.play_ms
     total_ms = sum(ms.values())
     return {
-        k: {"events": ev[k], "ms": ms[k], "hours": _hours(ms[k]), "msPct": _pct(ms[k], total_ms)}
+        k: {"events": ev[k], "ms": ms[k], "hours": _hours(ms[k]), "msPct": common.pct_ratio(ms[k], total_ms, digits=2)}
         for k in sorted(ms, key=lambda x: (-ms[x], -ev[x], x))
     }
 
 
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    private_io.write_json_atomic(path, payload)
+_write_json_atomic = private_io.write_json_atomic
 
 
 def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -738,7 +729,7 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
     top_conc = {}
     for k in (10, 25, 50, 100):
         s = sum(v for _, v in ranked_durs[:k])
-        top_conc[f"top_{k}_durations"] = {"ms": s, "hours": _hours(s), "pctOfNoExactMs": _pct(s, no_exact_ms_total)}
+        top_conc[f"top_{k}_durations"] = {"ms": s, "hours": _hours(s), "pctOfNoExactMs": common.pct_ratio(s, no_exact_ms_total, digits=2)}
 
     # Disjoint strata summing EXACTLY to total_ev / total_ms
     strata_ev: Counter[str] = Counter()
@@ -783,11 +774,11 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
         return {
             "count": n,
             "mod1000_zero": sum(1 for v in vals if v % 1000 == 0),
-            "mod1000_zero_pct": _pct(sum(1 for v in vals if v % 1000 == 0), n),
+            "mod1000_zero_pct": common.pct_ratio(sum(1 for v in vals if v % 1000 == 0), n, digits=2),
             "mod100_zero": sum(1 for v in vals if v % 100 == 0),
-            "mod100_zero_pct": _pct(sum(1 for v in vals if v % 100 == 0), n),
+            "mod100_zero_pct": common.pct_ratio(sum(1 for v in vals if v % 100 == 0), n, digits=2),
             "mod10_zero": sum(1 for v in vals if v % 10 == 0),
-            "mod10_zero_pct": _pct(sum(1 for v in vals if v % 10 == 0), n),
+            "mod10_zero_pct": common.pct_ratio(sum(1 for v in vals if v % 10 == 0), n, digits=2),
         }
 
     # Play vs media duration
@@ -861,11 +852,11 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
             "exactMatchedRows": len(exact_rows),
             "exactMatchedMs": sum(r.play_ms for r in exact_rows),
             "exactMatchedHours": _hours(sum(r.play_ms for r in exact_rows)),
-            "exactMatchedMsPct": _pct(sum(r.play_ms for r in exact_rows), total_ms),
+            "exactMatchedMsPct": common.pct_ratio(sum(r.play_ms for r in exact_rows), total_ms, digits=2),
             "noExactMatchRows": len(no_exact_rows),
             "noExactMatchMs": no_exact_ms_total,
             "noExactMatchHours": _hours(no_exact_ms_total),
-            "noExactMatchMsPct": _pct(no_exact_ms_total, total_ms),
+            "noExactMatchMsPct": common.pct_ratio(no_exact_ms_total, total_ms, digits=2),
             "exactByClass": exact_class_stats,
             "exactByAmIdProxyNote": "Absence of Apple Music Track Identifier is a proxy only, not proof of upload.",
             "exactByAmIdProxy": exact_proxy_stats,
@@ -878,7 +869,7 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
                     "events": strata_ev[k],
                     "ms": strata_ms[k],
                     "hours": _hours(strata_ms[k]),
-                    "msPct": _pct(strata_ms[k], total_ms),
+                    "msPct": common.pct_ratio(strata_ms[k], total_ms, digits=2),
                 }
                 for k in sorted(strata_ms, key=lambda x: -strata_ms[x])
             },
@@ -888,7 +879,7 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
             "exactMatchMediaDurationQuantiles": _quantiles(exact_media_vals),
             "playDurationQuantiles": _quantiles([r.play_ms for r in no_exact_rows]),
             "mediaDurationBuckets": {
-                k: {"events": dur_bucket_ev[k], "ms": dur_bucket_ms[k], "hours": _hours(dur_bucket_ms[k]), "msPct": _pct(dur_bucket_ms[k], no_exact_ms_total)}
+                k: {"events": dur_bucket_ev[k], "ms": dur_bucket_ms[k], "hours": _hours(dur_bucket_ms[k]), "msPct": common.pct_ratio(dur_bucket_ms[k], no_exact_ms_total, digits=2)}
                 for k in ("missing_or_nonpos", "<10s", "10s-1m", "1m-5m", "5m-10m", "10m-30m", "30m-1h", "1h-2h", "2h-24h", ">=24h")
                 if dur_bucket_ev[k]
             },
@@ -902,7 +893,7 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
                 if ratio_ev[k]
             },
             "repeatFrequencyBuckets": {
-                k: {"events": rep_bucket_ev[k], "ms": rep_bucket_ms[k], "hours": _hours(rep_bucket_ms[k]), "msPct": _pct(rep_bucket_ms[k], no_exact_ms_total)}
+                k: {"events": rep_bucket_ev[k], "ms": rep_bucket_ms[k], "hours": _hours(rep_bucket_ms[k]), "msPct": common.pct_ratio(rep_bucket_ms[k], no_exact_ms_total, digits=2)}
                 for k in ("1", "2-4", "5-9", "10-24", "25+", "missing_or_nonpos")
                 if rep_bucket_ev[k]
             },

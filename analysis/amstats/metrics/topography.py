@@ -16,10 +16,6 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-_ANALYSIS_DIR = Path(__file__).resolve().parents[2]
-if str(_ANALYSIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_ANALYSIS_DIR))
-
 from amstats import eligibility  # noqa: E402
 from amstats.eligibility import is_audio_play_end  # noqa: E402
 from amstats.ingestion import library  # noqa: E402

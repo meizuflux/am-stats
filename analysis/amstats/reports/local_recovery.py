@@ -45,7 +45,7 @@ Stdout contains aggregate counts and milliseconds only. It never prints names,
 titles, identifiers, rows, or raw metadata labels.
 
 Run from the repository root:
-    uv run --project analysis python analysis/local_recovery.py
+    uv run --project analysis python -m amstats.reports.local_recovery
 """
 
 from __future__ import annotations
@@ -62,10 +62,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats import common  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.reports import dashboard  # noqa: E402
@@ -81,8 +77,6 @@ TARGET_ITEM_TYPE = "AGGREGATE_NON_CATALOG_PLAY_TIME"
 
 EXPECTED_TARGET_SEGMENTS = 3_155
 EXPECTED_TARGET_PLAY_MS = 633_285_086
-EXPECTED_EXPORT_SEGMENTS = 172_949
-EXPECTED_EXPORT_PLAY_MS = 13_280_322_659
 EXPECTED_BUCKET_COUNTS = {
     "unique_no_catalog_id": 2_073,
     "unique_catalog_id": 12,
@@ -163,12 +157,8 @@ def opaque_track_key(track_identifier: Any, fallback_index: int = 0) -> str:
     return "ltrk_" + digest
 
 
-def write_text_atomic(path: str | os.PathLike[str], content: str) -> Path:
-    return private_io.write_text_atomic(path, content)
-
-
-def write_json_atomic(path: str | os.PathLike[str], payload: Any) -> Path:
-    return private_io.write_json_atomic(path, payload)
+write_text_atomic = private_io.write_text_atomic
+write_json_atomic = private_io.write_json_atomic
 
 
 # ---------------------------------------------------------------------------
@@ -1277,20 +1267,20 @@ def build_recovery(
             "matches": target_ms == EXPECTED_TARGET_PLAY_MS,
         },
         "exportPositiveAudioPlayEndSegments": {
-            "expected": EXPECTED_EXPORT_SEGMENTS,
+            "expected": common.EXPECTED_SEGMENTS,
             "actual": export_stats["positive_audio_play_end_rows"],
             "delta": export_stats["positive_audio_play_end_rows"]
-            - EXPECTED_EXPORT_SEGMENTS,
+            - common.EXPECTED_SEGMENTS,
             "matches": export_stats["positive_audio_play_end_rows"]
-            == EXPECTED_EXPORT_SEGMENTS,
+            == common.EXPECTED_SEGMENTS,
         },
         "exportPositiveAudioPlayEndMs": {
-            "expected": EXPECTED_EXPORT_PLAY_MS,
+            "expected": common.EXPECTED_RECORDED_MS,
             "actual": export_stats["positive_audio_play_end_ms"],
             "delta": export_stats["positive_audio_play_end_ms"]
-            - EXPECTED_EXPORT_PLAY_MS,
+            - common.EXPECTED_RECORDED_MS,
             "matches": export_stats["positive_audio_play_end_ms"]
-            == EXPECTED_EXPORT_PLAY_MS,
+            == common.EXPECTED_RECORDED_MS,
         },
         "buckets": bucket_expected,
         "durationConservation": conserv,
@@ -1348,17 +1338,9 @@ def build_recovery(
 # Rendering
 
 
-def _fmt_int(value: int | float) -> str:
-    return common.fmt_int(value)
-
-
 def _fmt_ms(value: int | float) -> str:
     ms = int(round(value))
     return f"{ms:,} ms ({ms / HOUR_MS:,.2f} h)"
-
-
-def _pct(part: int | float, total: int | float) -> str:
-    return common.fmt_pct_ratio(part, total, digits=2, commas=True)
 
 
 def _bucket_label(bucket: str) -> str:
@@ -1395,8 +1377,8 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     ):
         item = target[key]
         add(
-            f"| {label} | {_fmt_int(item['expected'])} | {_fmt_int(item['actual'])} | "
-            f"{_fmt_int(item['delta'])} | {'yes' if item['matches'] else 'no'} |"
+            f"| {label} | {common.fmt_int(item['expected'])} | {common.fmt_int(item['actual'])} | "
+            f"{common.fmt_int(item['delta'])} | {'yes' if item['matches'] else 'no'} |"
         )
     add("")
     add("| Bucket | Expected | Actual | Delta | Matches |")
@@ -1405,41 +1387,41 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
         item = target["buckets"][bucket]
         if item["expected"] is None:
             add(
-                f"| {_bucket_label(bucket)} | n/a | {_fmt_int(item['actual'])} | n/a | n/a |"
+                f"| {_bucket_label(bucket)} | n/a | {common.fmt_int(item['actual'])} | n/a | n/a |"
             )
         else:
             add(
-                f"| {_bucket_label(bucket)} | {_fmt_int(item['expected'])} | "
-                f"{_fmt_int(item['actual'])} | {_fmt_int(item['delta'])} | "
+                f"| {_bucket_label(bucket)} | {common.fmt_int(item['expected'])} | "
+                f"{common.fmt_int(item['actual'])} | {common.fmt_int(item['delta'])} | "
                 f"{'yes' if item['matches'] else 'no'} |"
             )
     cons = target["durationConservation"]
     add("")
     add(
-        f"- Duration conservation: target **{_fmt_int(total_events)} events / "
-        f"{_fmt_ms(total_ms)}**; bucket sum **{_fmt_int(cons['bucketEventsSum'])} "
+        f"- Duration conservation: target **{common.fmt_int(total_events)} events / "
+        f"{_fmt_ms(total_ms)}**; bucket sum **{common.fmt_int(cons['bucketEventsSum'])} "
         f"events / {_fmt_ms(cons['bucketPlayMsSum'])}**; deltas "
-        f"**{_fmt_int(cons['eventsDelta'])} events**, "
-        f"**{_fmt_int(cons['playMsDelta'])} ms**; conserved: "
+        f"**{common.fmt_int(cons['eventsDelta'])} events**, "
+        f"**{common.fmt_int(cons['playMsDelta'])} ms**; conserved: "
         f"**{'yes' if cons['conserved'] else 'no'}**."
     )
     inp = report["inputStats"]
     add(
-        f"- Streamed rows: **{_fmt_int(inp['rows_scanned'])}**; AUDIO PLAY_END rows: "
-        f"**{_fmt_int(inp['audio_play_end_rows'])}**; positive-duration AUDIO PLAY_END: "
-        f"**{_fmt_int(inp['positive_audio_play_end_rows'])}** "
+        f"- Streamed rows: **{common.fmt_int(inp['rows_scanned'])}**; AUDIO PLAY_END rows: "
+        f"**{common.fmt_int(inp['audio_play_end_rows'])}**; positive-duration AUDIO PLAY_END: "
+        f"**{common.fmt_int(inp['positive_audio_play_end_rows'])}** "
         f"({_fmt_ms(inp['positive_audio_play_end_ms'])}); target missing event timestamps "
-        f"**{_fmt_int(inp['target_missing_event_timestamps'])}**; missing media durations "
-        f"**{_fmt_int(inp['target_missing_media_durations'])}**; observed target "
-        f"Song/Album populated **{_fmt_int(inp['target_observed_song_or_album_present'])}**."
+        f"**{common.fmt_int(inp['target_missing_event_timestamps'])}**; missing media durations "
+        f"**{common.fmt_int(inp['target_missing_media_durations'])}**; observed target "
+        f"Song/Album populated **{common.fmt_int(inp['target_observed_song_or_album_present'])}**."
     )
     lib = report["librarySummary"]
     add(
-        f"- Library snapshot: **{_fmt_int(lib['totalTracks'])}** tracks, "
-        f"**{_fmt_int(lib['tracksWithPositiveDuration'])}** with positive duration, "
-        f"**{_fmt_int(lib['missingDurationTracks'])}** missing duration, "
-        f"**{_fmt_int(lib['distinctDurations'])}** distinct durations, "
-        f"**{_fmt_int(lib['collidingDurations'])}** colliding durations."
+        f"- Library snapshot: **{common.fmt_int(lib['totalTracks'])}** tracks, "
+        f"**{common.fmt_int(lib['tracksWithPositiveDuration'])}** with positive duration, "
+        f"**{common.fmt_int(lib['missingDurationTracks'])}** missing duration, "
+        f"**{common.fmt_int(lib['distinctDurations'])}** distinct durations, "
+        f"**{common.fmt_int(lib['collidingDurations'])}** colliding durations."
     )
     add("")
     add("## 2. Candidate vs high-confidence coverage")
@@ -1462,8 +1444,8 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     ]
     for label, item in rows:
         add(
-            f"| {label} | {_fmt_int(item['events'])} | {_fmt_int(item['play_ms'])} | "
-            f"{_pct(item['play_ms'], total_ms)} |"
+            f"| {label} | {common.fmt_int(item['events'])} | {common.fmt_int(item['play_ms'])} | "
+            f"{common.fmt_pct_ratio(item['play_ms'], total_ms, digits=2, commas=True)} |"
         )
     add("")
     add("### Match buckets")
@@ -1473,8 +1455,8 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     for bucket in MATCH_BUCKETS:
         item = buckets[bucket]
         add(
-            f"| {_bucket_label(bucket)} | {_fmt_int(item['events'])} | "
-            f"{_fmt_int(item['play_ms'])} | {_pct(item['play_ms'], total_ms)} |"
+            f"| {_bucket_label(bucket)} | {common.fmt_int(item['events'])} | "
+            f"{common.fmt_int(item['play_ms'])} | {common.fmt_pct_ratio(item['play_ms'], total_ms, digits=2, commas=True)} |"
         )
     add("")
     add("### Confidence tiers")
@@ -1484,8 +1466,8 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     for tier in TIERS:
         item = tiers[tier]
         add(
-            f"| {tier} | {_fmt_int(item['events'])} | {_fmt_int(item['play_ms'])} | "
-            f"{_pct(item['play_ms'], total_ms)} |"
+            f"| {tier} | {common.fmt_int(item['events'])} | {common.fmt_int(item['play_ms'])} | "
+            f"{common.fmt_pct_ratio(item['play_ms'], total_ms, digits=2, commas=True)} |"
         )
     add("")
     add(
@@ -1507,33 +1489,33 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     add("| Scope | Events | Play ms | Artist present | Artist missing | Genre present | Genre missing |")
     add("|---|---:|---:|---:|---:|---:|---:|")
     add(
-        f"| Unique candidates | {_fmt_int(prov['uniqueCandidateEvents'])} | "
-        f"{_fmt_int(prov['uniqueCandidatePlayMs'])} | "
-        f"{_fmt_int(prov['artistPresent']['events'])} | "
-        f"{_fmt_int(prov['artistMissing']['events'])} | "
-        f"{_fmt_int(prov['genrePresent']['events'])} | "
-        f"{_fmt_int(prov['genreMissing']['events'])} |"
+        f"| Unique candidates | {common.fmt_int(prov['uniqueCandidateEvents'])} | "
+        f"{common.fmt_int(prov['uniqueCandidatePlayMs'])} | "
+        f"{common.fmt_int(prov['artistPresent']['events'])} | "
+        f"{common.fmt_int(prov['artistMissing']['events'])} | "
+        f"{common.fmt_int(prov['genrePresent']['events'])} | "
+        f"{common.fmt_int(prov['genreMissing']['events'])} |"
     )
     for bucket in ("unique_no_catalog_id", "unique_catalog_id"):
         item = prov["byBucket"][bucket]
         add(
-            f"| {_bucket_label(bucket)} | {_fmt_int(item['events'])} | "
-            f"{_fmt_int(item['play_ms'])} | "
-            f"{_fmt_int(item['artistPresent']['events'])} | "
-            f"{_fmt_int(item['artistMissing']['events'])} | "
-            f"{_fmt_int(item['genrePresent']['events'])} | "
-            f"{_fmt_int(item['genreMissing']['events'])} |"
+            f"| {_bucket_label(bucket)} | {common.fmt_int(item['events'])} | "
+            f"{common.fmt_int(item['play_ms'])} | "
+            f"{common.fmt_int(item['artistPresent']['events'])} | "
+            f"{common.fmt_int(item['artistMissing']['events'])} | "
+            f"{common.fmt_int(item['genrePresent']['events'])} | "
+            f"{common.fmt_int(item['genreMissing']['events'])} |"
         )
     add(
-        f"- High-confidence artist present: **{_fmt_int(prov['highConfidenceArtistPresent']['events'])}** "
+        f"- High-confidence artist present: **{common.fmt_int(prov['highConfidenceArtistPresent']['events'])}** "
         f"({_fmt_ms(prov['highConfidenceArtistPresent']['play_ms'])}); high-confidence "
-        f"genre present: **{_fmt_int(prov['highConfidenceGenrePresent']['events'])}** "
+        f"genre present: **{common.fmt_int(prov['highConfidenceGenrePresent']['events'])}** "
         f"({_fmt_ms(prov['highConfidenceGenrePresent']['play_ms'])})."
     )
     obs = prov["observedTargetChecks"]
     add(
-        f"- Observed target Song Name present: **{_fmt_int(obs['songNamePresent']['events'])}**; "
-        f"Album Name present: **{_fmt_int(obs['albumNamePresent']['events'])}**. "
+        f"- Observed target Song Name present: **{common.fmt_int(obs['songNamePresent']['events'])}**; "
+        f"Album Name present: **{common.fmt_int(obs['albumNamePresent']['events'])}**. "
         "Observed cells and inferred candidate labels are kept separate in the overlay."
     )
     add("")
@@ -1561,7 +1543,7 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
         add("|---|---:|---:|")
         for label, item in report["context"][key].items():
             add(
-                f"| {label} | {_fmt_int(item['events'])} | {_fmt_int(item['play_ms'])} |"
+                f"| {label} | {common.fmt_int(item['events'])} | {common.fmt_int(item['play_ms'])} |"
             )
         add("")
     add("### Collision duration sizes")
@@ -1570,7 +1552,7 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     add("|---|---:|---:|")
     for size, item in report["collisionDurationSizes"].items():
         add(
-            f"| {size} | {_fmt_int(item['events'])} | {_fmt_int(item['play_ms'])} |"
+            f"| {size} | {common.fmt_int(item['events'])} | {common.fmt_int(item['play_ms'])} |"
         )
     if not report["collisionDurationSizes"]:
         add("| none | 0 | 0 |")
@@ -1584,10 +1566,10 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     add("|---:|---:|---:|---:|---:|---:|---:|")
     for item in controls["toleranceSensitivity"]:
         add(
-            f"| {item['toleranceMs']} | {_fmt_int(item['uniqueEvents'])} | "
-            f"{_fmt_int(item['uniquePlayMs'])} | {_fmt_int(item['collisionEvents'])} | "
-            f"{_fmt_int(item['collisionPlayMs'])} | {_fmt_int(item['missEvents'])} | "
-            f"{_fmt_int(item['missPlayMs'])} |"
+            f"| {item['toleranceMs']} | {common.fmt_int(item['uniqueEvents'])} | "
+            f"{common.fmt_int(item['uniquePlayMs'])} | {common.fmt_int(item['collisionEvents'])} | "
+            f"{common.fmt_int(item['collisionPlayMs'])} | {common.fmt_int(item['missEvents'])} | "
+            f"{common.fmt_int(item['missPlayMs'])} |"
         )
     add("")
     add("### Deterministic shifted-duration controls")
@@ -1596,20 +1578,20 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     add("|---:|---:|---:|---:|---:|")
     for item in controls["shiftControls"]:
         add(
-            f"| {item['shiftMs']} | {_fmt_int(item['uniqueEvents'])} | "
-            f"{_fmt_int(item['collisionEvents'])} | {_fmt_int(item['missEvents'])} | "
-            f"{_fmt_int(item['uniquePlayMs'])} |"
+            f"| {item['shiftMs']} | {common.fmt_int(item['uniqueEvents'])} | "
+            f"{common.fmt_int(item['collisionEvents'])} | {common.fmt_int(item['missEvents'])} | "
+            f"{common.fmt_int(item['uniquePlayMs'])} |"
         )
     add("")
     q = controls["quantizationAudit"]
     add(
         f"- Quantization audit: library tracks multiple of 1000 ms "
-        f"**{_fmt_int(q['libraryTracksDurationMultipleOf1000Ms'])}** / "
-        f"**{_fmt_int(q['libraryTracksWithPositiveDuration'])}**; multiple of 10 ms "
-        f"**{_fmt_int(q['libraryTracksDurationMultipleOf10Ms'])}**. Target media "
-        f"durations multiple of 1000 ms **{_fmt_int(q['targetMediaDurationMultipleOf1000MsEvents'])}** "
-        f"/ **{_fmt_int(q['targetMediaDurationEvents'])}**; multiple of 10 ms "
-        f"**{_fmt_int(q['targetMediaDurationMultipleOf10MsEvents'])}**; range "
+        f"**{common.fmt_int(q['libraryTracksDurationMultipleOf1000Ms'])}** / "
+        f"**{common.fmt_int(q['libraryTracksWithPositiveDuration'])}**; multiple of 10 ms "
+        f"**{common.fmt_int(q['libraryTracksDurationMultipleOf10Ms'])}**. Target media "
+        f"durations multiple of 1000 ms **{common.fmt_int(q['targetMediaDurationMultipleOf1000MsEvents'])}** "
+        f"/ **{common.fmt_int(q['targetMediaDurationEvents'])}**; multiple of 10 ms "
+        f"**{common.fmt_int(q['targetMediaDurationMultipleOf10MsEvents'])}**; range "
         f"**{q['targetMediaDurationMinMs']}** to **{q['targetMediaDurationMaxMs']} ms**."
     )
     add(f"- {q['note']}")
@@ -1617,7 +1599,7 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     add("## 6. Reasons and ranked review summary")
     add("")
     add(
-        f"- Distinct candidate tracks in ranked review: **{_fmt_int(report['rankedTrackCount'])}**."
+        f"- Distinct candidate tracks in ranked review: **{common.fmt_int(report['rankedTrackCount'])}**."
     )
     add("")
     add("| Reason code | Events | Play ms |")
@@ -1625,7 +1607,7 @@ def render_coverage_markdown(report: dict[str, Any]) -> str:
     for code, item in sorted(
         report["reasons"].items(), key=lambda item: (-item[1]["play_ms"], item[0])
     ):
-        add(f"| {code} | {_fmt_int(item['events'])} | {_fmt_int(item['play_ms'])} |")
+        add(f"| {code} | {common.fmt_int(item['events'])} | {common.fmt_int(item['play_ms'])} |")
     add("")
     add("## 7. Assumptions and limitations")
     add("")

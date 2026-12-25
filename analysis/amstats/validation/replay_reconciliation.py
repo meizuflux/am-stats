@@ -12,9 +12,6 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-_ANALYSIS_DIR = Path(__file__).resolve().parents[2]
-if str(_ANALYSIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_ANALYSIS_DIR))
 from amstats import common  # noqa: E402
 from amstats.eligibility import AUDIO_PLAY_END, NON_AUDIO_PLAY_END, OTHER_EVENT, classify_play_activity_row  # noqa: E402
 from amstats.ingestion import library  # noqa: E402

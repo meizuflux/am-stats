@@ -491,18 +491,14 @@ def _hourly_rows(
     return tuple(rows)
 
 
-def _quantile(sorted_values: Sequence[float], probability: float) -> float:
-    from amstats import common
-
-    return common.quantile(sorted_values, probability)
-
-
 def _build_contrasts(
     prepared: _Prepared,
     aggregate: Mapping[str, Sequence[Sequence[int]]],
     config: DiurnalConfig,
     seed: int,
 ) -> tuple[tuple[Contrast, ...], int]:
+    from amstats import common
+
     n_genres = len(prepared.genres)
     raw_all = _raw_estimates(aggregate, n_genres, config)
     week_count = len(prepared.week_keys)
@@ -595,8 +591,8 @@ def _build_contrasts(
                 )
                 continue
             ordered = sorted(values)
-            low = _quantile(ordered, alpha / 2.0)
-            high = _quantile(ordered, 1.0 - alpha / 2.0)
+            low = common.quantile(ordered, alpha / 2.0)
+            high = common.quantile(ordered, 1.0 - alpha / 2.0)
             less = sum(1 for value in values if value <= 0.0)
             greater = sum(1 for value in values if value >= 0.0)
             p_value = min(

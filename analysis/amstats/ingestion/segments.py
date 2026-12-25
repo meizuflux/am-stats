@@ -8,7 +8,7 @@ treated as a recorded segment and optionally as a half-open interval
 stdout reports aggregate diagnostics only.
 
 Run from the repository root:
-    uv run --project analysis python analysis/segments.py
+    uv run --project analysis python -m amstats.ingestion.segments
 """
 
 from __future__ import annotations
@@ -22,16 +22,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-_ANALYSIS_DIR = Path(__file__).resolve().parents[2]
-if str(_ANALYSIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_ANALYSIS_DIR))
-
+from amstats import common
 from amstats.storage import private_io
 from amstats.metrics import history
 
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT = "analysis/local/segments.md"
-EXPECTED_BASELINE_MS = 13_280_322_659
 DAY_MS = 86_400_000
 HOUR_MS = 3_600_000
 WEEK_MS = 7 * DAY_MS
@@ -477,10 +473,10 @@ def analyze_csv(csv_path: str | os.PathLike[str]) -> dict[str, Any]:
             ),
         },
         "baseline": {
-            "expected_ms": EXPECTED_BASELINE_MS,
+            "expected_ms": common.EXPECTED_RECORDED_MS,
             "recorded_ms": positive_sum_ms,
-            "delta_ms": positive_sum_ms - EXPECTED_BASELINE_MS,
-            "matches_expected": positive_sum_ms == EXPECTED_BASELINE_MS,
+            "delta_ms": positive_sum_ms - common.EXPECTED_RECORDED_MS,
+            "matches_expected": positive_sum_ms == common.EXPECTED_RECORDED_MS,
         },
         "overall": overall,
         "sensitivity": sensitivity,
@@ -791,8 +787,7 @@ def render_markdown(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def write_atomic(path: Path, content: str) -> None:
-    private_io.write_text_atomic(path, content)
+write_atomic = private_io.write_text_atomic
 
 
 def main(argv: list[str] | None = None) -> int:

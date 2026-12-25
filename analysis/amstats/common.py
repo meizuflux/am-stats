@@ -10,6 +10,11 @@ from datetime import date, timedelta
 from pathlib import Path
 
 _EPOCH_DATE = date(1970, 1, 1)
+
+# Frozen historical export totals (opt-in regression baseline only).
+# Arbitrary exports are validated by conservation, not against these values.
+EXPECTED_SEGMENTS = 172_949
+EXPECTED_RECORDED_MS = 13_280_322_659
 _DAY_MS = 86_400_000
 _COUNTRY_RE = re.compile(r"^[a-z]{2}$")
 PLAY_ACTIVITY_CSV = "Apple Music Play Activity.csv"

@@ -33,10 +33,6 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats import common  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.identity import enrichment  # noqa: E402
@@ -72,14 +68,6 @@ def normalize_key_text(value: Any) -> str:
 def hash_key(kind: str, parts: list[str]) -> str:
     joined = "\x1f".join([KEY_VERSION_PREFIX, kind, *parts])
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
-
-
-def is_valid_country(value: Any) -> bool:
-    return common.is_valid_country(value)
-
-
-def normalize_country(value: str) -> str:
-    return common.normalize_country(value, error_cls=ArtworkFallbackError)
 
 
 def collect_catalog_ids(input_path: str | os.PathLike[str]) -> list[str]:
@@ -239,7 +227,7 @@ class ArtworkLookupClient:
         sleep_fn: SleepCallable = time.sleep,
         clock: ClockCallable = time.time,
     ) -> None:
-        self.country = normalize_country(country)
+        self.country = common.normalize_country(country, error_cls=ArtworkFallbackError)
         self.min_interval_seconds = max(0.0, float(min_interval_seconds))
         self.max_retries = max(0, int(max_retries))
         self._http_get_json = http_get_json
@@ -465,7 +453,7 @@ def main(
 ) -> int:
     args = build_parser().parse_args(argv)
     try:
-        country = normalize_country(args.country)
+        country = common.normalize_country(args.country, error_cls=ArtworkFallbackError)
         if args.max_batches is not None and args.max_batches < 0:
             raise ArtworkFallbackError("--max-batches must be non-negative")
         ids = collect_catalog_ids(args.input)

@@ -50,10 +50,6 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats import common  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.metrics import diurnal  # noqa: E402
@@ -105,10 +101,6 @@ PURGE_WEEKS = frozenset(_iso_week(day) for day in BOUNDARY_DATES)
 
 def _month_key(day: date) -> str:
     return f"{day.year:04d}-{day.month:02d}"
-
-
-def _date_from_local_ms(local_ms: int) -> date:
-    return common.date_from_local_ms(local_ms)
 
 
 def _hour_from_local_ms(local_ms: int) -> int:
@@ -265,7 +257,7 @@ def build_plays(
             effective[(play_index, index)] for index in range(len(segments))
         )
         item_type, structural = _has_item_type(segments)
-        start_date = _date_from_local_ms(local_start_ms)
+        start_date = common.date_from_local_ms(local_start_ms)
         records.append(
             PlayRecord(
                 session_id=int(play.session_id),
@@ -1148,17 +1140,13 @@ def assess_replication(
 # ---------------------------------------------------------------------------
 
 
-def _fmt_num(value: float | None, digits: int = 3) -> str:
-    return common.fmt_num(value, digits, missing="NA", non_finite="NA")
-
-
 def _fmt_ci(low: float | None, high: float | None, digits: int = 3) -> str:
-    return f"[{_fmt_num(low, digits)}, {_fmt_num(high, digits)}]"
+    return f"[{common.fmt_num(low, digits, missing="NA", non_finite="NA")}, {common.fmt_num(high, digits, missing="NA", non_finite="NA")}]"
 
 
 def _fmt_rr_ci(estimate: ContrastEstimate) -> str:
     return (
-        f"{_fmt_num(estimate.rr)} "
+        f"{common.fmt_num(estimate.rr, 3, missing="NA", non_finite="NA")} "
         f"{_fmt_ci(estimate.rr_ci_low, estimate.rr_ci_high)}"
     )
 
@@ -1188,9 +1176,9 @@ def _contrast_table(result: EstimationResult) -> list[str]:
         lines.append(
             f"| {contrast.genre} | {result.bin_labels[contrast.bin_index]} | "
             f"{_fmt_rr_ci(contrast)} | {_fmt_diff_ci(contrast)} | "
-            f"{_fmt_num(contrast.p_value, 4)} | "
-            f"{_fmt_num(contrast.q_value_bh, 4)} | "
-            f"{_fmt_num(contrast.q_value_by, 4)} | "
+            f"{common.fmt_num(contrast.p_value, 4, missing="NA", non_finite="NA")} | "
+            f"{common.fmt_num(contrast.q_value_bh, 4, missing="NA", non_finite="NA")} | "
+            f"{common.fmt_num(contrast.q_value_by, 4, missing="NA", non_finite="NA")} | "
             f"{contrast.month_strata} | {contrast.zero_cells} |"
         )
     if result.family_size == 0:
@@ -1209,7 +1197,7 @@ def _unknown_table(result: EstimationResult) -> list[str]:
     for contrast in result.unknown_contrasts:
         lines.append(
             f"| {result.bin_labels[contrast.bin_index]} | {_fmt_diff_ci(contrast)} | "
-            f"{_fmt_num(contrast.p_value, 4)} | {contrast.month_strata} | "
+            f"{common.fmt_num(contrast.p_value, 4, missing="NA", non_finite="NA")} | {contrast.month_strata} | "
             f"{contrast.zero_cells} | {contrast.bootstrap_valid} |"
         )
     return lines

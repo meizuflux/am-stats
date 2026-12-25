@@ -456,5 +456,51 @@ class ScanSyntheticTest(unittest.TestCase):
         self.assertFalse(report_path.exists())
 
 
+class RunCliBaselineTests(unittest.TestCase):
+    def test_run_cli_accepts_synthetic_export_without_historical_baseline(self) -> None:
+        from tests import test_events
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            export = test_events.write_export(
+                root / "export", [test_events.make_row()]
+            )
+            md_path = root / "out" / "era_check.md"
+            json_path = root / "out" / "era_check.json"
+            payload = era_check.run_cli(
+                export,
+                md_path,
+                json_path,
+                n_perm=1,
+                widths=(4,),
+            )
+            validation = payload["validation"]
+            self.assertEqual(validation["segments"], 1)
+            self.assertEqual(validation["recorded_ms"], 1000)
+            self.assertNotEqual(
+                validation["segments"], era_check.EXPECTED_SEGMENTS
+            )
+            self.assertFalse(validation["baseline_checked"])
+            self.assertTrue(validation["matches"])
+            self.assertTrue(md_path.is_file())
+            self.assertTrue(json_path.is_file())
+            saved = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["validation"]["segments"], 1)
+            self.assertIn(
+                "baseline check **not requested**",
+                md_path.read_text(encoding="utf-8"),
+            )
+
+            with self.assertRaises(era_check.EraCheckError):
+                era_check.run_cli(
+                    export,
+                    root / "mismatch.md",
+                    root / "mismatch.json",
+                    n_perm=1,
+                    widths=(4,),
+                    expected_segments=era_check.EXPECTED_SEGMENTS,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

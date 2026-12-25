@@ -21,7 +21,7 @@ None. The private report is written under ignored analysis/local/events.md;
 stdout contains aggregate counts only.
 
 Run from the repository root:
-    uv run --project analysis python analysis/events.py
+    uv run --project analysis python -m amstats.ingestion.events
 """
 
 from __future__ import annotations
@@ -37,11 +37,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats import common  # noqa: E402
+from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.reports import dashboard  # noqa: E402
 from amstats.metrics import history  # noqa: E402
@@ -55,8 +52,6 @@ DAY_MS = 86_400_000
 WEEK_MS = 7 * DAY_MS
 HOUR_MS = 3_600_000
 
-EXPECTED_SEGMENTS = 172_949
-EXPECTED_RECORDED_MS = 13_280_322_659
 EXPECTED_ENRICHED_ARTIST_NULL_MS = 1_027_290_373
 
 REQUIRED_COLUMNS = (
@@ -738,17 +733,9 @@ def load_events(root: Path) -> list[Event]:
     return events
 
 
-def _fmt_int(value: int | float) -> str:
-    return common.fmt_int(value)
-
-
 def _fmt_ms(value: int | float) -> str:
     ms = int(round(value))
     return f"{ms:,} ms ({ms / HOUR_MS:,.2f} h)"
-
-
-def _pct(part: int | float, total: int | float) -> str:
-    return common.fmt_pct_ratio(part, total, digits=2, commas=True)
 
 
 def render_markdown(report: dict[str, Any]) -> str:
@@ -779,8 +766,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     ):
         item = rec[key]
         add(
-            f"| {label} | {_fmt_int(item['expected'])} | {_fmt_int(item['actual'])} | "
-            f"{_fmt_int(item['delta'])} | {'yes' if item['matches'] else 'no'} |"
+            f"| {label} | {common.fmt_int(item['expected'])} | {common.fmt_int(item['actual'])} | "
+            f"{common.fmt_int(item['delta'])} | {'yes' if item['matches'] else 'no'} |"
         )
     cons = rec["duration_conservation"]
     add("")
@@ -788,16 +775,16 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Positive-duration recorded total: **{_fmt_ms(cons['positive_sum_ms'])}**; "
         f"included segments **{_fmt_ms(cons['included_sum_ms'])}**; "
         f"excluded timing rows **{_fmt_ms(cons['excluded_time_ms'])}**; "
-        f"conservation delta **{_fmt_int(cons['delta_ms'])} ms**."
+        f"conservation delta **{common.fmt_int(cons['delta_ms'])} ms**."
     )
     add(
         f"- Baseline exact-library unknown artist: "
-        f"**{_fmt_int(attr['baseline_unknown_artist']['events'])} events**, "
+        f"**{common.fmt_int(attr['baseline_unknown_artist']['events'])} events**, "
         f"**{_fmt_ms(attr['baseline_unknown_artist']['ms'])}**."
     )
     add(
         f"- Enriched unknown artist: "
-        f"**{_fmt_int(attr['enriched_unknown_artist']['events'])} events**, "
+        f"**{common.fmt_int(attr['enriched_unknown_artist']['events'])} events**, "
         f"**{_fmt_ms(attr['enriched_unknown_artist']['ms'])}**."
     )
     add(
@@ -809,35 +796,35 @@ def render_markdown(report: dict[str, Any]) -> str:
     add("")
     add("## 2. Coverage")
     add("")
-    add(f"- Rows scanned: **{_fmt_int(inp['rows_scanned'])}**.")
-    add(f"- AUDIO PLAY_END rows: **{_fmt_int(inp['audio_play_end_rows'])}**.")
+    add(f"- Rows scanned: **{common.fmt_int(inp['rows_scanned'])}**.")
+    add(f"- AUDIO PLAY_END rows: **{common.fmt_int(inp['audio_play_end_rows'])}**.")
     add(
-        f"- Non-AUDIO PLAY_END rows: **{_fmt_int(inp['non_audio_play_end_rows'])}**; "
-        f"other event rows: **{_fmt_int(inp['other_rows'])}**."
+        f"- Non-AUDIO PLAY_END rows: **{common.fmt_int(inp['non_audio_play_end_rows'])}**; "
+        f"other event rows: **{common.fmt_int(inp['other_rows'])}**."
     )
     add(
-        f"- Validated segments: **{_fmt_int(cov['segments'])}**; "
+        f"- Validated segments: **{common.fmt_int(cov['segments'])}**; "
         f"recorded time **{_fmt_ms(cov['recorded_ms'])}**."
     )
     add(
-        f"- Distinct local dates: **{_fmt_int(cov['distinct_local_dates'])}**; "
+        f"- Distinct local dates: **{common.fmt_int(cov['distinct_local_dates'])}**; "
         f"UTC date range **{cov['first_utc_date']}** to **{cov['last_utc_date']}**."
     )
     add(
-        f"- Distinct non-null devices: **{_fmt_int(cov['distinct_devices'])}**; "
-        f"missing device: **{_fmt_int(cov['missing_device']['events'])}** "
+        f"- Distinct non-null devices: **{common.fmt_int(cov['distinct_devices'])}**; "
+        f"missing device: **{common.fmt_int(cov['missing_device']['events'])}** "
         f"({_fmt_ms(cov['missing_device']['ms'])})."
     )
     add(
-        f"- Distinct non-null tracks: **{_fmt_int(cov['distinct_tracks'])}**; "
-        f"missing track: **{_fmt_int(cov['missing_track']['events'])}** "
+        f"- Distinct non-null tracks: **{common.fmt_int(cov['distinct_tracks'])}**; "
+        f"missing track: **{common.fmt_int(cov['missing_track']['events'])}** "
         f"({_fmt_ms(cov['missing_track']['ms'])})."
     )
     add(
-        f"- Missing context: **{_fmt_int(cov['missing_context']['events'])}** "
+        f"- Missing context: **{common.fmt_int(cov['missing_context']['events'])}** "
         f"({_fmt_ms(cov['missing_context']['ms'])}); "
-        f"distinct context labels: **{_fmt_int(len(cov['context_counts']))}**; "
-        f"distinct end reasons: **{_fmt_int(cov['end_reason_count'])}**."
+        f"distinct context labels: **{common.fmt_int(len(cov['context_counts']))}**; "
+        f"distinct end reasons: **{common.fmt_int(cov['end_reason_count'])}**."
     )
     add("")
     add("### Context categories (aggregate)")
@@ -845,7 +832,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     add("| Context | Events | Recorded ms |")
     add("|---|---:|---:|")
     for key, item in cov["context_counts"].items():
-        add(f"| {key} | {_fmt_int(item['events'])} | {_fmt_int(item['ms'])} |")
+        add(f"| {key} | {common.fmt_int(item['events'])} | {common.fmt_int(item['ms'])} |")
     add("")
     add("### Item Type categories (aggregate)")
     add("")
@@ -854,13 +841,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     item_type_counts = cov.get("item_type_counts", {})
     if item_type_counts:
         for key, item in item_type_counts.items():
-            add(f"| {key} | {_fmt_int(item['events'])} | {_fmt_int(item['ms'])} |")
+            add(f"| {key} | {common.fmt_int(item['events'])} | {common.fmt_int(item['ms'])} |")
     else:
         add("| (none) | 0 | 0 |")
     missing_item_type = cov.get("missing_item_type", {"events": 0, "ms": 0})
     add("")
     add(
-        f"- Missing/blank Item Type: **{_fmt_int(missing_item_type['events'])}** "
+        f"- Missing/blank Item Type: **{common.fmt_int(missing_item_type['events'])}** "
         f"events, **{_fmt_ms(missing_item_type['ms'])}**."
     )
     add("")
@@ -869,35 +856,35 @@ def render_markdown(report: dict[str, Any]) -> str:
     unknown_genre = attr["enriched_unknown_genre"]
     unknown_artist = attr["enriched_unknown_artist"]
     add(
-        f"- Missing genre: **{_fmt_int(unknown_genre['events'])}** events, "
+        f"- Missing genre: **{common.fmt_int(unknown_genre['events'])}** events, "
         f"**{_fmt_ms(unknown_genre['ms'])}** "
-        f"({_pct(unknown_genre['ms'], cov['recorded_ms'])} of recorded)."
+        f"({common.fmt_pct_ratio(unknown_genre['ms'], cov['recorded_ms'], digits=2, commas=True)} of recorded)."
     )
     add(
-        f"- Missing artist: **{_fmt_int(unknown_artist['events'])}** events, "
+        f"- Missing artist: **{common.fmt_int(unknown_artist['events'])}** events, "
         f"**{_fmt_ms(unknown_artist['ms'])}** "
-        f"({_pct(unknown_artist['ms'], cov['recorded_ms'])} of recorded)."
+        f"({common.fmt_pct_ratio(unknown_artist['ms'], cov['recorded_ms'], digits=2, commas=True)} of recorded)."
     )
     add("")
     add("| Artist provenance | Events | Recorded ms |")
     add("|---|---:|---:|")
     for key in ARTIST_PROVENANCE:
         item = attr["artist_provenance"][key]
-        add(f"| {key} | {_fmt_int(item['events'])} | {_fmt_int(item['ms'])} |")
+        add(f"| {key} | {common.fmt_int(item['events'])} | {common.fmt_int(item['ms'])} |")
     add("")
     add("| Genre provenance | Events | Recorded ms |")
     add("|---|---:|---:|")
     for key in GENRE_PROVENANCE:
         item = attr["genre_provenance"][key]
-        add(f"| {key} | {_fmt_int(item['events'])} | {_fmt_int(item['ms'])} |")
+        add(f"| {key} | {common.fmt_int(item['events'])} | {common.fmt_int(item['ms'])} |")
     add("")
     daily = attr.get("daily_tracks", {})
     add(
         f"- Daily Tracks index: available **{bool(daily.get('available'))}**; "
-        f"parsed rows **{_fmt_int(daily.get('parsedRows', 0))}**; "
-        f"unique keys **{_fmt_int(daily.get('uniqueKeys', 0))}**; "
-        f"collision keys **{_fmt_int(daily.get('collisionKeys', 0))}**; "
-        f"skipped rows **{_fmt_int(daily.get('skippedRows', 0))}**."
+        f"parsed rows **{common.fmt_int(daily.get('parsedRows', 0))}**; "
+        f"unique keys **{common.fmt_int(daily.get('uniqueKeys', 0))}**; "
+        f"collision keys **{common.fmt_int(daily.get('collisionKeys', 0))}**; "
+        f"skipped rows **{common.fmt_int(daily.get('skippedRows', 0))}**."
     )
     add("")
     add("## 4. Flag value audit and mode combinations")
@@ -907,9 +894,9 @@ def render_markdown(report: dict[str, Any]) -> str:
     for label, key in (("Shuffle Play", "shuffle_categories"), ("Auto Play", "autoplay_categories")):
         cats = flags[key]
         add(
-            f"| {label} | {_fmt_int(cats['on'])} | {_fmt_int(cats['off'])} | "
-            f"{_fmt_int(cats['unknown'])} | {_fmt_int(cats['missing'])} | "
-            f"{_fmt_int(cats['other'])} |"
+            f"| {label} | {common.fmt_int(cats['on'])} | {common.fmt_int(cats['off'])} | "
+            f"{common.fmt_int(cats['unknown'])} | {common.fmt_int(cats['missing'])} | "
+            f"{common.fmt_int(cats['other'])} |"
         )
     add("")
     add(
@@ -921,9 +908,9 @@ def render_markdown(report: dict[str, Any]) -> str:
     add("|---|---|---:|---:|---:|---:|")
     for (shuffle, autoplay), item in flags["mode_combinations"].items():
         add(
-            f"| {shuffle} | {autoplay} | {_fmt_int(item['events'])} | "
-            f"{_fmt_int(item['ms'])} | {_fmt_int(item['missing_genre_events'])} | "
-            f"{_fmt_int(item['missing_genre_ms'])} |"
+            f"| {shuffle} | {autoplay} | {common.fmt_int(item['events'])} | "
+            f"{common.fmt_int(item['ms'])} | {common.fmt_int(item['missing_genre_events'])} | "
+            f"{common.fmt_int(item['missing_genre_ms'])} |"
         )
     add("")
     add("## 5. Anomalies and coverage geometry")
@@ -931,19 +918,19 @@ def render_markdown(report: dict[str, Any]) -> str:
     buckets = inp["duration_buckets"]
     add(
         "- Duration classes: "
-        + ", ".join(f"{key} **{_fmt_int(buckets[key])}**" for key in DURATION_BUCKET_ORDER)
+        + ", ".join(f"{key} **{common.fmt_int(buckets[key])}**" for key in DURATION_BUCKET_ORDER)
         + "."
     )
     add(
-        f"- Negative duration sum: **{_fmt_int(inp['negative_sum_ms'])} ms** "
-        f"across **{_fmt_int(inp['negative_rows'])}** rows."
+        f"- Negative duration sum: **{common.fmt_int(inp['negative_sum_ms'])} ms** "
+        f"across **{common.fmt_int(inp['negative_rows'])}** rows."
     )
     add(
-        f"- Excluded timing rows: **{_fmt_int(inp['excluded_time_rows'])}** "
+        f"- Excluded timing rows: **{common.fmt_int(inp['excluded_time_rows'])}** "
         f"({_fmt_ms(inp['excluded_time_ms'])}); reasons: "
         + (
             ", ".join(
-                f"{key} **{_fmt_int(value)}**"
+                f"{key} **{common.fmt_int(value)}**"
                 for key, value in inp["excluded_time_by_reason"].items()
             )
             or "none"
@@ -951,20 +938,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         + "."
     )
     add(
-        f"- Over 24 h: **{_fmt_int(anom['over_24h']['events'])}** ({_fmt_ms(anom['over_24h']['ms'])}); "
-        f"over 7 d: **{_fmt_int(anom['over_7d']['events'])}** ({_fmt_ms(anom['over_7d']['ms'])})."
+        f"- Over 24 h: **{common.fmt_int(anom['over_24h']['events'])}** ({_fmt_ms(anom['over_24h']['ms'])}); "
+        f"over 7 d: **{common.fmt_int(anom['over_7d']['events'])}** ({_fmt_ms(anom['over_7d']['ms'])})."
     )
     add(
         f"- Play duration over positive media duration: "
-        f"**{_fmt_int(anom['over_media_duration']['events'])}** events, excess "
+        f"**{common.fmt_int(anom['over_media_duration']['events'])}** events, excess "
         f"**{_fmt_ms(anom['over_media_duration']['excess_ms'])}**."
     )
     add(
-        f"- SCRUB_BEGIN: **{_fmt_int(anom['scrub_begin']['events'])}** "
+        f"- SCRUB_BEGIN: **{common.fmt_int(anom['scrub_begin']['events'])}** "
         f"({_fmt_ms(anom['scrub_begin']['ms'])}); crossfade-marked: "
-        f"**{_fmt_int(anom['crossfade_marked']['events'])}** "
+        f"**{common.fmt_int(anom['crossfade_marked']['events'])}** "
         f"({_fmt_ms(anom['crossfade_marked']['ms'])}); non-crossfade: "
-        f"**{_fmt_int(anom['non_crossfade']['events'])}** "
+        f"**{common.fmt_int(anom['non_crossfade']['events'])}** "
         f"({_fmt_ms(anom['non_crossfade']['ms'])})."
     )
     iv = anom["intervals"]
@@ -974,10 +961,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"cross-device overlap **{_fmt_ms(anom['cross_device_overlap_ms'])}**."
     )
     add(
-        f"- Coverage gaps: **{_fmt_int(iv['gap_count'])}** gaps totaling "
+        f"- Coverage gaps: **{common.fmt_int(iv['gap_count'])}** gaps totaling "
         f"**{_fmt_ms(iv['gap_total_ms'])}**, largest **{_fmt_ms(iv['gap_max_ms'])}**; "
-        f"over 24 h **{_fmt_int(iv['gaps_over_24h'])}**, over 7 d "
-        f"**{_fmt_int(iv['gaps_over_7d'])}**, over 30 d **{_fmt_int(iv['gaps_over_30d'])}**."
+        f"over 24 h **{common.fmt_int(iv['gaps_over_24h'])}**, over 7 d "
+        f"**{common.fmt_int(iv['gaps_over_7d'])}**, over 30 d **{common.fmt_int(iv['gaps_over_30d'])}**."
     )
     add("")
     add("## 6. Assumptions and limitations")
@@ -990,8 +977,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def write_atomic(path: Path, content: str) -> None:
-    private_io.write_text_atomic(path, content)
+write_atomic = private_io.write_text_atomic
 
 
 def main(argv: list[str] | None = None) -> int:

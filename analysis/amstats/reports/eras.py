@@ -60,7 +60,7 @@ No causal or preference claims are made.  Current library membership is
 attribution metadata only and is not treated as historical evidence.
 
 Run from the repository root (stdout contains aggregate figures only):
-    uv run --project analysis python analysis/eras.py
+    uv run --project analysis python -m amstats.reports.eras
 Private readable outputs (artist/genre names, pseudonymized tracks) are
 written under ignored ``analysis/local/eras.json`` and ``eras.md``.
 """
@@ -82,12 +82,9 @@ import zipfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.storage import event_cache  # noqa: E402
 from amstats import common  # noqa: E402
+from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.ingestion import events  # noqa: E402
 from amstats.metrics import sessions  # noqa: E402
@@ -99,8 +96,6 @@ UNKNOWN = "__unknown__"
 SCHEMA_VERSION = 1
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT_PREFIX = "analysis/local/eras"
-EXPECTED_SEGMENTS = 172_949
-EXPECTED_RECORDED_MS = 13_280_322_659
 
 
 class ErasError(Exception):
@@ -953,10 +948,6 @@ def _block_bootstrap(
     return out
 
 
-def _quantile(sorted_values: Sequence[float], probability: float) -> float:
-    return common.quantile(sorted_values, probability, empty=float("nan"))
-
-
 def calibrate_penalty(
     prepared: Sequence[tuple[list[tuple[str, float]], float]],
     config: EraConfig,
@@ -1328,8 +1319,8 @@ def _era_uncertainty(
             continue
         ordered = sorted(values)
         intervals[name] = {
-            "low": _quantile(ordered, 0.025),
-            "high": _quantile(ordered, 0.975),
+            "low": common.quantile(ordered, 0.025, empty=float("nan")),
+            "high": common.quantile(ordered, 0.975, empty=float("nan")),
         }
     return {
         "replicates": reps,
@@ -1410,8 +1401,8 @@ def _share_deltas_bootstrap(
         p_value = min(1.0, 2.0 * (opposite + 1) / (reps + 1))
         pvalues[key] = p_value
         results[key] = {
-            "ci_low": _quantile(ordered, 0.025),
-            "ci_high": _quantile(ordered, 0.975),
+            "ci_low": common.quantile(ordered, 0.025, empty=float("nan")),
+            "ci_high": common.quantile(ordered, 0.975, empty=float("nan")),
             "p_value": p_value,
         }
     qvalues = _bh_adjust(pvalues)
@@ -2043,10 +2034,6 @@ def _fmt_hours(ms: int) -> str:
     return f"{ms / HOUR_MS:,.1f} h"
 
 
-def _fmt_pct(value: float | None, digits: int = 1) -> str:
-    return common.fmt_pct(value, digits=digits, missing="n/a")
-
-
 def render_markdown(report: Mapping[str, Any]) -> str:
     lines: list[str] = []
     lines.append("# Listening eras (private timeline)")
@@ -2088,8 +2075,8 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     lines.append(f"| Mixed-mode plays | {ex['mixed_mode_plays']:,} |")
     lines.append(f"| Mixed artist / genre / track plays | {ex['mixed_artist_plays']:,} / {ex['mixed_genre_plays']:,} / {ex['mixed_track_plays']:,} |")
     lines.append(f"| Crossfade-marked eligible plays | {ex['crossfade_plays']:,} |")
-    lines.append(f"| Unknown-artist eligible plays / share of duration | {ex['unknown_artist_plays']:,} / {_fmt_pct(ex['unknown_artist_ms'] / ex['eligible_recorded_ms'] if ex['eligible_recorded_ms'] else None)} |")
-    lines.append(f"| Unknown-genre eligible plays / share of duration | {ex['unknown_genre_plays']:,} / {_fmt_pct(ex['unknown_genre_ms'] / ex['eligible_recorded_ms'] if ex['eligible_recorded_ms'] else None)} |")
+    lines.append(f"| Unknown-artist eligible plays / share of duration | {ex['unknown_artist_plays']:,} / {common.fmt_pct(ex['unknown_artist_ms'] / ex['eligible_recorded_ms'] if ex['eligible_recorded_ms'] else None, digits=1, missing="n/a")} |")
+    lines.append(f"| Unknown-genre eligible plays / share of duration | {ex['unknown_genre_plays']:,} / {common.fmt_pct(ex['unknown_genre_ms'] / ex['eligible_recorded_ms'] if ex['eligible_recorded_ms'] else None, digits=1, missing="n/a")} |")
     lines.append(f"| Distinct observed weeks / known artists / known genres | {ex['distinct_weeks']:,} / {ex['distinct_artists_known']:,} / {ex['distinct_genres_known']:,} |")
     lines.append("")
     cfg = report["config"]
@@ -2182,7 +2169,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                 if name in unc:
                     base += f" (95% week-block CI {fmt(unc[name]['low'])} to {fmt(unc[name]['high'])})"
                 return base
-            pct1 = lambda v: _fmt_pct(v, 1)
+            pct1 = lambda v: common.fmt_pct(v, 1, missing="n/a")
             lines.append(
                 f"- Concentration (known artists): HHI {ci_text('artist_hhi_known', lambda v: 'n/a' if v is None else f'{v:.3f}')}; "
                 f"effective artists {ci_text('effective_artists', lambda v: 'n/a' if v is None else f'{v:.1f}')}; "
@@ -2190,8 +2177,8 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             )
             lines.append(
                 f"- Attribution: unknown artist {ci_text('unknown_artist_share', pct1)}; unknown genre {ci_text('unknown_genre_share', pct1)}; "
-                f"top known artist: **{ac['top_known_artist'] or 'n/a'}** ({_fmt_pct(ac['top_known_artist_share'])}); "
-                f"top known genre: **{gc['top_known_genre'] or 'n/a'}** ({_fmt_pct(gc['top_known_genre_share'])})."
+                f"top known artist: **{ac['top_known_artist'] or 'n/a'}** ({common.fmt_pct(ac['top_known_artist_share'], digits=1, missing="n/a")}); "
+                f"top known genre: **{gc['top_known_genre'] or 'n/a'}** ({common.fmt_pct(gc['top_known_genre_share'], digits=1, missing="n/a")})."
             )
             ev = era["evidence"]
             if ev.get("prior_boundary"):
@@ -2200,7 +2187,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                     f"- Boundary evidence vs prior era: Hellinger(artist) **{ev['hellinger_artist_vs_prior']:.4f}**, "
                     f"Hellinger(genre) **{ev['hellinger_genre_vs_prior']:.4f}**; split gain {b['split_gain']:.5f} "
                     f"({b['penalty_multiple']:.1f}x penalty); bootstrap recovery exact "
-                    f"**{_fmt_pct(b['recovery_exact'], 0)}** / within 1 week {_fmt_pct(b['recovery_near'], 0)}."
+                    f"**{common.fmt_pct(b['recovery_exact'], 0, missing="n/a")}** / within 1 week {common.fmt_pct(b['recovery_near'], 0, missing="n/a")}."
                 )
             if era.get("representative_tracks"):
                 refs = ", ".join(
@@ -2249,7 +2236,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                 lines.append(
                     f"| {b['start_monday']} | {cmp['hellinger_artist']:.4f} | {cmp['hellinger_genre']:.4f} | "
                     f"{b['split_gain']:.5f} | {b['penalty_multiple']:.1f} | "
-                    f"{_fmt_pct(b['recovery_exact'], 0)} | {_fmt_pct(b['recovery_near'], 0)} |"
+                    f"{common.fmt_pct(b['recovery_exact'], 0, missing="n/a")} | {common.fmt_pct(b['recovery_near'], 0, missing="n/a")} |"
                 )
             lines.append("")
     lines.append("## Sensitivity and robustness")
@@ -2467,8 +2454,7 @@ def _write_outputs_atomic(outputs: list[tuple[Path, str]]) -> None:
     private_io.write_outputs_atomic([(str(path), content) for path, content in outputs])
 
 
-def _atomic_write(path: Path, content: str) -> None:
-    private_io.write_text_atomic(path, content)
+_atomic_write = private_io.write_text_atomic
 
 
 def _stdout_with_current_paths(

@@ -28,10 +28,6 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.reports import dashboard  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.identity import reconcile_dashboard  # noqa: E402
@@ -1018,9 +1014,7 @@ def build_document(
     }
 
 
-def write_json_atomic(path: str | os.PathLike[str], payload: Any) -> Path:
-    """Write private JSON atomically under the destination directory."""
-    return dashboard.write_json_atomic(path, payload)
+write_json_atomic = dashboard.write_json_atomic
 
 
 def run_reconciliation(

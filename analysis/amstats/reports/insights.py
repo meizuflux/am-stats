@@ -15,9 +15,6 @@ import json
 import os
 import sys
 from pathlib import Path
-_ANALYSIS_DIR = Path(__file__).resolve().parents[2]
-if str(_ANALYSIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_ANALYSIS_DIR))
 
 from amstats.storage import private_io
 import re
@@ -2617,8 +2614,7 @@ def generate_insights(archive: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def write_atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    private_io.write_json_atomic(path, payload)
+write_atomic_json = private_io.write_json_atomic
 
 
 def load_archive(path: Path) -> dict[str, Any]:

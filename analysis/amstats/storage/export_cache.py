@@ -30,10 +30,6 @@ import zlib
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-_ANALYSIS_DIR = Path(__file__).resolve().parents[2]
-if str(_ANALYSIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_ANALYSIS_DIR))
-
 from amstats.storage import private_io
 
 CACHE_SCHEMA_VERSION = 1

@@ -29,10 +29,6 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.storage import event_cache  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
 from amstats.metrics import sessions  # noqa: E402

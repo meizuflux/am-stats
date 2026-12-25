@@ -52,10 +52,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats.storage import private_io  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.metrics import statistics_export  # noqa: E402
@@ -672,8 +668,7 @@ def build_behavior(
     return payload, dict(stats)
 
 
-def write_json_atomic(path: str | os.PathLike[str], payload: Any) -> Path:
-    return private_io.write_json_atomic(path, payload)
+write_json_atomic = private_io.write_json_atomic
 
 
 def export_behavior(

@@ -26,7 +26,7 @@ private, git-ignored ``analysis/local/discovery.json``; stdout prints only
 aggregate counts, never titles, artists, track IDs, or rows.
 
 Run from the repository root:
-    uv run --project analysis --extra ml python analysis/discovery.py \\
+    uv run --project analysis --extra ml python -m amstats.discovery.discovery \\
         --input temp --output analysis/local/discovery.json
 """
 
@@ -43,10 +43,6 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
-
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
 
 from amstats.storage import private_io  # noqa: E402
 from amstats.ingestion import events  # noqa: E402
@@ -317,8 +313,7 @@ def build_discovery(
     )
 
 
-def write_json_atomic(path: str | os.PathLike[str], payload: Any) -> Path:
-    return private_io.write_json_atomic(path, payload)
+write_json_atomic = private_io.write_json_atomic
 
 
 def export_discovery(

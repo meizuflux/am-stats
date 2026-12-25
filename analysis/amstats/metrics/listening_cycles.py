@@ -76,7 +76,7 @@ Pre-specified rules
 
 Run from the repository root (no arguments)::
 
-    uv run --project analysis python analysis/listening_cycles.py
+    uv run --project analysis python -m amstats.metrics.listening_cycles
 """
 
 from __future__ import annotations
@@ -96,11 +96,8 @@ from pathlib import Path
 from statistics import NormalDist
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-_THIS_DIR = Path(__file__).resolve().parents[2]
-if str(_THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_THIS_DIR))
-
 from amstats import common  # noqa: E402
+from amstats.common import EXPECTED_RECORDED_MS, EXPECTED_SEGMENTS  # noqa: E402
 from amstats.storage import private_io  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402
 from amstats.metrics import sessions  # noqa: E402
@@ -111,8 +108,6 @@ WEEK_MS = 7 * DAY_MS
 DEFAULT_INPUT = "temp"
 DEFAULT_OUT_DIR = "analysis/local"
 REPORT_STEM = "listening_cycles"
-EXPECTED_SEGMENTS = 172_949
-EXPECTED_RECORDED_MS = 13_280_322_659
 
 MODE_NAMES = (
     "autoplay_off",
@@ -262,10 +257,6 @@ def _epoch_ms(value: date) -> int:
     return int(datetime(value.year, value.month, value.day, tzinfo=timezone.utc).timestamp() * 1000)
 
 
-def _date_from_local_ms(value: int) -> date:
-    return common.date_from_local_ms(value)
-
-
 def _quarter(value: date) -> str:
     return f"{value.year}Q{(value.month - 1) // 3 + 1}"
 
@@ -276,7 +267,7 @@ def _month(value: date) -> str:
 
 def _local_fields(start_ms: int, offset_s: int) -> tuple[int, date, int, str, str]:
     local_ms = start_ms + offset_s * 1000
-    d = _date_from_local_ms(local_ms)
+    d = common.date_from_local_ms(local_ms)
     monday = d - timedelta(days=d.weekday())
     return local_ms, d, _epoch_ms(monday), _quarter(d), _month(d)
 
@@ -552,7 +543,7 @@ def _cutoff_from_dates(dates: Sequence[date]) -> tuple[int, date]:
 
 def _cutoff_ms(events: Iterable[Any]) -> tuple[int, date]:
     dates = [
-        _date_from_local_ms(e.start_ms + e.offset_s * 1000)
+        common.date_from_local_ms(e.start_ms + e.offset_s * 1000)
         for e in events
         if e.duration_ms > 0 and e.duration_ms <= DAY_MS
     ]
@@ -707,7 +698,7 @@ def weekly_episodes(
                 continue
             eligible_weeks += 1
             current = by_week[week]
-            week_date = _date_from_local_ms(week)
+            week_date = common.date_from_local_ms(week)
             prior_count = sum(1 for p in plays if p.start_ms < week)
             episodes.append(
                 FatigueEpisode(
@@ -1065,7 +1056,7 @@ def return_opportunities(
                 excluded_no_activity += 1
                 continue
             returned = 1 if (next_play is not None and target <= next_play.start_ms < end) else 0
-            target_date = _date_from_local_ms(target)
+            target_date = common.date_from_local_ms(target)
             records.append(
                 ReturnOpportunity(
                     track=track,
@@ -1399,7 +1390,7 @@ def _coverage(events: Sequence[Any], plays: Sequence[PlayRec], cfg: ListeningCon
     def acc(items: Iterable[Any]) -> dict[str, int]:
         rows = list(items)
         return {"events": len(rows), "ms": sum(int(x.duration_ms) for x in rows)}
-    local_dates = [ _date_from_local_ms(e.start_ms + e.offset_s * 1000) for e in events ]
+    local_dates = [ common.date_from_local_ms(e.start_ms + e.offset_s * 1000) for e in events ]
     mode_counts = {
         name: acc(e for e in events if (mode_filter(name)(e) if name == "autoplay_off" else
                                         e.autoplay is True if name == "autoplay_on" else
@@ -1704,14 +1695,6 @@ def _sensitivity_digest(pop: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _fmt_pct(value: Any) -> str:
-    return common.fmt_pct(value, digits=2, missing="n/a")
-
-
-def _fmt_num(value: Any, digits: int = 3) -> str:
-    return common.fmt_num(value, digits, missing="n/a")
-
-
 def _fmt_ci(effect: Mapping[str, Any], digits: int = 3) -> str:
     if effect.get("ci_low") is None or effect.get("ci_high") is None:
         return "CI n/a"
@@ -1721,10 +1704,10 @@ def _fmt_ci(effect: Mapping[str, Any], digits: int = 3) -> str:
 def _effect_line(name: str, effect: Mapping[str, Any], digits: int = 3) -> str:
     status = "supported" if effect.get("supported") else f"unsupported ({effect.get('reason')})"
     return (
-        f"- {name}: effect {_fmt_num(effect.get('effect'), digits)} ({_fmt_ci(effect, digits)}), "
-        f"p={_fmt_num(effect.get('p_value'), 4)}, q={_fmt_num(effect.get('p_adjusted'), 4)}, "
+        f"- {name}: effect {common.fmt_num(effect.get('effect'), digits, missing="n/a")} ({_fmt_ci(effect, digits)}), "
+        f"p={common.fmt_num(effect.get('p_value'), 4, missing="n/a")}, q={common.fmt_num(effect.get('p_adjusted'), 4, missing="n/a")}, "
         f"treated n={effect.get('treated_n')}, comparison n={effect.get('comparison_n')}, "
-        f"coverage={_fmt_num(effect.get('treated_coverage'), 2)}, {status}."
+        f"coverage={common.fmt_num(effect.get('treated_coverage'), 2, missing="n/a")}, {status}."
     )
 
 
@@ -1770,20 +1753,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"{primary['discovery']['excluded_no_opportunity']:,}.",
         f"- {primary['discovery']['horizon_days']}-day conversion: "
         f"{primary['discovery']['converted']:,}/{primary['discovery']['eligible']:,} = "
-        f"{_fmt_pct(primary['discovery']['conversion']['rate'])} ({_fmt_pct(primary['discovery']['conversion']['ci_low'])}, "
-        f"{_fmt_pct(primary['discovery']['conversion']['ci_high'])}).",
+        f"{common.fmt_pct(primary['discovery']['conversion']['rate'])} ({common.fmt_pct(primary['discovery']['conversion']['ci_low'])}, "
+        f"{common.fmt_pct(primary['discovery']['conversion']['ci_high'])}).",
         "- Horizon sensitivity: " + ", ".join(
-            f"{days}d {_fmt_pct(item['rate'])} (n={item['eligible']})"
+            f"{days}d {common.fmt_pct(item['rate'])} (n={item['eligible']})"
             for days, item in primary["habit_horizons"].items()
         ) + ".",
     ]
     for q, item in primary["discovery"].get("by_quarter", {}).items():
-        lines.append(f"- Discovery cohort {q}: {item['events']}/{item['n']} = {_fmt_pct(item['rate'])}.")
+        lines.append(f"- Discovery cohort {q}: {item['events']}/{item['n']} = {common.fmt_pct(item['rate'])}.")
     halves = primary["discovery"].get("chronological_halves", {})
     if halves:
         lines.append(
-            f"- Discovery conversion early vs late: {_fmt_pct(halves.get('early', {}).get('rate'))} "
-            f"vs {_fmt_pct(halves.get('late', {}).get('rate'))}; "
+            f"- Discovery conversion early vs late: {common.fmt_pct(halves.get('early', {}).get('rate'))} "
+            f"vs {common.fmt_pct(halves.get('late', {}).get('rate'))}; "
             + _effect_line("late minus early", primary["habits_chronological_change"], 4)
         )
     lines.extend([
@@ -1791,7 +1774,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "### Repeat bursts",
         "",
         f"- Burst episodes: {primary['bursts']['burst_episodes']:,}; burst plays: {primary['bursts']['burst_plays']:,} / "
-        f"{primary['bursts']['plays_total']:,} ({_fmt_pct(primary['bursts']['burst_play_share'])}); tracks with burst: "
+        f"{primary['bursts']['plays_total']:,} ({common.fmt_pct(primary['bursts']['burst_play_share'])}); tracks with burst: "
         f"{primary['bursts']['tracks_with_burst']:,}.",
         f"- Eligible weekly episodes: {primary['fatigue']['eligible_weeks']:,}; skipped unobserved windows: "
         f"{primary['bursts']['skipped_unobserved_window']:,}; skipped no activity: {primary['bursts']['skipped_no_activity']:,}.",
@@ -1821,18 +1804,18 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         f"- Dormancy opportunities: {primary['rediscovery']['return_rate']['eligible']:,}; returns: "
         f"{primary['rediscovery']['return_rate']['returns']:,}; rate "
-        f"{_fmt_pct(primary['rediscovery']['return_rate']['return_rate']['rate'])} "
-        f"({_fmt_pct(primary['rediscovery']['return_rate']['return_rate']['ci_low'])}, "
-        f"{_fmt_pct(primary['rediscovery']['return_rate']['return_rate']['ci_high'])}); excluded unobserved "
+        f"{common.fmt_pct(primary['rediscovery']['return_rate']['return_rate']['rate'])} "
+        f"({common.fmt_pct(primary['rediscovery']['return_rate']['return_rate']['ci_low'])}, "
+        f"{common.fmt_pct(primary['rediscovery']['return_rate']['return_rate']['ci_high'])}); excluded unobserved "
         f"{primary['rediscovery']['return_rate']['excluded_unobserved_window']:,}; no activity "
         f"{primary['rediscovery']['return_rate']['excluded_no_activity']:,}.",
         _effect_line("return after burst origin vs other", primary["rediscovery"]["burst_association"]),
         f"- Calendar cohorts: " + ", ".join(
-            f"{q}: {item['events']}/{item['n']}={_fmt_pct(item['rate'])}"
+            f"{q}: {item['events']}/{item['n']}={common.fmt_pct(item['rate'])}"
             for q, item in primary["rediscovery"]["return_rate"].get("by_quarter", {}).items()
         ) + ".",
-        f"- Chronological return early vs late: {_fmt_pct(primary['rediscovery']['chronological_change']['early']['rate'])} "
-        f"vs {_fmt_pct(primary['rediscovery']['chronological_change']['late']['rate'])}; "
+        f"- Chronological return early vs late: {common.fmt_pct(primary['rediscovery']['chronological_change']['early']['rate'])} "
+        f"vs {common.fmt_pct(primary['rediscovery']['chronological_change']['late']['rate'])}; "
         + _effect_line("late minus early", primary["rediscovery"]["chronological_change"]["late_minus_early"]),
     ])
     rd = primary.get("chronological_replication", {}).get("rediscovery_return_after_burst", {})
@@ -1844,8 +1827,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.extend(["", "## Multiple testing", ""])
     for test in report["multiple_testing"]["tests"]:
         lines.append(
-            f"- {test['id']}: p={_fmt_num(test['p_value'], 4)}, BH q={_fmt_num(test['p_adjusted'], 4)}, "
-            f"BY q={_fmt_num(test['p_adjusted_by'], 4)}, supported={test['supported']}."
+            f"- {test['id']}: p={common.fmt_num(test['p_value'], 4, missing="n/a")}, BH q={common.fmt_num(test['p_adjusted'], 4, missing="n/a")}, "
+            f"BY q={common.fmt_num(test['p_adjusted_by'], 4, missing="n/a")}, supported={test['supported']}."
         )
     failures = report["multiple_testing"].get("failure_cases", [])
     lines.append(
@@ -1861,30 +1844,30 @@ def render_markdown(report: dict[str, Any]) -> str:
             if group_name == "modes":
                 lines.append(
                     f"- {key}: plays {value.get('plays')}, tracks {value.get('tracks')}, "
-                    f"conversion {_fmt_pct(value.get('discovery_conversion'))} (n={value.get('discovery_eligible')}), "
-                    f"burst episodes {value.get('burst_episodes')}, return {_fmt_pct(value.get('return_rate'))} "
+                    f"conversion {common.fmt_pct(value.get('discovery_conversion'))} (n={value.get('discovery_eligible')}), "
+                    f"burst episodes {value.get('burst_episodes')}, return {common.fmt_pct(value.get('return_rate'))} "
                     f"(n={value.get('return_eligible')})."
                 )
             elif group_name == "duration_thresholds":
                 fm = value.get("fatigue_matched_next_plays", {})
                 lines.append(
                     f"- {key}: plays {value.get('plays')}, tracks {value.get('tracks')}, conversion "
-                    f"{_fmt_pct(value.get('discovery_conversion'))}, fatigue {_fmt_num(fm.get('next_plays', {}).get('effect'))}, "
-                    f"return {_fmt_pct(value.get('return_rate'))}."
+                    f"{common.fmt_pct(value.get('discovery_conversion'))}, fatigue {common.fmt_num(fm.get('next_plays', {}).get('effect'), 3, missing="n/a")}, "
+                    f"return {common.fmt_pct(value.get('return_rate'))}."
                 )
             elif group_name == "spell_gaps":
                 lines.append(
-                    f"- {key}: plays {value.get('plays')}, conversion {_fmt_pct(value.get('discovery_conversion'))} "
-                    f"(n={value.get('discovery_eligible')}), return {_fmt_pct(value.get('return_rate'))} "
+                    f"- {key}: plays {value.get('plays')}, conversion {common.fmt_pct(value.get('discovery_conversion'))} "
+                    f"(n={value.get('discovery_eligible')}), return {common.fmt_pct(value.get('return_rate'))} "
                     f"(n={value.get('return_eligible')})."
                 )
             elif group_name == "known_attribution_only":
                 fm = value.get("fatigue_matched_next_plays", {})
                 lines.append(
                     f"- {key}: plays {value.get('plays')}, tracks {value.get('tracks')}, conversion "
-                    f"{_fmt_pct(value.get('discovery_conversion'))} (n={value.get('discovery_eligible')}), "
-                    f"fatigue next plays {_fmt_num(fm.get('next_plays', {}).get('effect'))}, "
-                    f"return {_fmt_pct(value.get('return_rate'))} (n={value.get('return_eligible')})."
+                    f"{common.fmt_pct(value.get('discovery_conversion'))} (n={value.get('discovery_eligible')}), "
+                    f"fatigue next plays {common.fmt_num(fm.get('next_plays', {}).get('effect'), 3, missing="n/a")}, "
+                    f"return {common.fmt_pct(value.get('return_rate'))} (n={value.get('return_eligible')})."
                 )
             else:
                 lines.append(f"- {key}: {json.dumps(value, sort_keys=True)}")

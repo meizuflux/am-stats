@@ -22,9 +22,6 @@ from pathlib import Path
 from typing import Any
 
 import sys
-_ANALYSIS_DIR = Path(__file__).resolve().parents[2]
-if str(_ANALYSIS_DIR) not in sys.path:
-    sys.path.insert(0, str(_ANALYSIS_DIR))
 
 from amstats.ingestion import library
 
