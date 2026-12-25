@@ -5,14 +5,14 @@ import SwiftUI
 enum LibraryChartPalette {
     static let series: [NSColor] = [
         NSColor(srgbRed: 0.96, green: 0.31, blue: 0.44, alpha: 1), NSColor(srgbRed: 0.22, green: 0.80, blue: 0.72, alpha: 1),
-        NSColor(srgbRed: 0.62, green: 0.48, blue: 0.98, alpha: 1), NSColor(srgbRed: 0.96, green: 0.67, blue: 0.25, alpha: 1),
+        NSColor(srgbRed: 0.36, green: 0.70, blue: 0.50, alpha: 1), NSColor(srgbRed: 0.96, green: 0.67, blue: 0.25, alpha: 1),
         NSColor(srgbRed: 0.95, green: 0.45, blue: 0.72, alpha: 1), NSColor(srgbRed: 0.36, green: 0.64, blue: 0.98, alpha: 1),
         NSColor(srgbRed: 0.56, green: 0.84, blue: 0.42, alpha: 1), NSColor(srgbRed: 0.52, green: 0.55, blue: 0.64, alpha: 1),
-    ] // coral-rose, teal, iris violet, amber, pink, sky blue, lime, slate (Other)
+    ] // coral-rose, teal, forest green, amber, pink, sky blue, lime, slate (Other)
     static let healthBucketColors: [NSColor] = [
         NSColor(srgbRed: 0.30, green: 0.32, blue: 0.38, alpha: 1), NSColor(srgbRed: 0.96, green: 0.45, blue: 0.56, alpha: 1),
         NSColor(srgbRed: 0.96, green: 0.55, blue: 0.36, alpha: 1), NSColor(srgbRed: 0.96, green: 0.69, blue: 0.28, alpha: 1),
-        NSColor(srgbRed: 0.22, green: 0.80, blue: 0.72, alpha: 1), NSColor(srgbRed: 0.62, green: 0.48, blue: 0.98, alpha: 1),
+        NSColor(srgbRed: 0.22, green: 0.80, blue: 0.72, alpha: 1), NSColor(srgbRed: 0.42, green: 0.62, blue: 0.96, alpha: 1),
     ]
     static func color(at index: Int) -> NSColor { series[abs(index) % series.count] }
     static func swiftColor(at index: Int) -> Color { Color(nsColor: color(at: index)) }

@@ -14,25 +14,25 @@ enum InsightPalette {
     static let secondary = Theme.textSecondary
     static let tertiary = Theme.textTertiary
     /// Shared accessible ink & divider tokens reused across dark list/detail views.
-    static let mutedInk = NSColor(hex: 0xA9A7B4)
-    static let secondaryInk = NSColor(hex: 0xC0BEC9)
+    static let mutedInk = NSColor(hex: 0xA9A9AE)
+    static let secondaryInk = NSColor(hex: 0xC0C0C5)
     static var hairline: NSColor { border.withAlphaComponent(0.65) }
 
     static let violet = Theme.raspberry
-    /// Accent ink for text and glyphs (light lavender in dark mode).
+    /// Accent ink for text and glyphs (light blush in dark mode).
     static let violetDeep = Theme.raspberryDeep
     static let violetSoft = Theme.raspberryTint
     static let violetBorder = Theme.raspberryBorder
 
     // Replay sits apart on deep ink with warm highlights so its artwork
     // presentation stays consistent with the dark-only shell.
-    static let ink = NSColor(hex: 0x0F0E17)
-    static let inkSurface = NSColor(hex: 0x191725)
-    static let inkBorder = NSColor(hex: 0x2A2739)
+    static let ink = NSColor(hex: 0x101012)
+    static let inkSurface = NSColor(hex: 0x19191D)
+    static let inkBorder = NSColor(hex: 0x2A2A2E)
     static let inkText = NSColor(hex: 0xF5F2EC)
-    static let inkSecondary = NSColor(hex: 0xB1ACC0)
-    static let inkTertiary = NSColor(hex: 0x8A85A0)
-    static let violetBright = NSColor(hex: 0x9A7BFF)
+    static let inkSecondary = NSColor(hex: 0xB1B1B8)
+    static let inkTertiary = NSColor(hex: 0x8A8A92)
+    static let violetBright = NSColor(hex: 0xFF899C)
     static let apricot = NSColor(hex: 0xFFB37A)
     static let coral = NSColor(hex: 0xFF6F7D)
 }

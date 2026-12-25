@@ -67,9 +67,9 @@ final class DarkModeTests: XCTestCase {
                 )
             }
         }
-        // Key controls: white glyphs on accent fills.
-        XCTAssertGreaterThanOrEqual(contrast(NSColor.white, Theme.raspberry, appearance: darkAqua), 4.5)
-        XCTAssertGreaterThanOrEqual(contrast(NSColor.white, InsightPalette.violet, appearance: darkAqua), 4.5)
+        // Key controls: white glyphs on deep accent fills.
+        XCTAssertGreaterThanOrEqual(contrast(NSColor.white, Theme.raspberryDeepFill, appearance: darkAqua), 4.5)
+        XCTAssertGreaterThanOrEqual(contrast(NSColor.white, ReplayPalette.irisFill, appearance: darkAqua), 4.5)
         // Replay ink tokens stay legible on dark paper.
         for fg in [InsightPalette.inkText, InsightPalette.inkSecondary, InsightPalette.inkTertiary] {
             for bg in [InsightPalette.ink, InsightPalette.inkSurface] {
@@ -98,11 +98,11 @@ final class DarkModeTests: XCTestCase {
         let canvas = rgb(Theme.canvas, appearance: darkAqua)
         assertNear(canvas.r, 0x14 / 255.0)
         assertNear(canvas.g, 0x14 / 255.0)
-        assertNear(canvas.b, 0x18 / 255.0)
+        assertNear(canvas.b, 0x16 / 255.0)
         let primary = rgb(Theme.textPrimary, appearance: darkAqua)
         XCTAssertGreaterThan(primary.r, 0.9)
         let surface = rgb(InsightPalette.surface, appearance: darkAqua)
-        assertNear(surface.r, 0x1C / 255.0)
+        assertNear(surface.r, 0x24 / 255.0)
 
         // Genre palette is fixed dark; other/unknown grays stay visible on dark surfaces.
         let genreAqua = rgb(Theme.genreColor(for: "Genre 01"), appearance: aqua)

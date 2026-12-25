@@ -65,66 +65,67 @@ enum DarkAppearance {
 
 enum Theme {
     // Editorial calm surfaces (dark graphite)
-    static let canvas = NSColor(hex: 0x141418)
-    static let sidebar = NSColor(hex: 0x1A1A1F)
-    static let sidebarHover = NSColor(hex: 0x25252C)
-    static let sidebarActive = NSColor(hex: 0x2B2444)
-    static let surface = NSColor(hex: 0x1C1C22)
-    static let surfaceSubtle = NSColor(hex: 0x24242B)
-    static let surfaceHover = NSColor(hex: 0x2A2636)
-    static let border = NSColor(hex: 0x363640)
-    static let borderSubtle = NSColor(hex: 0x2C2C35)
-    static let borderStrong = NSColor(hex: 0x464654)
-    static let hairline = NSColor(hex: 0x30303A)
-    static let axisBaseline = NSColor(hex: 0x44444F)
+    static let canvas = NSColor(hex: 0x141416)
+    static let sidebar = NSColor(hex: 0x1D1D20)
+    static let sidebarHover = NSColor(hex: 0x28282B)
+    static let sidebarActive = NSColor(hex: 0x3A2229)
+    static let surface = NSColor(hex: 0x242427)
+    static let surfaceSubtle = NSColor(hex: 0x2A2A2D)
+    static let surfaceHover = NSColor(hex: 0x2E2E32)
+    static let border = NSColor(hex: 0x38383B)
+    static let borderSubtle = NSColor(hex: 0x303034)
+    static let borderStrong = NSColor(hex: 0x4C4C51)
+    static let hairline = NSColor(hex: 0x323235)
+    static let axisBaseline = NSColor(hex: 0x4A4A4E)
 
     // Shared neutral and semantic tokens
     static let meterTrack = hairline
-    static let barMuted = NSColor(hex: 0x9C8CFF, alpha: 0.75)
+    static let barMuted = NSColor(hex: 0xFF627B, alpha: 0.75)
     static let successText = NSColor(hex: 0x7BD69F)
     static let successFill = NSColor(hex: 0x1C3226)
 
     // Shell materials and control surfaces
-    static let sidebarGlassTint = NSColor(hex: 0x2C2C31, alpha: 0.55)
-    static let sidebarGlassSelected = NSColor(hex: 0x3B3366, alpha: 0.88)
-    static let sidebarGlassHover = NSColor(hex: 0x38383D, alpha: 0.72)
-    static let controlSurface = NSColor(hex: 0x2A2A2E)
-    static let controlSurfaceHover = NSColor(hex: 0x34343A)
-    static let controlSurfacePressed = NSColor(hex: 0x40395E)
+    static let sidebarGlassTint = NSColor(hex: 0x2C2C2F, alpha: 0.55)
+    static let sidebarGlassSelected = NSColor(hex: 0x45242D, alpha: 0.88)
+    static let sidebarGlassHover = NSColor(hex: 0x38383B, alpha: 0.72)
+    static let controlSurface = NSColor(hex: 0x2E2E31)
+    static let controlSurfaceHover = NSColor(hex: 0x36363A)
+    static let controlSurfacePressed = NSColor(hex: 0x3E3E42)
     static let controlGlassTint = NSColor(hex: 0xFFFFFF, alpha: 0.10)
-    static let inactiveSurface = NSColor(hex: 0x262629)
-    static let focusRing = NSColor(hex: 0x9C8CFA, alpha: 0.85)
+    static let inactiveSurface = NSColor(hex: 0x2A2A2D)
+    static let focusRing = NSColor.keyboardFocusIndicatorColor
 
     // Ink colors
-    static let textPrimary = NSColor(hex: 0xF4F3EF)
-    static let textSecondary = NSColor(hex: 0xB6B4C0)
-    static let textTertiary = NSColor(hex: 0x9694A2)
+    static let textPrimary = NSColor(hex: 0xF5F5F7)
+    static let textSecondary = NSColor(hex: 0xA1A1A6)
+    static let textTertiary = NSColor(hex: 0x96969C)
 
-    // Refined iris-violet accent system
-    static let raspberry = NSColor(hex: 0x6C52E8)
+    // Refined warm music-red accent system
+    static let raspberry = NSColor(hex: 0xFA3857)
     /// Accent ink for text/icons on dark surfaces.
-    static let raspberryDeep = NSColor(hex: 0xB9ABFF)
+    static let raspberryDeep = NSColor(hex: 0xFF899C)
     /// Deeper fill used for gradients placed behind white glyphs.
-    static let raspberryDeepFill = NSColor(hex: 0x4B32C4)
-    static let raspberrySoft = NSColor(hex: 0x8B7AF0)
-    static let raspberryTint = NSColor(hex: 0x2A2442)
-    static let raspberryBorder = NSColor(hex: 0x4A3F78)
+    static let raspberryDeepFill = NSColor(hex: 0xC11F3A)
+    /// Brighter highlight for charts and soft accent fills.
+    static let raspberrySoft = NSColor(hex: 0xFF627B)
+    static let raspberryTint = NSColor(hex: 0x3A2229)
+    static let raspberryBorder = NSColor(hex: 0x7F2C3E)
 
-    // Harmonized muted-editorial genre palette anchored around iris-violet.
+    // Harmonized muted-editorial genre palette.
     private static let genrePaletteDark: [UInt32] = [
-        0x8B7BF5, // Iris Violet
+        0x96A86B, // Olive Grove
         0x6C8FE8, // Cobalt Slate
         0x4FB3AE, // Mineral Teal
         0xE08A70, // Warm Clay
-        0xB27BC8, // Muted Plum
+        0x7F9DB0, // Steel Blue
         0x62B37F, // Moss Green
         0xD9AE5C, // Antique Ochre
         0xD07297, // Dusk Berry
         0x6BA6CF, // Harbor Blue
-        0xB58C9A  // Mauve Slate
+        0xB58C9A  // Dusty Rose
     ]
-    static let otherGenreHex: UInt32 = 0x5A5963
-    static let unknownGenreHex: UInt32 = 0x8F8D99
+    static let otherGenreHex: UInt32 = 0x5A5A5F
+    static let unknownGenreHex: UInt32 = 0x8F8F94
 
     static var otherGenreColor: NSColor {
         NSColor(hex: otherGenreHex)

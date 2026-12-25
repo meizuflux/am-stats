@@ -13,35 +13,35 @@ enum ReplayPalette {
     // Ink
     static let ink = NSColor(hex: 0xF1F0EA)
     static let secondary = Theme.textSecondary
-    static let tertiary = NSColor(hex: 0x8F8C9A)
+    static let tertiary = NSColor(hex: 0x8F8F96)
 
     // Rules
-    static let rule = NSColor(hex: 0x34333D)
-    static let ruleSoft = NSColor(hex: 0x2A2932)
+    static let rule = NSColor(hex: 0x323235)
+    static let ruleSoft = NSColor(hex: 0x2A2A2E)
 
-    // Iris accent: bright marks/text on dark paper, deeper fills for solid blocks.
-    static let iris = NSColor(hex: 0xA391FF)
-    static let irisDeep = NSColor(hex: 0xBEB0FF)
-    static let irisTint = NSColor(hex: 0x2C2648)
-    static let irisSoft = NSColor(hex: 0x7E6BE8)
-    static let irisBorder = NSColor(hex: 0x463C7A)
-    static let irisFill = NSColor(hex: 0x6A55E8)
-    static let irisFillHover = NSColor(hex: 0x7C69F5)
-    static let irisFillPressed = NSColor(hex: 0x8D7BFA)
+    // Accent: bright marks/text on dark paper, deeper fills for solid blocks.
+    static let iris = NSColor(hex: 0xFF899C)
+    static let irisDeep = NSColor(hex: 0xFFB3C0)
+    static let irisTint = NSColor(hex: 0x3A2229)
+    static let irisSoft = NSColor(hex: 0xFF627B)
+    static let irisBorder = NSColor(hex: 0x7F2C3E)
+    static let irisFill = NSColor(hex: 0xC11F3A)
+    static let irisFillHover = NSColor(hex: 0xD32644)
+    static let irisFillPressed = NSColor(hex: 0xDC2947)
     static let onIris = NSColor.white
-    static let onStrongFill = NSColor(hex: 0x15151A)
-    static let disabledFill = NSColor(hex: 0x2C2B34)
-    static let disabledInk = NSColor(hex: 0x807D8C)
-    static let emptyCell = NSColor(hex: 0x26262E)
+    static let onStrongFill = NSColor(hex: 0x141416)
+    static let disabledFill = NSColor(hex: 0x2A2A2E)
+    static let disabledInk = NSColor(hex: 0x808088)
+    static let emptyCell = NSColor(hex: 0x2A2A2E)
 
-    /// Heat-scale ramp for the calendar, built from iris tints on paper and
+    /// Heat-scale ramp for the calendar, built from accent tints on paper and
     /// brightened for dark paper so every step stays legible.
     static let heatRamp: [NSColor] = [
-        NSColor(hex: 0x2B2548),
-        NSColor(hex: 0x3E3470),
-        NSColor(hex: 0x5848A8),
-        NSColor(hex: 0x7A63E0),
-        NSColor(hex: 0xA38FFF)
+        NSColor(hex: 0x2B171D),
+        NSColor(hex: 0x421C28),
+        NSColor(hex: 0x6A2335),
+        NSColor(hex: 0xB82442),
+        NSColor(hex: 0xFF899C)
     ]
 
     /// Genre colors follow the app's editorial palette, lightened on dark paper.

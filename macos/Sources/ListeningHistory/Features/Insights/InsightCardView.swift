@@ -530,8 +530,8 @@ final class InsightCardView: InsightSurfaceView {
         accentBar.layer?.backgroundColor = resolvedCGColor(InsightCardTone.accent)
         comparisonView?.setLayerBackground(InsightCardTone.accentSoft)
         comparisonView?.subviews.first?.setLayerBackground(InsightCardTone.accent.withAlphaComponent(0.72))
-        disclosurePanel.setLayerBackground(NSColor(hex: 0x1F1F27))
-        disclosurePanel.setLayerBorder(NSColor(hex: 0x2E2E38))
+        disclosurePanel.setLayerBackground(NSColor(hex: 0x1F1F22))
+        disclosurePanel.setLayerBorder(NSColor(hex: 0x2E2E32))
         for row in driversStack.arrangedSubviews {
             (row as? InsightDriverRow)?.refreshAppearance()
         }

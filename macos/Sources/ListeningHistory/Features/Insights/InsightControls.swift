@@ -12,15 +12,15 @@ enum InsightsTone {
     static let comparisonFill = Theme.raspberryTint
 
     static let ink = InsightPalette.graphite
-    static let secondary = NSColor(hex: 0xB3B1BD)
-    static let tertiary = NSColor(hex: 0x9C9AA8)
+    static let secondary = NSColor(hex: 0xB3B3B8)
+    static let tertiary = NSColor(hex: 0x9C9CA2)
 
     static let accent = InsightPalette.violet
     static let accentDeep = InsightPalette.violetDeep
     static let accentSoft = InsightPalette.violetSoft
     static let accentBorder = InsightPalette.violetBorder
-    static let accentHover = NSColor(hex: 0x5E45E0)
-    static let accentPressed = NSColor(hex: 0x533BC9)
+    static let accentHover = NSColor(hex: 0xDB2946)
+    static let accentPressed = NSColor(hex: 0xB71E37)
 
     static let partialBg = NSColor(hex: 0x3A2B18)
     static let partialText = NSColor(hex: 0xF0B25E)

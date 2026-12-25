@@ -640,8 +640,8 @@ final class InsightFlowTooltipView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = resolvedCGColor(NSColor(hex: 0x2B2B35))
-        layer?.borderColor = resolvedCGColor(NSColor(hex: 0x454557))
+        layer?.backgroundColor = resolvedCGColor(NSColor(hex: 0x2A2A2E))
+        layer?.borderColor = resolvedCGColor(NSColor(hex: 0x454549))
         layer?.borderWidth = 1
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous

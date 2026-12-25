@@ -634,7 +634,7 @@ final class UtilityRangeControl: NSSegmentedControl {
 
             if isSelected {
                 if isPressed {
-                    NSColor(hex: 0x3F2AA6).setFill()
+                    NSColor(hex: 0x9E1730).setFill()
                     pill.fill()
                 } else {
                     let gradient = NSGradient(

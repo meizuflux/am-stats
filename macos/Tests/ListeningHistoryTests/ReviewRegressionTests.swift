@@ -346,9 +346,9 @@ final class ReviewRegressionTests: XCTestCase {
                 )
             }
         }
-        // Accent fills used behind white glyphs.
-        XCTAssertGreaterThanOrEqual(contrastRatio(NSColor.white, Theme.raspberry), 4.5)
-        XCTAssertGreaterThanOrEqual(contrastRatio(NSColor.white, InsightPalette.violet), 4.5)
+        // Deep accent fills used behind white glyphs.
+        XCTAssertGreaterThanOrEqual(contrastRatio(NSColor.white, Theme.raspberryDeepFill), 4.5)
+        XCTAssertGreaterThanOrEqual(contrastRatio(NSColor.white, ReplayPalette.irisFill), 4.5)
     }
 
     // MARK: - Charts, transitions, launch options

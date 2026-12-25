@@ -9,7 +9,7 @@ enum ExplorerTone {
     static let detailSurface = InsightPalette.surfaceMuted
     static let listSurface = Theme.sidebar
     static let rowHover = InsightPalette.surfaceHover
-    static let inactiveSelection = NSColor(hex: 0x2B2B34)
+    static let inactiveSelection = NSColor(hex: 0x2A2A2D)
     static let barTrack = Theme.meterTrack
     static let barPeak = InsightPalette.violet
     static let barNormal = Theme.barMuted

@@ -3,24 +3,24 @@ import Foundation
 import Metal
 import simd
 
-// MARK: - Shared dark graphite / iris Metal palette
+// MARK: - Shared dark graphite / music-red Metal palette
 
 enum InsightMetalPalette {
-    static let surface = SIMD4<Float>(0.110, 0.110, 0.133, 1.0)       // #1C1C22
-    static let track = SIMD4<Float>(0.149, 0.149, 0.188, 1.0)         // #262630
-    static let trackSubtle = SIMD4<Float>(0.165, 0.165, 0.204, 0.88)
-    static let rail = SIMD4<Float>(0.212, 0.212, 0.259, 1.0)          // #363642
-    static let irisDeep = SIMD4<Float>(0.424, 0.322, 0.910, 1.0)      // #6C52E8
-    static let iris = SIMD4<Float>(0.486, 0.388, 0.949, 1.0)          // #7C63F2
-    static let irisBright = SIMD4<Float>(0.725, 0.671, 1.0, 1.0)      // #B9ABFF
-    static let irisPale = SIMD4<Float>(0.847, 0.808, 1.0, 1.0)        // #D8CEFF
-    static let mutedPrior = SIMD4<Float>(0.494, 0.478, 0.584, 0.92)   // #7E7A95
-    static let mutedPriorBright = SIMD4<Float>(0.729, 0.714, 0.804, 1.0)
+    static let surface = SIMD4<Float>(0.141, 0.141, 0.153, 1.0)       // #242427
+    static let track = SIMD4<Float>(0.165, 0.165, 0.176, 1.0)         // #2A2A2D
+    static let trackSubtle = SIMD4<Float>(0.165, 0.165, 0.176, 0.88)
+    static let rail = SIMD4<Float>(0.220, 0.220, 0.231, 1.0)          // #38383B
+    static let irisDeep = SIMD4<Float>(0.980, 0.220, 0.341, 1.0)      // #FA3857
+    static let iris = SIMD4<Float>(1.0, 0.384, 0.482, 1.0)            // #FF627B
+    static let irisBright = SIMD4<Float>(1.0, 0.537, 0.612, 1.0)      // #FF899C
+    static let irisPale = SIMD4<Float>(1.0, 0.702, 0.753, 1.0)        // #FFB3C0
+    static let mutedPrior = SIMD4<Float>(0.494, 0.494, 0.525, 0.92)   // #7E7E86
+    static let mutedPriorBright = SIMD4<Float>(0.741, 0.741, 0.769, 1.0) // #BDBDC4
     static let positive = SIMD4<Float>(0.498, 0.878, 0.690, 1.0)      // #7FE0B0
     static let negative = SIMD4<Float>(1.0, 0.604, 0.549, 1.0)        // #FF9A8C
     static let coral = SIMD4<Float>(1.0, 0.435, 0.490, 1.0)           // #FF6F7D
     static let apricot = SIMD4<Float>(1.0, 0.702, 0.478, 1.0)         // #FFB37A
-    static let neutralNode = SIMD4<Float>(0.655, 0.639, 0.722, 1.0)   // #A7A3B8
+    static let neutralNode = SIMD4<Float>(0.655, 0.655, 0.682, 1.0)   // #A7A7AE
     static let white = SIMD4<Float>(1.0, 1.0, 1.0, 1.0)
 }
 
@@ -217,7 +217,7 @@ enum InsightComparisonGeometry {
             let endX = clampedCenter(currentW, radius: 2.5)
             let endCapY = Float(m.currentBarY + m.currentBarHeight / 2)
             add(x: endX - 2.5, y: endCapY - 2.5,
-                width: 5, height: 5, color: SIMD4<Float>(0.85, 0.81, 1.0, 0.30), corner: 2.5)
+                width: 5, height: 5, color: SIMD4<Float>(1.0, 0.70, 0.75, 0.30), corner: 2.5)
             add(x: endX - 1.9, y: endCapY - 1.9,
                 width: 3.8, height: 3.8, color: InsightMetalPalette.irisPale, corner: 1.9)
         }
@@ -242,7 +242,7 @@ enum InsightComparisonGeometry {
         // Delta bridge rail (dumbbell between the two encoded endpoints).
         let railY = Float(m.bridgeCenterY) - 0.7
         add(x: 0, y: railY, width: w, height: 1.4,
-            color: SIMD4<Float>(0.25, 0.25, 0.31, 0.75), corner: 0.7)
+            color: SIMD4<Float>(0.29, 0.29, 0.31, 0.75), corner: 0.7)
         let dirColor = directionColor(geometry.direction)
         let bridgeMin = Float(geometry.bridgeMinX)
         let bridgeMax = Float(geometry.bridgeMaxX)
@@ -681,14 +681,14 @@ enum InsightArtistFlowGeometry {
         for y in layout.leftYs {
             rects.append(RectInstance(
                 rect: SIMD4<Float>(leftX - 13, Float(y) - 0.5, 8, 1),
-                color: SIMD4<Float>(0.26, 0.26, 0.32, 0.85),
+                color: SIMD4<Float>(0.29, 0.29, 0.31, 0.85),
                 params: SIMD4<Float>(0, 0, 0.5, 0)
             ))
         }
         for y in layout.rightYs {
             rects.append(RectInstance(
                 rect: SIMD4<Float>(rightX + 5, Float(y) - 0.5, 8, 1),
-                color: SIMD4<Float>(0.26, 0.26, 0.32, 0.85),
+                color: SIMD4<Float>(0.29, 0.29, 0.31, 0.85),
                 params: SIMD4<Float>(0, 0, 0.5, 0)
             ))
         }
@@ -720,10 +720,10 @@ enum InsightArtistFlowGeometry {
             }
             // Surface backing separates overlapping ribbons/nodes crisply.
             addCircle(cx: leftX, cy: leftY, radius: leftRadius + 1.3,
-                      color: SIMD4<Float>(0.110, 0.110, 0.133, dimmed ? 0.6 : 1.0))
+                      color: SIMD4<Float>(0.141, 0.141, 0.153, dimmed ? 0.6 : 1.0))
             addCircle(cx: leftX, cy: leftY, radius: leftRadius, color: nodeColor)
             addCircle(cx: rightX, cy: rightY, radius: rightRadius + 1.3,
-                      color: SIMD4<Float>(0.110, 0.110, 0.133, dimmed ? 0.6 : 1.0))
+                      color: SIMD4<Float>(0.141, 0.141, 0.153, dimmed ? 0.6 : 1.0))
             addCircle(cx: rightX, cy: rightY, radius: rightRadius, color: nodeColor)
         }
         return rects
