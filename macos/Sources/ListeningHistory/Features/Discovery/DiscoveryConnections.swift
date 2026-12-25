@@ -77,6 +77,13 @@ final class DiscoveryConnectionView: FlippedView {
                 artistButton.alignment = .left
                 artistButton.font = .systemFont(ofSize: 13, weight: .semibold)
                 artistButton.contentTintColor = InsightPalette.graphite
+                if let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold)) {
+                    chevron.isTemplate = true
+                    artistButton.image = chevron
+                    artistButton.imagePosition = .imageTrailing
+                    artistButton.imageHugsTitle = true
+                }
                 artistButton.lineBreakMode = .byTruncatingTail
                 artistButton.focusRingType = .exterior
                 artistButton.toolTip = "Open artist page for \(name)"

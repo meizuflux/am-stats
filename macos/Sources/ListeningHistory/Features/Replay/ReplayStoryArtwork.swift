@@ -115,13 +115,13 @@ final class ReplayArtworkView: FlippedView {
             }
         }
 
-        // X labels derived from the period range.
+        // X labels derived from the true calendar span of `values`.
         let labelFont = ReplayType.font(11, .regular)
         let labelY = baselineY + 8
-        let parsedFirst = ReplayStoryFormat.parseKeyRange(firstDay)
-        let parsedLast = ReplayStoryFormat.parseKeyRange(lastDay)
-        let sameYear = parsedFirst?.year == parsedLast?.year
-        let appearsMonthly = sameYear && parsedFirst?.month == 1 && parsedLast?.month == 12
+        let firstDate = CivilDate.parseISO(firstDay)
+        let lastDate = CivilDate.parseISO(lastDay)
+        let sameYear = firstDate?.year == lastDate?.year
+        let appearsMonthly = sameYear && firstDate?.month == 1 && lastDate?.month == 12 && values.count >= 300
         if appearsMonthly {
             let compact = chart.width < 400
             for month in 1...12 {
@@ -132,17 +132,20 @@ final class ReplayArtworkView: FlippedView {
                 ReplayDraw.drawLine(text, font: labelFont, color: ReplayPalette.tertiary,
                                     in: CGRect(x: x - tw / 2, y: labelY, width: tw, height: 14), alignment: .center, lineBreak: .byClipping)
             }
-        } else {
-            // Day ticks across a month or partial period.
-            let ticks = [1, 8, 15, 22, Int(parsedLast?.day ?? 28)]
-            for day in ticks {
-                guard day >= 1 else { continue }
-                let frac = (CGFloat(day) - 0.5) / CGFloat(max(1, parsedLast?.day ?? 31))
-                guard frac <= 1 else { continue }
-                let x = chart.minX + chart.width * frac
-                let text = "\(day)"
-                let tw: CGFloat = 26
-                let clampedX = min(max(chart.minX, x - tw / 2), chart.maxX - tw + 6)
+        } else if let firstDate, let lastDate, values.count > 0 {
+            let totalDays = max(1, values.count)
+            let sameMonth = firstDate.year == lastDate.year && firstDate.month == lastDate.month
+            let tickCount = min(5, totalDays)
+            let indices: [Int] = tickCount <= 1
+                ? [0]
+                : (0..<tickCount).map { Int((Double($0) * Double(totalDays - 1) / Double(tickCount - 1)).rounded()) }
+            var used = Set<Int>()
+            for idx in indices where used.insert(idx).inserted {
+                let date = CivilDate.fromDayNumber(firstDate.dayNumber + idx)
+                let text = sameMonth ? "\(date.day)" : "\(ReplayStoryFormat.monthShortName(date.month)) \(date.day)"
+                let tw: CGFloat = sameMonth ? 26 : 44
+                let x = chart.minX + slot * (CGFloat(idx) + 0.5)
+                let clampedX = min(max(chart.minX, x - tw / 2), chart.maxX - tw)
                 ReplayDraw.drawLine(text, font: labelFont, color: ReplayPalette.tertiary,
                                     in: CGRect(x: clampedX, y: labelY, width: tw, height: 14), alignment: .center, lineBreak: .byClipping)
             }
@@ -213,13 +216,6 @@ final class ReplayArtworkView: FlippedView {
                                 in: CGRect(x: centerX - tw / 2, y: baselineY + 8, width: tw, height: 14),
                                 alignment: .center, lineBreak: .byTruncatingTail)
         }
-    }
-}
-
-private extension ReplayStoryFormat {
-    static func parseKeyRange(_ iso: String) -> (year: Int, month: Int, day: Int)? {
-        guard let date = CivilDate.parseISO(iso) else { return nil }
-        return (date.year, date.month, date.day)
     }
 }
 

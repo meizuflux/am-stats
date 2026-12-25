@@ -337,6 +337,34 @@ final class NativeChromeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCollapsedSidebarKeepsBackForwardButtonsVisibleAndBounded() throws {
+        let (controller, window, content, dir) = try makeController()
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        window.setContentSize(NSSize(width: 900, height: 660))
+        controller.toggleSidebar(animated: false)
+        content.layoutSubtreeIfNeeded()
+        let nav = controller.navigation
+        XCTAssertTrue(nav.isSidebarCollapsed)
+        XCTAssertFalse(nav.backButton.isHidden)
+        XCTAssertFalse(nav.forwardButton.isHidden)
+        XCTAssertGreaterThanOrEqual(nav.backButton.frame.minX, 0)
+        XCTAssertLessThanOrEqual(nav.forwardButton.frame.maxX, HistoryNavigation.collapsedWidth + 0.5)
+        XCTAssertLessThanOrEqual(nav.backButton.frame.maxX, nav.forwardButton.frame.minX + 0.5)
+        XCTAssertFalse(nav.hasAmbiguousLayout)
+
+        controller.toggleSidebar(animated: false)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertFalse(nav.isSidebarCollapsed)
+        XCTAssertFalse(nav.backButton.isHidden)
+        XCTAssertFalse(nav.forwardButton.isHidden)
+        XCTAssertLessThanOrEqual(nav.forwardButton.frame.maxX, HistoryNavigation.expandedWidth + 0.5)
+        XCTAssertFalse(nav.hasAmbiguousLayout)
+    }
+
     // MARK: - Optional synthetic visual previews
 
     #if AM_STATS_PREVIEWS

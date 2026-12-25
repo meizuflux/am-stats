@@ -202,6 +202,7 @@ final class InsightCardView: InsightSurfaceView {
             divider.wantsLayer = true
             divider.layer?.backgroundColor = resolvedCGColor(InsightCardTone.hairline)
             divider.translatesAutoresizingMaskIntoConstraints = false
+            divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
             arranged.append(divider)
             arranged.append(artistsView)
         }
@@ -218,11 +219,14 @@ final class InsightCardView: InsightSurfaceView {
         addSubview(stack)
 
         let leadInset: CGFloat = rank == 1 ? 24 : 22
+        let bottomPin = stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16)
+        bottomPin.priority = .init(749)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: leadInset),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -16),
+            bottomPin,
         ])
 
         setAccessibilityElement(true)
@@ -526,8 +530,8 @@ final class InsightCardView: InsightSurfaceView {
         accentBar.layer?.backgroundColor = resolvedCGColor(InsightCardTone.accent)
         comparisonView?.setLayerBackground(InsightCardTone.accentSoft)
         comparisonView?.subviews.first?.setLayerBackground(InsightCardTone.accent.withAlphaComponent(0.72))
-        disclosurePanel.setLayerBackground(NSColor(hex: 0x1F1F27))
-        disclosurePanel.setLayerBorder(NSColor(hex: 0x2E2E38))
+        disclosurePanel.setLayerBackground(NSColor(hex: 0x1F1F22))
+        disclosurePanel.setLayerBorder(NSColor(hex: 0x2E2E32))
         for row in driversStack.arrangedSubviews {
             (row as? InsightDriverRow)?.refreshAppearance()
         }

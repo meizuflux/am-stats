@@ -46,8 +46,39 @@ final class MusicDetailCoordinator {
     }
 
     func restore(_ location: Location) {
+        guard let first = location.stack.first else {
+            forwardRoutes = location.forward
+            return
+        }
+        guard let index = currentIndex else {
+            // Reload the detail index asynchronously when restoring after cache reset.
+            guard hostView != nil else { return }
+            cancelPendingLoad()
+            let generation = loadGeneration
+            _ = ensureDetailView()
+            let store = store
+            let path = store.sourcePath
+            let loader = indexLoader
+            loadTask = Task { [weak self] in
+                let result = await loader(store, path)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.loadGeneration == generation else { return }
+                    self.loadTask = nil
+                    guard case .loaded(let loadedIndex) = result else { return }
+                    self.currentIndex = loadedIndex
+                    self.forwardRoutes = location.forward
+                    self.capturePreviousResponder()
+                    self.navigation.open(first, from: location.origin)
+                    for route in location.stack.dropFirst() { self.navigation.push(route) }
+                    if let route = self.navigation.current {
+                        self.render(loadedIndex, route: route, canGoBack: true)
+                    }
+                }
+            }
+            return
+        }
         forwardRoutes = location.forward
-        guard let first = location.stack.first, let index = currentIndex else { return }
         capturePreviousResponder()
         navigation.open(first, from: location.origin)
         for route in location.stack.dropFirst() { navigation.push(route) }

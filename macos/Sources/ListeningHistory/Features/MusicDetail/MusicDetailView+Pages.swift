@@ -167,11 +167,7 @@ extension MusicDetailView {
             body: songBody
         )
         songsCard.toolTip = "songs.json · Daily Tracks plays, skips and time"
-        let columns = NSStackView(views: [albumsCard, songsCard])
-        columns.orientation = .horizontal
-        columns.alignment = .top
-        columns.distribution = .fillEqually
-        columns.spacing = 14
+        let columns = AdaptiveCardPairView(first: albumsCard, second: songsCard)
         columns.translatesAutoresizingMaskIntoConstraints = false
         appendFullWidth(columns, to: sectionsStack)
 
@@ -275,16 +271,16 @@ extension MusicDetailView {
 
         // 4-card KPI strip
         setKPIs([
-            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: "observed time", toolTip: "Observed album time in days.json"),
-            makeKPICard(title: "Total Plays", value: playsKPI.value, detail: page.plays.state == .complete ? "observed plays" : playsKPI.detail, toolTip: playsKPI.help),
-            makeKPICard(title: "Observed Days", value: observedDaysValue, detail: "with listening", toolTip: "Days with observed rows for this album"),
-            makeKPICard(title: "First Observed", value: firstObserved, detail: firstDetail, toolTip: "First and last observed dates for this album")
+            makeKPICard(title: "Total Playtime", value: playtimeValue, detail: "recorded time", toolTip: "Observed album time in days.json"),
+            makeKPICard(title: "Total Plays", value: playsKPI.value, detail: page.plays.state == .complete ? "total plays" : playsKPI.detail, toolTip: playsKPI.help),
+            makeKPICard(title: "Active Days", value: observedDaysValue, detail: "with listening", toolTip: "Days with observed rows for this album"),
+            makeKPICard(title: "First Played", value: firstObserved, detail: firstDetail, toolTip: "First and last observed dates for this album")
         ])
 
         // Track Breakdown card: rich ranked rows with share bars and skip rate
         var trackBody: [NSView] = []
         if page.tracks.isEmpty {
-            trackBody.append(stateLabel("No titled tracks were observed for this album in days.json."))
+            trackBody.append(stateLabel("No titled tracks recorded for this album yet."))
         } else {
             trackBody.append(makeTrackColumnHeader())
             for (index, track) in page.tracks.enumerated() {
@@ -331,7 +327,7 @@ extension MusicDetailView {
                 if !datesText.isEmpty { parts.append(datesText) }
                 switch track.songResolution {
                 case .notInSongs:
-                    parts.append("Not listed in songs.json")
+                    parts.append("Not in song history")
                 case .songsUnavailable:
                     parts.append("Song link unavailable")
                 case .ambiguous(_, let count):
@@ -632,7 +628,7 @@ extension MusicDetailView {
         body.append(rowStack)
         let choiceCard = makeBentoCard(
             title: "Choose an album",
-            source: "days.json · observed album + credited artist",
+            source: "From daily listening history",
             body: body
         )
         appendFullWidth(choiceCard, to: sectionsStack)
@@ -659,5 +655,46 @@ extension MusicDetailView {
         case .ambiguous:
             setAccessibilityLabel("\(page.kind.title) is ambiguous. \(page.message)")
         }
+    }
+}
+
+private final class AdaptiveCardPairView: NSStackView {
+    private let firstCard: NSView
+    private let secondCard: NSView
+    private lazy var firstWidth = firstCard.widthAnchor.constraint(equalTo: widthAnchor)
+    private lazy var secondWidth = secondCard.widthAnchor.constraint(equalTo: widthAnchor)
+
+    init(first: NSView, second: NSView) {
+        firstCard = first
+        secondCard = second
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .top
+        distribution = .fillEqually
+        spacing = 14
+        firstWidth.priority = .init(999)
+        secondWidth.priority = .init(999)
+        addArrangedSubview(first)
+        addArrangedSubview(second)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        let shouldStack = bounds.width > 0 && bounds.width < 640
+        if shouldStack != (orientation == .vertical) {
+            if !shouldStack {
+                firstWidth.isActive = false
+                secondWidth.isActive = false
+            }
+            orientation = shouldStack ? .vertical : .horizontal
+            alignment = shouldStack ? .leading : .top
+            distribution = shouldStack ? .fill : .fillEqually
+            if shouldStack {
+                firstWidth.isActive = true
+                secondWidth.isActive = true
+            }
+        }
+        super.layout()
     }
 }

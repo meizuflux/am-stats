@@ -417,7 +417,7 @@ final class StatisticsView: NSView, NSSearchFieldDelegate {
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
             document.heightAnchor.constraint(greaterThanOrEqualTo: scrollView.contentView.heightAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
+            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 18),
             contentStack.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -28),
             contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),

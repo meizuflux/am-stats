@@ -19,15 +19,28 @@ extension DashboardWindowController {
 
     func applyTopography(_ archive: TopographyArchive?) {
         homeRhythm.archive = archive
-        homeRhythm.update(store.snapshot, period: store.period)
+        if currentSection == .overview {
+            homeRhythm.isHidden = true
+        } else {
+            homeRhythm.update(store.snapshot, period: store.period)
+        }
+        homeChartsPair.topographyArchive = archive
+        homeChartsPair.update(
+            snapshot: store.snapshot,
+            period: effectiveHomePeriod(for: store.snapshot),
+            selectedDayISO: selectedDayISO,
+            database: currentHomeDatabaseState(for: store.snapshot)
+        )
         guard let archive, archive.totalMs > 0 else {
+            hasTopographyData = false
             topographySection.isHidden = true
             return
         }
+        hasTopographyData = true
         topographyView.configure(archive: archive)
         weeklyRhythmView.configure(archive: archive)
         environmentView.configure(archive: archive)
-        topographySection.isHidden = false
+        topographySection.isHidden = currentSection == .overview
     }
 
     func startArtworkCatalogLoad() {
@@ -94,13 +107,17 @@ extension DashboardWindowController {
             }
             await MainActor.run {
                 guard let self else { return }
+                self.homeSongsArchive = songsData?.archive
                 self.homeRankings.load(songsData?.archive)
+                self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
                 if let existingSongs = self.songsView, let songsData, existingSongs.explorer.archive == nil {
                     existingSongs.explorer.applyPrepared(songsData)
                 }
             }
             let stats = await statsTask
             guard !Task.isCancelled, let self else { return }
+            self.homeStatsArchive = stats
+            self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
             self.sectionLoader.recordPreloadedStatistics(stats, songsData: songsData)
             self.prefetchTopArtwork(stats: stats, songsData: songsData)
         }
@@ -156,7 +173,10 @@ extension DashboardWindowController {
         let sectionChanged = previousSection != section
         if sectionChanged { recordSectionDeparture() }
         clearPendingSectionFocus()
-        if section != .songs { pendingSongsAction = nil }
+        if section != .songs {
+            pendingSongsAction = nil
+            pendingSongsVisitRestore = nil
+        }
         if sectionChanged || musicDetailCoordinator.isVisible {
             musicDetailCoordinator.dismiss(restoreFocus: false)
         }
@@ -258,6 +278,9 @@ extension DashboardWindowController {
             child.topAnchor.constraint(equalTo: host.topAnchor),
             child.bottomAnchor.constraint(equalTo: host.bottomAnchor)
         ]
+        if let previous = sectionHostConstraints[ObjectIdentifier(host)] {
+            NSLayoutConstraint.deactivate(previous)
+        }
         sectionHostConstraints[ObjectIdentifier(host)] = constraints
         if !host.isHidden {
             NSLayoutConstraint.activate(constraints)
@@ -265,8 +288,14 @@ extension DashboardWindowController {
     }
 
     func setDashboardVisible(_ visible: Bool) {
-        utilityBar.isHidden = !visible
+        let isHome = currentSection == .overview
+        utilityBar.isHidden = !visible || isHome
+        utilityBarHeightConstraint?.constant = isHome ? 0 : 48
         scrollView.isHidden = !visible
+        if visible {
+            applyHomeOrCalendarChrome()
+            updateHomeResponsiveSpacing()
+        }
         guard !dashboardConstraints.isEmpty else { return }
         let active = dashboardConstraints.contains { $0.isActive }
         if visible && !active {
@@ -283,12 +312,23 @@ extension DashboardWindowController {
     func setHost(_ host: NSView?, visible: Bool) {
         guard let host else { return }
         host.isHidden = !visible
-        let constraints = sectionHostConstraints[ObjectIdentifier(host)] ?? []
+        let key = ObjectIdentifier(host)
+        let constraints = sectionHostConstraints[key] ?? []
         guard !constraints.isEmpty else { return }
-        let active = constraints.contains { $0.isActive }
-        if visible && !active {
-            NSLayoutConstraint.activate(constraints)
-        } else if !visible && active {
+        if visible {
+            let valid = constraints.filter {
+                guard let first = $0.firstItem as? NSView, let second = $0.secondItem as? NSView else { return false }
+                if first === host { return second.superview === host }
+                if second === host { return first.superview === host }
+                return first.isDescendant(of: host) && second.isDescendant(of: host)
+            }
+            if valid.count != constraints.count {
+                NSLayoutConstraint.deactivate(constraints)
+                sectionHostConstraints[key] = valid.isEmpty ? nil : valid
+            }
+            guard !valid.isEmpty, !valid.contains(where: { $0.isActive }) else { return }
+            NSLayoutConstraint.activate(valid)
+        } else if constraints.contains(where: { $0.isActive }) {
             NSLayoutConstraint.deactivate(constraints)
         }
     }
@@ -372,6 +412,7 @@ extension DashboardWindowController {
             insightsReadable: load.insightsReadable
         )
         view.onOpenReplay = { [weak self] key in self?.openReplay(period: key) }
+        view.onOpenStatistics = { [weak self] in self?.navigation.select(.statistics) }
         view.onOpenArtist = { [weak self] route in self?.openMusicDetail(route) }
         pin(view, to: host); insightsView = view; insightsNeedsRetry = needsRetry
     }
@@ -473,6 +514,9 @@ extension DashboardWindowController {
         )
         view.onOpenReplay = { [weak self] key in
             self?.openReplay(period: key)
+        }
+        view.onOpenStatistics = { [weak self] in
+            self?.navigation.select(.statistics)
         }
         pin(view, to: host)
         insightsView = view

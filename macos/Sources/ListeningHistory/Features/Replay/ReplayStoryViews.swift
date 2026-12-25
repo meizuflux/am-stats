@@ -414,6 +414,8 @@ final class ReplayChapterView: FlippedView {
     private var spotlightLabelView: ReplayTextView?
     private var spotlightNameView: ReplayTextView?
     private var metricView: ReplayMetricView?
+    private var overviewCoverView: AlbumArtView?
+    private var overviewCoverLibrary: CoverLibrary?
     private var factViews: [ReplayFactView] = []
     private var detailView: ReplayTextView?
     private var comparisonNote: ReplayComparisonNote?
@@ -479,6 +481,20 @@ final class ReplayChapterView: FlippedView {
             let lede = ReplayTextView(chapter.lede, font: ReplayType.font(14, .regular), color: ReplayPalette.secondary,
                                       maxLines: 2, lineSpacing: 3)
             addSubview(lede); ledeView = lede
+            let leadSong = story.period.songs.first?.name
+            let leadArtist = story.period.artists.first?.name
+            let leadAlbum = story.period.albums.first?.name
+            if leadSong != nil || leadArtist != nil || leadAlbum != nil {
+                let cover = AlbumArtView(cornerStyle: .rounded(radius: 12))
+                let library = CoverLibrary(sourcePath: sourcePath)
+                overviewCoverLibrary = library
+                cover.display(using: library, id: nil, title: leadSong, artist: leadArtist, album: leadAlbum)
+                if let label = leadAlbum ?? leadSong ?? leadArtist {
+                    cover.accessibilityText = "Featured listening artwork for \(label)"
+                }
+                addSubview(cover)
+                overviewCoverView = cover
+            }
             let metric = ReplayMetricView(metric: overview.metric, valueSize: 46)
             addSubview(metric); metricView = metric
             factViews = overview.facts.map { ReplayFactView(fact: $0, style: .stacked) }
@@ -641,10 +657,10 @@ final class ReplayChapterView: FlippedView {
                 y += 16 + (compact ? 2 : 4)
             }
             if let name = spotlightNameView {
-                let maxSize: CGFloat = h >= 560 ? 34 : (h >= 470 ? 30 : 26)
+                let maxSize: CGFloat = h >= 560 ? 22 : (h >= 470 ? 20 : 18)
                 let font = ReplayType.fitted(nameText, maxWidth: leftW, maxLines: 2,
-                                             maximum: maxSize, minimum: 16, weight: .semibold, tracking: -0.4)
-                let lineH = ceil(font.pointSize * 1.1)
+                                             maximum: maxSize, minimum: 14, weight: .semibold, tracking: -0.2)
+                let lineH = ceil(font.pointSize * 1.15)
                 let height = ReplayTextView.measuredHeight(nameText, font: font, width: leftW,
                                                            maxLines: 2, fixedLineHeight: lineH)
                 name.font = font
@@ -664,7 +680,18 @@ final class ReplayChapterView: FlippedView {
         switch chapter.body {
         case .overview(let overview):
             if let lede = ledeView { placeLede(lede, maxLines: 2, gapAfter: blockGap) }
-            if let metric = metricView {
+            if let cover = overviewCoverView, let metric = metricView {
+                let coverSize: CGFloat = compact ? 52 : (h >= 560 ? 72 : 62)
+                let metricSize: CGFloat = h >= 560 ? 50 : (h >= 470 ? 44 : 38)
+                let metricX = coverSize + 16
+                let metricW = max(80, leftW - metricX)
+                metric.valueSize = metricSize
+                let metricH = ReplayMetricView.measuredHeight(metric: metric.metric, width: metricW, valueSize: metricSize)
+                let rowH = max(coverSize, metricH)
+                cover.frame = CGRect(x: 0, y: y + (rowH - coverSize) / 2, width: coverSize, height: coverSize)
+                metric.frame = CGRect(x: metricX, y: y + (rowH - metricH) / 2, width: metricW, height: metricH)
+                y += rowH + (compact ? 12 : 16)
+            } else if let metric = metricView {
                 let size: CGFloat = h >= 560 ? 56 : (h >= 470 ? 48 : 42)
                 placeMetric(metric, size: size, gapAfter: compact ? 12 : 16)
             }

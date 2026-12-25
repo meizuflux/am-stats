@@ -33,6 +33,10 @@ final class ReplayArtistTimelineView: NSView {
         selectMonth(selectedMonth)
     }
 
+    override func accessibilityChildren() -> [Any]? {
+        buttons.filter { !$0.isHidden }
+    }
+
     required init?(coder: NSCoder) { fatalError("Programmatic view") }
 
     private var month: ReplayArtistTimeline.Month? { timeline.months[selectedMonth] }
@@ -103,6 +107,7 @@ final class ReplayArtistTimelineView: NSView {
         dragging = convert(event.locationInWindow, from: nil).x < sidebar
         guard dragging else { return }
         window?.makeFirstResponder(self)
+        needsDisplay = true
         mouseDragged(with: event)
     }
 
@@ -112,7 +117,12 @@ final class ReplayArtistTimelineView: NSView {
         selectMonth(Int(((position - plot.minX) * 11 / plot.width).rounded()))
     }
 
-    override func mouseUp(with event: NSEvent) { dragging = false }
+    override func mouseUp(with event: NSEvent) {
+        if dragging {
+            dragging = false
+            needsDisplay = true
+        }
+    }
 
     override func keyDown(with event: NSEvent) {
         guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else {
@@ -146,9 +156,9 @@ final class ReplayArtistTimelineView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Ink.plate.setFill()
+        Ink.plate.withAlphaComponent(0.92).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 16, yRadius: 16).fill()
-        Ink.rule.setFill()
+        Ink.rule.withAlphaComponent(0.55).setFill()
         CGRect(x: sidebar, y: 16, width: 1, height: bounds.height - 32).fill()
         let titleSize: CGFloat = compact ? 16 : 20
         label("Top artists by month", at: .init(x: gutter, y: 29), size: titleSize, color: Ink.ink)
@@ -161,7 +171,7 @@ final class ReplayArtistTimelineView: NSView {
                                          width: width, height: plot.height + 57),
                      xRadius: 10, yRadius: 10).fill()
         for rank in 1...5 {
-            Ink.rule.setFill()
+            Ink.rule.withAlphaComponent(0.45).setFill()
             CGRect(x: plot.minX, y: y(rank), width: plot.width, height: 1).fill()
             label("\(rank)", at: .init(x: gutter, y: y(rank)), size: 13, color: Ink.secondary)
         }
@@ -178,6 +188,8 @@ final class ReplayArtistTimelineView: NSView {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSBezierPath(rect: CGRect(x: plot.minX - 12, y: 0, width: (plot.width + 24) * reveal, height: bounds.height)).addClip()
+        let lineAlpha: CGFloat = dragging ? 0.34 : 0.72
+        let mutedDotAlpha: CGFloat = dragging ? 0.42 : 0.92
         for link in timeline.links {
             let i = link.startMonth
             let mid = (x(i) + x(i + 1)) / 2
@@ -187,17 +199,18 @@ final class ReplayArtistTimelineView: NSView {
                        controlPoint1: .init(x: mid, y: y(link.start.rank)),
                        controlPoint2: .init(x: mid, y: y(link.end.rank)))
             path.lineWidth = 1.5 + 8 * sqrt((link.start.share + link.end.share) / 2)
-            color(link.start).withAlphaComponent(0.77).setStroke()
+            color(link.start).withAlphaComponent(lineAlpha).setStroke()
             path.stroke()
         }
         for (i, slot) in timeline.months.enumerated() {
             for point in slot?.artists ?? [] {
-                let radius: CGFloat = i == selectedMonth ? 7 : 4.5
+                let isSelected = i == selectedMonth
+                let radius: CGFloat = isSelected ? 7 : 4.5
                 let dot = NSBezierPath(ovalIn: CGRect(x: x(i) - radius, y: y(point.rank) - radius,
                                                        width: 2 * radius, height: 2 * radius))
-                color(point).setFill()
+                color(point).withAlphaComponent(isSelected ? 1.0 : mutedDotAlpha).setFill()
                 dot.fill()
-                if i == selectedMonth {
+                if isSelected {
                     Ink.ink.setStroke()
                     dot.lineWidth = 2
                     dot.stroke()

@@ -1463,6 +1463,12 @@ final class WelcomeImportViewTests: XCTestCase {
         XCTAssertGreaterThan(view.dropZone.frame.height, 80)
         XCTAssertGreaterThan(view.importButton.frame.width, 100)
         XCTAssertTrue(view.frame.contains(view.dropZone.frame))
+
+        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 980, height: 720))
+        defer { window.close() }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.frame.height, 720, accuracy: 1, "WelcomeView hosting view must not inflate the onboarding window")
     }
 
     func testWelcomeDragAcceptanceAndRecentRows() throws {

@@ -38,21 +38,24 @@ private struct RhythmChart: View {
     var body: some View {
         let selected = hovered ?? peak
         let maximum = Double(max(1, values.max() ?? 1))
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 16, weight: .semibold))
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(Color(nsColor: Theme.textPrimary))
             Text("\(labels[selected])  ·  \(FormatSupport.formatDuration(milliseconds: values[selected]))")
-                .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
                 .foregroundStyle(Color(nsColor: Theme.textSecondary))
             HStack(alignment: .bottom, spacing: values.count == 7 ? 8 : 2) {
                 ForEach(values.indices, id: \.self) { i in
                     VStack(spacing: 6) {
                         RoundedRectangle(cornerRadius: 3)
-                            .fill(Color(nsColor: i == selected ? Theme.raspberryDeep : Theme.raspberrySoft)
-                                .opacity(i == selected ? 1 : 0.68))
+                            .fill(Color(nsColor: i == selected ? Theme.raspberry : Theme.raspberrySoft)
+                                .opacity(i == selected ? 1 : 0.52))
                             .frame(height: values[i] == 0 ? 0 : max(2, 78 * Double(values[i]) / maximum))
                             .frame(height: 78, alignment: .bottom)
                         Text(values.count == 7 ? labels[i] : "")
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color(nsColor: Theme.textTertiary))
                             .frame(height: 14)
                     }
                     .frame(maxWidth: .infinity)
@@ -71,8 +74,10 @@ private struct RhythmChart: View {
                         ForEach([0, 6, 12, 18], id: \.self) { hour in
                             Text(labels[hour]).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                    }.font(.system(size: 10)).foregroundStyle(.secondary)
-                        .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color(nsColor: Theme.textTertiary))
+                    .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -90,7 +95,7 @@ private struct RhythmPair: View {
                     RhythmChart(title: "Time of day", values: data.hours,
                                 labels: (0..<24).map { "\($0 % 12 == 0 ? 12 : $0 % 12) \($0 < 12 ? "AM" : "PM")" })
                 }
-            }.padding(.vertical, 10)
+            }.padding(.vertical, 6)
         }
     }
 }
@@ -104,7 +109,7 @@ final class HomeRhythmView: NSView {
         super.init(frame: frame)
         host.sizingOptions = []
         host.pin(to: self)
-        heightAnchor.constraint(equalToConstant: 176).isActive = true
+        heightAnchor.constraint(equalToConstant: 158).isActive = true
     }
     required init?(coder: NSCoder) { fatalError() }
 

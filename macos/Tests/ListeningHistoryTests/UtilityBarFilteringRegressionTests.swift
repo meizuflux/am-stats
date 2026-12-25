@@ -158,7 +158,7 @@ final class UtilityBarFilteringRegressionTests: XCTestCase {
         XCTAssertEqual(controller.store.selectedRange, .days30)
         XCTAssertEqual(controller.store.snapshot.range, .days30)
         XCTAssertEqual(segmented.selectedSegment, 1)
-        XCTAssertFalse(reset.isHidden)
+        XCTAssertTrue(reset.isHidden)
         XCTAssertFalse(reset.isEnabled)
 
         // Type an artist through the combo field editor and submit with Return.

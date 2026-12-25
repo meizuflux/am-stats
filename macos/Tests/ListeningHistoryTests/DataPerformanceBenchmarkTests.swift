@@ -1,11 +1,13 @@
+#if AM_STATS_BENCHMARKS
 import Darwin
 import Foundation
 import XCTest
 @testable import ListeningHistory
 
 /// Opt-in synthetic data-layer performance and retention benchmark.
-/// Run with `AM_STATS_DATA_PERF=1 swift test --filter DataPerformanceBenchmarkTests`.
-/// Uses only generated synthetic fixtures and prints aggregate timings and memory.
+/// Run with `AM_STATS_DATA_PERF=1 swift test -Xswiftc -DAM_STATS_BENCHMARKS --filter DataPerformanceBenchmarkTests`.
+/// Compiled only when AM_STATS_BENCHMARKS is defined, matching PerformanceBenchmarkTests;
+/// uses only generated synthetic fixtures and prints aggregate timings and memory.
 final class DataPerformanceBenchmarkTests: XCTestCase {
     private static let enabled = ProcessInfo.processInfo.environment["AM_STATS_DATA_PERF"] == "1"
 
@@ -568,3 +570,4 @@ final class DataPerformanceBenchmarkTests: XCTestCase {
         XCTAssertEqual(clearedDetail, 0)
     }
 }
+#endif

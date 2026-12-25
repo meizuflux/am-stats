@@ -487,10 +487,13 @@ private func resolvedCGColor(_ color: NSColor) -> CGColor {
 final class InsightFlowMoverLabelView: NSView {
     let mover: InsightArtistMover
     var onHover: ((Int?, Bool) -> Void)?
-    var onOpenArtist: ((MusicRoute) -> Void)?
+    var onOpenArtist: ((MusicRoute) -> Void)? {
+        didSet { updateChevronVisibility() }
+    }
     let moverIndex: Int
     private let nameField = NSTextField(labelWithString: "")
     private let detailField = NSTextField(labelWithString: "")
+    private let chevronView = NSImageView()
     private var trackingArea: NSTrackingArea?
 
     override var isFlipped: Bool { true }
@@ -509,8 +512,17 @@ final class InsightFlowMoverLabelView: NSView {
         detailField.textColor = Self.detailColor(for: mover)
         detailField.lineBreakMode = .byTruncatingTail
         detailField.setAccessibilityElement(false)
+        chevronView.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+        chevronView.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        chevronView.contentTintColor = InsightCardTone.tertiary
+        chevronView.imageScaling = .scaleProportionallyDown
+        chevronView.translatesAutoresizingMaskIntoConstraints = true
+        chevronView.frame = .zero
+        chevronView.setAccessibilityElement(false)
         addSubview(nameField)
+        addSubview(chevronView)
         addSubview(detailField)
+        updateChevronVisibility()
         setAccessibilityElement(true)
         let clickable = MusicRoute.artistLink(mover.name) != nil
         setAccessibilityRole(clickable ? .button : .staticText)
@@ -518,6 +530,12 @@ final class InsightFlowMoverLabelView: NSView {
         if clickable, let name = mover.name {
             toolTip = "Open artist page for \(name)"
         }
+    }
+
+    private func updateChevronVisibility() {
+        let clickable = onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil
+        chevronView.isHidden = !clickable
+        needsLayout = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -552,8 +570,13 @@ final class InsightFlowMoverLabelView: NSView {
     override func layout() {
         super.layout()
         let width = bounds.width
-        nameField.frame = NSRect(x: 0, y: 0, width: width, height: 15)
-        detailField.frame = NSRect(x: 0, y: 14, width: width, height: 13)
+        let showChevron = !chevronView.isHidden
+        let textWidth = showChevron ? max(0, width - 14) : width
+        nameField.frame = NSRect(x: 0, y: 0, width: textWidth, height: 15)
+        if showChevron {
+            chevronView.frame = NSRect(x: max(0, width - 10), y: 2.5, width: 10, height: 10)
+        }
+        detailField.frame = NSRect(x: 0, y: 15, width: width, height: 13)
     }
 
     override func updateTrackingAreas() {
@@ -572,6 +595,7 @@ final class InsightFlowMoverLabelView: NSView {
     override func mouseEntered(with event: NSEvent) {
         if onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil {
             nameField.textColor = InsightCardTone.accentDeep
+            chevronView.contentTintColor = InsightCardTone.accentDeep
             NSCursor.pointingHand.push()
         }
         onHover?(moverIndex, true)
@@ -580,6 +604,7 @@ final class InsightFlowMoverLabelView: NSView {
     override func mouseExited(with event: NSEvent) {
         if onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil {
             nameField.textColor = InsightCardTone.ink
+            chevronView.contentTintColor = InsightCardTone.tertiary
             NSCursor.pop()
         }
         onHover?(moverIndex, false)
@@ -615,8 +640,8 @@ final class InsightFlowTooltipView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = resolvedCGColor(NSColor(hex: 0x2B2B35))
-        layer?.borderColor = resolvedCGColor(NSColor(hex: 0x454557))
+        layer?.backgroundColor = resolvedCGColor(NSColor(hex: 0x2A2A2E))
+        layer?.borderColor = resolvedCGColor(NSColor(hex: 0x454549))
         layer?.borderWidth = 1
         layer?.cornerRadius = 8
         layer?.cornerCurve = .continuous
@@ -852,7 +877,7 @@ final class InsightArtistFlowView: NSView {
             let ribbon = model.ribbons[index]
             guard layout.rightYs.indices.contains(ribbon.currentSlot) else { continue }
             let y = CGFloat(layout.rightYs[ribbon.currentSlot])
-            label.frame = NSRect(x: rightStart, y: y - 13, width: rightWidth, height: 26)
+            label.frame = NSRect(x: rightStart, y: y - 14, width: rightWidth, height: 28)
         }
         focusOutline.frame = bounds.insetBy(dx: 0.75, dy: 0.75)
         if let highlightedIndex {

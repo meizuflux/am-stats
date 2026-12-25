@@ -502,7 +502,8 @@ final class EraTimelineView: NSView {
             let inset = rect.insetBy(dx: 1, dy: 6)
             breakPath.move(to: NSPoint(x: inset.minX, y: inset.midY))
             breakPath.line(to: NSPoint(x: inset.maxX, y: inset.midY))
-            breakPath.setLineDash([3, 3], count: 2, phase: 0)
+            let pattern: [CGFloat] = [3, 3]
+            breakPath.setLineDash(pattern, count: pattern.count, phase: 0)
             breakPath.stroke()
 
             let edge = NSBezierPath()

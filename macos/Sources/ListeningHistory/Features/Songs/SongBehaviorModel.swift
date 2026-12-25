@@ -538,21 +538,21 @@ final class SongBehaviorHeatmapView: NSView {
             let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
             let value = cell.value(for: mode)
             if !cell.hasData {
-                NSColor(hex: 0x1E1E26).setFill()
+                NSColor(hex: 0x1F1F22).setFill()
                 path.fill()
-                NSColor(hex: 0x2B2B36).setStroke()
+                NSColor(hex: 0x303034).setStroke()
                 path.lineWidth = 0.75
                 path.stroke()
                 continue
             }
             if value <= 0 {
-                NSColor(hex: 0x252530).setFill()
+                NSColor(hex: 0x28282B).setFill()
                 path.fill()
-                NSColor(hex: 0x383846).setStroke()
+                NSColor(hex: 0x38383B).setStroke()
                 path.lineWidth = 0.75
                 path.stroke()
                 if cell.skips > 0 && mode == .plays {
-                    NSColor(hex: 0xB9A7FF, alpha: 0.75).setFill()
+                    NSColor(hex: 0xFF899C, alpha: 0.75).setFill()
                     NSBezierPath(ovalIn: NSRect(x: rect.midX - 2.2, y: rect.midY - 2.2, width: 4.4, height: 4.4)).fill()
                 }
                 continue
@@ -561,7 +561,7 @@ final class SongBehaviorHeatmapView: NSView {
             let alpha = 0.22 + 0.72 * ratio
             let fill: NSColor
             switch mode {
-            case .plays: fill = NSColor(hex: 0x8E7BFF, alpha: alpha)
+            case .plays: fill = NSColor(hex: 0xFA3857, alpha: alpha)
             case .skips: fill = NSColor(hex: 0xE27A6A, alpha: alpha)
             case .replays: fill = NSColor(hex: 0x6FCF97, alpha: alpha)
             }
@@ -573,7 +573,7 @@ final class SongBehaviorHeatmapView: NSView {
                 path.stroke()
             }
             let text = "\(value)" as NSString
-            let textColor: NSColor = ratio > 0.58 ? NSColor(hex: 0x0F0F14) : NSColor(hex: 0xF5F3FA)
+            let textColor: NSColor = ratio > 0.58 ? NSColor(hex: 0x141416) : NSColor(hex: 0xF5F5F7)
             let textAttrs: [NSAttributedString.Key: Any] = [
                 .font: InsightType.digits(11, .semibold),
                 .foregroundColor: textColor

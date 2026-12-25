@@ -5,19 +5,19 @@ import AppKit
 /// Design tokens for the Listening Eras page: one sheet of graphite, paper ink,
 /// a single iris accent, and amber reserved for sparse or low-confidence marks.
 enum EraPalette {
-    static let night = NSColor(hex: 0x121216)
-    static let sheet = NSColor(hex: 0x1A1A20)
+    static let night = NSColor(hex: 0x141416)
+    static let sheet = NSColor(hex: 0x1D1D20)
     static let paper = NSColor(hex: 0xF2F0EA)
-    static let ash = NSColor(hex: 0xABA8B7)
-    static let ashDim = NSColor(hex: 0x83808F)
+    static let ash = NSColor(hex: 0xABABB0)
+    static let ashDim = NSColor(hex: 0x83838A)
     static let hairline = Theme.borderSubtle
-    static let hairlineSoft = NSColor(hex: 0x23222B)
+    static let hairlineSoft = NSColor(hex: 0x28282B)
 
-    static let iris = NSColor(hex: 0xA797FF)
-    static let irisFill = NSColor(hex: 0x6A54E6)
-    static let irisFillHover = NSColor(hex: 0x7B67F2)
-    static let irisQuiet = NSColor(hex: 0x262532)
-    static let irisQuietHover = NSColor(hex: 0x34314A)
+    static let iris = NSColor(hex: 0xFF899C)
+    static let irisFill = NSColor(hex: 0xC11F3A)
+    static let irisFillHover = NSColor(hex: 0xD32644)
+    static let irisQuiet = NSColor(hex: 0x3A2229)
+    static let irisQuietHover = NSColor(hex: 0x4A2832)
     static let irisLine = Theme.raspberryBorder
 
     static let amber = NSColor(hex: 0xF0B37A)
@@ -26,7 +26,7 @@ enum EraPalette {
     static let teal = NSColor(hex: 0x58BDB6)
 
     static let meterTrack = Theme.meterTrack
-    static let meterZero = NSColor(hex: 0x4B4958)
+    static let meterZero = NSColor(hex: 0x4A4A4E)
     static let gapDash = meterZero
 
     static func confidenceStripe(for confidence: String?) -> NSColor {

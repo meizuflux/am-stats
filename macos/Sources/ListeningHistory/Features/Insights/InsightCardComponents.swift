@@ -1,17 +1,17 @@
 import AppKit
 import QuartzCore
 
-/// Local dark iris/graphite tokens for the editorial insight cards.
+/// Local dark music-red/graphite tokens for the editorial insight cards.
 enum InsightCardTone {
     static let ink = InsightPalette.graphite
-    static let secondary = NSColor(hex: 0xB3B1BD)
-    static let tertiary = NSColor(hex: 0x9C9AA8)
-    static let hairline = NSColor(hex: 0x2C2C35)
-    static let track = NSColor(hex: 0x262630)
-    static let tileFill = NSColor(hex: 0x22222A)
-    static let tileBorder = NSColor(hex: 0x30303A)
+    static let secondary = NSColor(hex: 0xB3B3B8)
+    static let tertiary = NSColor(hex: 0x9C9CA2)
+    static let hairline = NSColor(hex: 0x303034)
+    static let track = NSColor(hex: 0x2A2A2D)
+    static let tileFill = NSColor(hex: 0x28282B)
+    static let tileBorder = NSColor(hex: 0x303034)
     static let accent = InsightPalette.violet
-    static let accentBright = NSColor(hex: 0x9A7BFF)
+    static let accentBright = NSColor(hex: 0xFF899C)
     static let accentDeep = InsightPalette.violetDeep
     static let accentSoft = InsightPalette.violetSoft
     static let accentBorder = InsightPalette.violetBorder
@@ -19,9 +19,9 @@ enum InsightCardTone {
     static let positiveFill = NSColor(hex: 0x17352B)
     static let negativeInk = NSColor(hex: 0xFF9A8C)
     static let negativeFill = NSColor(hex: 0x3A1F24)
-    static let neutralFill = NSColor(hex: 0x2C2C35)
-    static let mutedBar = NSColor(hex: 0x7E7A95)
-    static let softBar = NSColor(hex: 0x6B5CA5)
+    static let neutralFill = NSColor(hex: 0x2C2C30)
+    static let mutedBar = NSColor(hex: 0x7E7E86)
+    static let softBar = NSColor(hex: 0xB34A5C)
     static let apricot = InsightPalette.apricot
     static let coral = InsightPalette.coral
     static let rose = NSColor(hex: 0xF58EA8)
@@ -29,7 +29,7 @@ enum InsightCardTone {
     static let sage = NSColor(hex: 0xA7D8A0)
 
     static let segmentPalette: [NSColor] = [
-        accentBright, apricot, teal, rose, sage, NSColor(hex: 0xC9A6FF), mutedBar,
+        accentBright, apricot, teal, rose, sage, NSColor(hex: 0x9CC4FF), mutedBar,
     ]
 
     static func foreground(for direction: String?) -> NSColor {
@@ -830,11 +830,20 @@ final class InsightArtistMoverRowView: NSView {
         let rightAttr = rightAligned(rightText, font: rightFont, color: statusColor)
         let rightW = min(w * 0.42, ceil(rightAttr.size().width) + 4)
         drawText(rightAttr, in: NSRect(x: w - rightW, y: 1, width: rightW, height: 15))
-        drawText(
-            truncated(mover.name ?? "", font: InsightType.system(12.5, .semibold),
-                      color: isHovered ? InsightCardTone.accentDeep : InsightCardTone.ink),
-            in: NSRect(x: 0, y: 1, width: max(0, w - rightW - 8), height: 16)
-        )
+        let clickable = onOpenArtist != nil && MusicRoute.artistLink(mover.name) != nil
+        let nameColor = isHovered && clickable ? InsightCardTone.accentDeep : InsightCardTone.ink
+        let nameMaxW = max(0, w - rightW - (clickable ? 20 : 8))
+        let nameAttr = truncated(mover.name ?? "", font: InsightType.system(12.5, .semibold), color: nameColor)
+        drawText(nameAttr, in: NSRect(x: 0, y: 1, width: nameMaxW, height: 16))
+        if clickable,
+           let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+               .withSymbolConfiguration(
+                   NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+                       .applying(.init(paletteColors: [isHovered ? InsightCardTone.accentDeep : InsightCardTone.tertiary]))
+               ) {
+            let chevronX = min(nameMaxW + 3, ceil(nameAttr.size().width) + 4)
+            chevron.draw(in: NSRect(x: chevronX, y: 4, width: 9, height: 10))
+        }
 
         // Paired share bars: prior on top (muted), current below (accent).
         let priorFrac = min(1, max(0, (mover.priorShare ?? 0) / maxShare))
@@ -948,6 +957,7 @@ final class InsightArtistComparisonView: NSView {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 4
+        stack.setHuggingPriority(.required, for: .vertical)
         stack.setCustomSpacing(7, after: headingRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)

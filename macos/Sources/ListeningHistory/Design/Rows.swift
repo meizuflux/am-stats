@@ -4,16 +4,16 @@ import AppKit
 
 final class ArtistMonogramAvatarView: NSView {
     private static let palette: [UInt32] = [
-        0x8B7BF5, // Iris Violet
+        0x96A86B, // Olive Grove
         0x6C8FE8, // Cobalt Slate
         0x4FB3AE, // Mineral Teal
         0xE08A70, // Warm Clay
-        0xB27BC8, // Muted Plum
+        0x7F9DB0, // Steel Blue
         0x62B37F, // Moss Green
         0xD9AE5C, // Antique Ochre
         0xD07297, // Dusk Berry
         0x6BA6CF, // Harbor Blue
-        0xB58C9A  // Mauve Slate
+        0xB58C9A  // Dusty Rose
     ]
 
     private(set) var monogram: String = ""
@@ -123,7 +123,7 @@ final class ArtistMonogramAvatarView: NSView {
         let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: NSColor(hex: 0xF4F3EF, alpha: 0.95),
+            .foregroundColor: NSColor(hex: 0xF5F5F7, alpha: 0.95),
             .kern: 0.2
         ]
         let string = NSAttributedString(string: monogram, attributes: attributes)

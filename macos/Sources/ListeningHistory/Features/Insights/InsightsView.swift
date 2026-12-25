@@ -8,6 +8,7 @@ final class InsightsView: NSView {
     let allInsights: [ListeningInsight]
     let sourcePath: String?
     var onOpenReplay: ((String) -> Void)?
+    var onOpenStatistics: (() -> Void)?
     var onOpenArtist: ((MusicRoute) -> Void)? {
         didSet {
             for card in cards { card.onOpenArtist = onOpenArtist }
@@ -27,6 +28,8 @@ final class InsightsView: NSView {
     let scrollView = NSScrollView()
     let document = FlippedView()
     let openReplayButton = InsightReplayButton(title: "Open Replay", symbolName: "play.fill", style: .primary)
+    let openStatisticsButton = InsightReplayButton(title: "Statistics", symbolName: "chart.bar", style: .quiet)
+    let missingStatisticsButton = InsightReplayButton(title: "Open Statistics", symbolName: "chart.bar", style: .quiet)
     let previousButton = InsightIconButton(symbolName: "chevron.left", accessibilityLabel: "Older period", toolTip: "Older period (←)")
     let nextButton = InsightIconButton(symbolName: "chevron.right", accessibilityLabel: "Newer period", toolTip: "Newer period (→)")
     let periodButton = InsightPeriodPickerButton()
@@ -98,11 +101,20 @@ final class InsightsView: NSView {
             privacyNote.translatesAutoresizingMaskIntoConstraints = false
             addSubview(privacyNote)
 
+            missingStatisticsButton.target = self
+            missingStatisticsButton.action = #selector(openStatistics)
+            missingStatisticsButton.setAccessibilityLabel("Open Statistics")
+            missingStatisticsButton.toolTip = "Historical plays, skips and ranked artists and songs"
+            missingStatisticsButton.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(missingStatisticsButton)
+
             NSLayoutConstraint.activate([
                 missing.leadingAnchor.constraint(equalTo: leadingAnchor),
                 missing.trailingAnchor.constraint(equalTo: trailingAnchor),
                 missing.topAnchor.constraint(equalTo: topAnchor),
                 missing.bottomAnchor.constraint(equalTo: bottomAnchor),
+                missingStatisticsButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+                missingStatisticsButton.bottomAnchor.constraint(equalTo: privacyNote.topAnchor, constant: -14),
                 privacyNote.centerXAnchor.constraint(equalTo: centerXAnchor),
                 privacyNote.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24)
             ])
@@ -196,17 +208,31 @@ final class InsightsView: NSView {
         openReplayButton.setContentHuggingPriority(.required, for: .horizontal)
         openReplayButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        openStatisticsButton.target = self
+        openStatisticsButton.action = #selector(openStatistics)
+        openStatisticsButton.setAccessibilityLabel("Open Statistics")
+        openStatisticsButton.toolTip = "Historical plays, skips and ranked artists and songs"
+        openStatisticsButton.translatesAutoresizingMaskIntoConstraints = false
+        openStatisticsButton.setContentHuggingPriority(.required, for: .horizontal)
+        openStatisticsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let headerActions = NSStackView(views: [openStatisticsButton, openReplayButton])
+        headerActions.orientation = .horizontal
+        headerActions.alignment = .centerY
+        headerActions.spacing = 8
+        headerActions.translatesAutoresizingMaskIntoConstraints = false
+
         let headerRow = NSView()
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(titleLabel)
-        headerRow.addSubview(openReplayButton)
+        headerRow.addSubview(headerActions)
         NSLayoutConstraint.activate([
             titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
             titleLabel.topAnchor.constraint(equalTo: headerRow.topAnchor),
             titleLabel.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: openReplayButton.leadingAnchor, constant: -16),
-            openReplayButton.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            openReplayButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor)
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: headerActions.leadingAnchor, constant: -16),
+            headerActions.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            headerActions.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor)
         ])
 
         previousButton.target = self
@@ -516,6 +542,7 @@ final class InsightsView: NSView {
             cards = built
         }
         for card in cards {
+            card.onOpenArtist = onOpenArtist
             cardsStack.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: cardsStack.widthAnchor).isActive = true
         }
@@ -656,5 +683,9 @@ final class InsightsView: NSView {
     @objc private func openCurrentReplay() {
         guard let key = selectedPeriodKey else { return }
         onOpenReplay?(key)
+    }
+
+    @objc private func openStatistics() {
+        onOpenStatistics?()
     }
 }

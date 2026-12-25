@@ -1,0 +1,1630 @@
+import AppKit
+import QuartzCore
+
+// MARK: - Home Activity Series Model
+
+enum HomeActivityGranularity: String, Sendable, Equatable {
+    case day
+    case week
+    case month
+    case year
+
+    var title: String {
+        switch self {
+        case .day: return "Daily"
+        case .week: return "Weekly"
+        case .month: return "Monthly"
+        case .year: return "Yearly"
+        }
+    }
+}
+
+struct HomeActivityBucket: Sendable, Equatable {
+    let key: String
+    let isoStart: String
+    let isoEnd: String
+    let startDayNumber: Int
+    let endDayNumber: Int
+    let shortLabel: String
+    let tooltipLabel: String
+    let milliseconds: Int64
+    let topArtist: String?
+    let isGap: Bool
+
+    var minutes: Double { Double(milliseconds) / 60_000.0 }
+}
+
+struct HomeActivitySeries: Sendable, Equatable {
+    let granularity: HomeActivityGranularity
+    let buckets: [HomeActivityBucket]
+    let spanLabel: String
+    let trimmedNote: String?
+    let canTrimLeading: Bool
+    let maxMilliseconds: Int64
+    let yAxisMaxMinutes: Double
+    let yAxisStepMinutes: Double
+    let usesHoursAxis: Bool
+    let firstDateLabel: String
+    let lastDateLabel: String
+    let hasGaps: Bool
+    let hasAnyListening: Bool
+
+    static let empty = HomeActivitySeries(
+        granularity: .day,
+        buckets: [],
+        spanLabel: "",
+        trimmedNote: nil,
+        canTrimLeading: false,
+        maxMilliseconds: 0,
+        yAxisMaxMinutes: 60,
+        yAxisStepMinutes: 20,
+        usesHoursAxis: false,
+        firstDateLabel: "",
+        lastDateLabel: "",
+        hasGaps: false,
+        hasAnyListening: false
+    )
+}
+
+enum HomeActivitySeriesBuilder {
+    static func granularity(for snapshot: DashboardSnapshot, period: ListeningPeriod?) -> HomeActivityGranularity {
+        if let period {
+            switch period.kind {
+            case .month: return .day
+            case .year: return .week
+            case .era:
+                if snapshot.dayCount <= 120 { return .day }
+                if snapshot.dayCount <= 400 { return .week }
+                return snapshot.dayCount <= 1826 ? .month : .year
+            }
+        }
+        if snapshot.dayCount <= 120 { return .day }
+        if snapshot.dayCount <= 400 { return .week }
+        return snapshot.dayCount <= 1826 ? .month : .year
+    }
+
+    static func build(
+        snapshot: DashboardSnapshot,
+        period: ListeningPeriod?,
+        trimLeadingSparse: Bool = true,
+        dailyActivity: [ListeningDayActivity]? = nil
+    ) -> HomeActivitySeries {
+        let series: [DailyPoint]
+        if let dailyActivity {
+            let startDay = snapshot.windowStartDayNumber
+            series = dailyActivity.enumerated().map { offset, day in
+                let dayNum = startDay + offset
+                let civil = CivilDate.fromDayNumber(dayNum)
+                let ms = max(0, day.milliseconds ?? 0)
+                return DailyPoint(
+                    isoDay: day.date,
+                    shortLabel: civil.shortMonthDay,
+                    weekdayLabel: CivilDate.weekdayNames[civil.weekdayIndex],
+                    tooltipLabel: civil.tooltipLabel,
+                    milliseconds: ms,
+                    minutes: FormatSupport.roundedMinutes(milliseconds: ms),
+                    topArtist: nil,
+                    topArtistMilliseconds: 0,
+                    topArtistMinutes: 0,
+                    artistCount: 0,
+                    hasUnknownArtist: false
+                )
+            }
+        } else {
+            series = snapshot.dailySeries
+        }
+        guard !series.isEmpty else { return .empty }
+
+        let gran = granularity(for: snapshot, period: period)
+        let startDay = snapshot.windowStartDayNumber
+        let endDay = snapshot.endDayNumber
+        let startCivil = CivilDate.fromDayNumber(startDay)
+        let endCivil = CivilDate.fromDayNumber(endDay)
+        let spansMultipleYears = startCivil.year != endCivil.year
+
+        let rawBuckets: [HomeActivityBucket]
+        switch gran {
+        case .day:
+            rawBuckets = series.enumerated().map { offset, pt in
+                let dayNum = startDay + offset
+                let civil = CivilDate.fromDayNumber(dayNum)
+                return HomeActivityBucket(
+                    key: pt.isoDay,
+                    isoStart: pt.isoDay,
+                    isoEnd: pt.isoDay,
+                    startDayNumber: dayNum,
+                    endDayNumber: dayNum,
+                    shortLabel: civil.shortMonthDay,
+                    tooltipLabel: pt.tooltipLabel,
+                    milliseconds: pt.milliseconds,
+                    topArtist: pt.topArtist,
+                    isGap: pt.milliseconds <= 0
+                )
+            }
+
+        case .week:
+            rawBuckets = buildWeeklyBuckets(series: series, startDay: startDay, spansMultipleYears: spansMultipleYears)
+
+        case .month:
+            rawBuckets = buildCalendarBuckets(
+                series: series,
+                startDay: startDay,
+                keyForDate: { String(format: "%04d-%02d", $0.year, $0.month) },
+                shortLabelForDate: { civil in
+                    let month = CivilDate.monthNames[civil.month - 1]
+                    return spansMultipleYears
+                        ? "\(month) ’\(String(format: "%02d", civil.year % 100))"
+                        : month
+                }
+            )
+
+        case .year:
+            rawBuckets = buildCalendarBuckets(
+                series: series,
+                startDay: startDay,
+                keyForDate: { String(format: "%04d", $0.year) },
+                shortLabelForDate: { String(format: "%04d", $0.year) }
+            )
+        }
+
+        // Detect sparse leading years/months (< 1% of total) so multi-year All Time
+        // views don't waste half the plot on empty history.
+        let trimStart = leadingSparseTrimIndex(buckets: rawBuckets, granularity: gran)
+        let canTrim = trimStart > 0
+        let activeTrim = canTrim && trimLeadingSparse
+        let buckets = activeTrim ? Array(rawBuckets.dropFirst(trimStart)) : rawBuckets
+
+        let trimmedNote: String? = {
+            guard canTrim else { return nil }
+            let earlierActive = rawBuckets.prefix(trimStart).filter { !$0.isGap }
+            if earlierActive.isEmpty {
+                return activeTrim ? "Empty earlier span trimmed" : nil
+            }
+            if gran == .year {
+                let labels = earlierActive.map(\.shortLabel)
+                let joined = labels.count <= 3 ? labels.joined(separator: ", ") : "\(labels.count) years"
+                return activeTrim ? "Earlier: \(joined)" : nil
+            }
+            return activeTrim ? "Earlier: \(earlierActive.count) quiet \(earlierActive.count == 1 ? "period" : "periods")" : nil
+        }()
+
+        let effStart = buckets.first.map { CivilDate.fromDayNumber($0.startDayNumber) } ?? startCivil
+        let effEnd = buckets.last.map { CivilDate.fromDayNumber($0.endDayNumber) } ?? endCivil
+        let effSpanLabel = activeTrim ? TimeRange.rangeLabel(start: effStart, end: effEnd) : snapshot.dateSpanLabel
+        let maxMs = buckets.map(\.milliseconds).max() ?? 0
+        let maxMins = max(0, Double(maxMs) / 60_000.0)
+        let (yMax, yStep, useHours) = niceYAxis(maxMinutes: maxMins)
+        let firstLabel = formatEdgeDate(effStart, includeYear: effStart.year != effEnd.year && gran != .year, granularity: gran)
+        let lastLabel = formatEdgeDate(effEnd, includeYear: effStart.year != effEnd.year && gran != .year, granularity: gran)
+
+        return HomeActivitySeries(
+            granularity: gran,
+            buckets: buckets,
+            spanLabel: effSpanLabel,
+            trimmedNote: trimmedNote,
+            canTrimLeading: canTrim,
+            maxMilliseconds: maxMs,
+            yAxisMaxMinutes: yMax,
+            yAxisStepMinutes: yStep,
+            usesHoursAxis: useHours,
+            firstDateLabel: firstLabel,
+            lastDateLabel: lastLabel,
+            hasGaps: buckets.contains(where: \.isGap),
+            hasAnyListening: maxMs > 0
+        )
+    }
+
+    private static func leadingSparseTrimIndex(
+        buckets: [HomeActivityBucket],
+        granularity: HomeActivityGranularity
+    ) -> Int {
+        guard granularity == .year || granularity == .month, buckets.count >= 5 else { return 0 }
+        let total = buckets.reduce(Int64(0)) { SafeMath.saturatingAdd($0, $1.milliseconds) }
+        guard total > 0 else { return 0 }
+        let threshold = Double(total) * 0.015
+        let maxTrim = buckets.count - 3
+        var cumulative: Double = 0
+        var lastTrim = 0
+        for i in 0..<maxTrim {
+            cumulative += Double(buckets[i].milliseconds)
+            if cumulative <= threshold {
+                // Only trim when we actually gain meaningful horizontal room (at least 2 buckets).
+                lastTrim = i + 1
+            } else {
+                break
+            }
+        }
+        return lastTrim >= 2 ? lastTrim : 0
+    }
+
+    private static func formatEdgeDate(
+        _ civil: CivilDate,
+        includeYear: Bool,
+        granularity: HomeActivityGranularity
+    ) -> String {
+        switch granularity {
+        case .year:
+            return String(civil.year)
+        case .month:
+            let month = CivilDate.monthNames[civil.month - 1]
+            return includeYear ? "\(month) ’\(String(format: "%02d", civil.year % 100))" : month
+        case .day, .week:
+            return includeYear ? civil.monthDayYear : civil.shortMonthDay
+        }
+    }
+
+    private static func buildWeeklyBuckets(
+        series: [DailyPoint],
+        startDay: Int,
+        spansMultipleYears: Bool
+    ) -> [HomeActivityBucket] {
+        struct Accumulator {
+            let key: String
+            let startDay: Int
+            var endDay: Int
+            var ms: Int64 = 0
+            var bestArtist: String?
+            var bestArtistMs: Int64 = 0
+        }
+        var groups: [Accumulator] = []
+        groups.reserveCapacity(series.count / 7 + 2)
+
+        for (offset, pt) in series.enumerated() {
+            let dayNum = startDay + offset
+            let mondayOffset = ((dayNum + 3) % 7 + 7) % 7 // 0 = Mon .. 6 = Sun
+            let weekMonday = dayNum - mondayOffset
+            let weekKey = "w:\(weekMonday)"
+
+            if var last = groups.last, last.key == weekKey {
+                last.endDay = dayNum
+                last.ms = SafeMath.saturatingAdd(last.ms, pt.milliseconds)
+                if let artist = pt.topArtist, pt.topArtistMilliseconds > last.bestArtistMs {
+                    last.bestArtist = artist
+                    last.bestArtistMs = pt.topArtistMilliseconds
+                }
+                groups[groups.count - 1] = last
+            } else {
+                var acc = Accumulator(key: weekKey, startDay: dayNum, endDay: dayNum)
+                acc.ms = pt.milliseconds
+                acc.bestArtist = pt.topArtist
+                acc.bestArtistMs = pt.topArtistMilliseconds
+                groups.append(acc)
+            }
+        }
+
+        return groups.map { acc in
+            let sCivil = CivilDate.fromDayNumber(acc.startDay)
+            let eCivil = CivilDate.fromDayNumber(acc.endDay)
+            let short = spansMultipleYears
+                ? "\(CivilDate.monthNames[sCivil.month - 1]) ’\(String(format: "%02d", sCivil.year % 100))"
+                : sCivil.shortMonthDay
+            return HomeActivityBucket(
+                key: acc.key,
+                isoStart: sCivil.isoString,
+                isoEnd: eCivil.isoString,
+                startDayNumber: acc.startDay,
+                endDayNumber: acc.endDay,
+                shortLabel: short,
+                tooltipLabel: TimeRange.rangeLabel(start: sCivil, end: eCivil),
+                milliseconds: acc.ms,
+                topArtist: acc.bestArtist,
+                isGap: acc.ms <= 0
+            )
+        }
+    }
+
+    private static func buildCalendarBuckets(
+        series: [DailyPoint],
+        startDay: Int,
+        keyForDate: (CivilDate) -> String,
+        shortLabelForDate: (CivilDate) -> String
+    ) -> [HomeActivityBucket] {
+        struct Accumulator {
+            let key: String
+            let startDay: Int
+            var endDay: Int
+            let startCivil: CivilDate
+            var endCivil: CivilDate
+            var ms: Int64 = 0
+            var bestArtist: String?
+            var bestArtistMs: Int64 = 0
+        }
+        var groups: [Accumulator] = []
+
+        for (offset, pt) in series.enumerated() {
+            let dayNum = startDay + offset
+            let civil = CivilDate.fromDayNumber(dayNum)
+            let key = keyForDate(civil)
+
+            if var last = groups.last, last.key == key {
+                last.endDay = dayNum
+                last.endCivil = civil
+                last.ms = SafeMath.saturatingAdd(last.ms, pt.milliseconds)
+                if let artist = pt.topArtist, pt.topArtistMilliseconds > last.bestArtistMs {
+                    last.bestArtist = artist
+                    last.bestArtistMs = pt.topArtistMilliseconds
+                }
+                groups[groups.count - 1] = last
+            } else {
+                var acc = Accumulator(key: key, startDay: dayNum, endDay: dayNum, startCivil: civil, endCivil: civil)
+                acc.ms = pt.milliseconds
+                acc.bestArtist = pt.topArtist
+                acc.bestArtistMs = pt.topArtistMilliseconds
+                groups.append(acc)
+            }
+        }
+
+        return groups.map { acc in
+            HomeActivityBucket(
+                key: acc.key,
+                isoStart: acc.startCivil.isoString,
+                isoEnd: acc.endCivil.isoString,
+                startDayNumber: acc.startDay,
+                endDayNumber: acc.endDay,
+                shortLabel: shortLabelForDate(acc.startCivil),
+                tooltipLabel: TimeRange.rangeLabel(start: acc.startCivil, end: acc.endCivil),
+                milliseconds: acc.ms,
+                topArtist: acc.bestArtist,
+                isGap: acc.ms <= 0
+            )
+        }
+    }
+
+    /// Chooses clean sparse ticks matching human duration scales (minutes for
+    /// shorter scales, hours for longer weekly/monthly/yearly totals).
+    private static func niceYAxis(maxMinutes: Double) -> (upper: Double, step: Double, usesHours: Bool) {
+        if maxMinutes <= 300 {
+            let raw = max(maxMinutes * 1.12, 20)
+            let step: Double
+            if raw <= 40 { step = 10 }
+            else if raw <= 100 { step = 20 }
+            else if raw <= 200 { step = 40 }
+            else if raw <= 280 { step = 50 }
+            else { step = 60 }
+            let upper = (raw / step).rounded(.up) * step
+            return (upper, step, false)
+        }
+        let maxHours = maxMinutes / 60.0
+        let rawHours = max(maxHours * 1.12, 1.0)
+        let candidateSteps: [Double] = [1, 2, 3, 5, 10, 15, 20, 25, 50, 100, 150, 200, 250, 500, 1000]
+        let stepHours = candidateSteps.first(where: { rawHours / $0 <= 5.0 }) ?? max(1, (rawHours / 4.0).rounded(.up))
+        let upperHours = (rawHours / stepHours).rounded(.up) * stepHours
+        return (upperHours * 60.0, stepHours * 60.0, true)
+    }
+}
+
+// MARK: - Listening Activity Line + Area Chart (Native AppKit, Zero Scroll)
+
+@MainActor
+final class HomeActivityChartView: NSView {
+    var onSelectBucket: ((HomeActivityBucket) -> Void)?
+    var onOpenCalendar: (() -> Void)?
+    var onToggleTrim: (() -> Void)?
+
+    private(set) var series: HomeActivitySeries = .empty
+    private var activeIndex: Int?
+    private var hoveredIndex: Int?
+    private var selectedKey: String?
+    private var trackingArea: NSTrackingArea?
+    private var isKeyboardFocused = false
+    private let calendarButton = HomeLinkButton(title: "Calendar", target: nil, action: nil)
+    private let trimButton = HomeLinkButton(title: "Show all", target: nil, action: nil)
+
+    private let plotInsets = NSEdgeInsets(top: 10, left: 48, bottom: 24, right: 12)
+    private let headerHeight: CGFloat = 38
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        focusRingType = .none
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Listening activity chart")
+        setAccessibilityHelp("Use Left and Right arrow keys to inspect periods, and Return to open in Calendar.")
+
+        calendarButton.isBordered = false
+        calendarButton.font = FontSupport.system(size: 12, weight: .medium)
+        calendarButton.contentTintColor = Theme.raspberryDeep
+        calendarButton.imagePosition = .imageTrailing
+        calendarButton.imageHugsTitle = true
+        calendarButton.focusRingType = .exterior
+        if let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold)) {
+            chevron.isTemplate = true
+            calendarButton.image = chevron
+        }
+        calendarButton.target = self
+        calendarButton.action = #selector(calendarPressed)
+        calendarButton.setAccessibilityLabel("Open Calendar")
+        calendarButton.translatesAutoresizingMaskIntoConstraints = false
+
+        trimButton.isBordered = false
+        trimButton.font = FontSupport.system(size: 11.5, weight: .medium)
+        trimButton.contentTintColor = Theme.textSecondary
+        trimButton.focusRingType = .exterior
+        trimButton.target = self
+        trimButton.action = #selector(trimPressed)
+        trimButton.isHidden = true
+        trimButton.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(trimButton)
+        addSubview(calendarButton)
+        NSLayoutConstraint.activate([
+            calendarButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            calendarButton.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            trimButton.trailingAnchor.constraint(equalTo: calendarButton.leadingAnchor, constant: -14),
+            trimButton.centerYAnchor.constraint(equalTo: calendarButton.centerYAnchor)
+        ])
+    }
+
+    @objc private func calendarPressed() { onOpenCalendar?() }
+    @objc private func trimPressed() { onToggleTrim?() }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        isKeyboardFocused = true
+        if activeIndex == nil, !series.buckets.isEmpty {
+            activeIndex = series.buckets.lastIndex(where: { !$0.isGap }) ?? (series.buckets.count - 1)
+        }
+        announceActiveBucket()
+        needsDisplay = true
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        isKeyboardFocused = false
+        needsDisplay = true
+        return true
+    }
+
+    func update(series next: HomeActivitySeries, selectedArtist: String?, selectedKey: String? = nil) {
+        self.selectedKey = selectedKey
+        let changed = self.series != next
+        self.series = next
+        if let active = activeIndex, !next.buckets.indices.contains(active) {
+            activeIndex = nil
+        }
+        if let hovered = hoveredIndex, !next.buckets.indices.contains(hovered) {
+            hoveredIndex = nil
+        }
+        let artistNote = selectedArtist.map { " for \($0)" } ?? ""
+        setAccessibilityLabel("Listening activity\(artistNote), \(next.granularity.title.lowercased())")
+        if changed {
+            revealChartUpdate()
+        }
+        updateAccessibilityValue()
+        needsDisplay = true
+    }
+
+    func refreshAppearance() {
+        needsDisplay = true
+    }
+
+    // MARK: - Geometry
+
+    private func plotRect() -> NSRect {
+        let top = headerHeight + plotInsets.top
+        let height = max(40, bounds.height - top - plotInsets.bottom)
+        let width = max(40, bounds.width - plotInsets.left - plotInsets.right)
+        return NSRect(x: plotInsets.left, y: top, width: width, height: height)
+    }
+
+    private func xPosition(for index: Int, in plot: NSRect) -> CGFloat {
+        let count = series.buckets.count
+        guard count > 1 else { return plot.midX }
+        let ratio = CGFloat(index) / CGFloat(count - 1)
+        return plot.minX + ratio * plot.width
+    }
+
+    private func yPosition(for minutes: Double, in plot: NSRect) -> CGFloat {
+        let upper = max(series.yAxisMaxMinutes, 1)
+        let clamped = max(0, min(1, minutes / upper))
+        return plot.maxY - CGFloat(clamped) * plot.height
+    }
+
+    private func nearestBucketIndex(at point: NSPoint) -> Int? {
+        let plot = plotRect()
+        let count = series.buckets.count
+        guard count > 0, plot.insetBy(dx: -8, dy: -6).contains(point) else { return nil }
+        if count == 1 { return 0 }
+        let t = max(0, min(1, (point.x - plot.minX) / max(1, plot.width)))
+        return Int((t * CGFloat(count - 1)).rounded())
+    }
+
+    // MARK: - Interaction
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let hit = nearestBucketIndex(at: pt)
+        if hit != hoveredIndex {
+            hoveredIndex = hit
+            if let hit { activeIndex = hit }
+            updateAccessibilityValue()
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredIndex != nil {
+            hoveredIndex = nil
+            if !isKeyboardFocused { activeIndex = nil }
+            updateAccessibilityValue()
+            needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let index = nearestBucketIndex(at: pt), series.buckets.indices.contains(index) else { return }
+        activeIndex = index
+        let bucket = series.buckets[index]
+        onSelectBucket?(bucket)
+        needsDisplay = true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let count = series.buckets.count
+        guard count > 0 else { super.keyDown(with: event); return }
+        switch event.keyCode {
+        case 123: // Left
+            let current = activeIndex ?? count - 1
+            activeIndex = max(0, current - 1)
+            announceActiveBucket()
+            needsDisplay = true
+        case 124: // Right
+            let current = activeIndex ?? 0
+            activeIndex = min(count - 1, current + 1)
+            announceActiveBucket()
+            needsDisplay = true
+        case 115: // Home
+            activeIndex = 0
+            announceActiveBucket()
+            needsDisplay = true
+        case 119: // End
+            activeIndex = count - 1
+            announceActiveBucket()
+            needsDisplay = true
+        case 36, 49: // Return / Space
+            if let activeIndex, series.buckets.indices.contains(activeIndex) {
+                onSelectBucket?(series.buckets[activeIndex])
+            }
+        case 53: // Escape
+            activeIndex = nil
+            hoveredIndex = nil
+            window?.makeFirstResponder(nil)
+            needsDisplay = true
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func resetCursorRects() {
+        if !series.buckets.isEmpty && series.hasAnyListening {
+            addCursorRect(plotRect(), cursor: .pointingHand)
+        }
+    }
+
+    private func updateAccessibilityValue() {
+        if let idx = hoveredIndex ?? (isKeyboardFocused ? activeIndex : nil),
+           series.buckets.indices.contains(idx) {
+            let b = series.buckets[idx]
+            let duration = b.isGap ? "No recorded listening" : FormatSupport.formatDuration(milliseconds: b.milliseconds)
+            setAccessibilityValue("\(b.tooltipLabel): \(duration)")
+        } else {
+            let total = series.buckets.reduce(Int64(0)) { SafeMath.saturatingAdd($0, $1.milliseconds) }
+            setAccessibilityValue("\(series.spanLabel), \(FormatSupport.formatDuration(milliseconds: total)) total")
+        }
+    }
+
+    private func announceActiveBucket() {
+        updateAccessibilityValue()
+        guard let idx = activeIndex, series.buckets.indices.contains(idx) else { return }
+        NSAccessibility.post(
+            element: self,
+            notification: .valueChanged
+        )
+    }
+
+    // MARK: - Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 80, bounds.height > 80,
+              let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+        drawHeader()
+        let plot = plotRect()
+
+        guard !series.buckets.isEmpty else {
+            drawCenteredEmptyMessage("No listening activity in this period", in: plot)
+            return
+        }
+
+        drawAxesAndGrid(in: plot, context: ctx)
+
+        if !series.hasAnyListening {
+            drawCenteredEmptyMessage("No recorded listening in this period", in: plot)
+            return
+        }
+
+        let inspected = hoveredIndex ?? (isKeyboardFocused ? activeIndex : nil)
+        let selectedIndex = selectedKey.flatMap { key in series.buckets.firstIndex(where: { $0.key == key }) }
+
+        // Group consecutive non-gap points so missing periods visibly break the line and area.
+        var segments: [[(index: Int, point: CGPoint)]] = []
+        var current: [(index: Int, point: CGPoint)] = []
+        var gapPoints: [CGPoint] = []
+
+        for (i, bucket) in series.buckets.enumerated() {
+            let x = xPosition(for: i, in: plot)
+            if bucket.isGap {
+                if !current.isEmpty {
+                    segments.append(current)
+                    current = []
+                }
+                gapPoints.append(CGPoint(x: x, y: plot.maxY))
+            } else {
+                let y = yPosition(for: bucket.minutes, in: plot)
+                current.append((i, CGPoint(x: x, y: y)))
+            }
+        }
+        if !current.isEmpty { segments.append(current) }
+
+        let accent = Theme.raspberry
+        let accentStrong = Theme.raspberryDeep
+        let accentCG = resolvedCGColor(accent)
+
+        // Subtle fading area fill under each contiguous segment.
+        for seg in segments where seg.count >= 2 {
+            let areaPath = CGMutablePath()
+            areaPath.move(to: CGPoint(x: seg[0].point.x, y: plot.maxY))
+            for item in seg {
+                areaPath.addLine(to: item.point)
+            }
+            areaPath.addLine(to: CGPoint(x: seg[seg.count - 1].point.x, y: plot.maxY))
+            areaPath.closeSubpath()
+
+            ctx.saveGState()
+            ctx.addPath(areaPath)
+            ctx.clip()
+            let colors = [
+                resolvedCGColor(accent.withAlphaComponent(0.24)),
+                resolvedCGColor(accent.withAlphaComponent(0.02))
+            ] as CFArray
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: colors,
+                locations: [0.0, 1.0]
+            ) {
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: 0, y: plot.minY),
+                    end: CGPoint(x: 0, y: plot.maxY),
+                    options: []
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        // Thin straight-segment line.
+        ctx.saveGState()
+        ctx.setStrokeColor(accentCG)
+        ctx.setLineWidth(1.75)
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+        for seg in segments {
+            if seg.count >= 2 {
+                ctx.move(to: seg[0].point)
+                for item in seg.dropFirst() {
+                    ctx.addLine(to: item.point)
+                }
+                ctx.strokePath()
+            } else if let solo = seg.first {
+                // Single isolated observed day surrounded by gaps: subtle vertical stem so it reads clearly.
+                ctx.setStrokeColor(resolvedCGColor(accent.withAlphaComponent(0.45)))
+                ctx.setLineWidth(1.25)
+                ctx.move(to: CGPoint(x: solo.point.x, y: plot.maxY))
+                ctx.addLine(to: solo.point)
+                ctx.strokePath()
+                ctx.setStrokeColor(accentCG)
+                ctx.setLineWidth(1.75)
+            }
+        }
+        ctx.restoreGState()
+
+        // Mark empty gap buckets cleanly on baseline so gaps are distinct from continuous listening.
+        if !gapPoints.isEmpty {
+            let dotRadius: CGFloat = series.buckets.count <= 62 ? 2.0 : 1.25
+            ctx.saveGState()
+            ctx.setFillColor(resolvedCGColor(Theme.borderStrong.withAlphaComponent(0.65)))
+            for gp in gapPoints {
+                ctx.fillEllipse(in: CGRect(x: gp.x - dotRadius, y: gp.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2))
+            }
+            ctx.restoreGState()
+        }
+
+        // Crosshair for hovered / keyboard-focused bucket.
+        if let active = inspected, series.buckets.indices.contains(active) {
+            let x = xPosition(for: active, in: plot)
+            ctx.saveGState()
+            ctx.setStrokeColor(resolvedCGColor(Theme.borderStrong.withAlphaComponent(0.7)))
+            ctx.setLineWidth(1)
+            ctx.setLineDash(phase: 0, lengths: [3, 3])
+            ctx.move(to: CGPoint(x: x, y: plot.minY))
+            ctx.addLine(to: CGPoint(x: x, y: plot.maxY))
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // Small points on observed buckets (ringed with canvas center like reference).
+        let showAllPoints = series.buckets.count <= 62
+        let canvasCG = resolvedCGColor(Theme.canvas)
+        for seg in segments {
+            for item in seg {
+                let isActive = item.index == inspected || item.index == selectedIndex
+                guard showAllPoints || isActive else { continue }
+                let radius: CGFloat = isActive ? 4.2 : 2.5
+                let rect = CGRect(x: item.point.x - radius, y: item.point.y - radius, width: radius * 2, height: radius * 2)
+                if isActive {
+                    let halo = rect.insetBy(dx: -3.5, dy: -3.5)
+                    ctx.setFillColor(resolvedCGColor(accent.withAlphaComponent(0.20)))
+                    ctx.fillEllipse(in: halo)
+                    ctx.setFillColor(resolvedCGColor(accentStrong))
+                    ctx.fillEllipse(in: rect)
+                    ctx.setStrokeColor(canvasCG)
+                    ctx.setLineWidth(1.5)
+                    ctx.strokeEllipse(in: rect)
+                } else {
+                    ctx.setFillColor(canvasCG)
+                    ctx.fillEllipse(in: rect)
+                    ctx.setStrokeColor(accentCG)
+                    ctx.setLineWidth(1.5)
+                    ctx.strokeEllipse(in: rect)
+                }
+            }
+        }
+    }
+
+    private func drawHeader() {
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 14.5, weight: .semibold),
+            .foregroundColor: Theme.textPrimary
+        ]
+        ("Listening activity" as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: titleAttrs)
+
+        let subtitleBase = "\(series.granularity.title) · \(series.spanLabel)"
+        let subtitleAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 11.5, weight: .regular),
+            .foregroundColor: Theme.textTertiary
+        ]
+        var extras: [String] = []
+        if let trimmed = series.trimmedNote { extras.append(trimmed) }
+        if series.hasGaps { extras.append("Gaps broken") }
+        let suffix = extras.isEmpty ? "" : " · " + extras.joined(separator: " · ")
+        let subtitleText = series.buckets.isEmpty ? "" : "\(subtitleBase)\(suffix)"
+
+        let inspected = hoveredIndex ?? (isKeyboardFocused ? activeIndex : nil)
+        let showingReadout = inspected.map { series.buckets.indices.contains($0) } ?? false
+        calendarButton.isHidden = showingReadout
+        trimButton.isHidden = showingReadout || !series.canTrimLeading
+        if series.canTrimLeading {
+            trimButton.title = series.trimmedNote != nil ? "Show all" : "Trim empty"
+            trimButton.setAccessibilityLabel(series.trimmedNote != nil ? "Show full time span" : "Trim empty leading years")
+        }
+
+        var readoutWidth: CGFloat = 0
+        if let idx = inspected, series.buckets.indices.contains(idx) {
+            let b = series.buckets[idx]
+            let duration = b.isGap ? "No records" : FormatSupport.formatDuration(milliseconds: b.milliseconds)
+            let readoutText = "\(b.tooltipLabel)  ·  \(duration)"
+            let readoutAttrs: [NSAttributedString.Key: Any] = [
+                .font: FontSupport.monospacedDigit(size: 11.5, weight: .medium),
+                .foregroundColor: b.isGap ? Theme.textTertiary : Theme.textPrimary
+            ]
+            let size = (readoutText as NSString).size(withAttributes: readoutAttrs)
+            readoutWidth = size.width + 12
+            let x = max(140, bounds.width - size.width)
+            (readoutText as NSString).draw(at: NSPoint(x: x, y: 2), withAttributes: readoutAttrs)
+        } else {
+            readoutWidth = calendarButton.intrinsicContentSize.width + (trimButton.isHidden ? 12 : trimButton.intrinsicContentSize.width + 24)
+        }
+
+        let maxSubWidth = max(60, bounds.width - min(readoutWidth, bounds.width * 0.42))
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        var subAttrs = subtitleAttrs
+        subAttrs[.paragraphStyle] = style
+        (subtitleText as NSString).draw(
+            in: NSRect(x: 0, y: 19, width: maxSubWidth, height: 16),
+            withAttributes: subAttrs
+        )
+    }
+
+    private func drawAxesAndGrid(in plot: NSRect, context ctx: CGContext) {
+        let labelAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.monospacedDigit(size: 10.5, weight: .regular),
+            .foregroundColor: Theme.textTertiary
+        ]
+
+        // Horizontal gridlines & Y ticks
+        let upper = series.yAxisMaxMinutes
+        let step = max(series.yAxisStepMinutes, 1)
+        var value: Double = 0
+        var ticks: [Double] = []
+        while value <= upper + 0.01 {
+            ticks.append(value)
+            value += step
+        }
+
+        ctx.saveGState()
+        for (i, tick) in ticks.enumerated() {
+            let y = yPosition(for: tick, in: plot)
+            let isBaseline = (i == 0)
+            ctx.setStrokeColor(resolvedCGColor(isBaseline ? Theme.axisBaseline : Theme.hairline.withAlphaComponent(0.7)))
+            ctx.setLineWidth(isBaseline ? 1.0 : 0.75)
+            ctx.move(to: CGPoint(x: plot.minX, y: y))
+            ctx.addLine(to: CGPoint(x: plot.maxX, y: y))
+            ctx.strokePath()
+
+            let isTop = (i == ticks.count - 1)
+            let text: String
+            if series.usesHoursAxis {
+                let hrs = Int((tick / 60.0).rounded())
+                text = isTop ? "\(hrs) h" : "\(hrs)"
+            } else {
+                let mins = Int(tick.rounded())
+                text = isTop ? "\(mins) min" : "\(mins)"
+            }
+            let size = (text as NSString).size(withAttributes: labelAttrs)
+            (text as NSString).draw(
+                at: NSPoint(x: max(0, plot.minX - size.width - 8), y: y - size.height * 0.5),
+                withAttributes: labelAttrs
+            )
+        }
+        ctx.restoreGState()
+
+        // Sparse X ticks — always include first and last dates cleanly without overlap.
+        let count = series.buckets.count
+        guard count > 0 else { return }
+        let xAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 10.5, weight: .regular),
+            .foregroundColor: Theme.textTertiary
+        ]
+
+        if count == 1 {
+            let text = series.firstDateLabel
+            let size = (text as NSString).size(withAttributes: xAttrs)
+            (text as NSString).draw(at: NSPoint(x: plot.midX - size.width * 0.5, y: plot.maxY + 7), withAttributes: xAttrs)
+            return
+        }
+
+        let firstText = series.firstDateLabel
+        let lastText = series.lastDateLabel
+        let firstSize = (firstText as NSString).size(withAttributes: xAttrs)
+        let lastSize = (lastText as NSString).size(withAttributes: xAttrs)
+        let firstX = plot.minX
+        let lastX = max(plot.minX, plot.maxX - lastSize.width)
+
+        (firstText as NSString).draw(at: NSPoint(x: firstX, y: plot.maxY + 7), withAttributes: xAttrs)
+        if lastX > firstX + firstSize.width + 10 {
+            (lastText as NSString).draw(at: NSPoint(x: lastX, y: plot.maxY + 7), withAttributes: xAttrs)
+        }
+
+        // Compute evenly spaced interior ticks so spacing stays balanced right up to the last date.
+        guard count > 2 else { return }
+        let maxTicks = max(2, min(count, Int((plot.width / 84.0).rounded(.down)) + 1))
+        var chosenIntervals = maxTicks - 1
+        // Prefer exact divisors of (count - 1) for crisp uniform year/month labels (e.g., 2017, 2020, 2023, 2026).
+        for candidate in stride(from: maxTicks - 1, through: 2, by: -1) where (count - 1) % candidate == 0 {
+            chosenIntervals = candidate
+            break
+        }
+        guard chosenIntervals >= 2 else { return }
+        var placedRightEdge = firstX + firstSize.width + 16
+        let rightLimit = lastX - 16
+        for step in 1..<chosenIntervals {
+            let idx = Int((Double(step) * Double(count - 1) / Double(chosenIntervals)).rounded())
+            guard idx > 0, idx < count - 1 else { continue }
+            let b = series.buckets[idx]
+            let size = (b.shortLabel as NSString).size(withAttributes: xAttrs)
+            let cx = xPosition(for: idx, in: plot)
+            let left = cx - size.width * 0.5
+            let right = cx + size.width * 0.5
+            if left >= placedRightEdge && right <= rightLimit {
+                (b.shortLabel as NSString).draw(at: NSPoint(x: left, y: plot.maxY + 7), withAttributes: xAttrs)
+                placedRightEdge = right + 18
+                ctx.setStrokeColor(resolvedCGColor(Theme.axisBaseline))
+                ctx.setLineWidth(0.75)
+                ctx.move(to: CGPoint(x: cx, y: plot.maxY))
+                ctx.addLine(to: CGPoint(x: cx, y: plot.maxY + 3.5))
+                ctx.strokePath()
+            }
+        }
+    }
+
+    private func drawCenteredEmptyMessage(_ text: String, in rect: NSRect) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 12, weight: .regular),
+            .foregroundColor: Theme.textTertiary
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        (text as NSString).draw(
+            at: NSPoint(x: rect.midX - size.width * 0.5, y: rect.midY - size.height * 0.5),
+            withAttributes: attrs
+        )
+    }
+}
+
+// MARK: - When You Listen Heatmap (Mon–Sun × 24 Local Hours)
+
+@MainActor
+final class HomeHeatmapView: NSView {
+    var onRequestAllTime: (() -> Void)?
+
+    private enum Availability: Equatable {
+        case available([[Int64]], maxMs: Int64)
+        case missingArchive
+        case scopedUnavailable(reason: String, showAllTimeAction: Bool)
+    }
+
+    private var availability: Availability = .missingArchive
+    private var scopeSubtitle = "By day of week and local hour"
+    private var hoveredCell: (day: Int, hour: Int)?
+    private var focusedCell: (day: Int, hour: Int)?
+    private var isKeyboardFocused = false
+    private var trackingArea: NSTrackingArea?
+
+    private let allTimeButton = AccentButton(title: "View All Time")
+    private let weekdayLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    private let fullWeekdayLabels = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    private let hourTickIndices = [0, 3, 6, 9, 12, 15, 18, 21]
+    private let headerHeight: CGFloat = 38
+    private let labelLeftWidth: CGFloat = 32
+    private let axisBottomHeight: CGFloat = 20
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        focusRingType = .none
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("When you listen heatmap")
+        setAccessibilityHelp("Shows listening activity by weekday and local hour. Use arrow keys to inspect cells.")
+
+        allTimeButton.activeStyle = true
+        allTimeButton.target = self
+        allTimeButton.action = #selector(viewAllTimePressed)
+        allTimeButton.isHidden = true
+        allTimeButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(allTimeButton)
+        NSLayoutConstraint.activate([
+            allTimeButton.centerXAnchor.constraint(equalTo: centerXAnchor, constant: 14),
+            allTimeButton.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 24)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool {
+        if case .available = availability { return true }
+        return false
+    }
+
+    @objc private func viewAllTimePressed() {
+        onRequestAllTime?()
+    }
+
+    func update(
+        snapshot: DashboardSnapshot,
+        period: ListeningPeriod?,
+        archive: TopographyArchive?,
+        database: HomeDatabaseState? = nil
+    ) {
+        let nextSubtitle: String
+        if let period {
+            nextSubtitle = "\(period.title) · by day of week and local hour"
+        } else if snapshot.range == .allTime {
+            nextSubtitle = "All time · by day of week and local hour"
+        } else {
+            nextSubtitle = "By day of week and local hour"
+        }
+
+        let next: Availability
+        if let database {
+            let summary = database.current
+            let heat = summary.heatmap
+            guard heat.coverage != .none else {
+                next = .scopedUnavailable(
+                    reason: "No listening coverage in this range.",
+                    showAllTimeAction: snapshot.range != .allTime && period?.kind != .era
+                )
+                apply(availability: next, subtitle: nextSubtitle, partial: false)
+                return
+            }
+            let grid = heat.values.map { $0.map { $0 ?? 0 } }
+            guard grid.count == 7, grid.allSatisfy({ $0.count == 24 }) else {
+                next = .scopedUnavailable(
+                    reason: "Weekday × hour is unavailable for this range.",
+                    showAllTimeAction: false
+                )
+                apply(availability: next, subtitle: nextSubtitle, partial: false)
+                return
+            }
+            next = .available(grid, maxMs: heat.peakMilliseconds)
+            apply(availability: next, subtitle: nextSubtitle, partial: heat.coverage == .partial)
+            return
+        }
+        if snapshot.selectedArtistIndex != nil {
+            next = .scopedUnavailable(
+                reason: "Weekday × hour isn’t broken down by artist.",
+                showAllTimeAction: false
+            )
+        } else if let period, period.kind == .era {
+            next = .scopedUnavailable(
+                reason: "Weekday × hour is available for All Time, years, and months.",
+                showAllTimeAction: true
+            )
+        } else if period == nil && snapshot.range != .allTime {
+            next = .scopedUnavailable(
+                reason: "Weekday × hour is available for All Time, years, and months.",
+                showAllTimeAction: true
+            )
+        } else if let archive, archive.hasUsableShape {
+            let grid: [[Int64]]?
+            if let period {
+                grid = archive.weekdayHourGrid(for: period)
+            } else {
+                grid = archive.byWeekdayHour
+            }
+            if let grid, grid.count == 7, grid.allSatisfy({ $0.count == 24 }) {
+                let maxMs = grid.flatMap { $0 }.max() ?? 0
+                if maxMs > 0 {
+                    next = .available(grid, maxMs: maxMs)
+                } else if let period {
+                    next = .scopedUnavailable(
+                        reason: "No local-hour listening recorded for \(period.title).",
+                        showAllTimeAction: false
+                    )
+                } else {
+                    next = .missingArchive
+                }
+            } else if let period {
+                next = .scopedUnavailable(
+                    reason: "Re-export topography for \(period.title) weekday × hour data.",
+                    showAllTimeAction: true
+                )
+            } else {
+                next = .missingArchive
+            }
+        } else {
+            next = .missingArchive
+        }
+        apply(availability: next, subtitle: nextSubtitle, partial: false)
+    }
+
+    private func apply(availability next: Availability, subtitle nextSubtitle: String, partial: Bool) {
+        let subtitle = partial ? "\(nextSubtitle) · partial coverage" : nextSubtitle
+        let availabilityChanged = next != availability
+        let subtitleChanged = subtitle != scopeSubtitle
+        guard availabilityChanged || subtitleChanged else { return }
+
+        scopeSubtitle = subtitle
+        if availabilityChanged {
+            availability = next
+            if case .scopedUnavailable(_, let showAction) = next {
+                allTimeButton.isHidden = !showAction
+            } else {
+                allTimeButton.isHidden = true
+            }
+            if case .available = next {
+                revealChartUpdate()
+            } else {
+                hoveredCell = nil
+                focusedCell = nil
+            }
+        }
+        updateAccessibilityValue()
+        needsDisplay = true
+    }
+
+    func refreshAppearance() {
+        needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard case .available = availability else { return false }
+        isKeyboardFocused = true
+        if focusedCell == nil { focusedCell = peakCell() ?? (0, 18) }
+        announceFocusedCell()
+        needsDisplay = true
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        isKeyboardFocused = false
+        needsDisplay = true
+        return true
+    }
+
+    private func peakCell() -> (day: Int, hour: Int)? {
+        guard case .available(let grid, _) = availability else { return nil }
+        var best: (day: Int, hour: Int, ms: Int64) = (0, 0, -1)
+        for day in 0..<min(7, grid.count) {
+            for hour in 0..<min(24, grid[day].count) {
+                if grid[day][hour] > best.ms {
+                    best = (day, hour, grid[day][hour])
+                }
+            }
+        }
+        return best.ms >= 0 ? (best.day, best.hour) : nil
+    }
+
+    private func gridRect() -> NSRect {
+        let top = headerHeight + 8
+        let height = max(56, bounds.height - top - axisBottomHeight)
+        let width = max(96, bounds.width - labelLeftWidth)
+        return NSRect(x: labelLeftWidth, y: top, width: width, height: height)
+    }
+
+    private func cellFrame(day: Int, hour: Int, in grid: NSRect) -> NSRect {
+        let gap: CGFloat = bounds.width < 360 ? 1.5 : 2.2
+        let cellW = max(2, (grid.width - gap * 23) / 24.0)
+        let cellH = max(4, (grid.height - gap * 6) / 7.0)
+        let x = grid.minX + CGFloat(hour) * (cellW + gap)
+        let y = grid.minY + CGFloat(day) * (cellH + gap)
+        return NSRect(x: x, y: y, width: cellW, height: cellH)
+    }
+
+    private func cellAt(point: NSPoint) -> (day: Int, hour: Int)? {
+        let grid = gridRect()
+        guard grid.contains(point) else { return nil }
+        let gap: CGFloat = bounds.width < 360 ? 1.5 : 2.2
+        let cellW = max(2, (grid.width - gap * 23) / 24.0)
+        let cellH = max(4, (grid.height - gap * 6) / 7.0)
+        let hour = Int((point.x - grid.minX) / (cellW + gap))
+        let day = Int((point.y - grid.minY) / (cellH + gap))
+        guard (0..<24).contains(hour), (0..<7).contains(day) else { return nil }
+        return (day, hour)
+    }
+
+    private func hourLabel(_ hour: Int) -> String {
+        let h = ((hour % 24) + 24) % 24
+        switch h {
+        case 0: return "12 AM"
+        case 12: return "12 PM"
+        case 1...11: return "\(h) AM"
+        default: return "\(h - 12) PM"
+        }
+    }
+
+    // MARK: - Interaction
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard case .available = availability else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let hit = cellAt(point: pt)
+        if hit?.day != hoveredCell?.day || hit?.hour != hoveredCell?.hour {
+            hoveredCell = hit
+            if let hit { focusedCell = hit }
+            updateAccessibilityValue()
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredCell != nil {
+            hoveredCell = nil
+            if !isKeyboardFocused { focusedCell = nil }
+            updateAccessibilityValue()
+            needsDisplay = true
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard case .available = availability else { super.keyDown(with: event); return }
+        let cur = focusedCell ?? peakCell() ?? (0, 0)
+        switch event.keyCode {
+        case 123: focusedCell = (cur.day, max(0, cur.hour - 1)) // Left
+        case 124: focusedCell = (cur.day, min(23, cur.hour + 1)) // Right
+        case 126: focusedCell = (max(0, cur.day - 1), cur.hour) // Up
+        case 125: focusedCell = (min(6, cur.day + 1), cur.hour) // Down
+        case 115: focusedCell = (cur.day, 0) // Home
+        case 119: focusedCell = (cur.day, 23) // End
+        case 53:
+            focusedCell = nil
+            hoveredCell = nil
+            window?.makeFirstResponder(nil)
+            needsDisplay = true
+            return
+        default:
+            super.keyDown(with: event)
+            return
+        }
+        announceFocusedCell()
+        needsDisplay = true
+    }
+
+    private func updateAccessibilityValue() {
+        guard case .available(let grid, _) = availability else {
+            switch availability {
+            case .missingArchive:
+                setAccessibilityValue("Schedule data unavailable in this snapshot.")
+            case .scopedUnavailable(let reason, _):
+                setAccessibilityValue(reason)
+            case .available:
+                break
+            }
+            return
+        }
+        if let cell = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil) {
+            let ms = grid[cell.day][cell.hour]
+            let duration = ms > 0 ? FormatSupport.formatDuration(milliseconds: ms) : "No listening"
+            setAccessibilityValue("\(fullWeekdayLabels[cell.day]), \(hourLabel(cell.hour)): \(duration)")
+        } else if let peak = peakCell() {
+            let ms = grid[peak.day][peak.hour]
+            setAccessibilityValue("Peak: \(fullWeekdayLabels[peak.day]) at \(hourLabel(peak.hour)), \(FormatSupport.formatDuration(milliseconds: ms))")
+        }
+    }
+
+    private func announceFocusedCell() {
+        updateAccessibilityValue()
+        guard case .available = availability, focusedCell != nil else { return }
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+
+    // MARK: - Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 100, bounds.height > 80 else { return }
+        drawHeader()
+        let grid = gridRect()
+
+        // Weekday labels
+        let dayAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 10.5, weight: .medium),
+            .foregroundColor: Theme.textSecondary
+        ]
+        for day in 0..<7 {
+            let sample = cellFrame(day: day, hour: 0, in: grid)
+            let label = weekdayLabels[day]
+            let size = (label as NSString).size(withAttributes: dayAttrs)
+            (label as NSString).draw(
+                at: NSPoint(x: 0, y: sample.midY - size.height * 0.5),
+                withAttributes: dayAttrs
+            )
+        }
+
+        // Sparse hour labels
+        let showEverySix = bounds.width < 340
+        let ticks = showEverySix ? [0, 6, 12, 18] : hourTickIndices
+        let hourAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 10, weight: .regular),
+            .foregroundColor: Theme.textSecondary
+        ]
+        for hour in ticks {
+            let cell = cellFrame(day: 6, hour: hour, in: grid)
+            let text = hourLabel(hour)
+            let size = (text as NSString).size(withAttributes: hourAttrs)
+            let x = max(grid.minX - 6, min(bounds.width - size.width, cell.midX - size.width * 0.5))
+            (text as NSString).draw(at: NSPoint(x: x, y: grid.maxY + 6), withAttributes: hourAttrs)
+        }
+
+        let active = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil)
+        let neutralBase = Theme.surfaceSubtle
+
+        switch availability {
+        case .available(let matrix, let maxMs):
+            var positiveValues: [Int64] = []
+            positiveValues.reserveCapacity(168)
+            for row in matrix {
+                for ms in row where ms > 0 {
+                    positiveValues.append(ms)
+                }
+            }
+            positiveValues.sort()
+
+            func percentile(_ sorted: [Int64], p: Double) -> Int64 {
+                guard !sorted.isEmpty else { return 0 }
+                let idx = Int((Double(sorted.count - 1) * p).rounded())
+                return sorted[max(0, min(sorted.count - 1, idx))]
+            }
+
+            // Use p5–p95 bounds for color mapping only so one outlier cell doesn't
+            // crush the rest of the schedule or jump to pastel pink. Tooltips and
+            // accessibility still report exact unclipped totals.
+            let usePercentiles = positiveValues.count >= 12
+            let pLow = usePercentiles ? percentile(positiveValues, p: 0.05) : (positiveValues.first ?? 0)
+            let pHigh = usePercentiles ? percentile(positiveValues, p: 0.95) : maxMs
+            let floorValue: Int64 = (pHigh > pLow) ? pLow : 0
+            let ceilingValue: Int64 = (pHigh > floorValue) ? pHigh : maxMs
+            let denom = max(1.0, Double(ceilingValue - floorValue))
+
+            let darkFloor = Theme.canvas.blended(withFraction: 0.72, of: neutralBase) ?? neutralBase
+            let lowTint = neutralBase.blended(withFraction: 0.42, of: Theme.raspberryBorder) ?? Theme.raspberryTint
+            let hotPeak = Theme.raspberry.blended(withFraction: 0.22, of: Theme.raspberrySoft) ?? Theme.raspberry
+            let rampStops: [(CGFloat, NSColor)] = [
+                (0.00, darkFloor),
+                (0.28, lowTint),
+                (0.58, Theme.raspberryBorder),
+                (0.86, Theme.raspberry),
+                (1.00, hotPeak)
+            ]
+
+            func rampColor(for t: CGFloat) -> NSColor {
+                let clamped = max(0, min(1, t))
+                for i in 0..<(rampStops.count - 1) {
+                    let a = rampStops[i]
+                    let b = rampStops[i + 1]
+                    if clamped >= a.0 && clamped <= b.0 {
+                        let span = max(0.0001, b.0 - a.0)
+                        let local = (clamped - a.0) / span
+                        return a.1.blended(withFraction: local, of: b.1) ?? b.1
+                    }
+                }
+                return rampStops[rampStops.count - 1].1
+            }
+
+            for day in 0..<7 {
+                for hour in 0..<24 {
+                    let rect = cellFrame(day: day, hour: hour, in: grid)
+                    let radius = min(3.0, min(rect.width, rect.height) * 0.26)
+                    let ms = matrix[day][hour]
+                    let color: NSColor
+                    if ms <= 0 {
+                        color = neutralBase.withAlphaComponent(0.22)
+                    } else if ceilingValue == floorValue {
+                        color = Theme.raspberry
+                    } else {
+                        let rel = max(0.0, min(1.0, Double(ms - floorValue) / denom))
+                        let t = CGFloat(pow(rel, 0.88))
+                        color = rampColor(for: t)
+                    }
+                    let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+                    color.setFill()
+                    path.fill()
+
+                    if let active, active.day == day && active.hour == hour {
+                        Theme.textPrimary.setStroke()
+                        path.lineWidth = 1.6
+                        path.stroke()
+                    }
+                }
+            }
+
+        case .missingArchive:
+            drawQuietLattice(in: grid, baseColor: neutralBase.withAlphaComponent(0.32))
+            drawOverlayMessage("Schedule data unavailable in this snapshot.", in: grid, offsetY: 0)
+
+        case .scopedUnavailable(let reason, let showAction):
+            drawQuietLattice(in: grid, baseColor: neutralBase.withAlphaComponent(0.28))
+            drawOverlayMessage(reason, in: grid, offsetY: showAction ? -14 : 0)
+        }
+    }
+
+    private func drawQuietLattice(in grid: NSRect, baseColor: NSColor) {
+        baseColor.setFill()
+        for day in 0..<7 {
+            for hour in 0..<24 {
+                let rect = cellFrame(day: day, hour: hour, in: grid)
+                let radius = min(2.8, min(rect.width, rect.height) * 0.25)
+                NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            }
+        }
+    }
+
+    private func drawOverlayMessage(_ message: String, in grid: NSRect, offsetY: CGFloat) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byWordWrapping
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 11.5, weight: .medium),
+            .foregroundColor: Theme.textSecondary,
+            .paragraphStyle: style
+        ]
+        let rect = NSRect(x: grid.minX + 12, y: grid.midY - 16 + offsetY, width: max(60, grid.width - 24), height: 34)
+        (message as NSString).draw(in: rect, withAttributes: attrs)
+    }
+
+    private func drawHeader() {
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 14.5, weight: .semibold),
+            .foregroundColor: Theme.textPrimary
+        ]
+        ("When you listen" as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: titleAttrs)
+
+        let subtitleAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 11.5, weight: .regular),
+            .foregroundColor: Theme.textTertiary
+        ]
+        (scopeSubtitle as NSString).draw(at: NSPoint(x: 0, y: 19), withAttributes: subtitleAttrs)
+
+        if case .available(let matrix, _) = availability,
+           let cell = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil) {
+            let ms = matrix[cell.day][cell.hour]
+            let duration = ms > 0 ? FormatSupport.formatDuration(milliseconds: ms) : "No listening"
+            let text = "\(weekdayLabels[cell.day]) · \(hourLabel(cell.hour)) · \(duration)"
+            let readoutAttrs: [NSAttributedString.Key: Any] = [
+                .font: FontSupport.monospacedDigit(size: 11.5, weight: .medium),
+                .foregroundColor: ms > 0 ? Theme.textPrimary : Theme.textTertiary
+            ]
+            let size = (text as NSString).size(withAttributes: readoutAttrs)
+            (text as NSString).draw(at: NSPoint(x: max(120, bounds.width - size.width), y: 2), withAttributes: readoutAttrs)
+        }
+    }
+}
+
+// MARK: - Aligned 56 / 44 Split Container (~215pt high, stacks on narrow windows)
+
+@MainActor
+final class HomeChartsPairView: NSView {
+    let activityChart = HomeActivityChartView(frame: .zero)
+    let heatmap = HomeHeatmapView(frame: .zero)
+    var topographyArchive: TopographyArchive?
+    private var trimLeadingSparse = true
+    private var lastSnapshot: DashboardSnapshot?
+    private var lastPeriod: ListeningPeriod?
+    private var lastSelectedDayISO: String?
+    private var lastDatabaseState: HomeDatabaseState?
+
+    private var wideConstraints: [NSLayoutConstraint] = []
+    private var stackedConstraints: [NSLayoutConstraint] = []
+    private var isStacked = false
+    static let stackThreshold: CGFloat = HomeLayout.chartsStackThreshold
+    static let chartHeight: CGFloat = HomeLayout.chartsHeight
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        activityChart.translatesAutoresizingMaskIntoConstraints = false
+        heatmap.translatesAutoresizingMaskIntoConstraints = false
+        activityChart.onToggleTrim = { [weak self] in
+            guard let self, let snapshot = self.lastSnapshot else { return }
+            self.trimLeadingSparse.toggle()
+            let series = HomeActivitySeriesBuilder.build(
+                snapshot: snapshot,
+                period: self.lastPeriod,
+                trimLeadingSparse: self.trimLeadingSparse,
+                dailyActivity: self.dailyActivityOverride()
+            )
+            self.activityChart.update(
+                series: series,
+                selectedArtist: snapshot.selectedArtist,
+                selectedKey: self.lastSelectedDayISO
+            )
+        }
+        addSubview(activityChart)
+        addSubview(heatmap)
+
+        wideConstraints = [
+            activityChart.leadingAnchor.constraint(equalTo: leadingAnchor),
+            activityChart.topAnchor.constraint(equalTo: topAnchor),
+            activityChart.bottomAnchor.constraint(equalTo: bottomAnchor),
+            activityChart.heightAnchor.constraint(equalToConstant: Self.chartHeight),
+
+            heatmap.leadingAnchor.constraint(equalTo: activityChart.trailingAnchor, constant: HomeLayout.chartsGutter),
+            heatmap.trailingAnchor.constraint(equalTo: trailingAnchor),
+            heatmap.topAnchor.constraint(equalTo: topAnchor),
+            heatmap.bottomAnchor.constraint(equalTo: bottomAnchor),
+            heatmap.heightAnchor.constraint(equalToConstant: Self.chartHeight),
+
+            // 56 / 44 split of inner width (excluding 24pt gutter).
+            activityChart.widthAnchor.constraint(equalTo: heatmap.widthAnchor, multiplier: 56.0 / 44.0)
+        ]
+
+        stackedConstraints = [
+            activityChart.leadingAnchor.constraint(equalTo: leadingAnchor),
+            activityChart.trailingAnchor.constraint(equalTo: trailingAnchor),
+            activityChart.topAnchor.constraint(equalTo: topAnchor),
+            activityChart.heightAnchor.constraint(equalToConstant: 196),
+
+            heatmap.leadingAnchor.constraint(equalTo: leadingAnchor),
+            heatmap.trailingAnchor.constraint(equalTo: trailingAnchor),
+            heatmap.topAnchor.constraint(equalTo: activityChart.bottomAnchor, constant: 20),
+            heatmap.bottomAnchor.constraint(equalTo: bottomAnchor),
+            heatmap.heightAnchor.constraint(equalToConstant: 196)
+        ]
+
+        NSLayoutConstraint.activate(wideConstraints)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 0 else { return }
+        let shouldStack = bounds.width < Self.stackThreshold
+        if shouldStack != isStacked {
+            isStacked = shouldStack
+            NSLayoutConstraint.deactivate(shouldStack ? wideConstraints : stackedConstraints)
+            NSLayoutConstraint.activate(shouldStack ? stackedConstraints : wideConstraints)
+            superview?.needsLayout = true
+        }
+    }
+
+    private func dailyActivityOverride() -> [ListeningDayActivity]? {
+        guard let database = lastDatabaseState,
+              database.current.activityCoverage != .none,
+              database.current.dailyActivity.count == (lastSnapshot?.dayCount ?? -1) else {
+            return nil
+        }
+        return database.current.dailyActivity
+    }
+
+    func update(
+        snapshot: DashboardSnapshot,
+        period: ListeningPeriod?,
+        selectedDayISO: String?,
+        database: HomeDatabaseState? = nil
+    ) {
+        lastSnapshot = snapshot
+        lastPeriod = period
+        lastSelectedDayISO = selectedDayISO
+        lastDatabaseState = database
+        let series = HomeActivitySeriesBuilder.build(
+            snapshot: snapshot,
+            period: period,
+            trimLeadingSparse: trimLeadingSparse,
+            dailyActivity: dailyActivityOverride()
+        )
+        activityChart.update(series: series, selectedArtist: snapshot.selectedArtist, selectedKey: selectedDayISO)
+        heatmap.update(snapshot: snapshot, period: period, archive: topographyArchive, database: database)
+    }
+
+    func applyDatabase(_ state: HomeDatabaseState?) {
+        guard lastDatabaseState != state else { return }
+        lastDatabaseState = state
+        guard let snapshot = lastSnapshot else { return }
+        let series = HomeActivitySeriesBuilder.build(
+            snapshot: snapshot,
+            period: lastPeriod,
+            trimLeadingSparse: trimLeadingSparse,
+            dailyActivity: dailyActivityOverride()
+        )
+        activityChart.update(
+            series: series,
+            selectedArtist: snapshot.selectedArtist,
+            selectedKey: lastSelectedDayISO
+        )
+        heatmap.update(
+            snapshot: snapshot,
+            period: lastPeriod,
+            archive: topographyArchive,
+            database: state
+        )
+    }
+
+    func refreshAppearance() {
+        activityChart.refreshAppearance()
+        heatmap.refreshAppearance()
+    }
+}

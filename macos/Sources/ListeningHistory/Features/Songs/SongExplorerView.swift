@@ -769,7 +769,9 @@ final class SongExplorerView: InsightSurfaceView, NSSearchFieldDelegate, NSTable
         refreshAppearance()
         outliersMenu.controlSize = .small
         outliersMenu.setAccessibilityLabel("Song highlights")
-        outliersMenu.widthAnchor.constraint(equalToConstant: 130).isActive = true
+        let outliersWidth = outliersMenu.widthAnchor.constraint(equalToConstant: 130)
+        outliersWidth.priority = .init(999)
+        outliersWidth.isActive = true
         let headerRow = NSStackView(views: bodyView.browser ? [] : [countLabel, sourceLabel, NSView(), outliersMenu])
         headerRow.alignment = .centerY
         headerRow.spacing = 12

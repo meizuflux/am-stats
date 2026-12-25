@@ -1,6 +1,6 @@
 import AppKit
 import Charts
-import Metal
+@preconcurrency import Metal
 import SwiftUI
 
 // MARK: - Archive (analysis/topography.py, schemaVersion 1)
@@ -8,6 +8,34 @@ import SwiftUI
 struct TopographyYearSlice: Codable, Sendable, Equatable {
     let monthHour: [[Int64]]
     let totalMs: Int64
+    let weekdayHour: [[Int64]]?
+    let monthWeekdayHour: [[[Int64]]]?
+
+    init(
+        monthHour: [[Int64]],
+        totalMs: Int64,
+        weekdayHour: [[Int64]]? = nil,
+        monthWeekdayHour: [[[Int64]]]? = nil
+    ) {
+        self.monthHour = monthHour
+        self.totalMs = totalMs
+        self.weekdayHour = weekdayHour
+        self.monthWeekdayHour = monthWeekdayHour
+    }
+
+    var usableWeekdayHour: [[Int64]]? {
+        guard let weekdayHour, weekdayHour.count == 7,
+              weekdayHour.allSatisfy({ $0.count == 24 }) else { return nil }
+        return weekdayHour
+    }
+
+    var usableMonthWeekdayHour: [[[Int64]]]? {
+        guard let monthWeekdayHour, monthWeekdayHour.count == 12,
+              monthWeekdayHour.allSatisfy({ month in
+                  month.count == 7 && month.allSatisfy { $0.count == 24 }
+              }) else { return nil }
+        return monthWeekdayHour
+    }
 }
 
 struct TopographyStreaks: Codable, Sendable, Equatable {
@@ -67,6 +95,24 @@ struct TopographyArchive: Codable, Sendable, Equatable {
             }
     }
 
+    func weekdayHourGrid(for period: ListeningPeriod) -> [[Int64]]? {
+        let start = CivilDate.fromDayNumber(period.days.lowerBound)
+        let end = CivilDate.fromDayNumber(period.days.upperBound)
+        guard let through = throughDate.flatMap(CivilDate.parseISO),
+              through.dayNumber >= period.days.upperBound else { return nil }
+        switch period.kind {
+        case .year:
+            guard start.year == period.startYear, end.year == period.startYear else { return nil }
+            return byYear[String(period.startYear)]?.usableWeekdayHour
+        case .month:
+            guard start.year == period.startYear, start.month == period.startMonth,
+                  end.year == period.startYear, end.month == period.startMonth else { return nil }
+            return byYear[String(period.startYear)]?.usableMonthWeekdayHour?[period.startMonth - 1]
+        case .era:
+            return nil
+        }
+    }
+
     static func decode(_ data: Data) -> TopographyArchive? {
         guard let archive = try? JSONDecoder().decode(TopographyArchive.self, from: data),
               archive.schemaVersion == 1,
@@ -103,7 +149,7 @@ struct TopographyArchive: Codable, Sendable, Equatable {
 // MARK: - Shared style & drawing helpers
 
 private enum TopographyStyle {
-    static let surface = Theme.surface, surfaceSubtle = Theme.surfaceSubtle, track = NSColor(hex: 0x262630)
+    static let surface = Theme.surface, surfaceSubtle = Theme.surfaceSubtle, track = Theme.surfaceSubtle
     static let border = Theme.borderSubtle, borderStrong = Theme.border, hairline = Theme.hairline
     static let ink = Theme.textPrimary, secondary = Theme.textSecondary, tertiary = Theme.textTertiary
     static let iris = Theme.raspberry, irisSoft = Theme.raspberrySoft, irisDeep = Theme.raspberryDeep
@@ -111,13 +157,13 @@ private enum TopographyStyle {
     static let amber = NSColor(hex: 0xF0B37A), amberDeep = NSColor(hex: 0xD9AE5C), amberTint = NSColor(hex: 0x3A2C1E)
 
     static let rampStops: [(CGFloat, NSColor)] = [
-        (0.00, NSColor(hex: 0x1B1830)), (0.28, NSColor(hex: 0x342A72)), (0.55, NSColor(hex: 0x6C52E8)),
-        (0.78, NSColor(hex: 0x9A8BF7)), (1.00, NSColor(hex: 0xF0B37A))
+        (0.00, NSColor(hex: 0x2A141A)), (0.28, NSColor(hex: 0x451B28)), (0.55, NSColor(hex: 0xFA3857)),
+        (0.78, NSColor(hex: 0xFF899C)), (1.00, NSColor(hex: 0xF0B37A))
     ]
 
     static let environmentPalette: [NSColor] = [
-        NSColor(hex: 0x8B7BF5), NSColor(hex: 0x6C8FE8), NSColor(hex: 0x4FB3AE), NSColor(hex: 0xE08A70),
-        NSColor(hex: 0xB27BC8), NSColor(hex: 0xD9AE5C), NSColor(hex: 0x62B37F)
+        NSColor(hex: 0x96A86B), NSColor(hex: 0x6C8FE8), NSColor(hex: 0x4FB3AE), NSColor(hex: 0xE08A70),
+        NSColor(hex: 0x7F9DB0), NSColor(hex: 0xD9AE5C), NSColor(hex: 0x62B37F)
     ]
 
     static func ramp(_ t: CGFloat, alpha: CGFloat = 1) -> NSColor {

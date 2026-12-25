@@ -417,10 +417,11 @@ final class YearCalendarGridView: NSView {
                 Self.color(forIntensity: intensity, inRange: true).setFill()
                 path.fill()
             } else {
-                NSColor.white.withAlphaComponent(0.06).setStroke()
+                NSColor.white.withAlphaComponent(0.11).setStroke()
                 let dashed = NSBezierPath(roundedRect: cell.rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
                 dashed.lineWidth = 0.75
-                dashed.setLineDash([2, 2], count: 2, phase: 0)
+                let pattern: [CGFloat] = [2, 2]
+                dashed.setLineDash(pattern, count: pattern.count, phase: 0)
                 dashed.stroke()
             }
 

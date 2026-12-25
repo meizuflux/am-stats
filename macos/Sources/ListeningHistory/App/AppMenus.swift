@@ -87,16 +87,26 @@ struct SectionMenuSpec {
     let section: HistorySection
     let keyEquivalent: String
 
-    static let all: [SectionMenuSpec] = [
-        SectionMenuSpec(section: .overview, keyEquivalent: "1"),
-        SectionMenuSpec(section: .years, keyEquivalent: "2"),
-        SectionMenuSpec(section: .eras, keyEquivalent: "3"),
-        SectionMenuSpec(section: .insights, keyEquivalent: "4"),
-        SectionMenuSpec(section: .replay, keyEquivalent: "5"),
-        SectionMenuSpec(section: .statistics, keyEquivalent: "6"),
-        SectionMenuSpec(section: .songs, keyEquivalent: "7"),
-        SectionMenuSpec(section: .discovery, keyEquivalent: "8"),
-        SectionMenuSpec(section: .library, keyEquivalent: "9")
+    static let shortcutBySection: [HistorySection: String] = [
+        .overview: "1",
+        .years: "2",
+        .eras: "3",
+        .insights: "4",
+        .replay: "5",
+        .statistics: "6",
+        .songs: "7",
+        .discovery: "8",
+        .library: "9"
+    ]
+
+    /// Single ordered list matching the sidebar destinations.
+    static let all: [SectionMenuSpec] = HistorySection.sidebarOrder.map {
+        SectionMenuSpec(section: $0, keyEquivalent: shortcutBySection[$0] ?? "")
+    }
+
+    /// Deep destinations kept reachable via Go menu and existing shortcuts.
+    static let secondary: [SectionMenuSpec] = [
+        SectionMenuSpec(section: .statistics, keyEquivalent: shortcutBySection[.statistics] ?? "")
     ]
 }
 
@@ -208,6 +218,16 @@ enum MainMenuBuilder {
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(makeItem("Toggle Sidebar", action: #selector(AppDelegate.toggleSidebar), key: "\\", target: target))
         viewMenu.addItem(.separator())
+        viewMenu.addItem(makeItem("Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), key: "f", modifiers: controlCommand))
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+
+        // Go menu (shares the exact ordered destination list with the sidebar)
+        let goMenuItem = NSMenuItem(title: "Go", action: nil, keyEquivalent: "")
+        let goMenu = NSMenu(title: "Go")
+        goMenu.addItem(makeItem("Back", action: #selector(AppDelegate.navigateBack(_:)), key: "[", target: target))
+        goMenu.addItem(makeItem("Forward", action: #selector(AppDelegate.navigateForward(_:)), key: "]", target: target))
+        goMenu.addItem(.separator())
         for spec in SectionMenuSpec.all {
             let item = makeItem(
                 spec.section.title,
@@ -217,12 +237,22 @@ enum MainMenuBuilder {
                 target: target
             )
             item.tag = spec.section.rawValue
-            viewMenu.addItem(item)
+            goMenu.addItem(item)
         }
-        viewMenu.addItem(.separator())
-        viewMenu.addItem(makeItem("Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), key: "f", modifiers: controlCommand))
-        viewMenuItem.submenu = viewMenu
-        mainMenu.addItem(viewMenuItem)
+        goMenu.addItem(.separator())
+        for spec in SectionMenuSpec.secondary {
+            let item = makeItem(
+                spec.section.title,
+                action: #selector(AppDelegate.navigateToSection(_:)),
+                key: spec.keyEquivalent,
+                modifiers: shiftCommand,
+                target: target
+            )
+            item.tag = spec.section.rawValue
+            goMenu.addItem(item)
+        }
+        goMenuItem.submenu = goMenu
+        mainMenu.addItem(goMenuItem)
 
         // Window menu
         let windowMenuItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")

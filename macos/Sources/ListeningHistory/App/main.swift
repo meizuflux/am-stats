@@ -168,6 +168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         windowController?.close()
         let controller = DashboardWindowController(store: store, afterImport: afterImport)
         controller.resetMenuItem = resetMenuItem
+        controller.onShowSettings = { [weak self] in
+            self?.showSettings(nil)
+        }
         windowController = controller
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
@@ -561,6 +564,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             return button.isEnabled
         }
+        if menuItem.action == #selector(navigateBack(_:)) {
+            return windowController?.navigation.backButton.isEnabled ?? false
+        }
+        if menuItem.action == #selector(navigateForward(_:)) {
+            return windowController?.navigation.forwardButton.isEnabled ?? false
+        }
         if menuItem.action == #selector(resetView) {
             return windowController?.isResetAvailable ?? false
         }
@@ -619,13 +628,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         controller.navigation.select(section)
     }
 
+    @objc func navigateBack(_ sender: Any?) {
+        _ = (windowController?.window as? DashboardWindow)?.onNavigateBack?()
+    }
+
+    @objc func navigateForward(_ sender: Any?) {
+        _ = (windowController?.window as? DashboardWindow)?.onNavigateForward?()
+    }
+
     @objc func showSettings(_ sender: Any?) {
         guard let store = windowController?.store else { return }
+        if let existing = settingsWindowController, existing.store !== store {
+            existing.close()
+            settingsWindowController = nil
+        }
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(store: store, settings: .shared)
         }
+        if let window = settingsWindowController?.window, window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
         settingsWindowController?.showWindow(nil)
         settingsWindowController?.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc func select7Days() { windowController?.setRange(.days7) }

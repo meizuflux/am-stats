@@ -18,7 +18,9 @@ Helium's existing uncommitted `MusicDetailIndex` normalization work).
 - Host: macOS arm64 (Apple Silicon), Xcode Swift 6 toolchain, DEBUG Swift test
   build (`swift test --package-path macos --filter ...`).
 - Swift data-layer harness: `macos/Tests/ListeningHistoryTests/DataPerformanceBenchmarkTests.swift`
-  (opt-in with `AM_STATS_DATA_PERF=1`; skipped in the normal suite). Synthetic
+  (compiled only with `-Xswiftc -DAM_STATS_BENCHMARKS`, matching `PerformanceBenchmarkTests`,
+  and skipped unless `AM_STATS_DATA_PERF=1`; excluded from the normal Swift
+  suite). Synthetic
   fixture: 1500 days, 135,000 dashboard rows, 320 artists, 24 genres,
   8,000 songs x 8 months, 600 albums, 1500 days x 8 day-detail rows. File sizes:
   `dashboard.json=11169KB`, `songs.json=4538KB`, `days.json=1505KB`.

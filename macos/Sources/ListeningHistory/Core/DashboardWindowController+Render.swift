@@ -23,9 +23,9 @@ extension DashboardWindowController {
     func render(_ s: DashboardSnapshot) {
         navigation.update(s)
         let calendarScope = store.period?.kind == .year || (store.period == nil && s.range == .allTime)
-        dateMenu.isHidden = currentSection != .overview || homeYear == nil || (store.period != nil && !calendarScope)
+        dateMenu.isHidden = currentSection != .overview || homeYear == nil
         if !dateMenu.isHidden {
-            let title = calendarScope ? (store.period?.title ?? "All Time") : "Years"
+            let title = calendarScope ? (store.period?.title ?? "All Time") : (store.period?.title ?? "Years")
             dateMenu.item(at: 0)?.title = title
             dateMenu.setAccessibilityValue(title)
             for item in dateMenu.itemArray.dropFirst() where !item.isSeparatorItem {
@@ -33,6 +33,16 @@ extension DashboardWindowController {
             }
         }
         rangeControl.isHidden = store.period != nil || (calendarScope && !dateMenu.isHidden)
+
+        let topDateTitle: String
+        if let period = store.period {
+            topDateTitle = period.title
+        } else if s.range == .allTime {
+            topDateTitle = "All Time"
+        } else {
+            topDateTitle = s.dateSpanLabel
+        }
+        unifiedTopBar?.updateDate(title: topDateTitle, activeTag: store.period?.startYear ?? s.range.rawValue)
 
         // Utility strip context
         let spanText: String
@@ -63,7 +73,8 @@ extension DashboardWindowController {
         if let artist = s.selectedArtist {
             subtitleTail.isHidden = true
             filterChip.setArtist(artist)
-            filterChip.isHidden = false
+            let compactBar = utilityBar.bounds.width > 0 && utilityBar.bounds.width < 660
+            filterChip.isHidden = compactBar && !navigation.artist.isHidden
         } else {
             subtitleTail.isHidden = subtitleTail.stringValue.isEmpty || currentSection == .overview
             filterChip.isHidden = true
@@ -190,33 +201,35 @@ extension DashboardWindowController {
         updateResetControlState()
 
         // Only calendar periods can be ranked from the monthly song archive.
-        let scope: HomeSongScope?
-        if s.selectedArtist == nil && s.range == .allTime && !s.selectedArtistIsUnknown {
-            if let period = store.period {
-                switch period.kind {
-                case .year: scope = .year(period.startYear)
-                case .month: scope = .month(period.startYear, period.startMonth)
-                case .era: scope = nil
-                }
-            } else {
-                scope = .all
-            }
-        } else {
-            scope = nil
-        }
-        homeRhythm.update(s, period: store.period)
-        let databaseStart = CivilDate.fromDayNumber(s.windowStartDayNumber).isoString
-        let databaseEnd = CivilDate.fromDayNumber(s.endDayNumber).isoString
-        homeDatabase.configure(
+        let isHome = currentSection == .overview
+        let effectivePeriod = effectiveHomePeriod(for: s)
+        let scope = currentHomeSongScope(for: s, effectivePeriod: effectivePeriod)
+        let databaseState = homeDatabaseCoordinator.resolve(
             sourcePath: store.sourcePath,
-            query: ListeningQuery(
-                startDate: databaseStart,
-                endDate: databaseEnd,
-                artist: s.selectedArtistIsUnknown ? nil : s.selectedArtist
-            )
+            store: store,
+            snapshot: s,
+            effectivePeriod: effectivePeriod
+        ) { [weak self] state in
+            self?.applyHomeDatabaseState(state)
+        }
+        applyHomeOrCalendarChrome()
+        updateHomeResponsiveSpacing()
+        updateHomeMetrics(for: s, scope: scope, database: databaseState)
+        homeChartsPair.update(
+            snapshot: s,
+            period: effectivePeriod,
+            selectedDayISO: selectedDayISO,
+            database: databaseState
         )
-        homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers)
-        breakdownSection.isHidden = scope != nil && !homeRankings.showsBreakdown
+        if isHome {
+            homeRhythm.isHidden = true
+        } else {
+            homeRhythm.update(s, period: store.period)
+        }
+        homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers, alwaysShow: isHome)
+        homeRankings.applyDatabase(databaseState)
+        breakdownSection.isHidden = false
+        topographySection.isHidden = isHome || !hasTopographyData
 
         // Ranked Artists
         let artistsSubtitle: String
@@ -303,9 +316,10 @@ extension DashboardWindowController {
             genreSubtitle = "Share of recorded time"
         }
         if genreSubtitleLabel.stringValue != genreSubtitle { genreSubtitleLabel.stringValue = genreSubtitle }
-        donutChartView.update(genres: s.genreBreakdown, totalMilliseconds: s.totalMilliseconds)
+        let displayedGenres = HomeMetricsBuilder.normalizedGenreBreakdown(s.genreBreakdown, totalMilliseconds: s.totalMilliseconds)
+        donutChartView.update(genres: displayedGenres, totalMilliseconds: s.totalMilliseconds)
 
-        while genreRowViews.count < s.genreBreakdown.count {
+        while genreRowViews.count < displayedGenres.count {
             let row = GenreRowView()
             row.onHoverChanged = { [weak self] key in
                 self?.donutChartView.setHoveredGenre(key, notify: false)
@@ -315,8 +329,8 @@ extension DashboardWindowController {
         }
         let hoveredKey = donutChartView.hoveredGenreKey
         for (i, row) in genreRowViews.enumerated() {
-            if i < s.genreBreakdown.count {
-                let genre = s.genreBreakdown[i]
+            if i < displayedGenres.count {
+                let genre = displayedGenres[i]
                 row.isHidden = false
                 row.configure(genre: genre)
                 row.setHighlighted(hoveredKey != nil && row.genreKey == hoveredKey)
@@ -325,7 +339,7 @@ extension DashboardWindowController {
             }
         }
 
-        if let artist = s.selectedArtist, let primary = s.genreBreakdown.first, !primary.isOther {
+        if let artist = s.selectedArtist, let primary = displayedGenres.first, !primary.isOther {
             let subject = s.selectedArtistIsUnknown ? "Unassigned time" : artist
             let genreNote = "\(subject) accounts for \(FormatSupport.formatPercent(primary.shareOfWindowGenre)) of \(primary.name) time (\(FormatSupport.formatMinutes(milliseconds: primary.milliseconds)) of \(FormatSupport.formatMinutes(milliseconds: primary.windowMilliseconds))) in this window."
             if genreNoteLabel.stringValue != genreNote { genreNoteLabel.stringValue = genreNote }
@@ -444,6 +458,146 @@ extension DashboardWindowController {
             return
         }
         presentDayDetail(wasHidden: wasHidden)
+    }
+
+    func effectiveHomePeriod(for s: DashboardSnapshot) -> ListeningPeriod? {
+        if let period = store.period { return period }
+        guard s.range != .allTime else { return nil }
+        let start = CivilDate.fromDayNumber(s.windowStartDayNumber)
+        let end = CivilDate.fromDayNumber(s.endDayNumber)
+        let tomorrow = CivilDate.fromDayNumber(s.endDayNumber + 1)
+        let endsAtCutoff = s.endDayNumber == store.endDayNumber
+        if start.year == end.year && start.month == end.month && start.day == 1
+            && (endsAtCutoff || tomorrow.day == 1) {
+            return ListeningPeriod.month(year: start.year, month: start.month, in: store)
+        }
+        if start.year == end.year && start.month == 1 && start.day == 1
+            && (endsAtCutoff || (end.month == 12 && end.day == 31)) {
+            return ListeningPeriod.year(start.year, in: store)
+        }
+        return nil
+    }
+
+    func currentHomeSongScope(for s: DashboardSnapshot, effectivePeriod: ListeningPeriod? = nil) -> HomeSongScope? {
+        guard s.selectedArtist == nil && !s.selectedArtistIsUnknown else {
+            return nil
+        }
+        if let period = effectivePeriod ?? effectiveHomePeriod(for: s) {
+            switch period.kind {
+            case .year: return .year(period.startYear)
+            case .month: return .month(period.startYear, period.startMonth)
+            case .era: return nil
+            }
+        }
+        guard s.range == .allTime else { return nil }
+        return .all
+    }
+
+    func applyHomeOrCalendarChrome() {
+        let isHome = currentSection == .overview
+        let isDashboard = currentSection == .overview || currentSection == .years
+        utilityBar.isHidden = !isDashboard || isHome
+        utilityBarHeightConstraint?.constant = isHome ? 0 : 48
+        for view in homeOnlyViews { view.isHidden = !isHome }
+        for view in calendarOnlyViews { view.isHidden = isHome }
+        if isHome {
+            breakdownSplitView?.genresOnly = true
+            genreContentView?.prefersWideLayout = true
+            homeRankings.isHidden = false
+            breakdownSection.isHidden = false
+            topographySection.isHidden = true
+        } else {
+            genreContentView?.prefersWideLayout = false
+            breakdownSplitView?.genresOnly = false
+            homeRankings.isHidden = true
+            breakdownSection.isHidden = false
+            topographySection.isHidden = !hasTopographyData
+        }
+    }
+
+    func updateHomeResponsiveSpacing() {
+        guard let stack = mainStackRef else { return }
+        let isHome = currentSection == .overview
+        guard isHome else {
+            mainStackTopConstraint?.constant = 18
+            mainStackBottomConstraint?.constant = -34
+            stack.spacing = 20
+            return
+        }
+        let availableHeight = detailContainer.bounds.height
+        let availableWidth = detailContainer.bounds.width
+        let tight = (availableHeight > 0 && availableHeight < 740) || (availableWidth > 0 && availableWidth < 860)
+        mainStackTopConstraint?.constant = tight ? 10 : 14
+        mainStackBottomConstraint?.constant = tight ? -14 : -16
+        let gap: CGFloat = tight ? 12 : 18
+        stack.spacing = gap
+        stack.setCustomSpacing(gap, after: homeMetricsRow)
+        stack.setCustomSpacing(gap, after: homeChartsPair)
+        stack.setCustomSpacing(tight ? 10 : 14, after: homeRankings)
+    }
+
+    func openCalendar(for bucket: HomeActivityBucket) {
+        guard let start = CivilDate.parseISO(bucket.isoStart) else { return }
+        let granularity = homeChartsPair.activityChart.series.granularity
+        navigation.select(.years, preferredYear: start.year)
+        switch granularity {
+        case .year:
+            drillIntoYear(start.year)
+        case .month, .week:
+            drillIntoMonth(year: start.year, month: start.month)
+        case .day:
+            drillIntoMonth(year: start.year, month: start.month, selectDayISO: bucket.isoStart)
+        }
+    }
+
+    func currentHomeDatabaseState(for s: DashboardSnapshot) -> HomeDatabaseState? {
+        guard let state = homeDatabaseCoordinator.state else { return nil }
+        let period = effectiveHomePeriod(for: s)
+        guard let request = HomeDatabaseRequest.make(
+            store: store,
+            snapshot: s,
+            effectivePeriod: period,
+            sourcePath: store.sourcePath
+        ), request == state.request else { return nil }
+        return state
+    }
+
+    func applyHomeDatabaseState(_ state: HomeDatabaseState?) {
+        let s = store.snapshot
+        let period = effectiveHomePeriod(for: s)
+        let scope = currentHomeSongScope(for: s, effectivePeriod: period)
+        var matched: HomeDatabaseState?
+        if let state,
+           let request = HomeDatabaseRequest.make(
+               store: store,
+               snapshot: s,
+               effectivePeriod: period,
+               sourcePath: store.sourcePath
+           ),
+           request == state.request {
+            matched = state
+        }
+        updateHomeMetrics(for: s, scope: scope, database: matched)
+        homeChartsPair.applyDatabase(matched)
+        homeRankings.applyDatabase(matched)
+    }
+
+    func updateHomeMetrics(
+        for s: DashboardSnapshot,
+        scope: HomeSongScope?,
+        database: HomeDatabaseState? = nil
+    ) {
+        let activeDatabase = database ?? currentHomeDatabaseState(for: s)
+        let data = HomeMetricsBuilder.build(
+            store: store,
+            snapshot: s,
+            effectivePeriod: effectiveHomePeriod(for: s),
+            scope: scope,
+            statsArchive: homeStatsArchive,
+            songsArchive: homeSongsArchive,
+            database: activeDatabase
+        )
+        homeMetricsRow.update(data: data)
     }
 
     func presentDayDetail(wasHidden: Bool) {

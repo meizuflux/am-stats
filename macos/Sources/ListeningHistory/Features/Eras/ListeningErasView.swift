@@ -153,10 +153,15 @@ private struct EraReadout: View {
         VStack(alignment: .leading, spacing: 0) {
             if let onTap {
                 Button(action: onTap) {
-                    Text(value)
-                        .eraText(EraType.figures(19, .semibold), isHovered ? InsightPalette.violetDeep : EraPalette.paper)
-                        .underline(isHovered)
-                        .lineLimit(1).truncationMode(.tail)
+                    HStack(spacing: 5) {
+                        Text(value)
+                            .eraText(EraType.figures(19, .semibold), isHovered ? InsightPalette.violetDeep : EraPalette.paper)
+                            .underline(isHovered)
+                            .lineLimit(1).truncationMode(.tail)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color(era: isHovered ? InsightPalette.violetDeep : EraPalette.ashDim))
+                    }
                 }
                 .buttonStyle(.plain)
                 .onHover { isHovered = $0 }
@@ -739,7 +744,7 @@ final class ListeningErasView: NSView {
             document.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
             document.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 26),
+            contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 18),
             contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -34),
             contentStack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
             contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: 28),
