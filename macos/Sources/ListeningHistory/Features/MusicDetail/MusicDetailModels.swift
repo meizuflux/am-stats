@@ -1,0 +1,266 @@
+import Foundation
+
+// MARK: - Identity normalization
+
+/// Shared display/identity helpers for detail pages. Identity matching folds
+/// case, diacritics and width and collapses whitespace, but display strings are
+/// preserved exactly as recorded (trimmed). Missing labels never become links.
+enum MusicIdentity {
+    static func display(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func normalized(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let folded = FormatSupport.fold(trimmed.precomposedStringWithCanonicalMapping)
+        let collapsed = folded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return collapsed.isEmpty ? nil : collapsed
+    }
+}
+
+// MARK: - Source and coverage models
+
+enum MusicSourceStatus: Equatable, Sendable {
+    case available
+    case missing
+    case invalid
+
+    var isAvailable: Bool { self == .available }
+
+    var coverageWord: String {
+        switch self {
+        case .available: return "available"
+        case .missing: return "missing"
+        case .invalid: return "invalid"
+        }
+    }
+
+    func description(for file: String) -> String {
+        switch self {
+        case .available:
+            return "\(file) is available."
+        case .missing:
+            return "\(file) is missing beside dashboard.json."
+        case .invalid:
+            return "\(file) could not be read as a valid schema version 1 file."
+        }
+    }
+}
+
+enum MusicCoverageState: String, Equatable, Sendable {
+    case complete
+    case partial
+    case unavailable
+}
+
+/// Optional day-detail counters are honest: a missing counter is unknown, never
+/// zero. `value` is the sum over matched rows only, and `state` says whether
+/// every contributing row was covered.
+struct MusicCounterCoverage: Equatable, Sendable {
+    let value: Int?
+    let matchedRows: Int
+    let totalRows: Int
+
+    var state: MusicCoverageState {
+        guard totalRows > 0, matchedRows > 0 else { return .unavailable }
+        return matchedRows == totalRows ? .complete : .partial
+    }
+
+    var isComplete: Bool { state == .complete }
+}
+
+enum MusicMissingReason: Equatable, Sendable {
+    case notFound
+    case sourcesUnavailable
+    case invalidReference
+    case ambiguous
+}
+
+// MARK: - Page models
+
+struct MusicGenreCredit: Equatable, Sendable {
+    let name: String
+    let milliseconds: Int64
+    let share: Double
+}
+
+struct MusicArtistPlayActivity: Equatable, Sendable {
+    let creditedMilliseconds: Int64
+    let activeDayCount: Int
+    let firstDayISO: String?
+    let lastDayISO: String?
+    let topGenres: [MusicGenreCredit]
+    let hasUnknownGenreTime: Bool
+}
+
+struct MusicSongLink: Equatable, Sendable {
+    let id: String
+    let title: String
+    let artist: String?
+    let totalPlays: Int
+    let totalSkips: Int
+    let totalMilliseconds: Int64
+    let route: MusicRoute
+}
+
+struct MusicAlbumLink: Equatable, Sendable {
+    let title: String
+    let artist: String?
+    let observedMilliseconds: Int64
+    let observedDayCount: Int
+    let trackCount: Int
+    let route: MusicRoute
+    let representativeSongID: String?
+    let representativeSongTitle: String?
+
+    init(
+        title: String,
+        artist: String?,
+        observedMilliseconds: Int64,
+        observedDayCount: Int,
+        trackCount: Int,
+        route: MusicRoute,
+        representativeSongID: String? = nil,
+        representativeSongTitle: String? = nil
+    ) {
+        self.title = title
+        self.artist = artist
+        self.observedMilliseconds = observedMilliseconds
+        self.observedDayCount = observedDayCount
+        self.trackCount = trackCount
+        self.route = route
+        self.representativeSongID = representativeSongID
+        self.representativeSongTitle = representativeSongTitle
+    }
+}
+
+enum MusicTrackSongResolution: Equatable, Sendable {
+    case resolved(id: String, title: String, artist: String?, route: MusicRoute)
+    case ambiguous(route: MusicRoute, candidateCount: Int)
+    case notInSongs
+    case songsUnavailable(MusicSourceStatus)
+}
+
+struct MusicAlbumTrack: Equatable, Sendable {
+    let title: String
+    let observedMilliseconds: Int64
+    let observedDayCount: Int
+    let firstObservedDate: String
+    let lastObservedDate: String
+    let plays: MusicCounterCoverage
+    let skips: MusicCounterCoverage
+    let songResolution: MusicTrackSongResolution
+}
+
+struct MusicArtistPage: Equatable, Sendable {
+    let name: String
+    let route: MusicRoute
+    let playActivity: MusicArtistPlayActivity?
+    let songs: [MusicSongLink]
+    let albums: [MusicAlbumLink]
+    let dashboardStatus: MusicSourceStatus
+    let songsStatus: MusicSourceStatus
+    let daysStatus: MusicSourceStatus
+    let notes: [String]
+}
+
+struct MusicAlbumPage: Equatable, Sendable {
+    let title: String
+    let artist: String?
+    let artistRoute: MusicRoute?
+    let observedMilliseconds: Int64
+    let observedDayCount: Int
+    let firstObservedDate: String
+    let lastObservedDate: String
+    let rowCount: Int
+    let untitledRowCount: Int
+    let plays: MusicCounterCoverage
+    let skips: MusicCounterCoverage
+    let tracks: [MusicAlbumTrack]
+    let route: MusicRoute
+    let songsStatus: MusicSourceStatus
+    let daysStatus: MusicSourceStatus
+    let notes: [String]
+}
+
+struct MusicObservedSong: Equatable, Sendable {
+    let observedMilliseconds: Int64
+    let observedDayCount: Int
+    let firstObservationDate: String?
+    let lastObservationDate: String?
+    let observationDates: [String]
+    let plays: MusicCounterCoverage
+    let skips: MusicCounterCoverage
+    let albums: [MusicAlbumLink]
+    let rowsWithMissingAlbum: Int
+}
+
+struct MusicSongPage: Equatable, Sendable {
+    let title: String
+    let artist: String?
+    let artistRoute: MusicRoute?
+    let record: SongRecord?
+    let route: MusicRoute
+    let songsStatus: MusicSourceStatus
+    let daysStatus: MusicSourceStatus
+    let observed: MusicObservedSong?
+    let notes: [String]
+
+    var isPartial: Bool { record == nil }
+}
+
+struct MusicSongCandidate: Equatable, Sendable {
+    let id: String
+    let title: String
+    let artist: String?
+    let totalPlays: Int
+    let totalSkips: Int
+    let totalMilliseconds: Int64
+
+    var route: MusicRoute {
+        .song(id: id, title: title, artist: artist)
+    }
+}
+
+struct MusicAlbumCandidate: Equatable, Sendable {
+    let title: String
+    let artist: String?
+    let observedMilliseconds: Int64
+    let observedDayCount: Int
+    let trackCount: Int
+
+    var route: MusicRoute {
+        .album(title: title, artist: artist, artistIsKnown: true)
+    }
+}
+
+struct MusicUnavailablePage: Equatable, Sendable {
+    let kind: MusicDetailKind
+    let query: String?
+    let reason: MusicMissingReason
+    let title: String
+    let message: String
+    let notes: [String]
+}
+
+enum MusicDetailPage: Equatable, Sendable {
+    case artist(MusicArtistPage)
+    case album(MusicAlbumPage)
+    case song(MusicSongPage)
+    case songChoices(title: String, artist: String?, candidates: [MusicSongCandidate])
+    case albumChoices(title: String, candidates: [MusicAlbumCandidate])
+    case unavailable(MusicUnavailablePage)
+
+    var kind: MusicDetailKind {
+        switch self {
+        case .artist: return .artist
+        case .album, .albumChoices: return .album
+        case .song, .songChoices: return .song
+        case .unavailable(let page): return page.kind
+        }
+    }
+}
