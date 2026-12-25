@@ -32,7 +32,7 @@ final class SongDetailPageView: NSView {
     let singleMonthSummaryLabel = NSTextField(wrappingLabelWithString: "")
     let patternsHeadingLabel = NSTextField(labelWithString: "Listening patterns")
     let behaviorSectionView = SongBehaviorSectionView()
-    let monthlyTableView = SongMonthlyTableView(contentInset: 0, tableInset: -4)
+    let monthlyTableView = SongMonthlyTableView(contentInset: 0, tableInset: -4, prefersChart: true)
 
     // Day-only hero header (songs observed in days.json without a songs.json record).
     let dayOnlyHero = NSView()
@@ -286,6 +286,11 @@ final class SongDetailPageView: NSView {
         let monthsHeight = monthlyTableView.monthsScroll.heightAnchor.constraint(equalToConstant: 0)
         monthsHeightConstraint = monthsHeight
         monthsHeight.isActive = true
+        monthlyTableView.onModeChange = { [weak self] _ in
+            guard let self, let song = self.song else { return }
+            self.updateMonthsHeight(for: song)
+            self.needsLayout = true
+        }
 
         MusicDetailUI.appendFullWidth(heading, to: recordContentView)
         recordContentView.setCustomSpacing(4, after: heading)
@@ -663,13 +668,13 @@ final class SongDetailPageView: NSView {
 
     private func updateMonthsHeight(for record: SongRecord) {
         let rows = record.months.count
-        guard rows >= 2 else {
+        guard rows >= 2, !monthlyTableView.showsChart else {
             monthsHeightConstraint?.constant = 0
             return
         }
         let table = monthlyTableView.monthsTable
         let spacing = table.intercellSpacing.height
-        monthsHeightConstraint?.constant = CGFloat(rows) * table.rowHeight + CGFloat(max(0, rows - 1)) * spacing
+        monthsHeightConstraint?.constant = CGFloat(rows) * (table.rowHeight + spacing) + 4
     }
 
     private func updateOpenSongsAppearance() {

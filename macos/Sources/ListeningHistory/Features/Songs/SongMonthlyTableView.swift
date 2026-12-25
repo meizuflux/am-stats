@@ -8,6 +8,8 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
     let monthsEmptyLabel = NSTextField(wrappingLabelWithString: "No monthly plays recorded for this song.")
     let monthsTable = NSTableView()
     let monthsScroll = NSScrollView()
+    let sparkChartView = SongMonthlySparkChartView()
+    let viewToggleButton = HomeLinkButton(title: "List", target: nil, action: nil)
 
     private let tableHeaderRow = NSView()
     private let tableHeaderLine = NSView()
@@ -16,22 +18,44 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
     private var maxMonthPlays: Int = 0
     private var peakMonthKey: String?
     private var lastTableFitWidth: CGFloat = -1
+    private let supportsChartMode: Bool
+    private var isShowingChart: Bool
+    private var chartHeightConstraint: NSLayoutConstraint?
+    private var chartBottomConstraint: NSLayoutConstraint?
+    private var scrollBottomConstraint: NSLayoutConstraint?
+    var onModeChange: ((Bool) -> Void)?
 
     /// - Parameters:
     ///   - contentInset: Leading/trailing inset for section title and empty state.
     ///   - tableInset: Leading/trailing inset for the table header row and scroll view
     ///     (e.g. `14` inside a padded card, `-4` in an edge-aligned editorial column to
     ///     line row text up with the `0` leading edge).
-    init(contentInset: CGFloat = 18, tableInset: CGFloat = 14) {
+    ///   - prefersChart: When `true`, shows a compact chronological bar chart with an
+    ///     inline `List` / `Chart` toggle instead of expanding a tall table by default.
+    init(contentInset: CGFloat = 18, tableInset: CGFloat = 14, prefersChart: Bool = false) {
+        self.supportsChartMode = prefersChart
+        self.isShowingChart = prefersChart
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
-        monthsTitleLabel.attributedStringValue = NSAttributedString(string: "MONTH BY MONTH", attributes: [
+        monthsTitleLabel.attributedStringValue = NSAttributedString(string: prefersChart ? "PLAYS BY MONTH" : "MONTH BY MONTH", attributes: [
             .font: Typography.system(9.5, .semibold),
             .foregroundColor: Theme.mutedInk,
             .kern: 0.75
         ])
         monthsTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        viewToggleButton.isBordered = false
+        viewToggleButton.font = FontSupport.system(size: 11.5, weight: .medium)
+        viewToggleButton.contentTintColor = Theme.raspberryDeep
+        viewToggleButton.focusRingType = .exterior
+        viewToggleButton.target = self
+        viewToggleButton.action = #selector(toggleDisplayMode)
+        viewToggleButton.isHidden = !prefersChart
+        viewToggleButton.translatesAutoresizingMaskIntoConstraints = false
+
+        sparkChartView.isHidden = true
+        sparkChartView.translatesAutoresizingMaskIntoConstraints = false
 
         buildTableHeader()
 
@@ -50,14 +74,31 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
         monthsScroll.documentView = monthsTable
         monthsScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [monthsTitleLabel, tableHeaderRow, monthsScroll, monthsEmptyLabel] as [NSView] {
+        for view in [monthsTitleLabel, viewToggleButton, sparkChartView, tableHeaderRow, monthsScroll, monthsEmptyLabel] as [NSView] {
             addSubview(view)
         }
 
+        let chartHeight = sparkChartView.heightAnchor.constraint(equalToConstant: 96)
+        chartHeightConstraint = chartHeight
+        let chartBottom = sparkChartView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        chartBottomConstraint = chartBottom
+        let scrollBottom = monthsScroll.bottomAnchor.constraint(equalTo: bottomAnchor)
+        scrollBottomConstraint = scrollBottom
+        chartBottom.isActive = prefersChart
+        scrollBottom.isActive = !prefersChart
+
         NSLayoutConstraint.activate([
             monthsTitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: contentInset),
-            monthsTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -contentInset),
+            monthsTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: viewToggleButton.leadingAnchor, constant: -8),
             monthsTitleLabel.topAnchor.constraint(equalTo: topAnchor),
+
+            viewToggleButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -contentInset),
+            viewToggleButton.centerYAnchor.constraint(equalTo: monthsTitleLabel.centerYAnchor),
+
+            sparkChartView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: contentInset),
+            sparkChartView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -contentInset),
+            sparkChartView.topAnchor.constraint(equalTo: monthsTitleLabel.bottomAnchor, constant: 8),
+            chartHeight,
 
             tableHeaderRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: tableInset),
             tableHeaderRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -tableInset),
@@ -67,7 +108,6 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
             monthsScroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: tableInset),
             monthsScroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -tableInset),
             monthsScroll.topAnchor.constraint(equalTo: tableHeaderRow.bottomAnchor, constant: 2),
-            monthsScroll.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             monthsEmptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: contentInset),
             monthsEmptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -contentInset),
@@ -106,15 +146,54 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
         maxMonthPlays = resolvedPeak?.plays ?? 0
         peakMonthKey = (resolvedPeak?.plays ?? 0) > 0 ? resolvedPeak?.month : nil
 
-        let showMonthTable = displayedMonths.count >= 2
-        monthsTitleLabel.isHidden = !showMonthTable
-        tableHeaderRow.isHidden = !showMonthTable
-        monthsScroll.isHidden = !showMonthTable
+        let showMultiMonth = displayedMonths.count >= 2
+        if supportsChartMode {
+            isShowingChart = true
+        }
+        monthsTitleLabel.isHidden = !showMultiMonth
+        viewToggleButton.isHidden = !(supportsChartMode && showMultiMonth)
         monthsEmptyLabel.isHidden = !displayedMonths.isEmpty
+        sparkChartView.update(months: Array(displayedMonths.reversed()), peakMonthKey: peakMonthKey)
+        applyDisplayMode(visible: showMultiMonth)
 
         monthsTable.reloadData()
         monthsTable.sizeLastColumnToFit()
-        return showMonthTable
+        return showMultiMonth
+    }
+
+    var showsChart: Bool { supportsChartMode && isShowingChart }
+
+    @objc private func toggleDisplayMode() {
+        guard supportsChartMode else { return }
+        isShowingChart.toggle()
+        applyDisplayMode(visible: displayedMonths.count >= 2)
+        onModeChange?(isShowingChart)
+    }
+
+    private func applyDisplayMode(visible: Bool) {
+        let showChart = visible && supportsChartMode && isShowingChart
+        let showTable = visible && !(supportsChartMode && isShowingChart)
+        sparkChartView.isHidden = !showChart
+        chartHeightConstraint?.constant = showChart ? 96 : 0
+        tableHeaderRow.isHidden = !showTable
+        monthsScroll.isHidden = !showTable
+        if showChart {
+            scrollBottomConstraint?.isActive = false
+            chartBottomConstraint?.isActive = true
+        } else {
+            chartBottomConstraint?.isActive = false
+            scrollBottomConstraint?.isActive = true
+        }
+        if supportsChartMode {
+            let label = isShowingChart ? "PLAYS BY MONTH" : "MONTH BY MONTH"
+            monthsTitleLabel.attributedStringValue = NSAttributedString(string: label, attributes: [
+                .font: Typography.system(9.5, .semibold),
+                .foregroundColor: Theme.mutedInk,
+                .kern: 0.75
+            ])
+            viewToggleButton.title = isShowingChart ? "List" : "Chart"
+            viewToggleButton.setAccessibilityLabel(isShowingChart ? "Show month-by-month list" : "Show plays-by-month chart")
+        }
     }
 
     func refreshAppearance() {
@@ -224,5 +303,155 @@ final class SongMonthlyTableView: NSView, NSTableViewDataSource, NSTableViewDele
             isLast: row == displayedMonths.count - 1
         )
         return rowView
+    }
+}
+
+/// Compact chronological bar chart for a song's monthly play history.
+/// Shows peak at rest and exact plays · skips · duration on hover.
+final class SongMonthlySparkChartView: NSView {
+    private var months: [SongMonth] = []
+    private var peakMonthKey: String?
+    private var hoveredIndex: Int?
+    private var trackingArea: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+
+    func update(months: [SongMonth], peakMonthKey: String?) {
+        self.months = months
+        self.peakMonthKey = peakMonthKey
+        hoveredIndex = nil
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        let inside = HomeHoverTracker.refresh(
+            on: self,
+            replacing: &trackingArea,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
+        )
+        if !inside && hoveredIndex != nil {
+            hoveredIndex = nil
+            needsDisplay = true
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let idx = barIndex(at: pt)
+        if idx != hoveredIndex {
+            hoveredIndex = idx
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredIndex != nil {
+            hoveredIndex = nil
+            needsDisplay = true
+        }
+    }
+
+    private func barArea() -> NSRect {
+        let top: CGFloat = 18
+        let bottom: CGFloat = 18
+        return NSRect(x: 0, y: top, width: max(20, bounds.width), height: max(20, bounds.height - top - bottom))
+    }
+
+    private func barIndex(at pt: NSPoint) -> Int? {
+        guard !months.isEmpty else { return nil }
+        let area = barArea()
+        guard pt.x >= area.minX && pt.x <= area.maxX && pt.y >= area.minY - 6 && pt.y <= area.maxY + 6 else {
+            return nil
+        }
+        let step = area.width / CGFloat(months.count)
+        let idx = Int((pt.x - area.minX) / max(1, step))
+        return months.indices.contains(idx) ? idx : nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !months.isEmpty, bounds.width > 40, bounds.height > 40 else { return }
+        let area = barArea()
+
+        // Top readout: hovered month, or Peak month at rest.
+        let readoutText: String
+        let readoutColor: NSColor
+        if let idx = hoveredIndex, months.indices.contains(idx) {
+            let m = months[idx]
+            let playsWord = m.plays == 1 ? "play" : "plays"
+            readoutText = "\(SongsPresentation.monthTitle(m.month)) · \(m.plays) \(playsWord) · \(m.skips) skip\(m.skips == 1 ? "" : "s") · \(FormatSupport.formatDuration(milliseconds: m.milliseconds))"
+            readoutColor = Theme.textPrimary
+        } else if let peakKey = peakMonthKey, let peak = months.first(where: { $0.month == peakKey }) {
+            let playsWord = peak.plays == 1 ? "play" : "plays"
+            readoutText = "Peak: \(SongsPresentation.monthTitle(peak.month)) · \(peak.plays) \(playsWord)"
+            readoutColor = Theme.textTertiary
+        } else {
+            readoutText = ""
+            readoutColor = Theme.textTertiary
+        }
+        if !readoutText.isEmpty {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: FontSupport.monospacedDigit(size: 11, weight: .medium),
+                .foregroundColor: readoutColor
+            ]
+            (readoutText as NSString).draw(at: NSPoint(x: 0, y: 0), withAttributes: attrs)
+        }
+
+        // Baseline.
+        Theme.hairline.setFill()
+        NSRect(x: area.minX, y: area.maxY, width: area.width, height: 1).fill()
+
+        // Chronological bars.
+        let maxPlays = max(1, months.map(\.plays).max() ?? 1)
+        let slotWidth = area.width / CGFloat(months.count)
+        let gap = min(5, max(2, slotWidth * 0.22))
+        let barWidth = max(4, min(28, slotWidth - gap))
+        for (i, m) in months.enumerated() {
+            let centerX = area.minX + (CGFloat(i) + 0.5) * slotWidth
+            let frac = CGFloat(m.plays) / CGFloat(maxPlays)
+            let h = m.plays > 0 ? max(4, frac * (area.height - 2)) : 1
+            let rect = NSRect(x: centerX - barWidth * 0.5, y: area.maxY - h, width: barWidth, height: h)
+            let isPeak = m.month == peakMonthKey
+            let isHovered = i == hoveredIndex
+            let color: NSColor
+            if m.plays <= 0 {
+                color = Theme.surfaceSubtle
+            } else if isHovered {
+                color = Theme.raspberrySoft
+            } else if isPeak {
+                color = Theme.raspberry
+            } else {
+                color = Theme.raspberry.withAlphaComponent(0.42)
+            }
+            color.setFill()
+            let radius = min(3, barWidth * 0.35)
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+        }
+
+        // Sparse month labels (first, middle if roomy, last).
+        let labelIndices: [Int]
+        if months.count <= 2 {
+            labelIndices = Array(months.indices)
+        } else {
+            labelIndices = [0, months.count / 2, months.count - 1]
+        }
+        let labelAttrs: [NSAttributedString.Key: Any] = [
+            .font: FontSupport.system(size: 10, weight: .regular),
+            .foregroundColor: Theme.textTertiary
+        ]
+        for (pos, idx) in labelIndices.enumerated() {
+            let title = SongsPresentation.monthTitle(months[idx].month)
+            let size = (title as NSString).size(withAttributes: labelAttrs)
+            let x: CGFloat
+            if pos == 0 {
+                x = 0
+            } else if pos == labelIndices.count - 1 {
+                x = max(0, area.maxX - size.width)
+            } else {
+                let centerX = area.minX + (CGFloat(idx) + 0.5) * slotWidth
+                x = max(48, min(area.maxX - size.width - 48, centerX - size.width * 0.5))
+            }
+            (title as NSString).draw(at: NSPoint(x: x, y: area.maxY + 4), withAttributes: labelAttrs)
+        }
     }
 }

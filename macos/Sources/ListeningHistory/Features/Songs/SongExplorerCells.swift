@@ -226,17 +226,19 @@ final class SongMonthRowView: NSView {
         timeLabel.alignment = .right
 
         barTrack.wantsLayer = true
-        barTrack.layer?.cornerRadius = 2.5
+        barTrack.layer?.cornerRadius = 1
+        barTrack.layer?.cornerCurve = .continuous
 
         barFill.wantsLayer = true
-        barFill.layer?.cornerRadius = 2.5
+        barFill.layer?.cornerRadius = 1
+        barFill.layer?.cornerCurve = .continuous
         barFill.translatesAutoresizingMaskIntoConstraints = false
         barTrack.addSubview(barFill)
 
         separator.wantsLayer = true
         refreshAppearance()
 
-        for view in [peakDot, monthLabel, barTrack, playsLabel, skipsLabel, timeLabel, separator] as [NSView] {
+        for view in [peakDot, monthLabel, playsLabel, skipsLabel, timeLabel, barTrack, separator] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -248,35 +250,35 @@ final class SongMonthRowView: NSView {
             heightAnchor.constraint(equalToConstant: 30),
 
             peakDot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            peakDot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            peakDot.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
             peakDot.widthAnchor.constraint(equalToConstant: 5),
             peakDot.heightAnchor.constraint(equalToConstant: 5),
 
             monthLabel.leadingAnchor.constraint(equalTo: peakDot.trailingAnchor, constant: 6),
-            monthLabel.widthAnchor.constraint(equalToConstant: 78),
-            monthLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            monthLabel.trailingAnchor.constraint(lessThanOrEqualTo: playsLabel.leadingAnchor, constant: -10),
+            monthLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
 
-            barTrack.leadingAnchor.constraint(equalTo: monthLabel.trailingAnchor, constant: 8),
-            barTrack.trailingAnchor.constraint(equalTo: playsLabel.leadingAnchor, constant: -10),
-            barTrack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            barTrack.heightAnchor.constraint(equalToConstant: 5),
+            playsLabel.widthAnchor.constraint(equalToConstant: 46),
+            playsLabel.trailingAnchor.constraint(equalTo: skipsLabel.leadingAnchor, constant: -8),
+            playsLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
+
+            skipsLabel.widthAnchor.constraint(equalToConstant: 44),
+            skipsLabel.trailingAnchor.constraint(equalTo: timeLabel.leadingAnchor, constant: -8),
+            skipsLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
+
+            timeLabel.widthAnchor.constraint(equalToConstant: 62),
+            timeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            timeLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
+
+            barTrack.leadingAnchor.constraint(equalTo: monthLabel.leadingAnchor),
+            barTrack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            barTrack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            barTrack.heightAnchor.constraint(equalToConstant: 2),
 
             barFill.leadingAnchor.constraint(equalTo: barTrack.leadingAnchor),
             barFill.topAnchor.constraint(equalTo: barTrack.topAnchor),
             barFill.bottomAnchor.constraint(equalTo: barTrack.bottomAnchor),
             fillWidth,
-
-            playsLabel.widthAnchor.constraint(equalToConstant: 46),
-            playsLabel.trailingAnchor.constraint(equalTo: skipsLabel.leadingAnchor, constant: -8),
-            playsLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            skipsLabel.widthAnchor.constraint(equalToConstant: 44),
-            skipsLabel.trailingAnchor.constraint(equalTo: timeLabel.leadingAnchor, constant: -8),
-            skipsLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            timeLabel.widthAnchor.constraint(equalToConstant: 62),
-            timeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            timeLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
