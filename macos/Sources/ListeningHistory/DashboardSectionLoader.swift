@@ -9,6 +9,8 @@ final class DashboardSectionLoader {
     private var discoveryTask: Task<DiscoveryArchive?, Never>?
     private var discoveryTaskSource: String?
     private var discoveryGeneration: UInt64 = 0
+    private var discoveryWaiters: [UUID: CheckedContinuation<DiscoveryArchive?, Never>] = [:]
+    var discoveryWaiterCount: Int { discoveryWaiters.count }
     private(set) var preloadedSongsData: SongExplorerPreparedData?
     private var preloadedStatisticsLoaded = false
     private var preloadedStatisticsArchive: StatisticsArchive?
@@ -71,6 +73,12 @@ final class DashboardSectionLoader {
         discoveryTask?.cancel()
         discoveryTask = nil
         discoveryTaskSource = nil
+        for continuation in discoveryWaiters.values { continuation.resume(returning: nil) }
+        discoveryWaiters.removeAll()
+    }
+
+    private func cancelDiscoveryWaiter(_ id: UUID) {
+        discoveryWaiters.removeValue(forKey: id)?.resume(returning: nil)
     }
 
     func resetDiscovery(sourcePath: String? = nil) {
@@ -81,32 +89,48 @@ final class DashboardSectionLoader {
     func loadDiscoveryArchive(sourcePath: String?) async -> DiscoveryArchive? {
         if let sourcePath, let entry = discoveryCache[sourcePath] { return entry }
         guard !Task.isCancelled else { return nil }
-        if let task = discoveryTask, discoveryTaskSource == sourcePath {
-            let generation = discoveryGeneration
-            let archive = await awaitCancellable(task)
-            return generation == discoveryGeneration && !Task.isCancelled ? archive : nil
+        if discoveryTask == nil || discoveryTaskSource != sourcePath {
+            cancelDiscoveryLoad()
+            beginDiscoveryLoad(sourcePath: sourcePath)
         }
-        discoveryTask?.cancel()
-        discoveryGeneration &+= 1
+        let generation = discoveryGeneration
+        let waiterID = UUID()
+        let archive = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<DiscoveryArchive?, Never>) in
+                if Task.isCancelled {
+                    continuation.resume(returning: nil)
+                } else {
+                    discoveryWaiters[waiterID] = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelDiscoveryWaiter(waiterID) }
+        }
+        discoveryWaiters.removeValue(forKey: waiterID)
+        return generation == discoveryGeneration && !Task.isCancelled ? archive : nil
+    }
+
+    private func beginDiscoveryLoad(sourcePath: String?) {
         let generation = discoveryGeneration
         let loader = discoveryLoader
-        let task = Task.detached(priority: .utility) { await loader(sourcePath) }
-        discoveryTask = task
+        discoveryTask = Task.detached(priority: .utility) { [weak self] in
+            let archive = await loader(sourcePath)
+            await MainActor.run {
+                self?.finishDiscoveryLoad(generation: generation, sourcePath: sourcePath, archive: archive)
+            }
+            return archive
+        }
         discoveryTaskSource = sourcePath
-        let archive = await awaitCancellable(task)
-        guard generation == discoveryGeneration, !Task.isCancelled else { return nil }
+    }
+
+    private func finishDiscoveryLoad(generation: UInt64, sourcePath: String?, archive: DiscoveryArchive?) {
+        guard generation == discoveryGeneration else { return }
         discoveryTask = nil
         discoveryTaskSource = nil
         if let sourcePath { discoveryCache.updateValue(archive, forKey: sourcePath) }
-        return archive
-    }
-
-    private func awaitCancellable(_ task: Task<DiscoveryArchive?, Never>) async -> DiscoveryArchive? {
-        await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        let waiters = discoveryWaiters
+        discoveryWaiters.removeAll()
+        for continuation in waiters.values { continuation.resume(returning: archive) }
     }
 
     func statisticsArchive(sourcePath: String?) -> StatisticsArchive? {

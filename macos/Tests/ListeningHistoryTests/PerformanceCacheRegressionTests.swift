@@ -5,29 +5,32 @@ import XCTest
 private actor DiscoveryLoadProbe {
     private let archive: DiscoveryArchive?
     private var calls = 0
-    private var startWaiter: CheckedContinuation<Void, Never>?
-    private var releaseWaiter: CheckedContinuation<Void, Never>?
+    private var startWaiters: [(call: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
     private var released = false
     init(archive: DiscoveryArchive?) { self.archive = archive }
     func load(_ path: String?) async -> DiscoveryArchive? {
         calls += 1
-        startWaiter?.resume()
-        startWaiter = nil
+        for waiter in startWaiters where waiter.call <= calls {
+            waiter.continuation.resume()
+        }
+        startWaiters.removeAll { $0.call <= calls }
         if !released {
             await withCheckedContinuation { continuation in
-                if released { continuation.resume() } else { releaseWaiter = continuation }
+                if released { continuation.resume() } else { releaseWaiters.append(continuation) }
             }
         }
         return archive
     }
-    func waitForStart() async {
-        guard calls == 0 else { return }
-        await withCheckedContinuation { startWaiter = $0 }
+    func waitForStart(call: Int = 1) async {
+        guard calls < call else { return }
+        await withCheckedContinuation { startWaiters.append((call, $0)) }
     }
     func releaseAll() {
         released = true
-        releaseWaiter?.resume()
-        releaseWaiter = nil
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
     var callCount: Int { calls }
 }
@@ -216,6 +219,38 @@ final class PerformanceCacheRegressionTests: XCTestCase {
         loader.resetDiscovery(sourcePath: pathA)
         XCTAssertFalse(loader.hasLoadedDiscovery(sourcePath: pathA))
         XCTAssertTrue(loader.hasLoadedDiscovery(sourcePath: pathB))
+    }
+
+    @MainActor
+    func testCancellingOneDiscoveryCallerKeepsSharedLoadAliveForSurvivor() async throws {
+        let probe = DiscoveryLoadProbe(archive: DiscoveryTestSupport.archive())
+        let loader = DashboardSectionLoader()
+        loader.discoveryLoader = { await probe.load($0) }
+        let source = "/tmp/dashboard-shared.json"
+        let cancelled = Task { await loader.loadDiscoveryArchive(sourcePath: source) }
+        await probe.waitForStart()
+        let survivor = Task { await loader.loadDiscoveryArchive(sourcePath: source) }
+        let overlapped = await waitUntil { loader.discoveryWaiterCount == 2 }
+        XCTAssertTrue(overlapped)
+        cancelled.cancel()
+        let cancelledResult = await cancelled.value
+        XCTAssertNil(cancelledResult)
+        XCTAssertEqual(loader.discoveryWaiterCount, 1)
+        XCTAssertFalse(loader.hasLoadedDiscovery(sourcePath: source))
+        await probe.releaseAll()
+        let survivorResult = await survivor.value
+        XCTAssertEqual(survivorResult?.tracks.map(\.id), ["a", "b", "c", "d"])
+        XCTAssertTrue(loader.hasLoadedDiscovery(sourcePath: source))
+        XCTAssertEqual(loader.discoveryWaiterCount, 0)
+        let cached = await loader.loadDiscoveryArchive(sourcePath: source)
+        XCTAssertEqual(cached, survivorResult)
+        let calls = await probe.callCount
+        XCTAssertEqual(calls, 1)
+        loader.resetDiscovery(sourcePath: source)
+        let reloaded = await loader.loadDiscoveryArchive(sourcePath: source)
+        XCTAssertEqual(reloaded, survivorResult)
+        let reloadCalls = await probe.callCount
+        XCTAssertEqual(reloadCalls, 2)
     }
 
     @MainActor
