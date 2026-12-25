@@ -461,6 +461,18 @@ final class StatisticsViewTests: XCTestCase {
     }
 
     @MainActor
+    private func waitForDiscoveryView(
+        _ controller: DashboardWindowController,
+        timeoutNanoseconds: UInt64 = 5_000_000_000
+    ) async -> DiscoveryView? {
+        let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
+        while controller.discoveryView == nil, DispatchTime.now().uptimeNanoseconds < deadline {
+            await Task.yield()
+        }
+        return controller.discoveryView
+    }
+
+    @MainActor
     private func makeController(
         size: NSSize = NSSize(width: 1140, height: 854), directory: URL
     ) throws -> (DashboardWindowController, NSWindow, NSView, HistoryNavigation, NSScrollView) {
@@ -478,7 +490,7 @@ final class StatisticsViewTests: XCTestCase {
     }
 
     @MainActor
-    func testNavigationIntegrationPreservesIndicesAndShowsStatistics() throws {
+    func testNavigationIntegrationPreservesIndicesAndShowsStatistics() async throws {
         let dir = try StatisticsTestSupport.makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let (controller, window, content, nav, scroll) = try makeController(directory: dir)
@@ -522,7 +534,8 @@ final class StatisticsViewTests: XCTestCase {
         nav.select(.discovery)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(controller.currentSection, .discovery)
-        XCTAssertNotNil(controller.discoveryView)
+        _ = await waitForDiscoveryView(controller)
+        XCTAssertNotNil(controller.discoveryView, "Discovery did not become ready before timeout")
         XCTAssertTrue(view.superview?.isHidden ?? true)
 
         // Other sections keep working and hide statistics again.

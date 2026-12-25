@@ -4,6 +4,18 @@ import XCTest
 
 final class InsightNavigationTests: XCTestCase {
     @MainActor
+    private func waitForDiscoveryView(
+        _ controller: DashboardWindowController,
+        timeoutNanoseconds: UInt64 = 5_000_000_000
+    ) async -> DiscoveryView? {
+        let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
+        while controller.discoveryView == nil, DispatchTime.now().uptimeNanoseconds < deadline {
+            await Task.yield()
+        }
+        return controller.discoveryView
+    }
+
+    @MainActor
     private func makeController(
         size: NSSize = NSSize(width: 1140, height: 854),
         directory: URL
@@ -340,7 +352,7 @@ final class InsightNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testOverviewContextAndExploreCachesSurviveSectionSwitches() throws {
+    func testOverviewContextAndExploreCachesSurviveSectionSwitches() async throws {
         let dir = try InsightTestSupport.makeDirectory()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -366,7 +378,8 @@ final class InsightNavigationTests: XCTestCase {
 
         nav.select(.discovery)
         content.layoutSubtreeIfNeeded()
-        let discovery = try XCTUnwrap(controller.discoveryView)
+        let loadedDiscovery = await waitForDiscoveryView(controller)
+        let discovery = try XCTUnwrap(loadedDiscovery, "Discovery did not become ready before timeout")
         discovery.setSearchQuery("aurora")
         discovery.selectSeed(id: "a")
         XCTAssertEqual(discovery.selectedSeedID, "a")

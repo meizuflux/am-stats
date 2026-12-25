@@ -298,6 +298,17 @@ final class PerformanceBenchmarkTests: XCTestCase {
         return Fixture(dir: dir, dashboard: dir.appendingPathComponent("dashboard.json").path, dates: dates, totalMilliseconds: total)
     }
 
+    private func waitUntil(
+        timeoutNanoseconds: UInt64 = 5_000_000_000,
+        _ condition: @MainActor () -> Bool
+    ) async -> Bool {
+        let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
+        while !condition(), DispatchTime.now().uptimeNanoseconds < deadline {
+            await Task.yield()
+        }
+        return condition()
+    }
+
     private func show(_ controller: DashboardWindowController) {
         controller.showWindow(nil)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
@@ -305,7 +316,7 @@ final class PerformanceBenchmarkTests: XCTestCase {
     }
 
     @MainActor
-    func testSyntheticInteractionBenchmarks() throws {
+    func testSyntheticInteractionBenchmarks() async throws {
         try XCTSkipUnless(Self.enabled, "Set AM_STATS_PERF_BENCH=1 to run the synthetic performance benchmark")
         _ = NSApplication.shared
         let fixture = try makeFixture()
@@ -459,10 +470,7 @@ final class PerformanceBenchmarkTests: XCTestCase {
         controller.navigation.select(.songs)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
         let songsView = try XCTUnwrap(controller.songsView)
-        let waitDeadline = Date(timeIntervalSinceNow: 10)
-        while songsView.explorer.archive == nil && Date() < waitDeadline {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
-        }
+        _ = await waitUntil(timeoutNanoseconds: 10_000_000_000) { songsView.explorer.archive != nil }
         XCTAssertNotNil(songsView.explorer.archive)
         let periodKeys = stats.periodKeys
         if periodKeys.count > 4 {
@@ -551,22 +559,23 @@ final class PerformanceBenchmarkTests: XCTestCase {
         // Discovery interactions.
         controller.navigation.select(.discovery)
         controller.window?.contentView?.layoutSubtreeIfNeeded()
-        if let discovery = controller.discoveryView {
-            measure("discovery_search_keystrokes", trials: 5) {
-                for query in ["s", "si", "sig", "sign", "signal", "signal t"] {
-                    discovery.setSearchQuery(query)
-                }
-                discovery.setSearchQuery("")
+        let discoveryReady = await waitUntil { controller.discoveryView != nil }
+        XCTAssertTrue(discoveryReady, "Discovery did not become ready before benchmark timeout")
+        let discovery = try XCTUnwrap(controller.discoveryView)
+        measure("discovery_search_keystrokes", trials: 5) {
+            for query in ["s", "si", "sig", "sign", "signal", "signal t"] {
+                discovery.setSearchQuery(query)
             }
-            measure("discovery_search_common", trials: 3) {
-                discovery.setSearchQuery("common")
-                discovery.setSearchQuery("")
-            }
-            if let seedID = discovery.archive?.tracks.dropFirst(10).first?.id {
-                measure("discovery_seed_select", trials: 5) {
-                    discovery.selectSeed(id: seedID)
-                    discovery.selectSeed(id: "discovery-00000")
-                }
+            discovery.setSearchQuery("")
+        }
+        measure("discovery_search_common", trials: 3) {
+            discovery.setSearchQuery("common")
+            discovery.setSearchQuery("")
+        }
+        if let seedID = discovery.archive?.tracks.dropFirst(10).first?.id {
+            measure("discovery_seed_select", trials: 5) {
+                discovery.selectSeed(id: seedID)
+                discovery.selectSeed(id: "discovery-00000")
             }
         }
 
