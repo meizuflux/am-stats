@@ -100,9 +100,15 @@ def _refresh_env() -> bool:
     return raw is not None and raw.strip().lower() in _TRUE_VALUES
 
 
+def _file_size_and_sha256(path: Path) -> tuple[int, str]:
+    try:
+        return private_io.file_digest_cached(path)
+    except OSError as exc:
+        raise CacheError("Source input is unreadable") from exc
+
+
 def _sha256_file(path: Path) -> str:
-    with open(path, "rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+    return _file_size_and_sha256(path)[1]
 
 
 def source_fingerprint(activity_dir: Path) -> str:
@@ -116,12 +122,12 @@ def source_fingerprint(activity_dir: Path) -> str:
     for label, path in required:
         if not path.is_file():
             raise CacheError(f"Missing source input: {label}")
-        digest.update(f"{label}\x00{path.stat().st_size}\x00{_sha256_file(path)}\x00".encode())
+        size, file_digest = _file_size_and_sha256(path)
+        digest.update(f"{label}\x00{size}\x00{file_digest}\x00".encode())
     daily = Path(activity_dir) / library.DAILY_TRACKS_CSV
     if daily.is_file():
-        digest.update(
-            f"daily_tracks\x00{daily.stat().st_size}\x00{_sha256_file(daily)}\x00".encode()
-        )
+        size, file_digest = _file_size_and_sha256(daily)
+        digest.update(f"daily_tracks\x00{size}\x00{file_digest}\x00".encode())
     else:
         digest.update(b"daily_tracks\x00missing\x00")
     return digest.hexdigest()
@@ -136,14 +142,11 @@ def code_fingerprint() -> str:
     digest.update((",".join(_EVENT_FIELDS) + "\x00").encode())
     for module in _FINGERPRINT_MODULES:
         path = Path(module.__file__ or "")
-        digest.update(f"{module.__name__}\x00{path.name}\x00".encode())
         try:
-            with open(path, "rb") as handle:
-                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                    digest.update(chunk)
+            _size, module_digest = private_io.file_digest_cached(path)
         except OSError as exc:
             raise CacheError("Relevant extraction module is unreadable") from exc
-        digest.update(b"\x00")
+        digest.update(f"{module.__name__}\x00{path.name}\x00{module_digest}\x00".encode())
     return digest.hexdigest()
 
 
@@ -229,7 +232,7 @@ def _write_cache(
     encoded = json.dumps(
         payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
     ).encode("utf-8")
-    compressed = gzip.compress(encoded, compresslevel=4, mtime=0)
+    compressed = gzip.compress(encoded, compresslevel=1, mtime=0)
 
     parent = private_io.ensure_private_parent(path)
     if path.is_symlink():

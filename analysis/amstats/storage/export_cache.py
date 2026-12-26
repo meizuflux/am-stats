@@ -23,6 +23,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import sys
@@ -42,7 +43,10 @@ _DISABLED_VALUES = frozenset({"0", "off", "false", "no", "none", "disable", "dis
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,60}$")
-_STREAM_CHUNK_BYTES = 1024 * 1024
+_STREAM_CHUNK_BYTES = 4 * 1024 * 1024
+_GZIP_COMPRESS_LEVEL = 1
+_RAW_STREAM_SUFFIXES = frozenset({".duckdb"})
+_VALID_ENCODINGS = frozenset({"gzip", "raw"})
 _CACHE_EXCEPTIONS = (
     OSError, ValueError, TypeError, KeyError, EOFError,
     gzip.BadGzipFile, zlib.error, UnicodeDecodeError,
@@ -106,12 +110,46 @@ def resolve_cache_root(root: str | os.PathLike[str] | None = None) -> Path | Non
 
 
 def _file_digest(path: Path) -> str:
-    with open(path, "rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+    return private_io.file_digest_cached(path)[1]
 
 
-def fingerprint_inputs(inputs: Iterable[tuple[str, str | os.PathLike[str] | None]]) -> str:
-    """Content fingerprint of labeled input files (missing files are explicit)."""
+def _lookup_precomputed_digest(
+    precomputed: Mapping[Any, Any] | None, path: Path
+) -> tuple[int, str] | None:
+    if precomputed is None:
+        return None
+    for key in (path, str(path)):
+        try:
+            entry = precomputed.get(key)
+        except TypeError:
+            continue
+        if entry is None:
+            continue
+        if (
+            isinstance(entry, (tuple, list))
+            and len(entry) == 2
+            and isinstance(entry[0], int)
+            and not isinstance(entry[0], bool)
+            and entry[0] >= 0
+            and isinstance(entry[1], str)
+        ):
+            return int(entry[0]), entry[1]
+    return None
+
+
+def fingerprint_inputs(
+    inputs: Iterable[tuple[str, str | os.PathLike[str] | None]],
+    *,
+    precomputed_digests: Mapping[Path, tuple[int, str]] | None = None,
+) -> str:
+    """Content fingerprint of labeled input files (missing files are explicit).
+
+    File digests are memoized per process against each file's stat signature, so
+    repeated stages in one Python process read and hash a large export at most
+    once until the file is modified.  ``precomputed_digests`` optionally
+    supplies already verified ``(size, sha256)`` pairs keyed by path to avoid
+    even the stat-verified cache lookup (a size mismatch falls back to hashing).
+    """
     digest = hashlib.sha256()
     digest.update(f"export-cache-inputs-v{CACHE_SCHEMA_VERSION}\x00".encode())
     for label, raw_path in inputs:
@@ -127,17 +165,33 @@ def fingerprint_inputs(inputs: Iterable[tuple[str, str | os.PathLike[str] | None
         if not is_file:
             digest.update(b"missing\x00")
             continue
-        try:
-            size = path.stat().st_size
-            file_digest = _file_digest(path)
-        except OSError as exc:
-            raise CacheError("Input file is unreadable") from exc
+        size: int | None = None
+        file_digest: str | None = None
+        precomputed = _lookup_precomputed_digest(precomputed_digests, path)
+        if precomputed is not None:
+            expected_size, candidate_digest = precomputed
+            try:
+                current_size = path.stat().st_size
+            except OSError as exc:
+                raise CacheError("Input file is unreadable") from exc
+            if current_size == expected_size:
+                size = expected_size
+                file_digest = candidate_digest
+        if size is None or file_digest is None:
+            try:
+                size, file_digest = private_io.file_digest_cached(path)
+            except OSError as exc:
+                raise CacheError("Input file is unreadable") from exc
         digest.update(f"file\x00{size}\x00{file_digest}\x00".encode())
     return digest.hexdigest()
 
 
 def code_fingerprint(modules: Iterable[Any]) -> str:
-    """Fingerprint of the cache module and the supplied analysis modules."""
+    """Fingerprint of the cache module and the supplied analysis modules.
+
+    Module contents use the same stat-verified process digest memo as data
+    inputs, so overlapping stage module sets never re-read unchanged source.
+    """
     digest = hashlib.sha256()
     digest.update(f"export-cache-code-v{CACHE_SCHEMA_VERSION}\x00".encode())
     seen: set[str] = set()
@@ -148,12 +202,10 @@ def code_fingerprint(modules: Iterable[Any]) -> str:
         seen.add(name)
         path = Path(getattr(module, "__file__", "") or "")
         try:
-            data = path.read_bytes()
+            _size, module_digest = private_io.file_digest_cached(path)
         except OSError as exc:
             raise CacheError("Relevant analysis module is unreadable") from exc
-        digest.update(f"{name}\x00{path.name}\x00".encode())
-        digest.update(data)
-        digest.update(b"\x00")
+        digest.update(f"{name}\x00{path.name}\x00{module_digest}\x00".encode())
     return digest.hexdigest()
 
 
@@ -184,6 +236,7 @@ def compute_key(
     inputs: Iterable[tuple[str, str | os.PathLike[str] | None]],
     options: Mapping[str, Any],
     modules: Iterable[Any],
+    precomputed_digests: Mapping[Path, tuple[int, str]] | None = None,
 ) -> str:
     """Stable cache key hash for one component invocation."""
     if not _COMPONENT_RE.match(component):
@@ -192,7 +245,11 @@ def compute_key(
     digest.update(
         f"export-cache-key-v{CACHE_SCHEMA_VERSION}\x00{component}\x00{int(version)}\x00".encode()
     )
-    digest.update(fingerprint_inputs(inputs).encode("ascii"))
+    digest.update(
+        fingerprint_inputs(inputs, precomputed_digests=precomputed_digests).encode(
+            "ascii"
+        )
+    )
     digest.update(b"\x00")
     digest.update(code_fingerprint(modules).encode("ascii"))
     digest.update(b"\x00")
@@ -236,8 +293,12 @@ def _fsync_directory(directory: Path) -> None:
         pass
 
 
-def _store_streamed_entry(source: Path, destination: Path) -> dict[str, Any]:
-    """Compress one file into a private temp, then atomically publish it."""
+def _store_streamed_entry(
+    source: Path, destination: Path, *, encoding: str = "gzip"
+) -> dict[str, Any]:
+    """Compress (or raw-copy) one file into a private temp, then publish it."""
+    if encoding not in _VALID_ENCODINGS:
+        raise CacheError("Invalid cache stream encoding")
     if destination.is_symlink():
         raise CacheError("Refusing to replace a symlink cache path")
     descriptor, temp_name = tempfile.mkstemp(
@@ -252,18 +313,25 @@ def _store_streamed_entry(source: Path, destination: Path) -> dict[str, Any]:
         handle = os.fdopen(descriptor, "wb")
         descriptor = -1
         with handle:
-            with gzip.GzipFile(
-                filename="",
-                mode="wb",
-                fileobj=handle,
-                compresslevel=4,
-                mtime=0,
-            ) as compressed:
+            if encoding == "raw":
+                sink: Any = handle
+            else:
+                sink = gzip.GzipFile(
+                    filename="",
+                    mode="wb",
+                    fileobj=handle,
+                    compresslevel=_GZIP_COMPRESS_LEVEL,
+                    mtime=0,
+                )
+            try:
                 with open(source, "rb") as raw:
                     while chunk := raw.read(_STREAM_CHUNK_BYTES):
                         digest.update(chunk)
                         size += len(chunk)
-                        compressed.write(chunk)
+                        sink.write(chunk)
+            finally:
+                if sink is not handle:
+                    sink.close()
             handle.flush()
             os.fsync(handle.fileno())
         handle = None
@@ -281,7 +349,7 @@ def _store_streamed_entry(source: Path, destination: Path) -> dict[str, Any]:
             os.close(descriptor)
         _remove_file(temporary)
         raise
-    return {"size": size, "sha256": digest.hexdigest()}
+    return {"size": size, "sha256": digest.hexdigest(), "encoding": encoding}
 
 
 def _stage_streamed_cache_file(
@@ -289,8 +357,12 @@ def _stage_streamed_cache_file(
     destination: Path,
     expected_size: int,
     expected_sha256: str,
+    *,
+    encoding: str = "gzip",
 ) -> Path:
-    """Bounded-memory gzip decompress into a private temp next to destination."""
+    """Bounded-memory gzip/raw copy into a private temp next to destination."""
+    if encoding not in _VALID_ENCODINGS:
+        raise CacheError("Invalid cache stream encoding")
     if data_path.is_symlink() or not data_path.is_file():
         raise CacheError("Cached stream is missing")
     if destination.is_symlink():
@@ -311,7 +383,11 @@ def _stage_streamed_cache_file(
         descriptor = -1
         with handle:
             with open(data_path, "rb") as raw:
-                with gzip.GzipFile(fileobj=raw, mode="rb") as reader:
+                if encoding == "raw":
+                    reader: Any = raw
+                else:
+                    reader = gzip.GzipFile(fileobj=raw, mode="rb")
+                try:
                     while True:
                         limit = min(
                             _STREAM_CHUNK_BYTES, expected_size - size + 1
@@ -324,6 +400,9 @@ def _stage_streamed_cache_file(
                             raise CacheError("Cached file exceeds expected size")
                         digest.update(chunk)
                         handle.write(chunk)
+                finally:
+                    if reader is not raw:
+                        reader.close()
             handle.flush()
             os.fsync(handle.fileno())
         handle = None
@@ -403,11 +482,14 @@ def load_cached(
                 or not isinstance(expected_digest, str)
             ):
                 return None
+            encoding = metadata.get("encoding", "gzip")
+            if not isinstance(encoding, str) or encoding not in _VALID_ENCODINGS:
+                return None
             data_path = entry / (name + ".gz")
             if data_path.is_symlink() or not data_path.is_file():
                 return None
             compressed = data_path.read_bytes()
-            data = gzip.decompress(compressed)
+            data = compressed if encoding == "raw" else gzip.decompress(compressed)
             if len(data) != size:
                 return None
             if hashlib.sha256(data).hexdigest() != expected_digest:
@@ -487,16 +569,27 @@ def restore_cached_files(
                 or not isinstance(expected_digest, str)
             ):
                 return None
+            encoding = metadata.get("encoding", "gzip")
+            if not isinstance(encoding, str) or encoding not in _VALID_ENCODINGS:
+                return None
             data_path = entry / (name + ".gz")
             if data_path.is_symlink() or not data_path.is_file():
                 return None
             if name in destinations:
                 destination = Path(destinations[name])
-                temporary = _stage_streamed_cache_file(data_path, destination, size, expected_digest)
+                temporary = _stage_streamed_cache_file(
+                    data_path,
+                    destination,
+                    size,
+                    expected_digest,
+                    encoding=encoding,
+                )
                 staged.append((temporary, destination))
             else:
                 compressed = data_path.read_bytes()
-                data = gzip.decompress(compressed)
+                data = (
+                    compressed if encoding == "raw" else gzip.decompress(compressed)
+                )
                 if (
                     len(data) != size
                     or hashlib.sha256(data).hexdigest() != expected_digest
@@ -561,24 +654,42 @@ def store_cached(
             pass
         manifest_files: dict[str, dict[str, Any]] = {}
         names = sorted(set(outputs) | set(streamed))
-        for name in names:
+
+        def store_one(name: str) -> tuple[str, dict[str, Any]]:
             _validate_name(name)
             if name in streamed:
-                manifest_files[name] = _store_streamed_entry(
-                    Path(streamed[name]), entry / (name + ".gz")
+                source = Path(streamed[name])
+                encoding = (
+                    "raw"
+                    if source.suffix.lower() in _RAW_STREAM_SUFFIXES
+                    else "gzip"
                 )
-                continue
+                return name, _store_streamed_entry(
+                    source, entry / (name + ".gz"), encoding=encoding
+                )
             data = bytes(outputs[name])
-            compressed = gzip.compress(data, compresslevel=4, mtime=0)
+            compressed = gzip.compress(
+                data, compresslevel=_GZIP_COMPRESS_LEVEL, mtime=0
+            )
             _atomic_write(
                 entry / (name + ".gz"),
                 compressed,
                 mode=0o600,
             )
-            manifest_files[name] = {
+            return name, {
                 "size": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
+                "encoding": "gzip",
             }
+
+        if len(names) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(names))) as pool:
+                for name, metadata in pool.map(store_one, names):
+                    manifest_files[name] = metadata
+        else:
+            for name in names:
+                key_name, metadata = store_one(name)
+                manifest_files[key_name] = metadata
         manifest = {
             "schemaVersion": CACHE_SCHEMA_VERSION,
             "component": component,

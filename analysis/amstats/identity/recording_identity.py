@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from functools import lru_cache
 from typing import Any, Iterable
 
 # ISRC: 2-letter country, 3 alphanumeric registrant, 2-digit year, 5 digits.
@@ -133,6 +134,7 @@ _GENRE_ALIASES = {
 }
 
 
+@lru_cache(maxsize=4096)
 def _canonical_genre_pair(value: str) -> tuple[str, str]:
     n = normalize_text(value)
     if n in _GENRE_ALIASES:
@@ -140,14 +142,30 @@ def _canonical_genre_pair(value: str) -> tuple[str, str]:
     return n, value
 
 
-def normalize_isrc(value: Any) -> str | None:
-    """Return a canonical uppercase ISRC, or None when missing/invalid."""
-    if not isinstance(value, str):
-        return None
+@lru_cache(maxsize=16384)
+def _normalize_isrc_text(value: str) -> str | None:
     collapsed = _ISRC_SEPARATORS_RE.sub("", value.strip()).upper()
     if not collapsed or not ISRC_RE.fullmatch(collapsed):
         return None
     return collapsed
+
+
+def normalize_isrc(value: Any) -> str | None:
+    """Return a canonical uppercase ISRC, or None when missing/invalid."""
+    if not isinstance(value, str):
+        return None
+    return _normalize_isrc_text(value)
+
+
+@lru_cache(maxsize=65536)
+def _normalize_text_cached(value: str) -> str:
+    if not value:
+        return ""
+    if value.isascii():
+        text = value.lower()
+    else:
+        text = unicodedata.normalize("NFKC", value).casefold()
+    return " ".join(text.split())
 
 
 def normalize_text(value: Any) -> str:
@@ -158,17 +176,15 @@ def normalize_text(value: Any) -> str:
     """
     if not isinstance(value, str):
         return ""
-    text = unicodedata.normalize("NFKC", value).casefold()
-    return " ".join(text.split())
+    return _normalize_text_cached(value)
 
 
 def normalize_album(value: Any) -> str:
     return normalize_text(value)
 
 
-def _album_base(value: Any) -> str:
-    """Base album name with edition qualifiers removed for comparison only."""
-    raw = normalize_album(value)
+@lru_cache(maxsize=65536)
+def _album_base_normalized(raw: str) -> str:
     if not raw:
         return ""
 
@@ -190,15 +206,22 @@ def _album_base(value: Any) -> str:
     return base or raw
 
 
+def _album_base(value: Any) -> str:
+    """Base album name with edition qualifiers removed for comparison only."""
+    raw = normalize_album(value)
+    if not raw:
+        return ""
+    return _album_base_normalized(raw)
+
+
 _TITLE_REMASTER_RE = re.compile(
     r"\b(?:remaster(?:ed)?|reissue|mono|stereo)\b",
     re.IGNORECASE,
 )
 
 
-def _title_remaster_base(value: Any) -> str:
-    """Strip only mastering/reissue qualifiers (never Live/Remix/Clean/Acoustic)."""
-    raw = normalize_text(value)
+@lru_cache(maxsize=65536)
+def _title_remaster_base_normalized(raw: str) -> str:
     if not raw:
         return ""
 
@@ -208,6 +231,14 @@ def _title_remaster_base(value: Any) -> str:
     without = _BRACKET_RE.sub(_drop_remaster, raw)
     base = re.sub(r"[\s\-:]+", " ", without).strip()
     return base or raw
+
+
+def _title_remaster_base(value: Any) -> str:
+    """Strip only mastering/reissue qualifiers (never Live/Remix/Clean/Acoustic)."""
+    raw = normalize_text(value)
+    if not raw:
+        return ""
+    return _title_remaster_base_normalized(raw)
 
 
 def _norm_duration(value: Any) -> int | None:
@@ -262,7 +293,9 @@ class _Candidate:
         self.n_artist = normalize_text(self.artist)
         self.n_title = normalize_text(self.title)
         self.n_album = normalize_album(self.album)
-        self.album_base = _album_base(self.album)
+        self.album_base = (
+            _album_base_normalized(self.n_album) if self.n_album else ""
+        )
 
 
 def _album_relation(
@@ -360,7 +393,10 @@ class Resolver:
                         )
             n_genre = normalize_text(candidate.genre)
             if candidate.genre and n_genre and n_genre not in _UNTRUSTED_GENRES:
-                c_genre_key, c_genre_display = _canonical_genre_pair(candidate.genre)
+                if n_genre in _GENRE_ALIASES:
+                    c_genre_key, c_genre_display = _GENRE_ALIASES[n_genre]
+                else:
+                    c_genre_key, c_genre_display = n_genre, candidate.genre
                 if candidate.n_artist and candidate.n_title:
                     self._genres_by_artist_title.setdefault(
                         (candidate.n_artist, candidate.n_title), {}

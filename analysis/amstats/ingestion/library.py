@@ -27,6 +27,7 @@ import unicodedata
 import zipfile
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from pathlib import Path
 
 TRACKS_ZIP = "Apple Music Library Tracks.json.zip"
@@ -87,6 +88,27 @@ REPEAT_BUCKETS = ("1", "2-4", "5-9", "10-24", "25+")
 
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_TEXT_CACHE_MAXSIZE = 65536
+
+
+@lru_cache(maxsize=_TEXT_CACHE_MAXSIZE)
+def _normalize_text_cached(text: str) -> str:
+    if not text:
+        return ""
+    if text.isascii():
+        text = text.lower()
+    else:
+        text = unicodedata.normalize("NFC", text).casefold()
+    # str.split() has the same Unicode whitespace definition as \s+, so
+    # joining with one ASCII space matches collapse-and-trim exactly.
+    return " ".join(text.split())
+
+
+@lru_cache(maxsize=_TEXT_CACHE_MAXSIZE)
+def _clean_display_cached(text: str) -> str:
+    if not text:
+        return ""
+    return " ".join(text.split())
 
 
 def normalize_text(value):
@@ -100,13 +122,7 @@ def normalize_text(value):
     text = str(value)
     if not text:
         return ""
-    if text.isascii():
-        text = text.lower()
-    else:
-        text = unicodedata.normalize("NFC", text).casefold()
-    if _WHITESPACE_RE.search(text):
-        return _WHITESPACE_RE.sub(" ", text).strip()
-    return text
+    return _normalize_text_cached(text)
 
 
 def clean_display(value):
@@ -116,9 +132,7 @@ def clean_display(value):
     text = str(value)
     if not text:
         return ""
-    if _WHITESPACE_RE.search(text):
-        return _WHITESPACE_RE.sub(" ", text).strip()
-    return text
+    return _clean_display_cached(text)
 
 
 def canonical_id(value):
@@ -202,17 +216,8 @@ def nonempty(value):
     return True
 
 
-def parse_duration_ms(raw):
-    """Return (integer_ms_or_None, category) for Play Duration Milliseconds.
-
-    Only finite positive integers are returned as comparable time. Every other
-    value receives a separate anomaly category; no value is capped or deduped.
-    """
-    if raw is None:
-        return None, "blank"
-    text = str(raw).strip()
-    if not text:
-        return None, "blank"
+@lru_cache(maxsize=16384)
+def _parse_duration_text(text: str):
     if text.isascii() and text.isdigit():
         value = int(text)
         if value == 0:
@@ -239,12 +244,22 @@ def parse_duration_ms(raw):
     return int(number), "positive_integer"
 
 
-def parse_utc_offset_seconds(raw):
+def parse_duration_ms(raw):
+    """Return (integer_ms_or_None, category) for Play Duration Milliseconds.
+
+    Only finite positive integers are returned as comparable time. Every other
+    value receives a separate anomaly category; no value is capped or deduped.
+    """
     if raw is None:
-        return None
+        return None, "blank"
     text = str(raw).strip()
     if not text:
-        return None
+        return None, "blank"
+    return _parse_duration_text(text)
+
+
+@lru_cache(maxsize=4096)
+def _parse_utc_offset_text(text: str):
     if text.isascii():
         digits = text[1:] if text[0] in "+-" else text
         if digits.isdigit():
@@ -258,6 +273,26 @@ def parse_utc_offset_seconds(raw):
     return int(number)
 
 
+def parse_utc_offset_seconds(raw):
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    return _parse_utc_offset_text(text)
+
+
+@lru_cache(maxsize=4096)
+def _parse_event_utc_datetime(text: str):
+    try:
+        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
 def local_from_event(end_timestamp, utc_offset_seconds):
     """Convert Event End Timestamp (UTC) to local time using UTC offset."""
     if end_timestamp is None:
@@ -268,12 +303,9 @@ def local_from_event(end_timestamp, utc_offset_seconds):
     offset = parse_utc_offset_seconds(utc_offset_seconds)
     if offset is None:
         return None
-    try:
-        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+    parsed = _parse_event_utc_datetime(text)
+    if parsed is None:
         return None
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(dt.timezone.utc).replace(tzinfo=None)
     return parsed + dt.timedelta(seconds=offset)
 
 
@@ -335,11 +367,11 @@ def classify_match(song_name, album_name, index):
     candidates = index["by_key"].get((title_key, album_key))
     if not candidates:
         return "unmatched", "not_in_library", "", ""
-    metadata_pairs = set(candidates)
-    if len(metadata_pairs) != 1:
-        return "ambiguous", "conflicting_metadata", "", ""
-    artist_key, genre_key = next(iter(metadata_pairs))
-    return "unique", "unique_match", artist_key, genre_key
+    first = candidates[0]
+    for candidate in candidates[1:]:
+        if candidate != first:
+            return "ambiguous", "conflicting_metadata", "", ""
+    return "unique", "unique_match", first[0], first[1]
 
 
 def index_summary(index):

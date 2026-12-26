@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import importlib
 import importlib.util
 import io
@@ -547,6 +548,203 @@ def _ml_available() -> bool:
         return False
 
 
+TRACK_PLAY_HISTORY_CSV = "Apple Music - Track Play History.csv"
+RECENTLY_PLAYED_TRACKS_CSV = "Apple Music - Recently Played Tracks.csv"
+CONTAINER_DETAILS_CSV = "Apple Music - Container Details.csv"
+_SHARED_EXTRA_FILES = (
+    TRACK_PLAY_HISTORY_CSV,
+    RECENTLY_PLAYED_TRACKS_CSV,
+    CONTAINER_DETAILS_CSV,
+)
+_UNSET = object()
+
+
+def _collect_source_digests(
+    activity_dir: Path | None,
+    extra_paths: Sequence[Path | None] = (),
+) -> dict[Any, tuple[int, str]]:
+    """Hash every source export file once for reuse by stage caches."""
+    from amstats.storage import private_io
+
+    digests: dict[Any, tuple[int, str]] = {}
+    if activity_dir is None:
+        return digests
+    candidates: list[Path] = [
+        activity_dir / name
+        for name in (*EXPECTED_EXPORT_FILES, *_SHARED_EXTRA_FILES)
+    ]
+    candidates.extend(path for path in extra_paths if path is not None)
+    for path in candidates:
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            size, digest = private_io.file_digest_cached(path)
+        except OSError:
+            continue
+        entry = (size, digest)
+        digests[path] = entry
+        digests[str(path)] = entry
+        digests[path.name] = entry
+    return digests
+
+
+def _load_shared_activity_frame(path: Path) -> Any | None:
+    """Load Play Activity once as a Polars frame (None when unavailable)."""
+    try:
+        import polars as pl
+        from amstats.reports import dashboard as dashboard_module
+    except ImportError:
+        return None
+    try:
+        if not path.is_file():
+            return None
+        with open(path, "rb") as raw_handle:
+            while True:
+                chunk = raw_handle.read(1 << 20)
+                if not chunk:
+                    break
+                if b"\r" in chunk:
+                    return None
+        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle)
+            try:
+                header = next(reader)
+            except (StopIteration, csv.Error, UnicodeDecodeError):
+                return None
+    except (OSError, UnicodeError):
+        return None
+    if not header or len(set(header)) != len(header):
+        return None
+    if any(
+        name not in header for name in dashboard_module.REQUIRED_COLUMNS
+    ):
+        return None
+    if any(
+        name not in header
+        for name in (
+            "Item Type",
+            "Media Type",
+            "Song Name",
+            "Album Name",
+            "Media Duration In Milliseconds",
+        )
+    ):
+        return None
+    needed = [name for name in header if name in dashboard_module._ACTIVITY_COLUMNS]
+    try:
+        frame = pl.read_csv(
+            path,
+            columns=needed,
+            schema_overrides={name: pl.String for name in needed},
+            infer_schema=False,
+            empty_string_is_null=False,
+            encoding="utf8",
+        )
+    except Exception:
+        return None
+    if list(frame.columns) != needed:
+        return None
+    return frame
+
+
+def _load_shared_daily_frame(path: Path) -> Any | None:
+    """Load the needed Daily Tracks columns once as a Polars frame."""
+    try:
+        import polars as pl
+    except ImportError:
+        return None
+    needed = [
+        "Media type",
+        "Track Description",
+        "Date Played",
+        "Play Count",
+        "Skip Count",
+        "Play Duration Milliseconds",
+        "Track Identifier",
+    ]
+    try:
+        if not path.is_file():
+            return None
+        with open(path, "rb") as raw_handle:
+            while True:
+                chunk = raw_handle.read(1 << 20)
+                if not chunk:
+                    break
+                if b"\r" in chunk:
+                    return None
+        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle)
+            try:
+                header = next(reader)
+            except (StopIteration, csv.Error, UnicodeDecodeError):
+                return None
+    except (OSError, UnicodeError):
+        return None
+    if not header or len(set(header)) != len(header):
+        return None
+    if any(name not in header for name in needed):
+        return None
+    try:
+        frame = pl.read_csv(
+            path,
+            columns=needed,
+            schema_overrides={name: pl.String for name in needed},
+            infer_schema=False,
+            empty_string_is_null=False,
+            encoding="utf8",
+        )
+    except Exception:
+        return None
+    if list(frame.columns) != needed:
+        return None
+    return frame
+
+
+class _SharedSources:
+    """Lazy per-import cache of parsed export sources shared across stages."""
+
+    def __init__(self, activity_dir: Path | None) -> None:
+        self.activity_dir = Path(activity_dir) if activity_dir is not None else None
+        self._tracks: Any = _UNSET
+        self._play_activity: Any = _UNSET
+        self._daily_tracks: Any = _UNSET
+
+    def tracks(self) -> Any:
+        if self._tracks is _UNSET:
+            value: Any = None
+            if self.activity_dir is not None:
+                path = self.activity_dir / TRACKS_ZIP
+                try:
+                    if path.is_file():
+                        loaded = library.load_json_zip(path)
+                        if isinstance(loaded, list):
+                            value = loaded
+                except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, RuntimeError):
+                    value = None
+            self._tracks = value
+        return self._tracks
+
+    def play_activity(self) -> Any:
+        if self._play_activity is _UNSET:
+            value: Any = None
+            if self.activity_dir is not None:
+                value = _load_shared_activity_frame(
+                    self.activity_dir / PLAY_ACTIVITY_CSV
+                )
+            self._play_activity = value
+        return self._play_activity
+
+    def daily_tracks(self) -> Any:
+        if self._daily_tracks is _UNSET:
+            value: Any = None
+            if self.activity_dir is not None:
+                value = _load_shared_daily_frame(
+                    self.activity_dir / DAILY_TRACKS_CSV
+                )
+            self._daily_tracks = value
+        return self._daily_tracks
+
+
 def _emit_logs(
     emitter: ProgressEmitter,
     stage_id: str,
@@ -671,19 +869,23 @@ def _remove_stage_outputs(output_dir: Path, stage: pipeline_stages.Stage) -> Non
                 pass
 
 
-def _write_empty_songs_report(output_dir: Path) -> None:
-    through = "1970-01-01"
-    dashboard_path = output_dir / "dashboard.json"
-    try:
-        payload = json.loads(dashboard_path.read_text(encoding="utf-8"))
-        if isinstance(payload.get("endDate"), str) and payload["endDate"]:
-            through = payload["endDate"]
-    except (OSError, ValueError, TypeError):
-        pass
+def _write_empty_songs_report(
+    output_dir: Path, through: str | None = None
+) -> dict[str, Any]:
+    if not through:
+        through = "1970-01-01"
+        dashboard_path = output_dir / "dashboard.json"
+        try:
+            payload = json.loads(dashboard_path.read_text(encoding="utf-8"))
+            if isinstance(payload.get("endDate"), str) and payload["endDate"]:
+                through = payload["endDate"]
+        except (OSError, ValueError, TypeError):
+            pass
     report = {"schemaVersion": 1, "through": through, "songs": []}
     from amstats.storage import private_io
 
     private_io.write_json_atomic(output_dir / "songs.json", report)
+    return report
 
 
 def _write_library_staged(connection: Any, report: Mapping[str, Any]) -> None:
@@ -713,6 +915,8 @@ def _write_library_staged(connection: Any, report: Mapping[str, Any]) -> None:
 def _load_staged_items(
     output_dir: Path,
     completed_stages: Sequence[pipeline_stages.Stage],
+    *,
+    in_memory_reports: Mapping[str, Any] | None = None,
 ) -> list[tuple[str, dict[str, Any], Any]]:
     from amstats.storage import (
         duckdb_eras,
@@ -720,6 +924,7 @@ def _load_staged_items(
         duckdb_songs,
     )
 
+    memory = in_memory_reports or {}
     items: list[tuple[str, dict[str, Any], Any]] = []
     for stage in completed_stages:
         writer_name = stage.duckdb_writer
@@ -727,13 +932,15 @@ def _load_staged_items(
             continue
         if writer_name == "songs":
             path = output_dir / "songs.json"
-            if not path.is_file():
-                raise StageFailure(
-                    stage.id,
-                    stage.phase,
-                    "The Songs report is missing for staged database insertion.",
-                )
-            report = json.loads(path.read_text(encoding="utf-8"))
+            report = memory.get("songs")
+            if report is None:
+                if not path.is_file():
+                    raise StageFailure(
+                        stage.id,
+                        stage.phase,
+                        "The Songs report is missing for staged database insertion.",
+                    )
+                report = json.loads(path.read_text(encoding="utf-8"))
             items.append((stage.id, report, duckdb_songs.write_songs))
         elif writer_name == "replay":
             path = output_dir / "replay.json"
@@ -747,13 +954,15 @@ def _load_staged_items(
             items.append((stage.id, report, duckdb_replay.write_replay))
         elif writer_name == "library":
             path = output_dir / "library_insights.json"
-            if not path.is_file():
-                raise StageFailure(
-                    stage.id,
-                    stage.phase,
-                    "The Library insights report is missing for staged database insertion.",
-                )
-            report = json.loads(path.read_text(encoding="utf-8"))
+            report = memory.get("library_insights")
+            if report is None:
+                if not path.is_file():
+                    raise StageFailure(
+                        stage.id,
+                        stage.phase,
+                        "The Library insights report is missing for staged database insertion.",
+                    )
+                report = json.loads(path.read_text(encoding="utf-8"))
             items.append((stage.id, report, _write_library_staged))
         elif writer_name == "eras":
             path = output_dir / "eras.json"
@@ -766,6 +975,79 @@ def _load_staged_items(
             report = json.loads(path.read_text(encoding="utf-8"))
             items.append((stage.id, report, duckdb_eras.write_eras))
     return items
+
+
+def _validate_staged_connection(
+    connection: Any, items: Sequence[tuple[str, Mapping[str, Any], Any]]
+) -> None:
+    version = connection.execute(
+        "SELECT value FROM metadata WHERE key = 'schema_version'"
+    ).fetchone()
+    if version != ("1",):
+        raise ValueError("Unsupported snapshot schema")
+    tables = {
+        row[0]
+        for row in connection.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'main'"
+        ).fetchall()
+    }
+    for table in ("metadata", "activity_duration", "daily_song_plays"):
+        if table not in tables:
+            raise ValueError(f"Missing base table {table}")
+
+    def count(table: str) -> int:
+        return int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+
+    for stage_id, report, _writer in items:
+        if stage_id == "songs":
+            for table in ("songs_metadata", "songs_catalog", "songs_monthly"):
+                if table not in tables:
+                    raise ValueError(f"Missing songs table {table}")
+            songs = report.get("songs") or []
+            if count("songs_metadata") != 1:
+                raise ValueError("Invalid songs metadata row")
+            if count("songs_catalog") != len(songs):
+                raise ValueError("Songs catalog row mismatch")
+            expected_months = sum(len(song.get("months") or []) for song in songs)
+            if count("songs_monthly") != expected_months:
+                raise ValueError("Songs monthly row mismatch")
+        elif stage_id == "library_insights":
+            required = (
+                "library_summary",
+                "library_playlist_summary",
+                "library_listening_summary",
+                "library_limitations",
+            )
+            for table in required:
+                if table not in tables:
+                    raise ValueError(f"Missing library table {table}")
+            row = connection.execute(
+                "SELECT tracks FROM library_summary"
+            ).fetchone()
+            expected_tracks = int((report.get("summary") or {}).get("tracks", 0))
+            if row is None or int(row[0]) != expected_tracks:
+                raise ValueError("Library summary row mismatch")
+            if "library_stream_months" not in tables:
+                raise ValueError("Missing library stream months table")
+        elif stage_id == "replay":
+            for table in ("replay_metadata", "replay_periods", "replay_daily"):
+                if table not in tables:
+                    raise ValueError(f"Missing replay table {table}")
+            periods = report.get("periods") or []
+            if count("replay_metadata") != 1:
+                raise ValueError("Invalid replay metadata row")
+            if count("replay_periods") != len(periods):
+                raise ValueError("Replay periods row mismatch")
+            expected_daily = sum(len(p.get("daily") or []) for p in periods)
+            if count("replay_daily") != expected_daily:
+                raise ValueError("Replay daily row mismatch")
+        elif stage_id == "eras":
+            for table in ("eras_report", "eras_primary", "eras_coverage"):
+                if table not in tables:
+                    raise ValueError(f"Missing eras table {table}")
+            if count("eras_report") != 1:
+                raise ValueError("Invalid eras report row")
 
 
 def _validate_staged_database(
@@ -782,76 +1064,7 @@ def _validate_staged_database(
         )
     connection = duckdb.connect(str(database), read_only=True)
     try:
-        version = connection.execute(
-            "SELECT value FROM metadata WHERE key = 'schema_version'"
-        ).fetchone()
-        if version != ("1",):
-            raise ValueError("Unsupported snapshot schema")
-        tables = {
-            row[0]
-            for row in connection.execute(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_schema = 'main'"
-            ).fetchall()
-        }
-        for table in ("metadata", "activity_duration", "daily_song_plays"):
-            if table not in tables:
-                raise ValueError(f"Missing base table {table}")
-
-        def count(table: str) -> int:
-            return int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-
-        for stage_id, report, _writer in items:
-            if stage_id == "songs":
-                for table in ("songs_metadata", "songs_catalog", "songs_monthly"):
-                    if table not in tables:
-                        raise ValueError(f"Missing songs table {table}")
-                songs = report.get("songs") or []
-                if count("songs_metadata") != 1:
-                    raise ValueError("Invalid songs metadata row")
-                if count("songs_catalog") != len(songs):
-                    raise ValueError("Songs catalog row mismatch")
-                expected_months = sum(
-                    len(song.get("months") or []) for song in songs
-                )
-                if count("songs_monthly") != expected_months:
-                    raise ValueError("Songs monthly row mismatch")
-            elif stage_id == "library_insights":
-                required = (
-                    "library_summary",
-                    "library_playlist_summary",
-                    "library_listening_summary",
-                    "library_limitations",
-                )
-                for table in required:
-                    if table not in tables:
-                        raise ValueError(f"Missing library table {table}")
-                row = connection.execute(
-                    "SELECT tracks FROM library_summary"
-                ).fetchone()
-                expected_tracks = int((report.get("summary") or {}).get("tracks", 0))
-                if row is None or int(row[0]) != expected_tracks:
-                    raise ValueError("Library summary row mismatch")
-                if "library_stream_months" not in tables:
-                    raise ValueError("Missing library stream months table")
-            elif stage_id == "replay":
-                for table in ("replay_metadata", "replay_periods", "replay_daily"):
-                    if table not in tables:
-                        raise ValueError(f"Missing replay table {table}")
-                periods = report.get("periods") or []
-                if count("replay_metadata") != 1:
-                    raise ValueError("Invalid replay metadata row")
-                if count("replay_periods") != len(periods):
-                    raise ValueError("Replay periods row mismatch")
-                expected_daily = sum(len(p.get("daily") or []) for p in periods)
-                if count("replay_daily") != expected_daily:
-                    raise ValueError("Replay daily row mismatch")
-            elif stage_id == "eras":
-                for table in ("eras_report", "eras_primary", "eras_coverage"):
-                    if table not in tables:
-                        raise ValueError(f"Missing eras table {table}")
-                if count("eras_report") != 1:
-                    raise ValueError("Invalid eras report row")
+        _validate_staged_connection(connection, items)
     finally:
         connection.close()
 
@@ -895,28 +1108,15 @@ def _stage_duckdb_reports(
     _validate_staged_database(database, items)
 
 
-def _completion_summary(
-    output_dir: Path,
-    *,
-    total_ms: int,
-    skipped_stages: Sequence[str],
-    disabled_wip: Sequence[str],
-    cache_hits: int,
-) -> dict[str, Any]:
-    dashboard_payload: dict[str, Any] = {}
-    try:
-        dashboard_payload = json.loads(
-            (output_dir / "dashboard.json").read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError, TypeError):
-        dashboard_payload = {}
-    rows = dashboard_payload.get("rows") if isinstance(dashboard_payload, dict) else []
+def _completion_stats_from_dashboard(payload: Any) -> dict[str, Any]:
+    """Compute completion summary stats from an in-memory dashboard payload."""
+    rows = payload.get("rows") if isinstance(payload, Mapping) else None
     rows = rows if isinstance(rows, list) else []
     row_dates: list[str] = []
     artists: set[str] = set()
     total_milliseconds = 0
     for row in rows:
-        if not isinstance(row, dict):
+        if not isinstance(row, Mapping):
             continue
         date_iso = row.get("date")
         if isinstance(date_iso, str) and date_iso:
@@ -927,52 +1127,39 @@ def _completion_summary(
         milliseconds = row.get("milliseconds")
         if isinstance(milliseconds, int) and not isinstance(milliseconds, bool):
             total_milliseconds += milliseconds
-    if total_milliseconds == 0 and isinstance(total_ms, int):
-        total_milliseconds = total_ms
-
-    distinct_days = len(set(row_dates))
-    days_payload: dict[str, Any] = {}
-    try:
-        days_payload = json.loads(
-            (output_dir / "days.json").read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError, TypeError):
-        days_payload = {}
-    days_map = days_payload.get("days") if isinstance(days_payload, dict) else None
-    if isinstance(days_map, dict):
-        distinct_days = max(distinct_days, len(days_map))
-        day_keys = [key for key in days_map if isinstance(key, str)]
-        if day_keys:
-            row_dates = day_keys
-
-    distinct_songs = 0
-    try:
-        songs_payload = json.loads(
-            (output_dir / "songs.json").read_text(encoding="utf-8")
-        )
-        songs = songs_payload.get("songs") if isinstance(songs_payload, dict) else None
-        if isinstance(songs, list):
-            distinct_songs = len(songs)
-    except (OSError, ValueError, TypeError):
-        pass
-
     start_date = min(row_dates) if row_dates else None
-    end_date = dashboard_payload.get("endDate") if isinstance(dashboard_payload, dict) else None
+    end_date = payload.get("endDate") if isinstance(payload, Mapping) else None
     if not isinstance(end_date, str) or not end_date:
         end_date = max(row_dates) if row_dates else None
-    if not isinstance(start_date, str):
-        start_date = None
-    if not isinstance(end_date, str):
-        end_date = None
-    total_hours = round(total_milliseconds / 3_600_000, 2)
     return {
         "totalMilliseconds": int(total_milliseconds),
-        "totalHours": total_hours,
         "distinctArtists": len(artists),
-        "distinctSongs": distinct_songs,
-        "distinctDays": distinct_days,
+        "distinctDays": len(set(row_dates)),
         "startDate": start_date,
         "endDate": end_date,
+    }
+
+
+def _completion_summary(
+    *,
+    stats: Mapping[str, Any],
+    distinct_songs: int,
+    skipped_stages: Sequence[str],
+    disabled_wip: Sequence[str],
+    cache_hits: int,
+) -> dict[str, Any]:
+    total_milliseconds = int(stats.get("totalMilliseconds") or 0)
+    start_date = stats.get("startDate")
+    end_date = stats.get("endDate")
+    total_hours = int(round(total_milliseconds / 3_600_000))
+    return {
+        "totalMilliseconds": total_milliseconds,
+        "totalHours": total_hours,
+        "distinctArtists": int(stats.get("distinctArtists") or 0),
+        "distinctSongs": int(distinct_songs),
+        "distinctDays": int(stats.get("distinctDays") or 0),
+        "startDate": start_date if isinstance(start_date, str) else "",
+        "endDate": end_date if isinstance(end_date, str) else "",
         "cacheHits": int(cache_hits),
         "skippedStages": list(skipped_stages),
         "disabledWipStages": list(disabled_wip),
@@ -994,6 +1181,7 @@ def run_pipeline(
     emitter = ProgressEmitter(_read_progress_target(progress_jsonl), start_time=start)
     temp_extract: Path | None = None
     private_paths: list[str] = []
+    open_builder: Any = None
     output_path = Path(output_dir).expanduser().resolve()
     raw_input = Path(input_path).expanduser()
     try:
@@ -1071,6 +1259,14 @@ def run_pipeline(
         activity_dir: Path | None = None
         inspection: dict[str, Any] = {}
         stage_position = 0
+        file_digests: dict[Any, tuple[int, str]] = {}
+        shared_sources = _SharedSources(None)
+        reconcile_cached = False
+        reconcile_finalize_cache: Any = None
+        completion_stats: dict[str, Any] = {}
+        songs_payload: Any = None
+        library_payload: Any = None
+        stage_cached_map: dict[str, bool] = {}
 
         for stage in stages:
             stage_position += 1
@@ -1102,6 +1298,10 @@ def run_pipeline(
                     emitter.error(preflight_error)
                     return 2
                 activity_dir = inspection["activity_dir"]
+                file_digests = _collect_source_digests(
+                    activity_dir, (music_library_path, itunes_cache_path)
+                )
+                shared_sources = _SharedSources(activity_dir)
                 duration_ms = int((time.perf_counter() - stage_started_at) * 1000)
                 emitter.stage(
                     stage.id, stage.phase, "done", duration_ms=duration_ms, cached=False
@@ -1173,20 +1373,38 @@ def run_pipeline(
             if stage.id == "reconcile":
                 from amstats.identity import reconcile as reconcile_module
 
-                def on_progress(records_read: int) -> None:
+                first_read_tick = True
+
+                def on_progress(
+                    records_read: int, total_records: int | None = None
+                ) -> None:
+                    nonlocal first_read_tick
                     if records_read <= 0:
                         return
-                    fraction = min(0.95, records_read / 1_000_000.0)
+                    if isinstance(total_records, int) and total_records > 0:
+                        fraction = min(0.95, records_read / float(total_records))
+                        metric = {
+                            "label": "records read",
+                            "value": int(records_read),
+                            "total": int(total_records),
+                        }
+                    else:
+                        # Fallback when a source cannot report its total rows:
+                        # derive an estimate from the small export/record scale.
+                        fraction = min(0.95, records_read / 1_000_000.0)
+                        metric = {
+                            "label": "records read",
+                            "value": int(records_read),
+                        }
                     emitter.progress(
                         stage.phase,
                         stage.id,
                         fraction,
                         overall_base + fraction / max(1, total_stages),
-                        metric={
-                            "label": "records read",
-                            "value": int(records_read),
-                        },
+                        metric=metric,
+                        force=first_read_tick,
                     )
+                    first_read_tick = False
 
                 try:
                     result = reconcile_module.run_reconciliation(
@@ -1198,8 +1416,20 @@ def run_pipeline(
                         days_output_path=output_path / "days.json",
                         database_output_path=output_path / "listening.duckdb",
                         progress_callback=on_progress,
+                        file_hashes=file_digests or None,
+                        shared_sources=shared_sources,
+                        keep_database_open=True,
+                        return_cached_document=False,
                     )
-                    output_text = reconcile_module.format_summary(result) + "\n"
+                    completion_stats = _completion_stats_from_dashboard(
+                        result.get("dashboard")
+                    )
+                    open_builder = result.pop("_snapshot_builder", None)
+                    reconcile_finalize_cache = result.pop("_finalize_cache", None)
+                    if result.get("document") is not None:
+                        output_text = reconcile_module.format_summary(result) + "\n"
+                    else:
+                        output_text = "Reconciliation restored from cache.\n"
                 except (
                     reconcile_module.ReconciliationError,
                     reconcile_module.dashboard.DashboardError,
@@ -1221,6 +1451,57 @@ def run_pipeline(
                 except Exception as exc:  # privacy-safe unexpected failure
                     stage_ok = False
                     error_text = f"{type(exc).__name__}\n"
+            elif stage.id == "songs":
+                if activity_dir is not None and not (
+                    activity_dir / DAILY_TRACKS_CSV
+                ).is_file():
+                    try:
+                        songs_payload = _write_empty_songs_report(
+                            output_path, through=completion_stats.get("endDate")
+                        )
+                        output_text = "Daily Tracks file missing; wrote empty songs archive.\n"
+                    except OSError as exc:
+                        stage_ok = False
+                        error_text = f"{type(exc).__name__}\n"
+                else:
+                    try:
+                        from amstats.metrics import song_explorer
+
+                        result = song_explorer.run_pipeline_stage(
+                            resolved_input,
+                            output_path / "songs.json",
+                            daily_tracks_provider=shared_sources.daily_tracks,
+                            precomputed_digests=file_digests,
+                        )
+                        stage_ok = result["exit_code"] == 0
+                        output_text = result.get("stdout", "")
+                        error_text = result.get("stderr", "")
+                        cached = bool(result.get("cached"))
+                        if stage_ok:
+                            songs_payload = result.get("payload")
+                    except Exception as exc:  # privacy-safe unexpected failure
+                        stage_ok = False
+                        error_text = f"{type(exc).__name__}\n"
+            elif stage.id == "library_insights":
+                try:
+                    from amstats.reports import library_insights
+
+                    result = library_insights.run_pipeline_stage(
+                        resolved_input,
+                        output_path / "library_insights.json",
+                        tracks_provider=shared_sources.tracks,
+                        play_activity_provider=shared_sources.play_activity,
+                        precomputed_digests=file_digests,
+                    )
+                    stage_ok = result["exit_code"] == 0
+                    output_text = result.get("stdout", "")
+                    error_text = result.get("stderr", "")
+                    cached = bool(result.get("cached"))
+                    if stage_ok:
+                        library_payload = result.get("payload")
+                except Exception as exc:  # privacy-safe unexpected failure
+                    stage_ok = False
+                    error_text = f"{type(exc).__name__}\n"
             else:
                 command = _stage_commands(
                     stage.id,
@@ -1229,16 +1510,7 @@ def run_pipeline(
                     music_library=music_library_path,
                     itunes_cache=itunes_cache_path,
                 )
-                if stage.id == "songs" and activity_dir is not None and not (
-                    activity_dir / DAILY_TRACKS_CSV
-                ).is_file():
-                    try:
-                        _write_empty_songs_report(output_path)
-                        output_text = "Daily Tracks file missing; wrote empty songs archive.\n"
-                    except OSError as exc:
-                        stage_ok = False
-                        error_text = f"{type(exc).__name__}\n"
-                elif command is None:
+                if command is None:
                     stage_ok = True
                 else:
                     dotted, argv = command
@@ -1281,6 +1553,9 @@ def run_pipeline(
             if stage_ok:
                 if cached:
                     cache_hits += 1
+                stage_cached_map[stage.id] = cached
+                if stage.id == "reconcile":
+                    reconcile_cached = cached
                 emitter.stage(
                     stage.id,
                     stage.phase,
@@ -1358,8 +1633,83 @@ def run_pipeline(
         # Write all enabled staged DuckDB tables over one connection/transaction.
         emitter.phase("build")
         try:
-            staged_items = _load_staged_items(output_path, completed)
-            _stage_duckdb_reports(output_path / "listening.duckdb", staged_items)
+            database_path = output_path / "listening.duckdb"
+            writer_stages = [
+                stage for stage in completed if stage.duckdb_writer
+            ]
+            all_writer_cached = bool(writer_stages) and all(
+                stage_cached_map.get(stage.id, False)
+                for stage in writer_stages
+            )
+            if open_builder is None and reconcile_cached and all_writer_cached:
+                if not database_path.is_file() or database_path.is_symlink():
+                    raise StageFailure(
+                        "reconcile",
+                        "read",
+                        "The staged listening database is missing.",
+                        code="staged_database_invalid",
+                    )
+            else:
+                in_memory_reports = {
+                    "songs": songs_payload,
+                    "library_insights": library_payload,
+                }
+                staged_items = _load_staged_items(
+                    output_path,
+                    completed,
+                    in_memory_reports=in_memory_reports,
+                )
+                if open_builder is not None:
+                    from amstats.storage import staged_reports
+
+                    connection = open_builder.connection
+                    if staged_items:
+                        if getattr(open_builder, "_single_transaction", False):
+                            staged_reports.validate_snapshot(connection)
+                            for _stage_id, report, writer in staged_items:
+                                writer(connection, report)
+                        else:
+                            staged_reports.insert_reports(
+                                connection,
+                                [
+                                    (report, writer)
+                                    for _stage_id, report, writer in staged_items
+                                ],
+                            )
+                    _validate_staged_connection(connection, staged_items)
+                    open_builder.finalize()
+                    open_builder.publish()
+                    open_builder = None
+                    if reconcile_finalize_cache is not None:
+                        try:
+                            reconcile_finalize_cache()
+                        finally:
+                            reconcile_finalize_cache = None
+                else:
+                    if not database_path.is_file() or database_path.is_symlink():
+                        raise StageFailure(
+                            "reconcile",
+                            "read",
+                            "The staged listening database is missing.",
+                            code="staged_database_invalid",
+                        )
+                    if staged_items:
+                        import duckdb
+                        from amstats.storage import staged_reports
+
+                        connection = duckdb.connect(str(database_path))
+                        try:
+                            staged_reports.insert_reports(
+                                connection,
+                                [
+                                    (report, writer)
+                                    for _stage_id, report, writer in staged_items
+                                ],
+                            )
+                            connection.execute("CHECKPOINT")
+                            _validate_staged_connection(connection, staged_items)
+                        finally:
+                            connection.close()
         except StageFailure as exc:
             emitter.error(exc)
             return 2
@@ -1382,8 +1732,8 @@ def run_pipeline(
         )
 
         summary = _completion_summary(
-            output_path,
-            total_ms=0,
+            stats=completion_stats,
+            distinct_songs=len((songs_payload or {}).get("songs") or []),
             skipped_stages=skipped_stages,
             disabled_wip=pipeline_stages.disabled_wip_ids(
                 [stage.id for stage in stages]
@@ -1409,6 +1759,11 @@ def run_pipeline(
         )
         return 2
     finally:
+        if open_builder is not None:
+            try:
+                open_builder.abort()
+            except Exception:
+                pass
         if temp_extract is not None:
             shutil.rmtree(temp_extract, ignore_errors=True)
         emitter.close()
