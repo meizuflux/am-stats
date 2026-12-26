@@ -47,6 +47,16 @@ verify:
 demo *args:
     {{py_ml}} -m amstats.storage.demo {{args}}
 
+# Capture docs/assets/overview.png from synthetic demo data only (never reads temp/).
+[group('app')]
+screenshot:
+    bash scripts/capture_overview_screenshot.sh
+
+# Build an ad-hoc signed ListeningHistory.app and ListeningHistory.dmg with bundled Python.
+[group('app')]
+dmg *args:
+    bash scripts/build_dmg.sh {{args}}
+
 # Regenerate all Python reports: history, library, dashboard handoff, and topography.
 [group('analysis')]
 analyze: history library dashboard topography
