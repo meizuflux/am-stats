@@ -27,6 +27,9 @@ import polars as pl
 
 SNAPSHOT_FILENAME = "listening.duckdb"
 SCHEMA_VERSION = 1
+# Additive capability within v1. Older snapshots lack genre attribution entirely,
+# which differs from a new snapshot whose genre values are all unknown.
+ACTIVITY_GENRE_VERSION = 1
 POLARS_BATCH_SIZE = 20_000
 EVENT_BATCH_SIZE = 20_000
 INSERT_CHUNK_SIZE = 500
@@ -331,7 +334,7 @@ class SnapshotDatabase:
             "artist_name VARCHAR, "
             "song_key VARCHAR, "
             "song_title VARCHAR, "
-            "duration_ms BIGINT NOT NULL)"
+            "duration_ms BIGINT NOT NULL, genre VARCHAR)"
         )
         self._connection.execute(
             "CREATE TABLE daily_song_plays ("
@@ -384,6 +387,7 @@ class SnapshotDatabase:
                 _normalized_key(song_title),
                 song_title,
                 duration_ms,
+                _optional_display(event.get("genre")),
             )
         )
         self._activity_events += 1
@@ -450,6 +454,7 @@ class SnapshotDatabase:
             through = coverage.get("through") or stats.get("through")
             metadata = {
                 "schema_version": str(SCHEMA_VERSION),
+                "activity_genre_version": str(ACTIVITY_GENRE_VERSION),
                 "activity_start_date": self._activity_start or "",
                 "activity_end_date": self._activity_end or "",
                 "activity_event_count": str(self._activity_events),

@@ -195,6 +195,19 @@ class DuckDBSnapshotTests(unittest.TestCase):
         self.assertEqual(legacy_stats["matchedKeys"], 2)
         self.assertEqual(legacy_stats["ambiguousKeys"], 1)
 
+    def assert_dashboard_projection(self, con, dashboard_path: Path) -> None:
+        rows = json.loads(dashboard_path.read_text())["rows"]
+        projected = con.execute(
+            "SELECT local_date, artist_name, genre, SUM(duration_ms) "
+            "FROM activity_duration GROUP BY local_date, artist_name, genre"
+        ).fetchall()
+        self.assertCountEqual(
+            projected,
+            [(r["date"], r["artist"], r["genre"], r["milliseconds"]) for r in rows],
+        )
+        metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+        self.assertEqual(metadata["activity_genre_version"], "1")
+
     def test_cli_database_month_boundaries_counts_cache_and_privacy(self) -> None:
         export = build_month_boundary_export(self.root)
         out = self.root / "out"
@@ -226,6 +239,11 @@ class DuckDBSnapshotTests(unittest.TestCase):
                 self.assertEqual(metadata["daily_tracks_available"], "1")
                 self.assertEqual(metadata["daily_tracks_start_date"], "2024-01-31")
                 self.assertEqual(metadata["daily_tracks_through_date"], "2024-02-01")
+                self.assert_dashboard_projection(con, out / "dashboard.json")
+                self.assertEqual(
+                    con.execute("SELECT SUM(duration_ms) FROM activity_duration WHERE genre IS NULL").fetchone(),
+                    (20000,),
+                )
                 activity = con.execute(
                     "SELECT local_date, local_hour, artist_key, song_key, duration_ms "
                     "FROM activity_duration ORDER BY local_date, local_hour, song_key"
@@ -306,11 +324,12 @@ class DuckDBSnapshotTests(unittest.TestCase):
         try:
             total = con.execute("SELECT SUM(duration_ms) FROM activity_duration").fetchone()[0]
             self.assertEqual(total, 105000)
+            self.assert_dashboard_projection(con, snapshot / "dashboard.json")
             recovered = con.execute(
-                "SELECT artist_name, duration_ms FROM activity_duration "
+                "SELECT artist_name, duration_ms, genre FROM activity_duration "
                 "WHERE song_title = 'Missing Both'"
             ).fetchone()
-            self.assertEqual(recovered, ("Recovered Artist", 15000))
+            self.assertEqual(recovered, ("Recovered Artist", 15000, "Pop"))
             meta = dict(con.execute("SELECT key, value FROM metadata").fetchall())
             self.assertEqual(meta["schema_version"], "1")
             self.assertEqual(meta["daily_tracks_available"], "0")
