@@ -47,6 +47,25 @@ _CACHE_EXCEPTIONS = (
     OSError, ValueError, TypeError, KeyError, EOFError,
     gzip.BadGzipFile, zlib.error, UnicodeDecodeError,
 )
+_last_cache_hit: bool | None = None
+
+
+def _record_hit(hit: bool) -> None:
+    global _last_cache_hit
+    _last_cache_hit = hit
+
+
+def clear_last_hit() -> None:
+    """Reset per-stage cache hit tracking (used by the unified pipeline)."""
+    _record_hit(None)
+
+
+def consume_last_hit() -> bool | None:
+    """Return and clear whether the most recent cache lookup hit."""
+    global _last_cache_hit
+    result = _last_cache_hit
+    _last_cache_hit = None
+    return result
 
 
 class CacheError(Exception):
@@ -337,6 +356,7 @@ def load_cached(
     root: str | os.PathLike[str] | None = None,
 ) -> dict[str, bytes] | None:
     """Return validated output bytes for a cache entry, or None on any miss."""
+    _record_hit(False)
     if not cache_enabled() or refresh_requested():
         return None
     cache_root = resolve_cache_root(root)
@@ -374,16 +394,26 @@ def load_cached(
             metadata = files.get(name)
             if not isinstance(metadata, dict):
                 return None
+            size = metadata.get("size")
+            expected_digest = metadata.get("sha256")
+            if (
+                not isinstance(size, int)
+                or isinstance(size, bool)
+                or size < 0
+                or not isinstance(expected_digest, str)
+            ):
+                return None
             data_path = entry / (name + ".gz")
             if data_path.is_symlink() or not data_path.is_file():
                 return None
             compressed = data_path.read_bytes()
             data = gzip.decompress(compressed)
-            if len(data) != metadata.get("size"):
+            if len(data) != size:
                 return None
-            if hashlib.sha256(data).hexdigest() != metadata.get("sha256"):
+            if hashlib.sha256(data).hexdigest() != expected_digest:
                 return None
             outputs[name] = data
+        _record_hit(True)
         return outputs
     except _CACHE_FAILURES:
         return None
@@ -407,6 +437,7 @@ def restore_cached_files(
     None on any miss, corruption, or IO failure, leaving destinations intact
     and removing any staged temporary files.
     """
+    _record_hit(False)
     if not cache_enabled() or refresh_requested():
         return None
     cache_root = resolve_cache_root(root)
@@ -484,6 +515,7 @@ def restore_cached_files(
         staged = []
         for directory in {destination.parent for _, destination in published}:
             _fsync_directory(directory)
+        _record_hit(True)
         return outputs
     except _CACHE_FAILURES:
         return None

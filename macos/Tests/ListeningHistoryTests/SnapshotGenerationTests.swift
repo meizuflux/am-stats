@@ -1,3 +1,4 @@
+import DuckDB
 import XCTest
 @testable import ListeningHistory
 
@@ -47,6 +48,34 @@ private func syntheticTopographyReport() -> [String: Any] {
             "peakMonthHour": ["month": 0, "hour": 0, "ms": 0]
         ]
     ]
+}
+
+private func writeMinimalCoreGeneration(in directory: URL) throws {
+    let fm = FileManager.default
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let dashboard = directory.appendingPathComponent("dashboard.json")
+    if fm.fileExists(atPath: dashboard.path) { try fm.removeItem(at: dashboard) }
+    try fm.copyItem(at: snapshotFixtureURL(), to: dashboard)
+    try writeSnapshotJSON(["schemaVersion": 1, "days": [String: Any]()],
+                          to: directory.appendingPathComponent("days.json"))
+    try writeSnapshotJSON(["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()],
+                          to: directory.appendingPathComponent("songs.json"))
+    let database = directory.appendingPathComponent("listening.duckdb")
+    if fm.fileExists(atPath: database.path) { try fm.removeItem(at: database) }
+    let db = try Database(store: .file(at: database))
+    let con = try db.connect()
+    try con.execute("""
+        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+        INSERT INTO metadata VALUES ('schema_version', '1');
+        CREATE TABLE activity_duration (local_date VARCHAR, duration_ms BIGINT);
+        CREATE TABLE daily_song_plays (local_date VARCHAR, plays BIGINT);
+        CREATE TABLE songs_metadata (id INTEGER, schema_version INTEGER, through DATE);
+        INSERT INTO songs_metadata VALUES (1, 1, DATE '2024-03-15');
+        CREATE TABLE songs_catalog (id VARCHAR, position INTEGER, title VARCHAR, artist VARCHAR);
+        CREATE TABLE songs_monthly (song_id VARCHAR, position INTEGER, month VARCHAR,
+            plays BIGINT, skips BIGINT, milliseconds BIGINT);
+        """)
+    try con.execute("CHECKPOINT")
 }
 
 private func setManifestVersion(_ version: Int, in directory: URL) throws {
@@ -270,9 +299,113 @@ final class SnapshotGenerationTests: XCTestCase {
         XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
         try FileManager.default.removeItem(at: injected)
 
-        try setManifestVersion(3, in: directory)
+        try setManifestVersion(4, in: directory)
         XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
         XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
+    }
+
+    func testManifestV3CoreGenerationRequiresCoreReportsAndDatabase() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+        func writeCore(directory: URL) throws {
+            let dashboard = directory.appendingPathComponent("dashboard.json")
+            if FileManager.default.fileExists(atPath: dashboard.path) { try FileManager.default.removeItem(at: dashboard) }
+            try FileManager.default.copyItem(at: snapshotFixtureURL(), to: dashboard)
+            try writeSnapshotJSON(["schemaVersion": 1, "days": [String: Any]()],
+                                  to: directory.appendingPathComponent("days.json"))
+            try writeSnapshotJSON(["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()],
+                                  to: directory.appendingPathComponent("songs.json"))
+            try writeSnapshotJSON(
+                ["schemaVersion": 1, "throughDate": "2024-03-15", "summary": ["tracks": 0]],
+                to: directory.appendingPathComponent("library_insights.json")
+            )
+            try Data("synthetic-core-database-bytes".utf8).write(
+                to: directory.appendingPathComponent("listening.duckdb")
+            )
+        }
+
+        let generation = try SnapshotGeneration(root: root, input: input)
+        try writeCore(directory: generation.directory)
+        let dashboard = try generation.publish(
+            successful: ["dashboard", "days", "songs", "library_insights"],
+            cancelled: { false }
+        )
+        let directory = dashboard.deletingLastPathComponent()
+        let manifestData = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        XCTAssertEqual(manifest["version"] as? Int, 3)
+        let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
+        XCTAssertEqual(Set(reports.keys), ["dashboard", "days", "songs", "library_insights"])
+        XCTAssertNotNil(manifest["database"])
+        XCTAssertEqual(
+            try SnapshotGeneration.current(in: root, matching: input).standardizedFileURL.path,
+            dashboard.standardizedFileURL.path
+        )
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertEqual(
+            SnapshotGeneration.verifiedListeningDatabase(in: directory)?.lastPathComponent,
+            "listening.duckdb"
+        )
+
+        // Optional WIP entries are verified when present; fixed WIP reports are accepted.
+        try writeSnapshotJSON(
+            ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()],
+            to: directory.appendingPathComponent("replay.json")
+        )
+        let withReplay = try SnapshotGeneration(root: root, input: input)
+        try writeCore(directory: withReplay.directory)
+        try writeSnapshotJSON(
+            ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()],
+            to: withReplay.directory.appendingPathComponent("replay.json")
+        )
+        let replayDashboard = try withReplay.publish(
+            successful: ["dashboard", "days", "songs", "library_insights", "replay"],
+            cancelled: { false }
+        )
+        XCTAssertEqual(try SnapshotGeneration.current(in: root, matching: input).standardizedFileURL.path,
+                       replayDashboard.standardizedFileURL.path)
+        let replayURL = replayDashboard.deletingLastPathComponent().appendingPathComponent("replay.json")
+        let originalReplay = try Data(contentsOf: replayURL)
+        try Data(repeating: 32, count: originalReplay.count).write(to: replayURL)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: replayDashboard.deletingLastPathComponent(), matching: input))
+        try originalReplay.write(to: replayURL)
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: replayDashboard.deletingLastPathComponent(), matching: input))
+
+        // Core reports and the listening database are required for v3.
+        let invalidRoot = try snapshotTestDirectory()
+        defer { try? FileManager.default.removeItem(at: invalidRoot) }
+        let missingDatabase = try SnapshotGeneration(root: invalidRoot, input: input)
+        try writeCore(directory: missingDatabase.directory)
+        try FileManager.default.removeItem(at: missingDatabase.directory.appendingPathComponent("listening.duckdb"))
+        XCTAssertThrowsError(try missingDatabase.publish(
+            successful: ["dashboard", "days", "songs", "library_insights"],
+            cancelled: { false }
+        ))
+
+        let missingSongs = try SnapshotGeneration(root: invalidRoot, input: input)
+        try writeCore(directory: missingSongs.directory)
+        try FileManager.default.removeItem(at: missingSongs.directory.appendingPathComponent("songs.json"))
+        XCTAssertThrowsError(try missingSongs.publish(
+            successful: ["dashboard", "days", "songs", "library_insights"],
+            cancelled: { false }
+        ))
+
+        // A v3 manifest without database is rejected on validation.
+        let tampered = try SnapshotGeneration(root: root, input: input)
+        try writeCore(directory: tampered.directory)
+        let tamperedDashboard = try tampered.publish(
+            successful: ["dashboard", "days", "songs", "library_insights"],
+            cancelled: { false }
+        )
+        let tamperedDir = tamperedDashboard.deletingLastPathComponent()
+        try modifyManifest(tamperedDir) { manifest in
+            manifest.removeValue(forKey: "database")
+        }
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: tamperedDir, matching: input))
     }
 
     func testLegacyV1RejectsUnlistedLibraryInsightsAndDiscovery() throws {
@@ -370,15 +503,13 @@ final class SnapshotGenerationTests: XCTestCase {
                 environment: [String: String],
                 onOutput: @escaping @Sendable (String) -> Void
             ) throws -> Int32 {
-                if command.id == "dashboard",
-                   let index = command.arguments.firstIndex(of: "--output"),
+                if command.id == "import",
+                   let index = command.arguments.firstIndex(of: "--output-dir"),
                    index + 1 < command.arguments.count {
-                    let destination = URL(fileURLWithPath: command.arguments[index + 1])
-                    try writeSyntheticSnapshotReports(
-                        in: destination.deletingLastPathComponent(),
-                        discovery: false
-                    )
-                    try Data("{\"rows\":{}}".utf8).write(to: destination)
+                    let directory = URL(fileURLWithPath: command.arguments[index + 1])
+                    try writeMinimalCoreGeneration(in: directory)
+                    try Data("{\"private\":true}".utf8)
+                        .write(to: directory.appendingPathComponent("reconciliation.json"))
                 }
                 return 0
             }
@@ -426,13 +557,11 @@ final class SnapshotGenerationTests: XCTestCase {
                 environment: [String: String],
                 onOutput: @escaping @Sendable (String) -> Void
             ) throws -> Int32 {
-                if command.id == "dashboard",
-                   let index = command.arguments.firstIndex(of: "--output"),
+                if command.id == "import",
+                   let index = command.arguments.firstIndex(of: "--output-dir"),
                    index + 1 < command.arguments.count {
-                    let destination = URL(fileURLWithPath: command.arguments[index + 1])
-                    let directory = destination.deletingLastPathComponent()
-                    try writeSyntheticSnapshotReports(in: directory, discovery: false)
-                    try Data("{\"rows\":{}}".utf8).write(to: destination)
+                    let directory = URL(fileURLWithPath: command.arguments[index + 1])
+                    try writeMinimalCoreGeneration(in: directory)
                     // Make temporary-output cleanup fail before publish.
                     try FileManager.default.setAttributes(
                         [.posixPermissions: 0o500],

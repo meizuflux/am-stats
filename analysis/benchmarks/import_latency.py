@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Measure synthetic import-pipeline stage latency and peak RSS.
+"""Measure unified import-pipeline latency and peak RSS.
 
 By default this generates a deterministic synthetic Apple Music export using
-``amstats.storage.demo`` into a private temporary directory, runs the same
-stage order as ``ImportService.commands`` with isolated export/event caches,
-then repeats into a new generation directory to measure warm-cache latency.
-Only synthetic fixtures and aggregate timings/counts are printed; private
-exports are never read unless explicitly passed with ``--export-dir``.
+``amstats.storage.demo`` into a private temporary directory, runs
+``amstats.import_pipeline --profile core`` (including listening.duckdb bulk
+staging) with isolated export/event caches, then repeats into a new generation
+directory to measure warm-cache latency.  ``--profile full`` benchmarks every
+WIP stage, and ``--enable-stage`` can enable individual WIP stages on top of the
+core profile.  Only synthetic fixtures and aggregate timings/counts are printed;
+private exports are never read unless explicitly passed with ``--export-dir``.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -56,67 +59,50 @@ def run_stage(
     return wall_ms, code, rss_mb, tail[:180]
 
 
-def stages(export_dir: Path, generation: Path, skip_discovery: bool) -> list[tuple[str, list[str], bool]]:
-    def mod(module: str, *args: str) -> list[str]:
-        return ["-m", module, *args]
-
-    plan: list[tuple[str, list[str], bool]] = [
-        ("dashboard", mod(
-            "amstats.identity.reconcile",
-            "--input", str(export_dir),
-            "--output", str(generation / "reconciliation.json"),
-            "--dashboard-output", str(generation / "dashboard.json"),
-            "--days-output", str(generation / "days.json"),
-        ), False),
-        ("replay", mod(
-            "amstats.reports.replay",
-            "--input", str(export_dir),
-            "--output", str(generation / "replay.json"),
-        ), False),
-        ("insights", mod(
-            "amstats.reports.insights",
-            "--input", str(generation / "replay.json"),
-            "--output", str(generation / "insights.json"),
-        ), False),
-        ("statistics", mod(
-            "amstats.metrics.statistics_export",
-            "--input", str(export_dir),
-            "--output", str(generation / "statistics.json"),
-            "--weekdays",
-        ), False),
-        ("songs", mod(
-            "amstats.metrics.song_explorer",
-            "--input", str(export_dir),
-            "--output", str(generation / "songs.json"),
-        ), False),
-        ("song_behavior", mod(
-            "amstats.metrics.song_behavior",
-            "--input", str(export_dir),
-            "--output", str(generation / "song_behavior.json"),
-        ), False),
-        ("eras", mod(
-            "amstats.reports.eras",
-            "--input", str(export_dir),
-            "--output-prefix", str(generation / "eras"),
-        ), False),
-        ("library_insights", mod(
-            "amstats.reports.library_insights",
-            "--input", str(export_dir),
-            "--output", str(generation / "library_insights.json"),
-        ), True),
-        ("topography", mod(
-            "amstats.metrics.topography",
-            "--input", str(export_dir),
-            "--output", str(generation / "topography.json"),
-        ), True),
+def pipeline_args(
+    export_dir: Path,
+    generation: Path,
+    progress_path: Path,
+    *,
+    profile: str,
+    enable_stages: list[str],
+    music_library: Path | None = None,
+    itunes_cache: Path | None = None,
+) -> list[str]:
+    args = [
+        "-m", "amstats.import_pipeline",
+        "--input", str(export_dir),
+        "--output-dir", str(generation),
+        "--profile", profile,
+        "--progress-jsonl", str(progress_path),
     ]
-    if not skip_discovery:
-        plan.append(("discovery", mod(
-            "amstats.discovery.discovery",
-            "--input", str(export_dir),
-            "--output", str(generation / "discovery.json"),
-        ), True))
-    return plan
+    for stage_id in enable_stages:
+        args.extend(["--enable-stage", stage_id])
+    if music_library is not None:
+        args.extend(["--music-library", str(music_library)])
+    if itunes_cache is not None:
+        args.extend(["--itunes-cache", str(itunes_cache)])
+    return args
+
+
+def read_progress(path: Path) -> tuple[dict, list[dict]]:
+    events: list[dict] = []
+    if not path.is_file():
+        return {}, events
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    summary = next(
+        (event.get("summary", {}) for event in reversed(events) if event.get("type") == "complete"),
+        {},
+    )
+    if not isinstance(summary, dict):
+        summary = {}
+    return summary, events
 
 
 def run_pipeline(
@@ -128,50 +114,101 @@ def run_pipeline(
     event_cache_path: Path,
     scratch: Path,
     label: str,
-    skip_discovery: bool,
+    *,
+    profile: str,
+    enable_stages: list[str],
 ) -> float:
     if generation.exists():
         shutil.rmtree(generation)
     generation.mkdir(parents=True)
+    progress_path = scratch / f"progress-{label}.jsonl"
+    if progress_path.exists():
+        progress_path.unlink()
     env = dict(os.environ)
     env["PYTHONPATH"] = str(analysis_dir)
     env["UV_OFFLINE"] = "1"
     env["AM_STATS_EXPORT_CACHE"] = str(cache_root)
     env["AM_STATS_EVENT_CACHE"] = str(event_cache_path)
-    total = 0.0
-    for name, args, optional in stages(export_dir, generation, skip_discovery):
-        wall_ms, code, rss_mb, tail = run_stage(python, args, env, scratch, f"{label}-{name}")
-        total += wall_ms
-        status = "ok" if code == 0 else f"exit={code}"
-        print(f"{label:4s} {name:17s} {wall_ms:9.1f} ms  maxrss {rss_mb:7.1f} MB  {status}  {tail}")
-    # Match ImportService cleanup of the private reconciliation overlay before publish.
-    reconciliation = generation / "reconciliation.json"
-    if reconciliation.exists():
-        reconciliation.unlink()
-    print(f"{label:4s} TOTAL             {total:9.1f} ms")
-    return total
+    args = pipeline_args(
+        export_dir,
+        generation,
+        progress_path,
+        profile=profile,
+        enable_stages=enable_stages,
+    )
+    wall_ms, code, rss_mb, tail = run_stage(python, args, env, scratch, label)
+    summary, events = read_progress(progress_path)
+    status = "ok" if code == 0 else f"exit={code}"
+    cached_stages = [
+        event.get("stage")
+        for event in events
+        if event.get("type") == "stage" and event.get("status") == "done" and event.get("cached")
+    ]
+    skipped_stages = [
+        event.get("stage")
+        for event in events
+        if event.get("type") == "stage" and event.get("status") == "skipped"
+    ]
+    print(
+        f"{label:4s} profile={profile:4s} {wall_ms:9.1f} ms  "
+        f"maxrss {rss_mb:7.1f} MB  {status}  "
+        f"events={len(events)} cache_hits={len(cached_stages)} "
+        f"skipped={','.join(str(stage) for stage in skipped_stages) or 'none'}"
+    )
+    if summary:
+        print(
+            f"{label:4s} summary records artists={summary.get('distinctArtists')} "
+            f"songs={summary.get('distinctSongs')} days={summary.get('distinctDays')} "
+            f"range={summary.get('startDate')}..{summary.get('endDate')} "
+            f"total_ms={summary.get('totalMilliseconds')}"
+        )
+    if code != 0:
+        print(f"{label:4s} failure detail {tail}")
+    return wall_ms
+
+
+def is_ignored_mismatch(name: str) -> bool:
+    return name in {"reconciliation.json"}
 
 
 def compare_outputs(cold: Path, warm: Path) -> list[str]:
     mismatches = []
-    for path in sorted(cold.iterdir()):
-        if path.name == "reconciliation.json":
+    cold_names = {path.name for path in cold.iterdir() if path.is_file()}
+    warm_names = {path.name for path in warm.iterdir() if path.is_file()}
+    for name in sorted((cold_names | warm_names) - {"reconciliation.json"}):
+        if is_ignored_mismatch(name):
             continue
-        other = warm / path.name
-        if not other.exists() or path.read_bytes() != other.read_bytes():
-            mismatches.append(path.name)
+        first, second = cold / name, warm / name
+        if not first.exists() or not second.exists() or first.read_bytes() != second.read_bytes():
+            mismatches.append(name)
+    for remaining in ("reconciliation.json",):
+        if (cold / remaining).exists() or (warm / remaining).exists():
+            # Cleanup mirrors ImportService removing the private overlay before publish.
+            for directory in (cold, warm):
+                path = directory / remaining
+                if path.exists():
+                    path.unlink()
     return mismatches
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export-dir", type=Path, default=None,
-                        help="Existing export root (default: generate synthetic demo export)")
+                        help="Existing export root or .zip archive (default: generate synthetic demo export)")
     parser.add_argument("--python", default=sys.executable,
-                        help="Python executable for pipeline stages (default: current interpreter)")
+                        help="Python executable for the pipeline (default: current interpreter)")
+    parser.add_argument("--profile", choices=("core", "full"), default="core",
+                        help="Pipeline profile to benchmark (default: core)")
+    parser.add_argument("--enable-stage", action="append", default=[], metavar="ID",
+                        help="Enable an extra WIP stage on top of --profile core (repeatable)")
     parser.add_argument("--skip-discovery", action="store_true",
-                        help="Omit the optional ML discovery stage like ImportService --skip-discovery")
+                        help="Legacy flag; core profile already excludes optional ML discovery")
+    parser.add_argument("--music-library", type=Path, default=None, help="Optional music library snapshot JSON")
+    parser.add_argument("--itunes-cache", type=Path, default=None, help="Optional US iTunes lookup cache JSON")
     args = parser.parse_args(argv)
+    enable_stages = list(args.enable_stage)
+    if args.skip_discovery and "discovery" in enable_stages:
+        enable_stages.remove("discovery")
 
     with tempfile.TemporaryDirectory(prefix="amstats-import-latency-") as tmp:
         root = Path(tmp)
@@ -195,13 +232,16 @@ def main(argv: list[str] | None = None) -> int:
         warm = root / "gen-warm"
         cold_total = run_pipeline(
             args.python, _ANALYSIS_DIR, export_dir, cold, cache_root, event_cache,
-            scratch, "cold", args.skip_discovery,
+            scratch, "cold", profile=args.profile, enable_stages=enable_stages,
         )
         warm_total = run_pipeline(
             args.python, _ANALYSIS_DIR, export_dir, warm, cache_root, event_cache,
-            scratch, "warm", args.skip_discovery,
+            scratch, "warm", profile=args.profile, enable_stages=enable_stages,
         )
-        print(f"speedup={cold_total / warm_total:.2f}x saved={cold_total - warm_total:.1f}ms")
+        print(
+            f"profile={args.profile} cold={cold_total:.1f}ms warm={warm_total:.1f}ms "
+            f"speedup={cold_total / warm_total:.2f}x saved={cold_total - warm_total:.1f}ms"
+        )
         mismatches = compare_outputs(cold, warm)
         print("output_mismatches=" + (",".join(mismatches) if mismatches else "none"))
         return 1 if mismatches else 0

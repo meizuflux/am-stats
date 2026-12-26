@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import os
 import sys
 from collections import Counter, defaultdict
@@ -30,8 +31,10 @@ from typing import Any, Callable
 
 from amstats.reports import dashboard  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
+from amstats.ingestion import music_metadata  # noqa: E402
 from amstats.identity import reconcile_dashboard  # noqa: E402
 from amstats.storage import duckdb_snapshot  # noqa: E402
+from amstats.storage import export_cache  # noqa: E402
 
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT = "analysis/local/reconciliation.json"
@@ -1067,6 +1070,7 @@ def run_reconciliation(
     infer_missing_genre: bool = True,
     days_output_path: str | os.PathLike[str] | None = None,
     database_output_path: str | os.PathLike[str] | None = None,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     if auto_supplements:
         music_library_path, itunes_cache = discover_supplemental_paths(
@@ -1086,6 +1090,105 @@ def run_reconciliation(
             if database_output_path is not None
             else Path(dashboard_output_path).with_name(duckdb_snapshot.SNAPSHOT_FILENAME)
         )
+    cache_version = 2
+    cache_key: str | None = None
+    cache_names: list[str] = []
+    cache_destinations: dict[str, str | os.PathLike[str]] = {}
+    try:
+        if export_cache.cache_enabled():
+            activity_dir = dashboard.locate_activity_dir(input_path)
+            inputs: list[tuple[str, Any]] = [
+                ("play_activity", activity_dir / library.PLAY_ACTIVITY_CSV),
+                ("tracks", activity_dir / library.TRACKS_ZIP),
+                ("playlists", activity_dir / library.PLAYLISTS_ZIP),
+                ("daily_tracks", activity_dir / library.DAILY_TRACKS_CSV),
+            ]
+            if music_library_path is not None:
+                inputs.append(("music_library", music_library_path))
+            if itunes_cache is not None:
+                inputs.append(("itunes_cache", itunes_cache))
+            modules: list[Any] = [
+                sys.modules[__name__],
+                dashboard,
+                library,
+                music_metadata,
+                duckdb_snapshot,
+                reconcile_dashboard,
+            ]
+            import importlib
+
+            for module_name in (
+                "amstats.ingestion.recording_sources",
+                "amstats.identity.recording_identity",
+                "amstats.ingestion.itunes_metadata",
+            ):
+                try:
+                    modules.append(importlib.import_module(module_name))
+                except Exception:
+                    pass
+            cache_key = export_cache.compute_key(
+                "reconcile",
+                cache_version,
+                inputs=inputs,
+                options={
+                    "oct28_date": oct28_date,
+                    "infer_missing_artist": bool(infer_missing_artist),
+                    "infer_missing_genre": bool(infer_missing_genre),
+                    "music_library": None if music_library_path is None else str(music_library_path),
+                    "itunes_cache": None if itunes_cache is None else str(itunes_cache),
+                },
+                modules=modules,
+            )
+            cache_names = ["reconciliation"]
+            if dashboard_output_path is not None:
+                cache_names.extend(["dashboard", "report"])
+                if database_destination is not None:
+                    cache_names.append("duckdb")
+                    cache_destinations["duckdb"] = database_destination
+            if days_output_path is not None:
+                cache_names.append("days")
+            cached = export_cache.restore_cached_files(
+                "reconcile",
+                cache_version,
+                cache_key,
+                cache_names,
+                cache_destinations,
+            )
+            if cached is not None:
+                export_cache.write_atomic_bytes(output_path, cached["reconciliation"])
+                document_cached = json.loads(cached["reconciliation"].decode("utf-8"))
+                result_cached: dict[str, Any] = {
+                    "document": document_cached,
+                    "outputPath": Path(output_path),
+                }
+                if dashboard_output_path is not None:
+                    dashboard_payload_cached = json.loads(cached["dashboard"].decode("utf-8"))
+                    cache_report_path = (
+                        Path(dashboard_report_path)
+                        if dashboard_report_path is not None
+                        else dashboard.report_path_for(dashboard_output_path)
+                    )
+                    export_cache.write_atomic_bytes(dashboard_output_path, cached["dashboard"])
+                    export_cache.write_atomic_bytes(cache_report_path, cached["report"])
+                    result_cached.update(
+                        {
+                            "dashboard": dashboard_payload_cached,
+                            "dashboardOutputPath": Path(dashboard_output_path),
+                            "dashboardReportPath": cache_report_path,
+                            "dashboardSummary": json.loads(cached["report"].decode("utf-8")),
+                        }
+                    )
+                if days_output_path is not None:
+                    export_cache.write_atomic_bytes(days_output_path, cached["days"])
+                if database_destination is not None:
+                    result_cached["duckdbOutputPath"] = database_destination
+                if progress_callback is not None:
+                    progress_callback(0)
+                return result_cached
+    except export_cache.CacheError:
+        cache_key = None
+    except (ImportError, NameError):
+        cache_key = None
     builder = None
     try:
         candidates = load_candidates(Path(input_path))
@@ -1114,6 +1217,7 @@ def run_reconciliation(
             itunes_cache=itunes_cache,
             event_callback=reconciler.on_event,
             days_grouped=days_grouped,
+            progress_callback=progress_callback,
         )
         document = build_document(
             reconciler, dashboard_report, candidates, album_metadata=album_metadata
@@ -1227,6 +1331,28 @@ def run_reconciliation(
             builder.publish()
             builder = None
             result["duckdbOutputPath"] = database_destination
+        if cache_key is not None:
+            try:
+                outputs_bytes: dict[str, bytes] = {
+                    "reconciliation": Path(output_path).read_bytes(),
+                }
+                source_paths: dict[str, str | os.PathLike[str]] = {}
+                if dashboard_output_path is not None:
+                    outputs_bytes["dashboard"] = Path(result["dashboardOutputPath"]).read_bytes()
+                    outputs_bytes["report"] = Path(result["dashboardReportPath"]).read_bytes()
+                    if database_destination is not None:
+                        source_paths["duckdb"] = database_destination
+                if days_output_path is not None:
+                    outputs_bytes["days"] = Path(days_output_path).read_bytes()
+                export_cache.store_cached(
+                    "reconcile",
+                    cache_version,
+                    cache_key,
+                    outputs_bytes,
+                    source_paths=source_paths,
+                )
+            except (OSError, KeyError, TypeError, ValueError):
+                pass
         return result
     except BaseException:
         if builder is not None:

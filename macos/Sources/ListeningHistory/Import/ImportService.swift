@@ -1,3 +1,4 @@
+import DuckDB
 import Foundation
 
 // MARK: - Errors and progress
@@ -11,6 +12,7 @@ enum ImportFailure: Error, Equatable, LocalizedError, Sendable {
     case launchFailed(stepID: String, message: String)
     case commandFailed(stepID: String, stepTitle: String, exitCode: Int32, output: String)
     case validationFailed(String)
+    case pipelineError(ImportStructuredError)
 
     var errorDescription: String? { message }
 
@@ -32,6 +34,8 @@ enum ImportFailure: Error, Equatable, LocalizedError, Sendable {
             return "The \(title) step failed."
         case .validationFailed:
             return "The generated dashboard snapshot could not be validated."
+        case .pipelineError(let error):
+            return error.message
         }
     }
 
@@ -51,6 +55,8 @@ enum ImportFailure: Error, Equatable, LocalizedError, Sendable {
             return lines.joined(separator: "\n")
         case .validationFailed(let message):
             return message
+        case .pipelineError(let error):
+            return error.details ?? ""
         }
     }
 }
@@ -213,32 +219,119 @@ enum PythonRunnerResolver {
 enum ExportFolderInspector {
     static let playActivityCSVName = "Apple Music Play Activity.csv"
     static let tracksArchiveName = "Apple Music Library Tracks.json.zip"
+    static let requiredFileNames = [playActivityCSVName, tracksArchiveName]
+    static let optionalFileNames = [
+        "Apple Music - Play History Daily Tracks.csv",
+        "Apple Music Library Playlists.json.zip",
+        "Apple Music Library Import Tracks.json.zip",
+        "Apple Music Library Import Playlists.json.zip",
+        "Apple Music Library Albums.json.zip",
+        "Apple Music Library Artists.json.zip",
+        "Apple Music Library Activity.json.zip",
+        "Apple Music - Favorites.csv"
+    ]
 
-    /// True when the folder or one of its descendants looks like an extracted
-    /// Apple Music export. Only file names are inspected; no listening data is read.
+    /// Structured, metadata-only inspection of an extracted export folder or a
+    /// `.zip` export archive. Only file names are inspected; no listening data
+    /// is read or extracted by the app.
+    static func inspect(_ url: URL, fileManager: FileManager = .default) -> ExportFolderInspection {
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            return ExportFolderInspection(
+                isArchive: false,
+                foundFiles: [],
+                missingRequiredFiles: requiredFileNames,
+                optionalFilesPresent: [],
+                missingOptionalFiles: optionalFileNames,
+                message: "The selected export could not be found."
+            )
+        }
+        let isArchive = !isDirectory.boolValue
+        let names: [String]
+        if isDirectory.boolValue {
+            names = directoryFileNames(url, fileManager: fileManager)
+        } else {
+            names = archiveMemberNames(url) ?? []
+        }
+        let foundSet = Set(names)
+        let found = requiredFileNames.filter { foundSet.contains($0) }
+        let missingRequired = requiredFileNames.filter { !foundSet.contains($0) }
+        let optionalPresent = optionalFileNames.filter { foundSet.contains($0) }
+        let missingOptional = optionalFileNames.filter { !foundSet.contains($0) }
+        let message: String
+        if isArchive && names.isEmpty {
+            message = "The selected ZIP archive could not be read. Choose the extracted export folder or a valid export ZIP archive."
+        } else if missingRequired.count == requiredFileNames.count {
+            message = "The selected export is missing Apple Music Play Activity.csv and Apple Music Library Tracks.json.zip. Choose the extracted Apple Music Activity export folder or its .zip archive."
+        } else if let missing = missingRequired.first {
+            message = "The selected export is missing \(missing). Export the full Apple Music Activity archive and try again."
+        } else {
+            message = "Found the required Apple Music Activity export files."
+        }
+        return ExportFolderInspection(
+            isArchive: isArchive,
+            foundFiles: found + optionalPresent,
+            missingRequiredFiles: missingRequired,
+            optionalFilesPresent: optionalPresent,
+            missingOptionalFiles: missingOptional,
+            message: message
+        )
+    }
+
+    /// True when the folder or `.zip` archive looks like an Apple Music
+    /// export. Kept compatible with earlier callers.
     static func looksLikeAppleMusicExport(_ url: URL, fileManager: FileManager = .default) -> Bool {
+        inspect(url, fileManager: fileManager).isValid
+    }
+
+    private static func directoryFileNames(_ url: URL, fileManager: FileManager) -> [String] {
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return false
+            return []
         }
         guard let enumerator = fileManager.enumerator(
             at: url,
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else {
-            return false
+            return []
         }
-        var foundPlayActivity = false
-        var foundTracksArchive = false
+        var names: [String] = []
+        var found = Set<String>()
         for case let candidate as URL in enumerator {
             let name = candidate.lastPathComponent
-            if name == playActivityCSVName { foundPlayActivity = true }
-            if name == tracksArchiveName { foundTracksArchive = true }
-            if foundPlayActivity && foundTracksArchive { return true }
-            // Depth is naturally bounded by the export layout; stop early for large trees.
+            if requiredFileNames.contains(name) || optionalFileNames.contains(name) {
+                if found.insert(name).inserted { names.append(name) }
+            }
             if enumerator.level > 6 { enumerator.skipDescendants() }
         }
-        return foundPlayActivity && foundTracksArchive
+        return names
+    }
+
+    private static func archiveMemberNames(_ url: URL) -> [String]? {
+        guard url.pathExtension.lowercased() == "zip" else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        process.arguments = ["-Z1", url.path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return text.split(whereSeparator: \.isNewline).map { line in
+            let path = String(line)
+            return (path as NSString).lastPathComponent
+        }
     }
 }
 
@@ -311,13 +404,30 @@ private final class ImportLineBuffer: @unchecked Sendable {
 
 final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
     private let lock = NSLock()
-    private var process: Process?
+    private var activePID: pid_t?
     private var cancelled = false
+    private let terminationGraceSeconds: TimeInterval
+
+    init(terminationGraceSeconds: TimeInterval = 1.5) {
+        self.terminationGraceSeconds = terminationGraceSeconds
+    }
 
     var isCancelled: Bool {
         lock.lock()
         defer { lock.unlock() }
         return cancelled
+    }
+
+    private static func cStringArray(_ strings: [String]) -> [UnsafeMutablePointer<CChar>?] {
+        var result = strings.map { strdup($0) }
+        result.append(nil)
+        return result
+    }
+
+    private static func freeCStringArray(_ values: [UnsafeMutablePointer<CChar>?]) {
+        for pointer in values {
+            if let pointer { free(pointer) }
+        }
     }
 
     func run(
@@ -332,26 +442,74 @@ final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
         }
         lock.unlock()
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: command.executable)
-        process.arguments = command.arguments
-        process.environment = environment
-        process.standardInput = FileHandle.nullDevice
+        var pipeFDs: [Int32] = [-1, -1]
+        guard pipe(&pipeFDs) == 0, pipeFDs[0] >= 0, pipeFDs[1] >= 0 else {
+            throw ImportFailure.launchFailed(stepID: command.id, message: "Could not create output pipe.")
+        }
+        let readFD = pipeFDs[0]
+        let writeFD = pipeFDs[1]
 
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
+        var actions: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        var attributes: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+
+        let flags = Int16(POSIX_SPAWN_SETPGROUP)
+        posix_spawnattr_setflags(&attributes, flags)
+        // A process group id of 0 places the child in its own group whose id
+        // equals the child pid, so cancellation can signal the whole tree.
+        posix_spawnattr_setpgroup(&attributes, 0)
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&actions, writeFD, STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, writeFD, STDERR_FILENO)
+        posix_spawn_file_actions_addclose(&actions, readFD)
+        posix_spawn_file_actions_addclose(&actions, writeFD)
+
+        let argvStrings = [command.executable] + command.arguments
+        let envStrings = environment.map { "\($0.key)=\($0.value)" }
+        var argv = Self.cStringArray(argvStrings)
+        var envp = Self.cStringArray(envStrings)
+        defer {
+            Self.freeCStringArray(argv)
+            Self.freeCStringArray(envp)
+        }
+
+        var pid: pid_t = 0
+        let spawnResult: Int32 = argv.withUnsafeMutableBufferPointer { argvBuffer in
+            envp.withUnsafeMutableBufferPointer { envpBuffer in
+                posix_spawn(
+                    &pid,
+                    command.executable,
+                    &actions,
+                    &attributes,
+                    argvBuffer.baseAddress,
+                    envpBuffer.baseAddress
+                )
+            }
+        }
+        close(writeFD)
+        guard spawnResult == 0, pid > 0 else {
+            close(readFD)
+            if isCancelled { throw ImportFailure.cancelled }
+            throw ImportFailure.launchFailed(
+                stepID: command.id,
+                message: String(cString: strerror(spawnResult))
+            )
+        }
 
         lock.lock()
-        if cancelled {
-            lock.unlock()
-            throw ImportFailure.cancelled
-        }
-        self.process = process
+        activePID = pid
+        let alreadyCancelled = cancelled
         lock.unlock()
+        if alreadyCancelled {
+            terminateGroup(pid: pid, signal: SIGTERM)
+        }
 
+        let readHandle = FileHandle(fileDescriptor: readFD, closeOnDealloc: true)
         let buffer = ImportLineBuffer()
-        pipe.fileHandleForReading.readabilityHandler = { handle in
+        readHandle.readabilityHandler = { handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
             for line in buffer.append(data) {
@@ -359,41 +517,52 @@ final class ProcessImportRunner: ImportProcessRunning, @unchecked Sendable {
             }
         }
 
-        do {
-            try process.run()
-        } catch {
-            pipe.fileHandleForReading.readabilityHandler = nil
-            lock.lock()
-            if self.process === process { self.process = nil }
-            let wasCancelled = cancelled
-            lock.unlock()
-            if wasCancelled { throw ImportFailure.cancelled }
-            throw ImportFailure.launchFailed(stepID: command.id, message: error.localizedDescription)
-        }
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
 
-        process.waitUntilExit()
-
-        pipe.fileHandleForReading.readabilityHandler = nil
-        let remainder = pipe.fileHandleForReading.readDataToEndOfFile()
+        readHandle.readabilityHandler = nil
+        let remainder = readHandle.readDataToEndOfFile()
         for line in buffer.append(remainder) + buffer.flush() {
             onOutput(line)
         }
+        try? readHandle.close()
 
         lock.lock()
-        if self.process === process { self.process = nil }
+        if activePID == pid { activePID = nil }
         let wasCancelled = cancelled
         lock.unlock()
         if wasCancelled { throw ImportFailure.cancelled }
-        return process.terminationStatus
+        let signalNumber = status & 0x7f
+        if signalNumber == 0 {
+            return (status >> 8) & 0xff
+        }
+        return 128 + signalNumber
+    }
+
+    private func terminateGroup(pid: pid_t, signal: Int32) {
+        // Signal both the group and the leader for safety if the child exited
+        // between spawn and setpgid scheduling.
+        _ = kill(-pid, signal)
+        _ = kill(pid, signal)
     }
 
     func cancel() {
         lock.lock()
         cancelled = true
-        let process = self.process
+        let pid = activePID
         lock.unlock()
-        if let process, process.isRunning {
-            process.terminate()
+        guard let pid else { return }
+        terminateGroup(pid: pid, signal: SIGTERM)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(
+            deadline: .now() + terminationGraceSeconds
+        ) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillRunning = self.activePID == pid
+            self.lock.unlock()
+            if stillRunning {
+                self.terminateGroup(pid: pid, signal: SIGKILL)
+            }
         }
     }
 }
@@ -418,6 +587,174 @@ private final class CapturedLines: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return lines.joined(separator: "\n")
+    }
+}
+
+private final class PipelineProgressTranslator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabledStages: [ImportStageInfo] = []
+    private var successful = Set<String>()
+    private var structuredError: ImportStructuredError?
+    private var summary: ImportCompletionSummary?
+    private let onEvent: (@Sendable (ImportProgressEvent) -> Void)?
+    private let onProgress: (@Sendable (ImportProgress) -> Void)?
+    private let onOutput: @Sendable (String) -> Void
+
+    init(
+        onEvent: (@Sendable (ImportProgressEvent) -> Void)?,
+        onProgress: (@Sendable (ImportProgress) -> Void)?,
+        onOutput: @escaping @Sendable (String) -> Void
+    ) {
+        self.onEvent = onEvent
+        self.onProgress = onProgress
+        self.onOutput = onOutput
+    }
+
+    static func reportNames(for stage: String) -> Set<String> {
+        switch stage {
+        case "reconcile": return ["dashboard", "days"]
+        case "songs": return ["songs"]
+        case "library_insights": return ["library_insights"]
+        case "replay": return ["replay"]
+        case "insights": return ["insights"]
+        case "statistics": return ["statistics"]
+        case "song_behavior": return ["song_behavior"]
+        case "eras": return ["eras"]
+        case "topography": return ["topography"]
+        case "discovery": return ["discovery"]
+        default: return []
+        }
+    }
+
+    func consume(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let event = try? JSONDecoder().decode(ImportProgressEvent.self, from: data) else {
+            onOutput(line)
+            return
+        }
+        onEvent?(event)
+        switch event {
+        case .plan(let plan):
+            lock.lock()
+            enabledStages = plan.stages.filter(\.enabled)
+            lock.unlock()
+        case .stage(let update):
+            if update.isStarted {
+                lock.lock()
+                let stages = enabledStages
+                lock.unlock()
+                if let index = stages.firstIndex(where: { $0.id == update.stage }) {
+                    onProgress?(ImportProgress(
+                        index: index,
+                        total: max(1, stages.count),
+                        stepID: update.stage,
+                        stepTitle: stages[index].title,
+                        isOptional: stages[index].optional
+                    ))
+                } else {
+                    onProgress?(ImportProgress(
+                        index: 0,
+                        total: max(1, stages.count),
+                        stepID: update.stage,
+                        stepTitle: update.stage,
+                        isOptional: false
+                    ))
+                }
+            }
+            if update.isDone {
+                let names = Self.reportNames(for: update.stage)
+                lock.lock()
+                successful.formUnion(names)
+                lock.unlock()
+            }
+        case .log(let entry):
+            onOutput(entry.message)
+        case .complete(let value):
+            lock.lock()
+            summary = value
+            lock.unlock()
+        case .error(let error):
+            lock.lock()
+            structuredError = error
+            lock.unlock()
+        case .phase, .progress:
+            break
+        }
+    }
+
+    func snapshot() -> (error: ImportStructuredError?, successful: Set<String>, summary: ImportCompletionSummary?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (structuredError, successful, summary)
+    }
+}
+
+private enum StagedDatabaseValidator {
+    static func validate(database: URL, in directory: URL) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: database.path) else { return }
+        let replay = directory.appendingPathComponent("replay.json")
+        if fm.fileExists(atPath: replay.path) {
+            try ReplayArchive.validateStaged(database: database)
+        }
+        do {
+            let config = Database.Configuration()
+            try config.setValue("READ_ONLY", forKey: "access_mode")
+            let store = try Database(store: .file(at: database), configuration: config)
+            let connection = try store.connect()
+            let versionRows = try connection.query(
+                "SELECT value FROM metadata WHERE key = 'schema_version'"
+            )
+            guard versionRows.rowCount == 1,
+                  versionRows[0].cast(to: String.self)[0] == "1" else {
+                throw ImportFailure.validationFailed("Invalid staged listening database schema.")
+            }
+            func count(_ table: String) throws -> Int64 {
+                let rows = try connection.query("SELECT COUNT(*) FROM \(table)")
+                guard let value = rows[0].cast(to: Int64.self)[0] else {
+                    throw ImportFailure.validationFailed("Invalid staged database row count.")
+                }
+                return value
+            }
+            let songsURL = directory.appendingPathComponent("songs.json")
+            if fm.fileExists(atPath: songsURL.path),
+               let data = try? Data(contentsOf: songsURL),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let songs = object["songs"] as? [[String: Any]] {
+                let months = songs.reduce(0) { partial, song in
+                    partial + ((song["months"] as? [[String: Any]])?.count ?? 0)
+                }
+                guard try count("songs_metadata") == 1,
+                      try count("songs_catalog") == Int64(songs.count),
+                      try count("songs_monthly") == Int64(months) else {
+                    throw ImportFailure.validationFailed("Invalid staged Songs tables.")
+                }
+            }
+            let libraryURL = directory.appendingPathComponent("library_insights.json")
+            if fm.fileExists(atPath: libraryURL.path),
+               let data = try? Data(contentsOf: libraryURL),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let summary = object["summary"] as? [String: Any],
+               let expectedTracks = (summary["tracks"] as? NSNumber)?.int64Value {
+                let rows = try connection.query("SELECT tracks FROM library_summary")
+                guard try count("library_summary") == 1,
+                      try count("library_playlist_summary") == 1,
+                      try count("library_listening_summary") == 1,
+                      try count("library_stream_months") >= 0,
+                      rows.rowCount == 1,
+                      let storedTracks = rows[0].cast(to: Int64.self)[0],
+                      storedTracks == expectedTracks else {
+                    throw ImportFailure.validationFailed("Invalid staged Library tables.")
+                }
+            }
+        } catch let failure as ImportFailure {
+            throw failure
+        } catch {
+            throw ImportFailure.validationFailed("Invalid staged listening database.")
+        }
     }
 }
 
@@ -541,8 +878,38 @@ struct ImportService: Sendable {
         }
     }
 
-    /// Full plan in execution order. Every script receives explicit input/output
-    /// flags writing into the chosen data directory; no repository defaults are used.
+    private func pipelineCommand(
+        input: URL,
+        dataDir: URL,
+        musicLibrary: URL?,
+        itunesCache: URL?,
+        progressPath: String = "-"
+    ) -> ImportCommand {
+        var arguments = [
+            "--input", input.standardizedFileURL.path,
+            "--output-dir", dataDir.standardizedFileURL.path,
+            "--profile", "core",
+            "--progress-jsonl", progressPath
+        ]
+        if let musicLibrary {
+            arguments.append(contentsOf: ["--music-library", musicLibrary.path])
+        }
+        if let itunesCache {
+            arguments.append(contentsOf: ["--itunes-cache", itunesCache.path])
+        }
+        return makeCommand(
+            id: "import",
+            title: "Import listening history",
+            module: "amstats.import_pipeline",
+            arguments: arguments,
+            requiresML: false,
+            isOptional: false
+        )
+    }
+
+    /// User-facing plan. The backend now runs one single-process pipeline
+    /// command; the explicit music-library snapshot is prepared by the caller
+    /// before that command (the legacy `commands` signature stays compatible).
     func commands(
         input: URL,
         dataDir: URL,
@@ -550,126 +917,15 @@ struct ImportService: Sendable {
         musicLibrary: URL? = nil,
         itunesCache: URL? = nil
     ) -> [ImportCommand] {
-        let inputPath = input.standardizedFileURL.path
-        let dataPath = dataDir.standardizedFileURL.path
-        let dashboard = (dataPath as NSString).appendingPathComponent("dashboard.json")
-        let days = (dataPath as NSString).appendingPathComponent("days.json")
-        let replay = (dataPath as NSString).appendingPathComponent("replay.json")
-        let insights = (dataPath as NSString).appendingPathComponent("insights.json")
-        let statistics = (dataPath as NSString).appendingPathComponent("statistics.json")
-        let songs = (dataPath as NSString).appendingPathComponent("songs.json")
-        let songBehavior = (dataPath as NSString).appendingPathComponent("song_behavior.json")
-        let erasPrefix = (dataPath as NSString).appendingPathComponent("eras")
-        let libraryInsights = (dataPath as NSString).appendingPathComponent("library_insights.json")
-        let topography = (dataPath as NSString).appendingPathComponent("topography.json")
-        let discovery = (dataPath as NSString).appendingPathComponent("discovery.json")
-
-        var plan: [ImportCommand] = [
-            makeCommand(
-                id: "dashboard",
-                title: "Dashboard + days",
-                module: "amstats.identity.reconcile",
-                arguments: [
-                    "--input", inputPath,
-                    "--output", (dataPath as NSString).appendingPathComponent("reconciliation.json"),
-                    "--dashboard-output", dashboard,
-                    "--days-output", days
-                ]
-                    + (musicLibrary.map { ["--music-library", $0.path] } ?? [])
-                    + (itunesCache.map { ["--itunes-cache", $0.path] } ?? []),
-                requiresML: false,
-                isOptional: false
-            ),
-            makeCommand(
-                id: "replay",
-                title: "Replay archive",
-                module: "amstats.reports.replay",
-                arguments: ["--input", inputPath, "--output", replay,
-                            "--staged-database", dataDir.appendingPathComponent("listening.duckdb").path],
-                requiresML: false,
-                isOptional: false
-            ),
-            makeCommand(
-                id: "insights",
-                title: "Insights",
-                module: "amstats.reports.insights",
-                arguments: ["--input", replay, "--output", insights],
-                requiresML: false,
-                isOptional: false
-            ),
-            makeCommand(
-                id: "statistics",
-                title: "Statistics",
-                module: "amstats.metrics.statistics_export",
-                arguments: [
-                    "--input", inputPath,
-                    "--output", statistics,
-                    "--weekdays"
-                ],
-                requiresML: false,
-                isOptional: false
-            ),
-            makeCommand(
-                id: "songs",
-                title: "Songs",
-                module: "amstats.metrics.song_explorer",
-                arguments: ["--input", inputPath, "--output", songs,
-                            "--staged-database", dataDir.appendingPathComponent("listening.duckdb").path],
-                requiresML: false,
-                isOptional: false
-            ),
-            makeCommand(
-                id: "song_behavior",
-                title: "Song behavior",
-                module: "amstats.metrics.song_behavior",
-                arguments: ["--input", inputPath, "--output", songBehavior],
-                requiresML: false,
-                isOptional: false
-            ),
-            makeCommand(
-                id: "eras",
-                title: "Listening eras",
-                module: "amstats.reports.eras",
-                arguments: ["--input", inputPath, "--output-prefix", erasPrefix,
-                            "--staged-database", dataDir.appendingPathComponent("listening.duckdb").path],
-                requiresML: false,
-                isOptional: false
-            ),
-            makeCommand(
-                id: "library_insights",
-                title: "Library insights (optional)",
-                module: "amstats.reports.library_insights",
-                arguments: ["--input", inputPath, "--output", libraryInsights,
-                            "--staged-database", dataDir.appendingPathComponent("listening.duckdb").path],
-                requiresML: false,
-                isOptional: true
-            ),
-            makeCommand(
-                id: "topography",
-                title: "Listening topography (optional)",
-                module: "amstats.metrics.topography",
-                arguments: ["--input", inputPath, "--output", topography],
-                requiresML: false,
-                isOptional: true
-            )
-        ]
-        if !skipDiscovery {
-            plan.append(
-                makeCommand(
-                    id: "discovery",
-                    title: "Discovery (optional)",
-                    module: "amstats.discovery.discovery",
-                    arguments: ["--input", inputPath, "--output", discovery],
-                    requiresML: true,
-                    isOptional: true
-                )
-            )
-        }
-        return plan
+        [pipelineCommand(
+            input: input,
+            dataDir: dataDir,
+            musicLibrary: musicLibrary,
+            itunesCache: itunesCache
+        )]
     }
 
-    /// Runs the full pipeline synchronously on the calling thread. UI callers
-    /// invoke this from a background queue and forward callbacks to the main thread.
+    /// Runs the full unified pipeline synchronously on the calling thread.
     @discardableResult
     func runPipeline(
         input: URL,
@@ -677,13 +933,15 @@ struct ImportService: Sendable {
         skipDiscovery: Bool = false,
         runner: any ImportProcessRunning,
         onProgress: (@Sendable (ImportProgress) -> Void)? = nil,
-        onOutput: @escaping @Sendable (String) -> Void = { _ in }
+        onOutput: @escaping @Sendable (String) -> Void = { _ in },
+        onEvent: (@Sendable (ImportProgressEvent) -> Void)? = nil
     ) throws -> URL {
+        _ = skipDiscovery
         let fm = FileManager.default
         let inputURL = input.standardizedFileURL
         let dataURL = dataDir.standardizedFileURL
         var isDirectory: ObjCBool = false
-        guard fm.fileExists(atPath: inputURL.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+        guard fm.fileExists(atPath: inputURL.path, isDirectory: &isDirectory) else {
             throw ImportFailure.missingExport(inputURL.path)
         }
         do {
@@ -697,7 +955,6 @@ struct ImportService: Sendable {
         defer {
             if !published { try? fm.removeItem(at: generation.directory) }
         }
-        var successful = Set<String>()
         let musicSnapshot = generation.directory.appendingPathComponent("music-library-temporary.json")
         // The reconciliation overlay holds row-keyed private metadata and is not a published report.
         let reconciliation = generation.directory.appendingPathComponent("reconciliation.json")
@@ -733,62 +990,55 @@ struct ImportService: Sendable {
         if availableITunesCache != nil {
             onOutput("iTunes lookup cache available for artist and genre matching.")
         }
-        let plan = commands(
+        let command = pipelineCommand(
             input: inputURL,
             dataDir: generation.directory,
-            skipDiscovery: skipDiscovery,
             musicLibrary: availableMusicSnapshot,
             itunesCache: availableITunesCache
         )
         let environment = processEnvironment
-        for (index, command) in plan.enumerated() {
-            if runner.isCancelled { throw ImportFailure.cancelled }
-            onProgress?(ImportProgress(
-                index: index,
-                total: plan.count,
-                stepID: command.id,
-                stepTitle: command.title,
-                isOptional: command.isOptional
-            ))
-            let captured = CapturedLines()
-            let exitCode: Int32
-            do {
-                exitCode = try runner.run(command, environment: environment) { line in
-                    captured.append(line)
-                    onOutput(line)
-                }
-            } catch let failure as ImportFailure {
-                if failure == .cancelled { throw failure }
-                if command.isOptional {
-                    onOutput("Optional step \(command.title) skipped: \(failure.message)")
-                    continue
-                }
-                throw failure
+        if runner.isCancelled { throw ImportFailure.cancelled }
+        let captured = CapturedLines()
+        let translator = PipelineProgressTranslator(
+            onEvent: onEvent,
+            onProgress: onProgress,
+            onOutput: onOutput
+        )
+        let exitCode: Int32
+        do {
+            exitCode = try runner.run(command, environment: environment) { line in
+                captured.append(line)
+                translator.consume(line)
             }
-            if runner.isCancelled { throw ImportFailure.cancelled }
-            if exitCode != 0 {
-                if command.isOptional {
-                    onOutput("Optional step \(command.title) skipped (exit \(exitCode)).")
-                    continue
-                }
-                throw ImportFailure.commandFailed(
-                    stepID: command.id,
-                    stepTitle: command.title,
-                    exitCode: exitCode,
-                    output: captured.snapshot()
-                )
-            }
-            successful.insert(command.id)
+        } catch let failure as ImportFailure {
+            if failure == .cancelled { throw failure }
+            throw failure
         }
         if runner.isCancelled { throw ImportFailure.cancelled }
-        let database = generation.directory.appendingPathComponent("listening.duckdb")
-        if fm.fileExists(atPath: database.path) {
-            try ReplayArchive.validateStaged(database: database)
+        let result = translator.snapshot()
+        if exitCode != 0 {
+            if let error = result.error {
+                throw ImportFailure.pipelineError(error)
+            }
+            throw ImportFailure.commandFailed(
+                stepID: command.id,
+                stepTitle: command.title,
+                exitCode: exitCode,
+                output: captured.snapshot()
+            )
         }
+        if let error = result.error {
+            throw ImportFailure.pipelineError(error)
+        }
+        let database = generation.directory.appendingPathComponent("listening.duckdb")
+        try StagedDatabaseValidator.validate(database: database, in: generation.directory)
         // Remove temporary inputs before publication; cleanup failure must not publish.
         try removeTemporaryFile(musicSnapshot)
         try removeTemporaryFile(reconciliation)
-        let dashboardURL = try generation.publish(successful: successful, cancelled: { runner.isCancelled })
+        let dashboardURL = try generation.publish(
+            successful: result.successful,
+            cancelled: { runner.isCancelled }
+        )
         published = true
         return dashboardURL
     }

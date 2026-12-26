@@ -34,6 +34,7 @@ PLAYLISTS_ZIP = "Apple Music Library Playlists.json.zip"
 PLAY_ACTIVITY_CSV = "Apple Music Play Activity.csv"
 DAILY_TRACKS_CSV = "Apple Music - Play History Daily Tracks.csv"
 REQUIRED_FILES = (TRACKS_ZIP, PLAYLISTS_ZIP, PLAY_ACTIVITY_CSV, DAILY_TRACKS_CSV)
+MAX_STORABLE_DURATION_MS = (1 << 63) - 1
 
 DAYPART_BUCKETS = (
     ("night_00_05", "Night (00:00-05:59)", range(0, 6)),
@@ -216,6 +217,8 @@ def parse_duration_ms(raw):
         value = int(text)
         if value == 0:
             return None, "zero"
+        if value > MAX_STORABLE_DURATION_MS:
+            return None, "non_finite"
         return value, "positive_integer"
     if text.isascii() and len(text) > 1 and text[0] == "-" and text[1:].isdigit():
         return None, "negative"
@@ -231,6 +234,8 @@ def parse_duration_ms(raw):
         return None, "zero"
     if number != number.to_integral_value():
         return None, "non_integer"
+    if number > MAX_STORABLE_DURATION_MS:
+        return None, "non_finite"
     return int(number), "positive_integer"
 
 
@@ -286,6 +291,8 @@ def build_track_index(tracks):
     genre_displays = defaultdict(Counter)
 
     for track in tracks:
+        if not isinstance(track, dict):
+            continue
         title_key = normalize_text(track.get("Title"))
         album_key = normalize_text(track.get("Album"))
         if not title_key or not album_key:

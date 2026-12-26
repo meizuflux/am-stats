@@ -5,6 +5,9 @@ inventing zero rows.  No file IO or top-level ``duckdb`` import occurs.
 """
 from __future__ import annotations
 from typing import Any, Mapping
+
+from amstats.storage.duckdb_bulk import insert_rows
+
 _SCHEMA = (
     ("library_growth_peak_days", "position INTEGER NOT NULL PRIMARY KEY, peak_date VARCHAR NOT NULL, count BIGINT NOT NULL"),
     ("library_growth_peak_purge_months", "position INTEGER NOT NULL PRIMARY KEY, month VARCHAR NOT NULL, purged BIGINT NOT NULL, added BIGINT NOT NULL, net BIGINT NOT NULL"),
@@ -48,8 +51,7 @@ def write_specs(connection: Any, specs: list[tuple[str, str, list[tuple[Any, ...
     for name, columns, rows in specs:
         connection.execute(f"CREATE OR REPLACE TABLE {name} ({columns})")
         if rows:
-            placeholders = ", ".join("?" for _ in rows[0])
-            connection.executemany(f"INSERT INTO {name} VALUES ({placeholders})", rows)
+            insert_rows(connection, name, rows)
 def _mapping(value: Any) -> Mapping[str, Any] | None:
     return value if isinstance(value, Mapping) else None
 def _items(value: Any) -> list[Any]:

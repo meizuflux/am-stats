@@ -186,31 +186,43 @@ struct SnapshotDataControls: Sendable {
         }
         guard let size = stamps["file/manifest.json"]?.first, size < 65536 else { throw Failure.unsafe }
         let manifest = try JSONDecoder().decode(Header.self, from: Data(contentsOf: folder.appendingPathComponent("manifest.json")))
+        guard (1...3).contains(manifest.version) else { throw Failure.unsafe }
         var expected = Set(manifest.reports.keys.map { $0 + ".json" })
         expected.insert("manifest.json")
         if manifest.database != nil { expected.insert("listening.duckdb") }
-        // Reconciliation and eras emit companion reports outside manifest v2.
-        // Accept only the paired production formats, never arbitrary siblings.
-        if names.contains("dashboard-report.json") || names.contains("eras.md") {
+        guard manifest.version != 3 || manifest.database != nil else { throw Failure.unsafe }
+        // Reconciliation and eras emit companion reports outside manifest report
+        // entries. Accept only the paired production formats, never arbitrary
+        // siblings. In manifest v3 dashboard-report.json is a standalone core
+        // companion while eras.md appears only with optional eras.
+        func publishedBeforeManifest(_ name: String) -> Bool {
             guard let publication = stamps["file/manifest.json"]?.suffix(2),
-                  ["dashboard-report.json", "eras.md"].allSatisfy({ name in
-                      guard let modified = stamps["file/" + name]?.suffix(2) else { return false }
-                      return !publication.lexicographicallyPrecedes(modified)
-                  }),
+                  let modified = stamps["file/" + name]?.suffix(2) else { return false }
+            return !publication.lexicographicallyPrecedes(modified)
+        }
+        if names.contains("dashboard-report.json") {
+            guard publishedBeforeManifest("dashboard-report.json"),
                   let reportSize = stamps["file/dashboard-report.json"]?.first, reportSize < 4_194_304,
-                  let markdownSize = stamps["file/eras.md"]?.first, markdownSize < 16_777_216,
                   let report = try JSONSerialization.jsonObject(with: Data(contentsOf:
                     folder.appendingPathComponent("dashboard-report.json"))) as? [String: Any],
                   report["schemaVersion"] as? Int == 1, report["mode"] as? String == "reconciled-dashboard",
                   let conservation = report["conservation"] as? [String: Any],
                   conservation["preserved"] as? Bool == true,
-                  let date = report["endDate"] as? String, date == manifest.reports["dashboard"]?.through, CivilDate.parseISO(date) != nil,
+                  let date = report["endDate"] as? String, date == manifest.reports["dashboard"]?.through, CivilDate.parseISO(date) != nil else {
+                throw Failure.unsafe
+            }
+            expected.insert("dashboard-report.json")
+        }
+        if names.contains("eras.md") {
+            guard publishedBeforeManifest("eras.md"),
+                  let markdownSize = stamps["file/eras.md"]?.first, markdownSize < 16_777_216,
+                  manifest.reports["eras"] != nil,
                   let markdown = String(data: try Data(contentsOf: folder.appendingPathComponent("eras.md")), encoding: .utf8),
                   markdown.hasPrefix("# Listening eras (private timeline)\n\nPrivate, aggregate-timeline report"),
                   markdown.contains("\n## Validation and extraction\n") else { throw Failure.unsafe }
-            expected.formUnion(["dashboard-report.json", "eras.md"])
+            expected.insert("eras.md")
         }
-        guard manifest.version == 2, manifest.source.count == 32, manifest.id == id,
+        guard manifest.source.count == 32, manifest.id == id,
               expected == Set(names) else { throw Failure.unsafe }
         _ = try SnapshotGeneration.checkedDashboard(in: folder, matching: nil)
         let active = state.0 == id
