@@ -272,8 +272,13 @@ final class DayDetailTests: XCTestCase {
             dailyAverage: controller.store.snapshot.chartAverageMinutes,
             yAxisUpperBound: controller.store.snapshot.yAxisUpperBound
         )
-        let donut = controller.donutChartView
+        let donut = MetalDonutChartView(frame: NSRect(x: 0, y: 240, width: 220, height: 220))
+        donut.update(
+            genres: controller.store.snapshot.genreBreakdown,
+            totalMilliseconds: controller.store.snapshot.totalMilliseconds
+        )
         window.contentView?.addSubview(bar)
+        window.contentView?.addSubview(donut)
         window.contentView?.layoutSubtreeIfNeeded()
         bar.redrawNow()
         donut.redrawNow()
