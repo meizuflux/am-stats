@@ -1,4 +1,5 @@
 import AppKit
+import DuckDB
 import XCTest
 @testable import ListeningHistory
 
@@ -113,10 +114,6 @@ private func flagValue(_ flag: String, in command: ImportCommand) -> String? {
     return command.arguments[index + 1]
 }
 
-private func outputPath(in command: ImportCommand) -> String? {
-    flagValue("--output", in: command)
-}
-
 private func writeJSONObject(_ object: [String: Any], to path: String) throws {
     let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     let url = URL(fileURLWithPath: path)
@@ -125,60 +122,187 @@ private func writeJSONObject(_ object: [String: Any], to path: String) throws {
     try data.write(to: url)
 }
 
-private func writeSyntheticReport(for command: ImportCommand, through: String = "2024-03-15") throws {
+private func writeCoreDatabase(to url: URL, includeSongs: Bool, includeLibrary: Bool) throws {
+    let db = try Database(store: .file(at: url))
+    let con = try db.connect()
+    try con.execute("""
+        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+        INSERT INTO metadata VALUES ('schema_version', '1');
+        CREATE TABLE activity_duration (local_date VARCHAR, local_hour TINYINT, artist_key VARCHAR,
+            artist_name VARCHAR, song_key VARCHAR, song_title VARCHAR, duration_ms BIGINT,
+            genre VARCHAR, playlist_id VARCHAR, playlist_title VARCHAR);
+        CREATE TABLE daily_song_plays (local_date VARCHAR, artist_key VARCHAR, artist_name VARCHAR,
+            song_key VARCHAR, song_title VARCHAR, plays BIGINT, skips BIGINT, source VARCHAR);
+        """)
+    if includeSongs {
+        try con.execute("""
+            CREATE TABLE songs_metadata (id INTEGER, schema_version INTEGER, through DATE);
+            INSERT INTO songs_metadata VALUES (1, 1, DATE '2024-03-15');
+            CREATE TABLE songs_catalog (id VARCHAR, position INTEGER, title VARCHAR, artist VARCHAR);
+            CREATE TABLE songs_monthly (song_id VARCHAR, position INTEGER, month VARCHAR,
+                plays BIGINT, skips BIGINT, milliseconds BIGINT);
+            """)
+    }
+    if includeLibrary {
+        try con.execute("""
+            CREATE TABLE library_summary (id INTEGER, tracks BIGINT);
+            INSERT INTO library_summary VALUES (1, 0);
+            CREATE TABLE library_playlist_summary (id INTEGER);
+            INSERT INTO library_playlist_summary VALUES (1);
+            CREATE TABLE library_listening_summary (id INTEGER);
+            INSERT INTO library_listening_summary VALUES (1);
+            CREATE TABLE library_stream_months (position INTEGER, month VARCHAR);
+            """)
+    }
+    try con.execute("CHECKPOINT")
+}
+
+/// Writes a valid manifest-v3 core generation (dashboard/days/songs/duckdb and
+/// optional library_insights) into the staged output directory and emits v1
+/// JSONL progress events on the runner output line callback.
+private func writeCoreGeneration(
+    to directory: URL,
+    through: String = "2024-03-15",
+    includeLibraryInsights: Bool = true,
+    malformedDashboard: Bool = false,
+    malformedSongs: Bool = false,
+    malformedLibraryInsights: Bool = false
+) throws {
     let fm = FileManager.default
-    switch command.id {
-    case "dashboard":
-        if let destination = flagValue("--dashboard-output", in: command) {
-            if fm.fileExists(atPath: destination) { try fm.removeItem(atPath: destination) }
-            try fm.copyItem(at: fixtureURL(), to: URL(fileURLWithPath: destination))
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let dashboard = directory.appendingPathComponent("dashboard.json")
+    if malformedDashboard {
+        try Data("{not json".utf8).write(to: dashboard)
+    } else {
+        if fm.fileExists(atPath: dashboard.path) { try fm.removeItem(at: dashboard) }
+        try fm.copyItem(at: fixtureURL(), to: dashboard)
+    }
+    try writeJSONObject(["schemaVersion": 1, "days": [String: Any]()], to: directory.appendingPathComponent("days.json").path)
+    if malformedSongs {
+        try Data("{not json".utf8).write(to: directory.appendingPathComponent("songs.json"))
+    } else {
+        try writeJSONObject(["schemaVersion": 1, "through": through, "songs": [Any]()],
+                            to: directory.appendingPathComponent("songs.json").path)
+    }
+    if includeLibraryInsights {
+        let libraryURL = directory.appendingPathComponent("library_insights.json")
+        if malformedLibraryInsights {
+            try Data("{not json".utf8).write(to: libraryURL)
+        } else {
+            try writeJSONObject(
+                ["schemaVersion": 1, "throughDate": through, "summary": ["tracks": 0]],
+                to: libraryURL.path
+            )
         }
-        if let daysPath = flagValue("--days-output", in: command) {
-            try writeJSONObject(["schemaVersion": 1, "days": [:]], to: daysPath)
+    }
+    try writeCoreDatabase(
+        to: directory.appendingPathComponent("listening.duckdb"),
+        includeSongs: !malformedSongs,
+        includeLibrary: includeLibraryInsights && !malformedLibraryInsights
+    )
+}
+
+private func emitJSON(_ object: [String: Any], onOutput: @escaping @Sendable (String) -> Void) {
+    if let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+       let text = String(data: data, encoding: .utf8) {
+        onOutput(text)
+    }
+}
+
+private func emitCoreEvents(
+    onOutput: @escaping @Sendable (String) -> Void,
+    through: String = "2024-03-15",
+    includeLibraryInsights: Bool = true,
+    libraryInsightsSkipped: Bool = false,
+    songsFailed: Bool = false
+) {
+    let planStages: [[String: Any]] = [
+        ["id": "preflight", "phase": "prepare", "title": "Checking export files", "tier": "core", "optional": false, "enabled": true],
+        ["id": "reconcile", "phase": "read", "title": "Reconciling listening history", "tier": "core", "optional": false, "enabled": true],
+        ["id": "songs", "phase": "read", "title": "Songs", "tier": "core", "optional": false, "enabled": true],
+        ["id": "library_insights", "phase": "merge", "title": "Library insights (optional)", "tier": "core", "optional": true, "enabled": true]
+    ]
+    emitJSON(["v": 1, "type": "plan", "tsMs": 0, "mode": "core",
+              "phases": ["prepare", "read", "merge", "build"], "stages": planStages], onOutput: onOutput)
+    emitJSON(["v": 1, "type": "phase", "tsMs": 1, "phase": "prepare", "status": "active",
+              "headline": "Preparing import", "detail": "Inspecting export files"], onOutput: onOutput)
+    emitJSON(["v": 1, "type": "stage", "tsMs": 2, "stage": "preflight", "phase": "prepare", "status": "started"], onOutput: onOutput)
+    emitJSON(["v": 1, "type": "stage", "tsMs": 3, "stage": "preflight", "phase": "prepare", "status": "done", "durationMs": 1, "cached": false], onOutput: onOutput)
+    emitJSON(["v": 1, "type": "stage", "tsMs": 4, "stage": "reconcile", "phase": "read", "status": "started"], onOutput: onOutput)
+    emitJSON(["v": 1, "type": "progress", "tsMs": 5, "phase": "read", "stage": "reconcile",
+              "fraction": 0.5, "overallFraction": 0.3,
+              "metric": ["label": "records read", "value": 10], "cached": false], onOutput: onOutput)
+    emitJSON(["v": 1, "type": "log", "tsMs": 6, "level": "info", "stage": "reconcile",
+              "message": "Reconciled listening events"], onOutput: onOutput)
+    emitJSON(["v": 1, "type": "stage", "tsMs": 7, "stage": "reconcile", "phase": "read", "status": "done", "durationMs": 3, "cached": false], onOutput: onOutput)
+    emitJSON(["v": 1, "type": "stage", "tsMs": 8, "stage": "songs", "phase": "read", "status": "started"], onOutput: onOutput)
+    if songsFailed {
+        emitJSON(["v": 1, "type": "stage", "tsMs": 9, "stage": "songs", "phase": "read", "status": "failed", "durationMs": 1, "reasonCode": "error"], onOutput: onOutput)
+        emitJSON(["v": 1, "type": "error", "tsMs": 10, "phase": "read", "stage": "songs", "code": "songs_failed",
+                  "message": "The Songs step failed.", "details": "synthetic songs failure", "recoverable": true], onOutput: onOutput)
+        return
+    }
+    emitJSON(["v": 1, "type": "stage", "tsMs": 9, "stage": "songs", "phase": "read", "status": "done", "durationMs": 2, "cached": false], onOutput: onOutput)
+    if includeLibraryInsights || libraryInsightsSkipped {
+        emitJSON(["v": 1, "type": "stage", "tsMs": 10, "stage": "library_insights", "phase": "merge", "status": "started"], onOutput: onOutput)
+        if libraryInsightsSkipped {
+            emitJSON(["v": 1, "type": "stage", "tsMs": 11, "stage": "library_insights", "phase": "merge",
+                      "status": "skipped", "durationMs": 1, "reasonCode": "missing_optional_file"], onOutput: onOutput)
+            emitJSON(["v": 1, "type": "log", "tsMs": 12, "level": "warn", "stage": "library_insights",
+                      "message": "Optional stage skipped: synthetic missing optional file"], onOutput: onOutput)
+        } else {
+            emitJSON(["v": 1, "type": "stage", "tsMs": 11, "stage": "library_insights", "phase": "merge",
+                      "status": "done", "durationMs": 2, "cached": false], onOutput: onOutput)
         }
-    case "replay":
-        if let destination = outputPath(in: command) {
-            try writeJSONObject(["schemaVersion": 1, "through": through, "periods": []], to: destination)
+    }
+    emitJSON(["v": 1, "type": "complete", "tsMs": 20, "summary": [
+        "totalMilliseconds": 1000, "totalHours": 0.0, "distinctArtists": 1, "distinctSongs": 0,
+        "distinctDays": 1, "startDate": "2024-03-15", "endDate": through, "cacheHits": 0,
+        "skippedStages": libraryInsightsSkipped ? ["library_insights"] : [],
+        "disabledWipStages": ["eras", "replay", "insights", "statistics", "song_behavior", "topography", "discovery"]
+    ]], onOutput: onOutput)
+}
+
+private func coreImportHandler(
+    through: String = "2024-03-15",
+    includeLibraryInsights: Bool = true,
+    malformedDashboard: Bool = false,
+    malformedSongs: Bool = false,
+    malformedLibraryInsights: Bool = false,
+    libraryInsightsSkipped: Bool = false,
+    songsFailed: Bool = false,
+    exitCode: Int32 = 0
+) -> @Sendable (ImportCommand, @escaping @Sendable (String) -> Void) throws -> Int32 {
+    return { command, onOutput in
+        guard command.id == "import",
+              let outputDir = flagValue("--output-dir", in: command) else {
+            return 1
         }
-    case "insights":
-        if let destination = outputPath(in: command) {
-            try writeJSONObject(["schemaVersion": 1, "through": through, "insights": []], to: destination)
+        let directory = URL(fileURLWithPath: outputDir)
+        emitCoreEvents(
+            onOutput: onOutput,
+            through: through,
+            includeLibraryInsights: includeLibraryInsights,
+            libraryInsightsSkipped: libraryInsightsSkipped,
+            songsFailed: songsFailed
+        )
+        if songsFailed {
+            return exitCode == 0 ? 3 : exitCode
         }
-    case "statistics":
-        if let destination = outputPath(in: command) {
-            try writeJSONObject(["schemaVersion": 1, "through": through, "periods": []], to: destination)
-        }
-    case "songs":
-        if let destination = outputPath(in: command) {
-            try writeJSONObject(["schemaVersion": 1, "through": through, "songs": []], to: destination)
-        }
-    case "song_behavior":
-        if let destination = outputPath(in: command) {
-            try writeJSONObject(["schemaVersion": 1, "through": through, "songs": []], to: destination)
-        }
-    case "eras":
-        if let prefix = flagValue("--output-prefix", in: command) {
-            try writeJSONObject(["schema_version": 1, "through": through, "primary": [:]], to: "\(prefix).json")
-        }
-    case "library_insights":
-        if let destination = outputPath(in: command) {
-            try writeJSONObject(["schemaVersion": 1, "throughDate": through, "summary": [:]], to: destination)
-        }
-    case "discovery":
-        if let destination = outputPath(in: command) {
-            try writeJSONObject(["schemaVersion": 1, "through": through, "tracks": []], to: destination)
-        }
-    default:
-        break
+        try writeCoreGeneration(
+            to: directory,
+            through: through,
+            includeLibraryInsights: includeLibraryInsights && !libraryInsightsSkipped,
+            malformedDashboard: malformedDashboard,
+            malformedSongs: malformedSongs,
+            malformedLibraryInsights: malformedLibraryInsights
+        )
+        return exitCode
     }
 }
 
 private func dashboardWritingHandler(through: String = "2024-03-15") -> @Sendable (ImportCommand, @escaping @Sendable (String) -> Void) throws -> Int32 {
-    return { command, onOutput in
-        onOutput("aggregate output for \(command.id)")
-        try writeSyntheticReport(for: command, through: through)
-        return 0
-    }
+    coreImportHandler(through: through)
 }
 
 private func generationDirectories(in dataDir: URL) -> [URL] {
@@ -442,21 +566,101 @@ final class ImportResolutionTests: XCTestCase {
         let empty = root.appendingPathComponent("empty", isDirectory: true)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         XCTAssertFalse(ExportFolderInspector.looksLikeAppleMusicExport(empty))
+        XCTAssertFalse(ExportFolderInspector.inspect(empty).isValid)
+        XCTAssertEqual(ExportFolderInspector.inspect(empty).missingRequiredFiles.count, 2)
 
         let export = try makeFakeExport(in: root)
         XCTAssertTrue(ExportFolderInspector.looksLikeAppleMusicExport(export))
+        let inspection = ExportFolderInspector.inspect(export)
+        XCTAssertTrue(inspection.isValid)
+        XCTAssertFalse(inspection.isArchive)
+        XCTAssertTrue(inspection.foundFiles.contains(ExportFolderInspector.playActivityCSVName))
+        XCTAssertTrue(inspection.foundFiles.contains(ExportFolderInspector.tracksArchiveName))
+        XCTAssertTrue(inspection.missingRequiredFiles.isEmpty)
+        XCTAssertFalse(inspection.message.isEmpty)
         XCTAssertFalse(ExportFolderInspector.looksLikeAppleMusicExport(export.appendingPathComponent("Apple Music Activity/Apple Music Play Activity.csv")))
 
         let incomplete = root.appendingPathComponent("incomplete/Apple Music Activity", isDirectory: true)
         try FileManager.default.createDirectory(at: incomplete, withIntermediateDirectories: true)
         try Data("".utf8).write(to: incomplete.appendingPathComponent("Apple Music Play Activity.csv"))
         XCTAssertFalse(ExportFolderInspector.looksLikeAppleMusicExport(root.appendingPathComponent("incomplete")))
+        let incompleteInspection = ExportFolderInspector.inspect(root.appendingPathComponent("incomplete"))
+        XCTAssertEqual(incompleteInspection.missingRequiredFiles, [ExportFolderInspector.tracksArchiveName])
+
+        // ZIP archives are inspected by names without extracting listening data.
+        let zipURL = root.appendingPathComponent("export.zip")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        process.arguments = ["-q", "-r", zipURL.path, "Apple Music Activity"]
+        process.currentDirectoryURL = export
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertTrue(ExportFolderInspector.looksLikeAppleMusicExport(zipURL))
+        let archiveInspection = ExportFolderInspector.inspect(zipURL)
+        XCTAssertTrue(archiveInspection.isValid)
+        XCTAssertTrue(archiveInspection.isArchive)
+        XCTAssertTrue(archiveInspection.foundFiles.contains(ExportFolderInspector.playActivityCSVName))
+
+        let corruptZip = root.appendingPathComponent("corrupt.zip")
+        try Data("not a zip".utf8).write(to: corruptZip)
+        let corruptInspection = ExportFolderInspector.inspect(corruptZip)
+        XCTAssertFalse(corruptInspection.isValid)
+        XCTAssertTrue(corruptInspection.isArchive)
+        XCTAssertEqual(corruptInspection.missingRequiredFiles.count, 2)
+    }
+
+    func testProgressProtocolDecodesAllV1Events() throws {
+        let lines = [
+            #"{"v":1,"type":"plan","tsMs":0,"mode":"core","phases":["prepare","read","merge","build"],"stages":[{"id":"preflight","phase":"prepare","title":"Checking export files","tier":"core","optional":false,"enabled":true}]}"#,
+            #"{"v":1,"type":"phase","tsMs":140,"phase":"read","status":"active","headline":"Reading listening history","detail":"Scanning play activity and library tracks"}"#,
+            #"{"v":1,"type":"progress","tsMs":260,"phase":"read","stage":"reconcile","fraction":0.62,"overallFraction":0.41,"metric":{"label":"records read","value":18420,"total":29700},"cached":false}"#,
+            #"{"v":1,"type":"stage","tsMs":480,"stage":"library_insights","phase":"merge","status":"done","durationMs":92,"cached":true}"#,
+            #"{"v":1,"type":"stage","tsMs":481,"stage":"discovery","phase":"build","status":"skipped","durationMs":1,"reasonCode":"ml_unavailable"}"#,
+            #"{"v":1,"type":"log","tsMs":481,"level":"info","stage":"reconcile","message":"Reconciled 18,420 activity events"}"#,
+            #"{"v":1,"type":"complete","tsMs":840,"summary":{"totalMilliseconds":13280400000,"totalHours":3689,"distinctArtists":2812,"distinctSongs":8328,"distinctDays":1420,"startDate":"2019-06-01","endDate":"2026-12-20","cacheHits":2,"skippedStages":["music_library"],"disabledWipStages":["eras","replay"]}}"#,
+            #"{"v":1,"type":"error","tsMs":120,"phase":"prepare","stage":"preflight","code":"missing_play_activity","message":"Apple Music Play Activity.csv was not found in this export.","details":"Found: Apple Music Library Tracks.json.zip\nMissing: Apple Music Play Activity.csv","recoverable":true}"#
+        ]
+        let decoder = JSONDecoder()
+        let events = try lines.map { try decoder.decode(ImportProgressEvent.self, from: Data($0.utf8)) }
+        XCTAssertEqual(events.map(\.typeName), ["plan", "phase", "progress", "stage", "stage", "log", "complete", "error"])
+        XCTAssertEqual(events[0].type, .plan)
+        XCTAssertEqual(events[0].mode, "core")
+        XCTAssertEqual(events[0].stages?.first?.id, "preflight")
+        XCTAssertEqual(events[0].stages?.first?.tier, "core")
+        XCTAssertEqual(events[2].type, .progress)
+        XCTAssertEqual(try XCTUnwrap(events[2].fraction), 0.62, accuracy: 0.0001)
+        XCTAssertEqual(events[2].metric?.value, 18420)
+        XCTAssertEqual(events[2].metric?.total, 29700)
+        XCTAssertEqual(events[3].stageStatus, .done)
+        XCTAssertEqual(events[3].cached, true)
+        XCTAssertEqual(events[4].stageStatus, .skipped)
+        XCTAssertEqual(events[4].reasonCode, .mlUnavailable)
+        let summary = try XCTUnwrap(events[6].summary)
+        XCTAssertEqual(summary.distinctArtists, 2812)
+        XCTAssertEqual(summary.cacheHits, 2)
+        XCTAssertEqual(summary.skippedStages, ["music_library"])
+        let error = try XCTUnwrap(events[7].structuredError)
+        XCTAssertEqual(error.code, "missing_play_activity")
+        XCTAssertTrue(error.recoverable)
+        // Encoding round-tripped events stays decodable and preserves the type.
+        let encoded = try JSONEncoder().encode(events[2])
+        let decoded = try decoder.decode(ImportProgressEvent.self, from: encoded)
+        XCTAssertEqual(decoded, events[2])
     }
 }
 
 // MARK: - ImportService pipeline tests
 
 final class ImportServiceTests: XCTestCase {
+    private func manifestVersion(of dashboard: URL) throws -> Int {
+        let data = try Data(contentsOf: dashboard.deletingLastPathComponent().appendingPathComponent("manifest.json"))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return try XCTUnwrap(object["version"] as? Int)
+    }
+
     func testUnavailableMusicLibraryDoesNotBlockImport() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")
@@ -471,16 +675,21 @@ final class ImportServiceTests: XCTestCase {
             python: .virtualEnvironment(python: repo.appendingPathComponent("analysis/.venv/bin/python")),
             musicLibraryExport: { _ in throw CocoaError(.fileReadNoPermission) }
         )
-        let runner = MockImportRunner(handler: dashboardWritingHandler())
+        let runner = MockImportRunner(handler: coreImportHandler())
         let output = LockedBox<[String]>([])
-        _ = try service.runPipeline(input: input, dataDir: dataDir, runner: runner, onOutput: { line in
+        let dashboard = try service.runPipeline(input: input, dataDir: dataDir, runner: runner, onOutput: { line in
             output.withValue { $0.append(line) }
         })
         let command = try XCTUnwrap(runner.invocations.first?.command)
+        XCTAssertEqual(command.id, "import")
         XCTAssertNil(flagValue("--music-library", in: command))
+        XCTAssertEqual(flagValue("--profile", in: command), "core")
         XCTAssertTrue(output.current.contains("Music library unavailable; continuing with export metadata."))
+        try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
+        XCTAssertEqual(try manifestVersion(of: dashboard), 3)
     }
-    func testMusicSnapshotIsPassedToReconciliationAndRemoved() throws {
+
+    func testMusicSnapshotIsPassedToPipelineAndRemoved() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")
         let dataDir = try makeTempDirectory("data")
@@ -494,16 +703,21 @@ final class ImportServiceTests: XCTestCase {
             python: .virtualEnvironment(python: repo.appendingPathComponent("analysis/.venv/bin/python")),
             musicLibraryExport: { url in try Data("{}".utf8).write(to: url) }
         )
-        let runner = MockImportRunner(handler: dashboardWritingHandler())
+        let runner = MockImportRunner(handler: coreImportHandler())
         let dashboard = try service.runPipeline(input: input, dataDir: dataDir, runner: runner)
         let command = try XCTUnwrap(runner.invocations.first?.command)
         let snapshot = try XCTUnwrap(flagValue("--music-library", in: command))
         XCTAssertTrue(snapshot.hasSuffix("music-library-temporary.json"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: snapshot))
         XCTAssertNil(flagValue("--itunes-cache", in: command))
+        let generation = dashboard.deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: generation.appendingPathComponent("music-library-temporary.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: generation.appendingPathComponent("reconciliation.json").path))
         try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
+        XCTAssertEqual(try manifestVersion(of: dashboard), 3)
     }
-    func testITunesLookupCacheInDataDirIsPassedToReconciliation() throws {
+
+    func testITunesLookupCacheInDataDirIsPassedToPipeline() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")
         let dataDir = try makeTempDirectory("data")
@@ -516,7 +730,7 @@ final class ImportServiceTests: XCTestCase {
         try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: cacheURL)
         let service = try makeService(repo: repo)
-        let runner = MockImportRunner(handler: dashboardWritingHandler())
+        let runner = MockImportRunner(handler: coreImportHandler())
         let output = LockedBox<[String]>([])
         let dashboard = try service.runPipeline(input: input, dataDir: dataDir, runner: runner, onOutput: { line in
             output.withValue { $0.append(line) }
@@ -531,7 +745,8 @@ final class ImportServiceTests: XCTestCase {
         XCTAssertTrue(output.current.contains("iTunes lookup cache available for artist and genre matching."))
         try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
     }
-    func testCommandPlanUsesExplicitOfflineSafeArguments() throws {
+
+    func testCommandPlanUsesSingleProcessCorePipeline() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")
         let dataDir = try makeTempDirectory("data")
@@ -543,63 +758,34 @@ final class ImportServiceTests: XCTestCase {
         let service = try makeService(repo: repo)
         let commands = service.commands(input: input, dataDir: dataDir)
 
-        XCTAssertEqual(commands.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "topography", "discovery"])
-        XCTAssertEqual(commands.map(\.isOptional), [false, false, false, false, false, false, false, true, true, true])
-
+        XCTAssertEqual(commands.map(\.id), ["import"])
+        XCTAssertEqual(commands.map(\.isOptional), [false])
         let python = repo.appendingPathComponent("analysis/.venv/bin/python").path
         let inputPath = input.standardizedFileURL.path
         let dataPath = dataDir.standardizedFileURL.path
-
         XCTAssertEqual(commands[0].executable, python)
         XCTAssertEqual(commands[0].arguments, [
-            "-m", "amstats.identity.reconcile",
+            "-m", "amstats.import_pipeline",
             "--input", inputPath,
-            "--output", "\(dataPath)/reconciliation.json",
-            "--dashboard-output", "\(dataPath)/dashboard.json",
-            "--days-output", "\(dataPath)/days.json"
+            "--output-dir", dataPath,
+            "--profile", "core",
+            "--progress-jsonl", "-"
         ])
-        XCTAssertEqual(commands[1].arguments, [
-            "-m", "amstats.reports.replay", "--input", inputPath, "--output", "\(dataPath)/replay.json",
-            "--staged-database", "\(dataPath)/listening.duckdb"
-        ])
-        XCTAssertEqual(commands[2].arguments, [
-            "-m", "amstats.reports.insights", "--input", "\(dataPath)/replay.json", "--output", "\(dataPath)/insights.json"
-        ])
-        XCTAssertEqual(commands[3].arguments, [
-            "-m", "amstats.metrics.statistics_export", "--input", inputPath, "--output", "\(dataPath)/statistics.json", "--weekdays"
-        ])
-        XCTAssertEqual(commands[4].arguments, [
-            "-m", "amstats.metrics.song_explorer", "--input", inputPath, "--output", "\(dataPath)/songs.json",
-            "--staged-database", "\(dataPath)/listening.duckdb"
-        ])
-        XCTAssertEqual(commands[5].arguments, [
-            "-m", "amstats.metrics.song_behavior", "--input", inputPath, "--output", "\(dataPath)/song_behavior.json"
-        ])
-        XCTAssertEqual(commands[6].arguments, [
-            "-m", "amstats.reports.eras", "--input", inputPath, "--output-prefix", "\(dataPath)/eras",
-            "--staged-database", "\(dataPath)/listening.duckdb"
-        ])
-        XCTAssertEqual(commands[7].arguments, [
-            "-m", "amstats.reports.library_insights", "--input", inputPath, "--output", "\(dataPath)/library_insights.json",
-            "--staged-database", "\(dataPath)/listening.duckdb"
-        ])
-        XCTAssertEqual(commands[8].arguments, [
-            "-m", "amstats.metrics.topography", "--input", inputPath, "--output", "\(dataPath)/topography.json"
-        ])
-        XCTAssertEqual(commands[9].arguments, [
-            "-m", "amstats.discovery.discovery", "--input", inputPath, "--output", "\(dataPath)/discovery.json"
-        ])
-        XCTAssertEqual(
-            URL(fileURLWithPath: try XCTUnwrap(outputPath(in: commands[7]))).deletingLastPathComponent().path,
-            URL(fileURLWithPath: try XCTUnwrap(outputPath(in: commands[0]))).deletingLastPathComponent().path
-        )
 
+        let music = input.appendingPathComponent("music.json")
+        let cache = input.appendingPathComponent("cache.json")
+        let withSupplements = service.commands(
+            input: input, dataDir: dataDir, musicLibrary: music, itunesCache: cache
+        )
+        XCTAssertEqual(flagValue("--music-library", in: withSupplements[0]), music.path)
+        XCTAssertEqual(flagValue("--itunes-cache", in: withSupplements[0]), cache.path)
+        // Core profile never invokes optional ML discovery, even when requested to skip it.
         let withoutDiscovery = service.commands(input: input, dataDir: dataDir, skipDiscovery: true)
-        XCTAssertEqual(withoutDiscovery.map(\.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "topography"])
-        XCTAssertEqual(withoutDiscovery.map(\.isOptional), [false, false, false, false, false, false, false, true, true])
+        XCTAssertEqual(withoutDiscovery.map(\.id), ["import"])
+        XCTAssertFalse(withoutDiscovery[0].arguments.contains("--extra"))
     }
 
-    func testUVCommandAddsMLOnlyForDiscoveryAndEnvironmentIsOffline() throws {
+    func testUVCommandUsesPipelineModuleAndEnvironmentIsOffline() throws {
         let repo = try makeFakeRepo(includeVenv: false)
         let input = try makeTempDirectory("input")
         let dataDir = try makeTempDirectory("data")
@@ -617,20 +803,13 @@ final class ImportServiceTests: XCTestCase {
         )
         let commands = service.commands(input: input, dataDir: dataDir)
         let analysis = repo.appendingPathComponent("analysis").path
+        XCTAssertEqual(commands.count, 1)
         XCTAssertEqual(Array(commands[0].arguments.prefix(6)), [
-            "run", "--project", analysis, "python", "-m", "amstats.identity.reconcile"
+            "run", "--project", analysis, "python", "-m", "amstats.import_pipeline"
         ])
         XCTAssertEqual(commands[0].executable, uv.path)
         XCTAssertFalse(commands[0].arguments.contains("--extra"))
-        let libraryInsights = try XCTUnwrap(commands.first(where: { $0.id == "library_insights" }))
-        XCTAssertEqual(Array(libraryInsights.arguments.prefix(6)), [
-            "run", "--project", analysis, "python", "-m", "amstats.reports.library_insights"
-        ])
-        XCTAssertFalse(libraryInsights.arguments.contains("--extra"))
-        let discovery = try XCTUnwrap(commands.last)
-        XCTAssertEqual(Array(discovery.arguments.prefix(8)), [
-            "run", "--project", analysis, "--extra", "ml", "python", "-m", "amstats.discovery.discovery"
-        ])
+        XCTAssertEqual(flagValue("--profile", in: commands[0]), "core")
         let env = service.processEnvironment
         XCTAssertEqual(env["UV_OFFLINE"], "1")
         XCTAssertEqual(env["PYTHONPATH"], analysis)
@@ -639,7 +818,7 @@ final class ImportServiceTests: XCTestCase {
         XCTAssertTrue(env["PATH"]?.contains("/usr/bin:/bin") == true)
     }
 
-    func testRunPipelineStreamsOutputHandlesOptionalFailureAndValidates() throws {
+    func testRunPipelineStreamsJSONLEventsOptionalSkipAndLegacyCallbacks() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")
         let dataDir = try makeTempDirectory("data")
@@ -649,39 +828,50 @@ final class ImportServiceTests: XCTestCase {
             try? FileManager.default.removeItem(at: dataDir)
         }
         let service = try makeService(repo: repo)
-        let writeHandler = dashboardWritingHandler()
-        let runner = MockImportRunner { command, onOutput in
-            if command.id == "discovery" { return 1 }
-            return try writeHandler(command, onOutput)
-        }
+        let runner = MockImportRunner(handler: coreImportHandler(
+            includeLibraryInsights: false,
+            libraryInsightsSkipped: true
+        ))
         let outputs = LockedBox<[String]>([])
         let progress = LockedBox<[String]>([])
+        let eventTypes = LockedBox<[String]>([])
+        let skippedCodes = LockedBox<[String]>([])
         let onOutput: @Sendable (String) -> Void = { line in outputs.withValue { $0.append(line) } }
         let onProgress: @Sendable (ImportProgress) -> Void = { item in
             progress.withValue { $0.append("\(item.stepNumber)/\(item.total):\(item.stepID)") }
+        }
+        let onEvent: @Sendable (ImportProgressEvent) -> Void = { event in
+            eventTypes.withValue { $0.append(event.typeName) }
+            if event.type == .stage, let code = event.reasonCode?.rawValue {
+                skippedCodes.withValue { $0.append(code) }
+            }
         }
         let dashboard = try service.runPipeline(
             input: input,
             dataDir: dataDir,
             runner: runner,
             onProgress: onProgress,
-            onOutput: onOutput
+            onOutput: onOutput,
+            onEvent: onEvent
         )
         try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
         let generationDir = dashboard.deletingLastPathComponent()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("library_insights.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("library_insights.json").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("discovery.json").path))
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "topography", "discovery"])
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["import"])
         XCTAssertEqual(progress.current, [
-            "1/10:dashboard", "2/10:replay", "3/10:insights", "4/10:statistics",
-            "5/10:songs", "6/10:song_behavior", "7/10:eras", "8/10:library_insights", "9/10:topography", "10/10:discovery"
+            "1/4:preflight", "2/4:reconcile", "3/4:songs", "4/4:library_insights"
         ])
-        XCTAssertTrue(outputs.current.contains("aggregate output for dashboard"))
-        XCTAssertTrue(outputs.current.contains(where: { $0.contains("Optional step Discovery (optional) skipped (exit 1)") }))
+        XCTAssertTrue(eventTypes.current.contains("plan"))
+        XCTAssertTrue(eventTypes.current.contains("progress"))
+        XCTAssertTrue(eventTypes.current.contains("complete"))
+        XCTAssertEqual(skippedCodes.current, ["missing_optional_file"])
+        XCTAssertTrue(outputs.current.contains("Reconciled listening events"))
+        XCTAssertTrue(outputs.current.contains(where: { $0.contains("Optional stage skipped:") }))
         XCTAssertEqual(runner.invocations.first?.environment["UV_OFFLINE"], "1")
     }
 
-    func testRunPipelineLibraryInsightsOptionalFailureAndSkipDiscovery() throws {
+    func testRunPipelineDropsMalformedOptionalOutput() throws {
         let repo = try makeFakeRepo()
         let input = try makeTempDirectory("input")
         let dataDir = try makeTempDirectory("data")
@@ -691,94 +881,23 @@ final class ImportServiceTests: XCTestCase {
             try? FileManager.default.removeItem(at: dataDir)
         }
         let service = try makeService(repo: repo)
-        let writeHandler = dashboardWritingHandler()
-
-        // Partial output written before optional exit failure must be removed (no stale data).
-        let exitRunner = MockImportRunner { command, onOutput in
-            if command.id == "library_insights" {
-                if let destination = outputPath(in: command) {
-                    try Data("{\"schemaVersion\":1".utf8).write(to: URL(fileURLWithPath: destination))
-                }
-                return 1
-            }
-            return try writeHandler(command, onOutput)
-        }
-        let exitOutputs = LockedBox<[String]>([])
-        let dashboard = try service.runPipeline(
-            input: input,
-            dataDir: dataDir,
-            runner: exitRunner,
-            onOutput: { line in exitOutputs.withValue { $0.append(line) } }
-        )
+        let runner = MockImportRunner(handler: coreImportHandler(malformedLibraryInsights: true))
+        let dashboard = try service.runPipeline(input: input, dataDir: dataDir, runner: runner)
         try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
-        let exitGenDir = dashboard.deletingLastPathComponent()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: exitGenDir.appendingPathComponent("library_insights.json").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: exitGenDir.appendingPathComponent("discovery.json").path))
-        XCTAssertEqual(exitRunner.invocations.map(\.command.id), [
-            "dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "topography", "discovery"
-        ])
-        XCTAssertTrue(exitOutputs.current.contains(where: {
-            $0.contains("Optional step Library insights (optional) skipped (exit 1)")
-        }))
-
-        // Launch failure with stale output and skipDiscovery: true must keep library_insights running and omit both optionals.
-        let launchDataDir = try makeTempDirectory("data-skip-discovery")
-        defer { try? FileManager.default.removeItem(at: launchDataDir) }
-        let launchRunner = MockImportRunner { command, onOutput in
-            if command.id == "library_insights" {
-                if let destination = outputPath(in: command) {
-                    try Data("{\"schemaVersion\":1,\"summary\":{}}".utf8).write(to: URL(fileURLWithPath: destination))
-                }
-                throw ImportFailure.launchFailed(stepID: command.id, message: "synthetic launch failure")
-            }
-            return try writeHandler(command, onOutput)
-        }
-        let launchOutputs = LockedBox<[String]>([])
-        let launchProgress = LockedBox<[String]>([])
-        let skipDashboard = try service.runPipeline(
-            input: input,
-            dataDir: launchDataDir,
-            skipDiscovery: true,
-            runner: launchRunner,
-            onProgress: { item in launchProgress.withValue { $0.append("\(item.stepNumber)/\(item.total):\(item.stepID)") } },
-            onOutput: { line in launchOutputs.withValue { $0.append(line) } }
+        let generationDir = dashboard.deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("library_insights.json").path))
+        let manifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: generationDir.appendingPathComponent("manifest.json"))) as? [String: Any]
         )
-        try assertPublishedGeneration(skipDashboard, in: launchDataDir, matching: input)
-        let skipGenDir = skipDashboard.deletingLastPathComponent()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: skipGenDir.appendingPathComponent("library_insights.json").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: skipGenDir.appendingPathComponent("discovery.json").path))
-        XCTAssertEqual(launchRunner.invocations.map(\.command.id), [
-            "dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "topography"
-        ])
-        XCTAssertEqual(launchProgress.current.last, "9/9:topography")
-        XCTAssertTrue(launchOutputs.current.contains(where: {
-            $0.contains("Optional step Library insights (optional) skipped:")
-        }))
-
-        // Malformed optional output with exit 0 must also be dropped from manifest and deleted.
-        let malformedDataDir = try makeTempDirectory("data-malformed-optional")
-        defer { try? FileManager.default.removeItem(at: malformedDataDir) }
-        let malformedRunner = MockImportRunner { command, onOutput in
-            if command.id == "discovery" {
-                if let destination = outputPath(in: command) {
-                    try Data("{not json".utf8).write(to: URL(fileURLWithPath: destination))
-                }
-                return 0
-            }
-            return try writeHandler(command, onOutput)
-        }
-        let malformedDashboard = try service.runPipeline(
-            input: input,
-            dataDir: malformedDataDir,
-            runner: malformedRunner
-        )
-        try assertPublishedGeneration(malformedDashboard, in: malformedDataDir, matching: input)
-        let malformedGenDir = malformedDashboard.deletingLastPathComponent()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: malformedGenDir.appendingPathComponent("library_insights.json").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: malformedGenDir.appendingPathComponent("discovery.json").path))
+        let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
+        XCTAssertNil(reports["library_insights"])
+        XCTAssertNotNil(reports["dashboard"])
+        XCTAssertNotNil(reports["days"])
+        XCTAssertNotNil(reports["songs"])
+        XCTAssertNotNil(manifest["database"])
     }
 
-    func testFailedRequiredCancellationAndMalformedSiblingPreservePreviousPointer() throws {
+    func testFailedRequiredMalformedSiblingAndCancellationPreservePreviousPointer() throws {
         let repo = try makeFakeRepo()
         let inputA = try makeTempDirectory("input-a")
         let inputB = try makeTempDirectory("input-b")
@@ -790,109 +909,76 @@ final class ImportServiceTests: XCTestCase {
             try? FileManager.default.removeItem(at: dataDir)
         }
         let service = try makeService(repo: repo)
-        let writeHandler = dashboardWritingHandler()
         let pointerURL = dataDir.appendingPathComponent("current.json")
 
         let initialDashboard = try service.runPipeline(
             input: inputA,
             dataDir: dataDir,
-            runner: MockImportRunner(handler: writeHandler)
+            runner: MockImportRunner(handler: coreImportHandler())
         )
         try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
         let initialPointer = try Data(contentsOf: pointerURL)
 
-        // Missing dates in both reports must not count as matching dates.
-        let undated = MockImportRunner { command, onOutput in
-            if ["songs", "song_behavior"].contains(command.id), let path = outputPath(in: command) {
-                try writeJSONObject(["schemaVersion": 1, "songs": []], to: path)
-                return 0
-            }
-            return try writeHandler(command, onOutput)
-        }
-        XCTAssertThrowsError(try service.runPipeline(input: inputB, dataDir: dataDir, runner: undated))
-        XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
-
-        // Replacing a report with a file of equal length must invalidate the generation.
+        // Replacing a report with equal-length altered bytes invalidates the generation.
         let songs = initialDashboard.deletingLastPathComponent().appendingPathComponent("songs.json")
         let original = try Data(contentsOf: songs)
         try Data(repeating: 32, count: original.count).write(to: songs)
         XCTAssertThrowsError(try SnapshotGeneration.current(in: dataDir))
         try original.write(to: songs)
 
-        // Required failure must preserve previous pointer and remove failed generation directory.
-        let requiredFailRunner = MockImportRunner { command, onOutput in
-            if command.id == "replay" { return 3 }
-            return try writeHandler(command, onOutput)
-        }
-        XCTAssertThrowsError(try service.runPipeline(
-            input: inputB,
-            dataDir: dataDir,
-            runner: requiredFailRunner
-        )) { error in
-            guard case .commandFailed(let stepID, _, let exitCode, _) = error as? ImportFailure else {
-                return XCTFail("Expected commandFailed, got \(error)")
+        // Structured pipeline error preserves the previous pointer and removes the generation.
+        let failRunner = MockImportRunner(handler: coreImportHandler(songsFailed: true, exitCode: 3))
+        XCTAssertThrowsError(try service.runPipeline(input: inputB, dataDir: dataDir, runner: failRunner)) { error in
+            guard case .pipelineError(let structured) = error as? ImportFailure else {
+                return XCTFail("Expected pipelineError, got \(error)")
             }
-            XCTAssertEqual(stepID, "replay")
-            XCTAssertEqual(exitCode, 3)
+            XCTAssertEqual(structured.code, "songs_failed")
+            XCTAssertEqual(structured.stage, "songs")
+            XCTAssertEqual(structured.phase, .read)
         }
         XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
         XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
         try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
 
-        // Cancellation must preserve previous pointer and clean up uncommitted generation.
-        let cancelRunner = MockImportRunner()
-        cancelRunner.handler = { command, onOutput in
-            if command.id == "songs" {
-                cancelRunner.cancel()
-                return 143
-            }
-            return try writeHandler(command, onOutput)
-        }
-        XCTAssertThrowsError(try service.runPipeline(
-            input: inputB,
-            dataDir: dataDir,
-            runner: cancelRunner
-        )) { error in
-            XCTAssertEqual(error as? ImportFailure, .cancelled)
-        }
-        XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
-        XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
-        try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
-
-        // Malformed required sibling (eras missing schema_version/primary) must fail publish and preserve previous pointer.
-        let malformedSiblingRunner = MockImportRunner { command, onOutput in
-            if command.id == "eras", let prefix = flagValue("--output-prefix", in: command) {
-                try writeJSONObject(["schemaVersion": 1, "primary": []], to: "\(prefix).json")
-                return 0
-            }
-            return try writeHandler(command, onOutput)
-        }
-        XCTAssertThrowsError(try service.runPipeline(
-            input: inputB,
-            dataDir: dataDir,
-            runner: malformedSiblingRunner
-        )) { error in
+        // Malformed required songs report fails publication.
+        let malformedSongsRunner = MockImportRunner(handler: coreImportHandler(malformedSongs: true))
+        XCTAssertThrowsError(try service.runPipeline(input: inputB, dataDir: dataDir, runner: malformedSongsRunner)) { error in
             guard case .validationFailed = error as? ImportFailure else {
                 return XCTFail("Expected validationFailed, got \(error)")
             }
         }
         XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
         XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
-        try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
 
-        // Mismatched coverage between dependent reports must fail publish and preserve previous pointer.
-        let coverageMismatchRunner = MockImportRunner { command, onOutput in
-            if command.id == "insights", let destination = outputPath(in: command) {
-                try writeJSONObject(["schemaVersion": 1, "through": "2024-03-01", "insights": []], to: destination)
-                return 0
-            }
-            return try writeHandler(command, onOutput)
+        // Cancellation preserves the pointer and cleans up the uncommitted generation.
+        let cancelRunner = MockImportRunner()
+        cancelRunner.handler = { _, _ in
+            cancelRunner.cancel()
+            return 143
         }
-        XCTAssertThrowsError(try service.runPipeline(
-            input: inputB,
-            dataDir: dataDir,
-            runner: coverageMismatchRunner
-        )) { error in
+        XCTAssertThrowsError(try service.runPipeline(input: inputB, dataDir: dataDir, runner: cancelRunner)) { error in
+            XCTAssertEqual(error as? ImportFailure, .cancelled)
+        }
+        XCTAssertEqual(try Data(contentsOf: pointerURL), initialPointer)
+        XCTAssertEqual(generationDirectories(in: dataDir).count, 1)
+
+        // Dependent reports that disagree on coverage fail publication.
+        let coverageMismatchRunner = MockImportRunner { command, onOutput in
+            guard let outputDir = flagValue("--output-dir", in: command) else { return 1 }
+            try writeCoreGeneration(to: URL(fileURLWithPath: outputDir))
+            try writeJSONObject(
+                ["schemaVersion": 1, "through": "2024-03-01", "songs": [Any]()],
+                to: URL(fileURLWithPath: outputDir).appendingPathComponent("song_behavior.json").path
+            )
+            emitJSON(["v": 1, "type": "plan", "tsMs": 0, "mode": "core",
+                      "phases": ["prepare", "read", "merge", "build"], "stages": []], onOutput: onOutput)
+            for stage in ["reconcile", "songs", "song_behavior", "library_insights"] {
+                emitJSON(["v": 1, "type": "stage", "tsMs": 1, "stage": stage, "phase": "merge",
+                          "status": "done", "durationMs": 1, "cached": false], onOutput: onOutput)
+            }
+            return 0
+        }
+        XCTAssertThrowsError(try service.runPipeline(input: inputB, dataDir: dataDir, runner: coverageMismatchRunner)) { error in
             guard case .validationFailed = error as? ImportFailure else {
                 return XCTFail("Expected validationFailed, got \(error)")
             }
@@ -912,13 +998,10 @@ final class ImportServiceTests: XCTestCase {
             try? FileManager.default.removeItem(at: dataDir)
         }
         let service = try makeService(repo: repo)
-        let writeHandler = dashboardWritingHandler()
-        let runner = MockImportRunner { command, onOutput in
-            if command.id == "replay" {
-                onOutput("replay aggregate error line")
-                return 7
-            }
-            return try writeHandler(command, onOutput)
+        // Non-JSON diagnostic lines still map to legacy commandFailed details.
+        let runner = MockImportRunner { _, onOutput in
+            onOutput("synthetic pipeline error line")
+            return 7
         }
         XCTAssertThrowsError(try service.runPipeline(
             input: input,
@@ -928,12 +1011,12 @@ final class ImportServiceTests: XCTestCase {
             guard case .commandFailed(let stepID, let title, let exitCode, let output) = error as? ImportFailure else {
                 return XCTFail("Expected commandFailed, got \(error)")
             }
-            XCTAssertEqual(stepID, "replay")
-            XCTAssertEqual(title, "Replay archive")
+            XCTAssertEqual(stepID, "import")
+            XCTAssertEqual(title, "Import listening history")
             XCTAssertEqual(exitCode, 7)
-            XCTAssertTrue(output.contains("replay aggregate error line"))
+            XCTAssertTrue(output.contains("synthetic pipeline error line"))
         }
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay"])
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["import"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("current.json").path))
         XCTAssertTrue(generationDirectories(in: dataDir).isEmpty)
     }
@@ -955,12 +1038,7 @@ final class ImportServiceTests: XCTestCase {
             }
         }
 
-        let invalidRunner = MockImportRunner { command, _ in
-            if command.id == "dashboard", let destination = outputPath(in: command) {
-                try Data("{not json".utf8).write(to: URL(fileURLWithPath: destination))
-            }
-            return 0
-        }
+        let invalidRunner = MockImportRunner(handler: coreImportHandler(malformedDashboard: true))
         XCTAssertThrowsError(try service.runPipeline(input: input, dataDir: dataDir, runner: invalidRunner)) { error in
             guard case .validationFailed(let details) = error as? ImportFailure else {
                 return XCTFail("Expected validationFailed, got \(error)")
@@ -988,17 +1066,14 @@ final class ImportServiceTests: XCTestCase {
         XCTAssertTrue(preCancelled.invocations.isEmpty)
 
         let runner = MockImportRunner()
-        runner.handler = { command, _ in
-            if command.id == "replay" {
-                runner.cancel()
-                return 143
-            }
-            return 0
+        runner.handler = { _, _ in
+            runner.cancel()
+            return 143
         }
         XCTAssertThrowsError(try service.runPipeline(input: input, dataDir: dataDir, runner: runner)) { error in
             XCTAssertEqual(error as? ImportFailure, .cancelled)
         }
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay"])
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["import"])
 
         let missing = input.appendingPathComponent("does-not-exist")
         XCTAssertThrowsError(try service.runPipeline(input: missing, dataDir: dataDir, runner: MockImportRunner())) { error in
@@ -1006,6 +1081,35 @@ final class ImportServiceTests: XCTestCase {
                 return XCTFail("Expected missingExport, got \(error)")
             }
         }
+    }
+
+    func testProcessImportRunnerCancelsEntireProcessGroupPromptly() throws {
+        let finished = expectation(description: "runner exits after group SIGTERM")
+        let result = LockedBox<Result<Int32, Error>?>(nil)
+        let runner = ProcessImportRunner(terminationGraceSeconds: 0.2)
+        let command = ImportCommand(
+            id: "process-group",
+            title: "Process group",
+            executable: "/bin/sh",
+            arguments: ["-c", "sleep 30 & wait"],
+            isOptional: false
+        )
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let code = try runner.run(command, environment: ["PATH": "/usr/bin:/bin"]) { _ in }
+                result.withValue { $0 = .success(code) }
+            } catch {
+                result.withValue { $0 = .failure(error) }
+            }
+            finished.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.25)
+        runner.cancel()
+        wait(for: [finished], timeout: 5.0)
+        guard case .failure(let error)? = result.current else {
+            return XCTFail("Expected cancellation failure, got \(String(describing: result.current))")
+        }
+        XCTAssertEqual(error as? ImportFailure, .cancelled)
     }
 }
 
@@ -1124,12 +1228,13 @@ final class SnapshotPreparerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("days.json").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("library_insights.json").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("discovery.json").path))
-        XCTAssertEqual(runner.invocations.map(\.command.id), ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "topography"])
+        XCTAssertEqual(runner.invocations.map(\.command.id), ["import"])
         XCTAssertEqual(
-            outputPath(in: try XCTUnwrap(runner.invocations.last?.command)),
-            generationDir.appendingPathComponent("topography.json").standardizedFileURL.path
+            flagValue("--output-dir", in: try XCTUnwrap(runner.invocations.last?.command)),
+            generationDir.standardizedFileURL.path
         )
-        XCTAssertEqual(runner.invocations.first?.command.arguments.contains("--days-output"), true)
+        XCTAssertEqual(flagValue("--profile", in: try XCTUnwrap(runner.invocations.first?.command)), "core")
+        XCTAssertEqual(flagValue("--progress-jsonl", in: try XCTUnwrap(runner.invocations.first?.command)), "-")
     }
 
     func testGenerateForcesPipelineEvenWhenDashboardExists() throws {

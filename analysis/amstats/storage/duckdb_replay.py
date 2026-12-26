@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Mapping
 
+from amstats.storage.duckdb_bulk import insert_rows
+
 PERIODS_TABLE = "replay_periods"
 ARTISTS_TABLE = "replay_artist_rankings"
 SONGS_TABLE = "replay_song_rankings"
@@ -178,14 +180,14 @@ def write_replay(connection: Any, report: Mapping[str, Any]) -> None:
     metadata, periods, daily, artists, songs, albums, genres = _extract(report)
     for statement in _DDL:
         connection.execute(statement)
-    for statement, rows in (
-        (_METADATA_INSERT, metadata),
-        (_PERIOD_INSERT, periods),
-        (_DAILY_INSERT, daily),
-        (_ARTIST_INSERT, artists),
-        (_SONG_INSERT, songs),
-        (_ALBUM_INSERT, albums),
-        (_GENRE_INSERT, genres),
+    for table, rows in (
+        (METADATA_TABLE, metadata),
+        (PERIODS_TABLE, periods),
+        (DAILY_TABLE, daily),
+        (ARTISTS_TABLE, artists),
+        (SONGS_TABLE, songs),
+        (ALBUMS_TABLE, albums),
+        (GENRES_TABLE, genres),
     ):
         if rows:
-            connection.executemany(statement, rows)
+            insert_rows(connection, table, rows)

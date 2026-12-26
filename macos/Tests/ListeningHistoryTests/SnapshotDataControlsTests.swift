@@ -233,6 +233,43 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertFalse(configured.needsWelcome(defaults: defaults))
     }
 
+    func testManifestV3CoreGenerationInventoryAndCompanionValidation() throws {
+        let generation = try SnapshotGeneration(root: root, input: repo)
+        let dir = generation.directory
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+        try fm.copyItem(at: fixture, to: dir.appendingPathComponent("dashboard.json"))
+        try Data(#"{"schemaVersion":1,"days":{}}"#.utf8).write(to: dir.appendingPathComponent("days.json"))
+        try Data(#"{"schemaVersion":1,"through":"2024-03-15","songs":[]}"#.utf8)
+            .write(to: dir.appendingPathComponent("songs.json"))
+        try Data(#"{"schemaVersion":1,"throughDate":"2024-03-15","summary":{"tracks":0}}"#.utf8)
+            .write(to: dir.appendingPathComponent("library_insights.json"))
+        try Data("synthetic-core-database".utf8).write(to: dir.appendingPathComponent("listening.duckdb"))
+        try Data(#"{"schemaVersion":1,"mode":"reconciled-dashboard","endDate":"2024-03-15","conservation":{"preserved":true}}"#.utf8)
+            .write(to: dir.appendingPathComponent("dashboard-report.json"))
+        let dashboard = try generation.publish(
+            successful: ["dashboard", "days", "songs", "library_insights"],
+            cancelled: { false }
+        )
+        let manifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("manifest.json"))) as? [String: Any]
+        )
+        XCTAssertEqual(manifest["version"] as? Int, 3)
+        let items = try controls.list()
+        XCTAssertEqual(items.count, 1)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertTrue(item.active)
+        XCTAssertGreaterThan(item.bytes, 0)
+        XCTAssertEqual(try controls.verifiedURL(item).standardizedFileURL.path, dir.standardizedFileURL.path)
+        XCTAssertEqual(try SnapshotGeneration.current(in: root).standardizedFileURL.path, dashboard.standardizedFileURL.path)
+
+        // Companion dashboard-report.json is validated even without eras.md.
+        try Data(#"{"schemaVersion":1,"mode":"reconciled-dashboard","endDate":"2024-03-15","conservation":{"preserved":false}}"#.utf8)
+            .write(to: dir.appendingPathComponent("dashboard-report.json"))
+        XCTAssertTrue(try controls.list().isEmpty)
+        XCTAssertThrowsError(try controls.verifiedURL(item))
+    }
+
     func testRejectsUnexpectedCompanionContents() throws {
         _ = try publish { dir in
             try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard-report.json"))

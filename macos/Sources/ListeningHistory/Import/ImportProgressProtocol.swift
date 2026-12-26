@@ -140,6 +140,95 @@ struct ImportSummary: Codable, Equatable, Sendable {
     let cacheHits: Int
     let skippedStages: [String]
     let disabledWipStages: [String]
+
+    init(
+        totalMilliseconds: Int64,
+        totalHours: Int,
+        distinctArtists: Int,
+        distinctSongs: Int,
+        distinctDays: Int,
+        startDate: String,
+        endDate: String,
+        cacheHits: Int,
+        skippedStages: [String],
+        disabledWipStages: [String]
+    ) {
+        self.totalMilliseconds = totalMilliseconds
+        self.totalHours = totalHours
+        self.distinctArtists = distinctArtists
+        self.distinctSongs = distinctSongs
+        self.distinctDays = distinctDays
+        self.startDate = startDate
+        self.endDate = endDate
+        self.cacheHits = cacheHits
+        self.skippedStages = skippedStages
+        self.disabledWipStages = disabledWipStages
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case totalMilliseconds, totalHours, distinctArtists, distinctSongs, distinctDays
+        case startDate, endDate, cacheHits, skippedStages, disabledWipStages
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        totalMilliseconds = try container.decode(Int64.self, forKey: .totalMilliseconds)
+        if let intHours = try? container.decode(Int.self, forKey: .totalHours) {
+            totalHours = intHours
+        } else {
+            let doubleHours = try container.decode(Double.self, forKey: .totalHours)
+            totalHours = Int(doubleHours.rounded())
+        }
+        distinctArtists = try container.decode(Int.self, forKey: .distinctArtists)
+        distinctSongs = try container.decode(Int.self, forKey: .distinctSongs)
+        distinctDays = try container.decode(Int.self, forKey: .distinctDays)
+        startDate = try container.decodeIfPresent(String.self, forKey: .startDate) ?? ""
+        endDate = try container.decodeIfPresent(String.self, forKey: .endDate) ?? ""
+        cacheHits = try container.decodeIfPresent(Int.self, forKey: .cacheHits) ?? 0
+        skippedStages = try container.decodeIfPresent([String].self, forKey: .skippedStages) ?? []
+        disabledWipStages = try container.decodeIfPresent([String].self, forKey: .disabledWipStages) ?? []
+    }
+}
+
+struct ImportStructuredError: Codable, Equatable, Sendable, LocalizedError {
+    let tsMs: Int
+    let phase: ImportPhase
+    let stage: String
+    let code: String
+    let message: String
+    let details: String?
+    let recoverable: Bool
+
+    init(
+        tsMs: Int = 0,
+        phase: ImportPhase,
+        stage: String,
+        code: String,
+        message: String,
+        details: String? = nil,
+        recoverable: Bool = true
+    ) {
+        self.tsMs = tsMs
+        self.phase = phase
+        self.stage = stage
+        self.code = code
+        self.message = message
+        self.details = details
+        self.recoverable = recoverable
+    }
+
+    var errorDescription: String? { message }
+}
+
+struct ExportFolderInspection: Codable, Equatable, Sendable {
+    let isArchive: Bool
+    let foundFiles: [String]
+    let missingRequiredFiles: [String]
+    let optionalFilesPresent: [String]
+    let missingOptionalFiles: [String]
+    let message: String
+
+    var isValid: Bool { missingRequiredFiles.isEmpty }
 }
 
 enum ImportProgressProtocolError: Error, Equatable, LocalizedError, Sendable {
@@ -200,6 +289,21 @@ struct ImportProgressEvent: Codable, Equatable, Sendable {
     let code: String?
     let details: String?
     let recoverable: Bool?
+
+    var typeName: String { type.rawValue }
+
+    var structuredError: ImportStructuredError? {
+        guard type == .error else { return nil }
+        return ImportStructuredError(
+            tsMs: tsMs,
+            phase: phase ?? .prepare,
+            stage: stage ?? "pipeline",
+            code: code ?? "pipeline_error",
+            message: message ?? "The import failed.",
+            details: details,
+            recoverable: recoverable ?? true
+        )
+    }
 
     private enum CodingKeys: String, CodingKey {
         case v, type, tsMs
@@ -272,7 +376,7 @@ struct ImportProgressEvent: Codable, Equatable, Sendable {
         }
         v = version
         type = try container.decode(ImportEventType.self, forKey: .type)
-        tsMs = try container.decode(Int.self, forKey: .tsMs)
+        tsMs = try container.decodeIfPresent(Int.self, forKey: .tsMs) ?? 0
         mode = try container.decodeIfPresent(String.self, forKey: .mode)
         phases = try container.decodeIfPresent([ImportPhase].self, forKey: .phases)
         stages = try container.decodeIfPresent([ImportStageSpec].self, forKey: .stages)
@@ -285,7 +389,7 @@ struct ImportProgressEvent: Codable, Equatable, Sendable {
         metric = try container.decodeIfPresent(ImportMetric.self, forKey: .metric)
         cached = try container.decodeIfPresent(Bool.self, forKey: .cached)
         durationMs = try container.decodeIfPresent(Int.self, forKey: .durationMs)
-        reasonCode = try container.decodeIfPresent(ImportReasonCode.self, forKey: .reasonCode)
+        reasonCode = (try? container.decodeIfPresent(ImportReasonCode.self, forKey: .reasonCode)) ?? nil
         level = try container.decodeIfPresent(ImportLogLevel.self, forKey: .level)
         message = try container.decodeIfPresent(String.self, forKey: .message)
         summary = try container.decodeIfPresent(ImportSummary.self, forKey: .summary)

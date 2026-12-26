@@ -9,7 +9,9 @@ provided ``artworkKey`` are nullable.  No file IO or ``duckdb`` import occurs.
 """
 from __future__ import annotations
 from typing import Any, Mapping
+
 from amstats.storage import duckdb_library_details
+from amstats.storage.duckdb_bulk import insert_rows
 _DDL = (
     "CREATE OR REPLACE TABLE library_summary (id INTEGER NOT NULL PRIMARY KEY, schema_version INTEGER NOT NULL, through_date VARCHAR, tracks BIGINT NOT NULL, albums BIGINT NOT NULL, artists BIGINT NOT NULL, playlists BIGINT NOT NULL, imported_tracks BIGINT NOT NULL, favorite_playlists BIGINT NOT NULL, favorites BIGINT NOT NULL, tracks_in_playlists BIGINT NOT NULL, tracks_in_no_playlist BIGINT NOT NULL, playlist_only_tracks BIGINT NOT NULL, playlist_item_references BIGINT NOT NULL, playlists_with_items BIGINT NOT NULL)",
     "CREATE OR REPLACE TABLE library_addition_bounds (id INTEGER NOT NULL PRIMARY KEY, earliest_track_added VARCHAR, latest_track_added VARCHAR, earliest_album_added VARCHAR, latest_album_added VARCHAR)",
@@ -23,18 +25,18 @@ _DDL = (
     "CREATE OR REPLACE TABLE library_playlist_recently_added (rank INTEGER NOT NULL PRIMARY KEY, title VARCHAR NOT NULL, added_date VARCHAR NOT NULL, track_count BIGINT NOT NULL, artwork_key VARCHAR)",
     "CREATE OR REPLACE TABLE library_playlist_top_by_play_time (rank INTEGER NOT NULL PRIMARY KEY, title VARCHAR NOT NULL, track_count BIGINT NOT NULL, added_date VARCHAR, last_played_date VARCHAR, is_favorite BOOLEAN NOT NULL, is_shared BOOLEAN NOT NULL, listened_ms BIGINT NOT NULL, representative_song_id VARCHAR, representative_title VARCHAR, representative_artist VARCHAR, artwork_key VARCHAR)",
 )
-_INSERTS = (
-    "INSERT INTO library_summary VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    "INSERT INTO library_addition_bounds VALUES (?, ?, ?, ?, ?)",
-    "INSERT INTO library_additions_yearly VALUES (?, ?, ?, ?)",
-    "INSERT INTO library_additions_monthly VALUES (?, ?, ?, ?)",
-    "INSERT INTO library_growth_summary VALUES (?, ?, ?)",
-    "INSERT INTO library_growth_monthly VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    "INSERT INTO library_playlist_summary VALUES (?, ?, ?, ?, ?)",
-    "INSERT INTO library_playlist_type_counts VALUES (?, ?, ?)",
-    "INSERT INTO library_playlist_largest VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    "INSERT INTO library_playlist_recently_added VALUES (?, ?, ?, ?, ?)",
-    "INSERT INTO library_playlist_top_by_play_time VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+_INSERT_TABLES = (
+    "library_summary",
+    "library_addition_bounds",
+    "library_additions_yearly",
+    "library_additions_monthly",
+    "library_growth_summary",
+    "library_growth_monthly",
+    "library_playlist_summary",
+    "library_playlist_type_counts",
+    "library_playlist_largest",
+    "library_playlist_recently_added",
+    "library_playlist_top_by_play_time",
 )
 _EXTRA_SCHEMA = (
     ("library_limitations", "position INTEGER NOT NULL PRIMARY KEY, limitation VARCHAR NOT NULL"),
@@ -199,9 +201,9 @@ def write_library(connection: Any, report: Mapping[str, Any]) -> None:
     extra = _extra_rows(report)
     for statement in _DDL:
         connection.execute(statement)
-    for statement, batch in zip(_INSERTS, batches):
+    for table, batch in zip(_INSERT_TABLES, batches):
         if batch:
-            connection.executemany(statement, batch)
+            insert_rows(connection, table, batch)
     duckdb_library_details.write_specs(
         connection, [(name, columns, extra[name]) for name, columns in _EXTRA_SCHEMA]
     )

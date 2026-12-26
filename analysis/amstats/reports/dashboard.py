@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import tempfile
+import zipfile
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -268,7 +269,7 @@ def load_daily_tracks_index(
                     continue
                 stats["parsedRows"] += 1
                 artists_by_key[(date_iso, title_key)][artist_key][artist_display] += 1
-    except OSError:
+    except (OSError, UnicodeError, csv.Error):
         stats["available"] = False
         stats["unavailableReason"] = "unreadable"
         return empty_index()
@@ -659,6 +660,7 @@ def stream_play_activity(
     days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None,
     event_callback: Callable[[dict[str, Any]], None] | None = None,
     playlist_titles: dict[str, str] | None = None,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> tuple[dict[tuple[str, str | None, str | None], int], dict[str, Any]]:
     """Stream the Play Activity CSV into grouped millisecond totals plus audits.
 
@@ -745,6 +747,8 @@ def stream_play_activity(
 
         for row_index, row in enumerate(reader):
             rows_scanned += 1
+            if progress_callback is not None and rows_scanned % 2000 == 0:
+                progress_callback(rows_scanned)
             classification = classify_play_activity_row(
                 cell(row, "Event Type"), cell(row, "Media Type")
             )
@@ -1188,6 +1192,7 @@ def analyze_export(
     itunes_cache: str | os.PathLike[str] | None = None,
     days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None,
     event_callback: Callable[[dict[str, Any]], None] | None = None,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a local export and return (handoff_payload, aggregate_report)."""
     if baseline:
@@ -1196,7 +1201,10 @@ def analyze_export(
     tracks_path = activity_dir / library.TRACKS_ZIP
     if not tracks_path.is_file():
         raise DashboardError("Library Tracks zip is missing from the export")
-    tracks = library.load_json_zip(tracks_path)
+    try:
+        tracks = library.load_json_zip(tracks_path)
+    except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, RuntimeError) as exc:
+        raise DashboardError("Library Tracks archive could not be parsed") from None
     if not isinstance(tracks, list):
         raise DashboardError("Library Tracks archive did not contain a JSON list")
     index = library.build_track_index(tracks)
@@ -1227,17 +1235,23 @@ def analyze_export(
     if enrich and catalog_metadata_path is not None:
         catalog_metadata = load_catalog_metadata(catalog_metadata_path)
     playlist_titles = _load_playlist_titles(activity_dir)
-    grouped, report = stream_play_activity(
-        csv_path,
-        index,
-        daily_index=daily_index,
-        enrich=enrich,
-        music_library=music_library,
-        catalog_metadata=catalog_metadata,
-        days_grouped=days_grouped,
-        event_callback=event_callback,
-        playlist_titles=playlist_titles,
-    )
+    try:
+        grouped, report = stream_play_activity(
+            csv_path,
+            index,
+            daily_index=daily_index,
+            enrich=enrich,
+            music_library=music_library,
+            catalog_metadata=catalog_metadata,
+            days_grouped=days_grouped,
+            event_callback=event_callback,
+            playlist_titles=playlist_titles,
+            progress_callback=progress_callback,
+        )
+    except DashboardError:
+        raise
+    except (OSError, UnicodeError, csv.Error, ValueError, TypeError, KeyError) as exc:
+        raise DashboardError("Play Activity CSV could not be parsed") from None
 
     if enrich and itunes_cache is not None:
         report["metadataRecovery"]["catalogMetadata"]["provider"] = "itunes-lookup-us"

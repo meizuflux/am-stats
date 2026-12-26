@@ -8,6 +8,9 @@ and transaction; this module performs no file IO and does not import ``duckdb``.
 from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any, Mapping
+
+from amstats.storage.duckdb_bulk import insert_rows
+
 _SCHEMAS: dict[str, tuple[tuple[str, ...], str]] = {
     'eras_report': ('report_id INTEGER NOT NULL, schema_version BIGINT NOT NULL, module VARCHAR NOT NULL, privacy VARCHAR NOT NULL', 'report_id'),
     'eras_config': ('config_id INTEGER NOT NULL, min_week_plays BIGINT NOT NULL, min_week_duration_ms BIGINT NOT NULL, max_gap_weeks BIGINT NOT NULL, min_era_weeks BIGINT NOT NULL, null_replicates BIGINT NOT NULL, null_block_weeks BIGINT NOT NULL, null_alpha DOUBLE NOT NULL, null_scale_step DOUBLE NOT NULL, null_max_rounds BIGINT NOT NULL, stability_replicates BIGINT NOT NULL, stability_block_weeks BIGINT NOT NULL, driver_replicates BIGINT NOT NULL, driver_block_weeks BIGINT NOT NULL, era_metric_replicates BIGINT NOT NULL, era_metric_block_weeks BIGINT NOT NULL, sensitivity_null_replicates BIGINT NOT NULL, sensitivity_stability_replicates BIGINT NOT NULL, min_driver_plays BIGINT NOT NULL, min_driver_share_delta DOUBLE NOT NULL, top_drivers BIGINT NOT NULL, top_tracks BIGINT NOT NULL, confidence_high_weeks BIGINT NOT NULL, confidence_high_hours DOUBLE NOT NULL, confidence_high_stability DOUBLE NOT NULL, confidence_high_hellinger DOUBLE NOT NULL, seed BIGINT NOT NULL', 'config_id'),
@@ -370,4 +373,4 @@ def write_eras(connection: Any, report: Mapping[str, Any]) -> None:
     for table in _TABLE_ORDER:
         data = rows[table]
         if data:
-            connection.executemany(_INSERT[table], data)
+            insert_rows(connection, table, data)

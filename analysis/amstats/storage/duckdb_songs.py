@@ -27,6 +27,8 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Mapping
 
+from amstats.storage.duckdb_bulk import insert_rows
+
 _METADATA_DDL = """
     CREATE OR REPLACE TABLE songs_metadata (
         id INTEGER NOT NULL PRIMARY KEY,
@@ -100,10 +102,10 @@ def write_songs(connection: Any, report: Mapping[str, Any]) -> None:
     metadata, catalog, monthly = _extract(report)
     for statement in _DDL:
         connection.execute(statement)
-    for statement, rows in (
-        (_METADATA_INSERT, metadata),
-        (_CATALOG_INSERT, catalog),
-        (_MONTHLY_INSERT, monthly),
+    for table, rows in (
+        ("songs_metadata", metadata),
+        ("songs_catalog", catalog),
+        ("songs_monthly", monthly),
     ):
         if rows:
-            connection.executemany(statement, rows)
+            insert_rows(connection, table, rows)

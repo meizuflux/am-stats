@@ -35,8 +35,10 @@ struct SnapshotGeneration {
     nonisolated(unsafe) private static var validationCache: [ValidationKey: Manifest] = [:]
     private static let maxValidationCacheEntries = 16
 
-    private static let required = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras"]
-    private static let optional = ["library_insights", "topography", "discovery"]
+    private static let legacyRequired = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras"]
+    private static let legacyOptional = ["library_insights", "topography", "discovery"]
+    private static let coreRequired = ["dashboard", "days", "songs"]
+    private static let allReports = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "topography", "discovery"]
     private static let databaseFileName = "listening.duckdb"
     private let root: URL
     private let source: String
@@ -125,14 +127,17 @@ struct SnapshotGeneration {
         let file = directory.appendingPathComponent("manifest.json")
         guard let data = try? Data(contentsOf: file),
               let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
-              manifest.version == 1 || manifest.version == 2,
+              (1...3).contains(manifest.version),
               manifest.id.uuidString == directory.lastPathComponent,
               input.map({ identity($0) == manifest.source }) ?? true,
-              Set(required).isSubset(of: manifest.reports.keys),
-              Set(manifest.reports.keys).isSubset(of: Set(required + optional)) else {
+              Set(manifest.reports.keys).isSubset(of: Set(allReports)) else {
             throw ImportFailure.validationFailed("Import manifest missing or source mismatch.")
         }
-        for name in required + optional {
+        let required = manifest.version == 3 ? coreRequired : legacyRequired
+        guard Set(required).isSubset(of: manifest.reports.keys) else {
+            throw ImportFailure.validationFailed("Import manifest missing required reports.")
+        }
+        for name in allReports {
             let report = directory.appendingPathComponent("\(name).json")
             let attributes = try? FileManager.default.attributesOfItem(atPath: report.path)
             if let metadata = manifest.reports[name] {
@@ -156,6 +161,8 @@ struct SnapshotGeneration {
                   Data(SHA256.hash(data: contents)) == database.digest else {
                 throw ImportFailure.validationFailed("Missing or changed listening database.")
             }
+        } else if manifest.version == 3 {
+            throw ImportFailure.validationFailed("Missing listening database.")
         } else if databaseAttributes != nil, manifest.version != 1 {
             throw ImportFailure.validationFailed("Unexpected listening database.")
         }
@@ -229,30 +236,49 @@ struct SnapshotGeneration {
     func publish(successful: Set<String>, cancelled: () -> Bool) throws -> URL {
         let dashboard = directory.appendingPathComponent("dashboard.json")
         try SnapshotValidator.validate(dashboard)
+        let fm = FileManager.default
+        let legacyComplete = Self.legacyRequired.allSatisfy {
+            fm.fileExists(atPath: directory.appendingPathComponent("\($0).json").path)
+        }
+        let manifestVersion = legacyComplete ? 2 : 3
+        let required = manifestVersion == 3 ? Self.coreRequired : Self.legacyRequired
         var reports: [String: Report] = [:]
-        for name in Self.required + Self.optional {
+        for name in Self.allReports {
             if cancelled() { throw ImportFailure.cancelled }
-            let report = Self.optional.contains(name) && !successful.contains(name)
-                ? nil : try? autoreleasepool { try inspect(name) }
+            let isRequired = required.contains(name)
+            let file = directory.appendingPathComponent("\(name).json")
+            if !isRequired && !successful.contains(name) {
+                // A failed optional command may have written a partial file before exiting.
+                if fm.fileExists(atPath: file.path) {
+                    try fm.removeItem(at: file)
+                }
+                continue
+            }
+            let report = try? autoreleasepool { try inspect(name) }
             if let report {
                 reports[name] = report
-            } else if Self.optional.contains(name) {
-                // A failed optional command may have written a partial file before exiting.
-                let file = directory.appendingPathComponent("\(name).json")
-                if FileManager.default.fileExists(atPath: file.path) {
-                    try FileManager.default.removeItem(at: file)
-                }
-            } else {
+            } else if isRequired {
                 throw ImportFailure.validationFailed("Missing or invalid \(name).json.")
+            } else if fm.fileExists(atPath: file.path) {
+                try fm.removeItem(at: file)
             }
         }
-        guard reports["replay"]?.through == reports["insights"]?.through,
-              reports["songs"]?.through == reports["song_behavior"]?.through else {
+        if let replayThrough = reports["replay"]?.through,
+           let insightsThrough = reports["insights"]?.through,
+           replayThrough != insightsThrough {
+            throw ImportFailure.validationFailed("Dependent reports disagree on coverage.")
+        }
+        if let songsThrough = reports["songs"]?.through,
+           let behaviorThrough = reports["song_behavior"]?.through,
+           songsThrough != behaviorThrough {
             throw ImportFailure.validationFailed("Dependent reports disagree on coverage.")
         }
         let database = try inspectDatabase(in: directory)
+        if manifestVersion == 3 && database == nil {
+            throw ImportFailure.validationFailed("Missing listening database.")
+        }
         let manifest = Manifest(
-            version: 2,
+            version: manifestVersion,
             id: id,
             generatedAt: Date(),
             source: source,
