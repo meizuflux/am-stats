@@ -114,6 +114,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     var onHoverText: ((String?) -> Void)?
     var onEscape: (() -> Void)?
     var onRequestRevealDocRect: ((CGRect) -> Void)?
+    var onLayoutDidChange: (() -> Void)?
 
     // Testing & diagnostics seams
     var reduceMotionOverride: Bool?
@@ -207,7 +208,10 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         super.layout()
         mtkView.frame = bounds
         overlayView.frame = bounds
-        recomputeLayout(force: false)
+        if recomputeLayout(force: false) {
+            onLayoutDidChange?()
+            requestRedraw()
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -290,25 +294,30 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         requestRedraw()
     }
 
-    func recomputeLayout(force: Bool, widthOverride: CGFloat? = nil) {
+    @discardableResult
+    func recomputeLayout(force: Bool, widthOverride: CGFloat? = nil) -> Bool {
         let w = widthOverride ?? bounds.width
         guard w > 0 else {
+            let changed = !layoutModel.monthLayouts.isEmpty || layoutModel.contentHeight != 0
             layoutModel = .empty
-            return
+            return changed
         }
         let insetsUnchanged = abs(lastAppliedLeadingInset - layoutLeadingInset) < 0.5
             && abs(lastAppliedTrailingInset - layoutTrailingInset) < 0.5
         if !force && insetsUnchanged && abs(layoutModel.contentWidth - w) < 0.5 && !layoutModel.monthLayouts.isEmpty {
-            return
+            return false
         }
         lastAppliedLeadingInset = layoutLeadingInset
         lastAppliedTrailingInset = layoutTrailingInset
-        layoutModel = CalendarJournalLayout.build(
+        let nextLayout = CalendarJournalLayout.build(
             dataset: dataset,
             width: w,
             leadingInset: layoutLeadingInset,
             trailingInset: layoutTrailingInset
         )
+        let changed = (nextLayout != layoutModel)
+        layoutModel = nextLayout
+        return changed
     }
 
     func requestRedraw() {

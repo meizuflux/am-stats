@@ -303,6 +303,49 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(view.displayedActiveMonth, 12)
     }
 
+    @MainActor
+    func testResizeKeepsDocumentSpacerSyncedAndBottomScrollShowsFullLastMonth() throws {
+        _ = NSApplication.shared
+        let view = CalendarJournalView(frame: NSRect(x: 0, y: 0, width: 640, height: 520))
+        let start = CivilDate(year: 2023, month: 3, day: 1).dayNumber
+        let end = CivilDate(year: 2025, month: 12, day: 31).dayNumber
+        var totals: [Int: Int64] = [:]
+        for y in 2023...2025 {
+            let firstM = (y == 2023) ? 3 : 1
+            for m in firstM...12 {
+                totals[CivilDate(year: y, month: m, day: 10).dayNumber] = 3_600_000
+            }
+        }
+        view.configure(
+            years: [2023, 2024, 2025],
+            activeYear: 2025,
+            dailyTotals: totals,
+            validRange: start...end,
+            selectedDayISO: nil,
+            artistName: nil
+        )
+        view.layoutSubtreeIfNeeded()
+        let narrowHeight = try XCTUnwrap(view.scrollView.documentView?.frame.height)
+        XCTAssertEqual(narrowHeight, view.metalView.layoutModel.contentHeight, accuracy: 1.0)
+
+        // Widening the window increases day-cell height; documentSpacer must grow in lockstep with Metal layout.
+        view.frame = NSRect(x: 0, y: 0, width: 1360, height: 680)
+        view.layoutSubtreeIfNeeded()
+        let wideHeight = try XCTUnwrap(view.scrollView.documentView?.frame.height)
+        XCTAssertGreaterThan(wideHeight, narrowHeight + 500, "Wider journal tiles must expand total content height")
+        XCTAssertEqual(wideHeight, view.metalView.layoutModel.contentHeight, accuracy: 1.0, "Scroll document height must stay synced with Metal layout after resize")
+
+        // Scrolling to the very bottom must expose the entire last month (March 2023) and end the wheel there.
+        view.scrollTo(y: wideHeight, ingestVelocity: false)
+        let lastMonthLayout = try XCTUnwrap(view.metalView.layoutModel.monthLayouts.last)
+        let clipHeight = view.scrollView.contentView.bounds.height
+        let visibleBottomY = lastMonthLayout.frame.maxY - view.currentScrollY
+        XCTAssertLessThanOrEqual(visibleBottomY, clipHeight - 40, "Last month must sit fully above bottom edge with breathing room")
+        XCTAssertEqual(view.displayedYear, 2023)
+        XCTAssertEqual(view.displayedActiveMonth, 3)
+        XCTAssertEqual(view.wheelVisibleMonthTitles.last, "Mar", "Month wheel must not display trailing items past the final month")
+    }
+
     func testMultiYearDatasetFindsAdjacentActiveDaysAcrossYears() {
         let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
         let end = CivilDate(year: 2025, month: 12, day: 31).dayNumber

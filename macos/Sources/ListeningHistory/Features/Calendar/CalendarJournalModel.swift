@@ -473,7 +473,7 @@ struct CalendarJournalLayout: Sendable, Equatable {
         leadingInset: CGFloat = 0,
         trailingInset: CGFloat = 0,
         topPadding: CGFloat = 12,
-        bottomPadding: CGFloat = 32
+        bottomPadding: CGFloat = 56
     ) -> CalendarJournalLayout {
         guard width > 0, !dataset.months.isEmpty else { return .empty }
         let minLeft = max(horizontalPadding, leadingInset)

@@ -782,7 +782,7 @@ final class CalendarJournalView: NSView {
     private var stickyLeadingConstraint: NSLayoutConstraint?
     private var stickyWidthConstraint: NSLayoutConstraint?
     private var stickyHeightConstraint: NSLayoutConstraint?
-    private var lastViewportWidth: CGFloat = 0
+    private var lastViewportSize: CGSize = .zero
 
     // State
     private struct DatasetCacheKey: Equatable {
@@ -896,6 +896,9 @@ final class CalendarJournalView: NSView {
         }
         metalView.onRequestRevealDocRect = { [weak self] docRect in
             self?.revealDocRect(docRect)
+        }
+        metalView.onLayoutDidChange = { [weak self] in
+            self?.syncDocumentSpacerToMetalLayout()
         }
 
         scrollView.hasVerticalScroller = true
@@ -1441,25 +1444,68 @@ final class CalendarJournalView: NSView {
                 inspectorHeightConstraint?.constant = maxAllowed
             }
         }
-        let w = metalViewWidth()
-        if abs(w - lastViewportWidth) >= 0.5 {
-            lastViewportWidth = w
+        let size = CGSize(width: metalViewWidth(), height: viewportContainer.bounds.height > 0 ? viewportContainer.bounds.height : bounds.height)
+        if abs(size.width - lastViewportSize.width) >= 0.5 || abs(size.height - lastViewportSize.height) >= 0.5 {
+            lastViewportSize = size
             syncLayoutAndMetal(force: false)
+        } else {
+            syncDocumentSpacerToMetalLayout()
         }
     }
 
     private func metalViewWidth() -> CGFloat {
-        let w = metalView.bounds.width
-        return w > 0 ? w : max(0, bounds.width)
+        // Prefer CalendarJournalView / viewportContainer width so resize passes immediately use the
+        // new width even before child metalView.layout() has finished updating metalView.bounds.
+        if viewportContainer.bounds.width > 0 {
+            return viewportContainer.bounds.width
+        }
+        if bounds.width > 0 {
+            return bounds.width
+        }
+        return max(0, metalView.bounds.width)
+    }
+
+    private func syncDocumentSpacerToMetalLayout() {
+        let w = metalView.layoutModel.contentWidth > 0 ? metalView.layoutModel.contentWidth : metalViewWidth()
+        guard w > 0 else { return }
+        let clipH = scrollView.contentView.bounds.height > 0
+            ? scrollView.contentView.bounds.height
+            : max(0, viewportContainer.bounds.height)
+        let docH = max(clipH, metalView.layoutModel.contentHeight)
+        let sizeChanged = abs(documentSpacer.frame.width - w) >= 0.5 || abs(documentSpacer.frame.height - docH) >= 0.5
+        if sizeChanged {
+            documentSpacer.frame = NSRect(x: 0, y: 0, width: w, height: docH)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        let maxY = max(0, docH - clipH)
+        let clamped = min(max(0, scrollView.contentView.bounds.origin.y), maxY)
+        if abs(clamped - scrollView.contentView.bounds.origin.y) > 0.5 {
+            isProgrammaticScroll = true
+            scrollView.contentView.setBoundsOrigin(NSPoint(x: 0, y: clamped))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            isProgrammaticScroll = false
+        }
+        if sizeChanged || abs(clamped - metalView.scrollOffsetY) > 0.5 {
+            metalView.setScrollOffset(clamped, ingestVelocity: false)
+            updateStickyAndWheel(animatedWheel: false)
+        }
     }
 
     private func syncLayoutAndMetal(force: Bool) {
         let w = metalViewWidth()
         guard w > 0 else { return }
+        lastViewportSize = CGSize(width: w, height: viewportContainer.bounds.height > 0 ? viewportContainer.bounds.height : bounds.height)
         metalView.configure(dataset: dataset, selectedDayISO: selectedDayISO, width: w)
-        let docH = max(scrollView.contentView.bounds.height, metalView.layoutModel.contentHeight)
+        if force {
+            metalView.recomputeLayout(force: true, widthOverride: w)
+        }
+        let clipH = scrollView.contentView.bounds.height > 0
+            ? scrollView.contentView.bounds.height
+            : max(0, viewportContainer.bounds.height)
+        let docH = max(clipH, metalView.layoutModel.contentHeight)
         documentSpacer.frame = NSRect(x: 0, y: 0, width: w, height: docH)
-        let maxY = max(0, docH - scrollView.contentView.bounds.height)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let maxY = max(0, docH - clipH)
         let clamped = min(max(0, scrollView.contentView.bounds.origin.y), maxY)
         if abs(clamped - scrollView.contentView.bounds.origin.y) > 0.5 {
             isProgrammaticScroll = true
