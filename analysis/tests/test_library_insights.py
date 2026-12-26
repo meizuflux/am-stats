@@ -760,6 +760,55 @@ class FixtureContractTests(unittest.TestCase):
                 any("playlists.topByPlayTime" in item for item in payload["limitations"])
             )
 
+    def test_play_activity_polars_fast_path_matches_csv_path(self) -> None:
+        try:
+            import polars  # noqa: F401
+        except ImportError:  # pragma: no cover - dependency is part of the project
+            self.skipTest("polars unavailable")
+        from unittest.mock import patch
+
+        baseline = library_insights.build_insights(self.root)
+        with patch.object(library_insights, "POLARS_ACTIVITY_MIN_BYTES", 0):
+            fast = library_insights.build_insights(self.root)
+        self.assertEqual(fast, baseline)
+
+    def test_preloaded_tracks_and_play_activity_summary_parity(self) -> None:
+        import csv as _csv
+
+        baseline = library_insights.build_insights(self.root)
+        activity = self.activity
+        tracks = library_insights.library.load_json_zip(
+            activity / library_insights.library.TRACKS_ZIP
+        )
+        tracks = [row for row in tracks if isinstance(row, dict)]
+        csv_path = activity / library_insights.PLAY_ACTIVITY_CSV
+        summary = library_insights.summarize_play_activity(csv_path, tracks)
+        with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
+            loaded_rows = list(_csv.DictReader(handle))
+        (activity / library_insights.library.TRACKS_ZIP).unlink()
+        csv_path.unlink()
+
+        for kwargs in (
+            {"tracks": tracks, "play_activity": summary},
+            {"tracks": tracks, "play_activity_summary": summary},
+            {"tracks": tracks, "play_activity_rows": loaded_rows},
+        ):
+            with self.subTest(kwargs=tuple(sorted(kwargs))):
+                payload = library_insights.build_insights(self.root, **kwargs)
+                self.assertEqual(payload, baseline)
+
+    def test_unicode_decimal_duration_is_included_in_listening(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            activity = build_fixture(root)
+            play_rows = [
+                play_row("SecretTitleXYZ", "Album One", "１２３", "2024-02-01T10:00:00Z", "0")
+            ]
+            write_play_activity(activity / library_insights.PLAY_ACTIVITY_CSV, play_rows)
+            payload = library_insights.build_insights(root)
+            self.assertEqual(payload["listening"]["includedMs"], 123)
+            self.assertEqual(payload["listening"]["libraryMatchingRows"], 1)
+
     def test_cli_missing_input_is_safe(self):
         stderr = io.StringIO()
         stdout = io.StringIO()

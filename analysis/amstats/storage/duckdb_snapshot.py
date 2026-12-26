@@ -3,12 +3,14 @@
 The database is an additive, optional sibling of ``dashboard.json``.  Listening
 durations come from the same normalized Play Activity stream as the dashboard
 handoff (local date/hour, final reconciled attribution, stable keys), while
-Daily Tracks play/skip counts are normalized with the dashboard rules and
-grouped in Polars batches before insertion.  Plays are never derived from
-duration events.
+Daily Tracks play/skip counts are normalized with the dashboard rules,
+vectorized and grouped with Polars expressions before insertion.  Plays are
+never derived from duration events.
 
 The file is written to a unique owner-only temporary path, its connection is
 closed and the bytes are fsynced before it is atomically renamed into place.
+With ``defer_close=True`` the caller may stage other report tables on the
+same open connection before a single final checkpoint/fsync/rename.
 """
 
 from __future__ import annotations
@@ -17,12 +19,12 @@ import csv
 import datetime as dt
 import os
 import uuid
-from itertools import batched
+from itertools import chain
 from pathlib import Path
 from typing import Any, Iterable
 
 from amstats.ingestion import library
-from amstats.storage import private_io
+from amstats.storage import duckdb_bulk, private_io
 import duckdb
 import polars as pl
 
@@ -34,6 +36,15 @@ ACTIVITY_GENRE_VERSION = 1
 POLARS_BATCH_SIZE = 20_000
 EVENT_BATCH_SIZE = 20_000
 INSERT_CHUNK_SIZE = 500
+_DAILY_REQUIRED_COLUMNS = ("Track Description", "Date Played")
+_DAILY_USED_COLUMNS = (
+    "Track Identifier",
+    "Media type",
+    "Date Played",
+    "Play Count",
+    "Skip Count",
+    "Track Description",
+)
 
 EVENT_COLUMNS = (
     "local_date",
@@ -71,25 +82,7 @@ def _normalized_key(value: str | None) -> str | None:
     return key or None
 
 
-def _sql_literal(value: Any) -> str:
-    """Render one bound value as a safe DuckDB SQL literal."""
-    if value is None:
-        return "NULL"
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value, int):
-        return str(value)
-    text = str(value)
-    if "\x00" in text:
-        return (
-            "("
-            + " || chr(0) || ".join(
-                "'" + part.replace("'", "''") + "'"
-                for part in text.split("\x00")
-            )
-            + ")"
-        )
-    return "'" + text.replace("'", "''") + "'"
+_sql_literal = duckdb_bulk.sql_literal
 
 
 def _insert_rows(
@@ -99,28 +92,31 @@ def _insert_rows(
     *,
     chunk_size: int | None = None,
 ) -> None:
-    """Insert bounded row chunks set-wise in one atomic transaction.
+    """Insert row batches in one atomic transaction.
 
-    DuckDB's Python ``executemany`` binds every value row by row; large
-    event/daily batches made that the dominant import cost.  Streaming bounded
-    ``VALUES`` chunks from any iterable keeps statement size and Python memory
-    constant while avoiding per-row transactions and parameter binding overhead.
+    Delegates the tiny-batch literal fallback and the larger columnar Arrow
+    insertion to ``duckdb_bulk.insert_rows`` while keeping snapshot writes
+    atomic and peeking the first row so an empty stream emits no transaction
+    statements.
     """
     if chunk_size is None:
         chunk_size = INSERT_CHUNK_SIZE
+    iterator = iter(rows)
+    try:
+        first = next(iterator)
+    except StopIteration:
+        return
     started = False
     try:
-        for chunk in batched(rows, chunk_size):
-            if not started:
-                connection.execute("BEGIN")
-                started = True
-            values = ",".join(
-                "(" + ",".join(_sql_literal(value) for value in row) + ")"
-                for row in chunk
-            )
-            connection.execute(f"INSERT INTO {table} VALUES {values}")
-        if started:
-            connection.execute("COMMIT")
+        connection.execute("BEGIN")
+        started = True
+        duckdb_bulk.insert_rows(
+            connection,
+            table,
+            chain((first,), iterator),
+            chunk_size=chunk_size,
+        )
+        connection.execute("COMMIT")
     except BaseException:
         if started:
             try:
@@ -130,6 +126,80 @@ def _insert_rows(
         raise
 
 
+class _DailyFallback(Exception):
+    """Signal that the stdlib csv parser must handle this unusual file."""
+
+
+def _daily_unavailable(
+    reason: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    stats: dict[str, Any] = {
+        "available": False,
+        "rowsScanned": 0,
+        "includedRows": 0,
+        "matchedKeys": 0,
+        "ambiguousKeys": 0,
+        "invalidRows": 0,
+        "unavailableReason": reason,
+    }
+    coverage: dict[str, Any] = {
+        "available": False,
+        "startDate": None,
+        "through": None,
+        "unavailableReason": reason,
+    }
+    return [], stats, coverage
+
+
+def _clean_text_expr(value: pl.Expr) -> pl.Expr:
+    """Vectorized equivalent of ``library.clean_display`` for one string column."""
+    return (
+        value.fill_null("")
+        .str.replace_all(r"[\s\u001c-\u001f]+", " ")
+        .str.strip_chars()
+    )
+
+
+def _day_text_expr(column: str) -> pl.Expr:
+    text = _clean_text_expr(pl.col(column))
+    parsed = (
+        pl.when(text.str.contains(r"\A[0-9]{8}\z"))
+        .then(text.str.strptime(pl.Date, "%Y%m%d", strict=False))
+        .when(text.str.contains(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z"))
+        .then(text.str.strptime(pl.Date, "%Y-%m-%d", strict=False))
+        .otherwise(None)
+    )
+    return parsed.dt.strftime("%Y-%m-%d")
+
+
+def _counter_expr(column: str) -> pl.Expr:
+    text = _clean_text_expr(pl.col(column))
+    return (
+        pl.when(text.str.contains(r"\A[0-9]+\z"))
+        .then(text.cast(pl.Int64, strict=False))
+        .otherwise(None)
+    )
+
+
+def _count_blank_lines(path: Path) -> int:
+    """Count empty physical data lines skipped by ``csv.DictReader``.
+
+    Polars emits an all-empty row for a blank physical line while stdlib csv
+    ignores it.  Counting blank lines lets the vectorized path keep exact
+    ``rowsScanned`` parity while filtering them out before validation.
+    """
+    blank = 0
+    with path.open("rb") as handle:
+        first = True
+        for line in handle:
+            if first:
+                first = False
+                continue
+            if not line.strip(b"\r\n"):
+                blank += 1
+    return blank
+
+
 def load_daily_tracks_records(
     csv_path: str | os.PathLike[str] | None,
     *,
@@ -137,10 +207,203 @@ def load_daily_tracks_records(
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """Normalize Daily Tracks rows and group them with Polars by stable keys.
 
-    Returns ``(records, stats, coverage)``.  Parsing, filtering, date
-    normalization, counter validation, and the conservative ambiguous-key
-    exclusion match ``dashboard.load_daily_tracks_day_counts``.  Polars batches
-    only normalized rows; no whole-file raw copy is materialized.
+    Returns ``(records, stats, coverage)``.  Reading, whitespace cleanup,
+    date/counter validation, splitting, grouping and ambiguity exclusion are
+    vectorized with Polars expressions.  Malformed or unusual CSV shapes fall
+    back to the stdlib ``csv.DictReader`` parser for exact failsafe parity.
+    """
+    from amstats.reports import dashboard as dashboard_report
+
+    stats: dict[str, Any] = {
+        "available": False,
+        "rowsScanned": 0,
+        "includedRows": 0,
+        "matchedKeys": 0,
+        "ambiguousKeys": 0,
+        "invalidRows": 0,
+    }
+    coverage: dict[str, Any] = {
+        "available": False,
+        "startDate": None,
+        "through": None,
+        "unavailableReason": None,
+    }
+
+    def unavailable(
+        reason: str,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+        return _daily_unavailable(reason)
+
+    if not csv_path:
+        return unavailable("missing_file")
+    path = Path(csv_path)
+    if not path.is_file():
+        return unavailable("missing_file")
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            fieldnames = next(csv.reader(handle), [])
+    except (UnicodeError, OSError, csv.Error):
+        return unavailable("unreadable")
+    if not fieldnames:
+        return unavailable("empty_file")
+    if any(name not in fieldnames for name in _DAILY_REQUIRED_COLUMNS):
+        return unavailable("missing_columns")
+    # Duplicate headers are interpreted last-value-wins by csv.DictReader;
+    # let the failsafe parser handle that rare shape exactly.
+    if len(set(fieldnames)) != len(fieldnames):
+        return _load_daily_tracks_records_python(csv_path, batch_size=batch_size)
+
+    try:
+        return _load_daily_tracks_records_polars(
+            path, fieldnames, stats, coverage, dashboard_report
+        )
+    except (
+        _DailyFallback,
+        pl.exceptions.PolarsError,
+        UnicodeError,
+        OSError,
+        csv.Error,
+        OverflowError,
+        ValueError,
+    ):
+        return _load_daily_tracks_records_python(csv_path, batch_size=batch_size)
+
+
+def _load_daily_tracks_records_polars(
+    path: Path,
+    fieldnames: list[str],
+    stats: dict[str, Any],
+    coverage: dict[str, Any],
+    dashboard_report: Any,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    present = [name for name in _DAILY_USED_COLUMNS if name in fieldnames]
+    frame = pl.read_csv(
+        path,
+        columns=present,
+        schema_overrides={name: pl.String for name in present},
+        encoding="utf8",
+        empty_string_is_null=False,
+        truncate_ragged_lines=True,
+    )
+    for missing in _DAILY_USED_COLUMNS:
+        if missing not in frame.columns:
+            frame = frame.with_columns(pl.lit("").alias(missing))
+
+    field_limit = csv.field_size_limit()
+    for column in present:
+        longest = frame.select(pl.col(column).str.len_chars().max()).item()
+        if longest is not None and longest > field_limit:
+            raise _DailyFallback("field larger than csv limit")
+
+    blank_lines = _count_blank_lines(path)
+    stats["rowsScanned"] = frame.height - blank_lines
+
+    media = _clean_text_expr(pl.col("Media type")).str.to_uppercase()
+    description = _clean_text_expr(pl.col("Track Description"))
+    radio = list(dashboard_report._EXPLICIT_APPLE_RADIO_STATIONS)
+    allowed = frame.filter(
+        (media == "AUDIO") & ~description.is_in(radio)
+    )
+    evaluated = allowed.with_columns(
+        _day_text_expr("Date Played").alias("_day"),
+        _counter_expr("Play Count").alias("_plays"),
+        _counter_expr("Skip Count").alias("_skips"),
+        description.alias("_description"),
+        _clean_text_expr(pl.col("Track Identifier")).alias("_track_id"),
+    ).with_columns(
+        pl.col("_description")
+        .str.count_matches(" - ", literal=True)
+        .alias("_sep_count"),
+        pl.col("_description").str.find(" - ", literal=True).alias("_sep_pos"),
+    ).with_columns(
+        _clean_text_expr(
+            pl.col("_description").str.slice(0, pl.col("_sep_pos"))
+        ).alias("_artist"),
+        _clean_text_expr(
+            pl.col("_description").str.slice(pl.col("_sep_pos") + 3)
+        ).alias("_title"),
+    )
+    prevalid = evaluated.filter(
+        pl.col("_day").is_not_null()
+        & pl.col("_plays").is_not_null()
+        & pl.col("_skips").is_not_null()
+        & (pl.col("_sep_count") == 1)
+        & (pl.col("_artist") != "")
+        & (pl.col("_title") != "")
+        & (pl.col("_track_id") != "")
+    )
+    keyed = prevalid.with_columns(
+        pl.col("_title")
+        .map_elements(library.normalize_text, return_dtype=pl.String)
+        .alias("_title_key"),
+        pl.col("_artist")
+        .map_elements(library.normalize_text, return_dtype=pl.String)
+        .alias("_artist_key"),
+    )
+    valid = keyed.filter((pl.col("_title_key") != "") & (pl.col("_artist_key") != ""))
+
+    stats["available"] = True
+    stats["includedRows"] = int(valid.height)
+    stats["invalidRows"] = int(allowed.height - valid.height)
+
+    first_day: str | None = None
+    through: str | None = None
+    if valid.height:
+        first_day, through = valid.select(
+            pl.col("_day").min().alias("first"),
+            pl.col("_day").max().alias("last"),
+        ).row(0)
+    if valid.height:
+        grouped = valid.group_by(["_day", "_title_key", "_artist_key"]).agg(
+            pl.col("_track_id").n_unique().alias("track_count"),
+            pl.col("_plays").sum().alias("plays"),
+            pl.col("_skips").sum().alias("skips"),
+            pl.col("_title").max().alias("title"),
+            pl.col("_artist").max().alias("artist"),
+        )
+        total_keys = grouped.height
+        matched = (
+            grouped.filter(pl.col("track_count") == 1)
+            .drop("track_count")
+            .sort(["_day", "_title_key", "_artist_key"])
+        )
+        stats["matchedKeys"] = int(matched.height)
+        stats["ambiguousKeys"] = int(total_keys - matched.height)
+        records = [
+            {
+                "local_date": row["_day"],
+                "artist_key": row["_artist_key"],
+                "artist_name": row["artist"],
+                "song_key": row["_title_key"],
+                "song_title": row["title"],
+                "plays": int(row["plays"]),
+                "skips": int(row["skips"]),
+                "source": "daily_tracks_exact",
+            }
+            for row in matched.iter_rows(named=True)
+        ]
+    else:
+        stats["matchedKeys"] = 0
+        stats["ambiguousKeys"] = 0
+        records = []
+    if through is not None:
+        stats["through"] = through
+    coverage["available"] = True
+    coverage["startDate"] = first_day
+    coverage["through"] = through
+    return records, stats, coverage
+
+
+def _load_daily_tracks_records_python(
+    csv_path: str | os.PathLike[str] | None,
+    *,
+    batch_size: int = POLARS_BATCH_SIZE,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    """Exact stdlib-csv failsafe for malformed or unusual Daily Tracks files.
+
+    Returns ``(records, stats, coverage)``.  This stdlib ``csv.DictReader``
+    failsafe is used for malformed/duplicate headers, oversized fields, and
+    other unusual CSV shapes so behavior matches the legacy parser exactly.
     """
     from amstats.reports import dashboard as dashboard_report
 
@@ -318,9 +581,21 @@ def counts_by_key(records: Iterable[dict[str, Any]]) -> dict[tuple[str, str, str
 
 
 class SnapshotDatabase:
-    """Build one private DuckDB snapshot; close before atomic publication."""
+    """Build one private DuckDB snapshot; close before atomic publication.
 
-    def __init__(self, destination: str | os.PathLike[str]) -> None:
+    Passing ``defer_close=True`` lets a caller stage additional report tables
+    on the same open connection (``builder.connection``) after
+    ``finish_writes()`` or the first ``close()``, before a single final
+    ``CHECKPOINT``/``fsync``/atomic rename via ``finalize()`` (or a second
+    ``close()``).  This avoids closing, reopening and double-checkpointing
+    ``listening.duckdb`` during the unified import pipeline.
+    """
+
+    def __init__(
+        self,
+        destination: str | os.PathLike[str],
+        defer_close: bool = False,
+    ) -> None:
         self.destination = Path(destination)
         private_io.ensure_private_parent(self.destination)
         self.temp_path = self.destination.parent / (
@@ -362,13 +637,27 @@ class SnapshotDatabase:
         self._activity_end: str | None = None
         self._activity_total_ms = 0
         self._activity_events = 0
+        self._defer_close = bool(defer_close)
+        self._writes_finished = False
+        self._metadata_written = False
+        self._close_deferred = False
+        self._sealed = False
         self._closed = False
         self._published = False
+
+    @property
+    def connection(self) -> Any:
+        """Return the open DuckDB connection for same-connection staging."""
+        if self._closed or self._connection is None:
+            raise RuntimeError("Snapshot database connection is not available")
+        return self._connection
 
     def add_event(self, event: dict[str, Any]) -> None:
         """Buffer one normalized Play Activity event with final attribution."""
         if self._closed:
             raise RuntimeError("Snapshot database is already closed")
+        if self._writes_finished:
+            raise RuntimeError("Snapshot database writes are already finalized")
         date_iso = event.get("date")
         if not isinstance(date_iso, str) or len(date_iso) != 10:
             raise ValueError("Normalized event is missing a local ISO date")
@@ -416,6 +705,8 @@ class SnapshotDatabase:
     ) -> None:
         if self._closed:
             raise RuntimeError("Snapshot database is already closed")
+        if self._writes_finished:
+            raise RuntimeError("Snapshot database writes are already finalized")
         if self._daily_stats is not None:
             raise RuntimeError("Daily Tracks records were already added")
         assert self._connection is not None
@@ -445,39 +736,68 @@ class SnapshotDatabase:
         _insert_rows(self._connection, "activity_duration", self._event_batch)
         self._event_batch.clear()
 
-    def close(self) -> None:
-        """Finish writes and close the DuckDB connection before publication."""
+    def _write_metadata(self) -> None:
+        if self._metadata_written:
+            return
+        connection = self.connection
+        stats = self._daily_stats or {}
+        coverage = self._daily_coverage or {}
+        available = bool(stats.get("available")) and bool(coverage.get("available", False))
+        start_date = coverage.get("startDate")
+        through = coverage.get("through") or stats.get("through")
+        metadata = {
+            "schema_version": str(SCHEMA_VERSION),
+            "activity_playlist_version": "1",
+            "activity_genre_version": str(ACTIVITY_GENRE_VERSION),
+            "activity_start_date": self._activity_start or "",
+            "activity_end_date": self._activity_end or "",
+            "activity_event_count": str(self._activity_events),
+            "activity_total_ms": str(self._activity_total_ms),
+            "daily_tracks_available": "1" if available else "0",
+            "daily_tracks_start_date": str(start_date) if available and start_date else "",
+            "daily_tracks_through_date": str(through) if available and through else "",
+        }
+        if not available:
+            reason = stats.get("unavailableReason") or coverage.get("unavailableReason")
+            if reason:
+                metadata["daily_tracks_unavailable_reason"] = str(reason)
+        _insert_rows(connection, "metadata", metadata.items())
+        self._metadata_written = True
+
+    def _finalize_writes(self) -> None:
+        self._flush_events()
+        self._write_metadata()
+        self._writes_finished = True
+
+    def finish_writes(self) -> Any:
+        """Flush base tables and metadata, leaving the connection open.
+
+        Returns the live DuckDB connection so staged report writers can share
+        the same connection before a single checkpoint and atomic rename.
+        """
         if self._closed:
+            raise RuntimeError("Snapshot database is already closed")
+        if self._writes_finished:
+            return self.connection
+        try:
+            self._finalize_writes()
+        except BaseException:
+            self.abort()
+            raise
+        return self.connection
+
+    def _seal(self) -> None:
+        if self._sealed or self._closed:
             return
         try:
-            self._flush_events()
-            assert self._connection is not None
-            stats = self._daily_stats or {}
-            coverage = self._daily_coverage or {}
-            available = bool(stats.get("available")) and bool(coverage.get("available", False))
-            start_date = coverage.get("startDate")
-            through = coverage.get("through") or stats.get("through")
-            metadata = {
-                "schema_version": str(SCHEMA_VERSION),
-                "activity_playlist_version": "1",
-                "activity_genre_version": str(ACTIVITY_GENRE_VERSION),
-                "activity_start_date": self._activity_start or "",
-                "activity_end_date": self._activity_end or "",
-                "activity_event_count": str(self._activity_events),
-                "activity_total_ms": str(self._activity_total_ms),
-                "daily_tracks_available": "1" if available else "0",
-                "daily_tracks_start_date": str(start_date) if available and start_date else "",
-                "daily_tracks_through_date": str(through) if available and through else "",
-            }
-            if not available:
-                reason = stats.get("unavailableReason") or coverage.get("unavailableReason")
-                if reason:
-                    metadata["daily_tracks_unavailable_reason"] = str(reason)
-            _insert_rows(self._connection, "metadata", metadata.items())
-            self._connection.execute("CHECKPOINT")
-            self._connection.close()
+            if not self._writes_finished:
+                self._finalize_writes()
+            connection = self.connection
+            connection.execute("CHECKPOINT")
+            connection.close()
             self._connection = None
             self._closed = True
+            self._sealed = True
         except BaseException:
             self.abort()
             raise
@@ -491,9 +811,45 @@ class SnapshotDatabase:
         finally:
             os.close(descriptor)
 
+    def flush(self) -> Any:
+        """Alias for ``finish_writes()`` returning the live connection."""
+        return self.finish_writes()
+
+    def seal(self) -> None:
+        """Checkpoint, close and fsync the snapshot after optional staging."""
+        self._seal()
+
+    def finalize(self) -> None:
+        """Alias for ``seal()`` after same-connection staged writes."""
+        self._seal()
+
+    def checkpoint_and_close(self) -> None:
+        """Alias for ``seal()`` used by staged connection handoff callers."""
+        self._seal()
+
+    def close(self) -> None:
+        """Finish writes and close the DuckDB connection before publication.
+
+        With ``defer_close=True`` the first call finalizes base writes but
+        leaves the connection open for same-connection staged writers; a
+        subsequent ``finalize()``, ``close()`` or explicit ``finish_writes()``
+        followed by ``close()`` performs the single checkpoint/seal.
+        """
+        if self._closed:
+            return
+        if self._defer_close and not self._close_deferred and not self._writes_finished:
+            try:
+                self._finalize_writes()
+            except BaseException:
+                self.abort()
+                raise
+            self._close_deferred = True
+            return
+        self._seal()
+
     def publish(self) -> Path:
         """Atomically rename the closed, fsynced snapshot into place."""
-        if not self._closed or self._published:
+        if not self._sealed or self._published:
             raise RuntimeError("Snapshot database must be closed before publication")
         try:
             os.replace(self.temp_path, self.destination)
@@ -522,6 +878,7 @@ class SnapshotDatabase:
             except Exception:
                 pass
         self._closed = True
+        self._sealed = False
         if not self._published:
             for path in (
                 self.temp_path,

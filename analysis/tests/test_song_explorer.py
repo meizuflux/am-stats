@@ -180,6 +180,42 @@ class SongExplorerTests(unittest.TestCase):
         self.assertNotIn("t1", summary)
         self.assertEqual(stats["songs"], 1)
 
+    def test_preloaded_daily_rows_and_dataframe_match_csv(self) -> None:
+        rows = [
+            make_row(**{"Track Identifier": "t1", "Date Played": "20250102", "Play Count": "2", "Skip Count": "1", "Play Duration Milliseconds": "1200", "Track Description": " Alpha   -  Song One "}),
+            make_row(**{"Track Identifier": "t1", "Date Played": "20250201", "Play Count": "1", "Skip Count": "0", "Play Duration Milliseconds": "400", "Track Description": "Alpha - Song One"}),
+            make_row(**{"Track Identifier": "t2", "Track Description": "Beta - Song Two"}),
+            make_row(**{"Track Identifier": "bad", "Track Description": "Alpha - A"}),
+            make_row(**{"Track Identifier": "bad", "Date Played": "20250103", "Track Description": "Beta - B"}),
+        ]
+        csv_path = write_csv(self.root / "export" / song_explorer.CSV_NAME, rows)
+        expected_payload, expected_stats = song_explorer.build_songs(csv_path)
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            loaded_rows = list(csv.DictReader(handle))
+
+        missing_input = self.root / "does-not-exist"
+        payload, stats = song_explorer.build_songs(
+            missing_input, daily_rows=loaded_rows
+        )
+        self.assertEqual(payload, expected_payload)
+        self.assertEqual(stats, expected_stats)
+
+        try:
+            import polars as pl
+        except ImportError:  # pragma: no cover - dependency is part of the project
+            self.skipTest("polars unavailable")
+        dataframe = pl.read_csv(csv_path, infer_schema=False)
+        payload_df, stats_df = song_explorer.build_songs(
+            missing_input, daily_tracks_df=dataframe
+        )
+        self.assertEqual(payload_df, expected_payload)
+        self.assertEqual(stats_df, expected_stats)
+
+        with self.assertRaises(song_explorer.SongExplorerError):
+            song_explorer.build_songs(
+                missing_input, daily_rows=[{"Track Identifier": "t1"}]
+            )
+
     def test_errors_are_aggregate_only(self) -> None:
         with self.assertRaises(song_explorer.SongExplorerError):
             song_explorer.build_songs(self.root / "missing")

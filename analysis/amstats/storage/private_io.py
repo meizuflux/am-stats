@@ -10,15 +10,107 @@ directories (and the final parent inside ``analysis/local/``) are restricted.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
 PRIVATE_FILE_MODE = 0o600
 PRIVATE_DIR_MODE = 0o700
 _PRIVATE_ROOT = Path(__file__).resolve().parents[2] / "local"
+
+_DIGEST_CACHE_LOCK = threading.Lock()
+_DIGEST_CACHE_MAX_ENTRIES = 1024
+# Normalized path -> (stat signature, size, sha256 hex digest).  The signature
+# includes ctime_ns so same-size, same-mtime in-place edits are re-hashed.
+_DIGEST_CACHE: dict[
+    str, tuple[tuple[int, int, int, int, int], int, str]
+] = {}
+
+
+def file_stat_signature(path: str | os.PathLike[str]) -> tuple[int, int, int, int, int]:
+    """Return the metadata tuple that identifies one observed file content."""
+    status = os.stat(path)
+    return (
+        int(status.st_dev),
+        int(status.st_ino),
+        int(status.st_size),
+        int(status.st_mtime_ns),
+        int(status.st_ctime_ns),
+    )
+
+
+def clear_digest_cache() -> None:
+    """Drop memoized file digests (useful for diagnostics and tests)."""
+    with _DIGEST_CACHE_LOCK:
+        _DIGEST_CACHE.clear()
+
+
+def file_digest_cached(path: str | os.PathLike[str]) -> tuple[int, str]:
+    """Return ``(size, sha256_hex)`` using a stat-verified process memo.
+
+    The memo key is the normalized path and the value is tied to the file's
+    ``(dev, ino, size, mtime_ns, ctime_ns)`` signature.  Any observed change
+    re-hashes the file; unchanged files are hashed at most once per process.
+    """
+    key = os.path.abspath(os.fspath(path))
+    cached = None
+    with _DIGEST_CACHE_LOCK:
+        cached = _DIGEST_CACHE.get(key)
+    if cached is not None:
+        signature, size, digest = cached
+        try:
+            if file_stat_signature(key) == signature:
+                return size, digest
+        except OSError:
+            pass
+    with open(key, "rb") as handle:
+        before = os.fstat(handle.fileno())
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        after = os.fstat(handle.fileno())
+    signature = (
+        int(after.st_dev),
+        int(after.st_ino),
+        int(after.st_size),
+        int(after.st_mtime_ns),
+        int(after.st_ctime_ns),
+    )
+    if signature != (
+        int(before.st_dev),
+        int(before.st_ino),
+        int(before.st_size),
+        int(before.st_mtime_ns),
+        int(before.st_ctime_ns),
+    ):
+        # Re-read once so a concurrent write never yields a torn memo entry.
+        with open(key, "rb") as handle:
+            before = os.fstat(handle.fileno())
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            after = os.fstat(handle.fileno())
+        signature = (
+            int(after.st_dev),
+            int(after.st_ino),
+            int(after.st_size),
+            int(after.st_mtime_ns),
+            int(after.st_ctime_ns),
+        )
+        if signature != (
+            int(before.st_dev),
+            int(before.st_ino),
+            int(before.st_size),
+            int(before.st_mtime_ns),
+            int(before.st_ctime_ns),
+        ):
+            raise OSError("Input file changed while reading")
+    size = int(after.st_size)
+    with _DIGEST_CACHE_LOCK:
+        if key not in _DIGEST_CACHE and len(_DIGEST_CACHE) >= _DIGEST_CACHE_MAX_ENTRIES:
+            _DIGEST_CACHE.pop(next(iter(_DIGEST_CACHE)), None)
+        _DIGEST_CACHE[key] = (signature, size, digest)
+    return size, digest
 
 
 def _inside_private_root(directory: Path) -> bool:
