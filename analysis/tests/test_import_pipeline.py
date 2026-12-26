@@ -137,12 +137,32 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertEqual(complete["type"], "complete")
         summary = complete["summary"]
         self.assertGreater(summary["totalMilliseconds"], 0)
-        self.assertGreater(summary["totalHours"], 0)
+        self.assertIsInstance(summary["totalHours"], int)
+        self.assertEqual(
+            summary["totalHours"],
+            int(round(summary["totalMilliseconds"] / 3_600_000)),
+        )
         self.assertGreater(summary["distinctArtists"], 0)
         self.assertGreater(summary["distinctSongs"], 0)
         self.assertGreater(summary["distinctDays"], 0)
         self.assertRegex(summary["startDate"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertRegex(summary["endDate"], r"^\d{4}-\d{2}-\d{2}$")
+        read_ticks = [
+            event
+            for event in events
+            if event["type"] == "progress"
+            and event.get("metric", {}).get("label") == "records read"
+        ]
+        self.assertTrue(read_ticks)
+        totals = [
+            event["metric"].get("total")
+            for event in read_ticks
+            if "total" in event.get("metric", {})
+        ]
+        self.assertTrue(totals)
+        self.assertTrue(all(isinstance(total, int) and total > 0 for total in totals))
+        fractions = [event["fraction"] for event in read_ticks]
+        self.assertEqual(fractions, sorted(fractions))
         self.assertEqual(summary["skippedStages"], [])
         self.assertEqual(
             summary["disabledWipStages"],
@@ -248,6 +268,50 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertTrue(done["library_insights"])
         self.assertGreaterEqual(warm_events[-1]["summary"]["cacheHits"], 3)
 
+        for path in sorted(cold_out.iterdir()):
+            if path.name == "reconciliation.json":
+                continue
+            self.assertEqual(
+                path.read_bytes(),
+                (warm_out / path.name).read_bytes(),
+                path.name,
+            )
+
+    def test_warm_pipeline_reuses_cache_when_supplement_path_changes(self) -> None:
+        snapshot_a = self.root / "snapshots" / "uuid-a" / "music-library-temporary.json"
+        snapshot_b = self.root / "snapshots" / "uuid-b" / "music-library-temporary.json"
+        payload = json.dumps({"schemaVersion": 1, "tracks": []})
+        snapshot_a.parent.mkdir(parents=True, exist_ok=True)
+        snapshot_b.parent.mkdir(parents=True, exist_ok=True)
+        snapshot_a.write_text(payload, encoding="utf-8")
+        snapshot_b.write_text(payload, encoding="utf-8")
+
+        cold_rc, cold_out, cold_events, _ = self.run_core(
+            name="cold-music", music_library=snapshot_a
+        )
+        self.assertEqual(cold_rc, 0)
+        self.assertEqual(cold_events[-1]["summary"]["cacheHits"], 0)
+        with (
+            mock.patch.object(
+                reconcile, "load_candidates", side_effect=AssertionError("recomputed")
+            ),
+            mock.patch.object(
+                dashboard, "analyze_export", side_effect=AssertionError("reparsed CSV")
+            ),
+            mock.patch.object(
+                song_explorer, "build_songs", side_effect=AssertionError("recomputed songs")
+            ),
+            mock.patch.object(
+                library_insights,
+                "build_insights",
+                side_effect=AssertionError("recomputed library"),
+            ),
+        ):
+            warm_rc, warm_out, warm_events, _ = self.run_core(
+                name="warm-music", music_library=snapshot_b
+            )
+        self.assertEqual(warm_rc, 0)
+        self.assertGreaterEqual(warm_events[-1]["summary"]["cacheHits"], 3)
         for path in sorted(cold_out.iterdir()):
             if path.name == "reconciliation.json":
                 continue
