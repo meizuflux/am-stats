@@ -20,6 +20,8 @@ import re
 import sys
 import zipfile
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
+from operator import itemgetter
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -61,6 +63,25 @@ PLAY_ACTIVITY_REQUIRED_COLUMNS = (
     "Play Duration Milliseconds",
     "Song Name",
     "Album Name",
+)
+PLAY_ACTIVITY_SUMMARY_VERSION = 1
+POLARS_ACTIVITY_MIN_BYTES = 1 << 20
+MISSING_PLAY_ACTIVITY_LIMITATION = (
+    "Play Activity CSV file is missing; listening totals are zero."
+)
+EMPTY_PLAY_ACTIVITY_LIMITATION = (
+    "Play Activity CSV file is empty; listening totals are zero."
+)
+MISSING_PLAY_ACTIVITY_COLUMNS_LIMITATION = (
+    "Play Activity CSV file is missing required columns; listening totals are zero."
+)
+UNREADABLE_PLAY_ACTIVITY_LIMITATION = (
+    "Play Activity CSV file is unreadable; listening totals are zero."
+)
+LISTENING_LIMITATION = (
+    "Listening: only AUDIO PLAY_END rows with positive integer Play Duration "
+    "Milliseconds and a valid local date are included; ambiguous exact "
+    "title+album matches and unmatched rows are classified as notInLibraryMs."
 )
 TOP_LIST_LIMIT = 5
 TOP_PLAYTIME_PLAYLIST_LIMIT = 10
@@ -279,13 +300,31 @@ def load_favorites(path: Path, limitations: list[str]) -> list[dict[str, Any]]:
     if not path.is_file():
         limitations.append("Favorites CSV file is missing; favorites counts are zero.")
         return []
+    needed = ("Favorite Type", "Preference", "Last Modified")
     try:
         with open(path, "r", encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
-            if reader.fieldnames is None:
+            reader = csv.reader(handle)
+            try:
+                header = next(reader)
+            except StopIteration:
                 limitations.append("Favorites CSV file is empty; favorites counts are zero.")
                 return []
-            return [row for row in reader]
+            column_index: dict[str, int] = {}
+            for index, name in enumerate(header):
+                column_index[name] = index
+            selected = [
+                (name, column_index[name]) for name in needed if name in column_index
+            ]
+            rows: list[dict[str, Any]] = []
+            for raw in reader:
+                if not raw:
+                    continue
+                row: dict[str, Any] = {}
+                length = len(raw)
+                for name, index in selected:
+                    row[name] = raw[index] if index < length else None
+                rows.append(row)
+            return rows
     except (OSError, csv.Error, UnicodeDecodeError):
         limitations.append("Favorites CSV file is unreadable; favorites counts are zero.")
         return []
@@ -671,13 +710,617 @@ def _parse_local_event_start(
     return local_dt if status == "ok" else None
 
 
+_MISSING = object()
+
+
+def _activity_text(value: Any) -> str:
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else str(value)
+
+
+def _csv_activity_cells(
+    reader: Any, column_index: dict[str, int]
+) -> Iterable[tuple[str, ...]]:
+    indices = [column_index.get(name) for name in PLAY_ACTIVITY_REQUIRED_COLUMNS]
+    if all(index is not None for index in indices):
+        get = itemgetter(*indices)
+        max_index = max(indices)  # type: ignore[type-var]
+        padding = [""] * (max_index + 1)
+        for raw in reader:
+            if not raw:
+                continue
+            if len(raw) <= max_index:
+                raw = raw + padding[: max_index + 1 - len(raw)]
+            yield get(raw)
+        return
+    for raw in reader:
+        if not raw:
+            continue
+        length = len(raw)
+        yield tuple(
+            raw[index] if index is not None and index < length else ""
+            for index in indices
+        )
+
+
+def _mapping_activity_cells(rows: Iterable[Mapping[str, Any]]) -> Iterable[tuple[str, ...]]:
+    names = PLAY_ACTIVITY_REQUIRED_COLUMNS
+    for raw in rows:
+        if not isinstance(raw, Mapping):
+            raise TypeError("Play Activity row is not a mapping")
+        yield (
+            _activity_text(raw.get(names[0])),
+            _activity_text(raw.get(names[1])),
+            _activity_text(raw.get(names[2])),
+            _activity_text(raw.get(names[3])),
+            _activity_text(raw.get(names[4])),
+            _activity_text(raw.get(names[5])),
+            _activity_text(raw.get(names[6])),
+        )
+
+
+def _sequence_activity_cells(
+    raw_rows: Iterable[Any], column_index: dict[str, int]
+) -> Iterable[tuple[str, ...]]:
+    names = PLAY_ACTIVITY_REQUIRED_COLUMNS
+    indices = [column_index.get(name) for name in names]
+    for raw in raw_rows:
+        if not raw:
+            continue
+        length = len(raw)
+        yield tuple(
+            _activity_text(raw[index])
+            if index is not None and index < length
+            else ""
+            for index in indices
+        )
+
+
+def _chain_first_row(
+    first: Mapping[str, Any], rest: Iterable[Mapping[str, Any]]
+) -> Iterable[Mapping[str, Any]]:
+    yield first
+    yield from rest
+
+
+def _empty_play_activity_summary(
+    track_count: int,
+    listening_limitations: list[str],
+    listening_allowed: bool = False,
+) -> dict[str, Any]:
+    return {
+        "schemaVersion": PLAY_ACTIVITY_SUMMARY_VERSION,
+        "listening": {
+            "inLibraryMs": 0,
+            "notInLibraryMs": 0,
+            "ambiguousMs": 0,
+            "unmatchedMs": 0,
+            "includedRows": 0,
+            "libraryMatchingRows": 0,
+            "ambiguousRows": 0,
+            "unmatchedRows": 0,
+            "latestDate": None,
+            "playedTracks": 0,
+            "matchedKeyMs": [],
+            "artistMs": {},
+            "artistDisplay": {},
+            "limitations": listening_limitations,
+            "completed": listening_allowed,
+        },
+        "engagement": {
+            "trackCount": track_count,
+            "playCounts": [0] * track_count,
+            "playMs": [0] * track_count,
+            "lastPlayed": [None] * track_count,
+            "genreListenMs": {},
+        },
+    }
+
+
+def summarize_play_activity(
+    csv_path: str | os.PathLike[str] | None,
+    tracks: list[dict[str, Any]],
+    *,
+    rows: Any | None = None,
+) -> dict[str, Any]:
+    """Aggregate Play Activity once for both listening totals and engagement.
+
+    ``rows`` may be supplied instead of reading ``csv_path`` (mappings, a
+    dataframe-like object with ``columns``, or a ``(header, row_sequences)``
+    tuple), letting callers share already parsed rows without reopening the
+    CSV.  The returned JSON-friendly summary is accepted by
+    ``build_insights(play_activity=...)``: it contains ``listening`` (ms/row
+    totals, latest local date, matched keys, artist totals, parse limitations)
+    and ``engagement`` (per-track play counts/listened ms/last-played date and
+    genre listen ms), both indexed against ``tracks``.
+    """
+    track_count = len(tracks)
+    missing = _MISSING
+    normalize_text = library.normalize_text
+    clean_display = library.clean_display
+    int_or_zero = library_extended._int_or_zero
+    max_ms = library.MAX_STORABLE_DURATION_MS
+    max_offset = dashboard.MAX_ABS_OFFSET_SECONDS
+
+    norm_cache: dict[Any, str] = {}
+    clean_cache: dict[Any, str] = {}
+
+    def clean(value: Any) -> str:
+        cached = clean_cache.get(value, missing)
+        if cached is missing:
+            cached = clean_display(value)
+            clean_cache[value] = cached
+        return cached
+
+    track_genre_ids: list[int] = []
+    genre_ids: list[str] = []
+    genre_id_by_name: dict[str, int] = {}
+    track_durations: list[int] = []
+    key_to_track_indices: dict[tuple[str, str], list[int]] = defaultdict(list)
+    by_key_candidates: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+    artist_displays: dict[str, Counter[str]] = defaultdict(Counter)
+
+    for idx, track in enumerate(tracks):
+        title_raw = track.get("Title")
+        album_raw = track.get("Album")
+        genre_raw = track.get("Genre")
+        artist_raw = track.get("Artist")
+        genre = clean(genre_raw) or "Unknown"
+        genre_id = genre_id_by_name.get(genre)
+        if genre_id is None:
+            genre_id = len(genre_ids)
+            genre_id_by_name[genre] = genre_id
+            genre_ids.append(genre)
+        track_genre_ids.append(genre_id)
+        track_durations.append(int_or_zero(track.get("Track Duration")))
+        title_key = norm_cache.get(title_raw, missing)
+        if title_key is missing:
+            title_key = normalize_text(title_raw)
+            norm_cache[title_raw] = title_key
+        album_key = norm_cache.get(album_raw, missing)
+        if album_key is missing:
+            album_key = normalize_text(album_raw)
+            norm_cache[album_raw] = album_key
+        if title_key and album_key:
+            key = (title_key, album_key)
+            key_to_track_indices[key].append(idx)
+            artist_key = norm_cache.get(artist_raw, missing)
+            if artist_key is missing:
+                artist_key = normalize_text(artist_raw)
+                norm_cache[artist_raw] = artist_key
+            genre_key = norm_cache.get(genre_raw, missing)
+            if genre_key is missing:
+                genre_key = normalize_text(genre_raw)
+                norm_cache[genre_raw] = genre_key
+            by_key_candidates[key].append((artist_key, genre_key))
+            if artist_key:
+                display = clean(artist_raw)
+                if display:
+                    artist_displays[artist_key][display] += 1
+
+    classification_by_key: dict[tuple[str, str], tuple[int, str]] = {}
+    for key, candidates in by_key_candidates.items():
+        pairs = set(candidates)
+        if len(pairs) == 1:
+            artist_key, _genre_key = next(iter(pairs))
+            classification_by_key[key] = (1, artist_key)
+        else:
+            classification_by_key[key] = (2, "")
+    artist_display_source = {
+        key: sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+        for key, counts in artist_displays.items()
+    }
+
+    in_library_ms = 0
+    not_in_library_ms = 0
+    ambiguous_ms = 0
+    unmatched_ms = 0
+    included_rows = 0
+    library_matching_rows = 0
+    ambiguous_rows = 0
+    unmatched_rows = 0
+    played_track_indices: set[int] = set()
+    matched_key_ms: dict[tuple[str, str], int] = defaultdict(int)
+    artist_ms: dict[str, int] = defaultdict(int)
+    artist_display: dict[str, str] = {}
+    latest_local_date: str | None = None
+    play_counts = [0] * track_count
+    play_ms = [0] * track_count
+    last_played: list[str | None] = [None] * track_count
+    genre_listen_ms = [0] * len(genre_ids)
+    row_key_cache: dict[
+        tuple[str, str],
+        tuple[tuple[str, str], int, str, list[int] | None],
+    ] = {}
+    date_iso_cache: dict[dt.date, str] = {}
+
+    listening_limitations: list[str] = []
+    listening_allowed = True
+    completed = False
+    handle = None
+    cell_iter: Iterable[tuple[str, ...]]
+
+    if rows is None:
+        path = Path(csv_path) if csv_path is not None else None
+        if path is None or not path.is_file():
+            listening_limitations.append(MISSING_PLAY_ACTIVITY_LIMITATION)
+            return _empty_play_activity_summary(track_count, listening_limitations)
+        with path.open("r", encoding="utf-8-sig", newline="") as header_handle:
+            header_reader = csv.reader(header_handle)
+            try:
+                header = next(header_reader)
+            except StopIteration:
+                header = None
+        if header is None:
+            listening_limitations.append(EMPTY_PLAY_ACTIVITY_LIMITATION)
+            return _empty_play_activity_summary(track_count, listening_limitations)
+        column_index: dict[str, int] = {}
+        for index, name in enumerate(header):
+            column_index[name] = index
+        if any(name not in column_index for name in PLAY_ACTIVITY_REQUIRED_COLUMNS):
+            listening_allowed = False
+            listening_limitations.append(MISSING_PLAY_ACTIVITY_COLUMNS_LIMITATION)
+        use_polars = (
+            listening_allowed
+            and len(set(header)) == len(header)
+            and path.stat().st_size >= POLARS_ACTIVITY_MIN_BYTES
+        )
+        polars_used = False
+        if use_polars:
+            try:
+                import polars as pl
+
+                frame = pl.read_csv(
+                    path,
+                    columns=list(PLAY_ACTIVITY_REQUIRED_COLUMNS),
+                    infer_schema=False,
+                ).fill_null("")
+                # A superset filter is safe: Python still validates exact
+                # stripped values while obviously unrelated events are skipped
+                # before converting columns to Python lists.
+                frame = frame.filter(
+                    pl.col("Event Type").str.contains("PLAY_END", literal=True)
+                    & pl.col("Media Type").str.contains("AUDIO", literal=True)
+                )
+                column_lists = [
+                    frame[name].to_list() for name in PLAY_ACTIVITY_REQUIRED_COLUMNS
+                ]
+                cell_iter = zip(*column_lists)
+                polars_used = True
+            except Exception:
+                polars_used = False
+        if not polars_used:
+            handle = path.open("r", encoding="utf-8-sig", newline="")
+            try:
+                reader = csv.reader(handle)
+                try:
+                    next(reader)
+                except StopIteration:
+                    pass
+                cell_iter = _csv_activity_cells(reader, column_index)
+            except BaseException:
+                if handle is not None:
+                    handle.close()
+                raise
+    else:
+        source = rows.collect() if hasattr(rows, "collect") else rows
+        if hasattr(source, "columns") and not isinstance(source, Mapping):
+            columns = list(source.columns)
+            column_index = {name: index for index, name in enumerate(columns)}
+            if any(
+                name not in column_index for name in PLAY_ACTIVITY_REQUIRED_COLUMNS
+            ):
+                listening_allowed = False
+                listening_limitations.append(
+                    MISSING_PLAY_ACTIVITY_COLUMNS_LIMITATION
+                )
+            series_lists: list[list[Any] | None] = []
+            for name in PLAY_ACTIVITY_REQUIRED_COLUMNS:
+                if name in column_index:
+                    series = source[name]
+                    series_lists.append(
+                        series.to_list() if hasattr(series, "to_list") else list(series)
+                    )
+                else:
+                    series_lists.append(None)
+            row_count = getattr(source, "height", None)
+            if row_count is None:
+                row_count = len(
+                    next(
+                        (values for values in series_lists if values is not None),
+                        [],
+                    )
+                )
+            lists = series_lists
+
+            def dataframe_cells(
+                column_lists: list[list[Any] | None] = lists,
+                count: int = int(row_count),
+            ) -> Iterable[tuple[str, ...]]:
+                for i in range(count):
+                    yield (
+                        _activity_text(column_lists[0][i])
+                        if column_lists[0] is not None
+                        else "",
+                        _activity_text(column_lists[1][i])
+                        if column_lists[1] is not None
+                        else "",
+                        _activity_text(column_lists[2][i])
+                        if column_lists[2] is not None
+                        else "",
+                        _activity_text(column_lists[3][i])
+                        if column_lists[3] is not None
+                        else "",
+                        _activity_text(column_lists[4][i])
+                        if column_lists[4] is not None
+                        else "",
+                        _activity_text(column_lists[5][i])
+                        if column_lists[5] is not None
+                        else "",
+                        _activity_text(column_lists[6][i])
+                        if column_lists[6] is not None
+                        else "",
+                    )
+
+            cell_iter = dataframe_cells()
+        elif (
+            isinstance(source, tuple)
+            and len(source) == 2
+            and isinstance(source[0], (list, tuple))
+            and all(isinstance(name, str) for name in source[0])
+        ):
+            header_list = [str(name) for name in source[0]]
+            column_index = {
+                name: index for index, name in enumerate(header_list)
+            }
+            if any(
+                name not in column_index for name in PLAY_ACTIVITY_REQUIRED_COLUMNS
+            ):
+                listening_allowed = False
+                listening_limitations.append(
+                    MISSING_PLAY_ACTIVITY_COLUMNS_LIMITATION
+                )
+            cell_iter = _sequence_activity_cells(source[1], column_index)
+        else:
+            iterator = iter(source)
+            try:
+                first = next(iterator)
+            except StopIteration:
+                cell_iter = ()
+            else:
+                if not isinstance(first, Mapping):
+                    raise TypeError("Play Activity rows must be mappings")
+                column_index = {name: index for index, name in enumerate(first.keys())}
+                if any(
+                    name not in column_index for name in PLAY_ACTIVITY_REQUIRED_COLUMNS
+                ):
+                    listening_allowed = False
+                    listening_limitations.append(
+                        MISSING_PLAY_ACTIVITY_COLUMNS_LIMITATION
+                    )
+                cell_iter = _mapping_activity_cells(_chain_first_row(first, iterator))
+
+    dur_cache: dict[str, tuple[int | None, int | None]] = {}
+    offset_cache: dict[str, dt.timedelta | None] = {}
+    parse_utc_offset = library.parse_utc_offset_seconds
+    fromisoformat = dt.datetime.fromisoformat
+    timezone_utc = dt.timezone.utc
+    timedelta = dt.timedelta
+    dur_get = dur_cache.get
+    offset_get = offset_cache.get
+    row_key_get = row_key_cache.get
+    norm_get = norm_cache.get
+    date_get = date_iso_cache.get
+    classification_get = classification_by_key.get
+    track_indices_get = key_to_track_indices.get
+    normalize = normalize_text
+    parse_duration_ms = library.parse_duration_ms
+    clean_display_local = clean_display
+    artist_display_source_get = artist_display_source.get
+
+    try:
+        for (
+            event_raw,
+            media_raw,
+            ts_raw,
+            offset_raw,
+            dur_raw,
+            song_raw,
+            album_raw,
+        ) in cell_iter:
+            if event_raw != "PLAY_END" and event_raw.strip() != "PLAY_END":
+                continue
+            if media_raw != "AUDIO" and media_raw.strip() != "AUDIO":
+                continue
+            duration_info = dur_get(dur_raw, missing)
+            if duration_info is missing:
+                dur_text = dur_raw.strip()
+                if dur_text.isascii() and dur_text.isdigit():
+                    value = int(dur_text)
+                    listen_ms = value if 0 < value <= max_ms else None
+                    engage_ms = value if value > 0 else None
+                else:
+                    parsed_ms, parsed_category = parse_duration_ms(dur_text)
+                    listen_ms = (
+                        parsed_ms if parsed_category == "positive_integer" else None
+                    )
+                    if dur_text.isdigit():
+                        value = int(dur_text)
+                        engage_ms = value if value > 0 else None
+                    else:
+                        engage_ms = None
+                duration_info = (listen_ms, engage_ms)
+                dur_cache[dur_raw] = duration_info
+            listen_ms, engage_ms = duration_info
+            if listen_ms is None and engage_ms is None:
+                continue
+
+            ts_text = ts_raw.strip()
+            local_dt: dt.datetime | None = None
+            if listening_allowed and listen_ms is not None:
+                offset_delta = offset_get(offset_raw, missing)
+                if offset_delta is missing:
+                    off_text = offset_raw.strip()
+                    offset_value = parse_utc_offset(off_text)
+                    if offset_value is None or abs(offset_value) > max_offset:
+                        offset_delta = None
+                    else:
+                        offset_delta = timedelta(seconds=offset_value)
+                    offset_cache[offset_raw] = offset_delta
+                if ts_text and offset_delta is not None:
+                    normalized = (
+                        ts_text[:-1] + "+00:00"
+                        if ts_text.endswith(("Z", "z"))
+                        else ts_text
+                    )
+                    try:
+                        parsed = fromisoformat(normalized)
+                    except (TypeError, ValueError):
+                        parsed = None
+                    if parsed is not None and parsed.tzinfo is not None:
+                        local_dt = (
+                            parsed.astimezone(timezone_utc).replace(tzinfo=None)
+                            + offset_delta
+                        )
+            included = local_dt is not None
+            if not included and engage_ms is None:
+                continue
+
+            pair = (song_raw, album_raw)
+            key_record = row_key_get(pair, missing)
+            if key_record is missing:
+                song_key = norm_get(song_raw, missing)
+                if song_key is missing:
+                    song_key = normalize(song_raw)
+                    norm_cache[song_raw] = song_key
+                album_key = norm_get(album_raw, missing)
+                if album_key is missing:
+                    album_key = normalize(album_raw)
+                    norm_cache[album_raw] = album_key
+                key = (song_key, album_key)
+                classification = classification_get(key)
+                if classification is None:
+                    key_record = (key, 0, "", None)
+                else:
+                    key_record = (
+                        key,
+                        classification[0],
+                        classification[1],
+                        track_indices_get(key),
+                    )
+                row_key_cache[pair] = key_record
+            key, status_code, status_artist, matches = key_record
+
+            if included:
+                included_rows += 1
+                local_date_obj = local_dt.date()
+                local_date = date_get(local_date_obj)
+                if local_date is None:
+                    local_date = local_date_obj.isoformat()
+                    date_iso_cache[local_date_obj] = local_date
+                if latest_local_date is None or local_date > latest_local_date:
+                    latest_local_date = local_date
+                if status_code == 0:
+                    unmatched_rows += 1
+                    unmatched_ms += listen_ms
+                    not_in_library_ms += listen_ms
+                elif status_code == 1:
+                    library_matching_rows += 1
+                    in_library_ms += listen_ms
+                    if key[0] and key[1]:
+                        matched_key_ms[key] += listen_ms
+                    if matches:
+                        played_track_indices.update(matches)
+                    if status_artist:
+                        artist_ms[status_artist] += listen_ms
+                        if status_artist not in artist_display:
+                            display = clean_display_local(
+                                artist_display_source_get(status_artist)
+                            )
+                            if display:
+                                artist_display[status_artist] = display
+                else:
+                    ambiguous_rows += 1
+                    ambiguous_ms += listen_ms
+                    not_in_library_ms += listen_ms
+
+            if engage_ms is not None and matches:
+                date_str = ts_text[:10]
+                if len(matches) == 1:
+                    ti = matches[0]
+                    play_counts[ti] += 1
+                    play_ms[ti] += engage_ms
+                    if date_str and (
+                        last_played[ti] is None or date_str > last_played[ti]
+                    ):
+                        last_played[ti] = date_str
+                    genre_listen_ms[track_genre_ids[ti]] += engage_ms
+                else:
+                    genres = {track_genre_ids[ti] for ti in matches}
+                    if len(genres) == 1:
+                        genre_listen_ms[next(iter(genres))] += engage_ms
+                    share = engage_ms // len(matches)
+                    for ti in matches:
+                        play_counts[ti] += 1
+                        play_ms[ti] += share
+                        if date_str and (
+                            last_played[ti] is None or date_str > last_played[ti]
+                        ):
+                            last_played[ti] = date_str
+    finally:
+        if handle is not None:
+            handle.close()
+
+    if listening_allowed:
+        completed = True
+        listening_limitations.append(LISTENING_LIMITATION)
+
+    return {
+        "schemaVersion": PLAY_ACTIVITY_SUMMARY_VERSION,
+        "listening": {
+            "inLibraryMs": in_library_ms,
+            "notInLibraryMs": not_in_library_ms,
+            "ambiguousMs": ambiguous_ms,
+            "unmatchedMs": unmatched_ms,
+            "includedRows": included_rows,
+            "libraryMatchingRows": library_matching_rows,
+            "ambiguousRows": ambiguous_rows,
+            "unmatchedRows": unmatched_rows,
+            "latestDate": latest_local_date,
+            "playedTracks": len(played_track_indices),
+            "matchedKeyMs": [
+                [title_key, album_key, value]
+                for (title_key, album_key), value in sorted(matched_key_ms.items())
+            ],
+            "artistMs": dict(artist_ms),
+            "artistDisplay": artist_display,
+            "limitations": listening_limitations,
+            "completed": completed,
+        },
+        "engagement": {
+            "trackCount": track_count,
+            "playCounts": play_counts,
+            "playMs": play_ms,
+            "lastPlayed": last_played,
+            "genreListenMs": {
+                genre_ids[index]: value
+                for index, value in enumerate(genre_listen_ms)
+                if value
+            },
+        },
+    }
+
+
 def build_listening(
     csv_path: Path,
     tracks: list[dict[str, Any]],
     top_n: int,
     limitations: list[str],
+    *,
+    summary: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Stream Play Activity CSV and attribute AUDIO PLAY_END time conservatively."""
+    """Build listening totals from a (shared) single-pass Play Activity summary."""
     empty_listening = {
         "inLibraryMs": 0,
         "notInLibraryMs": 0,
@@ -693,122 +1336,52 @@ def build_listening(
         "ambiguousRows": 0,
         "unmatchedRows": 0,
     }
-    if not csv_path.is_file():
-        limitations.append(
-            "Play Activity CSV file is missing; listening totals are zero."
-        )
-        return empty_listening, {"latestDate": None}
+    if summary is None:
+        try:
+            summary = summarize_play_activity(csv_path, tracks)
+        except (OSError, csv.Error, UnicodeDecodeError):
+            limitations.append(UNREADABLE_PLAY_ACTIVITY_LIMITATION)
+            return empty_listening, {"latestDate": None}
+    listening_data = summary.get("listening")
+    if not isinstance(listening_data, Mapping):
+        raise InsightsError("Invalid Play Activity summary")
+    summary_limitations = listening_data.get("limitations") or []
+    for item in summary_limitations:
+        limitations.append(item)
+    in_library_ms = int(listening_data.get("inLibraryMs") or 0)
+    not_in_library_ms = int(listening_data.get("notInLibraryMs") or 0)
+    ambiguous_ms = int(listening_data.get("ambiguousMs") or 0)
+    unmatched_ms = int(listening_data.get("unmatchedMs") or 0)
+    included_rows = int(listening_data.get("includedRows") or 0)
+    library_matching_rows = int(listening_data.get("libraryMatchingRows") or 0)
+    ambiguous_rows = int(listening_data.get("ambiguousRows") or 0)
+    unmatched_rows = int(listening_data.get("unmatchedRows") or 0)
+    latest_local_date = listening_data.get("latestDate")
+    played = int(listening_data.get("playedTracks") or 0)
 
-    index = library.build_track_index(tracks)
-    key_to_track_indices: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for track_index, track in enumerate(tracks):
-        title_key = library.normalize_text(track.get("Title"))
-        album_key = library.normalize_text(track.get("Album"))
-        if title_key and album_key:
-            key_to_track_indices[(title_key, album_key)].append(track_index)
+    raw_matched = listening_data.get("matchedKeyMs") or []
+    matched_key_ms: dict[tuple[str, str], int] = {}
+    if isinstance(raw_matched, Mapping):
+        for key, value in raw_matched.items():
+            if isinstance(key, (tuple, list)) and len(key) == 2:
+                matched_key_ms[(str(key[0]), str(key[1]))] = int(value)
+            elif isinstance(key, str):
+                matched_key_ms[(key, "")] = int(value)
+    else:
+        for item in raw_matched:
+            if isinstance(item, Mapping):
+                matched_key_ms[
+                    (str(item.get("titleKey", "")), str(item.get("albumKey", "")))
+                ] = int(item.get("ms") or 0)
+            else:
+                matched_key_ms[(str(item[0]), str(item[1]))] = int(item[2])
 
-    in_library_ms = 0
-    not_in_library_ms = 0
-    ambiguous_ms = 0
-    unmatched_ms = 0
-    included_rows = 0
-    library_matching_rows = 0
-    ambiguous_rows = 0
-    unmatched_rows = 0
-    played_track_indices: set[int] = set()
-    matched_key_ms: dict[tuple[str, str], int] = defaultdict(int)
-    artist_ms: dict[str, int] = defaultdict(int)
-    artist_display: dict[str, str] = {}
-    latest_local_date: str | None = None
-
-    try:
-        with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
-            reader = csv.reader(handle)
-            try:
-                header = next(reader)
-            except StopIteration:
-                limitations.append(
-                    "Play Activity CSV file is empty; listening totals are zero."
-                )
-                return empty_listening, {"latestDate": None}
-            column_index = {name: idx for idx, name in enumerate(header)}
-            if any(name not in column_index for name in PLAY_ACTIVITY_REQUIRED_COLUMNS):
-                limitations.append(
-                    "Play Activity CSV file is missing required columns; listening totals are zero."
-                )
-                return empty_listening, {"latestDate": None}
-            idx_event = column_index["Event Type"]
-            idx_media = column_index["Media Type"]
-            idx_timestamp = column_index["Event Start Timestamp"]
-            idx_offset = column_index["UTC Offset In Seconds"]
-            idx_duration = column_index["Play Duration Milliseconds"]
-            idx_song = column_index["Song Name"]
-            idx_album = column_index["Album Name"]
-            width = len(header)
-            for row in reader:
-                row_len = len(row)
-                if row_len <= max(
-                    idx_event,
-                    idx_media,
-                    idx_timestamp,
-                    idx_offset,
-                    idx_duration,
-                    idx_song,
-                    idx_album,
-                ):
-                    row = row + [""] * (width - row_len) if row_len < width else row
-                if row[idx_event].strip() != "PLAY_END":
-                    continue
-                if row[idx_media].strip() != "AUDIO":
-                    continue
-                duration_ms, duration_category = library.parse_duration_ms(
-                    row[idx_duration]
-                )
-                if duration_ms is None or duration_category != "positive_integer":
-                    continue
-                local_dt = _parse_local_event_start(
-                    row[idx_timestamp], row[idx_offset]
-                )
-                if local_dt is None:
-                    continue
-                included_rows += 1
-                local_date = local_dt.date().isoformat()
-                if latest_local_date is None or local_date > latest_local_date:
-                    latest_local_date = local_date
-                song = row[idx_song]
-                album = row[idx_album]
-                status, _reason, artist_key, _genre_key = library.classify_match(
-                    song, album, index
-                )
-                if status == "unique":
-                    library_matching_rows += 1
-                    in_library_ms += duration_ms
-                    key = (library.normalize_text(song), library.normalize_text(album))
-                    if key[0] and key[1]:
-                        matched_key_ms[key] += duration_ms
-                    for track_index in key_to_track_indices.get(key, ()):
-                        played_track_indices.add(track_index)
-                    if artist_key:
-                        artist_ms[artist_key] += duration_ms
-                        if artist_key not in artist_display:
-                            display = clean_text(
-                                index["artist_display"].get(artist_key)
-                            )
-                            if display:
-                                artist_display[artist_key] = display
-                elif status == "ambiguous":
-                    ambiguous_rows += 1
-                    ambiguous_ms += duration_ms
-                    not_in_library_ms += duration_ms
-                else:
-                    unmatched_rows += 1
-                    unmatched_ms += duration_ms
-                    not_in_library_ms += duration_ms
-    except (OSError, csv.Error, UnicodeDecodeError):
-        limitations.append(
-            "Play Activity CSV file is unreadable; listening totals are zero."
-        )
-        return empty_listening, {"latestDate": None}
+    raw_artist_ms = listening_data.get("artistMs") or {}
+    raw_artist_display = listening_data.get("artistDisplay") or {}
+    artist_ms = {str(key): int(value) for key, value in raw_artist_ms.items()}
+    artist_display = {
+        str(key): str(value) for key, value in raw_artist_display.items()
+    }
 
     included_ms = in_library_ms + not_in_library_ms
     if not_in_library_ms != ambiguous_ms + unmatched_ms:  # pragma: no cover - invariant
@@ -825,7 +1398,6 @@ def build_listening(
             ),
         )
     ][: max(0, top_n)]
-    played = len(played_track_indices)
     unplayed = max(0, len(tracks) - played)
     listening = {
         "inLibraryMs": in_library_ms,
@@ -844,10 +1416,10 @@ def build_listening(
         "ambiguousRows": ambiguous_rows,
         "unmatchedRows": unmatched_rows,
     }
-    limitations.append(
-        "Listening: only AUDIO PLAY_END rows with positive integer Play Duration Milliseconds and a valid local date are included; ambiguous exact title+album matches and unmatched rows are classified as notInLibraryMs."
-    )
-    return listening, {"latestDate": latest_local_date, "matchedKeyMs": matched_key_ms}
+    meta: dict[str, Any] = {"latestDate": latest_local_date}
+    if listening_data.get("completed", True):
+        meta["matchedKeyMs"] = matched_key_ms
+    return listening, meta
 
 
 # ---------------------------------------------------------------------------
@@ -855,14 +1427,35 @@ def build_listening(
 
 
 def build_insights(
-    input_path: str | os.PathLike[str], top_artists: int = DEFAULT_TOP_ARTISTS
+    input_path: str | os.PathLike[str],
+    top_artists: int = DEFAULT_TOP_ARTISTS,
+    *,
+    tracks: Any | None = None,
+    play_activity: Any | None = None,
+    play_activity_summary: Mapping[str, Any] | None = None,
+    play_activity_rows: Any | None = None,
 ) -> dict[str, Any]:
+    """Build the library insights payload.
+
+    ``tracks``, ``play_activity`` (a summary from
+    :func:`summarize_play_activity`, or pre-loaded rows), and
+    ``play_activity_summary`` / ``play_activity_rows`` let a caller share an
+    already parsed Library Tracks archive and Play Activity stream instead of
+    reopening either source.
+    """
     export_dir = locate_export(input_path)
     limitations: list[str] = []
 
-    tracks = load_json_zip_or_file(
-        export_dir / library.TRACKS_ZIP, "Library Tracks archive", limitations
-    )
+    if tracks is None:
+        tracks = load_json_zip_or_file(
+            export_dir / library.TRACKS_ZIP, "Library Tracks archive", limitations
+        )
+    else:
+        if hasattr(tracks, "collect"):
+            tracks = tracks.collect()
+        if hasattr(tracks, "to_dicts"):
+            tracks = tracks.to_dicts()
+        tracks = [row for row in tracks if isinstance(row, dict)]
     albums = load_json_zip_or_file(
         export_dir / ALBUMS_ZIP, "Library Albums archive", limitations
     )
@@ -892,8 +1485,33 @@ def build_insights(
     )
     favorites = build_favorites(favorites_rows, limitations)
     activity, activity_last_date = build_activity(activity_rows, limitations)
+
+    play_summary: Mapping[str, Any] | None = None
+    if play_activity_summary is not None:
+        play_summary = play_activity_summary
+    elif isinstance(play_activity, Mapping) and isinstance(
+        play_activity.get("listening"), Mapping
+    ) and isinstance(play_activity.get("engagement"), Mapping):
+        play_summary = play_activity
+    rows_source = play_activity_rows
+    if rows_source is None and play_activity is not None and play_summary is None:
+        rows_source = play_activity
+    if play_summary is None:
+        if rows_source is None:
+            play_summary = summarize_play_activity(
+                export_dir / PLAY_ACTIVITY_CSV, tracks
+            )
+        else:
+            play_summary = summarize_play_activity(
+                None, tracks, rows=rows_source
+            )
+
     listening, listening_meta = build_listening(
-        export_dir / PLAY_ACTIVITY_CSV, tracks, top_artists, limitations
+        export_dir / PLAY_ACTIVITY_CSV,
+        tracks,
+        top_artists,
+        limitations,
+        summary=play_summary,
     )
     playlists_section, playlist_summary = build_playlists(
         playlists,
@@ -953,6 +1571,7 @@ def build_insights(
         play_activity_path=export_dir / PLAY_ACTIVITY_CSV,
         parse_dt=parse_datetime,
         through_date_str=through_date,
+        play_activity_summary=play_summary,
     )
     return {
         "schemaVersion": SCHEMA_VERSION,

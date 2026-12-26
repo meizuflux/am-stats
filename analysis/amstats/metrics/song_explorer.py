@@ -30,10 +30,11 @@ import json
 import os
 import sys
 from collections import defaultdict
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
 from datetime import date
+from operator import itemgetter
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from amstats.ingestion import library  # noqa: E402
 from amstats.metrics import statistics_export  # noqa: E402
@@ -48,8 +49,7 @@ class SongExplorerError(Exception):
     """Expected user-facing error without raw rows or personal metadata."""
 
 
-@dataclass(frozen=True)
-class IncludedRow:
+class IncludedRow(NamedTuple):
     day_iso: str
     month: str
     track_id: str
@@ -59,13 +59,94 @@ class IncludedRow:
     milliseconds: int
 
 
+_DAILY_CELL_FIELDS = (
+    "Media type",
+    "Track Description",
+    "Date Played",
+    "Play Count",
+    "Skip Count",
+    "Play Duration Milliseconds",
+    "Track Identifier",
+)
+_MISSING = object()
+
+
+def _missing_columns_message(fieldnames: Iterable[Any]) -> str | None:
+    present = set(fieldnames)
+    missing = [
+        name for name in statistics_export.REQUIRED_COLUMNS if name not in present
+    ]
+    if missing:
+        return "Daily Tracks CSV is missing required column(s): " + ", ".join(missing)
+    return None
+
+
+def _csv_daily_cells(reader: Any, indices: list[int]) -> Iterable[tuple[Any, ...]]:
+    max_index = max(indices)
+    get = itemgetter(*indices)
+    padding = [None] * (max_index + 1)
+    for raw in reader:
+        if not raw:
+            # csv.DictReader skips blank physical lines rather than yielding None.
+            continue
+        if len(raw) <= max_index:
+            raw = raw + padding[: max_index + 1 - len(raw)]
+        yield get(raw)
+
+
+def _mapping_daily_cells(
+    rows: Iterable[Mapping[str, Any]],
+) -> Iterable[tuple[Any, ...]]:
+    for raw in rows:
+        if not isinstance(raw, Mapping):
+            raise TypeError("Daily Tracks row is not a mapping")
+        yield (
+            raw.get("Media type"),
+            raw.get("Track Description"),
+            raw.get("Date Played"),
+            raw.get("Play Count"),
+            raw.get("Skip Count"),
+            raw.get("Play Duration Milliseconds"),
+            raw.get("Track Identifier"),
+        )
+
+
+def _dataframe_daily_cells(
+    daily_tracks_df: Any,
+) -> tuple[list[Any], Iterable[tuple[Any, ...]]]:
+    if hasattr(daily_tracks_df, "collect"):
+        daily_tracks_df = daily_tracks_df.collect()
+    if hasattr(daily_tracks_df, "columns"):
+        columns = list(daily_tracks_df.columns)
+        values = []
+        for name in _DAILY_CELL_FIELDS:
+            series = daily_tracks_df[name]
+            values.append(
+                series.to_list() if hasattr(series, "to_list") else list(series)
+            )
+    elif hasattr(daily_tracks_df, "to_dicts"):
+        records = daily_tracks_df.to_dicts()
+        columns = list(records[0].keys()) if records else []
+        values = [
+            [record.get(name) for record in records] for name in _DAILY_CELL_FIELDS
+        ]
+    else:
+        raise TypeError("daily_tracks_df does not provide dataframe columns")
+    return columns, zip(*values)
+
+
 def _read_rows(
     input_path: str | os.PathLike[str],
+    *,
+    daily_tracks_df: Any | None = None,
+    daily_rows: Iterable[Mapping[str, Any]] | None = None,
 ) -> tuple[list[IncludedRow], dict[str, int]]:
-    try:
-        csv_path = statistics_export.find_daily_tracks_csv(input_path)
-    except statistics_export.StatisticsExportError as exc:
-        raise SongExplorerError(str(exc)) from exc
+    preloaded = daily_rows is not None or daily_tracks_df is not None
+    if not preloaded:
+        try:
+            csv_path = statistics_export.find_daily_tracks_csv(input_path)
+        except statistics_export.StatisticsExportError as exc:
+            raise SongExplorerError(str(exc)) from exc
     stats: dict[str, int] = defaultdict(
         int,
         {
@@ -79,53 +160,179 @@ def _read_rows(
         },
     )
     rows: list[IncludedRow] = []
+    media_cache: dict[Any, bool] = {}
+    clean_cache: dict[Any, str] = {}
+    day_cache: dict[Any, tuple[str, str] | None] = {}
+    int_cache: dict[Any, int | None] = {}
+
+    def consume(cells: Iterable[tuple[Any, ...]]) -> None:
+        clean_display = library.clean_display
+        parse_day = statistics_export.parse_day
+        parse_nonnegative_int = statistics_export.parse_nonnegative_int
+        radio_stations = statistics_export.EXPLICIT_APPLE_RADIO_STATIONS
+        append_row = rows.append
+        missing = _MISSING
+        media_get = media_cache.get
+        clean_get = clean_cache.get
+        day_get = day_cache.get
+        int_get = int_cache.get
+        rows_scanned = 0
+        audio_rows = 0
+        non_audio_excluded = 0
+        radio_excluded = 0
+        invalid_date_excluded = 0
+        invalid_counter_excluded = 0
+        last_media_raw = missing
+        last_is_audio = False
+        last_day_raw = missing
+        last_day_info: tuple[str, str] | None = None
+        for raw in cells:
+            rows_scanned += 1
+            (
+                media_raw,
+                description_raw,
+                day_raw,
+                plays_raw,
+                skips_raw,
+                milliseconds_raw,
+                track_raw,
+            ) = raw
+            if media_raw == last_media_raw:
+                is_audio = last_is_audio
+            else:
+                is_audio = media_get(media_raw, missing)
+                if is_audio is missing:
+                    is_audio = clean_display(media_raw).upper() == "AUDIO"
+                    media_cache[media_raw] = is_audio
+                last_media_raw = media_raw
+                last_is_audio = is_audio
+            if not is_audio:
+                non_audio_excluded += 1
+                continue
+            audio_rows += 1
+            description = clean_get(description_raw, missing)
+            if description is missing:
+                description = clean_display(description_raw)
+                clean_cache[description_raw] = description
+            if description in radio_stations:
+                radio_excluded += 1
+                continue
+            if day_raw == last_day_raw:
+                day_info = last_day_info
+            else:
+                day_info = day_get(day_raw, missing)
+                if day_info is missing:
+                    day = parse_day(day_raw)
+                    if day is None:
+                        day_info = None
+                    else:
+                        day_iso = day.isoformat()
+                        day_info = (day_iso, day_iso[:7])
+                    day_cache[day_raw] = day_info
+                last_day_raw = day_raw
+                last_day_info = day_info
+            if day_info is None:
+                invalid_date_excluded += 1
+                continue
+            plays = int_get(plays_raw, missing)
+            if plays is missing:
+                if (
+                    type(plays_raw) is str
+                    and plays_raw.isascii()
+                    and plays_raw.isdigit()
+                ):
+                    plays = int(plays_raw)
+                else:
+                    plays = parse_nonnegative_int(plays_raw)
+                int_cache[plays_raw] = plays
+            skips = int_get(skips_raw, missing)
+            if skips is missing:
+                if (
+                    type(skips_raw) is str
+                    and skips_raw.isascii()
+                    and skips_raw.isdigit()
+                ):
+                    skips = int(skips_raw)
+                else:
+                    skips = parse_nonnegative_int(skips_raw)
+                int_cache[skips_raw] = skips
+            milliseconds = int_get(milliseconds_raw, missing)
+            if milliseconds is missing:
+                if (
+                    type(milliseconds_raw) is str
+                    and milliseconds_raw.isascii()
+                    and milliseconds_raw.isdigit()
+                ):
+                    milliseconds = int(milliseconds_raw)
+                else:
+                    milliseconds = parse_nonnegative_int(milliseconds_raw)
+                int_cache[milliseconds_raw] = milliseconds
+            if plays is None or skips is None or milliseconds is None:
+                invalid_counter_excluded += 1
+                continue
+            track_id = clean_get(track_raw, missing)
+            if track_id is missing:
+                track_id = clean_display(track_raw)
+                clean_cache[track_raw] = track_id
+            day_iso, month = day_info
+            append_row(
+                IncludedRow(
+                    day_iso,
+                    month,
+                    track_id,
+                    description,
+                    plays,
+                    skips,
+                    milliseconds,
+                )
+            )
+        stats["rowsScanned"] = rows_scanned
+        stats["audioRows"] = audio_rows
+        stats["nonAudioRowsExcluded"] = non_audio_excluded
+        stats["radioRowsExcluded"] = radio_excluded
+        stats["invalidDateRowsExcluded"] = invalid_date_excluded
+        stats["invalidCounterRowsExcluded"] = invalid_counter_excluded
+
     try:
-        handle = csv_path.open("r", encoding="utf-8-sig", newline="")
-    except OSError as exc:
-        raise SongExplorerError("Could not read Daily Tracks CSV") from exc
-    try:
-        with handle:
-            reader = csv.DictReader(handle)
-            fieldnames = reader.fieldnames or []
-            missing = [name for name in statistics_export.REQUIRED_COLUMNS if name not in fieldnames]
-            if missing:
-                raise SongExplorerError(
-                    "Daily Tracks CSV is missing required column(s): " + ", ".join(missing)
-                )
-            for raw in reader:
-                stats["rowsScanned"] += 1
-                if library.clean_display(raw.get("Media type")).upper() != "AUDIO":
-                    stats["nonAudioRowsExcluded"] += 1
-                    continue
-                stats["audioRows"] += 1
-                description = library.clean_display(raw.get("Track Description"))
-                if description in statistics_export.EXPLICIT_APPLE_RADIO_STATIONS:
-                    stats["radioRowsExcluded"] += 1
-                    continue
-                day = statistics_export.parse_day(raw.get("Date Played"))
-                plays = statistics_export.parse_nonnegative_int(raw.get("Play Count"))
-                skips = statistics_export.parse_nonnegative_int(raw.get("Skip Count"))
-                milliseconds = statistics_export.parse_nonnegative_int(
-                    raw.get("Play Duration Milliseconds")
-                )
-                if day is None:
-                    stats["invalidDateRowsExcluded"] += 1
-                    continue
-                if plays is None or skips is None or milliseconds is None:
-                    stats["invalidCounterRowsExcluded"] += 1
-                    continue
-                day_iso = day.isoformat()
-                rows.append(
-                    IncludedRow(
-                        day_iso=day_iso,
-                        month=day_iso[:7],
-                        track_id=library.clean_display(raw.get("Track Identifier")),
-                        description=description,
-                        plays=plays,
-                        skips=skips,
-                        milliseconds=milliseconds,
-                    )
-                )
+        if daily_rows is not None:
+            iterator = iter(daily_rows)
+            try:
+                first = next(iterator)
+            except StopIteration:
+                first = None
+                rows_iter: Iterable[Mapping[str, Any]] = ()
+            else:
+                rows_iter = _chain_first(first, iterator)
+                if isinstance(first, Mapping):
+                    message = _missing_columns_message(first.keys())
+                    if message is not None:
+                        raise SongExplorerError(message)
+            consume(_mapping_daily_cells(rows_iter))
+        elif daily_tracks_df is not None:
+            fieldnames, cells = _dataframe_daily_cells(daily_tracks_df)
+            message = _missing_columns_message(fieldnames)
+            if message is not None:
+                raise SongExplorerError(message)
+            consume(cells)
+        else:
+            try:
+                handle = csv_path.open("r", encoding="utf-8-sig", newline="")
+            except OSError as exc:
+                raise SongExplorerError("Could not read Daily Tracks CSV") from exc
+            with handle:
+                reader = csv.reader(handle)
+                try:
+                    header = next(reader)
+                except StopIteration:
+                    header = []
+                message = _missing_columns_message(header)
+                if message is not None:
+                    raise SongExplorerError(message)
+                column_index: dict[Any, int] = {}
+                for index, name in enumerate(header):
+                    column_index[name] = index
+                indices = [column_index[name] for name in _DAILY_CELL_FIELDS]
+                consume(_csv_daily_cells(reader, indices))
     except SongExplorerError:
         raise
     except UnicodeError as exc:
@@ -142,44 +349,91 @@ def _read_rows(
     return rows, dict(stats)
 
 
-def build_songs(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any], dict[str, int]]:
+def _chain_first(
+    first: Mapping[str, Any], rest: Iterable[Mapping[str, Any]]
+) -> Iterable[Mapping[str, Any]]:
+    yield first
+    yield from rest
+
+
+def build_songs(
+    input_path: str | os.PathLike[str],
+    *,
+    daily_tracks_df: Any | None = None,
+    daily_rows: Iterable[Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any], dict[str, int]]:
     """Build the compact v1 songs payload and aggregate-only coverage stats."""
-    rows, stats = _read_rows(input_path)
+    rows, stats = _read_rows(
+        input_path,
+        daily_tracks_df=daily_tracks_df,
+        daily_rows=daily_rows,
+    )
 
-    descriptions_by_id: dict[str, set[str]] = defaultdict(set)
-    for row in rows:
-        if row.track_id:
-            descriptions_by_id[row.track_id].add(row.description)
-    colliding_ids = {
-        track_id
-        for track_id, descriptions in descriptions_by_id.items()
-        if len(descriptions) > 1
-    }
+    # Each track id maps to one description in the final catalog because any id
+    # with conflicting descriptions is excluded.  Track the first description
+    # per id and fold the monthly counters in one pass; colliding ids are
+    # dropped afterwards.
+    first_description_by_id: dict[str, str] = {}
+    colliding_ids: set[str] = set()
+    grouped: dict[str, list[Any]] = {}
+    excluded_missing = 0
+    through = rows[0].day_iso
+    missing = _MISSING
 
-    # id -> description -> month -> counters
-    grouped: dict[str, dict[str, dict[str, dict[str, int]]]] = {}
     for row in rows:
-        if not row.track_id or not row.description:
-            stats["excludedMissingIdRows"] = stats.get("excludedMissingIdRows", 0) + 1
+        (
+            day_iso,
+            month,
+            track_id,
+            description,
+            plays,
+            skips,
+            milliseconds,
+        ) = row
+        if day_iso > through:
+            through = day_iso
+        if track_id:
+            previous = first_description_by_id.get(track_id, missing)
+            if previous is missing:
+                first_description_by_id[track_id] = description
+            elif previous != description:
+                colliding_ids.add(track_id)
+        if not track_id or not description:
+            excluded_missing += 1
             continue
-        if row.track_id in colliding_ids:
-            stats["excludedCollidingRows"] = stats.get("excludedCollidingRows", 0) + 1
+        entry = grouped.get(track_id)
+        if entry is None:
+            grouped[track_id] = [
+                description,
+                1,
+                {month: [plays, skips, milliseconds]},
+            ]
             continue
-        by_description = grouped.setdefault(row.track_id, {})
-        by_month = by_description.setdefault(row.description, {})
-        counter = by_month.get(row.month)
+        entry[1] += 1
+        by_month = entry[2]
+        counter = by_month.get(month)
         if counter is None:
-            counter = {"plays": 0, "skips": 0, "milliseconds": 0}
-            by_month[row.month] = counter
-        counter["plays"] += row.plays
-        counter["skips"] += row.skips
-        counter["milliseconds"] += row.milliseconds
+            by_month[month] = [plays, skips, milliseconds]
+        else:
+            counter[0] += plays
+            counter[1] += skips
+            counter[2] += milliseconds
+
+    excluded_colliding = 0
+    for track_id in colliding_ids:
+        entry = grouped.pop(track_id, None)
+        if entry is not None:
+            excluded_colliding += entry[1]
+    if excluded_missing:
+        stats["excludedMissingIdRows"] = excluded_missing
+    if excluded_colliding:
+        stats["excludedCollidingRows"] = excluded_colliding
 
     songs: list[dict[str, Any]] = []
     total_months = 0
-    for track_id, by_description in grouped.items():
-        description = next(iter(by_description))
-        by_month = by_description[description]
+    for track_id, entry in grouped.items():
+        description = entry[0]
+        by_month = entry[2]
         parsed = statistics_export.split_description(description)
         if parsed is None:
             artist = None
@@ -189,11 +443,11 @@ def build_songs(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any], dic
         months = [
             {
                 "month": month,
-                "plays": by_month[month]["plays"],
-                "skips": by_month[month]["skips"],
-                "milliseconds": by_month[month]["milliseconds"],
+                "plays": counter[0],
+                "skips": counter[1],
+                "milliseconds": counter[2],
             }
-            for month in sorted(by_month)
+            for month, counter in sorted(by_month.items())
         ]
         total_months += len(months)
         songs.append(
@@ -207,7 +461,6 @@ def build_songs(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any], dic
             song["id"],
         )
     )
-    through = max(row.day_iso for row in rows)
     payload = {"schemaVersion": SCHEMA_VERSION, "through": through, "songs": songs}
     stats["songs"] = len(songs)
     stats["months"] = total_months
@@ -222,8 +475,14 @@ def export_songs(
     output_path: str | os.PathLike[str] = DEFAULT_OUTPUT,
     *,
     staged_database: Path | None = None,
+    daily_tracks_df: Any | None = None,
+    daily_rows: Iterable[Mapping[str, Any]] | None = None,
 ) -> tuple[Path, dict[str, int]]:
-    payload, stats = build_songs(input_path)
+    payload, stats = build_songs(
+        input_path,
+        daily_tracks_df=daily_tracks_df,
+        daily_rows=daily_rows,
+    )
     if staged_database is not None:
         _stage_songs(staged_database, payload)
     destination = statistics_export.write_json_atomic(output_path, payload)
