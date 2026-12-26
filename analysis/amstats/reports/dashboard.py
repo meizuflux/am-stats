@@ -245,6 +245,7 @@ def split_artist_title(description: str | None) -> tuple[str, str] | None:
 
 
 _DAILY_SELECTED_COLUMNS = ("Track Description", "Date Played")
+_MISSING = object()
 
 
 def _load_daily_tracks_polars(path: Path) -> tuple[list[str], Any] | None:
@@ -294,13 +295,16 @@ def _load_daily_tracks_polars(path: Path) -> tuple[list[str], Any] | None:
 
 def load_daily_tracks_index(
     csv_path: str | os.PathLike[str] | None,
+    *,
+    frame: Any | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build a conservative (UTC date, normalized title) -> artist index.
 
     Track Description is parsed only when ' - ' occurs exactly once and both
     sides are non-empty. Keys whose rows disagree on normalized artist are
     retained as collisions and never resolved. A missing or unreadable file
-    yields an unavailable empty index rather than an error.
+    yields an unavailable empty index rather than an error. An already-loaded
+    Polars frame with the selected columns can be passed as ``frame``.
     """
     stats: dict[str, Any] = {
         "available": False,
@@ -320,19 +324,30 @@ def load_daily_tracks_index(
             stats,
         )
 
-    if csv_path is None:
-        stats["unavailableReason"] = "missing_file"
-        return empty_index()
-    path = Path(csv_path)
-    if not path.is_file():
-        stats["unavailableReason"] = "missing_file"
-        return empty_index()
+    if frame is None:
+        if csv_path is None:
+            stats["unavailableReason"] = "missing_file"
+            return empty_index()
+        path = Path(csv_path)
+        if not path.is_file():
+            stats["unavailableReason"] = "missing_file"
+            return empty_index()
+    else:
+        path = Path(csv_path) if csv_path is not None else Path("")
 
     artists_by_key: dict[tuple[str, str], dict[str, Counter[str]]] = {}
     clean_display = library.clean_display
     normalize_text = library.normalize_text
     handle = None
-    polars_source = _load_daily_tracks_polars(path)
+    if frame is not None:
+        columns = list(getattr(frame, "columns", ()))
+        needed = [name for name in _DAILY_SELECTED_COLUMNS if name in columns]
+        if len(needed) != len(_DAILY_SELECTED_COLUMNS):
+            stats["unavailableReason"] = "missing_columns"
+            return empty_index()
+        polars_source = (needed, frame.select(needed))
+    else:
+        polars_source = _load_daily_tracks_polars(path)
     try:
         if polars_source is not None:
             needed, frame = polars_source
@@ -357,41 +372,69 @@ def load_daily_tracks_index(
                 return empty_index()
             stats["available"] = True
             row_source = reader
+        rows_scanned = 0
+        parsed_rows = 0
+        skipped_rows = 0
+        unsplit_descriptions = 0
+        invalid_dates = 0
+        missing_artist_or_title = 0
+        desc_cache: dict[Any, Any] = {}
+        date_cache: dict[Any, str | None] = {}
         for row in row_source:
-            stats["rowsScanned"] += 1
+            rows_scanned += 1
             row_len = len(row)
-            description = clean_display(
+            raw_description = (
                 row[i_description] if i_description < row_len else None
             )
-            if not description:
-                stats["skippedRows"] += 1
-                stats["missingArtistOrTitle"] += 1
+            parsed_description = desc_cache.get(raw_description, _MISSING)
+            if parsed_description is _MISSING:
+                description = clean_display(raw_description)
+                if not description:
+                    parsed_description = (1, None)
+                elif description.count(" - ") != 1:
+                    parsed_description = (2, None)
+                else:
+                    artist_display, title_display = description.split(" - ", 1)
+                    artist_display = artist_display.strip()
+                    title_display = title_display.strip()
+                    if not artist_display or not title_display:
+                        parsed_description = (2, None)
+                    else:
+                        artist_key = normalize_text(artist_display)
+                        title_key = normalize_text(title_display)
+                        if not artist_key or not title_key:
+                            parsed_description = (1, None)
+                        else:
+                            parsed_description = (
+                                0,
+                                (
+                                    artist_display,
+                                    title_display,
+                                    artist_key,
+                                    title_key,
+                                ),
+                            )
+                desc_cache[raw_description] = parsed_description
+            code, info = parsed_description
+            if code == 1:
+                skipped_rows += 1
+                missing_artist_or_title += 1
                 continue
-            if description.count(" - ") != 1:
-                stats["skippedRows"] += 1
-                stats["unsplitDescriptions"] += 1
+            if code == 2:
+                skipped_rows += 1
+                unsplit_descriptions += 1
                 continue
-            artist_display, title_display = description.split(" - ", 1)
-            artist_display = artist_display.strip()
-            title_display = title_display.strip()
-            if not artist_display or not title_display:
-                stats["skippedRows"] += 1
-                stats["unsplitDescriptions"] += 1
-                continue
-            date_iso = parse_daily_date(
-                row[i_date] if i_date < row_len else None
-            )
+            raw_date = row[i_date] if i_date < row_len else None
+            date_iso = date_cache.get(raw_date, _MISSING)
+            if date_iso is _MISSING:
+                date_iso = parse_daily_date(raw_date)
+                date_cache[raw_date] = date_iso
             if date_iso is None:
-                stats["skippedRows"] += 1
-                stats["invalidDates"] += 1
+                skipped_rows += 1
+                invalid_dates += 1
                 continue
-            artist_key = normalize_text(artist_display)
-            title_key = normalize_text(title_display)
-            if not artist_key or not title_key:
-                stats["skippedRows"] += 1
-                stats["missingArtistOrTitle"] += 1
-                continue
-            stats["parsedRows"] += 1
+            parsed_rows += 1
+            artist_display, _title_display, artist_key, title_key = info
             key = (date_iso, title_key)
             artist_map = artists_by_key.get(key)
             if artist_map is None:
@@ -402,6 +445,12 @@ def load_daily_tracks_index(
                 display_counts = Counter()
                 artist_map[artist_key] = display_counts
             display_counts[artist_display] += 1
+        stats["rowsScanned"] = rows_scanned
+        stats["parsedRows"] = parsed_rows
+        stats["skippedRows"] = skipped_rows
+        stats["unsplitDescriptions"] = unsplit_descriptions
+        stats["invalidDates"] = invalid_dates
+        stats["missingArtistOrTitle"] = missing_artist_or_title
     except (OSError, UnicodeError, csv.Error):
         stats["available"] = False
         stats["unavailableReason"] = "unreadable"
@@ -637,6 +686,17 @@ def _parse_event_start(
     if abs(offset) > MAX_ABS_OFFSET_SECONDS:
         return None, None, "out_of_range_offset"
 
+    if (
+        len(timestamp_text) >= 20
+        and timestamp_text.endswith(("Z", "z"))
+        and timestamp_text[10] in ("T", "t", " ")
+    ):
+        try:
+            fast_utc = dt.datetime.fromisoformat(timestamp_text[:-1])
+        except ValueError:
+            fast_utc = None
+        if fast_utc is not None and fast_utc.tzinfo is None:
+            return fast_utc + _offset_timedelta(offset), fast_utc, "ok"
     normalized_timestamp = (
         timestamp_text[:-1] + "+00:00"
         if timestamp_text.endswith(("Z", "z"))
@@ -860,6 +920,40 @@ def _load_activity_rows_polars(
     return needed, frame
 
 
+def _is_dataframe_like(rows: Any) -> bool:
+    return (
+        not isinstance(rows, (Mapping, list, tuple))
+        and hasattr(rows, "columns")
+        and hasattr(rows, "iter_rows")
+    )
+
+
+def _csv_data_row_count(path: Path) -> int | None:
+    """Estimate the data row count from the file size/newline count."""
+    try:
+        newlines = 0
+        with open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(1 << 20)
+                if not chunk:
+                    break
+                newlines += chunk.count(b"\n")
+        return max(0, newlines - 1)
+    except OSError:
+        return None
+
+
+def _notify_progress(
+    callback: Callable[..., None] | None, value: int, total: int | None
+) -> None:
+    if callback is None:
+        return
+    try:
+        callback(value, total)
+    except TypeError:
+        callback(value)
+
+
 def _prepare_provided_activity_rows(rows: Any) -> tuple[list[str], Iterable[Any]]:
     """Normalize pre-parsed Play Activity rows into a header and row iterator."""
     if isinstance(rows, Mapping):
@@ -872,6 +966,8 @@ def _prepare_provided_activity_rows(rows: Any) -> tuple[list[str], Iterable[Any]
         if header_raw is None or data is None:
             raise DashboardError("Invalid pre-parsed Play Activity rows")
         return [str(name) for name in header_raw], iter(data)
+    if _is_dataframe_like(rows):
+        return [str(name) for name in rows.columns], rows.iter_rows()
     iterator = iter(rows)
     try:
         first = next(iterator)
@@ -925,7 +1021,7 @@ def stream_play_activity(
     days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None,
     event_callback: Callable[[dict[str, Any]], None] | None = None,
     playlist_titles: dict[str, str] | None = None,
-    progress_callback: Callable[[int], None] | None = None,
+    progress_callback: Callable[..., None] | None = None,
     activity_rows: Any | None = None,
 ) -> tuple[dict[tuple[str, str | None, str | None], int], dict[str, Any]]:
     """Stream the Play Activity CSV into grouped millisecond totals plus audits.
@@ -961,7 +1057,7 @@ def stream_play_activity(
 
     grouped: dict[tuple[str, str | None, str | None], int] = defaultdict(int)
     dates: set[str] = set()
-    date_stats: dict[str, Counter[str]] = defaultdict(Counter)
+    date_stats: dict[str, defaultdict[str, int]] = defaultdict(lambda: defaultdict(int))
 
     def add_stat(counter: Counter[str], prefix: str, milliseconds: int) -> None:
         counter[prefix + "_events"] += 1
@@ -1006,11 +1102,14 @@ def stream_play_activity(
 
     handle = None
     provided_rows = activity_rows is not None
+    dataframe_rows = provided_rows and _is_dataframe_like(activity_rows)
+    total_rows: int | None = None
     try:
         if not provided_rows:
             polars_source = _load_activity_rows_polars(csv_path)
             if polars_source is not None:
                 header, frame = polars_source
+                total_rows = int(frame.height)
                 row_source: Iterable[Any] = frame.iter_rows()
             else:
                 handle = open(csv_path, "r", encoding="utf-8-sig", newline="")
@@ -1022,11 +1121,21 @@ def stream_play_activity(
                         "Play Activity CSV is empty (no header row)"
                     ) from None
                 row_source = reader
+                if progress_callback is not None:
+                    total_rows = _csv_data_row_count(csv_path)
         else:
             header, raw_source = _prepare_provided_activity_rows(activity_rows)
             if not header:
                 raise DashboardError("Play Activity CSV is empty (no header row)")
             row_source = raw_source
+            if progress_callback is not None:
+                height = getattr(activity_rows, "height", None)
+                if isinstance(height, int) and not isinstance(height, bool):
+                    total_rows = height
+                elif isinstance(activity_rows, Mapping):
+                    rows_data = activity_rows.get("rows")
+                    if isinstance(rows_data, (list, tuple)):
+                        total_rows = len(rows_data)
 
         column_index = {name: idx for idx, name in enumerate(header)}
         missing_columns = [name for name in REQUIRED_COLUMNS if name not in column_index]
@@ -1060,15 +1169,52 @@ def stream_play_activity(
                 i_container_name,
             )
         )
-        if provided_rows:
+        if provided_rows and not dataframe_rows:
             row_source = _normalized_provided_rows(header, row_source)
 
-        for row_index, raw_row in enumerate(row_source):
+        skipped_non_play_end = 0
+        progress_total = total_rows
+        filtered_row_index = False
+        if dataframe_rows and "Event Type" in header:
+            pl_module = sys.modules.get("polars")
+            if pl_module is not None:
+                try:
+                    indexed_rows = activity_rows.with_row_index(
+                        "__amstats_row_index"
+                    )
+                    event_mask = (
+                        pl_module.col("Event Type")
+                        .fill_null("")
+                        .str.strip_chars()
+                        == "PLAY_END"
+                    )
+                    skipped_non_play_end = int((~event_mask).sum())
+                    row_source = indexed_rows.filter(event_mask).iter_rows()
+                    filtered_row_index = True
+                    if total_rows is not None:
+                        progress_total = total_rows - skipped_non_play_end
+                    else:
+                        progress_total = int(event_mask.sum())
+                except Exception:
+                    skipped_non_play_end = 0
+                    progress_total = total_rows
+                    filtered_row_index = False
+        rows_scanned = skipped_non_play_end
+        other_rows += skipped_non_play_end
+        progress_rows = 0
+
+        for enumerated_index, raw_row in enumerate(row_source):
+            row_index = (
+                raw_row[-1] if filtered_row_index else enumerated_index
+            )
             rows_scanned += 1
-            if progress_callback is not None and rows_scanned % 2000 == 0:
-                progress_callback(rows_scanned)
+            progress_rows += 1
+            if progress_callback is not None and progress_rows % 2000 == 0:
+                _notify_progress(progress_callback, progress_rows, progress_total)
             if provided_rows:
                 row = raw_row
+                if not dataframe_rows and len(row) < width:
+                    row = list(row) + [""] * (width - len(row))
             else:
                 row = raw_row
                 if len(row) < width:
@@ -1566,16 +1712,18 @@ def analyze_export(
     itunes_cache: str | os.PathLike[str] | None = None,
     days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None,
     event_callback: Callable[[dict[str, Any]], None] | None = None,
-    progress_callback: Callable[[int], None] | None = None,
+    progress_callback: Callable[..., None] | None = None,
     tracks: list[Any] | None = None,
     activity_rows: Any | None = None,
     file_hashes: Any | None = None,
+    daily_tracks_df: Any | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read a local export and return (handoff_payload, aggregate_report).
 
-    Optional pre-parsed ``tracks`` (Library Tracks JSON list) and
-    ``activity_rows`` (Play Activity rows) avoid re-reading those files.
-    ``file_hashes`` is accepted for shared-pipeline callers.
+    Optional pre-parsed ``tracks`` (Library Tracks JSON list),
+    ``activity_rows`` (Play Activity rows or dataframe), and
+    ``daily_tracks_df`` avoid re-reading those files. ``file_hashes`` is
+    accepted for shared-pipeline callers.
     """
     if baseline:
         enrich = False
@@ -1595,7 +1743,8 @@ def analyze_export(
     index = library.build_track_index(tracks)
 
     daily_index, _daily_stats = load_daily_tracks_index(
-        activity_dir / library.DAILY_TRACKS_CSV
+        activity_dir / library.DAILY_TRACKS_CSV,
+        frame=daily_tracks_df,
     )
     csv_path = activity_dir / library.PLAY_ACTIVITY_CSV
     if not csv_path.is_file():
@@ -1768,7 +1917,7 @@ def build_days_payload(
 
 def write_json_atomic(path: str | os.PathLike[str], payload: dict[str, Any]) -> Path:
     """Write private UTF-8 JSON via a same-directory temp file + replace."""
-    return write_json_outputs_atomic([(path, payload)])[0]
+    return private_io.write_json_atomic(path, payload)
 
 
 def write_json_outputs_atomic(
@@ -1781,7 +1930,16 @@ def write_json_outputs_atomic(
     replaced only after all temps are ready.
     """
     encoded = [
-        (path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        (
+            path,
+            json.dumps(
+                payload,
+                ensure_ascii=True,
+                separators=(",", ":"),
+                check_circular=False,
+            )
+            + "\n",
+        )
         for path, payload in outputs
     ]
     return private_io.write_outputs_atomic(encoded)

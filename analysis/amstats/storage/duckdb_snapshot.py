@@ -91,13 +91,14 @@ def _insert_rows(
     rows: Iterable[tuple[Any, ...]],
     *,
     chunk_size: int | None = None,
+    transactional: bool = True,
 ) -> None:
     """Insert row batches in one atomic transaction.
 
     Delegates the tiny-batch literal fallback and the larger columnar Arrow
     insertion to ``duckdb_bulk.insert_rows`` while keeping snapshot writes
     atomic and peeking the first row so an empty stream emits no transaction
-    statements.
+    statements. ``transactional=False`` joins the caller's open transaction.
     """
     if chunk_size is None:
         chunk_size = INSERT_CHUNK_SIZE
@@ -105,6 +106,14 @@ def _insert_rows(
     try:
         first = next(iterator)
     except StopIteration:
+        return
+    if not transactional:
+        duckdb_bulk.insert_rows(
+            connection,
+            table,
+            chain((first,), iterator),
+            chunk_size=chunk_size,
+        )
         return
     started = False
     try:
@@ -204,6 +213,7 @@ def load_daily_tracks_records(
     csv_path: str | os.PathLike[str] | None,
     *,
     batch_size: int = POLARS_BATCH_SIZE,
+    daily_tracks_df: Any | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     """Normalize Daily Tracks rows and group them with Polars by stable keys.
 
@@ -211,6 +221,7 @@ def load_daily_tracks_records(
     date/counter validation, splitting, grouping and ambiguity exclusion are
     vectorized with Polars expressions.  Malformed or unusual CSV shapes fall
     back to the stdlib ``csv.DictReader`` parser for exact failsafe parity.
+    An already-loaded Polars ``daily_tracks_df`` skips re-reading the CSV.
     """
     from amstats.reports import dashboard as dashboard_report
 
@@ -234,28 +245,45 @@ def load_daily_tracks_records(
     ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
         return _daily_unavailable(reason)
 
-    if not csv_path:
+    if not csv_path and daily_tracks_df is None:
         return unavailable("missing_file")
-    path = Path(csv_path)
-    if not path.is_file():
+    path = Path(csv_path) if csv_path else Path("")
+    if daily_tracks_df is None and not path.is_file():
         return unavailable("missing_file")
-    try:
-        with path.open("r", encoding="utf-8-sig", newline="") as handle:
-            fieldnames = next(csv.reader(handle), [])
-    except (UnicodeError, OSError, csv.Error):
-        return unavailable("unreadable")
-    if not fieldnames:
-        return unavailable("empty_file")
-    if any(name not in fieldnames for name in _DAILY_REQUIRED_COLUMNS):
-        return unavailable("missing_columns")
-    # Duplicate headers are interpreted last-value-wins by csv.DictReader;
-    # let the failsafe parser handle that rare shape exactly.
-    if len(set(fieldnames)) != len(fieldnames):
-        return _load_daily_tracks_records_python(csv_path, batch_size=batch_size)
+    if daily_tracks_df is not None:
+        frame_columns = [str(name) for name in getattr(daily_tracks_df, "columns", ())]
+        if not frame_columns:
+            return unavailable("empty_file")
+        if any(name not in frame_columns for name in _DAILY_REQUIRED_COLUMNS):
+            return unavailable("missing_columns")
+        if len(set(frame_columns)) != len(frame_columns):
+            if csv_path and path.is_file():
+                return _load_daily_tracks_records_python(csv_path, batch_size=batch_size)
+            return unavailable("missing_columns")
+        fieldnames = frame_columns
+    else:
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as handle:
+                fieldnames = next(csv.reader(handle), [])
+        except (UnicodeError, OSError, csv.Error):
+            return unavailable("unreadable")
+        if not fieldnames:
+            return unavailable("empty_file")
+        if any(name not in fieldnames for name in _DAILY_REQUIRED_COLUMNS):
+            return unavailable("missing_columns")
+        # Duplicate headers are interpreted last-value-wins by csv.DictReader;
+        # let the failsafe parser handle that rare shape exactly.
+        if len(set(fieldnames)) != len(fieldnames):
+            return _load_daily_tracks_records_python(csv_path, batch_size=batch_size)
 
     try:
         return _load_daily_tracks_records_polars(
-            path, fieldnames, stats, coverage, dashboard_report
+            path,
+            fieldnames,
+            stats,
+            coverage,
+            dashboard_report,
+            daily_tracks_df=daily_tracks_df,
         )
     except (
         _DailyFallback,
@@ -266,7 +294,9 @@ def load_daily_tracks_records(
         OverflowError,
         ValueError,
     ):
-        return _load_daily_tracks_records_python(csv_path, batch_size=batch_size)
+        if csv_path and path.is_file():
+            return _load_daily_tracks_records_python(csv_path, batch_size=batch_size)
+        return unavailable("unreadable")
 
 
 def _load_daily_tracks_records_polars(
@@ -275,16 +305,21 @@ def _load_daily_tracks_records_polars(
     stats: dict[str, Any],
     coverage: dict[str, Any],
     dashboard_report: Any,
+    *,
+    daily_tracks_df: Any | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     present = [name for name in _DAILY_USED_COLUMNS if name in fieldnames]
-    frame = pl.read_csv(
-        path,
-        columns=present,
-        schema_overrides={name: pl.String for name in present},
-        encoding="utf8",
-        empty_string_is_null=False,
-        truncate_ragged_lines=True,
-    )
+    if daily_tracks_df is not None:
+        frame = daily_tracks_df.select(present)
+    else:
+        frame = pl.read_csv(
+            path,
+            columns=present,
+            schema_overrides={name: pl.String for name in present},
+            encoding="utf8",
+            empty_string_is_null=False,
+            truncate_ragged_lines=True,
+        )
     for missing in _DAILY_USED_COLUMNS:
         if missing not in frame.columns:
             frame = frame.with_columns(pl.lit("").alias(missing))
@@ -295,7 +330,7 @@ def _load_daily_tracks_records_polars(
         if longest is not None and longest > field_limit:
             raise _DailyFallback("field larger than csv limit")
 
-    blank_lines = _count_blank_lines(path)
+    blank_lines = _count_blank_lines(path) if str(path) not in ("", ".") else 0
     stats["rowsScanned"] = frame.height - blank_lines
 
     media = _clean_text_expr(pl.col("Media type")).str.to_uppercase()
@@ -332,12 +367,21 @@ def _load_daily_tracks_records_polars(
         & (pl.col("_title") != "")
         & (pl.col("_track_id") != "")
     )
+    def _unique_normalize(column: str) -> dict[str, str]:
+        values = prevalid.get_column(column).unique().to_list()
+        return {
+            ("" if value is None else str(value)): library.normalize_text(value)
+            for value in values
+        }
+
+    title_map = _unique_normalize("_title")
+    artist_map = _unique_normalize("_artist")
     keyed = prevalid.with_columns(
         pl.col("_title")
-        .map_elements(library.normalize_text, return_dtype=pl.String)
+        .replace_strict(title_map, default="", return_dtype=pl.String)
         .alias("_title_key"),
         pl.col("_artist")
-        .map_elements(library.normalize_text, return_dtype=pl.String)
+        .replace_strict(artist_map, default="", return_dtype=pl.String)
         .alias("_artist_key"),
     )
     valid = keyed.filter((pl.col("_title_key") != "") & (pl.col("_artist_key") != ""))
@@ -595,6 +639,7 @@ class SnapshotDatabase:
         self,
         destination: str | os.PathLike[str],
         defer_close: bool = False,
+        single_transaction: bool = False,
     ) -> None:
         self.destination = Path(destination)
         private_io.ensure_private_parent(self.destination)
@@ -630,13 +675,18 @@ class SnapshotDatabase:
             "skips BIGINT NOT NULL, "
             "source VARCHAR NOT NULL)"
         )
+        self._single_transaction = bool(single_transaction)
+        if self._single_transaction:
+            self._connection.execute("BEGIN")
         self._event_batch: list[tuple[Any, ...]] = []
+        self._pending_normalized: list[tuple[Any, ...]] = []
         self._daily_stats: dict[str, Any] | None = None
         self._daily_coverage: dict[str, Any] | None = None
         self._activity_start: str | None = None
         self._activity_end: str | None = None
         self._activity_total_ms = 0
         self._activity_events = 0
+        self._date_cache: dict[str, str] = {}
         self._defer_close = bool(defer_close)
         self._writes_finished = False
         self._metadata_written = False
@@ -652,20 +702,64 @@ class SnapshotDatabase:
             raise RuntimeError("Snapshot database connection is not available")
         return self._connection
 
+    @property
+    def normalized_buffer(self) -> list[tuple[Any, ...]]:
+        """Mutable raw-event buffer shared with the in-process reconciler."""
+        return self._pending_normalized
+
+    def _canonical_date(self, date_iso: Any) -> str:
+        if not isinstance(date_iso, str) or len(date_iso) != 10:
+            raise ValueError("Normalized event is missing a local ISO date")
+        cached = self._date_cache.get(date_iso)
+        if cached is not None:
+            return cached
+        try:
+            parsed_day = dt.date.fromisoformat(date_iso)
+        except ValueError as exc:
+            raise ValueError("Normalized event has an invalid local date") from exc
+        canonical = parsed_day.isoformat()
+        self._date_cache[date_iso] = canonical
+        return canonical
+
+    def add_normalized_event(
+        self,
+        date_iso: Any,
+        hour: Any,
+        playlist_id: Any,
+        playlist_title: Any,
+        title: Any,
+        artist: Any,
+        genre: Any,
+        duration_ms: Any,
+    ) -> None:
+        """Buffer a positional event from the in-process reconciler."""
+        if self._closed:
+            raise RuntimeError("Snapshot database is already closed")
+        if self._writes_finished:
+            raise RuntimeError("Snapshot database writes are already finalized")
+        pending = self._pending_normalized
+        pending.append(
+            (
+                date_iso,
+                hour,
+                title,
+                artist,
+                genre,
+                duration_ms,
+                playlist_id,
+                playlist_title,
+            )
+        )
+        if len(pending) >= EVENT_BATCH_SIZE:
+            self._flush_events()
+
     def add_event(self, event: dict[str, Any]) -> None:
         """Buffer one normalized Play Activity event with final attribution."""
         if self._closed:
             raise RuntimeError("Snapshot database is already closed")
         if self._writes_finished:
             raise RuntimeError("Snapshot database writes are already finalized")
-        date_iso = event.get("date")
-        if not isinstance(date_iso, str) or len(date_iso) != 10:
-            raise ValueError("Normalized event is missing a local ISO date")
-        try:
-            parsed_day = dt.date.fromisoformat(date_iso)
-        except ValueError as exc:
-            raise ValueError("Normalized event has an invalid local date") from exc
-        date_iso = parsed_day.isoformat()
+        date_iso = self._canonical_date(event.get("date"))
         hour = event.get("local_hour")
         if isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour <= 23:
             raise ValueError("Normalized event is missing a local hour")
@@ -725,15 +819,150 @@ class SnapshotDatabase:
             )
             for record in records
         )
-        _insert_rows(self._connection, "daily_song_plays", rows)
+        _insert_rows(
+            self._connection,
+            "daily_song_plays",
+            rows,
+            transactional=not self._single_transaction,
+        )
         self._daily_stats = daily_stats
         self._daily_coverage = daily_coverage
 
+    def _flush_pending_normalized(self) -> None:
+        pending = self._pending_normalized
+        if not pending:
+            return
+        self._pending_normalized = []
+        connection = self._connection
+        assert connection is not None
+        date_cache = self._date_cache
+        (
+            raw_dates,
+            hours,
+            raw_titles,
+            raw_artists,
+            raw_genres,
+            durations,
+            raw_playlist_ids,
+            raw_playlist_titles,
+        ) = (list(col) for col in zip(*pending))
+        # Normalize unique dates once; validate each distinct date value.
+        date_map: dict[Any, str] = {}
+        for raw_date in set(raw_dates):
+            canonical = date_cache.get(raw_date)
+            if canonical is None:
+                if not isinstance(raw_date, str) or len(raw_date) != 10:
+                    raise ValueError("Normalized event is missing a local ISO date")
+                try:
+                    parsed_day = dt.date.fromisoformat(raw_date)
+                except ValueError as exc:
+                    raise ValueError(
+                        "Normalized event has an invalid local date"
+                    ) from exc
+                canonical = parsed_day.isoformat()
+                date_cache[raw_date] = canonical
+            date_map[raw_date] = canonical
+        if all(raw == canonical for raw, canonical in zip(raw_dates, raw_dates)):
+            dates = raw_dates
+            for raw in date_map:
+                if raw != date_map[raw]:
+                    dates = [date_map[raw] for raw in raw_dates]
+                    break
+        else:
+            dates = [date_map[raw] for raw in raw_dates]
+        if not all(type(hour) is int and 0 <= hour <= 23 for hour in hours):
+            raise ValueError("Normalized event is missing a local hour")
+        if not all(type(value) is int and value > 0 for value in durations):
+            raise ValueError(
+                "Normalized event must have positive integer duration"
+            )
+        titles = [
+            value if isinstance(value, str) and value else None
+            for value in raw_titles
+        ]
+        artists = [
+            value if isinstance(value, str) and value else None
+            for value in raw_artists
+        ]
+        genres = [
+            value if isinstance(value, str) and value else None
+            for value in raw_genres
+        ]
+        playlist_ids = [
+            value if isinstance(value, str) else None
+            for value in raw_playlist_ids
+        ]
+        playlist_titles = [
+            value if isinstance(value, str) and value else None
+            for value in raw_playlist_titles
+        ]
+        title_map = {
+            value: (library.normalize_text(value) or None)
+            for value in set(titles)
+            if value is not None
+        }
+        artist_map = {
+            value: (library.normalize_text(value) or None)
+            for value in set(artists)
+            if value is not None
+        }
+        frame = pl.DataFrame(
+            {
+                "local_date": pl.Series(dates, dtype=pl.String),
+                "local_hour": pl.Series(hours, dtype=pl.Int64),
+                "artist_key": pl.Series(
+                    [artist_map.get(value) for value in artists],
+                    dtype=pl.String,
+                ),
+                "artist_name": pl.Series(artists, dtype=pl.String),
+                "song_key": pl.Series(
+                    [title_map.get(value) for value in titles],
+                    dtype=pl.String,
+                ),
+                "song_title": pl.Series(titles, dtype=pl.String),
+                "duration_ms": pl.Series(durations, dtype=pl.Int64),
+                "genre": pl.Series(genres, dtype=pl.String),
+                "playlist_id": pl.Series(playlist_ids, dtype=pl.String),
+                "playlist_title": pl.Series(playlist_titles, dtype=pl.String),
+            }
+        )
+        if self._single_transaction:
+            duckdb_bulk.insert_polars(connection, "activity_duration", frame)
+        else:
+            started = False
+            try:
+                connection.execute("BEGIN")
+                started = True
+                duckdb_bulk.insert_polars(connection, "activity_duration", frame)
+                connection.execute("COMMIT")
+            except BaseException:
+                if started:
+                    try:
+                        connection.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                raise
+        self._activity_events += len(dates)
+        self._activity_total_ms += sum(durations)
+        first_date = min(dates)
+        last_date = max(dates)
+        if self._activity_start is None or first_date < self._activity_start:
+            self._activity_start = first_date
+        if self._activity_end is None or last_date > self._activity_end:
+            self._activity_end = last_date
+
     def _flush_events(self) -> None:
+        if self._pending_normalized:
+            self._flush_pending_normalized()
         if not self._event_batch:
             return
         assert self._connection is not None
-        _insert_rows(self._connection, "activity_duration", self._event_batch)
+        _insert_rows(
+            self._connection,
+            "activity_duration",
+            self._event_batch,
+            transactional=not self._single_transaction,
+        )
         self._event_batch.clear()
 
     def _write_metadata(self) -> None:
@@ -761,7 +990,12 @@ class SnapshotDatabase:
             reason = stats.get("unavailableReason") or coverage.get("unavailableReason")
             if reason:
                 metadata["daily_tracks_unavailable_reason"] = str(reason)
-        _insert_rows(connection, "metadata", metadata.items())
+        _insert_rows(
+            connection,
+            "metadata",
+            metadata.items(),
+            transactional=not self._single_transaction,
+        )
         self._metadata_written = True
 
     def _finalize_writes(self) -> None:
@@ -793,6 +1027,8 @@ class SnapshotDatabase:
             if not self._writes_finished:
                 self._finalize_writes()
             connection = self.connection
+            if self._single_transaction:
+                connection.execute("COMMIT")
             connection.execute("CHECKPOINT")
             connection.close()
             self._connection = None

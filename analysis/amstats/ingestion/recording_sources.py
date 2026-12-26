@@ -304,6 +304,12 @@ def _prepare_provided_activity_rows(
         if header_raw is None or data is None:
             raise RecordingSourcesError("Invalid pre-parsed Play Activity rows")
         return [str(name) for name in header_raw], iter(data)
+    if (
+        not isinstance(rows, (list, tuple))
+        and hasattr(rows, "columns")
+        and hasattr(rows, "iter_rows")
+    ):
+        return [str(name) for name in rows.columns], rows.iter_rows()
     iterator = iter(rows)
     try:
         first = next(iterator)
@@ -344,6 +350,13 @@ def _play_activity(
 ) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     provided = activity_rows is not None
+    dataframe_rows = (
+        provided
+        and not isinstance(activity_rows, Mapping)
+        and not isinstance(activity_rows, (list, tuple))
+        and hasattr(activity_rows, "columns")
+        and hasattr(activity_rows, "iter_rows")
+    )
     handle = None
     try:
         if activity_rows is None:
@@ -377,49 +390,118 @@ def _play_activity(
         i_title = index["Song Name"]
         i_album = index["Album Name"]
         i_duration = index["Media Duration In Milliseconds"]
-        if provided:
-            row_source = _normalized_activity_rows(header, row_source)
         candidate_cache: dict[tuple[str, str, str], dict[str, Any] | None] = {}
         seen: set[tuple[Any, ...]] = set()
-        for row_number, row in enumerate(row_source, start=2):
-            if not provided and len(row) != width:
-                raise RecordingSourcesError(
-                    f"Malformed Play Activity CSV row {reader.line_num}"
+
+        def consume_rows(rows: Iterable[Any]) -> None:
+            for row_number, row in enumerate(rows, start=2):
+                if not provided and len(row) != width:
+                    raise RecordingSourcesError(
+                        f"Malformed Play Activity CSV row {reader.line_num}"
+                    )
+                if i_event is not None and row[i_event].strip() != "PLAY_END":
+                    continue
+                if row[i_item].strip() != "ITUNES_STORE_CONTENT":
+                    continue
+                if row[i_media].strip() != "AUDIO":
+                    continue
+                title_raw = row[i_title]
+                album_raw = row[i_album]
+                duration_raw = row[i_duration]
+                cache_key = (title_raw, album_raw, duration_raw)
+                entry = candidate_cache.get(cache_key, _MISSING)
+                if entry is _MISSING:
+                    entry = _candidate(
+                        title=title_raw,
+                        artist=None,
+                        album=album_raw,
+                        genre=None,
+                        duration_ms=duration_raw,
+                        source=SOURCE_PLAY_ACTIVITY,
+                    )
+                    if entry is not None and not entry["duration_ms"]:
+                        entry = None
+                    candidate_cache[cache_key] = entry
+                if entry is None:
+                    continue
+                dedupe_key = (
+                    entry["title"],
+                    entry["album"],
+                    entry["duration_ms"],
                 )
-            if i_event is not None and row[i_event].strip() != "PLAY_END":
-                continue
-            if row[i_item].strip() != "ITUNES_STORE_CONTENT":
-                continue
-            if row[i_media].strip() != "AUDIO":
-                continue
-            title_raw = row[i_title]
-            album_raw = row[i_album]
-            duration_raw = row[i_duration]
-            cache_key = (title_raw, album_raw, duration_raw)
-            entry = candidate_cache.get(cache_key, _MISSING)
-            if entry is _MISSING:
-                entry = _candidate(
-                    title=title_raw,
-                    artist=None,
-                    album=album_raw,
-                    genre=None,
-                    duration_ms=duration_raw,
-                    source=SOURCE_PLAY_ACTIVITY,
-                )
-                if entry is not None and not entry["duration_ms"]:
-                    entry = None
-                candidate_cache[cache_key] = entry
-            if entry is None:
-                continue
-            dedupe_key = (
-                entry["title"],
-                entry["album"],
-                entry["duration_ms"],
-            )
-            if dedupe_key in seen:
-                continue
-            seen.add(dedupe_key)
-            candidates.append(entry)
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                candidates.append(entry)
+
+        if dataframe_rows:
+            pl = sys.modules.get("polars")
+            frame_columns = set(getattr(activity_rows, "columns", ()))
+            if (
+                pl is not None
+                and hasattr(activity_rows, "filter")
+                and "Event Type" in frame_columns
+            ):
+                try:
+                    frame = activity_rows
+                    title_col = "Song Name"
+                    album_col = "Album Name"
+                    duration_col = "Media Duration In Milliseconds"
+                    selected = frame.select(
+                        [
+                            "Event Type",
+                            "Item Type",
+                            "Media Type",
+                            title_col,
+                            album_col,
+                            duration_col,
+                        ]
+                    ).filter(
+                        (pl.col("Event Type").str.strip_chars() == "PLAY_END")
+                        & (
+                            pl.col("Item Type").str.strip_chars()
+                            == "ITUNES_STORE_CONTENT"
+                        )
+                        & (pl.col("Media Type").str.strip_chars() == "AUDIO")
+                    )
+                    for title_raw, album_raw, duration_raw in selected.select(
+                        [title_col, album_col, duration_col]
+                    ).unique(maintain_order=True).iter_rows():
+                        row = (title_raw, album_raw, duration_raw)
+                        cache_key = row
+                        entry = candidate_cache.get(cache_key, _MISSING)
+                        if entry is _MISSING:
+                            entry = _candidate(
+                                title=title_raw,
+                                artist=None,
+                                album=album_raw,
+                                genre=None,
+                                duration_ms=duration_raw,
+                                source=SOURCE_PLAY_ACTIVITY,
+                            )
+                            if entry is not None and not entry["duration_ms"]:
+                                entry = None
+                            candidate_cache[cache_key] = entry
+                        if entry is None:
+                            continue
+                        dedupe_key = (
+                            entry["title"],
+                            entry["album"],
+                            entry["duration_ms"],
+                        )
+                        if dedupe_key in seen:
+                            continue
+                        seen.add(dedupe_key)
+                        candidates.append(entry)
+                    return candidates
+                except Exception:
+                    pass
+            consume_rows(activity_rows.iter_rows())
+            return candidates
+
+        if provided:
+            row_source = _normalized_activity_rows(header, row_source)
+        consume_rows(row_source)
     except RecordingSourcesError:
         raise
     except (OSError, csv.Error, UnicodeDecodeError):
@@ -489,14 +571,38 @@ def _load_history_rows_polars(path: Path, description_column: str) -> Any | None
 
 
 def _history_candidates(
-    path: Path, description_column: str, source: str
+    path: Path,
+    description_column: str,
+    source: str,
+    *,
+    frame: Any | None = None,
 ) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
+    if frame is not None and description_column in getattr(frame, "columns", ()):
+        try:
+            values = frame.get_column(description_column).unique(maintain_order=True).to_list()
+        except Exception:
+            values = None
+        if values is not None:
+            for value in values:
+                parts = _split_history_description(value)
+                if parts is None:
+                    continue
+                artist, title = parts
+                key = (title, artist, source)
+                if key in seen:
+                    continue
+                seen.add(key)
+                entry = _candidate(title=title, artist=artist, source=source)
+                if entry is not None:
+                    candidates.append(entry)
+            return candidates
     polars_frame = _load_history_rows_polars(path, description_column)
     if polars_frame is not None:
-        for row in polars_frame.iter_rows():
-            parts = _split_history_description(row[0])
+        values = polars_frame.get_column(description_column).to_list()
+        for value in values:
+            parts = _split_history_description(value)
             if parts is None:
                 continue
             artist, title = parts
@@ -567,12 +673,13 @@ def load_candidates(
     tracks: list[Any] | None = None,
     activity_rows: Any = None,
     file_hashes: Any = None,
+    daily_tracks_df: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Extract candidates from an extracted Apple export root (read-only).
 
-    Optional pre-parsed ``tracks`` (Library Tracks JSON list) and
-    ``activity_rows`` (Play Activity rows as dicts, header+rows, or a
-    ``{"header", "rows"}`` mapping) skip re-reading those source files.
+    Optional pre-parsed ``tracks`` (Library Tracks JSON list),
+    ``activity_rows`` (Play Activity rows or dataframe), and
+    ``daily_tracks_df`` skip re-reading those source files.
     ``file_hashes`` is accepted for shared-pipeline callers and does not alter
     extracted facts.
     """
@@ -618,8 +725,15 @@ def load_candidates(
     ):
         history_path = _find_optional_single(root_path, filename)
         if history_path is not None:
+            history_frame = (
+                daily_tracks_df
+                if filename == DAILY_TRACKS_CSV and daily_tracks_df is not None
+                else None
+            )
             candidates.extend(
-                _history_candidates(history_path, column, source)
+                _history_candidates(
+                    history_path, column, source, frame=history_frame
+                )
             )
     return _dedupe(candidates)
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import sys
@@ -653,7 +654,8 @@ def store_cached(
             pass
         manifest_files: dict[str, dict[str, Any]] = {}
         names = sorted(set(outputs) | set(streamed))
-        for name in names:
+
+        def store_one(name: str) -> tuple[str, dict[str, Any]]:
             _validate_name(name)
             if name in streamed:
                 source = Path(streamed[name])
@@ -662,10 +664,9 @@ def store_cached(
                     if source.suffix.lower() in _RAW_STREAM_SUFFIXES
                     else "gzip"
                 )
-                manifest_files[name] = _store_streamed_entry(
+                return name, _store_streamed_entry(
                     source, entry / (name + ".gz"), encoding=encoding
                 )
-                continue
             data = bytes(outputs[name])
             compressed = gzip.compress(
                 data, compresslevel=_GZIP_COMPRESS_LEVEL, mtime=0
@@ -675,11 +676,20 @@ def store_cached(
                 compressed,
                 mode=0o600,
             )
-            manifest_files[name] = {
+            return name, {
                 "size": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
                 "encoding": "gzip",
             }
+
+        if len(names) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(names))) as pool:
+                for name, metadata in pool.map(store_one, names):
+                    manifest_files[name] = metadata
+        else:
+            for name in names:
+                key_name, metadata = store_one(name)
+                manifest_files[key_name] = metadata
         manifest = {
             "schemaVersion": CACHE_SCHEMA_VERSION,
             "component": component,

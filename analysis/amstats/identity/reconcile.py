@@ -23,9 +23,12 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import importlib
+import importlib.util
 import json
 import os
 import sys
+import types
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from pathlib import Path
@@ -35,8 +38,41 @@ from amstats.reports import dashboard  # noqa: E402
 from amstats.ingestion import library  # noqa: E402
 from amstats.ingestion import music_metadata  # noqa: E402
 from amstats.identity import reconcile_dashboard  # noqa: E402
-from amstats.storage import duckdb_snapshot  # noqa: E402
 from amstats.storage import export_cache  # noqa: E402
+
+SNAPSHOT_FILENAME = "listening.duckdb"
+
+
+def _duckdb_snapshot() -> Any:
+    """Import the DuckDB snapshot module lazily (keeps warm cache hits light)."""
+    from amstats.storage import duckdb_snapshot
+
+    return duckdb_snapshot
+
+
+def _module_identity(name: str) -> Any:
+    """Return a lightweight code-fingerprint stand-in without importing heavy modules."""
+    module = sys.modules.get(name)
+    if module is not None:
+        return module
+    try:
+        spec = importlib.util.find_spec(name)
+    except (ImportError, ValueError):
+        spec = None
+    if spec is None or not spec.origin:
+        return types.SimpleNamespace(__name__=name, __file__="")
+    return types.SimpleNamespace(__name__=name, __file__=spec.origin)
+
+
+def _notify_progress(
+    callback: Callable[..., None] | None, value: int, total: int | None = None
+) -> None:
+    if callback is None:
+        return
+    try:
+        callback(value, total)
+    except TypeError:
+        callback(value)
 
 DEFAULT_INPUT = "temp"
 DEFAULT_OUTPUT = "analysis/local/reconciliation.json"
@@ -83,10 +119,9 @@ def load_candidates(
     tracks: list[Any] | None = None,
     activity_rows: Any | None = None,
     file_hashes: Any | None = None,
+    daily_tracks_df: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Load recording-source candidates via recording_sources.load_candidates."""
-    import importlib
-
     try:
         recording_sources = importlib.import_module("amstats.ingestion.recording_sources")
     except ImportError:
@@ -100,6 +135,8 @@ def load_candidates(
         kwargs["activity_rows"] = activity_rows
     if file_hashes is not None:
         kwargs["file_hashes"] = file_hashes
+    if daily_tracks_df is not None:
+        kwargs["daily_tracks_df"] = daily_tracks_df
     try:
         if kwargs:
             candidates = recording_sources.load_candidates(Path(root), **kwargs)
@@ -505,14 +542,23 @@ class Reconciler:
         self.resolver = resolver
         self.oct28_date = oct28_date
         self.rows: dict[str, dict[str, Any]] = {}
-        self.date_stats: dict[str, Counter[str]] = defaultdict(Counter)
-        self.date_item_stats: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+        self.date_stats: dict[str, defaultdict[str, int]] = defaultdict(
+            lambda: defaultdict(int)
+        )
+        self.date_item_stats: dict[
+            tuple[str, str], defaultdict[str, int]
+        ] = defaultdict(lambda: defaultdict(int))
+        self._query_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
         # Effective (date, artist, genre) totals for the opt-in reconciled
         # dashboard handoff. Observed rows keep dashboard final attribution;
         # only confirmed/probable fills update the missing fields.
         self.grouped: dict[tuple[str, str | None, str | None], int] = defaultdict(int)
         # Optional normalized event sink used by the additive DuckDB snapshot.
         self.on_normalized_event: Callable[[dict[str, Any]], None] | None = None
+        # Positional fast path used by the in-process SnapshotDatabase sink.
+        self.on_normalized_fields: Callable[..., None] | None = None
+        # Direct batch buffer used by the in-process SnapshotDatabase.
+        self.normalized_buffer: list[tuple[Any, ...]] | None = None
 
     def _emit_normalized(
         self,
@@ -523,6 +569,19 @@ class Reconciler:
         duration_ms: int,
         event: dict[str, Any],
     ) -> None:
+        fields_sink = self.on_normalized_fields
+        if fields_sink is not None:
+            fields_sink(
+                date_iso,
+                event.get("local_hour"),
+                event.get("playlist_id"),
+                event.get("playlist_title"),
+                title,
+                artist,
+                genre,
+                duration_ms,
+            )
+            return
         sink = self.on_normalized_event
         if sink is not None:
             sink(
@@ -539,10 +598,14 @@ class Reconciler:
             )
 
     def resolve_query(self, query: dict[str, Any]) -> dict[str, Any]:
+        cache_key = tuple(query.get(name) for name in QUERY_KEYS)
+        cached = self._query_cache.get(cache_key)
+        if cached is not None:
+            return cached
         try:
             raw = self.resolver.resolve(query)
         except Exception:
-            return {
+            result = {
                 "status": "unresolved",
                 "artist": None,
                 "genre": None,
@@ -550,7 +613,10 @@ class Reconciler:
                 "reason": "resolver_error",
                 "evidence": [],
             }
-        return normalize_resolution(raw)
+        else:
+            result = normalize_resolution(raw)
+        self._query_cache[cache_key] = result
+        return result
 
     def on_event(self, event: dict[str, Any]) -> None:
         date_iso = event.get("date")
@@ -563,32 +629,89 @@ class Reconciler:
             return
 
         event_get = event.get
-        artist = _clean_optional(event_get("artist"))
-        genre = _clean_optional(event_get("genre"))
+        clean_display = library.clean_display
+        raw_artist = event_get("artist")
+        if isinstance(raw_artist, str):
+            artist = clean_display(raw_artist) or None
+        else:
+            artist = None
+        raw_genre = event_get("genre")
+        if isinstance(raw_genre, str):
+            genre = clean_display(raw_genre) or None
+        else:
+            genre = None
         item_type = event_get("item_type")
         item_type_label = (
             item_type if isinstance(item_type, str) and item_type else "missing"
         )
 
-        stats = self.date_stats[date_iso]
+        date_stats = self.date_stats
+        stats = date_stats[date_iso]
+        item_stats = self.date_item_stats[(date_iso, item_type_label)]
+        artist_prov = event_get("artist_provenance")
+        if (
+            not isinstance(artist_prov, str)
+            or artist_prov not in _OBSERVED_PROVENANCE_SET
+        ):
+            artist_prov = "unresolved" if artist is None else "library_exact"
+        genre_prov = event_get("genre_provenance")
+        if (
+            not isinstance(genre_prov, str)
+            or genre_prov not in _OBSERVED_PROVENANCE_SET
+        ):
+            genre_prov = "unresolved" if genre is None else "library_exact"
+        events_key, ms_key = _PROV_ARTIST_KEYS[artist_prov]
+        genre_events_key, genre_ms_key = _PROV_GENRE_KEYS[genre_prov]
         stats["total_events"] += 1
         stats["total_ms"] += duration_ms
-        item_stats = self.date_item_stats[(date_iso, item_type_label)]
+        stats[events_key] += 1
+        stats[ms_key] += duration_ms
+        stats[genre_events_key] += 1
+        stats[genre_ms_key] += duration_ms
         item_stats["total_events"] += 1
         item_stats["total_ms"] += duration_ms
 
-        artist_prov = event_get("artist_provenance")
-        if not isinstance(artist_prov, str) or artist_prov not in _OBSERVED_PROVENANCE_SET:
-            artist_prov = "unresolved" if artist is None else "library_exact"
-        genre_prov = event_get("genre_provenance")
-        if not isinstance(genre_prov, str) or genre_prov not in _OBSERVED_PROVENANCE_SET:
-            genre_prov = "unresolved" if genre is None else "library_exact"
-        events_key, ms_key = _PROV_ARTIST_KEYS[artist_prov]
-        stats[events_key] += 1
-        stats[ms_key] += duration_ms
-        events_key, ms_key = _PROV_GENRE_KEYS[genre_prov]
-        stats[events_key] += 1
-        stats[ms_key] += duration_ms
+        fields_sink = self.on_normalized_fields
+        dict_sink = self.on_normalized_event
+        buffer = self.normalized_buffer
+        if artist is not None and genre is not None:
+            self.grouped[(date_iso, artist, genre)] += duration_ms
+            if buffer is not None or fields_sink is not None or dict_sink is not None:
+                title = _clean_optional(event_get("title"))
+                if buffer is not None:
+                    buffer.append(
+                        (
+                            date_iso,
+                            event_get("local_hour"),
+                            title,
+                            artist,
+                            genre,
+                            duration_ms,
+                            event_get("playlist_id"),
+                            event_get("playlist_title"),
+                        )
+                    )
+                elif fields_sink is not None:
+                    fields_sink(
+                        date_iso,
+                        event_get("local_hour"),
+                        event_get("playlist_id"),
+                        event_get("playlist_title"),
+                        title,
+                        artist,
+                        genre,
+                        duration_ms,
+                    )
+                else:
+                    self._emit_normalized(
+                        date_iso,
+                        title,
+                        artist,
+                        genre,
+                        duration_ms,
+                        event,
+                    )
+            return
 
         if artist is None:
             stats["unknownArtist_events"] += 1
@@ -600,30 +723,41 @@ class Reconciler:
             stats["unknownGenre_ms"] += duration_ms
             item_stats["unknownGenre_events"] += 1
             item_stats["unknownGenre_ms"] += duration_ms
-        if artist is None or genre is None:
-            stats["missingMetadata_events"] += 1
-            stats["missingMetadata_ms"] += duration_ms
-            item_stats["missingMetadata_events"] += 1
-            item_stats["missingMetadata_ms"] += duration_ms
-        else:
-            self.grouped[(date_iso, artist, genre)] += duration_ms
-            if self.on_normalized_event is not None:
-                self._emit_normalized(
-                    date_iso,
-                    _clean_optional(event_get("title")),
-                    artist,
-                    genre,
-                    duration_ms,
-                    event,
-                )
-            return
+        stats["missingMetadata_events"] += 1
+        stats["missingMetadata_ms"] += duration_ms
+        item_stats["missingMetadata_events"] += 1
+        item_stats["missingMetadata_ms"] += duration_ms
 
         title = _clean_optional(event_get("title"))
         album = _clean_optional(event_get("album"))
         row = event_get("row")
         if isinstance(row, bool) or not isinstance(row, int):
             self.grouped[(date_iso, artist, genre)] += duration_ms
-            if self.on_normalized_event is not None:
+            if buffer is not None:
+                buffer.append(
+                    (
+                        date_iso,
+                        event_get("local_hour"),
+                        title,
+                        artist,
+                        genre,
+                        duration_ms,
+                        event_get("playlist_id"),
+                        event_get("playlist_title"),
+                    )
+                )
+            elif fields_sink is not None:
+                fields_sink(
+                    date_iso,
+                    event_get("local_hour"),
+                    event_get("playlist_id"),
+                    event_get("playlist_title"),
+                    title,
+                    artist,
+                    genre,
+                    duration_ms,
+                )
+            elif dict_sink is not None:
                 self._emit_normalized(
                     date_iso, title, artist, genre, duration_ms, event
                 )
@@ -634,7 +768,31 @@ class Reconciler:
         self.grouped[
             (date_iso, applied["effectiveArtist"], applied["effectiveGenre"])
         ] += duration_ms
-        if self.on_normalized_event is not None:
+        if buffer is not None:
+            buffer.append(
+                (
+                    date_iso,
+                    event_get("local_hour"),
+                    title,
+                    applied["effectiveArtist"],
+                    applied["effectiveGenre"],
+                    duration_ms,
+                    event_get("playlist_id"),
+                    event_get("playlist_title"),
+                )
+            )
+        elif fields_sink is not None:
+            fields_sink(
+                date_iso,
+                event_get("local_hour"),
+                event_get("playlist_id"),
+                event_get("playlist_title"),
+                title,
+                applied["effectiveArtist"],
+                applied["effectiveGenre"],
+                duration_ms,
+            )
+        elif dict_sink is not None:
             self._emit_normalized(
                 date_iso,
                 title,
@@ -1273,10 +1431,14 @@ def run_reconciliation(
     infer_missing_genre: bool = True,
     days_output_path: str | os.PathLike[str] | None = None,
     database_output_path: str | os.PathLike[str] | None = None,
-    progress_callback: Callable[[int], None] | None = None,
+    progress_callback: Callable[..., None] | None = None,
     tracks: list[Any] | None = None,
     activity_rows: Any | None = None,
     file_hashes: Any | None = None,
+    daily_tracks_df: Any | None = None,
+    shared_sources: Any | None = None,
+    keep_database_open: bool = False,
+    return_cached_document: bool = True,
 ) -> dict[str, Any]:
     if auto_supplements:
         music_library_path, itunes_cache = discover_supplemental_paths(
@@ -1294,7 +1456,7 @@ def run_reconciliation(
         database_destination = (
             Path(database_output_path)
             if database_output_path is not None
-            else Path(dashboard_output_path).with_name(duckdb_snapshot.SNAPSHOT_FILENAME)
+            else Path(dashboard_output_path).with_name(SNAPSHOT_FILENAME)
         )
     cache_version = 2
     cache_key: str | None = None
@@ -1318,20 +1480,21 @@ def run_reconciliation(
                 dashboard,
                 library,
                 music_metadata,
-                duckdb_snapshot,
+                _module_identity("amstats.storage.duckdb_snapshot"),
                 reconcile_dashboard,
+                _module_identity("amstats.import_pipeline"),
+                _module_identity("amstats.storage.duckdb_songs"),
+                _module_identity("amstats.storage.duckdb_library"),
+                _module_identity("amstats.storage.duckdb_library_details"),
+                _module_identity("amstats.storage.duckdb_bulk"),
+                _module_identity("amstats.storage.staged_reports"),
             ]
-            import importlib
-
             for module_name in (
                 "amstats.ingestion.recording_sources",
                 "amstats.identity.recording_identity",
                 "amstats.ingestion.itunes_metadata",
             ):
-                try:
-                    modules.append(importlib.import_module(module_name))
-                except Exception:
-                    pass
+                modules.append(_module_identity(module_name))
             cache_key = _compute_cache_key(
                 "reconcile",
                 cache_version,
@@ -1340,8 +1503,9 @@ def run_reconciliation(
                     "oct28_date": oct28_date,
                     "infer_missing_artist": bool(infer_missing_artist),
                     "infer_missing_genre": bool(infer_missing_genre),
-                    "music_library": None if music_library_path is None else str(music_library_path),
-                    "itunes_cache": None if itunes_cache is None else str(itunes_cache),
+                    "has_music_library": music_library_path is not None,
+                    "has_itunes_cache": itunes_cache is not None,
+                    "keep_database_open": bool(keep_database_open),
                 },
                 modules=modules,
                 file_hashes=file_hashes,
@@ -1363,7 +1527,11 @@ def run_reconciliation(
             )
             if cached is not None:
                 export_cache.write_atomic_bytes(output_path, cached["reconciliation"])
-                document_cached = json.loads(cached["reconciliation"].decode("utf-8"))
+                document_cached = (
+                    json.loads(cached["reconciliation"].decode("utf-8"))
+                    if return_cached_document
+                    else None
+                )
                 result_cached: dict[str, Any] = {
                     "document": document_cached,
                     "outputPath": Path(output_path),
@@ -1389,15 +1557,23 @@ def run_reconciliation(
                     export_cache.write_atomic_bytes(days_output_path, cached["days"])
                 if database_destination is not None:
                     result_cached["duckdbOutputPath"] = database_destination
-                if progress_callback is not None:
-                    progress_callback(0)
+                _notify_progress(progress_callback, 0, None)
                 return result_cached
     except export_cache.CacheError:
         cache_key = None
     except (ImportError, NameError):
         cache_key = None
     builder = None
+    daily_executor = None
+    daily_future = None
     try:
+        if shared_sources is not None:
+            if tracks is None:
+                tracks = shared_sources.tracks()
+            if activity_rows is None:
+                activity_rows = shared_sources.play_activity()
+            if daily_tracks_df is None:
+                daily_tracks_df = shared_sources.daily_tracks()
         candidate_kwargs: dict[str, Any] = {}
         if tracks is not None:
             candidate_kwargs["tracks"] = tracks
@@ -1405,6 +1581,8 @@ def run_reconciliation(
             candidate_kwargs["activity_rows"] = activity_rows
         if file_hashes is not None:
             candidate_kwargs["file_hashes"] = file_hashes
+        if daily_tracks_df is not None:
+            candidate_kwargs["daily_tracks_df"] = daily_tracks_df
         if candidate_kwargs:
             candidates = load_candidates(Path(input_path), **candidate_kwargs)
         else:
@@ -1414,9 +1592,16 @@ def run_reconciliation(
                 music_library_path=music_library_path,
                 itunes_cache=itunes_cache,
             )
+        album_kwargs: dict[str, Any] = {}
+        if tracks is not None:
+            album_kwargs["tracks"] = tracks
+        if activity_rows is not None:
+            album_kwargs["activity_rows"] = activity_rows
+        if file_hashes is not None:
+            album_kwargs["file_hashes"] = file_hashes
         album_metadata = (
-            load_album_metadata(Path(input_path), **candidate_kwargs)
-            if candidate_kwargs
+            load_album_metadata(Path(input_path), **album_kwargs)
+            if album_kwargs
             else load_album_metadata(Path(input_path))
         )
         resolver = make_resolver(
@@ -1426,9 +1611,21 @@ def run_reconciliation(
             album_metadata=album_metadata,
         )
         reconciler = Reconciler(resolver, oct28_date=oct28_date)
+        snapshot_module = _duckdb_snapshot() if (
+            database_destination is not None
+            or days_output_path is not None
+        ) else None
         if database_destination is not None:
-            builder = duckdb_snapshot.SnapshotDatabase(database_destination)
-            reconciler.on_normalized_event = builder.add_event
+            assert snapshot_module is not None
+            builder = snapshot_module.SnapshotDatabase(
+                database_destination,
+                defer_close=bool(keep_database_open),
+                single_transaction=bool(keep_database_open),
+            )
+            if hasattr(builder, "normalized_buffer"):
+                reconciler.normalized_buffer = builder.normalized_buffer
+            else:
+                reconciler.on_normalized_fields = builder.add_normalized_event
         days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = (
             {} if days_output_path is not None else None
         )
@@ -1439,6 +1636,25 @@ def run_reconciliation(
             analyze_kwargs["activity_rows"] = activity_rows
         if file_hashes is not None:
             analyze_kwargs["file_hashes"] = file_hashes
+        if daily_tracks_df is not None:
+            analyze_kwargs["daily_tracks_df"] = daily_tracks_df
+        if snapshot_module is None and (days_grouped is not None or builder is not None):
+            snapshot_module = _duckdb_snapshot()
+        if snapshot_module is not None and (
+            days_grouped is not None or builder is not None
+        ):
+            from concurrent.futures import ThreadPoolExecutor
+
+            activity_dir = dashboard.locate_activity_dir(input_path)
+            daily_kwargs: dict[str, Any] = {}
+            if daily_tracks_df is not None:
+                daily_kwargs["daily_tracks_df"] = daily_tracks_df
+            daily_executor = ThreadPoolExecutor(max_workers=1)
+            daily_future = daily_executor.submit(
+                snapshot_module.load_daily_tracks_records,
+                activity_dir / library.DAILY_TRACKS_CSV,
+                **daily_kwargs,
+            )
         _payload, dashboard_report = dashboard.analyze_export(
             input_path,
             music_library_path=music_library_path,
@@ -1485,11 +1701,24 @@ def run_reconciliation(
         daily_records = None
         daily_stats = None
         daily_coverage = None
-        if days_grouped is not None or builder is not None:
+        if daily_future is not None:
+            try:
+                daily_records, daily_stats, daily_coverage = daily_future.result()
+            finally:
+                if daily_executor is not None:
+                    daily_executor.shutdown(wait=True)
+                daily_executor = None
+                daily_future = None
+        elif days_grouped is not None or builder is not None:
+            assert snapshot_module is not None
             activity_dir = dashboard.locate_activity_dir(input_path)
+            daily_kwargs = {}
+            if daily_tracks_df is not None:
+                daily_kwargs["daily_tracks_df"] = daily_tracks_df
             daily_records, daily_stats, daily_coverage = (
-                duckdb_snapshot.load_daily_tracks_records(
-                    activity_dir / library.DAILY_TRACKS_CSV
+                snapshot_module.load_daily_tracks_records(
+                    activity_dir / library.DAILY_TRACKS_CSV,
+                    **daily_kwargs,
                 )
             )
         if days_grouped is not None:
@@ -1532,7 +1761,7 @@ def run_reconciliation(
                     days_output_path,
                     dashboard.build_days_payload(
                         days_grouped,
-                        duckdb_snapshot.counts_by_key(daily_records or []),
+                        snapshot_module.counts_by_key(daily_records or []),
                         daily_stats,
                     ),
                 )
@@ -1543,7 +1772,10 @@ def run_reconciliation(
                 daily_stats,
                 daily_coverage,
             )
-            builder.close()
+            if keep_database_open:
+                builder.finish_writes()
+            else:
+                builder.close()
         destinations = dashboard.write_json_outputs_atomic(outputs)
         destination = destinations[0]
         result: dict[str, Any] = {"document": document, "outputPath": destination}
@@ -1557,6 +1789,43 @@ def run_reconciliation(
                 }
             )
         if builder is not None:
+            if keep_database_open:
+                result["duckdbOutputPath"] = database_destination
+                result["_snapshot_builder"] = builder
+
+                def _finalize_cache() -> None:
+                    if cache_key is None:
+                        return
+                    try:
+                        outputs_bytes: dict[str, bytes] = {
+                            "reconciliation": Path(output_path).read_bytes(),
+                        }
+                        source_paths: dict[str, str | os.PathLike[str]] = {}
+                        if dashboard_output_path is not None:
+                            outputs_bytes["dashboard"] = Path(
+                                result["dashboardOutputPath"]
+                            ).read_bytes()
+                            outputs_bytes["report"] = Path(
+                                result["dashboardReportPath"]
+                            ).read_bytes()
+                            if database_destination is not None:
+                                source_paths["duckdb"] = database_destination
+                        if days_output_path is not None:
+                            outputs_bytes["days"] = Path(days_output_path).read_bytes()
+                        export_cache.store_cached(
+                            "reconcile",
+                            cache_version,
+                            cache_key,
+                            outputs_bytes,
+                            source_paths=source_paths,
+                        )
+                    except (OSError, KeyError, TypeError, ValueError):
+                        pass
+
+                if cache_key is not None:
+                    result["_finalize_cache"] = _finalize_cache
+                builder = None
+                return result
             builder.publish()
             builder = None
             result["duckdbOutputPath"] = database_destination
@@ -1584,6 +1853,13 @@ def run_reconciliation(
                 pass
         return result
     except BaseException:
+        if daily_future is not None:
+            try:
+                daily_future.result()
+            except Exception:
+                pass
+        if daily_executor is not None:
+            daily_executor.shutdown(wait=True)
         if builder is not None:
             builder.abort()
         raise

@@ -520,6 +520,112 @@ def format_summary(stats: dict[str, int]) -> str:
     )
 
 
+def _stage_cache_key(
+    input_path: str | os.PathLike[str],
+    *,
+    precomputed_digests: Any | None = None,
+) -> str:
+    from amstats.storage import export_cache
+
+    csv_path = statistics_export.find_daily_tracks_csv(input_path)
+    return export_cache.compute_key(
+        "song_explorer",
+        1,
+        inputs=[("daily_tracks", csv_path)],
+        options={},
+        modules=[
+            sys.modules[__name__],
+            statistics_export,
+            library,
+        ],
+        precomputed_digests=precomputed_digests,
+    )
+
+
+def _song_stage_error(exc: BaseException) -> tuple[int, str]:
+    if isinstance(exc, SongExplorerError):
+        return 1, f"song_explorer error: {exc}\n"
+    if isinstance(exc, UnicodeError):
+        return 1, "song_explorer error: Daily Tracks CSV is not valid UTF-8\n"
+    if isinstance(exc, csv.Error):
+        return 1, "song_explorer error: Daily Tracks CSV could not be parsed\n"
+    if isinstance(exc, OSError):
+        detail = exc.strerror or "I/O error"
+        return 1, f"song_explorer error: {detail}\n"
+    if isinstance(exc, (OverflowError, ValueError, TypeError, KeyError)):
+        return 1, "song_explorer error: Input contains a malformed value\n"
+    raise exc
+
+
+def run_pipeline_stage(
+    input_path: str | os.PathLike[str],
+    output_path: str | os.PathLike[str],
+    *,
+    daily_tracks_df: Any | None = None,
+    daily_tracks_provider: Any | None = None,
+    precomputed_digests: Any | None = None,
+) -> dict[str, Any]:
+    """Run the Songs stage with shared rows and cache reuse."""
+    from amstats.storage import export_cache
+
+    destination = Path(output_path)
+    key: str | None = None
+    try:
+        try:
+            key = _stage_cache_key(input_path, precomputed_digests=precomputed_digests)
+            cached = export_cache.load_cached(
+                "song_explorer", 1, key, ["json", "stdout"]
+            )
+            if cached is not None:
+                payload = json.loads(cached["json"])
+                export_cache.write_atomic_bytes(destination, cached["json"])
+                return {
+                    "exit_code": 0,
+                    "stdout": cached["stdout"].decode("utf-8"),
+                    "stderr": "",
+                    "payload": payload,
+                    "cached": True,
+                }
+        except export_cache.CacheError:
+            key = None
+        if daily_tracks_df is None and daily_tracks_provider is not None:
+            daily_tracks_df = daily_tracks_provider()
+        payload, stats = build_songs(
+            input_path, daily_tracks_df=daily_tracks_df
+        )
+        statistics_export.write_json_atomic(output_path, payload, indent=None)
+        stdout_text = format_summary(stats) + "\n"
+        if key is not None:
+            try:
+                export_cache.store_cached(
+                    "song_explorer",
+                    1,
+                    key,
+                    {
+                        "json": Path(destination).read_bytes(),
+                        "stdout": stdout_text.encode("utf-8"),
+                    },
+                )
+            except OSError:
+                pass
+        return {
+            "exit_code": 0,
+            "stdout": stdout_text,
+            "stderr": "",
+            "payload": payload,
+            "cached": False,
+        }
+    except BaseException as exc:  # preserve CLI error classification
+        code, stderr = _song_stage_error(exc)
+        return {
+            "exit_code": code,
+            "stdout": "",
+            "stderr": stderr,
+            "payload": None,
+            "cached": False,
+        }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Export compact private song metadata to analysis/local/songs.json."
@@ -534,18 +640,7 @@ def main(argv: list[str] | None = None) -> int:
         key = None
         destination = Path(args.output)
         try:
-            csv_path = statistics_export.find_daily_tracks_csv(args.input)
-            key = export_cache.compute_key(
-                "song_explorer",
-                1,
-                inputs=[("daily_tracks", csv_path)],
-                options={"input": str(args.input)},
-                modules=[
-                    sys.modules[__name__],
-                    statistics_export,
-                    library,
-                ],
-            )
+            key = _stage_cache_key(args.input)
             cached = export_cache.load_cached(
                 "song_explorer", 1, key, ["json", "stdout"]
             )
