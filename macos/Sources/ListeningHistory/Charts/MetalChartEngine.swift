@@ -70,6 +70,17 @@ struct CalendarStreakUniforms {
     var reducedMotion: Float
 }
 
+/// Uniforms for the 6-phase Liquid Glass crimson import hero shader (matching ChartShaders.metal).
+struct ImportHeroUniforms {
+    var viewportSize: SIMD2<Float>
+    var time: Float
+    var phase: Float          // 0.0...5.0 smoothly damped
+    var stageProgress: Float  // 0.0...1.0 within current phase
+    var failed: Float         // 0 or 1
+    var intensity: Float      // 0...1 visual energy
+    var reducedMotion: Float  // 0 or 1
+}
+
 /// Shared Metal GPU context (single device, queue, library, and pipelines) to minimize memory and startup overhead.
 @MainActor
 final class MetalChartEngine {

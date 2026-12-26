@@ -194,41 +194,596 @@ fragment float4 contourFragment(ContourPoint in [[stage_in]],
     return float4(ink, 1);
 }
 
-// A decorative field of particles, independent of any listening measurements.
-// As pipeline stages finish, strands settle into twelve evenly spaced columns.
-struct ImportDot {
-    float4 position [[position]];
-    float2 local;
-    float4 ink;
+// MARK: - 6-Phase Liquid Glass Import Hero (Crimson / Obsidian Analytical SDF)
+// Purely decorative accompaniment synchronized to ImportPhase (0..5).
+// Never depends on or reveals any user listening data or identifiers.
+
+struct ImportHeroUniforms {
+    float2 viewportSize;  // logical points
+    float time;           // elapsed animation seconds
+    float phase;          // 0.0..5.0 smoothly damped (select, prepare, read, merge, build, ready)
+    float stageProgress;  // 0.0..1.0 within current phase
+    float failed;         // 0.0 normal, 1.0 failed tint & calm motion
+    float intensity;      // 0.0..1.0 overall visual energy
+    float reducedMotion;  // 0.0 animated, 1.0 static
 };
 
-vertex ImportDot importVertex(uint v [[vertex_id]], uint id [[instance_id]],
-                              constant float4 &frame [[buffer(0)]]) {
-    float2 corner = float2(v & 1, v >> 1) * 2 - 1;
-    float t = frame.z, phase = frame.w;
-    float n = float(id);
-    float seed = fract(sin(n * 13.71 + 0.31) * 4375.31);
-    float lane = float(id % 12);
-    float x = fract(n * 0.618034 + t * (0.024 + 0.012 * seed));
-    float envelope = sin(M_PI_F * x);
-    float wave = sin(10.0 * x - t + lane * 0.19) * 0.23
-               + cos(17.0 * x + t * 0.7) * 0.07;
-    float y = 0.5 + envelope * (wave + (seed - 0.5) * 0.29);
-    float2 column = float2((lane + 0.5) / 12.0 + (seed - 0.5) * 0.036,
-                           0.18 + 0.64 * fract(n * 0.137));
-    float gather = smoothstep(seed * 0.55, 1.0, phase);
-    float2 center = mix(float2(x, y), column, gather);
-    float radius = 0.85 + seed * seed * 1.8;
-    float2 pos = (center * 2 - 1) + corner * radius * 2 / frame.xy;
-    float3 rgb = mix(float3(0.43, 0.32, 0.96), float3(0.79, 0.75, 1), seed);
-    if (id % 23 == 0) rgb = float3(1, 0.71, 0.43);
-    float opacity = (0.24 + seed * 0.68) * smoothstep(0.0, 0.12, min(center.x, 1-center.x));
-    return {float4(pos, 0, 1), corner, float4(rgb, opacity)};
+struct ImportHeroVarying {
+    float4 position [[position]];
+    float2 logicalPos;
+};
+
+// Shared constant tables for the 6-phase import hero shader (program scope matches MSL rules).
+constant float kImportWaveBaseHalfH[5] = { 0.23, 0.40, 0.56, 0.39, 0.21 };
+constant float2 kImportPrepareTilePos[12] = {
+    float2(0.92, -0.34), float2(1.24, -0.46), float2(1.58, -0.28), float2(1.94, -0.40),
+    float2(0.84,  0.04), float2(1.18, -0.06), float2(1.52,  0.12), float2(1.88, -0.04),
+    float2(1.02,  0.40), float2(1.38,  0.34), float2(1.74,  0.44), float2(2.14,  0.18)
+};
+constant float kImportMergeClusterX[3] = { -1.42, 0.0, 1.42 };
+constant float kImportMergeClusterScale[3] = { 0.84, 1.0, 0.84 };
+constant float kImportSparklineKnots[8] = { 0.34, 0.20, 0.30, -0.02, 0.10, -0.32, -0.14, -0.38 };
+constant float kImportSparklineNodeT[5] = { 0.14, 0.43, 0.71, 0.86, 1.0 };
+
+static inline float ihHash21(float2 p) {
+    p = fract(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
 }
 
-fragment float4 importFragment(ImportDot in [[stage_in]]) {
-    float alpha = in.ink.a * (1 - smoothstep(0.45, 1.0, length(in.local)));
-    return float4(in.ink.rgb * alpha, alpha);
+static inline float ihSdSegment(float2 p, float2 a, float2 b) {
+    float2 pa = p - a;
+    float2 ba = b - a;
+    float h = saturate(dot(pa, ba) / max(dot(ba, ba), 0.00001));
+    return length(pa - ba * h);
+}
+
+static inline float ihPhaseWeight(float phase, float index) {
+    float x = saturate(1.0 - abs(phase - index));
+    return x * x * (3.0 - 2.0 * x);
+}
+
+static inline float3 ihHeatColor(float t, float3 core, float3 soft, float3 peak) {
+    float3 low = float3(0.290, 0.098, 0.157);   // #4A1928 deep burgundy
+    float3 mid = float3(0.435, 0.125, 0.216);   // #6F2037 rich burgundy
+    float u = saturate(t);
+    if (u < 0.35) {
+        return mix(low, mid, u / 0.35);
+    } else if (u < 0.72) {
+        return mix(mid, core, (u - 0.35) / 0.37);
+    } else if (u < 0.90) {
+        return mix(core, soft, (u - 0.72) / 0.18);
+    }
+    return mix(soft, peak, (u - 0.90) / 0.10);
+}
+
+static inline float4 ihCompositeOver(float4 dst, float3 rgb, float alpha) {
+    float a = saturate(alpha);
+    return float4(rgb * a + dst.rgb * (1.0 - a), a + dst.a * (1.0 - a));
+}
+
+// 5-bar crimson waveform capsule emblem centered at `center`.
+static inline float4 ihRenderWaveform(
+    float2 p,
+    float2 center,
+    float scale,
+    float time,
+    float motion,
+    float aa,
+    float3 core,
+    float3 soft,
+    float3 peak,
+    bool showMedallion
+) {
+    float4 outCol = float4(0.0);
+    float2 q = (p - center) / max(scale, 0.001);
+
+    // Ambient crimson halo behind the waveform.
+    float haloR = length(q);
+    float breathe = 1.0 + 0.08 * sin(time * 2.0) * motion;
+    float halo = exp(-haloR * haloR * 1.45) * 0.26 * breathe;
+    outCol = ihCompositeOver(outCol, core, halo);
+
+    if (showMedallion) {
+        float medR = 0.84;
+        float medDist = haloR - medR;
+        float discCov = 1.0 - smoothstep(-aa, aa, medDist);
+        float3 glassFill = mix(float3(0.115, 0.095, 0.108), float3(0.165, 0.115, 0.135), saturate(0.5 - q.y * 0.55));
+        outCol = ihCompositeOver(outCol, glassFill, discCov * 0.62);
+
+        float rim = 1.0 - smoothstep(0.0, 0.022 + aa, abs(medDist));
+        float topSheen = saturate(0.35 - q.y * 0.85);
+        float3 rimCol = mix(soft, float3(1.0, 0.93, 0.95), topSheen * 0.55);
+        outCol = ihCompositeOver(outCol, rimCol, rim * (0.14 + 0.22 * topSheen));
+    }
+
+    float barSpacing = 0.185;
+    float barHalfW = 0.056;
+    float glowAccum = 0.0;
+    float barCov = 0.0;
+    float barTopGrad = 0.0;
+    float barHighlight = 0.0;
+
+    for (int i = 0; i < 5; ++i) {
+        float fi = float(i) - 2.0;
+        float bx = fi * barSpacing;
+        float wave = sin(time * 2.8 - fi * 0.82) * 0.085 * motion
+                   + cos(time * 1.7 + fi * 1.15) * 0.030 * motion;
+        float hh = max(0.10, kImportWaveBaseHalfH[i] + wave * (1.0 - 0.12 * abs(fi)));
+        float d = sdRoundBox(q - float2(bx, 0.0), float2(barHalfW, hh), barHalfW);
+        float glow = exp(-max(d, 0.0) * 6.5) * (0.18 + 0.05 * (1.0 - abs(fi) * 0.4));
+        glowAccum = max(glowAccum, glow);
+        float c = 1.0 - smoothstep(-aa, aa, d);
+        if (c > barCov) {
+            barCov = c;
+            barTopGrad = saturate(0.5 - q.y / max(hh * 2.0, 0.01));
+            barHighlight = 1.0 - smoothstep(0.0, 0.04, abs(fi));
+        }
+    }
+
+    outCol = ihCompositeOver(outCol, core, glowAccum);
+    if (barCov > 0.002) {
+        float3 barRGB = mix(core, soft, barTopGrad * 0.85);
+        float tipPow = barTopGrad * barTopGrad;
+        barRGB = mix(barRGB, peak, tipPow * (0.45 + 0.25 * barHighlight));
+        outCol = ihCompositeOver(outCol, barRGB, barCov);
+    }
+    return outCol;
+}
+
+// Evaluates a rounded-cell grid in O(1) without clipping seams.
+static inline void ihEvalGrid(
+    float2 p,
+    float2 gridCenter,
+    float2 cellCount,
+    float2 pitch,
+    float2 halfCell,
+    float cornerR,
+    thread float2& cellIdx,
+    thread float& dist,
+    thread float& inGridMask
+) {
+    float2 totalSize = cellCount * pitch;
+    float2 gridMin = gridCenter - totalSize * 0.5;
+    float2 rel = p - gridMin;
+    float2 rawIdx = floor(rel / pitch);
+    cellIdx = clamp(rawIdx, float2(0.0), cellCount - 1.0);
+    float2 cellCenter = gridMin + (cellIdx + 0.5) * pitch;
+    dist = sdRoundBox(p - cellCenter, halfCell, cornerR);
+    float plateDist = sdRoundBox(p - gridCenter, totalSize * 0.5, cornerR + 0.04);
+    inGridMask = 1.0 - step(0.001, plateDist);
+}
+
+// Phase 1: Prepare — waveform left, animated directional arrow center, scattered tiles right.
+static inline float4 ihRenderPrepare(
+    float2 p,
+    float time,
+    float progress,
+    float motion,
+    float aa,
+    float3 core,
+    float3 soft,
+    float3 peak
+) {
+    float4 col = ihRenderWaveform(p, float2(-1.62, 0.0), 0.82, time, motion, aa, core, soft, peak, false);
+
+    // Directional flow rail and animated chevron pulses from waveform to tiles.
+    float railD = ihSdSegment(p, float2(-0.84, 0.0), float2(0.46, 0.0));
+    float railCov = 1.0 - smoothstep(0.006, 0.016 + aa, railD);
+    col = ihCompositeOver(col, soft, railCov * 0.28);
+
+    for (int i = 0; i < 3; ++i) {
+        float fi = float(i);
+        float travel = motion > 0.01 ? fract(time * 0.58 + fi * 0.3333) : (0.20 + fi * 0.30);
+        float cx = mix(-0.76, 0.42, travel);
+        float edgeFade = smoothstep(0.0, 0.16, travel) * (1.0 - smoothstep(0.84, 1.0, travel));
+        float d1 = ihSdSegment(p, float2(cx - 0.11, -0.11), float2(cx, 0.0));
+        float d2 = ihSdSegment(p, float2(cx - 0.11,  0.11), float2(cx, 0.0));
+        float chevD = min(d1, d2);
+        float glow = exp(-max(chevD, 0.0) * 14.0) * 0.30 * edgeFade;
+        float stroke = (1.0 - smoothstep(0.016, 0.028 + aa, chevD)) * (0.45 + 0.55 * edgeFade);
+        col = ihCompositeOver(col, core, glow);
+        col = ihCompositeOver(col, peak, stroke);
+    }
+
+    // Scattered rounded-square listening tiles on the right.
+    float haloR = length((p - float2(1.48, 0.0)) * float2(0.9, 1.25));
+    col = ihCompositeOver(col, core, exp(-haloR * haloR * 1.4) * 0.16);
+
+    float activeThreshold = 0.25 + 0.75 * saturate(progress);
+    for (int i = 0; i < 12; ++i) {
+        float fi = float(i);
+        float seed = ihHash21(float2(fi * 3.1, 7.7));
+        float2 drift = float2(
+            sin(time * 1.2 + seed * 6.28) * 0.028,
+            cos(time * 1.45 + seed * 9.1) * 0.032
+        ) * motion;
+        float2 tp = kImportPrepareTilePos[i] + drift;
+        float halfS = 0.072 + 0.022 * seed;
+        float d = sdRoundBox(p - tp, float2(halfS), 0.026);
+        float lit = smoothstep(fi / 12.0 - 0.14, fi / 12.0 + 0.12, activeThreshold);
+        float3 tileCol = mix(float3(0.21, 0.14, 0.17), ihHeatColor(0.32 + 0.62 * seed, core, soft, peak), lit);
+        float glow = exp(-max(d, 0.0) * 12.0) * 0.20 * lit;
+        col = ihCompositeOver(col, core, glow);
+        float cov = 1.0 - smoothstep(-aa, aa, d);
+        if (cov > 0.002) {
+            float rim = 1.0 - smoothstep(0.0, 0.015 + aa, abs(d + 0.006));
+            tileCol = mix(tileCol, peak, rim * 0.26 * lit);
+            col = ihCompositeOver(col, tileCol, cov * (0.55 + 0.45 * lit));
+        }
+    }
+    return col;
+}
+
+// Phase 2: Read — waveform left, traveling particle stream, dense horizontal matrix right.
+static inline float4 ihRenderRead(
+    float2 p,
+    float time,
+    float progress,
+    float motion,
+    float aa,
+    float3 core,
+    float3 soft,
+    float3 peak
+) {
+    float4 col = ihRenderWaveform(p, float2(-2.06, 0.0), 0.74, time, motion, aa, core, soft, peak, false);
+
+    // Curved stream of glowing rounded tiles moving from waveform into matrix.
+    for (int i = 0; i < 8; ++i) {
+        float fi = float(i);
+        float lane = (fi - 3.5) / 3.5;
+        float u = motion > 0.01 ? fract(time * 0.85 + fi * 0.125) : (0.14 + fi * 0.105);
+        float sx = mix(-1.46, -0.34, u);
+        float arc = sin(u * M_PI_F) * lane * 0.34 + sin(u * 5.0 - time * 2.5 + fi) * 0.045 * motion;
+        float fade = smoothstep(0.0, 0.14, u) * (1.0 - smoothstep(0.86, 1.0, u));
+        float d = sdRoundBox(p - float2(sx, arc), float2(0.046, 0.036), 0.016);
+        float glow = exp(-max(d, 0.0) * 14.0) * 0.34 * fade;
+        col = ihCompositeOver(col, core, glow);
+        float cov = 1.0 - smoothstep(-aa, aa, d);
+        col = ihCompositeOver(col, mix(core, peak, 0.45 + 0.4 * fade), cov * (0.45 + 0.55 * fade));
+    }
+
+    // Dense 12x5 horizontal listening-record matrix assembling left-to-right.
+    float2 matrixCenter = float2(1.06, 0.0);
+    float2 colsRows = float2(12.0, 5.0);
+    float2 pitch = float2(0.212, 0.212);
+    float2 halfCell = float2(0.078, 0.078);
+    float plateDist = sdRoundBox(p - matrixCenter, colsRows * pitch * 0.5 + float2(0.11, 0.11), 0.11);
+    float plateCov = 1.0 - smoothstep(-aa, aa, plateDist);
+    float plateGlow = exp(-max(plateDist, 0.0) * 2.6) * 0.14;
+    col = ihCompositeOver(col, core, plateGlow);
+    col = ihCompositeOver(col, float3(0.105, 0.095, 0.105), plateCov * 0.76);
+    float plateRim = 1.0 - smoothstep(0.0, 0.012 + aa, abs(plateDist));
+    col = ihCompositeOver(col, float3(1.0, 0.90, 0.93), plateRim * 0.11);
+
+    float2 idx;
+    float cellD;
+    float inGrid;
+    ihEvalGrid(p, matrixCenter, colsRows, pitch, halfCell, 0.024, idx, cellD, inGrid);
+    float cellCov = 1.0 - smoothstep(-aa, aa, cellD);
+    if (cellCov > 0.002) {
+        float seed = ihHash21(idx + float2(11.3, 4.7));
+        float frontier = 0.28 + 0.72 * saturate(progress);
+        float colNorm = (idx.x + 0.5) / colsRows.x;
+        float lit = 1.0 - smoothstep(frontier - 0.14, frontier + 0.04, colNorm + (seed - 0.5) * 0.06);
+        float df = (colNorm - frontier) * 9.0;
+        float edgePulse = exp(-df * df) * 0.42;
+        float shimmer = 0.06 * sin(time * 2.6 + idx.x * 0.7 + idx.y * 1.1) * motion;
+        float heat = saturate(0.28 + 0.64 * seed + shimmer + edgePulse * 0.35);
+        float3 emptyWell = float3(0.155, 0.125, 0.138);
+        float3 tileCol = mix(emptyWell, ihHeatColor(heat, core, soft, peak), lit);
+        tileCol = mix(tileCol, peak, edgePulse * lit * 0.45);
+        col = ihCompositeOver(col, tileCol, cellCov * mix(0.65, 0.98, lit));
+    }
+    return col;
+}
+
+// Phase 3: Merge — three crisp 4x4 clustered library mosaic blocks condensing & reconciling.
+static inline float4 ihRenderMerge(
+    float2 p,
+    float time,
+    float progress,
+    float motion,
+    float aa,
+    float3 core,
+    float3 soft,
+    float3 peak
+) {
+    float4 col = float4(0.0);
+    float haloR = length(p * float2(0.55, 1.1));
+    col = ihCompositeOver(col, core, exp(-haloR * haloR * 1.45) * 0.22);
+
+    // Subtle horizontal reconciliation thread behind the three 4x4 clusters.
+    float railD = ihSdSegment(p, float2(-1.6, 0.0), float2(1.6, 0.0));
+    col = ihCompositeOver(col, soft, (1.0 - smoothstep(0.004, 0.015 + aa, railD)) * 0.22);
+
+    float settle = smoothstep(0.0, 1.0, saturate(progress));
+    float spreadFactor = mix(1.16, 1.0, settle);
+
+    for (int c = 0; c < 3; ++c) {
+        float fc = float(c);
+        float sc = kImportMergeClusterScale[c];
+        float2 center = float2(kImportMergeClusterX[c], 0.0);
+        float2 pitch = float2(0.242 * sc * spreadFactor, 0.242 * sc * spreadFactor);
+        float2 halfCell = float2(0.094 * sc, 0.094 * sc);
+        float2 gridSize = float2(4.0) * pitch;
+
+        float plateDist = sdRoundBox(p - center, gridSize * 0.5 + float2(0.08 * sc), 0.09 * sc);
+        float plateCov = 1.0 - smoothstep(-aa, aa, plateDist);
+        float glowBoost = (c == 1) ? 0.24 : 0.14;
+        col = ihCompositeOver(col, core, exp(-max(plateDist, 0.0) * 3.0) * glowBoost);
+        col = ihCompositeOver(col, float3(0.11, 0.095, 0.105), plateCov * 0.78);
+        float plateRim = 1.0 - smoothstep(0.0, 0.012 + aa, abs(plateDist));
+        col = ihCompositeOver(col, mix(soft, float3(1.0, 0.92, 0.95), 0.45), plateRim * ((c == 1) ? 0.22 : 0.13));
+
+        float2 idx;
+        float cellD;
+        float inGrid;
+        ihEvalGrid(p, center, float2(4.0), pitch, halfCell, 0.026 * sc, idx, cellD, inGrid);
+        float cellCov = 1.0 - smoothstep(-aa, aa, cellD);
+        if (cellCov > 0.002) {
+            float seed = ihHash21(idx + float2(fc * 7.3 + 2.1, fc * 3.7 + 5.3));
+            float diag = (idx.x + idx.y) / 6.0;
+            float sweepPos = fract(time * 0.42 + fc * 0.28);
+            float ds = (diag - sweepPos) * 5.0;
+            float pulse = exp(-ds * ds) * 0.28 * motion;
+            float heat = saturate((c == 1 ? 0.36 : 0.24) + seed * 0.62 + pulse);
+            float3 tileCol = ihHeatColor(heat, core, soft, peak);
+            float innerEdge = 1.0 - smoothstep(0.0, 0.014 + aa, abs(cellD + 0.006));
+            tileCol = mix(tileCol, float3(1.0, 0.92, 0.95), innerEdge * 0.18);
+            col = ihCompositeOver(col, tileCol, cellCov);
+        }
+    }
+    return col;
+}
+
+// Smooth sparkline evaluation over 8 knots in local coordinates.
+static inline float ihSparklineY(float tNorm) {
+    float u = saturate(tNorm) * 7.0;
+    int i0 = min(6, int(floor(u)));
+    float f = u - float(i0);
+    float s = f * f * (3.0 - 2.0 * f);
+    return mix(kImportSparklineKnots[i0], kImportSparklineKnots[i0 + 1], s);
+}
+
+// Phase 4: Build — dual-panel calendar intensity heatmap (left) + hairline + animated sparkline (right).
+static inline float4 ihRenderBuild(
+    float2 p,
+    float time,
+    float progress,
+    float motion,
+    float aa,
+    float3 core,
+    float3 soft,
+    float3 peak
+) {
+    float4 col = float4(0.0);
+    float fillProg = 0.28 + 0.72 * saturate(progress);
+
+    // Subtle frosted dual-panel outer plate glow.
+    float leftPlateD = sdRoundBox(p - float2(-1.38, 0.0), float2(1.16, 0.66), 0.12);
+    float rightPlateD = sdRoundBox(p - float2(1.38, 0.0), float2(1.16, 0.66), 0.12);
+    col = ihCompositeOver(col, core, exp(-max(leftPlateD, 0.0) * 2.4) * 0.14);
+    col = ihCompositeOver(col, core, exp(-max(rightPlateD, 0.0) * 2.4) * 0.14);
+    col = ihCompositeOver(col, float3(0.105, 0.095, 0.105), (1.0 - smoothstep(-aa, aa, leftPlateD)) * 0.78);
+    col = ihCompositeOver(col, float3(0.105, 0.095, 0.105), (1.0 - smoothstep(-aa, aa, rightPlateD)) * 0.78);
+    float leftRim = 1.0 - smoothstep(0.0, 0.012 + aa, abs(leftPlateD));
+    float rightRim = 1.0 - smoothstep(0.0, 0.012 + aa, abs(rightPlateD));
+    col = ihCompositeOver(col, float3(1.0, 0.91, 0.94), max(leftRim, rightRim) * 0.12);
+
+    // Left panel: 9x5 glowing crimson calendar heatmap.
+    float2 idx;
+    float cellD;
+    float inGrid;
+    ihEvalGrid(p, float2(-1.38, 0.0), float2(9.0, 5.0), float2(0.222, 0.214), float2(0.084, 0.080), 0.024, idx, cellD, inGrid);
+    float cellCov = 1.0 - smoothstep(-aa, aa, cellD);
+    if (cellCov > 0.002) {
+        float seed = ihHash21(idx + float2(5.1, 13.7));
+        float diag = (idx.x * 0.72 + idx.y * 0.28) / 8.0;
+        float lit = 1.0 - smoothstep(fillProg - 0.18, fillProg + 0.05, diag);
+        float pulse = 0.08 * sin(time * 2.4 + idx.x * 0.65 - idx.y * 0.8) * motion;
+        float heat = saturate(0.20 + 0.78 * seed + pulse);
+        float3 wellCol = float3(0.155, 0.125, 0.138);
+        float3 tileCol = mix(wellCol, ihHeatColor(heat, core, soft, peak), lit);
+        col = ihCompositeOver(col, tileCol, cellCov * mix(0.68, 0.98, lit));
+    }
+
+    // Center vertical glass hairline separator.
+    float sepD = ihSdSegment(p, float2(0.0, -0.58), float2(0.0, 0.58));
+    col = ihCompositeOver(col, float3(1.0, 0.92, 0.95), (1.0 - smoothstep(0.004, 0.012 + aa, sepD)) * 0.16);
+
+    // Right panel: animated crimson sparkline curve with area glow & peak nodes.
+    float xStart = 0.44;
+    float xEnd = 2.32;
+    float baseY = 0.48;
+    float drawEndT = 0.35 + 0.65 * saturate(progress);
+
+    // Horizontal faint guide hairlines inside sparkline panel.
+    for (int g = 0; g < 3; ++g) {
+        float gy = mix(-0.34, 0.48, float(g) * 0.5);
+        float gd = ihSdSegment(p, float2(xStart, gy), float2(xEnd, gy));
+        col = ihCompositeOver(col, float3(1.0, 1.0, 1.0), (1.0 - smoothstep(0.003, 0.009 + aa, gd)) * 0.055);
+    }
+
+    float tHere = (p.x - xStart) / (xEnd - xStart);
+    float curveYHere = ihSparklineY(tHere) + sin(time * 2.2 + tHere * 6.0) * 0.018 * motion;
+    if (tHere >= 0.0 && tHere <= drawEndT && p.y >= curveYHere && p.y <= baseY) {
+        float depth = saturate((baseY - p.y) / max(baseY - curveYHere, 0.08));
+        float areaAlpha = depth * sqrt(depth) * 0.30 * smoothstep(drawEndT, drawEndT - 0.06, tHere);
+        col = ihCompositeOver(col, core, areaAlpha);
+    }
+
+    float minCurveD = 10.0;
+    const int kSegs = 20;
+    float2 prevPt = float2(xStart, ihSparklineY(0.0) + sin(time * 2.2) * 0.018 * motion);
+    for (int s = 1; s <= kSegs; ++s) {
+        float curT = float(s) / float(kSegs) * drawEndT;
+        float curX = mix(xStart, xEnd, curT);
+        float curY = ihSparklineY(curT) + sin(time * 2.2 + curT * 6.0) * 0.018 * motion;
+        float2 curPt = float2(curX, curY);
+        minCurveD = min(minCurveD, ihSdSegment(p, prevPt, curPt));
+        prevPt = curPt;
+    }
+    col = ihCompositeOver(col, core, exp(-max(minCurveD, 0.0) * 12.0) * 0.36);
+    float strokeCov = 1.0 - smoothstep(0.016, 0.032 + aa, minCurveD);
+    col = ihCompositeOver(col, mix(soft, peak, 0.5), strokeCov);
+
+    // Glowing data nodes at key sparkline peaks.
+    for (int i = 0; i < 5; ++i) {
+        float nt = kImportSparklineNodeT[i];
+        if (nt <= drawEndT + 0.02) {
+            float nx = mix(xStart, xEnd, nt);
+            float ny = ihSparklineY(nt) + sin(time * 2.2 + nt * 6.0) * 0.018 * motion;
+            float nd = length(p - float2(nx, ny));
+            float nodeVis = smoothstep(nt - 0.04, nt + 0.02, drawEndT);
+            col = ihCompositeOver(col, core, exp(-nd * 9.0) * 0.35 * nodeVis);
+            col = ihCompositeOver(col, peak, (1.0 - smoothstep(0.038, 0.052 + aa, nd)) * nodeVis);
+            col = ihCompositeOver(col, float3(1.0, 0.96, 0.97), (1.0 - smoothstep(0.018, 0.028 + aa, nd)) * nodeVis);
+        }
+    }
+    return col;
+}
+
+// Phase 5: Ready — settled glowing crimson heatmap hero + crisp circular checkmark badge.
+static inline float4 ihRenderReady(
+    float2 p,
+    float time,
+    float failed,
+    float motion,
+    float aa,
+    float3 core,
+    float3 soft,
+    float3 peak
+) {
+    float4 col = float4(0.0);
+    float2 center = float2(0.0, -0.02);
+    float2 colsRows = float2(10.0, 5.0);
+    float2 pitch = float2(0.282, 0.228);
+    float2 halfCell = float2(0.108, 0.084);
+    float plateDist = sdRoundBox(p - center, colsRows * pitch * 0.5 + float2(0.16, 0.14), 0.14);
+
+    // Warm settled crimson aura around the completed heatmap plate.
+    float auraBreath = 1.0 + 0.06 * sin(time * 1.6) * motion;
+    col = ihCompositeOver(col, core, exp(-max(plateDist, 0.0) * 1.85) * 0.28 * auraBreath);
+    col = ihCompositeOver(col, float3(0.11, 0.095, 0.108), (1.0 - smoothstep(-aa, aa, plateDist)) * 0.84);
+    float plateRim = 1.0 - smoothstep(0.0, 0.014 + aa, abs(plateDist));
+    col = ihCompositeOver(col, mix(soft, float3(1.0, 0.94, 0.96), 0.5), plateRim * 0.24);
+
+    float2 idx;
+    float cellD;
+    float inGrid;
+    ihEvalGrid(p, center, colsRows, pitch, halfCell, 0.028, idx, cellD, inGrid);
+    float cellCov = 1.0 - smoothstep(-aa, aa, cellD);
+    if (cellCov > 0.002) {
+        float seed = ihHash21(idx + float2(19.1, 3.3));
+        float wave = 0.05 * sin(time * 1.8 + idx.x * 0.55 + idx.y * 0.7) * motion;
+        float heat = saturate(0.24 + 0.76 * seed + wave);
+        float3 tileCol = ihHeatColor(heat, core, soft, peak);
+        float edge = 1.0 - smoothstep(0.0, 0.015 + aa, abs(cellD + 0.006));
+        tileCol = mix(tileCol, float3(1.0, 0.93, 0.95), edge * 0.18);
+        col = ihCompositeOver(col, tileCol, cellCov);
+    }
+
+    // Crisp circular checkmark badge in lower-right corner (Theme.onboardingSuccessText #6FD69A).
+    float2 badgeCenter = float2(1.42, 0.48);
+    float badgeR = 0.30;
+    float bd = length(p - badgeCenter) - badgeR;
+    float3 badgeAccent = mix(float3(0.435, 0.839, 0.604), float3(1.0, 0.541, 0.478), failed);
+    float3 badgeDeep = mix(float3(0.157, 0.435, 0.286), float3(0.560, 0.200, 0.180), failed);
+
+    // Subtle obsidian cutout halo + luminous outer glow ring.
+    col = ihCompositeOver(col, float3(0.078, 0.078, 0.086), 1.0 - smoothstep(0.04, 0.07 + aa, bd));
+    col = ihCompositeOver(col, badgeAccent, exp(-max(bd, 0.0) * 6.5) * 0.44);
+
+    float discCov = 1.0 - smoothstep(-aa, aa, bd);
+    if (discCov > 0.002) {
+        float topGrad = saturate(0.5 - (p.y - badgeCenter.y) / (badgeR * 1.8));
+        float3 discCol = mix(badgeDeep, badgeAccent, 0.42 + 0.50 * topGrad);
+        col = ihCompositeOver(col, discCol, discCov);
+    }
+    float ringCov = 1.0 - smoothstep(0.0, 0.022 + aa, abs(bd + 0.012));
+    col = ihCompositeOver(col, mix(badgeAccent, float3(1.0), 0.45), ringCov * 0.85);
+
+    // Solid crisp white checkmark (or X when failed).
+    float2 bp = p - badgeCenter;
+    float glyphD;
+    if (failed > 0.5) {
+        glyphD = min(
+            ihSdSegment(bp, float2(-0.10, -0.10), float2(0.10, 0.10)),
+            ihSdSegment(bp, float2(-0.10,  0.10), float2(0.10, -0.10))
+        );
+    } else {
+        glyphD = min(
+            ihSdSegment(bp, float2(-0.125, 0.015), float2(-0.032, 0.108)),
+            ihSdSegment(bp, float2(-0.032, 0.108), float2( 0.145, -0.095))
+        );
+    }
+    float glyphCov = 1.0 - smoothstep(0.034, 0.046 + aa, glyphD);
+    col = ihCompositeOver(col, float3(0.985, 1.0, 0.992), glyphCov);
+    return col;
+}
+
+vertex ImportHeroVarying importVertex(
+    uint vertexID [[vertex_id]],
+    constant ImportHeroUniforms& uniforms [[buffer(0)]]
+) {
+    float2 corner = kQuadCorners[vertexID];
+    float2 logicalPos = corner * uniforms.viewportSize;
+    ImportHeroVarying out;
+    out.position = float4(toClipSpace(logicalPos, uniforms.viewportSize), 0.0, 1.0);
+    out.logicalPos = logicalPos;
+    return out;
+}
+
+fragment float4 importFragment(
+    ImportHeroVarying in [[stage_in]],
+    constant ImportHeroUniforms& uniforms [[buffer(0)]]
+) {
+    float2 size = max(uniforms.viewportSize, float2(1.0));
+    float scale = max(min(size.y * 0.42, size.x * 0.155), 1.0);
+    float2 p = (in.logicalPos - size * 0.5) / scale;
+    float aa = max(fwidth(p.x) * 0.85, 0.008);
+
+    float failed = saturate(uniforms.failed);
+    float motion = (1.0 - saturate(uniforms.reducedMotion)) * mix(1.0, 0.18, failed);
+    float energy = saturate(uniforms.intensity);
+    float phase = clamp(uniforms.phase, 0.0, 5.0);
+    float prog = saturate(uniforms.stageProgress);
+    float t = uniforms.time;
+
+    // Crimson / raspberry palette (NO purple, NO amber). Subtle coral shift on failure.
+    float3 core = mix(float3(0.980, 0.220, 0.341), float3(1.000, 0.541, 0.478), failed * 0.72); // #FA3857 -> #FF8A7A
+    float3 soft = mix(float3(1.000, 0.384, 0.482), float3(1.000, 0.706, 0.659), failed * 0.62); // #FF627B
+    float3 peak = mix(float3(1.000, 0.537, 0.612), float3(1.000, 0.812, 0.776), failed * 0.52); // #FF899C
+    float3 obsidian = float3(0.078, 0.078, 0.086);                                               // #141416
+
+    // Quiet obsidian Liquid Glass horizon dome.
+    float dome = exp(-dot(p * float2(0.32, 0.72), p * float2(0.32, 0.72)) * 1.15);
+    float4 accum = float4(mix(obsidian, obsidian + float3(0.024, 0.014, 0.019), dome), 1.0);
+
+    float4 hero = float4(0.0);
+    float w0 = ihPhaseWeight(phase, 0.0);
+    float w1 = ihPhaseWeight(phase, 1.0);
+    float w2 = ihPhaseWeight(phase, 2.0);
+    float w3 = ihPhaseWeight(phase, 3.0);
+    float w4 = ihPhaseWeight(phase, 4.0);
+    float w5 = ihPhaseWeight(phase, 5.0);
+    float wSum = max(w0 + w1 + w2 + w3 + w4 + w5, 0.0001);
+
+    if (w0 > 0.002) hero += ihRenderWaveform(p, float2(0.0, 0.0), 1.0, t, motion, aa, core, soft, peak, true) * (w0 / wSum);
+    if (w1 > 0.002) hero += ihRenderPrepare(p, t, prog, motion, aa, core, soft, peak) * (w1 / wSum);
+    if (w2 > 0.002) hero += ihRenderRead(p, t, prog, motion, aa, core, soft, peak) * (w2 / wSum);
+    if (w3 > 0.002) hero += ihRenderMerge(p, t, prog, motion, aa, core, soft, peak) * (w3 / wSum);
+    if (w4 > 0.002) hero += ihRenderBuild(p, t, prog, motion, aa, core, soft, peak) * (w4 / wSum);
+    if (w5 > 0.002) hero += ihRenderReady(p, t, failed, motion, aa, core, soft, peak) * (w5 / wSum);
+
+    // Gentle edge vignette keeps the hero floating cleanly inside the obsidian sheet.
+    float2 uv = in.logicalPos / size;
+    float edgeFade = smoothstep(0.0, 0.07, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+    hero *= (0.45 + 0.55 * energy) * mix(0.65, 1.0, edgeFade);
+
+    float3 finalRGB = hero.rgb + accum.rgb * (1.0 - hero.a);
+    return float4(finalRGB, 1.0);
 }
 
 // MARK: - Physical Calendar Journal (Instanced SDF Day Cells, Gap Hatch, Peak Shimmer, Scroll Streak)
