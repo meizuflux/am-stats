@@ -42,8 +42,6 @@ enum HistorySection: Int, CaseIterable, Sendable {
         }
     }
 
-    var isSecondary: Bool { self == .statistics }
-
     /// Unavailable destinations kept visible as dimmed WIP entries for now
     /// while their views are still in development.
     var isWorkInProgress: Bool {
@@ -770,7 +768,6 @@ final class SidebarArchiveSummaryView: NSView {
 final class HistoryNavigation: NSView {
     static let expandedWidth: CGFloat = 168
     static let collapsedWidth: CGFloat = 56
-    static let sectionTitles = HistorySection.sidebarOrder.map(\.title)
 
     private(set) var currentSection: HistorySection = .overview
     private(set) var isSidebarCollapsed = false

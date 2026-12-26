@@ -3,20 +3,11 @@ import Foundation
 @MainActor
 final class DashboardSectionLoader {
     private(set) var preloadedSongsData: SongExplorerPreparedData?
-    private var preloadedStatisticsLoaded = false
-    private var preloadedStatisticsArchive: StatisticsArchive?
     private var unassignedBreakdownLoaded = false
     private var unassignedBreakdownSummary: String?
 
-    func resetPreloadedStatisticsAndSongs() {
-        preloadedStatisticsLoaded = false
-        preloadedStatisticsArchive = nil
+    func resetPreloadedData() {
         preloadedSongsData = nil
-    }
-
-    func statisticsArchive(sourcePath: String?) -> StatisticsArchive? {
-        (preloadedStatisticsLoaded ? preloadedStatisticsArchive : nil)
-            ?? StatisticsArchive.load(beside: sourcePath)
     }
 
     func unassignedBreakdownSummary(sourcePath: String?) -> String? {
@@ -51,9 +42,7 @@ final class DashboardSectionLoader {
         return unassignedBreakdownSummary
     }
 
-    func recordPreloadedStatistics(_ stats: StatisticsArchive?, songsData: SongExplorerPreparedData?) {
-        preloadedStatisticsArchive = stats
-        preloadedStatisticsLoaded = true
+    func recordPreloadedSongsData(_ songsData: SongExplorerPreparedData?) {
         preloadedSongsData = songsData
     }
 }

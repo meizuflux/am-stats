@@ -135,7 +135,6 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     var forceBusyFrameForTesting: (() -> Bool)?
     var onHoverChanged: ((Int?) -> Void)?
     var onSelectBucket: ((Int?) -> Void)?
-    var selectionEnabled: Bool { granularity == .day && !series.isEmpty }
 
     // On-demand display-link driven transition state. Never active at rest.
     private(set) var activeTransition: MetalBarTransition?
@@ -520,12 +519,6 @@ final class MetalBarChartView: NSView, MTKViewDelegate {
     /// Current maximum horizontal scroll offset for the active series/layout.
     var maxScrollOffset: CGFloat {
         ChartScrollMetrics.maxOffset(bucketCount: series.count, plotWidth: geometryPlotWidth)
-    }
-
-    /// Programmatically shows the native overlay scroller (preview capture/tests).
-    func flashScrollIndicator() {
-        guard isScrollable else { return }
-        scrollView.flashScrollers()
     }
 
     /// Programmatically scrolls (clamped) and keeps labels/tooltip/GPU in sync.

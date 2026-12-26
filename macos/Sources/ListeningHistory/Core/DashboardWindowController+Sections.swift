@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 
 extension DashboardWindowController {
     // MARK: - Sections
@@ -78,7 +77,7 @@ extension DashboardWindowController {
             guard !Task.isCancelled, let self else { return }
             self.homeStatsArchive = stats
             self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
-            self.sectionLoader.recordPreloadedStatistics(stats, songsData: songsData)
+            self.sectionLoader.recordPreloadedSongsData(songsData)
             self.prefetchTopArtwork(stats: stats, songsData: songsData)
             // Warm the detail index and library playlists in the background.
             Task.detached(priority: .utility) { [store = self.store] in

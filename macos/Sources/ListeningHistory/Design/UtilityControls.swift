@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 
 // MARK: - Artist finder combo box
 
@@ -338,149 +337,6 @@ final class ArtistSearchComboBoxCell: NSComboBoxCell {
     /// ring itself; suppress the stock combo cell chrome and arrow entirely.
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {}
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {}
-}
-
-// MARK: - Shared period menu picker
-
-/// Custom-drawn period picker shared by Insights and Statistics. Keeps the
-/// native menu popup behaviour while preserving hover, focus ring, tooltip,
-/// accessibility label, and appearance refresh.
-struct PeriodPickerItem {
-    let key: String
-    let title: String
-    let selected: Bool
-}
-
-final class PeriodPickerButton: NSButton {
-    var onSelect: ((String) -> Void)?
-    var menuItems: [PeriodPickerItem] = []
-    private var hovering = false
-    private var trackingArea: NSTrackingArea?
-    private let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        isBordered = false
-        bezelStyle = .inline
-        focusRingType = .default
-        setButtonType(.momentaryChange)
-        font = Typography.system(13.5, .semibold)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func setTitle(_ title: String) {
-        self.title = title
-        setAccessibilityLabel("Period, \(title)")
-        toolTip = "Choose historical period (← older, → newer)"
-        invalidateIntrinsicContentSize()
-        needsDisplay = true
-    }
-
-    func refreshAppearance() {
-        needsDisplay = true
-    }
-
-    override var intrinsicContentSize: NSSize {
-        let f = font ?? Typography.system(13.5, .semibold)
-        let textW = ceil(NSAttributedString(string: title, attributes: [.font: f]).size().width)
-        return NSSize(width: max(124, textW + 42), height: 30)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func highlight(_ flag: Bool) {
-        super.highlight(flag)
-        Motion.pressFeedback(self, pressed: flag)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovering = true
-        needsDisplay = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovering = false
-        needsDisplay = true
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()
-    }
-
-    override var focusRingMaskBounds: NSRect { bounds }
-
-    override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
-        showMenu()
-        return true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        showMenu()
-    }
-
-    @objc private func showMenu() {
-        guard onSelect != nil, !menuItems.isEmpty else { return }
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for item in menuItems {
-            let menuItem = NSMenuItem(title: item.title, action: #selector(choose(_:)), keyEquivalent: "")
-            menuItem.target = self
-            menuItem.representedObject = item.key
-            menuItem.state = item.selected ? .on : .off
-            menu.addItem(menuItem)
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 4), in: self)
-    }
-
-    @objc private func choose(_ item: NSMenuItem) {
-        guard let key = item.representedObject as? String else { return }
-        onSelect?(key)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-        (hovering ? Theme.raspberryTint.withAlphaComponent(0.55) : Theme.surfaceSubtle).setFill()
-        path.fill()
-        (hovering ? Theme.raspberryBorder : Theme.border).setStroke()
-        path.lineWidth = 0.75
-        path.stroke()
-
-        let f = font ?? Typography.system(13.5, .semibold)
-        let attr = NSAttributedString(string: title, attributes: [.font: f, .foregroundColor: Theme.textPrimary])
-        let size = attr.size()
-        let textY = isFlipped ? rect.midY - size.height * 0.5 - 0.5 : rect.midY - size.height * 0.5
-        attr.draw(in: NSRect(x: 12, y: textY, width: max(10, rect.width - 34), height: ceil(size.height) + 2))
-
-        if let chevron, let configured = chevron.withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold)) {
-            let cw: CGFloat = 10
-            let ch: CGFloat = 6.5
-            let cr = NSRect(x: rect.maxX - 11 - cw, y: rect.midY - ch * 0.5, width: cw, height: ch)
-            NSGraphicsContext.saveGraphicsState()
-            if let ctx = NSGraphicsContext.current?.cgContext,
-               let cg = configured.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                if isFlipped {
-                    ctx.translateBy(x: 0, y: cr.minY + cr.maxY)
-                    ctx.scaleBy(x: 1, y: -1)
-                }
-                ctx.clip(to: cr, mask: cg)
-                ctx.setFillColor(Theme.insightSecondary.cgColor)
-                ctx.fill(cr)
-            }
-            NSGraphicsContext.restoreGraphicsState()
-        }
-    }
 }
 
 // MARK: - Range segmented/pill control
@@ -852,17 +708,6 @@ final class UtilityRangeControl: NSSegmentedControl {
         labels.indices.contains(selectedSegment) ? effectiveLabel(at: selectedSegment) : nil
     }
 
-    /// Testing/preview hook to render hovering without synthetic mouse events.
-    func setHoveredSegmentForPreview(_ index: Int?) {
-        hoveredSegment = index
-        needsDisplay = true
-    }
-
-    /// Testing/preview hook to render a pressed segment without synthetic mouse events.
-    func setPressedSegmentForPreview(_ index: Int?) {
-        pressedSegment = index
-        needsDisplay = true
-    }
 }
 
 // MARK: - Custom range popover

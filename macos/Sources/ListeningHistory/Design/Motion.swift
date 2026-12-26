@@ -82,10 +82,6 @@ extension Motion {
         }
     }
 
-    static func resolvedDuration(_ duration: TimeInterval, reduceMotion: Bool) -> TimeInterval {
-        reduceMotion ? 0 : max(0, duration)
-    }
-
     /// Clears any in-flight layer transition and guarantees a fully visible view.
     static func settle(_ view: NSView?) {
         CATransaction.begin()
@@ -147,44 +143,6 @@ extension Motion {
         layer.add(animation, forKey: key)
         CATransaction.commit()
         return true
-    }
-
-    /// Animates a layer's background color for hover/selection feedback.
-    static func animateBackground(
-        _ view: NSView,
-        color: NSColor,
-        duration: TimeInterval = Motion.micro,
-        key: String = "motion.background",
-        reduceMotion: Bool? = nil,
-        requireVisibleWindow: Bool = true
-    ) {
-        if view.layer == nil { view.wantsLayer = true }
-        guard let layer = view.layer else { return }
-        let reduced = reducedMotion(reduceMotion)
-        let canAnimate = !reduced
-            && duration > 0
-            && (!requireVisibleWindow || (view.window?.isVisible == true && !view.isHiddenOrHasHiddenAncestor))
-        let resolved = view.effectiveAppearance.resolvedCGColor(color)
-        if !canAnimate {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.removeAnimation(forKey: key)
-            layer.backgroundColor = resolved
-            CATransaction.commit()
-            return
-        }
-        let from = layer.presentation()?.backgroundColor ?? layer.backgroundColor ?? NSColor.clear.cgColor
-        let animation = CABasicAnimation(keyPath: "backgroundColor")
-        animation.fromValue = from
-        animation.toValue = resolved
-        animation.duration = duration
-        animation.timingFunction = timingFunction(.enter)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.backgroundColor = resolved
-        layer.removeAnimation(forKey: key)
-        layer.add(animation, forKey: key)
-        CATransaction.commit()
     }
 
     /// Crisp press feedback for custom controls. Scales about the view center.

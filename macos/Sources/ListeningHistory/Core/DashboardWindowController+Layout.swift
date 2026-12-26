@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 
 extension DashboardWindowController {
     // MARK: - Error UI
@@ -377,15 +376,6 @@ extension DashboardWindowController {
             self.discardForwardDates()
             self.periodNavigation.clearDrill()
             self.store.selectPeriod(period)
-            self.render(self.store.snapshot)
-            self.updateCalendarJournal(for: self.store.snapshot)
-            self.saveSessionState()
-        }
-        calendarJournalView.onSelectAllYears = { [weak self] in
-            guard let self else { return }
-            self.discardForwardDates()
-            self.periodNavigation.clearDrill()
-            _ = self.store.setRange(.allTime)
             self.render(self.store.snapshot)
             self.updateCalendarJournal(for: self.store.snapshot)
             self.saveSessionState()

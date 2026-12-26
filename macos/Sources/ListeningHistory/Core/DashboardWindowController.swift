@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 
 // MARK: - Direct window key equivalents
 
@@ -161,7 +160,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         groupingSpacing: 8
     ))
 
-    // Physical scrollable Metal Calendar journal (replaces legacy Years chrome)
+    // Physical scrollable Metal Calendar journal.
     let calendarJournalView = CalendarJournalView()
 
     // Genre section
@@ -195,10 +194,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                 || selectedDayISO != nil
         }
         return !store.isDefaultState || selectedDayISO != nil
-    }
-
-    var isCustomRangeEditorPresented: Bool {
-        customRangePopover?.isShown == true
     }
 
     // Selected day ISO (inspected inside CalendarJournalView's docked Day Inspector drawer)
@@ -1156,10 +1151,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         return stepBackFromDrilledPeriod()
     }
 
-    @objc func periodBackAction(_ sender: Any?) {
-        _ = stepBack()
-    }
-
     /// Returns true when an active drilled period was left.
     @discardableResult
     func stepBackFromDrilledPeriod() -> Bool {
@@ -1229,22 +1220,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
-    /// Injects a validated day archive synchronously (used by synthetic tests & verification).
-    func setDayDetailArchiveForTesting(_ archive: DayDetailArchive?) {
-        usesSynchronousDayArchive = true
-        dayDetailArchive = archive
-        if let selectedDayISO {
-            loadCalendarInspector(for: selectedDayISO)
-        }
-    }
-
     /// Makes all section loaders synchronous so headless screenshot captures are deterministic.
     func prepareForScreenshotCapture() {
         statisticsPreloadTask?.cancel()
         statisticsPreloadTask = nil
         usesSynchronousDayArchive = true
         usesSynchronousStatisticsCapture = true
-        sectionLoader.resetPreloadedStatisticsAndSongs()
+        sectionLoader.resetPreloadedData()
         // Rebuild lazily loaded views so they pick up synchronous archives.
         if let songs = songsView {
             if let host = songsHost,
@@ -1407,10 +1389,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         musicDetailCoordinator.openArtist(name)
     }
 
-    func openAlbumDetail(title: String?, artist: String?) {
-        musicDetailCoordinator.openAlbum(title: title, artist: artist)
-    }
-
     func openSongDetail(id: String?, title: String?, artist: String?) {
         musicDetailCoordinator.openSong(id: id, title: title, artist: artist)
     }
@@ -1454,13 +1432,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// Forces synchronous GPU draw frames for verification screenshots.
-    func redrawChartsNow() {
-        donutChartView.redrawNow()
-        if currentSection == .years {
-            calendarJournalView.metalView.redrawNow()
-        }
-    }
 }
 
 

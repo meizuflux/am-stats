@@ -118,9 +118,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
 
     // Testing & diagnostics seams
     var reduceMotionOverride: Bool?
-    private(set) var drawCount = 0
-    private(set) var lastUploadedDayCount = 0
-    private(set) var lastUploadedGapCount = 0
     private(set) var lastFocusAnnouncement: String?
     var hasActiveAnimationTimer: Bool { interactionTimer != nil }
     var isAnimating: Bool { interactionTimer != nil }
@@ -285,15 +282,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         rebuildAccessibilityIfNeeded(force: false)
     }
 
-    func stopAllMotion() {
-        velocityTracker.reset()
-        shimmerActive = false
-        shimmerPhase = 0
-        interactionTimer?.invalidate()
-        interactionTimer = nil
-        requestRedraw()
-    }
-
     @discardableResult
     func recomputeLayout(force: Bool, widthOverride: CGFloat? = nil) -> Bool {
         let w = widthOverride ?? bounds.width
@@ -402,8 +390,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         )
 
         buildVisibleInstances(for: visibleRange)
-        lastUploadedDayCount = dayInstances.count
-        lastUploadedGapCount = gapInstances.count
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: rpd) else { return }
 
@@ -513,7 +499,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             commandBuffer.present(drawable)
             commandBuffer.commit()
         }
-        drawCount &+= 1
     }
 
     func buildVisibleInstancesForCurrentViewport() -> (gaps: Int, days: [CalendarDayInstance]) {

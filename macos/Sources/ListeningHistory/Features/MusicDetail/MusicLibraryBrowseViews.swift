@@ -103,10 +103,6 @@ private enum MusicBrowseFormat {
     static func normalized(_ value: String) -> String {
         MusicIdentity.normalized(value) ?? value.lowercased()
     }
-    static func nameOrder(_ lhs: String, _ rhs: String) -> Bool {
-        let left = normalized(lhs), right = normalized(rhs)
-        return left != right ? left < right : lhs < rhs
-    }
 }
 
 private let browsePageSize = 100

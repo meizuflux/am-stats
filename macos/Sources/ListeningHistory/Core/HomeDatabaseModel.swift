@@ -228,9 +228,6 @@ struct HomeDatabaseState: Equatable, Sendable {
     var priorSuffix: String? { prior == nil ? nil : request.priorSuffix }
     var priorLabel: String? { prior == nil ? nil : request.priorLabel }
 
-    var currentActivityFull: Bool { coveragePolicy.activity.current == .full }
-    var currentDailyFull: Bool { coveragePolicy.dailyTracks.current == .full }
-
     func delta(
         current: Int64?,
         prior: Int64?,

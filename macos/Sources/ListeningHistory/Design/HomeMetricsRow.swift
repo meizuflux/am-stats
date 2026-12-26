@@ -450,7 +450,6 @@ final class HomeMetricButton: NSControl {
     var footnoteBaselineForTesting: CGFloat {
         footnoteFrameForTesting.minY + FontSupport.system(size: 11.5, weight: .regular).ascender
     }
-    var valueNaturalWidthForTesting: CGFloat { fittedSize(valueLabel).width }
     var titleRequiredWidthForTesting: CGFloat { fittedSize(titleLabel).width }
     var valueRequiredWidthForTesting: CGFloat { fittedSize(valueLabel).width }
     var comparisonRequiredWidthForTesting: CGFloat { fittedSize(comparisonLabel).width }

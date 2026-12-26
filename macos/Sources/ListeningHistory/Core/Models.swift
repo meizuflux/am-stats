@@ -128,14 +128,6 @@ enum ChartGranularity: String, Sendable {
     case year
 
     var noun: String { rawValue }
-    var pluralNoun: String { rawValue + "s" }
-    var titleAdjective: String {
-        switch self {
-        case .day: return "Daily"
-        case .month: return "Monthly"
-        case .year: return "Yearly"
-        }
-    }
 }
 
 /// One chart slot. Daily ranges have one bucket per day; long All Time spans

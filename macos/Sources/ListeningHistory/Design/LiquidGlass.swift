@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 
 // MARK: - Appearance resolution
 
@@ -57,11 +56,6 @@ enum LiquidGlassPolicy {
     }
 
     @MainActor
-    static var prefersReducedMotion: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    }
-
-    @MainActor
     static func currentSurfaceKind() -> LiquidGlassSurfaceKind {
         surfaceKind(
             osSupportsGlass: osSupportsGlass,
@@ -76,13 +70,6 @@ enum LiquidGlassPolicy {
 
 enum NativeChrome {
     static let minimumWindowSize = NSSize(width: 900, height: 660)
-
-    /// Vertical inset that keeps sidebar content clear of the traffic lights when the
-    /// titlebar is transparent and content extends underneath it.
-    static let sidebarTopInset: CGFloat = {
-        if #available(macOS 26.0, *) { return 48 }
-        return 38
-    }()
 
     /// Applies the unified modern window look: full-size content, transparent titlebar
     /// without a separator, hidden title text (title stays available for Window menu/AX).

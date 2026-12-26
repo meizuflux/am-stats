@@ -89,10 +89,6 @@ struct CalendarJournalDay: Sendable, Equatable {
     let logPercentile: Float
     let seed: Float
 
-    /// Monday = 0 ... Sunday = 6 (derived from CivilDate's Thursday-0 epoch index).
-    var mondayWeekdayIndex: Int {
-        (date.weekdayIndex + 3) % 7
-    }
 }
 
 struct CalendarJournalMonth: Sendable, Equatable, Identifiable {

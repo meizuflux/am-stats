@@ -69,14 +69,6 @@ final class SettingsTabButton: NSButton {
         return NSSize(width: ceil(size.width), height: ceil(size.height))
     }
 
-    private var iconSize: NSSize {
-        let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
-        let image = NSImage(systemSymbolName: section.systemImage, accessibilityDescription: nil)?
-            .withSymbolConfiguration(config)
-        let size = image?.size ?? NSSize(width: 14, height: 14)
-        return NSSize(width: ceil(size.width), height: ceil(size.height))
-    }
-
     private let iconLabelGap: CGFloat = 6
     private let horizontalPadding: CGFloat = 13
     private let pillHeight: CGFloat = 32

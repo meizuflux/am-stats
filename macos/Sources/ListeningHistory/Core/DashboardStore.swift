@@ -676,18 +676,6 @@ final class DashboardStore: @unchecked Sendable {
         return entries[start..<lo]
     }
 
-    func dayAggregates(daysAgo: Int) -> (total: Int64, artistTotals: [Int: Int64], unknown: Int64) {
-        var total: Int64 = 0
-        var artistTotals: [Int: Int64] = [:]
-        var unknown: Int64 = 0
-        for entry in entries(forDaysAgo: daysAgo) {
-            total += entry.milliseconds
-            artistTotals[entry.artistIndex, default: 0] += entry.milliseconds
-            if artistIsUnknown[entry.artistIndex] { unknown += entry.milliseconds }
-        }
-        return (total, artistTotals, unknown)
-    }
-
     func computeTotalMinutes(for range: TimeRange) -> Int {
         FormatSupport.roundedMinutes(milliseconds: computeTotalMilliseconds(for: range))
     }

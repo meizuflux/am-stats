@@ -15,10 +15,6 @@ struct SongBehaviorArchive: Codable, Sendable, Equatable {
     let outliers: SongBehaviorOutliers?
 
     static let fileName = "song_behavior.json"
-    private var lookup: [String: SongBehavior] {
-        Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    }
-
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.schemaVersion == rhs.schemaVersion && lhs.through == rhs.through
             && lhs.songs == rhs.songs && lhs.outliers == rhs.outliers

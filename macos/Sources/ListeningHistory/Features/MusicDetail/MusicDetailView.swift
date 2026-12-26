@@ -60,7 +60,6 @@ final class MusicDetailView: NSView {
     }
 
     // Active-page convenience accessors — always point to real, visible controls.
-    var activePageView: NSView { isShowingSongPage ? songPageView : entityPageView }
     var backButton: NSButton { isShowingSongPage ? songPageView.backButton : entityPageView.backButton }
     var navigationButtons: [MusicLinkButton] { isShowingSongPage ? songPageView.navigationButtons : entityPageView.navigationButtons }
     var candidateButtons: [MusicLinkButton] { isShowingSongPage ? [] : entityPageView.candidateButtons }
@@ -77,7 +76,6 @@ final class MusicDetailView: NSView {
     private var contentTrailingConstraint: NSLayoutConstraint?
     private var contentFillConstraint: NSLayoutConstraint?
 
-    private var behaviorExternallyProvided = false
     private var behaviorWasSet = false
     private var behaviorFileStamp: MusicDetailFileStamp?
     private var behaviorLoadGeneration = 0
@@ -365,23 +363,7 @@ final class MusicDetailView: NSView {
         }
     }
 
-    /// Optional behavior payload supplied by the host after loading
-    /// `song_behavior.json` off-main. When omitted and `sourcePath` is set, the
-    /// view loads it lazily for the song page.
-    func setBehavior(archive: SongBehaviorArchive?, loadState: SongBehaviorLoadResult) {
-        cancelPendingBehaviorLoad()
-        behaviorExternallyProvided = true
-        behaviorWasSet = true
-        behaviorFileStamp = nil
-        behaviorArchive = archive
-        behaviorLoadState = loadState
-        if let page = currentPage {
-            display(page: page, route: currentRoute, canGoBack: canGoBack)
-        }
-    }
-
     private func ensureBehaviorLoaded() {
-        guard !behaviorExternallyProvided else { return }
         guard let sourcePath, URL(fileURLWithPath: sourcePath).lastPathComponent == "dashboard.json" else {
             behaviorWasSet = true
             behaviorFileStamp = nil

@@ -42,9 +42,6 @@ enum SnapshotCapture {
     static let privateDirectoryAttributes: [FileAttributeKey: Any] = [
         .posixPermissions: 0o700
     ]
-    static let privateFileAttributes: [FileAttributeKey: Any] = [
-        .posixPermissions: 0o600
-    ]
 
     private static func posixError(_ code: Int32) -> POSIXError {
         POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)

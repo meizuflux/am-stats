@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 
 // MARK: - Detail card (Songs Explorer)
 
@@ -44,7 +43,6 @@ final class SongDetailView: AppSurfaceView {
     var behaviorMode: SongBehaviorHeatmapMode { behaviorSectionView.behaviorMode }
     var behaviorSummaryText: String { behaviorSectionView.behaviorSummaryText }
     var behaviorSummaryLabel: NSTextField { behaviorSectionView.summaryLabel }
-    var behaviorCaptionLabel: NSTextField { behaviorSectionView.captionLabel }
     var behaviorModeControl: SongBehaviorModeControl { behaviorSectionView.modeControl }
     var behaviorHeatmapView: SongBehaviorHeatmapView { behaviorSectionView.heatmapView }
 
@@ -294,10 +292,6 @@ final class SongDetailView: AppSurfaceView {
     func updateBehavior(archive: SongBehaviorArchive?, loadState: SongBehaviorLoadResult) {
         behaviorSectionView.setArchive(archive, loadState: loadState)
         updateBehaviorSection()
-    }
-
-    func setBehaviorMode(_ mode: SongBehaviorHeatmapMode) {
-        behaviorSectionView.setMode(mode)
     }
 
     @objc private func togglePatterns() {

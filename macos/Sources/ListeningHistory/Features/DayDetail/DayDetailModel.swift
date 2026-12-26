@@ -202,17 +202,11 @@ struct DayDetailSummary: Sendable, Equatable {
         let plays: Int?
         let skips: Int?
 
-        var hasPlayCounts: Bool { plays != nil }
-
         var isUnassignedArtist: Bool {
             let trimmed = artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty
         }
 
-        var isMissingTitle: Bool {
-            let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty
-        }
     }
 
     struct ArtistItem: Sendable, Equatable {

@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 
 // MARK: - Table cells
 

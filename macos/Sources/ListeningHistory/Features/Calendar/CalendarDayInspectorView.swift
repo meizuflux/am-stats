@@ -105,7 +105,6 @@ private final class InspectorResizeHandleView: NSView {
 /// and side-by-side Artists and Tracks lists scoped to the whole day or a clicked hour/session.
 @MainActor
 final class CalendarDayInspectorView: NSView {
-    static let defaultWidth: CGFloat = 336
     static let defaultHeight: CGFloat = 304
     static let minHeight: CGFloat = 200
     static let timelineBandHeight: CGFloat = 106
@@ -135,11 +134,6 @@ final class CalendarDayInspectorView: NSView {
     private(set) var previousActiveDayISO: String?
     private(set) var nextActiveDayISO: String?
     var loadCache: DayDetailLoadCache = .shared
-
-    // Test hooks
-    var isEmptyStateVisible: Bool { !emptyStateContainer.isHidden }
-    var isTimelineVisible: Bool { !timelineSection.isHidden && (timelineHeightConstraint?.constant ?? 0) > 0 }
-    var timelineReservedHeight: CGFloat { timelineHeightConstraint?.constant ?? 0 }
 
     private var loadTask: Task<Void, Never>?
     private var timelineTask: Task<Void, Never>?

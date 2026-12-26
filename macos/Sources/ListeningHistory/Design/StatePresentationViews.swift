@@ -12,7 +12,7 @@ enum StatePresentation {
     static let iconWellSize: CGFloat = 44, iconWellRadius: CGFloat = 12, iconPointSize: CGFloat = 20
     // Command / path block grammar
     static let commandHeight: CGFloat = 44, commandRadius: CGFloat = 12, commandInset: CGFloat = 14, commandCopyInset: CGFloat = 10
-    static let pathCaption = "EXPECTED PRIVATE HANDOFF", privacyBadge = "LOCAL · PRIVATE"
+    static let privacyBadge = "LOCAL · PRIVATE"
     // Shared dark tokens (resolved from existing palette)
     static let canvas = Theme.canvas, surface = Theme.surface, border = Theme.border
     static let ink = Theme.textPrimary, secondary = Theme.textSecondary, tertiary = Theme.textTertiary
@@ -33,7 +33,6 @@ final class StateCopyButton: NSButton {
     private let idleTitle: String
     private let accessibilityText: String
     private var resetWorkItem: DispatchWorkItem?
-    private(set) var isShowingCopied = false
     init(title: String = "Copy", textToCopy: String, accessibilityLabel: String) {
         self.idleTitle = title; self.textToCopy = textToCopy; self.accessibilityText = accessibilityLabel
         super.init(frame: .zero)
@@ -50,7 +49,6 @@ final class StateCopyButton: NSButton {
         NSSize(width: max(68, super.intrinsicContentSize.width + 18), height: 26)
     }
     private func applyState(copied: Bool) {
-        isShowingCopied = copied
         let color = copied ? StatePresentation.success : StatePresentation.accent
         image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: nil)
         contentTintColor = color
@@ -71,7 +69,6 @@ final class StateCopyButton: NSButton {
         resetWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
     }
-    func resetCopyFeedback() { resetWorkItem?.cancel(); resetWorkItem = nil; applyState(copied: false) }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }
 

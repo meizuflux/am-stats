@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 
 extension DashboardWindowController {
     // MARK: - State Rendering

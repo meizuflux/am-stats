@@ -1,6 +1,6 @@
 import Foundation
 
-/// Optional additive `extended` section emitted by `analysis/library_extended.py`
+/// Optional additive `extended` section emitted by `amstats.reports.library_extended`
 /// inside `library_insights.json` (schemaVersion 1).
 struct LibraryExtendedInsights: Codable, Equatable, Sendable {
     let growth: Growth

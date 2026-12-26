@@ -706,7 +706,7 @@ private final class CalendarMonthWheelView: NSView {
     }
 }
 
-/// Primary Calendar (`.years`) destination:
+/// Calendar destination (`years` route):
 /// - Clean top bar with Calendar title, active artist filter chip, and hover readout
 /// - Full-width reverse-chronological infinite-scroll virtualized Metal journal across all active listening years
 /// - Right-hand floating controls: `2026 ⌄` year dropdown pill directly above a fixed-center 12-month infinite wheel,
@@ -721,7 +721,6 @@ final class CalendarJournalView: NSView {
 
     // Public callbacks wired by DashboardWindowController
     var onSelectYear: ((Int) -> Void)?
-    var onSelectAllYears: (() -> Void)?
     var onSelectMonth: ((Int, Int) -> Void)?
     var onSelectDay: ((String) -> Void)?
     var onClearDay: (() -> Void)?
@@ -806,7 +805,6 @@ final class CalendarJournalView: NSView {
         stickyHeader.isHidden ? nil : stickyHeader.displayedTitle
     }
     var isStickyHeaderVisible: Bool { !stickyHeader.isHidden }
-    var activeMonthCount: Int { dataset.months.count }
     var currentScrollY: CGFloat { scrollView.contentView.bounds.origin.y }
     var yearOptionCount: Int { yearPill.optionCount }
     var displayedYear: Int? { yearPill.displayedYear }
@@ -814,7 +812,6 @@ final class CalendarJournalView: NSView {
         guard let idx = activeMonthIndexValue, dataset.months.indices.contains(idx) else { return nil }
         return dataset.months[idx].month
     }
-    var displayedActiveMonthIndex: Int? { activeMonthIndexValue }
     var isMonthDockVisible: Bool { !monthWheel.isHidden }
     var monthShortcutCount: Int { monthWheel.visibleSlotCount }
     var wheelVisibleMonthTitles: [String] { monthWheel.visibleSlotTitles }
@@ -1326,7 +1323,7 @@ final class CalendarJournalView: NSView {
     }
 
     func scrollToYear(_ year: Int, animated: Bool = false) {
-        // In reverse-time journal mode, jump to the top (most recent) month of the requested year.
+        // In the reverse-time journal, jump to the top (most recent) month of the requested year.
         if let firstMonthOfYear = dataset.months.first(where: { $0.year == year }) {
             scrollToMonth(year: year, month: firstMonthOfYear.month, animated: animated)
         }

@@ -341,10 +341,6 @@ final class MetalDonutChartView: NSView, MTKViewDelegate {
         }
     }
 
-    func setHoveredGenreKey(_ key: String?, notify: Bool = false) {
-        setHoveredGenre(key, notify: notify)
-    }
-
     func redrawNow() {
         needsDrawWhenVisible = false
         redrawScheduled = false
