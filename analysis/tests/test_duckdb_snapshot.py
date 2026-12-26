@@ -684,6 +684,208 @@ class DuckDBSnapshotTests(unittest.TestCase):
         finally:
             con.close()
 
+    def test_vectorized_daily_loader_edge_parity_and_fallback(self) -> None:
+        header = (
+            "Track Identifier,Media type,Date Played,Play Count,Skip Count,"
+            "Track Description"
+        )
+        cases = {
+            "blank_and_ragged": (
+                f"{header}\n\n"
+                "t1,AUDIO,20240101,2,1,Alpha - Song\n"
+                "\n"
+                "t1,AUDIO,20240101,1,0,Alpha - Song,EXTRA\n"
+                "t2,AUDIO,20240102,3,0,Beta - Other\n"
+            ).encode(),
+            "unicode_casefold": (
+                f"{header}\n"
+                "t1,AUDIO,20240101,2,1,Straße - Song\n"
+                "t1,AUDIO,20240101,3,0,STRASSE - SONG\n"
+                "t2,AUDIO,20240101,1,0,Σίσυφος - ﬁ\n"
+                "t3,VIDEO,20240101,9,0,Ignored - Video\n"
+            ).encode(),
+            "missing_optional": (
+                "Track Description,Date Played\nAlpha - Song,20240101\n"
+            ).encode(),
+            "unclosed_quote": (
+                f"{header}\n\"Alpha - Song,20240101,AUDIO,t1,1,0\n"
+            ).encode(),
+            "bad_utf8": (
+                f"{header}\nAlpha - Song,20240101,AUDIO,t1,1,0\n"
+            ).encode() + b"Bad - \xff,20240101,AUDIO,t2,1,0\n",
+            "duplicate_header": (
+                "Track Description,Date Played,Media type,Track Identifier,"
+                "Play Count,Date Played\n"
+                "Alpha - Song,20240101,AUDIO,t1,1,0\n"
+            ).encode(),
+        }
+        for name, payload in cases.items():
+            with self.subTest(case=name):
+                path = self.root / f"{name}.csv"
+                path.write_bytes(payload)
+                self.assertEqual(
+                    duckdb_snapshot.load_daily_tracks_records(path),
+                    duckdb_snapshot._load_daily_tracks_records_python(path),
+                )
+        normal = self.root / "normal_fast.csv"
+        write_daily(
+            normal,
+            [
+                {"Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240131", "Play Count": "2", "Skip Count": "1", "Track Description": "Alpha - Song"},
+                {"Track Identifier": "t1", "Media type": "AUDIO", "Date Played": "20240131", "Play Count": "3", "Skip Count": "0", "Track Description": " alpha -  song "},
+            ],
+        )
+        with mock.patch.object(
+            duckdb_snapshot,
+            "_load_daily_tracks_records_python",
+            side_effect=AssertionError("fast Polars path should handle this CSV"),
+        ):
+            records, stats, _coverage = duckdb_snapshot.load_daily_tracks_records(normal)
+        self.assertEqual(stats["matchedKeys"], 1)
+        self.assertEqual(stats["rowsScanned"], 2)
+        self.assertEqual(records[0]["plays"], 5)
+
+    def test_bulk_insert_arrow_threshold_and_tiny_literal_metadata(self) -> None:
+        destination = self.root / "arrow" / "listening.duckdb"
+        real_connect = duckdb.connect
+        statements: list[str] = []
+        arrow_calls: list[str] = []
+        relation_inserts: list[str] = []
+
+        class RelationSpy:
+            def __init__(self, relation):
+                self._relation = relation
+
+            def insert_into(self, table):
+                relation_inserts.append(table)
+                return self._relation.insert_into(table)
+
+        class SpyConnection:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, query, *args, **kwargs):
+                statements.append(query)
+                return self._inner.execute(query, *args, **kwargs)
+
+            def from_arrow(self, stream):
+                arrow_calls.append("from_arrow")
+                return RelationSpy(self._inner.from_arrow(stream))
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        events = [
+            {
+                "date": "2024-02-01", "local_hour": i % 24,
+                "title": f"Song {i}", "artist": f"Artist {i % 5}",
+                "duration_ms": 1000 + i,
+            }
+            for i in range(70)
+        ]
+        with mock.patch.object(
+            duckdb_snapshot.duckdb, "connect", lambda *a, **k: SpyConnection(real_connect(*a, **k))
+        ):
+            builder = duckdb_snapshot.SnapshotDatabase(destination)
+            for event in events:
+                builder.add_event(event)
+            builder.close()
+            builder.publish()
+
+        self.assertEqual(arrow_calls, ["from_arrow"])
+        self.assertEqual(relation_inserts, ["activity_duration"])
+        metadata_inserts = [
+            query for query in statements
+            if query.startswith("INSERT INTO metadata VALUES ")
+        ]
+        self.assertEqual(len(metadata_inserts), 1)
+        self.assertFalse(
+            [query for query in statements if query.startswith("INSERT INTO activity_duration VALUES ")]
+        )
+        con = real_connect(str(destination), read_only=True)
+        try:
+            self.assertEqual(
+                con.execute("SELECT COUNT(*), SUM(duration_ms) FROM activity_duration").fetchone(),
+                (70, sum(1000 + i for i in range(70))),
+            )
+            self.assertEqual(
+                dict(con.execute("SELECT key, value FROM metadata").fetchall())["activity_event_count"],
+                "70",
+            )
+        finally:
+            con.close()
+
+    def test_defer_close_connection_handoff_stages_same_connection_once(self) -> None:
+        from amstats.storage import duckdb_songs, staged_reports
+        from tests import test_duckdb_songs
+
+        destination = self.root / "deferred" / "listening.duckdb"
+        builder = duckdb_snapshot.SnapshotDatabase(destination, defer_close=True)
+        builder.add_event(
+            {
+                "date": "2024-02-01", "local_hour": 12,
+                "title": "Song", "artist": "Artist", "duration_ms": 1500,
+            }
+        )
+        connection = builder.connection
+        builder.close()
+        self.assertFalse(destination.exists())
+        self.assertIs(builder.connection, connection)
+        with self.assertRaises(RuntimeError):
+            builder.add_event({"date": "2024-02-02", "local_hour": 1,
+                               "title": "Late", "artist": "Late", "duration_ms": 1})
+        staged_reports.insert_reports(
+            connection,
+            [(test_duckdb_songs.make_report(), duckdb_songs.write_songs)],
+        )
+        with self.assertRaises(RuntimeError):
+            builder.publish()
+        builder.finalize()
+        with self.assertRaises(RuntimeError):
+            _ = builder.connection
+        builder.publish()
+        con = duckdb.connect(str(destination), read_only=True)
+        try:
+            self.assertEqual(
+                con.execute("SELECT SUM(duration_ms) FROM activity_duration").fetchone(),
+                (1500,),
+            )
+            self.assertEqual(
+                con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone(),
+                (4,),
+            )
+        finally:
+            con.close()
+
+        # finish_writes() followed by close() seals the same connection.
+        destination2 = self.root / "deferred_finish" / "listening.duckdb"
+        builder = duckdb_snapshot.SnapshotDatabase(destination2, defer_close=True)
+        builder.add_event(
+            {
+                "date": "2024-02-03", "local_hour": 2,
+                "title": "Finish", "artist": "Artist", "duration_ms": 2500,
+            }
+        )
+        handed = builder.finish_writes()
+        self.assertIs(handed, builder.connection)
+        staged_reports.insert_report_on_connection(
+            handed, test_duckdb_songs.make_report(), duckdb_songs.write_songs
+        )
+        builder.close()
+        builder.publish()
+        con = duckdb.connect(str(destination2), read_only=True)
+        try:
+            self.assertEqual(
+                con.execute("SELECT SUM(duration_ms) FROM activity_duration").fetchone(),
+                (2500,),
+            )
+            self.assertEqual(
+                con.execute("SELECT COUNT(*) FROM songs_monthly").fetchone(),
+                (4,),
+            )
+        finally:
+            con.close()
+
     def test_database_closes_before_atomic_publication_and_aborts_cleanly(self) -> None:
         destination = self.root / "db" / "listening.duckdb"
         builder = duckdb_snapshot.SnapshotDatabase(destination)
