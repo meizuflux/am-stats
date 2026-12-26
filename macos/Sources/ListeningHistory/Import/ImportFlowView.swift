@@ -195,8 +195,8 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     override func viewDidUnhide() { super.viewDidUnhide(); syncPlayback() }
 
     @objc private func syncPlayback() {
-        let visible = running && !isHiddenOrHasHiddenAncestor && window?.occlusionState.contains(.visible) == true
-        guard visible, !effectiveReduceMotion,
+        let onScreen = !isHiddenOrHasHiddenAncestor && window?.occlusionState.contains(.visible) == true
+        guard onScreen,
               let engine = MetalChartEngine.shared,
               engine.importPipeline != nil else {
             canvas?.isPaused = true
@@ -207,6 +207,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         if canvas == nil {
             let view = MTKView(frame: bounds, device: engine.device)
             view.isPaused = true
+            view.enableSetNeedsDisplay = true
             view.autoresizingMask = [.width, .height]
             view.preferredFramesPerSecond = 60
             view.delegate = self
@@ -216,9 +217,24 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             addSubview(view)
             canvas = view
         }
-        canvas?.preferredFramesPerSecond = 60
+        let shouldAnimate = running && !effectiveReduceMotion
         canvas?.isHidden = false
-        canvas?.isPaused = false
+        if shouldAnimate {
+            canvas?.enableSetNeedsDisplay = false
+            canvas?.preferredFramesPerSecond = 60
+            canvas?.isPaused = false
+        } else {
+            canvas?.isPaused = true
+            canvas?.enableSetNeedsDisplay = true
+            canvas?.setNeedsDisplay(canvas?.bounds ?? bounds)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        if let canvas, !canvas.isHidden, canvas.isPaused {
+            canvas.setNeedsDisplay(canvas.bounds)
+        }
     }
 
     // MARK: - CoreGraphics Static Fallback (Reduce Motion / Paused / Non-Metal)
@@ -620,7 +636,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        guard running, !view.isPaused, !effectiveReduceMotion,
+        guard !view.isHidden,
               bounds.width > 0, bounds.height > 0,
               let engine = MetalChartEngine.shared,
               let pipeline = engine.importPipeline,
@@ -629,23 +645,30 @@ final class ImportFlowView: NSView, MTKViewDelegate {
               let buffer = engine.commandQueue.makeCommandBuffer(),
               let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 
-        let now = CACurrentMediaTime()
-        let elapsed = min(0.05, max(0.0, now - (lastFrame ?? now)))
-        lastFrame = now
+        let animate = running && !view.isPaused && !effectiveReduceMotion
+        if animate {
+            let now = CACurrentMediaTime()
+            let elapsed = min(0.05, max(0.0, now - (lastFrame ?? now)))
+            lastFrame = now
 
-        let phaseBlend = Float(1.0 - exp(-elapsed * 5.2))
-        let progressBlend = Float(1.0 - exp(-elapsed * 6.5))
-        displayPhase += (targetPhase - displayPhase) * phaseBlend
-        displayProgress += (targetProgress - displayProgress) * progressBlend
+            let phaseBlend = Float(1.0 - exp(-elapsed * 8.5))
+            let progressBlend = Float(1.0 - exp(-elapsed * 10.0))
+            displayPhase += (targetPhase - displayPhase) * phaseBlend
+            displayProgress += (targetProgress - displayProgress) * progressBlend
+        } else {
+            displayPhase = targetPhase
+            displayProgress = targetProgress
+            lastFrame = nil
+        }
 
         var uniforms = ImportHeroUniforms(
             viewportSize: SIMD2<Float>(Float(bounds.width), Float(bounds.height)),
-            time: Float(max(0, now - start)),
+            time: animate ? Float(max(0, CACurrentMediaTime() - start)) : 0,
             phase: displayPhase,
             stageProgress: displayProgress,
             failed: isFailed ? 1.0 : 0.0,
-            intensity: isFailed ? 0.58 : 1.0,
-            reducedMotion: 0.0
+            intensity: isFailed ? 0.58 : (animate ? 1.0 : 0.88),
+            reducedMotion: (effectiveReduceMotion || !animate) ? 1.0 : 0.0
         )
 
         encoder.setRenderPipelineState(pipeline)

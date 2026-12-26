@@ -705,7 +705,7 @@ final class ImportView: NSView {
             preferredContentWidth,
 
             preview.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            preview.heightAnchor.constraint(equalToConstant: 230),
+            preview.heightAnchor.constraint(equalToConstant: 268),
             titleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             statusRow.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
             determinateProgressBar.heightAnchor.constraint(equalToConstant: 6),

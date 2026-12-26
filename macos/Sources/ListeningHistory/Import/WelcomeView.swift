@@ -415,7 +415,7 @@ final class RecentSourcesStore {
 
                     VStack(spacing: 14) {
                         WelcomeAppKitView(view: owner.heroWaveform)
-                            .frame(width: 180, height: 68)
+                            .frame(width: 210, height: 92)
                             .accessibilityHidden(true)
 
                         WelcomeAppKitView(view: owner.importButton)
