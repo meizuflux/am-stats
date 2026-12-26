@@ -101,18 +101,34 @@ final class RecentSourcesStore {
     var onUseExistingLocal: (() -> Void)?
     var onOpenRecent: ((RecentSource) -> Void)?
     var onDropExportFolder: ((URL) -> Void)?
+    var onDropZipArchive: ((URL) -> Void)?
     var onDropSnapshot: ((URL) -> Void)?
     var onToggleFetchArtwork: ((Bool) -> Void)?
 
     private let store = WelcomeStore()
     private var hostingView: NSHostingView<WelcomeRootView>!
 
-    var state: State { store.state }; var recentSources: [RecentSource] { store.recentSources }
+    var state: State { store.state }
+    var recentSources: [RecentSource] { store.recentSources }
     var showsUseExistingLocal: Bool { store.showsUseExistingLocal }
 
     let titleLabel = NSTextField(labelWithString: "Explore your listening history")
     let brandBadge = BrandBadgeView(frame: .zero)
+    let heroWaveform = ImportFlowView(frame: .zero)
     let dropZone = WelcomeDropZoneView()
+    let glassCard = LiquidGlassSurfaceView(
+        configuration: LiquidGlassSurfaceView.Configuration(
+            style: .regular,
+            cornerRadius: 20,
+            tintColor: NSColor(hex: 0x1B1B1F, alpha: 0.65),
+            interactive: false,
+            fallbackMaterial: .hudWindow,
+            fallbackColor: NSColor(hex: 0x1B1B1F, alpha: 0.94),
+            fallbackBorderColor: NSColor(hex: 0xFFFFFF, alpha: 0.08),
+            fallbackBorderWidth: 0.75
+        )
+    )
+    let stepperView = ImportStepperView()
     let importButton = NSButton(title: "Import Apple Music Export Folder…", target: nil, action: nil)
     let openSnapshotButton = NSButton(title: "Open Dashboard Snapshot…", target: nil, action: nil)
     let existingLocalButton = NSButton(title: "Use existing analysis/local", target: nil, action: nil)
@@ -133,28 +149,53 @@ final class RecentSourcesStore {
 
     private func build() {
         wantsLayer = true
+        appearance = DarkAppearance.aqua
         layer?.backgroundColor = Theme.canvas.cgColor
         dropZone.applyAppearance()
-        titleLabel.font = FontSupport.system(size: 34, weight: .semibold); titleLabel.textColor = Theme.textPrimary
-        titleLabel.maximumNumberOfLines = 2; titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        heroWaveform.setAccessibilityElement(false)
+        heroWaveform.setPhase(.select, progress: 0, running: false, failed: false)
+
+        stepperView.setPhase(.select)
+
+        titleLabel.font = FontSupport.system(size: 32, weight: .semibold)
+        titleLabel.textColor = Theme.textPrimary
+        titleLabel.maximumNumberOfLines = 2
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         configure(importButton, #selector(importFolderClicked), "welcome.importFolder", primary: true)
         configure(openSnapshotButton, #selector(openSnapshotClicked), "welcome.openSnapshot")
         configure(existingLocalButton, #selector(useExistingLocalClicked), "welcome.useExistingLocal")
-        fetchArtworkCheckbox.state = .on; fetchArtworkCheckbox.font = FontSupport.system(size: 12.5, weight: .medium)
-        fetchArtworkCheckbox.target = self; fetchArtworkCheckbox.action = #selector(fetchArtworkToggled(_:))
+
+        fetchArtworkCheckbox.state = .on
+        fetchArtworkCheckbox.font = FontSupport.system(size: 12.5, weight: .medium)
+        fetchArtworkCheckbox.target = self
+        fetchArtworkCheckbox.action = #selector(fetchArtworkToggled(_:))
         fetchArtworkCheckbox.setAccessibilityIdentifier("welcome.fetchArtwork")
         fetchArtworkCheckbox.setAccessibilityHelp(ArtworkPrivacyCopy.disclosure)
-        fetchArtworkDisclosure.font = FontSupport.system(size: 11); fetchArtworkDisclosure.textColor = Theme.textTertiary
+
+        fetchArtworkDisclosure.font = FontSupport.system(size: 11)
+        fetchArtworkDisclosure.textColor = Theme.textTertiary
         fetchArtworkDisclosure.maximumNumberOfLines = 2
         fetchArtworkDisclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        errorLabel.font = FontSupport.system(size: 12.5, weight: .semibold); errorLabel.textColor = Theme.onboardingErrorText
-        errorLabel.maximumNumberOfLines = 0; errorLabel.isSelectable = true
-        errorBox.wantsLayer = true; errorBox.layer?.cornerRadius = 10; errorBox.layer?.cornerCurve = .continuous
-        errorBox.layer?.borderWidth = 0.75; errorBox.layer?.backgroundColor = Theme.onboardingErrorBackground.cgColor
+
+        errorLabel.font = FontSupport.system(size: 12.5, weight: .semibold)
+        errorLabel.textColor = Theme.onboardingErrorText
+        errorLabel.maximumNumberOfLines = 0
+        errorLabel.isSelectable = true
+
+        errorBox.wantsLayer = true
+        errorBox.layer?.cornerRadius = 10
+        errorBox.layer?.cornerCurve = .continuous
+        errorBox.layer?.borderWidth = 0.75
+        errorBox.layer?.backgroundColor = Theme.onboardingErrorBackground.cgColor
         errorBox.layer?.borderColor = Theme.onboardingErrorBorder.cgColor
-        errorBox.isHidden = true; errorBox.setAccessibilityIdentifier("welcome.errorBox")
+        errorBox.isHidden = true
+        errorBox.setAccessibilityIdentifier("welcome.errorBox")
+
         recentEmptyLabel.isHidden = true
         registerForDraggedTypes([.fileURL])
+
         hostingView = NSHostingView(rootView: WelcomeRootView(store: store, owner: self))
         hostingView.sizingOptions = []
         hostingView.pin(to: self)
@@ -162,32 +203,44 @@ final class RecentSourcesStore {
     }
 
     private func configure(_ button: NSButton, _ action: Selector, _ id: String, primary: Bool = false) {
-        button.bezelStyle = .rounded; button.controlSize = .large
+        button.bezelStyle = .rounded
+        button.controlSize = .large
         button.font = FontSupport.system(size: 13, weight: primary ? .semibold : .medium)
         button.setContentHuggingPriority(.required, for: .horizontal)
-        button.target = self; button.action = action
+        button.target = self
+        button.action = action
         button.setAccessibilityIdentifier(id)
-        button.contentTintColor = Theme.textPrimary
+        button.contentTintColor = primary ? .white : Theme.textPrimary
         if primary { button.bezelColor = Theme.raspberry }
     }
 
     // MARK: State
 
-    func setState(_ newState: State) { store.state = newState; applyStateAppearance() }
+    func setState(_ newState: State) {
+        store.state = newState
+        applyStateAppearance()
+    }
 
     func setRecentSources(_ sources: [RecentSource]) {
         store.recentSources = sources
         recentRowButtons.forEach { $0.removeFromSuperview() }
         recentRowButtons = sources.enumerated().map { index, source in
-            let button = NSButton(title: "\(source.displayName)   —   \(source.detail)", target: self, action: #selector(recentClicked(_:)))
-            button.tag = index; button.isBordered = false; button.alignment = .left
+            let button = NSButton(
+                title: "\(source.displayName)   —   \(source.detail)",
+                target: self,
+                action: #selector(recentClicked(_:))
+            )
+            button.tag = index
+            button.isBordered = false
+            button.alignment = .left
             button.font = FontSupport.system(size: 12.5, weight: .medium)
             button.contentTintColor = Theme.raspberryDeep
             button.toolTip = source.path
             button.setAccessibilityLabel("Open recent \(source.displayName)")
             return button
         }
-        recentStack.isHidden = sources.isEmpty; recentEmptyLabel.isHidden = !sources.isEmpty
+        recentStack.isHidden = sources.isEmpty
+        recentEmptyLabel.isHidden = !sources.isEmpty
     }
 
     func setFetchArtworkEnabled(_ enabled: Bool) { fetchArtworkCheckbox.state = enabled ? .on : .off }
@@ -197,14 +250,23 @@ final class RecentSourcesStore {
         let working: Bool
         switch store.state {
         case .idle:
-            errorLabel.stringValue = ""; errorBox.isHidden = true; dropZone.isHighlighted = false; working = false
+            errorLabel.stringValue = ""
+            errorBox.isHidden = true
+            dropZone.isHighlighted = false
+            working = false
         case .error(let message):
-            errorLabel.stringValue = message; errorBox.isHidden = message.isEmpty; dropZone.isHighlighted = false; working = false
+            errorLabel.stringValue = message
+            errorBox.isHidden = message.isEmpty
+            dropZone.isHighlighted = false
+            working = false
         case .working:
-            errorBox.isHidden = true; working = true
+            errorBox.isHidden = true
+            working = true
         }
-        importButton.isEnabled = !working; openSnapshotButton.isEnabled = !working
-        existingLocalButton.isEnabled = !working; existingLocalButton.isHidden = !store.showsUseExistingLocal
+        importButton.isEnabled = !working
+        openSnapshotButton.isEnabled = !working
+        existingLocalButton.isEnabled = !working
+        existingLocalButton.isHidden = !store.showsUseExistingLocal
     }
 
     // MARK: Actions
@@ -224,11 +286,27 @@ final class RecentSourcesStore {
         guard let url = urls.first else { return false }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            setState(.error("That item could not be found. Choose an Apple Music export folder or a dashboard .json snapshot.")); return false
+            setState(.error("That item could not be found. Choose an Apple Music export folder, .zip archive, or dashboard .json snapshot."))
+            return false
         }
-        if isDirectory.boolValue { onDropExportFolder?(url); return true }
-        if url.pathExtension.lowercased() == "json" { onDropSnapshot?(url); return true }
-        setState(.error("That file isn't an Apple Music export folder or a dashboard .json snapshot. Drop a folder or a .json file to continue."))
+        if isDirectory.boolValue {
+            onDropExportFolder?(url)
+            return true
+        }
+        let ext = url.pathExtension.lowercased()
+        if ext == "zip" {
+            if let onDropZipArchive {
+                onDropZipArchive(url)
+            } else {
+                onDropExportFolder?(url)
+            }
+            return true
+        }
+        if ext == "json" {
+            onDropSnapshot?(url)
+            return true
+        }
+        setState(.error("That file isn't an Apple Music export folder, .zip archive, or dashboard .json snapshot. Drop a folder, a .zip archive, or a .json file to continue."))
         return false
     }
 
@@ -241,7 +319,8 @@ final class RecentSourcesStore {
         guard let url = droppedFileURLs(from: sender).first else { return [] }
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-        let acceptable = exists && (isDirectory.boolValue || url.pathExtension.lowercased() == "json")
+        let ext = url.pathExtension.lowercased()
+        let acceptable = exists && (isDirectory.boolValue || ext == "zip" || ext == "json")
         dropZone.isHighlighted = acceptable
         return acceptable ? .copy : []
     }
@@ -261,25 +340,33 @@ final class RecentSourcesStore {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true; layer?.cornerRadius = 14; layer?.cornerCurve = .continuous
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.cornerCurve = .continuous
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func applyAppearance() {
         wantsLayer = true
-        layer?.borderColor = (isHighlighted ? Theme.raspberry : Theme.border).cgColor
-        layer?.backgroundColor = (isHighlighted ? Theme.raspberryTint : Theme.surface).cgColor
-        layer?.borderWidth = isHighlighted ? 2 : 1.5
+        layer?.borderColor = (isHighlighted ? Theme.raspberry : NSColor(hex: 0xFFFFFF, alpha: 0.10)).cgColor
+        layer?.backgroundColor = (isHighlighted ? Theme.raspberryTint.withAlphaComponent(0.75) : NSColor(hex: 0x18181C, alpha: 0.65)).cgColor
+        layer?.borderWidth = isHighlighted ? 2.0 : 1.0
+        layer?.shadowColor = isHighlighted ? Theme.raspberry.cgColor : NSColor.clear.cgColor
+        layer?.shadowRadius = isHighlighted ? 14 : 0
+        layer?.shadowOpacity = isHighlighted ? 0.35 : 0
+        layer?.shadowOffset = .zero
     }
 }
 
 // MARK: - SwiftUI content
+
 @MainActor private struct WelcomeAppKitView<V: NSView>: NSViewRepresentable {
     let view: V
     func makeNSView(context: Context) -> V { view }
     func updateNSView(_ nsView: V, context: Context) {}
 }
+
 @MainActor private struct WelcomeWrappingLabel: NSViewRepresentable {
     let label: NSTextField
     func makeNSView(context: Context) -> NSTextField { label }
@@ -297,71 +384,115 @@ final class RecentSourcesStore {
         return CGSize(width: width, height: max(attrHeight, cellHeight))
     }
 }
+
 @MainActor private extension View {
     func welcomeFont(_ size: CGFloat, _ weight: Font.Weight = .regular, color: NSColor) -> some View {
         font(.system(size: size, weight: weight)).foregroundStyle(Color(nsColor: color))
     }
 }
+
 @MainActor private struct WelcomeRootView: View {
     @ObservedObject var store: WelcomeStore
     weak var owner: WelcomeView?
 
     var body: some View {
         if let owner {
-            VStack(alignment: .leading, spacing: 15) {
-                HStack(spacing: 10) {
-                    WelcomeAppKitView(view: owner.brandBadge).frame(width: 28, height: 28)
-                    Text("LISTENING HISTORY").welcomeFont(11, .semibold, color: Theme.raspberryDeep)
-                }
-                WelcomeAppKitView(view: owner.titleLabel)
-                Text("Choose your extracted Apple Music export to see your year in music. Analysis runs on this Mac.")
-                    .welcomeFont(14, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(spacing: 6) {
-                        Text("Drop your export folder here").welcomeFont(14, .semibold, color: Theme.textPrimary)
-                        Text("You can also drop a saved dashboard.json.").welcomeFont(12, color: Theme.textSecondary)
-                    }
-                    .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.vertical, 16)
-                    .frame(maxWidth: .infinity, minHeight: 104)
-                    .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Drop zone. Drop your Apple Music export folder or a saved dashboard snapshot here.")
-                    .accessibilityHint("Or use the Choose Export Folder button below.")
+            VStack(spacing: 0) {
+                Spacer(minLength: 16)
+
+                VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
-                        WelcomeAppKitView(view: owner.importButton).fixedSize()
-                        WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
-                        if store.showsUseExistingLocal { WelcomeAppKitView(view: owner.existingLocalButton).fixedSize() }
+                        WelcomeAppKitView(view: owner.brandBadge).frame(width: 28, height: 28)
+                        Text("LISTENING HISTORY").welcomeFont(11, .semibold, color: Theme.raspberryDeep)
                     }
-                    VStack(alignment: .leading, spacing: 3) {
-                        WelcomeAppKitView(view: owner.fetchArtworkCheckbox).fixedSize()
-                        WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(.bottom, 3)
-                if case .working(let message) = store.state, !message.isEmpty {
-                    Text(message).welcomeFont(12, .medium, color: Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-                }
-                if case .error(let message) = store.state, !message.isEmpty {
-                    WelcomeWrappingLabel(label: owner.errorLabel).padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(WelcomeAppKitView(view: owner.errorBox).frame(maxWidth: .infinity, maxHeight: .infinity))
-                }
-                Text("Recent sources").welcomeFont(12, .semibold, color: Theme.textSecondary)
-                if store.recentSources.isEmpty {
-                    Text("No recent sources yet.").welcomeFont(12, color: Theme.textTertiary)
-                } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(store.recentSources.enumerated()), id: \.offset) { _, source in
-                            Button { owner.onOpenRecent?(source) } label: {
-                                Text("\(source.displayName)   —   \(source.detail)").welcomeFont(12.5, .medium, color: Theme.raspberryDeep)
-                                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    WelcomeAppKitView(view: owner.titleLabel)
+                    Text("Choose your Apple Music export folder, .zip archive, or saved dashboard snapshot. Analysis runs privately on this Mac.")
+                        .welcomeFont(13.5, color: Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(spacing: 6) {
+                            WelcomeAppKitView(view: owner.heroWaveform)
+                                .frame(width: 140, height: 34)
+                                .accessibilityHidden(true)
+                            Text("Drop your export folder or .zip archive here")
+                                .welcomeFont(14, .semibold, color: Theme.textPrimary)
+                            Text("You can also drop a saved dashboard.json.")
+                                .welcomeFont(12, color: Theme.textSecondary)
+                        }
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 16)
+                        .frame(maxWidth: .infinity, minHeight: 112)
+                        .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Drop zone. Drop your Apple Music export folder, .zip archive, or saved dashboard snapshot here.")
+                        .accessibilityHint("Or use the Import Apple Music Export Folder button below.")
+
+                        HStack(spacing: 10) {
+                            WelcomeAppKitView(view: owner.importButton).fixedSize()
+                            WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
+                            if store.showsUseExistingLocal {
+                                WelcomeAppKitView(view: owner.existingLocalButton).fixedSize()
                             }
-                            .buttonStyle(.plain).help(source.path).accessibilityLabel("Open recent \(source.displayName)")
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            WelcomeAppKitView(view: owner.fetchArtworkCheckbox).fixedSize()
+                            WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+
+                    if case .working(let message) = store.state, !message.isEmpty {
+                        Text(message)
+                            .welcomeFont(12, .medium, color: Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if case .error(let message) = store.state, !message.isEmpty {
+                        WelcomeWrappingLabel(label: owner.errorLabel)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(WelcomeAppKitView(view: owner.errorBox).frame(maxWidth: .infinity, maxHeight: .infinity))
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Recent sources").welcomeFont(12, .semibold, color: Theme.textSecondary)
+                        if store.recentSources.isEmpty {
+                            Text("No recent sources yet.").welcomeFont(12, color: Theme.textTertiary)
+                        } else {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ForEach(Array(store.recentSources.enumerated()), id: \.offset) { _, source in
+                                    Button { owner.onOpenRecent?(source) } label: {
+                                        Text("\(source.displayName)   —   \(source.detail)")
+                                            .welcomeFont(12.5, .medium, color: Theme.raspberryDeep)
+                                            .multilineTextAlignment(.leading)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(source.path)
+                                    .accessibilityLabel("Open recent \(source.displayName)")
+                                }
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 24)
+                .background(WelcomeAppKitView(view: owner.glassCard).frame(maxWidth: .infinity, maxHeight: .infinity))
+                .frame(maxWidth: 760, alignment: .leading)
+                .padding(.horizontal, 28)
+
+                Spacer(minLength: 12)
+
+                WelcomeAppKitView(view: owner.stepperView)
+                    .frame(height: ImportStepperView.preferredHeight)
+                    .frame(maxWidth: 760)
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 20)
             }
-            .frame(maxWidth: 720, alignment: .leading)
-            .padding(.horizontal, 36)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .background(Color(nsColor: Theme.canvas))
         }
