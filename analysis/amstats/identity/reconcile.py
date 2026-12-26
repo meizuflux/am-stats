@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
 
@@ -75,7 +77,13 @@ class ReconciliationError(Exception):
 # Shared-module loading (kept lazy so tests can mock the interfaces)
 
 
-def load_candidates(root: str | os.PathLike[str]) -> list[dict[str, Any]]:
+def load_candidates(
+    root: str | os.PathLike[str],
+    *,
+    tracks: list[Any] | None = None,
+    activity_rows: Any | None = None,
+    file_hashes: Any | None = None,
+) -> list[dict[str, Any]]:
     """Load recording-source candidates via recording_sources.load_candidates."""
     import importlib
 
@@ -85,8 +93,18 @@ def load_candidates(root: str | os.PathLike[str]) -> list[dict[str, Any]]:
         raise ReconciliationError(
             "recording_sources module is not available"
         ) from None
+    kwargs: dict[str, Any] = {}
+    if tracks is not None:
+        kwargs["tracks"] = tracks
+    if activity_rows is not None:
+        kwargs["activity_rows"] = activity_rows
+    if file_hashes is not None:
+        kwargs["file_hashes"] = file_hashes
     try:
-        candidates = recording_sources.load_candidates(Path(root))
+        if kwargs:
+            candidates = recording_sources.load_candidates(Path(root), **kwargs)
+        else:
+            candidates = recording_sources.load_candidates(Path(root))
     except Exception:
         raise ReconciliationError(
             "recording_sources.load_candidates failed"
@@ -127,7 +145,13 @@ def load_supplemental(
     return candidates
 
 
-def load_album_metadata(root: str | os.PathLike[str]) -> list[dict[str, Any]]:
+def load_album_metadata(
+    root: str | os.PathLike[str],
+    *,
+    tracks: list[Any] | None = None,
+    activity_rows: Any | None = None,
+    file_hashes: Any | None = None,
+) -> list[dict[str, Any]]:
     """Load optional album-container metadata when the source module supports it."""
     import importlib
 
@@ -138,8 +162,18 @@ def load_album_metadata(root: str | os.PathLike[str]) -> list[dict[str, Any]]:
     loader = getattr(recording_sources, "load_album_metadata", None)
     if not callable(loader):
         return []
+    kwargs: dict[str, Any] = {}
+    if tracks is not None:
+        kwargs["tracks"] = tracks
+    if activity_rows is not None:
+        kwargs["activity_rows"] = activity_rows
+    if file_hashes is not None:
+        kwargs["file_hashes"] = file_hashes
     try:
-        records = loader(Path(root))
+        if kwargs:
+            records = loader(Path(root), **kwargs)
+        else:
+            records = loader(Path(root))
     except Exception:
         return []
     if not isinstance(records, list):
@@ -432,6 +466,17 @@ def apply_resolution(
 # Streaming reconciliation
 
 
+_OBSERVED_PROVENANCE_SET = frozenset(OBSERVED_PROVENANCE)
+_PROV_ARTIST_KEYS = {
+    name: (f"prov_artist:{name}_events", f"prov_artist:{name}_ms")
+    for name in OBSERVED_PROVENANCE
+}
+_PROV_GENRE_KEYS = {
+    name: (f"prov_genre:{name}_events", f"prov_genre:{name}_ms")
+    for name in OBSERVED_PROVENANCE
+}
+
+
 def _add_pair(counter: Counter[str], prefix: str, ms: int) -> None:
     counter[prefix + "_events"] += 1
     counter[prefix + "_ms"] += ms
@@ -478,8 +523,9 @@ class Reconciler:
         duration_ms: int,
         event: dict[str, Any],
     ) -> None:
-        if self.on_normalized_event is not None:
-            self.on_normalized_event(
+        sink = self.on_normalized_event
+        if sink is not None:
+            sink(
                 {
                     "date": date_iso,
                     "local_hour": event.get("local_hour"),
@@ -516,49 +562,71 @@ class Reconciler:
         if duration_ms <= 0:
             return
 
-        title = _clean_optional(event.get("title"))
-        album = _clean_optional(event.get("album"))
-        artist = _clean_optional(event.get("artist"))
-        genre = _clean_optional(event.get("genre"))
-        item_type = event.get("item_type")
+        event_get = event.get
+        artist = _clean_optional(event_get("artist"))
+        genre = _clean_optional(event_get("genre"))
+        item_type = event_get("item_type")
         item_type_label = (
             item_type if isinstance(item_type, str) and item_type else "missing"
         )
-        media_ms = event.get("media_duration_ms")
-        media_duration_ms = media_ms if isinstance(media_ms, int) and not isinstance(media_ms, bool) else None
 
         stats = self.date_stats[date_iso]
-        _add_pair(stats, "total", duration_ms)
+        stats["total_events"] += 1
+        stats["total_ms"] += duration_ms
         item_stats = self.date_item_stats[(date_iso, item_type_label)]
-        _add_pair(item_stats, "total", duration_ms)
+        item_stats["total_events"] += 1
+        item_stats["total_ms"] += duration_ms
 
-        artist_prov = event.get("artist_provenance")
-        if not isinstance(artist_prov, str) or artist_prov not in OBSERVED_PROVENANCE:
+        artist_prov = event_get("artist_provenance")
+        if not isinstance(artist_prov, str) or artist_prov not in _OBSERVED_PROVENANCE_SET:
             artist_prov = "unresolved" if artist is None else "library_exact"
-        genre_prov = event.get("genre_provenance")
-        if not isinstance(genre_prov, str) or genre_prov not in OBSERVED_PROVENANCE:
+        genre_prov = event_get("genre_provenance")
+        if not isinstance(genre_prov, str) or genre_prov not in _OBSERVED_PROVENANCE_SET:
             genre_prov = "unresolved" if genre is None else "library_exact"
-        _add_pair(stats, f"prov_artist:{artist_prov}", duration_ms)
-        _add_pair(stats, f"prov_genre:{genre_prov}", duration_ms)
+        events_key, ms_key = _PROV_ARTIST_KEYS[artist_prov]
+        stats[events_key] += 1
+        stats[ms_key] += duration_ms
+        events_key, ms_key = _PROV_GENRE_KEYS[genre_prov]
+        stats[events_key] += 1
+        stats[ms_key] += duration_ms
 
         if artist is None:
-            _add_pair(stats, "unknownArtist", duration_ms)
-            _add_pair(item_stats, "unknownArtist", duration_ms)
+            stats["unknownArtist_events"] += 1
+            stats["unknownArtist_ms"] += duration_ms
+            item_stats["unknownArtist_events"] += 1
+            item_stats["unknownArtist_ms"] += duration_ms
         if genre is None:
-            _add_pair(stats, "unknownGenre", duration_ms)
-            _add_pair(item_stats, "unknownGenre", duration_ms)
+            stats["unknownGenre_events"] += 1
+            stats["unknownGenre_ms"] += duration_ms
+            item_stats["unknownGenre_events"] += 1
+            item_stats["unknownGenre_ms"] += duration_ms
         if artist is None or genre is None:
-            _add_pair(stats, "missingMetadata", duration_ms)
-            _add_pair(item_stats, "missingMetadata", duration_ms)
+            stats["missingMetadata_events"] += 1
+            stats["missingMetadata_ms"] += duration_ms
+            item_stats["missingMetadata_events"] += 1
+            item_stats["missingMetadata_ms"] += duration_ms
         else:
             self.grouped[(date_iso, artist, genre)] += duration_ms
-            self._emit_normalized(date_iso, title, artist, genre, duration_ms, event)
+            if self.on_normalized_event is not None:
+                self._emit_normalized(
+                    date_iso,
+                    _clean_optional(event_get("title")),
+                    artist,
+                    genre,
+                    duration_ms,
+                    event,
+                )
             return
 
-        row = event.get("row")
+        title = _clean_optional(event_get("title"))
+        album = _clean_optional(event_get("album"))
+        row = event_get("row")
         if isinstance(row, bool) or not isinstance(row, int):
             self.grouped[(date_iso, artist, genre)] += duration_ms
-            self._emit_normalized(date_iso, title, artist, genre, duration_ms, event)
+            if self.on_normalized_event is not None:
+                self._emit_normalized(
+                    date_iso, title, artist, genre, duration_ms, event
+                )
             return
         query = build_query(event)
         resolution = self.resolve_query(query)
@@ -566,28 +634,35 @@ class Reconciler:
         self.grouped[
             (date_iso, applied["effectiveArtist"], applied["effectiveGenre"])
         ] += duration_ms
-        self._emit_normalized(
-            date_iso,
-            title,
-            applied["effectiveArtist"],
-            applied["effectiveGenre"],
-            duration_ms,
-            event,
-        )
+        if self.on_normalized_event is not None:
+            self._emit_normalized(
+                date_iso,
+                title,
+                applied["effectiveArtist"],
+                applied["effectiveGenre"],
+                duration_ms,
+                event,
+            )
 
+        media_ms = event_get("media_duration_ms")
+        media_duration_ms = (
+            media_ms
+            if isinstance(media_ms, int) and not isinstance(media_ms, bool)
+            else None
+        )
         observed = {
             "row": row,
             "date": date_iso,
-            "utcDate": event.get("utc_date"),
+            "utcDate": event_get("utc_date"),
             "title": title,
             "album": album,
             "artist": artist,
             "genre": genre,
-            "reason": event.get("reason"),
+            "reason": event_get("reason"),
             "duration_ms": duration_ms,
             "media_duration_ms": media_duration_ms,
             "item_type": item_type if isinstance(item_type, str) else None,
-            "item_type_stratum": event.get("item_type_stratum"),
+            "item_type_stratum": event_get("item_type_stratum"),
             "artist_provenance": artist_prov,
             "genre_provenance": genre_prov,
         }
@@ -1056,6 +1131,134 @@ def build_document(
 write_json_atomic = dashboard.write_json_atomic
 
 
+def _resolve_file_digest(
+    path: Path, label: str, file_hashes: Mapping[Any, Any]
+) -> tuple[int, str] | None:
+    """Resolve one (size, sha256) pair from caller-supplied shared file hashes."""
+    value = None
+    found = False
+    for key in (label, str(path), path, path.name):
+        try:
+            if key in file_hashes:
+                value = file_hashes[key]
+                found = True
+                break
+        except TypeError:
+            continue
+    if not found:
+        return None
+    size: int | None = None
+    digest: str | None = None
+    if isinstance(value, Mapping):
+        candidate = (
+            value.get("sha256")
+            or value.get("digest")
+            or value.get("hash")
+            or value.get("hex")
+        )
+        if isinstance(candidate, bytes):
+            candidate = candidate.decode("ascii", "ignore")
+        if isinstance(candidate, str):
+            digest = candidate.strip().lower()
+        raw_size = value.get("size")
+        if isinstance(raw_size, int) and not isinstance(raw_size, bool):
+            size = raw_size
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            if isinstance(item, int) and not isinstance(item, bool):
+                if size is None:
+                    size = item
+                continue
+            if isinstance(item, bytes):
+                item = item.decode("ascii", "ignore")
+            if isinstance(item, str):
+                text = item.strip().lower()
+                if len(text) == 64 and all(c in "0123456789abcdef" for c in text):
+                    digest = text
+                elif text.isdigit() and size is None:
+                    size = int(text)
+    else:
+        if isinstance(value, bytes):
+            value = value.decode("ascii", "ignore")
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if len(text) == 64 and all(c in "0123456789abcdef" for c in text):
+                digest = text
+    if digest is None:
+        return None
+    if size is None:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return None
+    return size, digest
+
+
+def _fingerprint_inputs_with_file_hashes(
+    inputs: list[tuple[str, Any]],
+    file_hashes: Mapping[Any, Any],
+) -> str | None:
+    digest = hashlib.sha256()
+    digest.update(
+        f"export-cache-inputs-v{export_cache.CACHE_SCHEMA_VERSION}\x00".encode()
+    )
+    for label, raw_path in inputs:
+        digest.update(f"{label}\x00".encode())
+        if raw_path is None:
+            digest.update(b"none\x00")
+            continue
+        path = Path(raw_path)
+        try:
+            is_file = path.is_file()
+        except OSError:
+            is_file = False
+        if not is_file:
+            digest.update(b"missing\x00")
+            continue
+        resolved = _resolve_file_digest(path, label, file_hashes)
+        if resolved is None:
+            return None
+        size, file_digest = resolved
+        digest.update(f"file\x00{size}\x00{file_digest}\x00".encode())
+    return digest.hexdigest()
+
+
+def _compute_cache_key(
+    component: str,
+    version: int,
+    *,
+    inputs: list[tuple[str, Any]],
+    options: dict[str, Any],
+    modules: list[Any],
+    file_hashes: Any | None,
+) -> str:
+    """Compute the shared cache key, optionally reusing precomputed file hashes."""
+    if isinstance(file_hashes, Mapping):
+        input_fingerprint = _fingerprint_inputs_with_file_hashes(inputs, file_hashes)
+        canonical_options = getattr(export_cache, "_canonical_options", None)
+        if input_fingerprint is not None and callable(canonical_options):
+            key_digest = hashlib.sha256()
+            key_digest.update(
+                (
+                    f"export-cache-key-v{export_cache.CACHE_SCHEMA_VERSION}\x00"
+                    f"{component}\x00{int(version)}\x00"
+                ).encode()
+            )
+            key_digest.update(input_fingerprint.encode("ascii"))
+            key_digest.update(b"\x00")
+            key_digest.update(export_cache.code_fingerprint(modules).encode("ascii"))
+            key_digest.update(b"\x00")
+            key_digest.update(canonical_options(options))
+            return key_digest.hexdigest()
+    return export_cache.compute_key(
+        component,
+        version,
+        inputs=inputs,
+        options=options,
+        modules=modules,
+    )
+
+
 def run_reconciliation(
     input_path: str | os.PathLike[str] = DEFAULT_INPUT,
     output_path: str | os.PathLike[str] = DEFAULT_OUTPUT,
@@ -1071,6 +1274,9 @@ def run_reconciliation(
     days_output_path: str | os.PathLike[str] | None = None,
     database_output_path: str | os.PathLike[str] | None = None,
     progress_callback: Callable[[int], None] | None = None,
+    tracks: list[Any] | None = None,
+    activity_rows: Any | None = None,
+    file_hashes: Any | None = None,
 ) -> dict[str, Any]:
     if auto_supplements:
         music_library_path, itunes_cache = discover_supplemental_paths(
@@ -1126,7 +1332,7 @@ def run_reconciliation(
                     modules.append(importlib.import_module(module_name))
                 except Exception:
                     pass
-            cache_key = export_cache.compute_key(
+            cache_key = _compute_cache_key(
                 "reconcile",
                 cache_version,
                 inputs=inputs,
@@ -1138,6 +1344,7 @@ def run_reconciliation(
                     "itunes_cache": None if itunes_cache is None else str(itunes_cache),
                 },
                 modules=modules,
+                file_hashes=file_hashes,
             )
             cache_names = ["reconciliation"]
             if dashboard_output_path is not None:
@@ -1191,13 +1398,27 @@ def run_reconciliation(
         cache_key = None
     builder = None
     try:
-        candidates = load_candidates(Path(input_path))
+        candidate_kwargs: dict[str, Any] = {}
+        if tracks is not None:
+            candidate_kwargs["tracks"] = tracks
+        if activity_rows is not None:
+            candidate_kwargs["activity_rows"] = activity_rows
+        if file_hashes is not None:
+            candidate_kwargs["file_hashes"] = file_hashes
+        if candidate_kwargs:
+            candidates = load_candidates(Path(input_path), **candidate_kwargs)
+        else:
+            candidates = load_candidates(Path(input_path))
         if music_library_path is not None or itunes_cache is not None:
             candidates = candidates + load_supplemental(
                 music_library_path=music_library_path,
                 itunes_cache=itunes_cache,
             )
-        album_metadata = load_album_metadata(Path(input_path))
+        album_metadata = (
+            load_album_metadata(Path(input_path), **candidate_kwargs)
+            if candidate_kwargs
+            else load_album_metadata(Path(input_path))
+        )
         resolver = make_resolver(
             candidates,
             infer_missing_artist=infer_missing_artist,
@@ -1211,6 +1432,13 @@ def run_reconciliation(
         days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = (
             {} if days_output_path is not None else None
         )
+        analyze_kwargs: dict[str, Any] = {}
+        if tracks is not None:
+            analyze_kwargs["tracks"] = tracks
+        if activity_rows is not None:
+            analyze_kwargs["activity_rows"] = activity_rows
+        if file_hashes is not None:
+            analyze_kwargs["file_hashes"] = file_hashes
         _payload, dashboard_report = dashboard.analyze_export(
             input_path,
             music_library_path=music_library_path,
@@ -1218,6 +1446,7 @@ def run_reconciliation(
             event_callback=reconciler.on_event,
             days_grouped=days_grouped,
             progress_callback=progress_callback,
+            **analyze_kwargs,
         )
         document = build_document(
             reconciler, dashboard_report, candidates, album_metadata=album_metadata
