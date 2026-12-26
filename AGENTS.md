@@ -13,6 +13,7 @@ Guidance for coding agents and Orca orchestration workers in `am-stats`.
 
 ## Testing & command safety
 
+- **Build defaults:** Use incremental debug builds and focused debug tests by default, reusing existing build artifacts. Reserve release or production builds for explicit requests, packaging or distribution, or a specific release-only issue. Keep `just check` at integration gates. Full test runs do not require release builds.
 - **Verify before reporting:** Run focused tests covering your changes and report the exact commands and pass/fail results. Syntax-only checks (`swiftc -parse`, `py_compile`) do not count as verification. Run the full `just check` suite once at integration gates rather than concurrently across every worktree.
 - **Real regression tests:** New regression tests must fail on the old buggy behavior and pass after the fix — no tautological, mock-only, or unreachable assertions. Report unowned or stale failing tests as blockers instead of editing or hiding them.
 - **Coverage balance:** Keep comprehensive tests for analysis, parsing, data integrity, and calculations. Prefer focused UI tests for behavior, accessibility, navigation, and regressions over brittle presentation duplicates; document tradeoffs before removing unique coverage.
