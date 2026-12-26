@@ -13,16 +13,14 @@ import argparse
 import calendar
 import json
 import os
-import sys
-from pathlib import Path
-
-from amstats.storage import private_io
 import re
 import sys
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
+
+from amstats.storage import private_io
 
 DEFAULT_INPUT = Path("analysis/local/replay.json")
 DEFAULT_OUTPUT = Path("analysis/local/insights.json")

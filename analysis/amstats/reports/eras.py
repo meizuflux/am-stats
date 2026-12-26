@@ -74,10 +74,8 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
 import json
 import math
-import os
 import random
 import sys
-import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -1598,10 +1596,6 @@ def _compare_eras(
             "unknown_share_delta_pp": _pct(cur_unknown_share - prev_unknown_share),
         }
     return out
-
-
-def _pmap(mapping: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: (round(v, 6) if isinstance(v, float) else v) for k, v in mapping.items()}
 
 
 def analyze_block(

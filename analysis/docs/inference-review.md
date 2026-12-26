@@ -13,8 +13,12 @@ here. Private outputs, if any later, belong under ignored `analysis/local/`.
 ## 1. Feasibility Findings That Must Constrain the Design
 
 All figures below are aggregate counts over the `172,949` positive-duration
-`AUDIO`/`PLAY_END` rows already reconciled by `analysis/segments.py` and the
+`AUDIO`/`PLAY_END` rows already reconciled by `amstats.ingestion.segments` and the
 artist audit.
+
+> **Status:** This frozen pre-specification is now implemented by
+> `amstats.metrics.inference` and `amstats.metrics.diurnal`; paths below use the
+> current package locations.
 
 ### 1.1 Mode flags are dominated by autoplay + shuffle, and strict manual is tiny
 
@@ -105,8 +109,8 @@ manual (underpowered).
 
 ### 3.1 Eligible event/play set
 
-Start from the shared frozen `Event` table (`analysis/events.py`) and
-reconstructed `Play` objects (`analysis/sessions.py`). Apply, in order:
+Start from the shared frozen `Event` table (`amstats.ingestion.events`) and
+reconstructed `Play` objects (`amstats.metrics.sessions`). Apply, in order:
 
 1. `Event` contract eligibility is already positive-duration `AUDIO`
    `PLAY_END` with valid UTC timestamp and offset within ±14 h. Do not
@@ -402,7 +406,7 @@ Fix this grid now; do not add outcome-driven variants as primary evidence.
 
 ## 6. Integration Recommendations
 
-1. **`analysis/events.py`:** Keep the frozen field order. Document exactly:
+1. **`amstats.ingestion.events`:** Keep the frozen field order. Document exactly:
    `row` = unique source ordinal; `start_ms` = UTC epoch ms from `Event Start
    Timestamp`; `duration_ms` = positive integer `Play Duration Milliseconds`;
    `offset_s` = validated recorded offset; `device=None` for blank, never a
@@ -414,7 +418,7 @@ Fix this grid now; do not add outcome-driven variants as primary evidence.
    `shuffle`/`autoplay` tri-state with the mapping in §3.2;
    `crossfade=True` only when either transition field case-insensitively
    contains `crossfade`. Do not include names/IDs in tests or logs.
-2. **`analysis/sessions.py`:** Stitch only contiguous segments with the same
+2. **`amstats.metrics.sessions`:** Stitch only contiguous segments with the same
    non-`None` track, same non-`None` device/context, and gap within
    `stitch_seconds`; preserve segment order and sum durations. Do not stitch
    on `None`/placeholder identity. Session assignment by gap `<= gap_minutes`

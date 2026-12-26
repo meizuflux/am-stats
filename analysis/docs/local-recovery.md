@@ -1,6 +1,6 @@
 # Conservative Local Recovery for Non-Catalog Aggregate Segments
 
-`analysis/local_recovery.py` implements a reusable, offline, read-only resolver and CLI for positive-integer `AUDIO` `PLAY_END` `AGGREGATE_NON_CATALOG_PLAY_TIME` segments. It is intentionally separate from `dashboard.py`, `enrichment.py`, and the inference pipeline: it does not mutate baseline outputs, does not make network requests, and keeps private outputs under ignored `analysis/local/`.
+`analysis/amstats/reports/local_recovery.py` implements a reusable, offline, read-only resolver and CLI for positive-integer `AUDIO` `PLAY_END` `AGGREGATE_NON_CATALOG_PLAY_TIME` segments. It is intentionally separate from `amstats.reports.dashboard`, `amstats.identity.enrichment`, and the inference pipeline: it does not mutate baseline outputs, does not make network requests, and keeps private outputs under ignored `analysis/local/`.
 
 No personal names, titles, identifiers, or raw rows are committed or printed to stdout.
 
@@ -40,20 +40,20 @@ The private row-keyed overlay (`analysis/local/local-recovery/overlay.json`, wri
 The CLI also writes private aggregate `coverage.json` / `coverage.md` and private `ranked-tracks.md` under `analysis/local/local-recovery/`. The ranked review is keyed by opaque library track keys and contains private candidate metadata for local review; stdout remains aggregate-only.
 
 ### Reusable interface
-`analysis/local_recovery.py` exposes:
+`amstats.reports.local_recovery` exposes:
 - `build_library_index(tracks, playlists, library_activity) -> LibraryIndex`
 - `select_target_rows(activity_dir) -> (list[TargetRow], stats)`
 - `load_inputs(root) -> InputBundle`
 - `resolve_row(row, index) -> observed/inferred overlay entry`
 - `build_recovery(bundle) -> (overlay, coverage_report, ranked_tracks)`
 - `tolerance_sensitivity`, `shift_controls`, `quantization_audit`
-- CLI: `uv run --project analysis python analysis/local_recovery.py --input temp --output-dir analysis/local/local-recovery`
+- CLI: `env PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.local_recovery --input temp --output-dir analysis/local/local-recovery`
 
 ---
 
 ## 2. Real Offline Run (`temp/`)
 
-Executed offline with `uv run --project analysis python analysis/local_recovery.py`:
+Executed offline with `env PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.local_recovery`:
 
 | Reconciliation | Expected | Actual | Delta |
 | --- | ---: | ---: | ---: |
@@ -105,7 +105,7 @@ Only 44 events (2.82 h) reach high-confidence corroboration; the 2,041 other uni
 
 ## 3. Tests
 
-`uv run --project analysis python analysis/test_local_recovery.py` passes 15 synthetic-fixture tests covering:
+`uv run --project analysis python analysis/tests/test_local_recovery.py` passes 15 synthetic-fixture tests covering:
 - library index construction, opaque track keys, target row selection and source row ordinals;
 - observed/inferred overlay separation and frozen row keys;
 - exact unique high-confidence corroboration, catalog-ID candidate-only handling;

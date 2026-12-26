@@ -87,7 +87,6 @@ import json
 import math
 import os
 import random
-import statistics
 import sys
 from collections import defaultdict
 from dataclasses import asdict, dataclass
@@ -521,13 +520,6 @@ def group_tracks(plays: Iterable[PlayRec]) -> dict[str, list[PlayRec]]:
     for items in grouped.values():
         items.sort(key=lambda p: p.start_ms)
     return dict(grouped)
-
-
-def _load(events: Iterable[Any], cfg: ListeningConfig) -> tuple[list[PlayRec], Activity]:
-    events_list = list(events)
-    plays = build_plays(events_list)
-    activity = build_activity(events_list, cfg.spell_gap_days)
-    return plays, activity
 
 
 def _cutoff_from_dates(dates: Sequence[date]) -> tuple[int, date]:

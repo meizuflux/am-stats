@@ -7,7 +7,7 @@ projected columns, and offers a benchmark against csv.DictReader. It prints
 only aggregate counts and timings, never row data.
 
 Run from the repository root:
-    uv run --project analysis python analysis/import_index.py \
+    env PYTHONPATH=analysis uv run --project analysis python -m experiments.import_index \
         --input /path/to/extracted/export
 """
 

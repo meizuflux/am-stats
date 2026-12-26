@@ -1,6 +1,6 @@
 # Analysis — Local Dashboard Data Handoff
 
-`analysis/dashboard.py` builds the private, grouped dashboard data handoff from an extracted Apple Music Activity export. It is local and read-only, uses only the Python standard library (plus the repository's `analysis/library.py` helpers), and makes no network requests.
+`analysis/amstats/reports/dashboard.py` builds the private, grouped dashboard data handoff from an extracted Apple Music Activity export. It is local and read-only, uses the Python standard library plus the local DuckDB/Polars project dependencies (`analysis/pyproject.toml`) for offline analysis and optional DuckDB output, and makes no network requests.
 
 `analysis/local/` is ignored by git. The handoff contains personal listening history; do not commit it or paste its rows into logs or messages. The CLI prints aggregate counts only.
 
@@ -10,19 +10,19 @@ From the repository root, using `uv`:
 
 ```sh
 # Build analysis/local/dashboard.json from the default --input temp
-uv run --project analysis python analysis/dashboard.py
+env PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.dashboard
 
 # Explicit input and output (defaults shown); sidecar defaults to
 # analysis/local/dashboard-report.json next to --output
-uv run --project analysis python analysis/dashboard.py \
+env PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.dashboard \
     --input temp \
     --output analysis/local/dashboard.json
 
 # Exact-library baseline mode (disables conservative artist recovery)
-uv run --project analysis python analysis/dashboard.py --baseline
+env PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.dashboard --baseline
 
 # Run the synthetic-fixture unit tests
-uv run --project analysis python analysis/test_dashboard.py
+uv run --project analysis python analysis/tests/test_dashboard.py
 ```
 
 ## Synthetic demo dataset (`just demo`)
@@ -32,16 +32,16 @@ For a try-it-now dataset without waiting for a real Apple Music export, run:
 ```sh
 just demo
 # or with explicit options:
-uv run --project analysis --extra ml python analysis/demo.py --clean
+env PYTHONPATH=analysis uv run --project analysis --extra ml python -m amstats.storage.demo --clean
 # export only, no pipeline:
-uv run --project analysis python analysis/demo.py --no-pipeline
+env PYTHONPATH=analysis uv run --project analysis python -m amstats.storage.demo --no-pipeline
 ```
 
-`analysis/demo.py` deterministically generates a fictional Apple Music Activity export under the
+`analysis/amstats/storage/demo.py` deterministically generates a fictional Apple Music Activity export under the
 git-ignored `analysis/local/demo/export/` and then runs the existing offline pipeline into
 `analysis/local/demo/data/` (`dashboard.json`, `days.json`, `dashboard-report.json`,
-`replay.json`, `insights.json`, `statistics.json`, `songs.json`, `song_behavior.json`, `eras.json`/`eras.md`, and
-`discovery.json` when the `ml` extra is installed). It includes ~268 fictional library rows,
+`replay.json`, `insights.json`, `statistics.json`, `songs.json`, `song_behavior.json`, `eras.json`/`eras.md`,
+`library_insights.json`, and `discovery.json` when the `ml` extra is installed). It includes ~268 fictional library rows,
 ~150 songs, 34 invented artists, 15 genres, 12 playlists (folders, nested, shared, favorite,
 smart, subscribed), imports with ISRCs, albums/artists/activity archives, favorites, a multi-year
 Play Activity history with an over-24-hour anomaly, pause/scrub/crossfade segments, aggregate
@@ -50,7 +50,7 @@ gives identical bytes.
 
 Everything is synthetic and stays under `analysis/local/demo/`; the script refuses to write into
 `temp/` or real `analysis/local/` outputs. `--skip-discovery` is available for environments
-without `numpy`/`scipy`; `--scale small` creates a quick fixture for tests. `eras.py` validates
+without `numpy`/`scipy`; `--scale small` creates a quick fixture for tests. `amstats.reports.eras` validates
 input-to-output conservation for any export by default, so the demo invokes the same
 unmodified `eras.main` entry point. Historical frozen totals are checked only with the
 explicit opt-in `--strict-baseline` flag. Output is aggregate counts and timings only, followed
@@ -61,19 +61,19 @@ macos/run.command "$PWD/analysis/local/demo/data/dashboard.json"
 macos/run.command --verify "$PWD/analysis/local/demo/data/dashboard.json"
 ```
 
-`--input`/`--data-dir` importing into the app does not exist yet; pass the demo snapshot path
-directly. Tests live in `analysis/test_demo.py`.
+`--input`/`--data-dir` importing is supported by the app (see `macos/README.md`); the demo snapshot can also be passed
+directly. Tests live in `analysis/tests/test_demo.py`.
 
 `--input` may point at the extracted export root or directly at an `Apple Music Activity` folder; matching folders are discovered recursively. Output directories are created as needed. Both the dashboard JSON and its aggregate sidecar are written atomically: JSON is written to a temporary file in the destination directory, flushed, then moved into place with `os.replace`, and the temporary file is removed on failure. `--report` overrides the sidecar path; otherwise the sidecar is written as `<output-stem>-report.json` beside `--output`.
 
 ## Method
 
-- Export discovery and library loading use `analysis/library.py`: `locate_activity_dir` (with a tolerant fallback when Daily Tracks is absent), `load_json_zip`, `TRACKS_ZIP`, `PLAY_ACTIVITY_CSV`, `build_track_index`, `classify_match`, `parse_duration_ms`, `parse_utc_offset_seconds`, and `local_from_event`.
+- Export discovery and library loading use `analysis/amstats/ingestion/library.py`: `locate_activity_dir` (with a tolerant fallback when Daily Tracks is absent), `load_json_zip`, `TRACKS_ZIP`, `PLAY_ACTIVITY_CSV`, `build_track_index`, `classify_match`, `parse_duration_ms`, `parse_utc_offset_seconds`, and `local_from_event`.
 - Only `Media Type = AUDIO` and `Event Type = PLAY_END` rows are selected. The Play Activity CSV is streamed with `csv.reader`; it is never loaded into memory as a whole.
 - Every finite positive integer `Play Duration Milliseconds` value is included without deduplication or caps, including durations flagged as anomalies. Zero, negative, blank, fractional, non-finite, and non-numeric durations are excluded from the handoff and counted separately.
 - Local dates come from `Event Start Timestamp` (UTC) plus the recorded integer `UTC Offset In Seconds`, requiring an explicit UTC/offset timestamp and an offset within ±14 hours. Positive-duration rows with a missing/invalid timestamp or offset cannot be assigned an ISO date; they are excluded and reported by reason and milliseconds.
 - Attribution uses conservative exact normalized `Song Name` + `Album Name` matching against Library Tracks. A unique normalized title+album key with a single consistent (artist, genre) metadata pair is attributed exactly as in the baseline.
-- **Default enrich mode** adds only two conservative artist-only recovery layers:
+- **Default enrich mode** adds conservative offline enrichment layers (artist-only recovery below, plus optional metadata normalization when `--music-library`, `--itunes-cache`, or `--catalog-metadata` are supplied):
   1. **Artist-consistent library resolution:** an ambiguous exact title+album key whose candidates all share one non-empty normalized artist resolves that artist even when genres conflict (`genre` stays `null`). Keys with conflicting artists or missing artists stay unresolved.
   2. **Daily Tracks UTC-date + normalized-title fallback:** rows still lacking an artist may use `Apple Music - Play History Daily Tracks.csv` only when the event's UTC date (from `Event Start Timestamp`) and normalized title map to one unambiguous normalized artist. `Track Description` is split only when `' - '` occurs exactly once and both sides are non-empty. Keys with conflicting artists/collisions are skipped; title-only matches are never used. A missing or malformed Daily Tracks file degrades gracefully with no recovery from that layer.
 - `genre` is never inferred from an artist. Daily Tracks and artist-consistent resolution only recover an artist (an existing exact-match genre is preserved); unresolvable records remain null rather than guessed.
@@ -83,7 +83,7 @@ directly. Tests live in `analysis/test_demo.py`.
 
 ## Offline reconciliation and reconciled dashboard preview
 
-`analysis/reconcile.py` runs an offline recording-identity reconciliation over the dashboard pipeline and writes a private row-keyed overlay plus coverage report to `analysis/local/reconciliation.json` (aggregate-only stdout). It never changes `dashboard.py` outputs or the default app snapshot.
+`analysis/amstats/identity/reconcile.py` runs an offline recording-identity reconciliation over the dashboard pipeline and writes a private row-keyed overlay plus coverage report to `analysis/local/reconciliation.json` (aggregate-only stdout). It never changes the default app snapshot.
 
 ```sh
 # Run reconciliation and emit the opt-in reconciled dashboard preview
@@ -91,7 +91,7 @@ directly. Tests live in `analysis/test_demo.py`.
 just reconcile
 
 # Same with explicit paths/flags (optional offline supplements; no network)
-uv run --project analysis python analysis/reconcile.py \
+env PYTHONPATH=analysis uv run --project analysis python -m amstats.identity.reconcile \
     --input temp \
     --output analysis/local/reconciliation.json \
     --auto-supplements \
@@ -113,7 +113,7 @@ uv run --project analysis python analysis/reconcile.py \
 
 #### Additional stored metadata extraction (offline, conservative)
 
-`recording_sources.py` also reads optional additional Apple export files when present; missing, malformed, or ambiguous duplicates degrade to no rows without failing reconciliation:
+`amstats.ingestion.recording_sources` also reads optional additional Apple export files when present; missing, malformed, or ambiguous duplicates degrade to no rows without failing reconciliation:
 
 - `Apple Music - Track Play History.csv`, `Apple Music - Play History Daily Tracks.csv`, `Apple Music - Recently Played Tracks.csv`, and `Apple Music - Favorites.csv` are parsed only when their description contains exactly one `' - '` separator, yielding `Artist - Title` title+artist-only candidates with `album`/`duration_ms`/`genre`/`isrc`/`catalog_id` equal to `None`. Sources are recorded as `track_play_history`, `daily_tracks_history`, `recently_played_tracks`, and `favorites_history`. These history-only candidates are routed out of the strict catalog indexes and never change `Resolver(candidates)` strict behavior or known-artist resolution.
 - `Apple Music - Container Details.csv` `ALBUM` containers are parsed with the first `' - '` delimiter as `Artist - Album`; the raw `Artists` field is retained and exposed separately via `recording_sources.load_album_metadata(root)` (source `container_details_album`), never as a fake title candidate. Multi-artist list mismatches, placeholder album artists (`Various Artists`, unknown), conflicting records for the same album, and containers whose artist conflicts with known exact-album candidates are rejected.
@@ -134,18 +134,18 @@ Reconciled dashboard rules:
 - `--days-output PATH` can be supplied with `--dashboard-output` to emit day details using the same reconciled artist and genre values. The app import uses these paired outputs with export-local evidence; optional supplemental caches are not automatically applied to imports.
 - Only resolver results with status `confirmed` or `probable` fill fields missing from the observed dashboard row. Known observed artist/genre values are never overwritten.
 - Ambiguous and unresolved rows stay unchanged with null attribution where observed is null.
-- Rows are grouped and sorted deterministically exactly like `dashboard.py` (date, then artist, then genre, with nulls last). Total milliseconds and per-date totals are conserved exactly and checked before writing.
+- Rows are grouped and sorted deterministically exactly like `amstats.reports.dashboard` (date, then artist, then genre, with nulls last). Total milliseconds and per-date totals are conserved exactly and checked before writing.
 - The private overlay remains at `--output`; provenance and conservation summaries appear only in aggregate form in stdout and the sidecar report, never names, titles, or identifiers.
 - The reconciled dashboard is written only to the ignored `analysis/local/reconciliation/` path; it does not overwrite `analysis/local/dashboard.json`.
 - Opt-in app preview: launch the app directly with the reconciled snapshot, for example `macos/run.command "$PWD/analysis/local/reconciliation/dashboard.json"` (or `just dev "$PWD/analysis/local/reconciliation/dashboard.json"`). The app reads whichever `dashboard.json` path it is given; `just reconcile` deliberately leaves the default `analysis/local/dashboard.json` untouched. To make reconciled attribution the default without an explicit path, either select/launch the preview snapshot as the persistent snapshot path in the app or replace the default snapshot with the reconciled one only after backing it up; full app auto-switching remains a separate follow-up.
 
-Run the synthetic tests with `uv run --project analysis python analysis/test_recording_identity.py`, `uv run --project analysis python analysis/test_reconcile.py`, and `uv run --project analysis python analysis/test_reconcile_dashboard.py`.
+Run the synthetic tests with `uv run --project analysis python analysis/tests/test_recording_identity.py`, `uv run --project analysis python analysis/tests/test_reconcile.py`, and `uv run --project analysis python analysis/tests/test_reconcile_dashboard.py`.
 
 ### Private output privacy and retention
 
-All local report, JSON, cache, and overlay writers use `analysis/private_io.py`: outputs are written atomically via a same-directory temporary file, flushed/fsynced, replaced with `os.replace`, and given owner-only permissions (files `0600`, newly created directories and the `analysis/local/` private tree `0700`). Pre-existing unrelated caller-supplied directories outside `analysis/local/` are not chmod'ed. The reconciliation overlay (`analysis/local/reconciliation.json`) persists row-keyed observed/query metadata needed for traceability, so treat it as private raw-metadata-like data: keep it under ignored `analysis/local/`, never paste it into logs/commits/issues, and delete it (plus `analysis/local/reconciliation/`) when no longer needed. A reduced raw-metadata overlay (row-keyed fill mapping only) is a possible future hardening option but is not required by default.
+All local report, JSON, cache, and overlay writers use `analysis/amstats/storage/private_io.py`: outputs are written atomically via a same-directory temporary file, flushed/fsynced, replaced with `os.replace`, and given owner-only permissions (files `0600`, newly created directories and the `analysis/local/` private tree `0700`). Pre-existing unrelated caller-supplied directories outside `analysis/local/` are not chmod'ed. The reconciliation overlay (`analysis/local/reconciliation.json`) persists row-keyed observed/query metadata needed for traceability, so treat it as private raw-metadata-like data: keep it under ignored `analysis/local/`, never paste it into logs/commits/issues, and delete it (plus `analysis/local/reconciliation/`) when no longer needed. A reduced raw-metadata overlay (row-keyed fill mapping only) is a possible future hardening option but is not required by default.
 
-Run the privacy regression check with `just privacy` (or `uv run --project analysis python analysis/privacy_check.py`); its synthetic unit tests are part of `just test-python`.
+Run the privacy regression check with `just privacy` (or `env PYTHONPATH=analysis uv run --project analysis python -m amstats.validation.privacy_check`); its synthetic unit tests are part of `just test-python`.
 
 ## Shared handoff schema
 
@@ -169,6 +169,7 @@ Run the privacy regression check with `just privacy` (or `uv run --project analy
 - `schemaVersion` is the integer `1`.
 - `endDate` is the latest local date among included rows, formatted `YYYY-MM-DD`.
 - `rows` contains only grouped rows with positive integer `milliseconds`; `artist` and `genre` are nullable strings and unknown attribution is never dropped.
+- `--duckdb-output PATH` additionally writes the additive normalized `listening.duckdb` sibling used by the app's database-backed readers; `dashboard.json` remains the schemaVersion 1 handoff.
 
 ## Reports
 
@@ -180,7 +181,7 @@ The CLI prints aggregate diagnostics only (never song/album names, artist/genre 
 - excluded local-time counts by reason and milliseconds;
 - included duration anomalies: over 24 hours, over 7 days, and play duration greater than positive-integer media duration with excess milliseconds;
 - unique / ambiguous / unmatched match outcomes by events and milliseconds, unmatched reasons, and unknown-artist/unknown-genre attribution totals;
-- included-row artist provenance (exact library, artist-consistent, Daily Tracks UTC-date+title, unresolved residual) for all time and the trailing 30-day window.
+- included-row artist provenance (exact library, artist-consistent, Daily Tracks UTC-date+title, optional music-library/catalog metadata recovery, unresolved residual) for all time and the trailing 30-day window.
 
 The ignored aggregate sidecar (`analysis/local/dashboard-report.json` by default) contains the detailed provenance/reason stats for both all time and the trailing 30-day window ending at `endDate` (inclusive, `endDate - 29 days` through `endDate`), with `AGGREGATE_NON_CATALOG_PLAY_TIME`, `STREAM`, and other rows separated as strata:
 
@@ -199,13 +200,13 @@ The ignored aggregate sidecar (`analysis/local/dashboard-report.json` by default
 
 ## Replay album context
 
-`analysis/replay.py` keeps `schemaVersion: 1` and existing all-context album rankings (`albums[].name`, `milliseconds`, `plays: null`) unchanged. Each ranked album adds optional fields `albumContextMilliseconds` and `unknownContextMilliseconds`, computed from the same eligible catalog AUDIO `PLAY_END` rows, exact cleaned album label, and local year/month period boundaries as the all-context total.
+`analysis/amstats/reports/replay.py` keeps `schemaVersion: 1` and existing all-context album rankings (`albums[].name`, `milliseconds`, `plays: null`) unchanged. Each ranked album adds optional fields `albumContextMilliseconds` and `unknownContextMilliseconds`, computed from the same eligible catalog AUDIO `PLAY_END` rows, exact cleaned album label, and local year/month period boundaries as the all-context total.
 
 Container Type is case-insensitive: `ALBUM` counts toward album context; blank and `UNKNOWN` count toward unknown context; other known contexts (for example playlists or radio) remain in the all-context total only. Album context plus unknown context never exceeds all-context milliseconds. These labels describe export playback containers, not user intent or verified container identity. When the optional `Container Type` column is absent, both fields are `null` (unavailable); when the column is present, an album with no matching rows in a context reports `0`.
 
 ## Replay insights and presentation schema
 
-`analysis/insights.py` writes `analysis/local/insights.json` from the private `replay.json` archive. The archive keeps `schemaVersion: 1`, `through`, and ranked `insights`. Every insight keeps its legacy fields unchanged (`id`, `kind`, `period`, `title`, `detail`, `evidence`, `score`, `comparison`) so deterministic IDs, ranking, filtering, and older readers continue to work.
+`analysis/amstats/reports/insights.py` writes `analysis/local/insights.json` from the private `replay.json` archive. The archive keeps `schemaVersion: 1`, `through`, and ranked `insights`. Every insight keeps its legacy fields unchanged (`id`, `kind`, `period`, `title`, `detail`, `evidence`, `score`, `comparison`) so deterministic IDs, ranking, filtering, and older readers continue to work.
 
 Each insight also carries an optional additive `presentation` object (`presentation.version: 1`). Readers must treat it as optional: when it is missing, has an unsupported version, or is malformed, the Swift model falls back to the legacy fields. The payload is generated only from archive numbers and contains:
 
@@ -219,11 +220,11 @@ Presentation never changes candidate scores, ordering, IDs, or the `evidence` st
 
 ## Song explorer, day play counts and song behavior
 
-`analysis/song_explorer.py` (or `just songs`, which now also runs `analysis/song_behavior.py`) writes the searchable `songs.json` archive from Daily Tracks monthly counters. `analysis/song_behavior.py` (`just song-behavior`) writes the additive sibling `analysis/local/song_behavior.json` (schemaVersion 1, private 0600, atomic, aggregate-only stdout, no network). `song_explorer.py` is unchanged and backward compatible; the behavior sibling is joined to songs by `id`, so archives without it continue to decode.
+`analysis/amstats/metrics/song_explorer.py` (or `just songs`, which now also runs `analysis/amstats/metrics/song_behavior.py`) writes the searchable `songs.json` archive from Daily Tracks monthly counters. `analysis/amstats/metrics/song_behavior.py` (`just song-behavior`) writes the additive sibling `analysis/local/song_behavior.json` (schemaVersion 1, private 0600, atomic, aggregate-only stdout, no network). `amstats.metrics.song_explorer` is unchanged and backward compatible; the behavior sibling is joined to songs by `id`, so archives without it continue to decode.
 
 ### Day Detail play counts in `days.json`
 
-When `dashboard.py` is run with `--days-output`, it also streams `Apple Music - Play History Daily Tracks.csv` and enriches matching day rows conservatively. A day row matches only when its exact ISO date, normalized title and normalized artist equal a non-radio AUDIO Daily Tracks row description (`Artist - Title`) and that key maps to exactly one `Track Identifier`. Ambiguous keys (multiple identifiers for the same date/title/artist) and unmatched rows are left unenriched. Matched rows gain optional `plays`, `skips` and `playSource: "daily_tracks_exact"`; the payload gains an optional top-level `playCoverage` object (`available`, `through`, `matchedDayRows`, `unmatchedDayRows`, `ambiguousKeys`, reason counters). Existing row fields, time totals, conservation and schemaVersion remain unchanged. Dates after the Daily Tracks cutoff simply have no play fields, and the app falls back to time ordering with an honest caption instead of treating PLAY_END segments as plays. Daily Tracks `Date Played` is matched to the local day used by dashboard rows; timezone-boundary cases can remain unmatched rather than guessed.
+When `amstats.reports.dashboard` is run with `--days-output`, it also streams `Apple Music - Play History Daily Tracks.csv` and enriches matching day rows conservatively. A day row matches only when its exact ISO date, normalized title and normalized artist equal a non-radio AUDIO Daily Tracks row description (`Artist - Title`) and that key maps to exactly one `Track Identifier`. Ambiguous keys (multiple identifiers for the same date/title/artist) and unmatched rows are left unenriched. Matched rows gain optional `plays`, `skips` and `playSource: "daily_tracks_exact"`; the payload gains an optional top-level `playCoverage` object (`available`, `through`, `matchedDayRows`, `unmatchedDayRows`, `ambiguousKeys`, reason counters). Existing row fields, time totals, conservation and schemaVersion remain unchanged. Dates after the Daily Tracks cutoff simply have no play fields, and the app falls back to time ordering with an honest caption instead of treating PLAY_END segments as plays. Daily Tracks `Date Played` is matched to the local day used by dashboard rows; timezone-boundary cases can remain unmatched rather than guessed.
 
 ### `song_behavior.json` schema (schemaVersion 1)
 
@@ -283,24 +284,24 @@ Definitions and honest limitations:
 - **Heatmap data**: `months` is sparse (only active `YYYY-MM` cells; at most 240 per song, with `monthsTruncated` when capped). Months absent from the source have no data, which the app draws distinctly from recorded zero. `hours` counts Daily Tracks rows per parsed local `Hours` value (0–23); invalid/missing hours are omitted. The compact payload avoids a dense per-song bin matrix.
 - **Outliers**: deterministic, labeled, sorted by value then sample size then id, capped at 8 per category with minimum-sample thresholds embedded in `thresholds`: `mostSkipped` (≥10 attempts, ≥3 skips), `mostReplayed` (≥10 plays, ≥2 repeat plays), `heldToEnd` (≥10 matched segments), `skipBacks` (≥5 matched segments, ≥2 backward skips), `recentShifts` (last 30 days vs prior with ≥5 attempts each and ≥25-point skip-rate change). Every entry carries its sample sizes and metric values. These are exploratory thresholds, not judgments.
 - **Confidence**: `confidence` is `none` (0 attempts), `low` (<10 attempts), `medium` (≥10), or `high` (≥30 attempts and ≥5 active days); it is surfaced as a sample note, not truth.
-- **Privacy/perf**: streaming CSV parsing, standard library only, atomic 0600 writes, no identifiers/names printed to stdout or stderr; tests use synthetic fixtures only. Behavior entries align to `songs.json` ids (rows with empty/colliding identifiers excluded the same way). Real output regeneration requires a local `temp/` export; when absent, `demo.py` produces synthetic outputs under ignored `analysis/local/demo/data/` for inspection.
+- **Privacy/perf**: streaming CSV parsing, standard library only, atomic 0600 writes, no identifiers/names printed to stdout or stderr; tests use synthetic fixtures only. Behavior entries align to `songs.json` ids (rows with empty/colliding identifiers excluded the same way). Real output regeneration requires a local `temp/` export; when absent, `amstats.storage.demo` produces synthetic outputs under ignored `analysis/local/demo/data/` for inspection.
 
 ## Library insights
 
-`analysis/library_insights.py` builds a broader offline snapshot of the current library, additions, playlists, favorites, library activity, and listening attribution. It reads the existing export files read-only with the Python standard library (plus `analysis/library.py` helpers), never uses the network, and writes a private 0600 JSON file atomically (`analysis/local/library_insights.json` by default, ignored by git). Stdout contains only aggregate counts and conservation diagnostics; titles, artist names, identifiers, and rows are never printed.
+`analysis/amstats/reports/library_insights.py` builds a broader offline snapshot of the current library, additions, playlists, favorites, library activity, and listening attribution. It reads the existing export files read-only with the Python standard library (plus `analysis/amstats/ingestion/library.py` helpers), never uses the network, and writes a private 0600 JSON file atomically (`analysis/local/library_insights.json` by default, ignored by git). Stdout contains only aggregate counts and conservation diagnostics; titles, artist names, identifiers, and rows are never printed.
 
 ```sh
 # Regenerate analysis/local/library_insights.json from temp/
 just library-insights
 
 # Equivalent explicit invocation
-uv run --project analysis python analysis/library_insights.py \
+env PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.library_insights \
     --input temp \
     --output analysis/local/library_insights.json
 
 # Run the synthetic-fixture tests
 just test-library-insights
-# or: uv run --project analysis python analysis/test_library_insights.py
+# or: uv run --project analysis python analysis/tests/test_library_insights.py
 ```
 
 The schemaVersion 1 JSON contains `throughDate`, `summary`, `additions`, `playlists`, `favorites`, `activity`, `listening`, and `limitations`:
@@ -310,7 +311,7 @@ The schemaVersion 1 JSON contains `throughDate`, `summary`, `additions`, `playli
 - **playlists**: container counts by `Container Type`, total/raw item references, average items per library playlist container, top five largest playlists (title, item count, added/last-played dates, favorite and shared flags), and five most recently added playlists. Playlist item references resolve against `Track Identifier`, `Apple Music Track Identifier`, or `Purchased Track Identifier`; duplicates remain in raw totals.
 - **favorites**: totals from `Apple Music - Favorites.csv` by type, `Last Modified` year (`byYear`) and month (`byMonth`), and preference; invalid/missing dates are omitted from both timelines and noted.
 - **activity**: per-year (`byYear`) and per-month (`byMonth`) library activity events plus added/removed track and playlist deltas, top-level totals (`addedTracks`, `removedTracks`, `addedPlaylists`, `removedPlaylists`), first/last transaction dates, and transaction-type counts. Month and year buckets use the same UTC transaction-date mapping; undated transactions still count in transaction types and top-level totals but are omitted from timelines and noted. `addItems` `Tracks` entries count as added tracks; `deleteItems` `Track Identifiers` count as removed tracks; `addContainer`, `addContainers` `Playlists` entries, and `subscribeToPlaylist` count as added playlists; `deleteContainer` counts as removed playlists. Other transaction types still count toward events and `transactionTypes`, with zero deltas.
-- **listening**: streams `Apple Music Play Activity.csv` using the same inclusion rules as `dashboard.py` (`Media Type = AUDIO`, `Event Type = PLAY_END`, positive integer duration, valid local timestamp/offset). Listening is attributed to the current library only through conservative unique exact normalized title + album matches (`library.classify_match`); ambiguous exact-key events and unmatched rows are counted in `notInLibraryMs` with separate diagnostic extras. `inLibraryMs + notInLibraryMs == includedMs` is asserted and matches the dashboard snapshot's total row milliseconds. `topArtists` is capped (default 10, `--top-artists`), sorted deterministically; track played/unplayed counts use tracks belonging to unique matched keys.
+- **listening**: streams `Apple Music Play Activity.csv` using the same inclusion rules as `amstats.reports.dashboard` (`Media Type = AUDIO`, `Event Type = PLAY_END`, positive integer duration, valid local timestamp/offset). Listening is attributed to the current library only through conservative unique exact normalized title + album matches (`library.classify_match`); ambiguous exact-key events and unmatched rows are counted in `notInLibraryMs` with separate diagnostic extras. `inLibraryMs + notInLibraryMs == includedMs` is asserted and matches the dashboard snapshot's total row milliseconds. `topArtists` is capped (default 10, `--top-artists`), sorted deterministically; track played/unplayed counts use tracks belonging to unique matched keys.
 - **throughDate**: the latest included listening local date or library activity UTC transaction date, or null when unavailable.
 - **limitations**: explicit notes for missing/unreadable/empty export files, unparseable dates, unresolved playlist references, activity mapping, snapshot scope, and attribution rules. Missing files degrade to zero/null counts and a note instead of failing.
 
@@ -336,16 +337,16 @@ loads `analysis/local/artwork/manifest.json` beside `dashboard.json` when
 present and otherwise renders placeholders. Only aggregate counts are printed;
 the scan never uses the network and skips symlinks.
 
-`analysis/artwork_fallback.py` is a separate, explicit opt-in fallback for
+`analysis/amstats/discovery/artwork_fallback.py` is a separate, explicit opt-in fallback for
 missing artwork:
 
 ```sh
 just artwork-fetch
 # or offline dry-run (no network, no writes):
-uv run --project analysis python analysis/artwork_fallback.py
+env PYTHONPATH=analysis uv run --project analysis python -m amstats.discovery.artwork_fallback
 ```
 
-It reuses the opt-in/no-network-by-default architecture of `itunes_lookup.py`:
+It reuses the opt-in/no-network-by-default architecture of `amstats.identity.itunes_lookup`:
 without `--enable-network` it makes no requests and writes nothing; with the flag
 it reads numeric catalog IDs from the local export, asks the US iTunes Lookup
 service for `artworkUrl100`/`artworkUrl60`, downloads only HTTPS `*.mzstatic.com`
@@ -370,15 +371,15 @@ PYTHONPATH=analysis uv run --project analysis python -m amstats.reports.dashboar
 | Directory | Modules |
 | --- | --- |
 | `amstats/common.py` | Shared stdlib-only helpers (dates, quantiles, formatting, percentages, `locate_activity_dir`) |
-| `amstats/paths.py` | `PACKAGE_DIR`, `ANALYSIS_DIR`, `REPO_ROOT`, `LOCAL_DIR`, `DEFAULT_INPUT_DIR` |
-| `amstats/storage/` | `private_io`, `export_cache`, `event_cache`, `demo` |
+| `amstats/storage/` | `private_io`, `export_cache`, `event_cache`, `demo`; internal DuckDB helpers (`duckdb_snapshot`, `duckdb_eras`, `duckdb_library`, `duckdb_library_details`, `duckdb_replay`, `duckdb_songs`, `staged_reports`) |
 | `amstats/ingestion/` | `library`, `events`, `segments`, `recording_sources`, `music_metadata`, `itunes_metadata`, `catalog_metadata` |
 | `amstats/identity/` | `recording_identity`, `reconcile`, `reconcile_dashboard`, `enrichment`, `itunes_lookup` |
 | `amstats/metrics/` | `history`, `statistics_export`, `song_explorer`, `song_behavior`, `sessions`, `diurnal`, `listening_cycles`, `weekly_profile`, `cooccurrence`, `topography`, `inference` |
-| `amstats/reports/` | `dashboard`, `replay`, `insights`, `library_insights`, `eras`, `local_recovery` |
-| `amstats/discovery/` | `discovery`, `ml_contract`, `ml_data`, `ml_vectors`, `artwork_fallback` |
-| `amstats/validation/` | `privacy_check`, `recording_validation`, `era_check`, `noncatalog_audit` |
+| `amstats/reports/` | `dashboard`, `replay`, `insights`, `library_insights`, `library_extended`, `eras`, `local_recovery` |
+| `amstats/discovery/` | `discovery`, `ml_contract`, `ml_data`, `ml_vectors`, `artwork_fallback`, `playlist_artwork` |
+| `amstats/validation/` | `privacy_check`, `recording_validation`, `era_check`, `noncatalog_audit`, internal `replay_reconciliation` |
 | `experiments/` | `ml_baselines`, `ml_benchmark`, `ml_lifecycle`, `replication_audit`, `import_index` (outside the production `amstats` import path; see `analysis/experiments/README.md`) |
+| `benchmarks/` | `import_latency` standalone import-pipeline benchmark (not part of the app path) |
 | `tests/` | All synthetic unit, regression, and package boundary tests (`just test-python`) |
 
 Production code under `amstats/` never imports from `experiments/`.

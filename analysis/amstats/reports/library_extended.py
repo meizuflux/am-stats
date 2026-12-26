@@ -93,26 +93,12 @@ def _parse_user_agent(ua: Any) -> tuple[str, str]:
     return model, os_label
 
 
-def _track_ids_of(row: dict[str, Any]) -> list[str]:
-    out: list[str] = []
-    for key in (
-        "Track Identifier",
-        "Apple Music Track Identifier",
-        "Purchased Track Identifier",
-    ):
-        cid = library.canonical_id(row.get(key))
-        if cid:
-            out.append(cid)
-    return out
-
-
 def _build_play_activity_engagement(
     play_activity_path: Path,
     tracks: list[dict[str, Any]],
     latest_ref_date: dt.date | None,
 ) -> tuple[dict[str, Any], Counter[str]]:
     """Cross-check true Play Activity engagement against saved library tracks."""
-    # Map normalized (title, album) -> list of track indices
     key_to_indices: dict[tuple[str, str], list[int]] = defaultdict(list)
     track_genres: list[str] = []
     track_durations: list[int] = []
@@ -153,7 +139,6 @@ def _build_play_activity_engagement(
                 if not matches:
                     continue
                 date_str = (row.get("Event Start Timestamp") or "").strip()[:10]
-                # Credit matched unique track (or distribute evenly across exact dupes)
                 if len(matches) == 1:
                     ti = matches[0]
                     play_counts[ti] += 1
@@ -162,7 +147,6 @@ def _build_play_activity_engagement(
                         last_played[ti] = date_str
                     genre_listen_ms[track_genres[ti]] += ms
                 else:
-                    # Only credit if all duplicate entries share the same genre
                     genres = {track_genres[ti] for ti in matches}
                     if len(genres) == 1:
                         genre_listen_ms[next(iter(genres))] += ms

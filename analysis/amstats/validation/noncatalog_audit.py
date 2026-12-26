@@ -806,12 +806,10 @@ def run_audit(input_path: str | os.PathLike[str] = DEFAULT_INPUT) -> tuple[dict[
         dur_bucket_ev[db] += 1
         dur_bucket_ms[db] += r.play_ms
 
-    # Compare exact matches' proxy & file extensions
     exact_proxy_stats = _dimension_summary(exact_rows, lambda r: r.exact_lib_proxy)
     exact_ext_stats = _dimension_summary(exact_rows, lambda r: r.exact_lib_ext)
     exact_class_stats = _dimension_summary(exact_rows, lambda r: r.exact_lib_class)
 
-    # Check exact-match media duration quantiles vs no-exact
     exact_media_vals = [r.media_ms for r in exact_rows if r.media_ms is not None and r.media_ms > 0]
     no_exact_media_vals = [r.media_ms for r in no_exact_rows if r.media_ms is not None and r.media_ms > 0]
 

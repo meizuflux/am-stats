@@ -18,23 +18,21 @@ import csv
 import hashlib
 import json
 import os
+import statistics
 import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any, Iterable
+
 _ANALYSIS_DIR = Path(__file__).resolve().parents[2]
 if str(_ANALYSIS_DIR) not in sys.path:
     sys.path.insert(0, str(_ANALYSIS_DIR))
 
 from amstats import common
 from amstats.storage import private_io
-import re
-import statistics
-import sys
-from collections import Counter, defaultdict
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
-from pathlib import Path
-from typing import Any, Iterable
-from dataclasses import dataclass, field
 
 CSV_NAME = "Apple Music Play Activity.csv"
 DEFAULT_INPUT = "temp"

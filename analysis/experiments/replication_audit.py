@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent replication audit of analysis/cooccurrence.py.
+"""Independent replication audit of amstats.metrics.cooccurrence.
 
 Read-only audit of the committed co-occurrence implementation using the same
 pre-specified rules and fixed chronological split (discovery <= 2025-06-30,

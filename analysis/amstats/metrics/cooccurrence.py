@@ -82,10 +82,6 @@ DEFAULT_OUTPUT_JSON = "analysis/local/cooccurrence.json"
 LN2 = math.log(2.0)
 
 
-class CooccurrenceError(Exception):
-    """User-facing aggregate error without raw rows or identifiers."""
-
-
 @dataclass(frozen=True)
 class PlayRecord:
     session_id: int

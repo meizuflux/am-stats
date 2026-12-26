@@ -22,7 +22,6 @@ import hashlib
 import json
 import os
 import stat
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -59,13 +58,6 @@ _EVENT_FIELDS = (
     "autoplay",
     "crossfade",
     "item_type",
-)
-_INT_FIELDS = frozenset({"row", "start_ms", "duration_ms", "offset_s"})
-_BOOL_FIELDS = frozenset({"crossfade"})
-_OPTIONAL_BOOL_FIELDS = frozenset({"shuffle", "autoplay"})
-_STRING_FIELDS = frozenset({"end_reason"})
-_OPTIONAL_STRING_FIELDS = frozenset(
-    {"device", "track", "context", "genre", "artist", "item_type"}
 )
 
 _FINGERPRINT_MODULES = (

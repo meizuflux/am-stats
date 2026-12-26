@@ -25,9 +25,8 @@ Private raw rows, track keys, and labels are never printed by this module.
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from amstats.storage import event_cache  # noqa: E402
 from amstats.ingestion import events as events_module  # noqa: E402

@@ -2,7 +2,8 @@
 """Offline-first optional metadata enrichment layer for Apple Music exports.
 
 Strictly read-only against raw exports and baseline pipeline outputs
-(analysis/dashboard.py, analysis/library.py, analysis/local/dashboard.json).
+(analysis/amstats/reports/dashboard.py, analysis/amstats/ingestion/library.py,
+analysis/local/dashboard.json).
 Network lookups are disabled by default and require explicit opt-in via
 --enable-network plus provider credentials supplied exclusively through
 environment variables.

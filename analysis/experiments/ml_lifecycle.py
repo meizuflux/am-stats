@@ -29,7 +29,7 @@ The private report is written under ignored analysis/local/ by default.
 Stdout contains aggregate counts only; no personal rows, IDs, or labels.
 
 Run from the repository root:
-    uv run --project analysis --extra ml python analysis/ml_lifecycle.py \
+    env PYTHONPATH=analysis uv run --project analysis --extra ml python -m experiments.ml_lifecycle \
         --input temp --output analysis/local/ml_lifecycle.md
 """
 

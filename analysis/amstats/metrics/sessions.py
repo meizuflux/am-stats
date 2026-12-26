@@ -26,13 +26,11 @@ from __future__ import annotations
 
 import argparse
 import sys
-from pathlib import Path
-
-from amstats.storage import private_io
 from dataclasses import dataclass
 from pathlib import Path
-import sys
 from typing import Any, Iterable, Sequence
+
+from amstats.storage import private_io
 
 DAY_MS = 86_400_000
 
@@ -488,7 +486,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         events_module = importlib.import_module("amstats.ingestion.events")
     except ImportError as exc:
         print(
-            f"Unable to import analysis/events.py: {exc}", file=sys.stderr
+            f"Unable to import amstats.ingestion.events: {exc}", file=sys.stderr
         )
         return 1
 

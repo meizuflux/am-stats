@@ -12,7 +12,8 @@ downloaded images plus a schemaVersion 1 manifest under the private ignored
 Without `--enable-network` it makes no network requests and writes nothing.
 Stdout prints aggregate counts only: no titles, names, IDs, URLs, or paths.
 Reuses the opt-in/throttle/private-atomic-write approach from
-`analysis/itunes_lookup.py`; mock HTTP tests are in `test_artwork_fallback.py`.
+`analysis/amstats/identity/itunes_lookup.py`; mock HTTP tests are in
+`analysis/tests/test_artwork_fallback.py`.
 """
 
 from __future__ import annotations

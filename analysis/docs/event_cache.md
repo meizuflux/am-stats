@@ -1,6 +1,6 @@
 # Persistent Event Cache for ML Loads
 
-`analysis/event_cache.py` adds a versioned, atomic, private cache in front of
+`analysis/amstats/storage/event_cache.py` adds a versioned, atomic, private cache in front of
 `events.load_events` for repeated `ml_data` loads. It stores only the exact,
 unfiltered `events.Event` table returned by the validated event loader, before
 session reconstruction, eligibility filtering, splitting, or any fitted ML
@@ -17,8 +17,9 @@ state or outcome-derived labels.
 - Source fingerprint hashes the actual content (size + SHA-256) of the Play
   Activity CSV, Library Tracks zip, and Daily Tracks CSV if present. Atomic
   source replacement invalidates even when size/mtime are unchanged.
-- Code fingerprint hashes the Event schema plus `events.py`, `dashboard.py`,
-  `history.py`, `library.py`, `segments.py`, and `music_metadata.py`.
+- Code fingerprint hashes the Event schema plus `amstats.ingestion.events`,
+  `amstats.reports.dashboard`, `amstats.metrics.history`, `amstats.ingestion.library`,
+  `amstats.ingestion.segments`, and `amstats.ingestion.music_metadata`.
 - Atomic writes: unique temp file in the destination directory, mode `0600`,
   fsync, `os.replace`, parent cache directory mode `0700`, cleanup on failure.
 - Default location: ignored `analysis/local/event-cache/events.json.gz`.
@@ -40,9 +41,10 @@ state or outcome-derived labels.
 `ml_data.load` and `ml_data.load_with_source` now load source Events through
 `event_cache.load_events`, then always reconstruct sessions, validate
 conservation, and apply eligibility filtering afresh. Existing callers
-(`discovery.py`, `ml_lifecycle.py`, `ml_benchmark.py`, and any script calling
-`ml_data.load`) receive caching automatically. No recipe, shared Swift file, or
-`DashboardWindowController` was edited.
+(`amstats.discovery.discovery`, `amstats.discovery.ml_data`,
+`amstats.metrics.weekly_profile`, `amstats.reports.eras`, and the
+`experiments.ml_lifecycle`/`experiments.ml_benchmark` scripts) receive caching
+automatically.
 
 Exact wiring for any future Python ML path:
 

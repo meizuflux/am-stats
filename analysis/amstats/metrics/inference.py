@@ -41,12 +41,11 @@ playback.  No causal interpretation is claimed.
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
-from dataclasses import dataclass, field, replace
-from datetime import date, timedelta
+from collections import Counter
+from dataclasses import dataclass, replace
+from datetime import date
 import math
 import random
-import sys
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -371,10 +370,6 @@ def check_gates(event_rows: Iterable[Any], plays: Sequence[PlayRecord]) -> GateS
         blocked=blocked,
         reasons=tuple(reasons),
     )
-
-
-def _mode_consistent(play: PlayRecord) -> bool:
-    return play.mode_consistent
 
 
 def play_matches_mode(play: PlayRecord, mode: str) -> bool:

@@ -144,8 +144,8 @@ class HourlyRow:
     known_weight: int
     unknown_weight: int
     other_known_weight: int
-    unknown_share: float | None  # unknown / total
-    known_coverage: float | None  # known / total
+    unknown_share: float | None
+    known_coverage: float | None
     shares: Mapping[str, float]  # selected genre / known; empty if unsupported
     supported: bool
 

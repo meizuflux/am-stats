@@ -71,10 +71,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import random
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -927,22 +926,6 @@ def _window_records_map(
     records: Sequence[WeekRecord],
 ) -> dict[date, WeekRecord]:
     return {w.week_start: w for w in records}
-
-
-def _window_sums(
-    record_map: dict[date, WeekRecord], boundary: date, width: int
-) -> tuple[list[WeekRecord], list[WeekRecord]]:
-    pre: list[WeekRecord] = []
-    post: list[WeekRecord] = []
-    for offset in range(1, width + 1):
-        week = boundary - timedelta(days=WEEK_DAYS * offset)
-        if week in record_map:
-            pre.append(record_map[week])
-    for offset in range(width):
-        week = boundary + timedelta(days=WEEK_DAYS * offset)
-        if week in record_map:
-            post.append(record_map[week])
-    return pre, post
 
 
 def _sensitivity_at(

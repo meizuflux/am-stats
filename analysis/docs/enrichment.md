@@ -1,6 +1,6 @@
 # Optional Offline-First Metadata Enrichment Layer
 
-`analysis/enrichment.py` provides an opt-in, standard-library metadata enrichment overlay for Apple Music exports. It never mutates `analysis/dashboard.py`, `analysis/library.py`, `analysis/local/dashboard.json`, or any raw export file under `temp/`. All network access is **disabled by default** and gated behind `--enable-network` plus environment-only credentials.
+`analysis/amstats/identity/enrichment.py` provides an opt-in, standard-library metadata enrichment overlay for Apple Music exports. It never mutates `amstats.reports.dashboard`, `amstats.ingestion.library`, `analysis/local/dashboard.json`, or any raw export file under `temp/`. All network access is **disabled by default** and gated behind `--enable-network` plus environment-only credentials.
 
 No live personal queries were executed while building or testing this module.
 
@@ -13,7 +13,7 @@ No live personal queries were executed while building or testing this module.
 - **Zero guessed attribution or inferred genres:** Missing, conflicting, or umbrella-only metadata remains `null`. Apple Music's umbrella `"Music"` tag is stripped from canonical `genreNames` so a track tagged only `["Music"]` records `returned_no_usable_genre` with `genre: null`.
 - **Independent state dimensions:** Local export states are never conflated with Apple Music catalog states.
 - **Zero private/credential leaks:** Stdout and aggregate summary JSON contain counts, milliseconds, percentages, and boolean credential presence only. Credentials are read strictly from environment variables, redacted from errors, and never persisted to cache or outputs.
-- **Zero external dependencies:** Implemented with Python >= 3.13 standard library only (`analysis/pyproject.toml` unchanged).
+- **Stdlib-only module:** Implemented with Python >= 3.13 standard library only (the shared analysis project also declares DuckDB/Polars for other reports).
 
 ---
 
@@ -37,7 +37,7 @@ Each grouped overlay row and aggregate breakdown reports five orthogonal dimensi
 
 ### A. Apple Music Catalog API (Primary Provider)
 - **Batch ID endpoint:** `GET https://api.music.apple.com/v1/catalog/{storefront}/songs?ids=...`
-- **Batch limit:** Maximum **300** song IDs per request (`analysis/enrichment.py` defaults conservatively to `100`, configurable `1..300`).
+- **Batch limit:** Maximum **300** song IDs per request (`enrichment.py` defaults conservatively to `100`, configurable `1..300`).
 - **Optional ISRC filter helper:** `GET .../songs?filter[isrc]=...` (maximum **25** ISRCs per request; multiple editions may be returned per ISRC and require collision rejection).
 - **Key attributes:** `name`, `artistName`, `albumName`, `genreNames`, `durationInMillis`, `isrc`, `releaseDate`.
 - **Authentication & credentials:** Requires a **MusicKit developer token** (`Authorization: Bearer <JWT>`) signed with **`ES256`** (ECDSA P-256 + SHA-256), header `kid` (10-char Key ID), payload `iss` (10-char Team ID), `iat`, and `exp` (max validity **6 months** / `15,777,000` seconds). Catalog endpoints do **not** require a `Music-User-Token`. Generating a MusicKit `.p8` key requires an active Apple Developer Program membership.
@@ -133,7 +133,7 @@ Full cross-tabs and grouped overlays are written solely to ignored `analysis/loc
 
 ```sh
 # Safe offline dry run (default; zero network calls)
-uv run --project analysis python analysis/enrichment.py \
+env PYTHONPATH=analysis uv run --project analysis python -m amstats.identity.enrichment \
   --input temp \
   --cache analysis/local/enrichment/cache.json \
   --output analysis/local/enrichment/overlay.json \
@@ -141,7 +141,7 @@ uv run --project analysis python analysis/enrichment.py \
 
 # Opt-in live Apple Music batch lookup (requires paid Developer ES256 JWT)
 set -x APPLE_MUSIC_DEVELOPER_TOKEN "<pre-signed-es256-jwt>"
-uv run --project analysis python analysis/enrichment.py \
+env PYTHONPATH=analysis uv run --project analysis python -m amstats.identity.enrichment \
   --input temp \
   --storefront us \
   --batch-size 100 \
@@ -149,7 +149,7 @@ uv run --project analysis python analysis/enrichment.py \
   --enable-network
 
 # Mock-network unit tests (zero live HTTP)
-uv run --project analysis python analysis/test_enrichment.py
+uv run --project analysis python analysis/tests/test_enrichment.py
 ```
 
 ---

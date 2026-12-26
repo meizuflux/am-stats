@@ -47,11 +47,9 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import os
 import re
 import sys
-import tempfile
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date

@@ -21,20 +21,17 @@ import csv
 import datetime as dt
 import json
 import os
-import sys
-from pathlib import Path
-
-from amstats import common
-from amstats.storage import private_io
 import re
 import sys
-import tempfile
 import unicodedata
 import zipfile
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+
+from amstats import common
+from amstats.storage import private_io
 
 SCHEMA_VERSION = 1
 DAILY_TRACKS_CSV = "Apple Music - Play History Daily Tracks.csv"
