@@ -245,59 +245,6 @@ final class DayDetailTests: XCTestCase {
         XCTAssertNil(controller.calendarJournalView.inspectorView.selectedDayISO)
     }
 
-    // MARK: - Skipped busy GPU frame always retries and never loses final redraw
-
-    @MainActor
-    func testSkippedBusyFrameRetriesAndLandsFinalRedraw() throws {
-        _ = NSApplication.shared
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let (dashURL, _) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
-        let controller = DashboardWindowController(store: DashboardStore.load(path: dashURL.path))
-        let window = try XCTUnwrap(controller.window)
-        window.setContentSize(NSSize(width: 1140, height: 854))
-        window.orderFrontRegardless()
-        window.contentView?.layoutSubtreeIfNeeded()
-        defer {
-            window.orderOut(nil)
-            window.close()
-        }
-
-        let bar = MetalBarChartView(frame: NSRect(x: 0, y: 0, width: 600, height: 220))
-        bar.update(
-            series: controller.store.snapshot.chartBuckets,
-            range: controller.store.snapshot.range,
-            granularity: controller.store.snapshot.chartGranularity,
-            selectedArtist: nil,
-            dailyAverage: controller.store.snapshot.chartAverageMinutes,
-            yAxisUpperBound: controller.store.snapshot.yAxisUpperBound
-        )
-        window.contentView?.addSubview(bar)
-        window.contentView?.layoutSubtreeIfNeeded()
-        bar.redrawNow()
-        let barDrawsBefore = bar.drawCount
-
-        // Force one busy frame, trigger a synchronous draw, then allow retry.
-        var barBusyOnce = true
-        bar.forceBusyFrameForTesting = {
-            if barBusyOnce { barBusyOnce = false; return true }
-            return false
-        }
-
-        bar.mtkView.draw()
-        XCTAssertEqual(bar.skippedBusyFrameCount, 1)
-        XCTAssertTrue(bar.hasPendingBusyRetry)
-        XCTAssertEqual(bar.drawCount, barDrawsBefore)
-
-        // Pump main loop until retry fires and lands the final redraw.
-        let deadline = Date(timeIntervalSinceNow: 1.5)
-        while (bar.hasPendingBusyRetry || bar.drawCount == barDrawsBefore) && Date() < deadline {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
-        }
-        XCTAssertFalse(bar.hasPendingBusyRetry)
-        XCTAssertGreaterThan(bar.drawCount, barDrawsBefore)
-    }
-
     // MARK: - Lazy async DayDetailCache inspector wiring
 
     @MainActor

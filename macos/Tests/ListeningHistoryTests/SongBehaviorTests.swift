@@ -362,14 +362,5 @@ final class SongBehaviorViewTests: XCTestCase {
         let fallback = try XCTUnwrap(DayDetailBuilder.build(isoDay: "2024-10-27", store: store, archive: archive, selectedArtistIndex: nil))
         XCTAssertFalse(fallback.playCountsAvailable)
         XCTAssertEqual(fallback.songs.map(\.title), ["Time First"])
-
-        let view = DayDetailView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
-        let (window, _) = InsightTestSupport.host(view, size: NSSize(width: 900, height: 700))
-        defer { window.close() }
-        view.configure(summary: withPlays, canStepPrevious: true, canStepNext: false, resetExpansion: true)
-        view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(view.displayedSongRows.map(\.title), ["Short Many", "Long One", "Unmatched"])
-        XCTAssertEqual(view.displayedSongRows.map(\.plays), [8, 2, nil])
-        XCTAssertFalse(view.hasAmbiguousLayout)
     }
 }

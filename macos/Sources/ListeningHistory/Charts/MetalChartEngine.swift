@@ -2,24 +2,6 @@ import Foundation
 import Metal
 import simd
 
-struct ChartUniforms {
-    var viewportSize: SIMD2<Float>
-    var _pad: SIMD2<Float> = .zero
-}
-
-struct RectInstance {
-    var rect: SIMD4<Float>
-    var color: SIMD4<Float>
-    var params: SIMD4<Float> // x = dashPeriod, y = dashLength, z = cornerRadius, w = mode (0=solid, 1=dashed)
-}
-
-struct BarInstance {
-    var rect: SIMD4<Float>
-    var topColor: SIMD4<Float>
-    var bottomColor: SIMD4<Float>
-    var params: SIMD4<Float> // x = topRadius, y = alpha, z = isHovered, w = unused
-}
-
 // MARK: - Physical Calendar Journal GPU structs (matching ChartShaders.metal)
 
 struct CalendarDayFlags {
@@ -89,10 +71,7 @@ final class MetalChartEngine {
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
     let librarySourceKind: String
-    let rectPipeline: MTLRenderPipelineState
-    let barPipeline: MTLRenderPipelineState
     let importPipeline: MTLRenderPipelineState?
-    let contourPipeline: MTLRenderPipelineState?
     let calendarDayPipeline: MTLRenderPipelineState?
     let calendarGapPipeline: MTLRenderPipelineState?
     let calendarStreakPipeline: MTLRenderPipelineState?
@@ -104,13 +83,6 @@ final class MetalChartEngine {
         }
 
         guard let (library, sourceKind) = Self.loadLibrary(device: device) else {
-            return nil
-        }
-
-        guard let rectVert = library.makeFunction(name: "rectVertex"),
-              let rectFrag = library.makeFunction(name: "rectFragment"),
-              let barVert = library.makeFunction(name: "barVertex"),
-              let barFrag = library.makeFunction(name: "barFragment") else {
             return nil
         }
 
@@ -134,22 +106,11 @@ final class MetalChartEngine {
             return try? device.makeRenderPipelineState(descriptor: desc)
         }
 
-        guard let rectPipe = makePremultipliedPipeline(vertex: rectVert, fragment: rectFrag, label: "ChartRectPipeline"),
-              let barPipe = makePremultipliedPipeline(vertex: barVert, fragment: barFrag, label: "ChartBarPipeline") else {
-            return nil
-        }
-
         if let vertex = library.makeFunction(name: "importVertex"),
            let fragment = library.makeFunction(name: "importFragment") {
             importPipeline = makePremultipliedPipeline(vertex: vertex, fragment: fragment, label: "ImportFlow")
         } else {
             importPipeline = nil
-        }
-        if let vertex = library.makeFunction(name: "contourVertex"),
-           let fragment = library.makeFunction(name: "contourFragment") {
-            contourPipeline = makePremultipliedPipeline(vertex: vertex, fragment: fragment, label: "ListeningContours")
-        } else {
-            contourPipeline = nil
         }
         if let vertex = library.makeFunction(name: "calendarDayVertex"),
            let fragment = library.makeFunction(name: "calendarDayFragment") {
@@ -172,8 +133,6 @@ final class MetalChartEngine {
         self.device = device
         self.commandQueue = queue
         self.librarySourceKind = sourceKind
-        self.rectPipeline = rectPipe
-        self.barPipeline = barPipe
     }
 
     private static func loadLibrary(device: MTLDevice) -> (MTLLibrary, String)? {

@@ -1,41 +1,5 @@
 import AppKit
 import Darwin
-import Metal
-
-enum MetalCaptureHelper {
-    static func cgImage(from texture: MTLTexture) -> CGImage? {
-        let width = texture.width
-        let height = texture.height
-        let bytesPerRow = width * 4
-        var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
-        texture.getBytes(
-            &bytes,
-            bytesPerRow: bytesPerRow,
-            from: MTLRegionMake2D(0, 0, width, height),
-            mipmapLevel: 0
-        )
-        // Swap BGRA -> RGBA and draw with standard premultipliedLast
-        for i in stride(from: 0, to: bytes.count, by: 4) {
-            let b = bytes[i]
-            bytes[i] = bytes[i + 2]
-            bytes[i + 2] = b
-        }
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
-        return CGImage(
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
-        )
-    }
-}
 
 @MainActor
 enum SnapshotCapture {

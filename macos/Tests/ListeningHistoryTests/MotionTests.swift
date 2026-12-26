@@ -148,35 +148,6 @@ final class MotionTests: XCTestCase {
         XCTAssertFalse(settler.isAnimating)
     }
 
-    func testInterruptedChartModelsSettleToLatestDestination() {
-        let targets: [[Double]] = [
-            [100, 200, 300],
-            [50, 400, 0],
-            [500, 100, 250],
-            [0, 0, 900]
-        ]
-        var presented = [0.0, 0.0, 0.0]
-        var time = 0.0
-        var current: MetalBarTransition?
-        for (index, target) in targets.enumerated() {
-            current = MetalBarTransition(
-                keys: ["a", "b", "c"],
-                fromMilliseconds: presented,
-                toMilliseconds: target,
-                fromAverageMilliseconds: presented.reduce(0, +) / 3,
-                toAverageMilliseconds: target.reduce(0, +) / 3,
-                startTime: time
-            )
-            time += 0.07
-            if index < targets.count - 1 {
-                presented = current!.sample(at: time).milliseconds
-            }
-        }
-        let settled = current!.sample(at: time + current!.duration)
-        XCTAssertEqual(settled.milliseconds, targets.last!)
-        XCTAssertTrue(settled.isFinished)
-    }
-
     func testRapidSidebarToggleSettlesToExactWidthAndLeavesNoStaleAlpha() throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()

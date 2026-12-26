@@ -48,8 +48,8 @@ extension DashboardWindowController {
         }
         // Preload Statistics and Song Explorer archives off main actor so opening
         // Songs stays instant and never blocks UI clicks on JSON decode/sort.
-        // Day detail stays lazy and loads through DayDetailView + DayDetailLoadCache
-        // only when a bar is clicked; no eager days.json decode blocks startup.
+        // Day detail stays lazy and loads through CalendarDayInspectorView + DayDetailLoadCache
+        // only when a day is selected; no eager days.json decode blocks startup.
         statisticsPreloadTask = Task { [weak self] in
             async let statsTask = StatisticsArchive.loadPrepared(beside: sourcePath)
             async let songsTask = SongsArchive.loadPrepared(beside: sourcePath)

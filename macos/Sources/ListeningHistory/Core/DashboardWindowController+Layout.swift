@@ -277,8 +277,6 @@ extension DashboardWindowController {
         }
 
         let mainStack = NSStackView(views: [
-            navigation.previews,
-            navigation.insight,
             homeHeaderView,
             homeMetricsRow,
             homeChartsPair,
@@ -288,8 +286,6 @@ extension DashboardWindowController {
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
         mainStack.spacing = 18
-        mainStack.setCustomSpacing(14, after: navigation.previews)
-        mainStack.setCustomSpacing(12, after: navigation.insight)
         mainStack.setCustomSpacing(10, after: homeHeaderView)
         mainStack.setCustomSpacing(18, after: homeMetricsRow)
         mainStack.setCustomSpacing(18, after: homeChartsPair)
@@ -323,8 +319,6 @@ extension DashboardWindowController {
             mainStack.leadingAnchor.constraint(equalTo: scrollDocument.leadingAnchor, constant: 24),
             mainStack.trailingAnchor.constraint(equalTo: scrollDocument.trailingAnchor, constant: -24),
 
-            navigation.previews.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            navigation.insight.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeHeaderView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeMetricsRow.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             homeChartsPair.widthAnchor.constraint(equalTo: mainStack.widthAnchor),

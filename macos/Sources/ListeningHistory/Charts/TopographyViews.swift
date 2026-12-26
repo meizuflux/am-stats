@@ -1,5 +1,4 @@
 import AppKit
-@preconcurrency import Metal
 
 // MARK: - Archive (amstats.metrics.topography, schemaVersion 1)
 
@@ -149,39 +148,4 @@ struct TopographyArchive: Codable, Sendable, Equatable {
 func topographyCellCenter(month: Int, hour: Int, in plot: CGRect) -> CGPoint {
     CGPoint(x: plot.minX + (CGFloat(hour) + 0.5) * plot.width / 24,
             y: plot.minY + (CGFloat(month) + 0.5) * plot.height / 12)
-}
-
-// One offscreen pass per selected grid. Resizing reuses the image, and the
-// discrete grid remains available while rendering or on systems without Metal.
-@MainActor
-enum ListeningContours {
-    static func render(_ grid: [[Int64]], completion: @escaping @MainActor @Sendable (CGImage?) -> Void) {
-        guard grid.count == 12, grid.allSatisfy({ $0.count == 24 }),
-              let engine = MetalChartEngine.shared, let pipeline = engine.contourPipeline,
-              let command = engine.commandQueue.makeCommandBuffer() else { return completion(nil) }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm, width: 1440, height: 576, mipmapped: false)
-        descriptor.storageMode = .shared
-        descriptor.usage = .renderTarget
-        guard let texture = engine.device.makeTexture(descriptor: descriptor) else { return completion(nil) }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = texture
-        pass.colorAttachments[0].loadAction = .dontCare
-        pass.colorAttachments[0].storeAction = .store
-        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return completion(nil) }
-        let values = grid.flatMap { $0 }
-        let peak = Float(max(1, values.max() ?? 0))
-        let samples = values.map { Float(max(0, $0)) / peak }
-        let ramp = Theme.topographyRampStops.map { Theme.simdColor($0.1, alpha: Float($0.0)) }
-        encoder.setRenderPipelineState(pipeline)
-        samples.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
-        ramp.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
-        command.addCompletedHandler { buffer in
-            let image = buffer.status == .completed ? MetalCaptureHelper.cgImage(from: texture) : nil
-            Task { @MainActor in completion(image) }
-        }
-        command.commit()
-    }
 }

@@ -240,12 +240,6 @@ enum Theme {
     static let onboardingSuccessText = NSColor(hex: 0x6FD69A)
     static let onboardingFailureText = NSColor(hex: 0xFF8A7A)
 
-    // Topography heat ramp
-    static let topographyRampStops: [(CGFloat, NSColor)] = [
-        (0.00, NSColor(hex: 0x2A141A)), (0.28, NSColor(hex: 0x451B28)), (0.55, NSColor(hex: 0xFA3857)),
-        (0.78, NSColor(hex: 0xFF899C)), (1.00, NSColor(hex: 0xF0B37A)),
-    ]
-
     // Calendar journal heat ramp (deeper burgundy for normal days, vivid coral for exceptional peaks; white ink throughout)
     static let calendarEmptyCell = NSColor(hex: 0x1E1E23)
     static let calendarEmptyWeekendCell = NSColor(hex: 0x1A1A1F)

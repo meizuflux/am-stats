@@ -625,20 +625,6 @@ final class DashboardStoreTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testChartBucketHitTestingMapsHoverToBuckets() {
-        // 7 buckets across x = 100...380 (40 px per bucket).
-        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 100, minX: 100, width: 280, count: 7), 0)
-        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 139.9, minX: 100, width: 280, count: 7), 0)
-        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 140, minX: 100, width: 280, count: 7), 1)
-        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 300, minX: 100, width: 280, count: 7), 5)
-        XCTAssertEqual(MetalBarChartView.bucketIndex(atX: 380, minX: 100, width: 280, count: 7), 6)
-        XCTAssertNil(MetalBarChartView.bucketIndex(atX: 99.9, minX: 100, width: 280, count: 7))
-        XCTAssertNil(MetalBarChartView.bucketIndex(atX: 380.1, minX: 100, width: 280, count: 7))
-        XCTAssertNil(MetalBarChartView.bucketIndex(atX: 120, minX: 100, width: 280, count: 0))
-        XCTAssertNil(MetalBarChartView.bucketIndex(atX: 120, minX: 100, width: 0, count: 7))
-    }
-
     func testLoaderPreservesErrorPrecedenceWhenRowsAreMalformed() throws {
         // Unsupported schema must win over malformed rows, as the header used to decode first.
         try withTemporaryJSON("""
