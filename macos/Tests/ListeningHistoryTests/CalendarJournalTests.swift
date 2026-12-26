@@ -219,7 +219,7 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertFalse(view.isStickyHeaderVisible)
         XCTAssertFalse(view.isInspectorOpen)
         XCTAssertTrue(view.isMonthDockVisible, "Right floating month wheel must be visible in Journal mode")
-        XCTAssertEqual(view.monthShortcutCount, 7)
+        XCTAssertEqual(view.monthShortcutCount, 12)
         XCTAssertGreaterThan(view.floatingYearPillFrame.height, 0)
         XCTAssertGreaterThan(view.floatingMonthWheelFrame.height, 0)
         XCTAssertLessThan(view.floatingYearPillFrame.maxY, view.floatingMonthWheelFrame.minY, "Year pill must sit directly above the month wheel")
@@ -253,11 +253,13 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertTrue(view.isInspectorOpen)
         XCTAssertEqual(view.selectedDayISO, "2024-01-01")
 
-        // Drawer height clamps cleanly within min/max bounds.
+        // Drawer height clamps cleanly within min/max bounds without altering parent view bounds.
+        let sizeBeforeResize = view.frame.size
         view.setInspectorHeight(90)
         XCTAssertEqual(view.inspectorHeight, CalendarDayInspectorView.minHeight)
         view.setInspectorHeight(900)
         XCTAssertLessThanOrEqual(view.inspectorHeight, 640 * 0.65 + 1)
+        XCTAssertEqual(view.frame.size, sizeBeforeResize, "Resizing the bottom drawer must never alter the host view or window size")
 
         view.updateSelectedDay(nil)
         XCTAssertFalse(view.isInspectorOpen)
@@ -302,16 +304,16 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(view.dataset.months.first?.title, "June 2024", "Reverse-time journal must start with the most recent in-range month")
         XCTAssertEqual(view.dataset.months.last?.title, "August 2022")
 
-        // Starts at the top (June 2024) working backwards in time down the scroll view.
+        // Starts at the top (June 2024) working backwards in time down the scroll view across the 12-month wheel.
         XCTAssertEqual(view.displayedYear, 2024)
         XCTAssertEqual(view.displayedActiveMonth, 6)
-        XCTAssertEqual(view.wheelVisibleMonthTitles, ["Jun", "May", "Apr", "Mar"])
+        XCTAssertEqual(view.wheelVisibleMonthTitles, ["Jun", "May", "Apr", "Mar", "Feb", "Jan", "Dec"])
 
-        // Scrolling down across the year boundary into January 2024 shows Dec/Nov/Oct 2022 below it in the wheel.
+        // Scrolling down across the year boundary into January 2024 fills the 12-month wheel with 2024 above and 2022 below.
         view.scrollToMonth(year: 2024, month: 1)
         XCTAssertEqual(view.displayedYear, 2024)
         XCTAssertEqual(view.displayedActiveMonth, 1)
-        XCTAssertEqual(view.wheelVisibleMonthTitles, ["Apr", "Mar", "Feb", "Jan", "Dec", "Nov", "Oct"])
+        XCTAssertEqual(view.wheelVisibleMonthTitles, ["Jun", "May", "Apr", "Mar", "Feb", "Jan", "Dec", "Nov", "Oct", "Sep", "Aug"])
 
         // Scrolling further down into December 2022 flips the top year pill to 2022.
         view.scrollToMonth(year: 2022, month: 12)

@@ -68,10 +68,13 @@ struct CalendarDayFlags {
 struct CalendarUniforms {
     var viewportSize: SIMD2<Float>
     var scrollOffset: SIMD2<Float>
+    var pointerDocPos: SIMD2<Float>
+    var pointerActive: Float
     var shimmerPhase: Float
     var scrollVelocity: Float
     var timeSeconds: Float
     var reducedMotion: Float
+    var _pad: Float = 0
     var ramp0: SIMD4<Float>        // rgb + stop position in w
     var ramp1: SIMD4<Float>
     var ramp2: SIMD4<Float>

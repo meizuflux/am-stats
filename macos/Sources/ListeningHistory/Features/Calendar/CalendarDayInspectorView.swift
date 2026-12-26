@@ -1,12 +1,20 @@
 import AppKit
 
 /// Top-edge draggable resize bar for the bottom-docked Day Inspector drawer.
+/// Holds the vertical resize cursor cleanly across the entire drag and reports
+/// absolute window coordinates so the drawer edge stays pixel-locked to the pointer.
+@MainActor
 private final class InspectorResizeHandleView: NSView {
-    var onDragDeltaY: ((CGFloat) -> Void)?
+    var onDragBegan: ((CGFloat) -> Void)?
+    var onDragMovedToWindowPoint: ((NSPoint) -> Void)?
+    var onDragEnded: (() -> Void)?
+
     private let pill = NSView()
-    private var lastDragScreenY: CGFloat?
+    private var isDragging = false
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -16,7 +24,7 @@ private final class InspectorResizeHandleView: NSView {
         pill.translatesAutoresizingMaskIntoConstraints = false
         addSubview(pill)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 10),
+            heightAnchor.constraint(equalToConstant: 12),
             pill.centerXAnchor.constraint(equalTo: centerXAnchor),
             pill.centerYAnchor.constraint(equalTo: centerYAnchor),
             pill.widthAnchor.constraint(equalToConstant: 36),
@@ -27,8 +35,17 @@ private final class InspectorResizeHandleView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && isDragging {
+            isDragging = false
+            NSCursor.pop()
+            onDragEnded?()
+        }
+    }
+
     func refreshAppearance() {
-        let color = (isHovered || lastDragScreenY != nil) ? Theme.borderStrong : Theme.borderSubtle
+        let color = (isHovered || isDragging) ? Theme.borderStrong : Theme.borderSubtle
         pill.layer?.backgroundColor = color.cgColor
     }
 
@@ -60,23 +77,24 @@ private final class InspectorResizeHandleView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        lastDragScreenY = NSEvent.mouseLocation.y
+        let local = convert(event.locationInWindow, from: nil)
+        isDragging = true
+        NSCursor.resizeUpDown.push()
         refreshAppearance()
+        onDragBegan?(local.y)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let prevY = lastDragScreenY else { return }
-        let currentY = NSEvent.mouseLocation.y
-        let deltaUp = currentY - prevY
-        lastDragScreenY = currentY
-        if abs(deltaUp) > 0.25 {
-            onDragDeltaY?(deltaUp)
-        }
+        guard isDragging else { return }
+        onDragMovedToWindowPoint?(event.locationInWindow)
     }
 
     override func mouseUp(with event: NSEvent) {
-        lastDragScreenY = nil
+        guard isDragging else { return }
+        isDragging = false
+        NSCursor.pop()
         refreshAppearance()
+        onDragEnded?()
     }
 }
 
@@ -89,7 +107,8 @@ private final class InspectorResizeHandleView: NSView {
 final class CalendarDayInspectorView: NSView {
     static let defaultWidth: CGFloat = 336
     static let defaultHeight: CGFloat = 304
-    static let minHeight: CGFloat = 180
+    static let minHeight: CGFloat = 200
+    static let timelineBandHeight: CGFloat = 106
 
     enum TrackSortMode: Int, Sendable, Equatable {
         case mostPlayed = 0
@@ -101,7 +120,9 @@ final class CalendarDayInspectorView: NSView {
     var onJumpToDay: ((String) -> Void)?
     var onToggleArtist: ((Int) -> Void)?
     var onOpenDetail: ((MusicRoute) -> Void)?
-    var onDragResize: ((CGFloat) -> Void)?
+    var onDragResizeBegan: ((CGFloat) -> Void)?
+    var onDragResizeWindowPoint: ((NSPoint) -> Void)?
+    var onDragResizeEnded: (() -> Void)?
 
     /// Optional async seam for custom day detail providers.
     var externalProvider: ((String) async -> DayDetailSummary?)?
@@ -117,6 +138,8 @@ final class CalendarDayInspectorView: NSView {
 
     // Test hooks
     var isEmptyStateVisible: Bool { !emptyStateContainer.isHidden }
+    var isTimelineVisible: Bool { !timelineSection.isHidden && (timelineHeightConstraint?.constant ?? 0) > 0 }
+    var timelineReservedHeight: CGFloat { timelineHeightConstraint?.constant ?? 0 }
 
     private var loadTask: Task<Void, Never>?
     private var timelineTask: Task<Void, Never>?
@@ -208,8 +231,14 @@ final class CalendarDayInspectorView: NSView {
         setAccessibilityLabel("Day inspector drawer")
 
         resizeHandle.translatesAutoresizingMaskIntoConstraints = false
-        resizeHandle.onDragDeltaY = { [weak self] deltaUp in
-            self?.onDragResize?(deltaUp)
+        resizeHandle.onDragBegan = { [weak self] grabOffsetY in
+            self?.onDragResizeBegan?(grabOffsetY)
+        }
+        resizeHandle.onDragMovedToWindowPoint = { [weak self] windowPoint in
+            self?.onDragResizeWindowPoint?(windowPoint)
+        }
+        resizeHandle.onDragEnded = { [weak self] in
+            self?.onDragResizeEnded?()
         }
 
         // Header controls (all explicitly Auto Layout managed so labels never clip).
@@ -335,7 +364,7 @@ final class CalendarDayInspectorView: NSView {
         NSLayoutConstraint.activate([
             tlHeight,
             timelineHeaderLabel.leadingAnchor.constraint(equalTo: timelineSection.leadingAnchor, constant: 18),
-            timelineHeaderLabel.topAnchor.constraint(equalTo: timelineSection.topAnchor, constant: 8),
+            timelineHeaderLabel.topAnchor.constraint(equalTo: timelineSection.topAnchor, constant: 6),
 
             timelineHoverLabel.trailingAnchor.constraint(equalTo: timelineSection.trailingAnchor, constant: -18),
             timelineHoverLabel.firstBaselineAnchor.constraint(equalTo: timelineHeaderLabel.firstBaselineAnchor),
@@ -343,12 +372,12 @@ final class CalendarDayInspectorView: NSView {
 
             hourlyTimelineView.leadingAnchor.constraint(equalTo: timelineSection.leadingAnchor, constant: 14),
             hourlyTimelineView.trailingAnchor.constraint(equalTo: timelineSection.trailingAnchor, constant: -14),
-            hourlyTimelineView.topAnchor.constraint(equalTo: timelineHeaderLabel.bottomAnchor, constant: 4),
-            hourlyTimelineView.heightAnchor.constraint(equalToConstant: 56),
+            hourlyTimelineView.topAnchor.constraint(equalTo: timelineHeaderLabel.bottomAnchor, constant: 3),
+            hourlyTimelineView.heightAnchor.constraint(equalToConstant: 54),
 
             clusterScrollView.leadingAnchor.constraint(equalTo: timelineSection.leadingAnchor, constant: 18),
             clusterScrollView.trailingAnchor.constraint(equalTo: timelineSection.trailingAnchor, constant: -18),
-            clusterScrollView.topAnchor.constraint(equalTo: hourlyTimelineView.bottomAnchor, constant: 4),
+            clusterScrollView.topAnchor.constraint(equalTo: hourlyTimelineView.bottomAnchor, constant: 3),
             clusterScrollView.heightAnchor.constraint(equalToConstant: 24),
 
             timelineDivider.leadingAnchor.constraint(equalTo: timelineSection.leadingAnchor),
@@ -681,20 +710,46 @@ final class CalendarDayInspectorView: NSView {
         timelineTask?.cancel()
         timelineTask = nil
         timeline = nil
-        setTimelineVisible(false)
+
+        // Reserve timeline band height synchronously when DuckDB is available for an active day
+        // so the 24-hour graph loads in place with zero layout shift of Artists/Tracks below.
+        let sourcePath = store.sourcePath
+        let hasDatabase = ListeningDatabaseLocation.url(beside: sourcePath) != nil
+        let dayHasListening: Bool = {
+            guard let dayNum = CivilDate.parseISO(isoDay)?.dayNumber else { return false }
+            let totals = store.dailyTotals(in: dayNum...dayNum, artistIndex: selectedArtistIndex)
+            return (totals[dayNum] ?? 0) > 0
+        }()
+        let shouldReserveTimeline = hasDatabase && dayHasListening
+        setTimelineVisible(shouldReserveTimeline)
+        hourlyTimelineView.configure(timeline: nil, selection: .allDay)
+        clearStack(clusterStack)
+        if shouldReserveTimeline {
+            timelineHoverLabel.stringValue = "Loading timeline…"
+            trackSortControl.isHidden = false
+            // Keep chip strip populated with a steady "All Day" anchor while sessions load.
+            let allBtn = ClusterChipButton(title: "All Day", isSelected: true) { [weak self] in
+                self?.selectTimelineScope(.allDay)
+            }
+            clusterStack.addArrangedSubview(allBtn)
+        } else {
+            timelineHoverLabel.stringValue = ""
+            trackSortControl.isHidden = true
+        }
 
         // Launch DuckDB hourly timeline + session cluster + Daily Tracks plays/skips query concurrently.
-        let sourcePath = store.sourcePath
-        timelineTask = Task { [weak self] in
-            let loadedTimeline = await CalendarDayTimelineCache.shared.load(
-                isoDay: isoDay,
-                beside: sourcePath,
-                artistName: selectedArtistName
-            )
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self, self.loadGeneration == gen else { return }
-                self.apply(timeline: loadedTimeline)
+        if shouldReserveTimeline {
+            timelineTask = Task { [weak self] in
+                let loadedTimeline = await CalendarDayTimelineCache.shared.load(
+                    isoDay: isoDay,
+                    beside: sourcePath,
+                    artistName: selectedArtistName
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.loadGeneration == gen else { return }
+                    self.apply(timeline: loadedTimeline)
+                }
             }
         }
 
@@ -829,7 +884,7 @@ final class CalendarDayInspectorView: NSView {
 
     private func setTimelineVisible(_ visible: Bool) {
         timelineSection.isHidden = !visible
-        timelineHeightConstraint?.constant = visible ? 112 : 0
+        timelineHeightConstraint?.constant = visible ? Self.timelineBandHeight : 0
     }
 
     private func updateHeaderSummary() {

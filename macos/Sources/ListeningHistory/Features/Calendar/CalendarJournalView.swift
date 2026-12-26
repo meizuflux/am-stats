@@ -307,17 +307,29 @@ private final class CalendarMonthWheelSlot: NSControl {
         case 1:
             fontSize = 11.0
             weight = .medium
-            alpha = hasListening ? 0.78 : 0.36
+            alpha = hasListening ? 0.84 : 0.40
         case 2:
             fontSize = 10.5
             weight = .medium
-            alpha = hasListening ? 0.48 : 0.22
+            alpha = hasListening ? 0.68 : 0.32
         case 3:
+            fontSize = 10.5
+            weight = .regular
+            alpha = hasListening ? 0.54 : 0.25
+        case 4:
             fontSize = 10.0
             weight = .regular
-            alpha = hasListening ? 0.26 : 0.13
-        default:
+            alpha = hasListening ? 0.42 : 0.20
+        case 5:
             fontSize = 9.5
+            weight = .regular
+            alpha = hasListening ? 0.31 : 0.15
+        case 6:
+            fontSize = 9.5
+            weight = .regular
+            alpha = hasListening ? 0.22 : 0.11
+        default:
+            fontSize = 9.0
             weight = .regular
             alpha = 0.08
         }
@@ -367,17 +379,20 @@ private final class CalendarMonthWheelSlot: NSControl {
     }
 }
 
-/// Fixed-center infinite month wheel (`Oct / Nov / Dec / [Jan] / Feb / Mar / Apr`).
+/// Fixed-center 12-month infinite wheel.
 /// The center highlight box stays fixed while the month track springs cleanly on discrete month changes.
 @MainActor
 private final class CalendarMonthWheelView: NSView {
-    static let visibleRadius = 3   // 3 above + center + 3 below = 7 visible slots
-    static let overscanRadius = 4  // 1 extra slot top/bottom for smooth spring entry
-    static let slotHeight: CGFloat = 26
-    static let verticalPadding: CGFloat = 8
+    static let visibleTopRadius = 5     // 5 above + center + 6 below = 12 visible months
+    static let visibleBottomRadius = 6
+    static let overscanTopRadius = 6
+    static let overscanBottomRadius = 7
+    static let slotHeight: CGFloat = 20
+    static let verticalPadding: CGFloat = 6
     static let capsuleWidth: CGFloat = 74
+    static var visibleSlotTotal: Int { visibleTopRadius + 1 + visibleBottomRadius }
     static var capsuleHeight: CGFloat {
-        CGFloat(visibleRadius * 2 + 1) * slotHeight + verticalPadding * 2
+        CGFloat(visibleSlotTotal) * slotHeight + verticalPadding * 2
     }
 
     var onSelectMonthIndex: ((Int) -> Void)?
@@ -405,9 +420,11 @@ private final class CalendarMonthWheelView: NSView {
 
     var centerHighlightFrame: NSRect { centerHighlightBox.frame }
     var visibleSlotTitles: [String] {
-        slots.filter { abs($0.offset) <= Self.visibleRadius && !$0.view.isHidden }.map { $0.view.displayedText }
+        slots
+            .filter { $0.offset >= -Self.visibleTopRadius && $0.offset <= Self.visibleBottomRadius && !$0.view.isHidden }
+            .map { $0.view.displayedText }
     }
-    var visibleSlotCount: Int { Self.visibleRadius * 2 + 1 }
+    var visibleSlotCount: Int { Self.visibleSlotTotal }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -429,13 +446,13 @@ private final class CalendarMonthWheelView: NSView {
         clipContainer.layer?.masksToBounds = true
         addSubview(clipContainer)
 
-        // Fixed highlight box permanently centered at slot 0 (no side accent chip).
+        // Fixed highlight box permanently centered at offset 0 (no side accent chip).
         centerHighlightBox.wantsLayer = true
-        centerHighlightBox.layer?.cornerRadius = 7
+        centerHighlightBox.layer?.cornerRadius = 6.5
         centerHighlightBox.layer?.backgroundColor = Theme.sidebarActive.cgColor
         centerHighlightBox.frame = NSRect(
             x: 6,
-            y: Self.verticalPadding + CGFloat(Self.visibleRadius) * Self.slotHeight,
+            y: Self.verticalPadding + CGFloat(Self.visibleTopRadius) * Self.slotHeight,
             width: Self.capsuleWidth - 12,
             height: Self.slotHeight
         )
@@ -445,11 +462,11 @@ private final class CalendarMonthWheelView: NSView {
         wheelTrack.frame = NSRect(x: 0, y: 0, width: Self.capsuleWidth, height: Self.capsuleHeight)
         clipContainer.addSubview(wheelTrack)
 
-        for offset in (-Self.overscanRadius)...Self.overscanRadius {
+        for offset in (-Self.overscanTopRadius)...Self.overscanBottomRadius {
             let slot = CalendarMonthWheelSlot { [weak self] idx in
                 self?.onSelectMonthIndex?(idx)
             }
-            let y = Self.verticalPadding + CGFloat(offset + Self.visibleRadius) * Self.slotHeight
+            let y = Self.verticalPadding + CGFloat(offset + Self.visibleTopRadius) * Self.slotHeight
             slot.frame = NSRect(x: 6, y: y, width: Self.capsuleWidth - 12, height: Self.slotHeight)
             wheelTrack.addSubview(slot)
             slots.append((offset: offset, view: slot))
@@ -620,6 +637,12 @@ final class CalendarJournalView: NSView {
     private var lastViewportWidth: CGFloat = 0
 
     // State
+    private struct DatasetCacheKey: Equatable {
+        let years: [Int]
+        let validRange: ClosedRange<Int>
+        let artistName: String?
+        let dailyTotals: [Int: Int64]
+    }
     private(set) var mode: CalendarJournalMode = .journal
     private(set) var dataset: CalendarJournalDataset = .empty
     private(set) var availableYears: [Int] = []
@@ -627,8 +650,10 @@ final class CalendarJournalView: NSView {
     private(set) var selectedDayISO: String?
     private(set) var isInspectorOpen = false
     private var hasConfiguredOnce = false
-    private var pendingAnimatedYearJump: Int?
+    private var lastDatasetCacheKey: DatasetCacheKey?
+    private var inFlightYearJumpTarget: Int?
     private var activeMonthIndexValue: Int?
+    private var inspectorDragGrabOffsetY: CGFloat = 6
 
     // Diagnostics / test hooks
     var stickyHeaderMonthTitle: String? {
@@ -784,9 +809,18 @@ final class CalendarJournalView: NSView {
         inspectorView.onOpenDetail = { [weak self] route in
             self?.onOpenDetail?(route)
         }
-        inspectorView.onDragResize = { [weak self] deltaUp in
+        inspectorView.onDragResizeBegan = { [weak self] grabOffsetY in
+            self?.inspectorDragGrabOffsetY = grabOffsetY
+        }
+        inspectorView.onDragResizeWindowPoint = { [weak self] windowPoint in
             guard let self else { return }
-            self.setInspectorHeight(self.preferredInspectorHeight + deltaUp)
+            let localY = self.convert(windowPoint, from: nil).y
+            let desiredTopY = localY - self.inspectorDragGrabOffsetY
+            let desiredHeight = self.bounds.height - desiredTopY
+            self.setInspectorHeight(desiredHeight)
+        }
+        inspectorView.onDragResizeEnded = { [weak self] in
+            self?.syncLayoutAndMetal(force: false)
         }
 
         topBar.translatesAutoresizingMaskIntoConstraints = false
@@ -799,10 +833,9 @@ final class CalendarJournalView: NSView {
 
         let bottomToContainer = viewportContainer.bottomAnchor.constraint(equalTo: bottomAnchor)
         let bottomToInspector = viewportContainer.bottomAnchor.constraint(equalTo: inspectorView.topAnchor)
+        // Strictly below `.windowSizeStayPut` (500) so resizing the drawer NEVER resizes the host NSWindow.
         let inspHeight = inspectorView.heightAnchor.constraint(equalToConstant: preferredInspectorHeight)
-        inspHeight.priority = .defaultHigh
-        let inspMaxHeight = inspectorView.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, multiplier: 0.65)
-        inspMaxHeight.priority = NSLayoutConstraint.Priority(755)
+        inspHeight.priority = NSLayoutConstraint.Priority(460)
         self.viewportBottomToContainer = bottomToContainer
         self.viewportBottomToInspector = bottomToInspector
         self.inspectorHeightConstraint = inspHeight
@@ -816,14 +849,15 @@ final class CalendarJournalView: NSView {
         self.stickyWidthConstraint = stickyW
         self.stickyHeightConstraint = stickyH
 
+        // Keep floating dock vertical constraints below `.windowSizeStayPut` (500) so they never force window height.
         let dockCenterY = rightDockStack.centerYAnchor.constraint(equalTo: viewportContainer.centerYAnchor, constant: -8)
-        dockCenterY.priority = NSLayoutConstraint.Priority(740)
+        dockCenterY.priority = NSLayoutConstraint.Priority(240)
         let dockTopMin = rightDockStack.topAnchor.constraint(greaterThanOrEqualTo: viewportContainer.topAnchor, constant: 14)
-        dockTopMin.priority = NSLayoutConstraint.Priority(745)
-        let dockBottomMax = rightDockStack.bottomAnchor.constraint(lessThanOrEqualTo: floatingLegendPill.topAnchor, constant: -12)
-        dockBottomMax.priority = NSLayoutConstraint.Priority(745)
-        let legendBottom = floatingLegendPill.bottomAnchor.constraint(equalTo: viewportContainer.bottomAnchor, constant: -14)
-        legendBottom.priority = NSLayoutConstraint.Priority(748)
+        dockTopMin.priority = NSLayoutConstraint.Priority(260)
+        let dockBottomMax = rightDockStack.bottomAnchor.constraint(lessThanOrEqualTo: floatingLegendPill.topAnchor, constant: -10)
+        dockBottomMax.priority = NSLayoutConstraint.Priority(260)
+        let legendBottom = floatingLegendPill.bottomAnchor.constraint(equalTo: viewportContainer.bottomAnchor, constant: -12)
+        legendBottom.priority = NSLayoutConstraint.Priority(270)
 
         NSLayoutConstraint.activate([
             topBar.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -867,8 +901,7 @@ final class CalendarJournalView: NSView {
             inspectorView.leadingAnchor.constraint(equalTo: leadingAnchor),
             inspectorView.trailingAnchor.constraint(equalTo: trailingAnchor),
             inspectorView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            inspHeight,
-            inspMaxHeight
+            inspHeight
         ])
 
         refreshAppearance()
@@ -1046,31 +1079,50 @@ final class CalendarJournalView: NSView {
 
         // Reverse-chronological infinite stream across active listening years (most recent at top,
         // scrolling down moves back in time), omitting outside-span and dead multi-year gap months.
-        let globalScale = CalendarIntensityScale.build(from: dailyTotals, in: validRange)
-        let built = CalendarJournalDataset.build(
+        // Skip rebuilding when inputs are unchanged so year selection and scroll animations never stutter.
+        let cacheKey = DatasetCacheKey(
             years: filteredYears,
-            dailyTotals: dailyTotals,
             validRange: validRange,
             artistName: artistName,
-            quietStretchThresholdDays: 14,
-            scaleOverride: globalScale,
-            descendingMonths: true,
-            includeOutsideSpanMonths: false,
-            trimEmptyGapMonths: true
+            dailyTotals: dailyTotals
         )
-        let datasetChanged = (built != self.dataset)
-        self.dataset = built
+        let datasetChanged: Bool
+        if cacheKey != lastDatasetCacheKey {
+            lastDatasetCacheKey = cacheKey
+            let globalScale = CalendarIntensityScale.build(from: dailyTotals, in: validRange)
+            let built = CalendarJournalDataset.build(
+                years: filteredYears,
+                dailyTotals: dailyTotals,
+                validRange: validRange,
+                artistName: artistName,
+                quietStretchThresholdDays: 14,
+                scaleOverride: globalScale,
+                descendingMonths: true,
+                includeOutsideSpanMonths: false,
+                trimEmptyGapMonths: true
+            )
+            datasetChanged = (built != self.dataset)
+            self.dataset = built
+            monthWheel.setMonths(built.months)
+        } else {
+            datasetChanged = false
+        }
 
-        monthWheel.setMonths(built.months)
-        yearPill.configure(years: filteredYears, currentYear: resolvedTargetYear)
+        let isAnimatingChosenYear = (inFlightYearJumpTarget != nil && inFlightYearJumpTarget == resolvedTargetYear)
+        if !isAnimatingChosenYear {
+            yearPill.configure(years: filteredYears, currentYear: resolvedTargetYear)
+        } else {
+            yearPill.configure(years: filteredYears, currentYear: yearPill.displayedYear ?? resolvedTargetYear)
+        }
         updateFloatingDockVisibilityAndInsets()
         refreshInspectorNeighbors()
-        syncLayoutAndMetal(force: datasetChanged)
+        if datasetChanged || firstLoad || !isAnimatingChosenYear {
+            syncLayoutAndMetal(force: datasetChanged)
+        }
         setInspectorOpen(selectedDayISO != nil)
 
-        if let animatedTarget = pendingAnimatedYearJump {
-            pendingAnimatedYearJump = nil
-            scrollToYear(animatedTarget, animated: true)
+        if isAnimatingChosenYear {
+            inFlightYearJumpTarget = nil
         } else if firstLoad || externalYearChanged {
             cancelScrollAnimation()
             if let iso = selectedDayISO, dataset.day(forISO: iso) != nil {
@@ -1122,10 +1174,10 @@ final class CalendarJournalView: NSView {
         syncLayoutAndMetal(force: true)
     }
 
-    /// Clamps and applies a user-dragged height for the bottom day drawer.
+    /// Clamps and applies a user-dragged height for the bottom day drawer without altering NSWindow size.
     func setInspectorHeight(_ proposedHeight: CGFloat) {
-        let maxHeight = max(CalendarDayInspectorView.minHeight + 60, floor(bounds.height * 0.65))
-        let clamped = min(maxHeight, max(CalendarDayInspectorView.minHeight, proposedHeight))
+        let maxHeight = max(CalendarDayInspectorView.minHeight, floor(bounds.height * 0.65))
+        let clamped = min(maxHeight, max(CalendarDayInspectorView.minHeight, proposedHeight.rounded()))
         guard abs(clamped - preferredInspectorHeight) >= 0.5 || inspectorHeightConstraint?.constant != clamped else { return }
         preferredInspectorHeight = clamped
         inspectorHeightConstraint?.constant = clamped
@@ -1192,7 +1244,12 @@ final class CalendarJournalView: NSView {
         scrollAnimTargetY = clampedTarget
         scrollAnimStartTime = CACurrentMediaTime()
         let distance = abs(clampedTarget - startY)
-        scrollAnimDuration = min(0.38, max(0.18, Double(distance) / 3200.0 + 0.16))
+        scrollAnimDuration = min(0.36, max(0.18, Double(distance) / 3400.0 + 0.15))
+        // Immediately advance the first frame so movement starts on the exact click/selection frame (0ms delay).
+        let initialT = min(1.0, (1.0 / 120.0) / max(0.001, scrollAnimDuration))
+        let initialEased = 1.0 - pow(1.0 - initialT, 3.0)
+        scrollTo(y: startY + (clampedTarget - startY) * CGFloat(initialEased), ingestVelocity: true)
+
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.stepScrollAnimation()
@@ -1247,6 +1304,13 @@ final class CalendarJournalView: NSView {
 
     override func layout() {
         super.layout()
+        if isInspectorOpen && bounds.height > 0 {
+            let maxAllowed = max(CalendarDayInspectorView.minHeight, floor(bounds.height * 0.65))
+            if preferredInspectorHeight > maxAllowed {
+                preferredInspectorHeight = maxAllowed
+                inspectorHeightConstraint?.constant = maxAllowed
+            }
+        }
         let w = metalViewWidth()
         if abs(w - lastViewportWidth) >= 0.5 {
             lastViewportWidth = w
@@ -1303,17 +1367,15 @@ final class CalendarJournalView: NSView {
 
     private func jumpToYearFromPill(_ year: Int) {
         activeYearFilter = year
+        inFlightYearJumpTarget = year
         yearPill.updateCurrentYear(year)
-        if onSelectYear != nil {
-            pendingAnimatedYearJump = year
-            onSelectYear?(year)
-            // If host callback didn't re-invoke configure, perform the jump immediately.
-            if pendingAnimatedYearJump != nil {
-                pendingAnimatedYearJump = nil
-                scrollToYear(year, animated: true)
+        // Fire the scroll animation immediately before notifying host controller so NSMenu close + render never stalls it.
+        scrollToYear(year, animated: true)
+        if let onSelectYear {
+            DispatchQueue.main.async { [weak self] in
+                guard self != nil else { return }
+                onSelectYear(year)
             }
-        } else {
-            scrollToYear(year, animated: true)
         }
     }
 

@@ -538,83 +538,93 @@ final class DayHourlyTimelineView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard let timeline else { return }
         let plot = plotRect()
         let colW = plot.width / 24.0
         let gap: CGFloat = min(3.5, max(1.5, colW * 0.14))
-        let maxMs = max(Int64(1), timeline.hours.map(\.milliseconds).max() ?? 1)
 
-        // Subtle baseline rule.
+        // Always render baseline rule and 24-hour axis labels (including while loading) to prevent layout/visual shift.
         Theme.hairline.setFill()
         NSRect(x: plot.minX, y: plot.maxY, width: plot.width, height: 1).fill()
 
-        // Cluster backdrop bands so contiguous listening sessions stand out visually.
-        for cluster in timeline.clusters {
-            let x0 = plot.minX + CGFloat(cluster.startHour) * colW
-            let x1 = plot.minX + CGFloat(cluster.endHour + 1) * colW
-            let band = NSRect(x: x0 + 0.5, y: plot.minY, width: max(4, x1 - x0 - 1), height: plot.height)
-            let isSelectedCluster: Bool
-            if case .cluster(let cid) = selection {
-                isSelectedCluster = (cid == cluster.id)
-            } else {
-                isSelectedCluster = false
-            }
-            let bg = isSelectedCluster
-                ? Theme.raspberryTint.withAlphaComponent(0.75)
-                : Theme.surfaceSubtle.withAlphaComponent(0.55)
-            let path = NSBezierPath(roundedRect: band, xRadius: 5, yRadius: 5)
-            bg.setFill()
-            path.fill()
-            if isSelectedCluster {
-                Theme.raspberryBorder.withAlphaComponent(0.85).setStroke()
-                path.lineWidth = 1
-                path.stroke()
-            }
-        }
+        if let timeline {
+            let maxMs = max(Int64(1), timeline.hours.map(\.milliseconds).max() ?? 1)
 
-        // 24 hour bars.
-        for bucket in timeline.hours {
-            let x = plot.minX + CGFloat(bucket.hour) * colW + gap * 0.5
-            let w = max(2, colW - gap)
-            let isHovered = (hoveredHour == bucket.hour)
-            let isInSelection: Bool
-            switch selection {
-            case .allDay:
-                isInSelection = true
-            case .hour(let h):
-                isInSelection = (h == bucket.hour)
-            case .cluster(let cid):
-                if let c = timeline.clusters.first(where: { $0.id == cid }) {
-                    isInSelection = c.hourRange.contains(bucket.hour)
+            // Cluster backdrop bands so contiguous listening sessions stand out visually.
+            for cluster in timeline.clusters {
+                let x0 = plot.minX + CGFloat(cluster.startHour) * colW
+                let x1 = plot.minX + CGFloat(cluster.endHour + 1) * colW
+                let band = NSRect(x: x0 + 0.5, y: plot.minY, width: max(4, x1 - x0 - 1), height: plot.height)
+                let isSelectedCluster: Bool
+                if case .cluster(let cid) = selection {
+                    isSelectedCluster = (cid == cluster.id)
                 } else {
-                    isInSelection = true
+                    isSelectedCluster = false
+                }
+                let bg = isSelectedCluster
+                    ? Theme.raspberryTint.withAlphaComponent(0.75)
+                    : Theme.surfaceSubtle.withAlphaComponent(0.55)
+                let path = NSBezierPath(roundedRect: band, xRadius: 5, yRadius: 5)
+                bg.setFill()
+                path.fill()
+                if isSelectedCluster {
+                    Theme.raspberryBorder.withAlphaComponent(0.85).setStroke()
+                    path.lineWidth = 1
+                    path.stroke()
                 }
             }
 
-            if bucket.milliseconds <= 0 {
-                let tickRect = NSRect(x: x, y: plot.maxY - 2, width: w, height: 2)
-                Theme.calendarEmptyCell.withAlphaComponent(isHovered ? 0.95 : 0.65).setFill()
-                tickRect.fill()
-                continue
+            // 24 hour bars.
+            for bucket in timeline.hours {
+                let x = plot.minX + CGFloat(bucket.hour) * colW + gap * 0.5
+                let w = max(2, colW - gap)
+                let isHovered = (hoveredHour == bucket.hour)
+                let isInSelection: Bool
+                switch selection {
+                case .allDay:
+                    isInSelection = true
+                case .hour(let h):
+                    isInSelection = (h == bucket.hour)
+                case .cluster(let cid):
+                    if let c = timeline.clusters.first(where: { $0.id == cid }) {
+                        isInSelection = c.hourRange.contains(bucket.hour)
+                    } else {
+                        isInSelection = true
+                    }
+                }
+
+                if bucket.milliseconds <= 0 {
+                    let tickRect = NSRect(x: x, y: plot.maxY - 2, width: w, height: 2)
+                    Theme.calendarEmptyCell.withAlphaComponent(isHovered ? 0.95 : 0.65).setFill()
+                    tickRect.fill()
+                    continue
+                }
+
+                let ratio = CGFloat(bucket.milliseconds) / CGFloat(maxMs)
+                let barH = max(4, (plot.height - 4) * ratio)
+                let barRect = NSRect(x: x, y: plot.maxY - barH, width: w, height: barH)
+                let heat = Theme.calendarHeatColor(for: Float(0.22 + 0.78 * pow(Double(ratio), 0.72)))
+                let fill = isInSelection ? heat : heat.withAlphaComponent(0.28)
+                let path = NSBezierPath(roundedRect: barRect, xRadius: min(3, w * 0.35), yRadius: min(3, w * 0.35))
+                fill.setFill()
+                path.fill()
+
+                if isHovered || selection == .hour(bucket.hour) {
+                    NSColor.white.withAlphaComponent(selection == .hour(bucket.hour) ? 0.9 : 0.55).setStroke()
+                    path.lineWidth = 1
+                    path.stroke()
+                }
             }
-
-            let ratio = CGFloat(bucket.milliseconds) / CGFloat(maxMs)
-            let barH = max(4, (plot.height - 4) * ratio)
-            let barRect = NSRect(x: x, y: plot.maxY - barH, width: w, height: barH)
-            let heat = Theme.calendarHeatColor(for: Float(0.22 + 0.78 * pow(Double(ratio), 0.72)))
-            let fill = isInSelection ? heat : heat.withAlphaComponent(0.28)
-            let path = NSBezierPath(roundedRect: barRect, xRadius: min(3, w * 0.35), yRadius: min(3, w * 0.35))
-            fill.setFill()
-            path.fill()
-
-            if isHovered || selection == .hour(bucket.hour) {
-                NSColor.white.withAlphaComponent(selection == .hour(bucket.hour) ? 0.9 : 0.55).setStroke()
-                path.lineWidth = 1
-                path.stroke()
+        } else {
+            // Subtle baseline placeholders while hourly DuckDB query is in flight.
+            for hour in 0..<24 {
+                let x = plot.minX + CGFloat(hour) * colW + gap * 0.5
+                let w = max(2, colW - gap)
+                Theme.calendarEmptyCell.withAlphaComponent(0.55).setFill()
+                NSRect(x: x, y: plot.maxY - 2, width: w, height: 2).fill()
             }
         }
 
-        // Hour axis ticks (12a, 6a, 12p, 6p, 12a).
+        // Hour axis ticks (12 AM, 6 AM, 12 PM, 6 PM, 12 AM).
         let labelAttrs: [NSAttributedString.Key: Any] = [
             .font: FontSupport.monospacedDigit(size: 9.5, weight: .medium),
             .foregroundColor: Theme.textTertiary

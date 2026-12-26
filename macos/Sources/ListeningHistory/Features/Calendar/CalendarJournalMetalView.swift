@@ -87,6 +87,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     private(set) var isKeyboardFocusVisible = false
     private(set) var hoveredDayISO: String?
     private(set) var hoveredMonthIndex: Int?
+    private(set) var pointerLocalPos: CGPoint?
     private(set) var accentColor: NSColor = Theme.raspberrySoft
     var layoutLeadingInset: CGFloat = 0
     var layoutTrailingInset: CGFloat = 0
@@ -406,9 +407,21 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         let emptyWeekday = Theme.simdColor(Theme.calendarEmptyCell, appearance: effectiveAppearance, alpha: 0.96)
         let emptyWeekend = Theme.simdColor(Theme.calendarEmptyWeekendCell, appearance: effectiveAppearance, alpha: 0.96)
 
+        let pointerDoc: SIMD2<Float>
+        let pointerActive: Float
+        if let local = pointerLocalPos, !isMotionReduced {
+            pointerDoc = SIMD2<Float>(Float(local.x), Float(local.y + scrollY))
+            pointerActive = 1.0
+        } else {
+            pointerDoc = SIMD2<Float>(-10_000, -10_000)
+            pointerActive = 0.0
+        }
+
         var uniforms = CalendarUniforms(
             viewportSize: SIMD2<Float>(vpWidth, vpHeight),
             scrollOffset: SIMD2<Float>(0, Float(scrollY)),
+            pointerDocPos: pointerDoc,
+            pointerActive: pointerActive,
             shimmerPhase: shimmerPhase,
             scrollVelocity: isMotionReduced ? 0 : velocityTracker.velocity,
             timeSeconds: 0,
@@ -816,6 +829,8 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
 
     override func mouseMoved(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
+        let prevPointer = pointerLocalPos
+        pointerLocalPos = local
         let docPoint = CGPoint(x: local.x, y: local.y + scrollOffsetY)
         let hitDay = layoutModel.hitTestDay(at: docPoint, in: dataset)
         let hitMonth = hitDay == nil ? layoutModel.hitTestMonthHeader(at: docPoint) : nil
@@ -843,15 +858,27 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             } else {
                 requestRedraw()
             }
+        } else if !isMotionReduced {
+            let movedEnough = prevPointer.map {
+                hypot($0.x - local.x, $0.y - local.y) >= 0.75
+            } ?? true
+            if movedEnough {
+                // Only Metal needs a redraw to glide the soft cursor shine (CPU text stays untouched).
+                mtkView.setNeedsDisplay(mtkView.bounds)
+            }
         }
     }
 
     override func mouseExited(with event: NSEvent) {
+        let hadPointer = pointerLocalPos != nil
+        pointerLocalPos = nil
         if hoveredDayISO != nil || hoveredMonthIndex != nil {
             hoveredDayISO = nil
             hoveredMonthIndex = nil
             onHoverText?(nil)
             requestRedraw()
+        } else if hadPointer && !isMotionReduced {
+            mtkView.setNeedsDisplay(mtkView.bounds)
         }
     }
 

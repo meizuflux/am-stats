@@ -430,10 +430,13 @@ fragment float4 importFragment(ImportDot in [[stage_in]]) {
 struct CalendarUniforms {
     float2 viewportSize;  // logical points
     float2 scrollOffset;  // x = unused, y = vertical scroll offset in logical points
+    float2 pointerDocPos; // document-space logical cursor position
+    float pointerActive;  // 1.0 when cursor is inside the calendar viewport, 0.0 otherwise
     float shimmerPhase;   // 0..1 diagonal sweep phase (advances only during active interaction)
     float scrollVelocity; // signed normalized scroll velocity (-1..1); 0 at rest
     float timeSeconds;    // interaction-only clock (0 at rest)
     float reducedMotion;  // 1.0 disables hover lift, sweep motion, and velocity streaks
+    float _pad;
     float4 ramp0;         // rgb + stop position in w
     float4 ramp1;
     float4 ramp2;
@@ -633,17 +636,24 @@ fragment float4 calendarDayFragment(
         baseRGB = mix(baseRGB, float3(0.50, 0.50, 0.55), hatchCov * insetClip * 0.20);
     }
 
-    // Hover lens: luminance-aware sheen (prevents chalky blowout on bright tiles) + crisp inner rim.
+    // Soft cursor-following specular shine + gentle nearby rim illumination.
+    float fillLuma = dot(baseRGB, float3(0.2126, 0.7152, 0.0722));
+    if (uniforms.pointerActive > 0.5) {
+        float cursorDist = length(in.docPos - uniforms.pointerDocPos);
+        float shineRadius = mix(52.0, 148.0, compactScale);
+        float softPool = exp(-pow(cursorDist / (shineRadius * 0.56), 2.0));
+        float interiorBoost = mix(0.070, 0.024, smoothstep(0.04, 0.22, fillLuma));
+        baseRGB = saturate(baseRGB + float3(1.0, 0.94, 0.96) * (softPool * interiorBoost));
+
+        float rimFalloff = exp(-pow(cursorDist / (shineRadius * 0.44), 2.0));
+        float3 cursorRimInk = float3(1.0, 0.93, 0.96);
+        baseRGB = mix(baseRGB, cursorRimInk, innerEdge * rimFalloff * 0.34);
+    }
+
     if (hoverBlend > 0.002) {
-        float fillLuma = dot(baseRGB, float3(0.2126, 0.7152, 0.0722));
-        float liftBoost = mix(0.11, 0.032, smoothstep(0.08, 0.36, fillLuma));
-        float2 lensCenter = float2(0.0, -halfSize.y * 0.22);
-        float lensR = max(length(halfSize), 1.0);
-        float lens = 1.0 - smoothstep(0.0, lensR * 0.92, length(p - lensCenter));
-        baseRGB = saturate(baseRGB + float3(liftBoost) * lens * hoverBlend);
-        float hoverRim = 1.0 - smoothstep(0.50 - aa * 0.5, 0.50 + aa * 0.5, abs(dist + 0.45));
-        float3 rimInk = fillLuma > 0.30 ? float3(1.0, 0.97, 0.98) : float3(1.0, 0.92, 0.95);
-        baseRGB = mix(baseRGB, rimInk, hoverRim * 0.50 * hoverBlend);
+        float hoverRim = 1.0 - smoothstep(0.48 - aa * 0.5, 0.48 + aa * 0.5, abs(dist + 0.45));
+        float3 rimInk = fillLuma > 0.24 ? float3(1.0, 0.97, 0.98) : float3(1.0, 0.92, 0.95);
+        baseRGB = mix(baseRGB, rimInk, hoverRim * 0.32 * hoverBlend);
     }
 
     // Peak-day / marathon-session refined inner gold rim (low-amplitude diagonal sweep on interaction).
