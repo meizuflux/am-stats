@@ -24,6 +24,7 @@ final class HomeLinkButton: NSButton {
 final class HomeRankingColumn: NSStackView {
     var onSelect: ((MusicRoute) -> Void)?
     var onSeeAll: (() -> Void)?
+    var environmentOverride: HomeInteractionEnvironment? { didSet { for row in rowViews { row.environmentOverride = environmentOverride } } }
 
     private var visibleItems: [HomeRankItem] = []
     private var rowViews: [HomeRankButton] = []
@@ -152,6 +153,7 @@ final class HomeRankingColumn: NSStackView {
         // Pool HomeRankButton rows in memory while keeping only visible rows arranged.
         while rowViews.count < visible.count {
             let row = HomeRankButton(artworkStyle: artworkStyle)
+            row.environmentOverride = environmentOverride
             row.target = self
             row.action = #selector(selectRow(_:))
             row.onHoverChange = { [weak self, weak row] inside in
@@ -192,9 +194,10 @@ final class HomeRankingColumn: NSStackView {
     }
 }
 
-private final class HomeRankButton: NSButton {
+final class HomeRankButton: NSButton {
     private(set) var route: MusicRoute?
     var onHoverChange: ((Bool) -> Void)?
+    var environmentOverride: HomeInteractionEnvironment?
     private let number = NSTextField(labelWithString: "")
     private let cover: AlbumArtView
     private let titleField = NSTextField(labelWithString: "")
@@ -203,11 +206,14 @@ private final class HomeRankButton: NSButton {
     private let valueField = NSTextField(labelWithString: "")
     private let shareTrack = NSView()
     private let shareBarFill = NSView()
+    private let highlightLayer = CALayer()
+    private let sheen = HomeArtworkSheenView(frame: .zero)
     private var shareWidthConstraint: NSLayoutConstraint?
     private var shareRatio: CGFloat = 0
     private var isLeader = false
     private var isHovered = false
     private var trackingArea: NSTrackingArea?
+    private var interactionEnvironment: HomeInteractionEnvironment { environmentOverride ?? .current }
 
     init(artworkStyle: AlbumArtView.CornerStyle) {
         cover = AlbumArtView(cornerStyle: artworkStyle)
@@ -215,6 +221,10 @@ private final class HomeRankButton: NSButton {
         wantsLayer = true
         layer?.cornerRadius = 7
         layer?.cornerCurve = .continuous
+        highlightLayer.cornerRadius = 7; highlightLayer.cornerCurve = .continuous; highlightLayer.opacity = 0
+        layer?.insertSublayer(highlightLayer, at: 0)
+        sheen.pin(to: cover)
+        sheen.configure(cornerStyle: artworkStyle)
         title = ""
         isBordered = false
         focusRingType = .exterior
@@ -277,7 +287,6 @@ private final class HomeRankButton: NSButton {
             cover.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 8),
             cover.widthAnchor.constraint(equalToConstant: HomeLayout.rankingArtworkSize),
             cover.heightAnchor.constraint(equalToConstant: HomeLayout.rankingArtworkSize),
-
             labels.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 10),
             labels.trailingAnchor.constraint(equalTo: valueField.leadingAnchor, constant: -10),
             valueField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
@@ -327,12 +336,23 @@ private final class HomeRankButton: NSButton {
         }
 
         shareTrack.isHidden = shareRatio <= 0.01
+        resetHoverInteraction()
         updateShareBarColor()
         updateShareBarWidth()
     }
 
+    private func resetHoverInteraction() {
+        isHovered = false
+        highlightLayer.removeAnimation(forKey: "home.ranking.highlight"); highlightLayer.opacity = 0
+        cover.layer?.removeAnimation(forKey: "home.artworkScale"); cover.layer?.transform = CATransform3DIdentity
+        sheen.layer?.removeAnimation(forKey: "home.sheen"); sheen.layer?.opacity = 0
+    }
+
     override func layout() {
         super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        highlightLayer.frame = bounds
+        CATransaction.commit()
         updateShareBarWidth()
     }
 
@@ -351,6 +371,11 @@ private final class HomeRankButton: NSButton {
     func setHovered(_ hovered: Bool) {
         guard isHovered != hovered else { return }
         isHovered = hovered
+        let env = interactionEnvironment
+        highlightLayer.backgroundColor = resolvedCGColor(env.reduceTransparency ? Theme.surfaceHover : NSColor.white.withAlphaComponent(HomeInteractionMetrics.rowHoverWhite))
+        HomeInteraction.setOpacity(highlightLayer, to: hovered ? 1 : 0, inDuration: 0.14, outDuration: 0.18, curve: hovered ? .enter : .exit, key: "home.ranking.highlight", environment: env, windowVisible: window?.isVisible == true)
+        HomeInteraction.setArtworkScale(cover, hovered: hovered, environment: env)
+        sheen.setVisible(hovered, environment: env)
         if shareRatio > 0.01 { updateShareBarColor() }
         needsDisplay = true
     }
@@ -358,27 +383,31 @@ private final class HomeRankButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         let inside = HomeHoverTracker.refresh(on: self, replacing: &trackingArea)
-        if inside != isHovered {
-            setHovered(inside)
-            onHoverChange?(inside)
-        }
+        if inside != isHovered { setHovered(inside); onHoverChange?(inside) }
+    }
+
+    private func clearHoverAndNotify() {
+        if isHovered { setHovered(false); onHoverChange?(false) }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil && isHovered {
-            setHovered(false)
-            onHoverChange?(false)
+        if newWindow == nil {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            clearHoverAndNotify()
         }
     }
 
-    override func viewDidHide() {
-        super.viewDidHide()
-        if isHovered {
-            setHovered(false)
-            onHoverChange?(false)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification, object: window)
         }
     }
+
+    @objc private func windowResignedKey() { clearHoverAndNotify() }
+    override func viewDidHide() { super.viewDidHide(); clearHoverAndNotify() }
 
     override func mouseEntered(with event: NSEvent) {
         setHovered(true)
@@ -399,14 +428,14 @@ private final class HomeRankButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if isHighlighted {
-            Theme.raspberryTint.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
-            return
-        }
-        if isHovered {
-            Theme.surfaceHover.withAlphaComponent(0.75).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
-        }
+        guard isHighlighted else { return }
+        Theme.raspberryTint.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
     }
+
+    var isHoveredForTesting: Bool { isHovered }
+    var coverScaleForTesting: CGFloat { cover.layer?.transform.m11 ?? 1 }
+    var highlightOpacityForTesting: Float { highlightLayer.opacity }
+    var highlightColorForTesting: CGColor? { highlightLayer.backgroundColor }
+    var sheenOpacityForTesting: Float { sheen.layer?.opacity ?? 0 }
 }

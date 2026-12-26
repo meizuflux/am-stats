@@ -28,6 +28,8 @@ struct HomeActivityBucket: Sendable, Equatable {
     let shortLabel: String
     let tooltipLabel: String
     let milliseconds: Int64
+    /// Trustworthy Daily Tracks plays for the full bucket, or nil when any day lacks coverage.
+    let plays: Int64?
     let topArtist: String?
     let isGap: Bool
 
@@ -121,6 +123,17 @@ enum HomeActivitySeriesBuilder {
         let startCivil = CivilDate.fromDayNumber(startDay)
         let endCivil = CivilDate.fromDayNumber(endDay)
         let spansMultipleYears = startCivil.year != endCivil.year
+        let playsByOffset: [Int64?]? = dailyActivity?.map(\.plays)
+        func playsForDays(_ start: Int, _ end: Int) -> Int64? {
+            guard let playsByOffset else { return nil }
+            var total: Int64 = 0
+            for day in start...end {
+                let offset = day - startDay
+                guard playsByOffset.indices.contains(offset), let value = playsByOffset[offset] else { return nil }
+                total = SafeMath.saturatingAdd(total, value)
+            }
+            return total
+        }
 
         let rawBuckets: [HomeActivityBucket]
         switch gran {
@@ -137,13 +150,14 @@ enum HomeActivitySeriesBuilder {
                     shortLabel: civil.shortMonthDay,
                     tooltipLabel: pt.tooltipLabel,
                     milliseconds: pt.milliseconds,
+                    plays: playsForDays(dayNum, dayNum),
                     topArtist: pt.topArtist,
                     isGap: pt.milliseconds <= 0
                 )
             }
 
         case .week:
-            rawBuckets = buildWeeklyBuckets(series: series, startDay: startDay, spansMultipleYears: spansMultipleYears)
+            rawBuckets = buildWeeklyBuckets(series: series, startDay: startDay, spansMultipleYears: spansMultipleYears, plays: playsForDays)
 
         case .month:
             rawBuckets = buildCalendarBuckets(
@@ -155,7 +169,8 @@ enum HomeActivitySeriesBuilder {
                     return spansMultipleYears
                         ? "\(month) ’\(String(format: "%02d", civil.year % 100))"
                         : month
-                }
+                },
+                plays: playsForDays
             )
 
         case .year:
@@ -163,7 +178,8 @@ enum HomeActivitySeriesBuilder {
                 series: series,
                 startDay: startDay,
                 keyForDate: { String(format: "%04d", $0.year) },
-                shortLabelForDate: { String(format: "%04d", $0.year) }
+                shortLabelForDate: { String(format: "%04d", $0.year) },
+                plays: playsForDays
             )
         }
 
@@ -256,7 +272,8 @@ enum HomeActivitySeriesBuilder {
     private static func buildWeeklyBuckets(
         series: [DailyPoint],
         startDay: Int,
-        spansMultipleYears: Bool
+        spansMultipleYears: Bool,
+        plays: (Int, Int) -> Int64?
     ) -> [HomeActivityBucket] {
         struct Accumulator {
             let key: String
@@ -307,6 +324,7 @@ enum HomeActivitySeriesBuilder {
                 shortLabel: short,
                 tooltipLabel: TimeRange.rangeLabel(start: sCivil, end: eCivil),
                 milliseconds: acc.ms,
+                plays: plays(acc.startDay, acc.endDay),
                 topArtist: acc.bestArtist,
                 isGap: acc.ms <= 0
             )
@@ -317,7 +335,8 @@ enum HomeActivitySeriesBuilder {
         series: [DailyPoint],
         startDay: Int,
         keyForDate: (CivilDate) -> String,
-        shortLabelForDate: (CivilDate) -> String
+        shortLabelForDate: (CivilDate) -> String,
+        plays: (Int, Int) -> Int64?
     ) -> [HomeActivityBucket] {
         struct Accumulator {
             let key: String
@@ -364,6 +383,7 @@ enum HomeActivitySeriesBuilder {
                 shortLabel: shortLabelForDate(acc.startCivil),
                 tooltipLabel: TimeRange.rangeLabel(start: acc.startCivil, end: acc.endCivil),
                 milliseconds: acc.ms,
+                plays: plays(acc.startDay, acc.endDay),
                 topArtist: acc.bestArtist,
                 isGap: acc.ms <= 0
             )
@@ -409,6 +429,9 @@ final class HomeActivityChartView: NSView {
     private var isKeyboardFocused = false
     private let calendarButton = HomeLinkButton(title: "Calendar", target: nil, action: nil)
     private let trimButton = HomeLinkButton(title: "Show all", target: nil, action: nil)
+    private let tooltip = HomeGlassTooltipView()
+    var environmentOverride: HomeInteractionEnvironment?
+    private var interactionEnvironment: HomeInteractionEnvironment { environmentOverride ?? .current }
 
     private let plotInsets = NSEdgeInsets(top: 10, left: 48, bottom: 24, right: 12)
     private let headerHeight: CGFloat = 38
@@ -449,6 +472,7 @@ final class HomeActivityChartView: NSView {
 
         addSubview(trimButton)
         addSubview(calendarButton)
+        addSubview(tooltip)
         NSLayoutConstraint.activate([
             calendarButton.trailingAnchor.constraint(equalTo: trailingAnchor),
             calendarButton.topAnchor.constraint(equalTo: topAnchor, constant: 1),
@@ -471,14 +495,21 @@ final class HomeActivityChartView: NSView {
             activeIndex = series.buckets.lastIndex(where: { !$0.isGap }) ?? (series.buckets.count - 1)
         }
         announceActiveBucket()
+        syncTooltip()
         needsDisplay = true
         return true
     }
 
     override func resignFirstResponder() -> Bool {
         isKeyboardFocused = false
+        syncTooltip()
         needsDisplay = true
         return true
+    }
+
+    override func layout() {
+        super.layout()
+        syncTooltip()
     }
 
     func update(series next: HomeActivitySeries, selectedArtist: String?, selectedKey: String? = nil) {
@@ -497,10 +528,12 @@ final class HomeActivityChartView: NSView {
             revealChartUpdate()
         }
         updateAccessibilityValue()
+        syncTooltip()
         needsDisplay = true
     }
 
     func refreshAppearance() {
+        syncTooltip()
         needsDisplay = true
     }
 
@@ -551,26 +584,49 @@ final class HomeActivityChartView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil && hoveredIndex != nil {
-            clearHover()
-        }
+        if newWindow == nil { NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil); clearHover() }
     }
 
-    override func viewDidHide() {
-        super.viewDidHide()
-        if hoveredIndex != nil {
-            clearHover()
-        }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window { NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification, object: window) }
     }
+
+    @objc private func windowResignedKey() { clearHover(); tooltip.hide() }
+    override func viewDidHide() { super.viewDidHide(); clearHover() }
 
     var suspendHover = false
 
+    var hoveredIndexForTesting: Int? { hoveredIndex }
+    var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
+    func plotRectForTesting() -> NSRect { plotRect() }
+    func bucketPointForTesting(_ index: Int) -> NSPoint? {
+        guard series.buckets.indices.contains(index) else { return nil }
+        let plot = plotRect(), bucket = series.buckets[index]
+        return NSPoint(x: xPosition(for: index, in: plot), y: bucket.isGap ? plot.maxY : yPosition(for: bucket.minutes, in: plot))
+    }
+
     func clearHover() {
-        if hoveredIndex != nil {
-            hoveredIndex = nil
-            updateAccessibilityValue()
-            needsDisplay = true
-        }
+        if hoveredIndex != nil { hoveredIndex = nil; updateAccessibilityValue(); needsDisplay = true }
+        tooltip.hide()
+        if isKeyboardFocused { syncTooltip() }
+    }
+
+    private func syncTooltip() {
+        guard let idx = hoveredIndex ?? (isKeyboardFocused ? activeIndex : nil), series.buckets.indices.contains(idx) else { tooltip.hide(); return }
+        let plot = plotRect()
+        guard plot.width > 20, plot.height > 20 else { tooltip.hide(); return }
+        let bucket = series.buckets[idx]
+        let duration = bucket.isGap ? "No records" : FormatSupport.formatDuration(milliseconds: bucket.milliseconds)
+        var parts: [String] = []
+        if !bucket.isGap, let artist = bucket.topArtist { parts.append("Top: \(artist)") }
+        if let plays = bucket.plays { parts.append(HomeInteraction.playsLabel(plays)) }
+        let size = tooltip.update(primary: "\(bucket.tooltipLabel) · \(duration)", secondary: parts.isEmpty ? nil : parts.joined(separator: " · "), maxWidth: plot.width - 4, environment: interactionEnvironment)
+        let dotX = xPosition(for: idx, in: plot)
+        let dotY = bucket.isGap ? plot.maxY : yPosition(for: bucket.minutes, in: plot)
+        let halo = CGRect(x: dotX - 6, y: dotY - 6, width: 12, height: 12)
+        tooltip.frame = HomeTooltipPlacement.frame(cell: halo, pointer: CGPoint(x: dotX, y: dotY), size: size, bounds: plot, clearance: HomeInteractionMetrics.activityTooltipClearance)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -581,6 +637,7 @@ final class HomeActivityChartView: NSView {
             hoveredIndex = hit
             isKeyboardFocused = false
             updateAccessibilityValue()
+            syncTooltip()
             needsDisplay = true
         }
     }
@@ -608,6 +665,7 @@ final class HomeActivityChartView: NSView {
             let current = activeIndex ?? count - 1
             activeIndex = max(0, current - 1)
             announceActiveBucket()
+            syncTooltip()
             needsDisplay = true
         case 124: // Right
             isKeyboardFocused = true
@@ -615,18 +673,21 @@ final class HomeActivityChartView: NSView {
             let current = activeIndex ?? 0
             activeIndex = min(count - 1, current + 1)
             announceActiveBucket()
+            syncTooltip()
             needsDisplay = true
         case 115: // Home
             isKeyboardFocused = true
             hoveredIndex = nil
             activeIndex = 0
             announceActiveBucket()
+            syncTooltip()
             needsDisplay = true
         case 119: // End
             isKeyboardFocused = true
             hoveredIndex = nil
             activeIndex = count - 1
             announceActiveBucket()
+            syncTooltip()
             needsDisplay = true
         case 36, 49: // Return / Space
             if let activeIndex, series.buckets.indices.contains(activeIndex) {
@@ -635,6 +696,7 @@ final class HomeActivityChartView: NSView {
         case 53: // Escape
             activeIndex = nil
             hoveredIndex = nil
+            syncTooltip()
             window?.makeFirstResponder(nil)
             needsDisplay = true
         default:
@@ -732,7 +794,6 @@ final class HomeActivityChartView: NSView {
         if !current.isEmpty { segments.append(current) }
 
         let accent = Theme.raspberry
-        let accentStrong = Theme.raspberryDeep
         let accentCG = resolvedCGColor(accent)
 
         // Subtle fading area fill under each contiguous segment.
@@ -793,6 +854,33 @@ final class HomeActivityChartView: NSView {
         }
         ctx.restoreGState()
 
+        // Localized brighter red curve around the inspected point, feathered within ~26pt.
+        if let active = inspected, series.buckets.indices.contains(active), !series.buckets[active].isGap,
+           let seg = segments.first(where: { $0.contains(where: { $0.index == active }) }), seg.count >= 2 {
+            let activeX = xPosition(for: active, in: plot)
+            let local = CGMutablePath()
+            local.move(to: seg[0].point)
+            for item in seg.dropFirst() { local.addLine(to: item.point) }
+            let bright = accent.blended(withFraction: 0.16, of: .white) ?? accent
+            let radius = HomeInteractionMetrics.activityFeatherRadius
+            let bands = HomeInteractionMetrics.activityFeatherBands
+            ctx.saveGState()
+            ctx.setStrokeColor(resolvedCGColor(bright))
+            ctx.setLineWidth(2.6)
+            ctx.setLineJoin(.round)
+            ctx.setLineCap(.round)
+            for step in 1...bands {
+                let r = radius * CGFloat(step) / CGFloat(bands)
+                ctx.saveGState()
+                ctx.clip(to: CGRect(x: activeX - r, y: plot.minY - 4, width: r * 2, height: plot.height + 8))
+                ctx.addPath(local)
+                ctx.setAlpha(HomeInteractionMetrics.activityFeatherAlpha)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+            ctx.restoreGState()
+        }
+
         // Mark empty gap buckets cleanly on baseline so gaps are distinct from continuous listening.
         if !gapPoints.isEmpty {
             let dotRadius: CGFloat = series.buckets.count <= 62 ? 2.0 : 1.25
@@ -804,13 +892,12 @@ final class HomeActivityChartView: NSView {
             ctx.restoreGState()
         }
 
-        // Crosshair for hovered / keyboard-focused bucket.
+        // Hairline guide snapped to the nearest bucket, not the raw pointer x.
         if let active = inspected, series.buckets.indices.contains(active) {
             let x = xPosition(for: active, in: plot)
             ctx.saveGState()
-            ctx.setStrokeColor(resolvedCGColor(Theme.borderStrong.withAlphaComponent(0.7)))
+            ctx.setStrokeColor(resolvedCGColor(Theme.textSecondary.withAlphaComponent(0.46)))
             ctx.setLineWidth(1)
-            ctx.setLineDash(phase: 0, lengths: [3, 3])
             ctx.move(to: CGPoint(x: x, y: plot.minY))
             ctx.addLine(to: CGPoint(x: x, y: plot.maxY))
             ctx.strokePath()
@@ -824,87 +911,27 @@ final class HomeActivityChartView: NSView {
             for item in seg {
                 let isActive = item.index == inspected || item.index == selectedIndex
                 guard showAllPoints || isActive else { continue }
-                let radius: CGFloat = isActive ? 4.2 : 2.5
+                if item.index == inspected { continue }
+                let radius: CGFloat = 2.5
                 let rect = CGRect(x: item.point.x - radius, y: item.point.y - radius, width: radius * 2, height: radius * 2)
-                if isActive {
-                    let halo = rect.insetBy(dx: -3.5, dy: -3.5)
-                    ctx.setFillColor(resolvedCGColor(accent.withAlphaComponent(0.20)))
-                    ctx.fillEllipse(in: halo)
-                    ctx.setFillColor(resolvedCGColor(accentStrong))
-                    ctx.fillEllipse(in: rect)
-                    ctx.setStrokeColor(canvasCG)
-                    ctx.setLineWidth(1.5)
-                    ctx.strokeEllipse(in: rect)
-                } else {
-                    ctx.setFillColor(canvasCG)
-                    ctx.fillEllipse(in: rect)
-                    ctx.setStrokeColor(accentCG)
-                    ctx.setLineWidth(1.5)
-                    ctx.strokeEllipse(in: rect)
-                }
+                ctx.setFillColor(canvasCG)
+                ctx.fillEllipse(in: rect)
+                ctx.setStrokeColor(accentCG)
+                ctx.setLineWidth(1.5)
+                ctx.strokeEllipse(in: rect)
             }
         }
 
-        // Stable floating callout pill anchored above the crosshair (no header flicker).
+        // 4pt red dot with subtle halo for the inspected bucket.
         if let idx = inspected, series.buckets.indices.contains(idx) {
-            drawHoverCallout(for: series.buckets[idx], atIndex: idx, in: plot, context: ctx)
-        }
-    }
-
-    private func drawHoverCallout(for bucket: HomeActivityBucket, atIndex index: Int, in plot: NSRect, context ctx: CGContext) {
-        let primaryDuration = bucket.isGap ? "No records" : FormatSupport.formatDuration(milliseconds: bucket.milliseconds)
-        let line1 = "\(bucket.tooltipLabel) · \(primaryDuration)"
-        let line1Attrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.monospacedDigit(size: 11, weight: .semibold),
-            .foregroundColor: bucket.isGap ? Theme.textTertiary : Theme.textPrimary
-        ]
-        let line1Size = (line1 as NSString).size(withAttributes: line1Attrs)
-
-        let topArtistText = bucket.isGap ? nil : bucket.topArtist.map { "Top: \($0)" }
-        let line2Attrs: [NSAttributedString.Key: Any] = [
-            .font: FontSupport.system(size: 10.5, weight: .regular),
-            .foregroundColor: Theme.textSecondary
-        ]
-        let line2Size = topArtistText.map { ($0 as NSString).size(withAttributes: line2Attrs) } ?? .zero
-
-        let padX: CGFloat = 9
-        let padY: CGFloat = 5
-        let lineGap: CGFloat = topArtistText == nil ? 0 : 2
-        let pillWidth = min(max(line1Size.width, line2Size.width) + padX * 2, max(120, plot.width - 8))
-        let pillHeight = line1Size.height + line2Size.height + lineGap + padY * 2
-
-        let anchorX = xPosition(for: index, in: plot)
-        let anchorY = bucket.isGap ? plot.maxY : yPosition(for: bucket.minutes, in: plot)
-        var x = anchorX - pillWidth * 0.5
-        x = max(plot.minX + 2, min(plot.maxX - pillWidth - 2, x))
-        var y = anchorY - pillHeight - 10
-        if y < plot.minY + 2 {
-            y = min(plot.maxY - pillHeight - 4, anchorY + 12)
-        }
-
-        let pillRect = CGRect(x: x, y: y, width: pillWidth, height: pillHeight)
-        let path = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
-        Theme.surface.withAlphaComponent(0.95).setFill()
-        path.fill()
-        Theme.borderSubtle.setStroke()
-        path.lineWidth = 0.75
-        path.stroke()
-
-        let textStyle = NSMutableParagraphStyle()
-        textStyle.lineBreakMode = .byTruncatingTail
-        var l1 = line1Attrs
-        l1[.paragraphStyle] = textStyle
-        (line1 as NSString).draw(
-            in: NSRect(x: pillRect.minX + padX, y: pillRect.minY + padY, width: pillWidth - padX * 2, height: line1Size.height),
-            withAttributes: l1
-        )
-        if let topArtistText {
-            var l2 = line2Attrs
-            l2[.paragraphStyle] = textStyle
-            (topArtistText as NSString).draw(
-                in: NSRect(x: pillRect.minX + padX, y: pillRect.minY + padY + line1Size.height + lineGap, width: pillWidth - padX * 2, height: line2Size.height),
-                withAttributes: l2
-            )
+            let bucket = series.buckets[idx]
+            let x = xPosition(for: idx, in: plot), y = bucket.isGap ? plot.maxY : yPosition(for: bucket.minutes, in: plot)
+            let halo: CGFloat = 6, dot: CGFloat = 2
+            ctx.setFillColor(resolvedCGColor(accent.withAlphaComponent(0.15)))
+            ctx.fillEllipse(in: CGRect(x: x - halo, y: y - halo, width: halo * 2, height: halo * 2))
+            let dotRect = CGRect(x: x - dot, y: y - dot, width: dot * 2, height: dot * 2)
+            ctx.setFillColor(resolvedCGColor(accent)); ctx.fillEllipse(in: dotRect)
+            ctx.setStrokeColor(canvasCG); ctx.setLineWidth(1.25); ctx.strokeEllipse(in: dotRect)
         }
     }
 
@@ -1072,7 +1099,7 @@ final class HomeHeatmapView: NSView {
     var onRequestAllTime: (() -> Void)?
 
     private enum Availability: Equatable {
-        case available([[Int64]], maxMs: Int64)
+        case available([[Int64?]], maxMs: Int64)
         case missingArchive
         case scopedUnavailable(reason: String, showAllTimeAction: Bool)
     }
@@ -1080,9 +1107,13 @@ final class HomeHeatmapView: NSView {
     private var availability: Availability = .missingArchive
     private var scopeSubtitle = "By day of week and local hour"
     private var hoveredCell: (day: Int, hour: Int)?
+    private var hoverPointer: NSPoint?
     private var focusedCell: (day: Int, hour: Int)?
     private var isKeyboardFocused = false
     private var trackingArea: NSTrackingArea?
+    private let tooltip = HomeGlassTooltipView()
+    var environmentOverride: HomeInteractionEnvironment?
+    private var interactionEnvironment: HomeInteractionEnvironment { environmentOverride ?? .current }
 
     private let allTimeButton = AccentButton(title: "View All Time")
     private let weekdayLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -1107,6 +1138,7 @@ final class HomeHeatmapView: NSView {
         allTimeButton.isHidden = true
         allTimeButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(allTimeButton)
+        addSubview(tooltip)
         NSLayoutConstraint.activate([
             allTimeButton.centerXAnchor.constraint(equalTo: centerXAnchor, constant: 14),
             allTimeButton.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 24)
@@ -1152,7 +1184,7 @@ final class HomeHeatmapView: NSView {
                 apply(availability: next, subtitle: nextSubtitle, partial: false)
                 return
             }
-            let grid = heat.values.map { $0.map { $0 ?? 0 } }
+            let grid = heat.values
             guard grid.count == 7, grid.allSatisfy({ $0.count == 24 }) else {
                 next = .scopedUnavailable(
                     reason: "Weekday × hour is unavailable for this range.",
@@ -1190,7 +1222,7 @@ final class HomeHeatmapView: NSView {
             if let grid, grid.count == 7, grid.allSatisfy({ $0.count == 24 }) {
                 let maxMs = grid.flatMap { $0 }.max() ?? 0
                 if maxMs > 0 {
-                    next = .available(grid, maxMs: maxMs)
+                    next = .available(grid.map { $0.map { Optional($0) } }, maxMs: maxMs)
                 } else if let period {
                     next = .scopedUnavailable(
                         reason: "No local-hour listening recorded for \(period.title).",
@@ -1231,15 +1263,24 @@ final class HomeHeatmapView: NSView {
                 revealChartUpdate()
             } else {
                 hoveredCell = nil
+                hoverPointer = nil
                 focusedCell = nil
+                tooltip.hide()
             }
         }
         updateAccessibilityValue()
+        syncTooltip()
         needsDisplay = true
     }
 
     func refreshAppearance() {
+        syncTooltip()
         needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        syncTooltip()
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -1247,12 +1288,14 @@ final class HomeHeatmapView: NSView {
         isKeyboardFocused = true
         if focusedCell == nil { focusedCell = peakCell() ?? (0, 18) }
         announceFocusedCell()
+        syncTooltip()
         needsDisplay = true
         return true
     }
 
     override func resignFirstResponder() -> Bool {
         isKeyboardFocused = false
+        syncTooltip()
         needsDisplay = true
         return true
     }
@@ -1262,8 +1305,8 @@ final class HomeHeatmapView: NSView {
         var best: (day: Int, hour: Int, ms: Int64) = (0, 0, -1)
         for day in 0..<min(7, grid.count) {
             for hour in 0..<min(24, grid[day].count) {
-                if grid[day][hour] > best.ms {
-                    best = (day, hour, grid[day][hour])
+                if let ms = grid[day][hour], ms > best.ms {
+                    best = (day, hour, ms)
                 }
             }
         }
@@ -1308,6 +1351,12 @@ final class HomeHeatmapView: NSView {
         }
     }
 
+    private func hourRangeLabel(_ hour: Int) -> String { "\(hourLabel(hour))–\(hourLabel((hour + 1) % 24))" }
+    private func durationLabel(for value: Int64?) -> String {
+        guard let value else { return "No coverage" }
+        return value > 0 ? FormatSupport.formatDuration(milliseconds: value) : "No listening"
+    }
+
     // MARK: - Interaction
 
     override func updateTrackingAreas() {
@@ -1324,37 +1373,61 @@ final class HomeHeatmapView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil && hoveredCell != nil {
-            clearHover()
-        }
+        if newWindow == nil { NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil); clearHover() }
     }
 
-    override func viewDidHide() {
-        super.viewDidHide()
-        if hoveredCell != nil {
-            clearHover()
-        }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window { NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification, object: window) }
     }
+
+    @objc private func windowResignedKey() { clearHover(); tooltip.hide() }
+    override func viewDidHide() { super.viewDidHide(); clearHover() }
 
     var suspendHover = false
 
+    var hoveredCellForTesting: (day: Int, hour: Int)? { hoveredCell }
+    var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
+    func gridRectForTesting() -> NSRect { gridRect() }
+    func cellRectForTesting(day: Int, hour: Int) -> NSRect? {
+        guard (0..<7).contains(day), (0..<24).contains(hour) else { return nil }
+        return cellFrame(day: day, hour: hour, in: gridRect())
+    }
+    func cellCenterForTesting(day: Int, hour: Int) -> NSPoint? {
+        cellRectForTesting(day: day, hour: hour).map { NSPoint(x: $0.midX, y: $0.midY) }
+    }
+
     func clearHover() {
-        if hoveredCell != nil {
-            hoveredCell = nil
-            updateAccessibilityValue()
-            needsDisplay = true
-        }
+        if hoveredCell != nil || hoverPointer != nil { hoveredCell = nil; hoverPointer = nil; updateAccessibilityValue(); needsDisplay = true }
+        tooltip.hide()
+        if isKeyboardFocused { syncTooltip() }
+    }
+
+    private func syncTooltip() {
+        guard case .available(let matrix, _) = availability,
+              let cell = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil),
+              matrix.indices.contains(cell.day), matrix[cell.day].indices.contains(cell.hour) else { tooltip.hide(); return }
+        let grid = gridRect()
+        guard grid.width > 20, grid.height > 20 else { tooltip.hide(); return }
+        let cellRect = cellFrame(day: cell.day, hour: cell.hour, in: grid)
+        let primary = "\(fullWeekdayLabels[cell.day]) · \(hourRangeLabel(cell.hour))"
+        let size = tooltip.update(primary: primary, secondary: durationLabel(for: matrix[cell.day][cell.hour]), maxWidth: grid.width - 4, environment: interactionEnvironment)
+        let pointer = hoverPointer ?? NSPoint(x: cellRect.midX, y: cellRect.midY)
+        tooltip.frame = HomeTooltipPlacement.frame(cell: cellRect, pointer: pointer, size: size, bounds: grid, clearance: HomeInteractionMetrics.tooltipCellClearance)
     }
 
     override func mouseMoved(with event: NSEvent) {
         guard !suspendHover else { return }
         guard case .available = availability else { return }
         let pt = convert(event.locationInWindow, from: nil)
+        hoverPointer = pt
         let hit = cellAt(point: pt)
         if hit?.day != hoveredCell?.day || hit?.hour != hoveredCell?.hour || isKeyboardFocused {
             hoveredCell = hit
             isKeyboardFocused = false
             updateAccessibilityValue()
+            syncTooltip()
             needsDisplay = true
         }
     }
@@ -1376,6 +1449,8 @@ final class HomeHeatmapView: NSView {
         case 53:
             focusedCell = nil
             hoveredCell = nil
+            hoverPointer = nil
+            tooltip.hide()
             window?.makeFirstResponder(nil)
             needsDisplay = true
             return
@@ -1385,7 +1460,9 @@ final class HomeHeatmapView: NSView {
         }
         isKeyboardFocused = true
         hoveredCell = nil
+        hoverPointer = nil
         announceFocusedCell()
+        syncTooltip()
         needsDisplay = true
     }
 
@@ -1402,11 +1479,9 @@ final class HomeHeatmapView: NSView {
             return
         }
         if let cell = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil) {
-            let ms = grid[cell.day][cell.hour]
-            let duration = ms > 0 ? FormatSupport.formatDuration(milliseconds: ms) : "No listening"
-            setAccessibilityValue("\(fullWeekdayLabels[cell.day]), \(hourLabel(cell.hour)): \(duration)")
+            setAccessibilityValue("\(fullWeekdayLabels[cell.day]), \(hourRangeLabel(cell.hour)): \(durationLabel(for: grid[cell.day][cell.hour]))")
         } else if let peak = peakCell() {
-            let ms = grid[peak.day][peak.hour]
+            let ms = grid[peak.day][peak.hour] ?? 0
             setAccessibilityValue("Peak: \(fullWeekdayLabels[peak.day]) at \(hourLabel(peak.hour)), \(FormatSupport.formatDuration(milliseconds: ms))")
         }
     }
@@ -1466,11 +1541,7 @@ final class HomeHeatmapView: NSView {
         case .available(let matrix, let maxMs):
             var positiveValues: [Int64] = []
             positiveValues.reserveCapacity(168)
-            for row in matrix {
-                for ms in row where ms > 0 {
-                    positiveValues.append(ms)
-                }
-            }
+            for row in matrix { for ms in row.compactMap({ $0 }) where ms > 0 { positiveValues.append(ms) } }
             positiveValues.sort()
 
             func percentile(_ sorted: [Int64], p: Double) -> Int64 {
@@ -1518,25 +1589,25 @@ final class HomeHeatmapView: NSView {
                 for hour in 0..<24 {
                     let rect = cellFrame(day: day, hour: hour, in: grid)
                     let radius = min(3.0, min(rect.width, rect.height) * 0.26)
-                    let ms = matrix[day][hour]
-                    let color: NSColor
-                    if ms <= 0 {
-                        color = neutralBase.withAlphaComponent(0.22)
-                    } else if ceilingValue == floorValue {
-                        color = Theme.raspberry
-                    } else {
-                        let rel = max(0.0, min(1.0, Double(ms - floorValue) / denom))
-                        let t = CGFloat(pow(rel, 0.88))
-                        color = rampColor(for: t)
-                    }
                     let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-                    color.setFill()
-                    path.fill()
-
-                    if let active, active.day == day && active.hour == hour {
-                        Theme.textPrimary.setStroke()
-                        path.lineWidth = 1.6
-                        path.stroke()
+                    let isActive = active?.day == day && active?.hour == hour
+                    let value = matrix[day][hour]
+                    var color = Theme.canvas
+                    if let ms = value {
+                        if ms <= 0 { color = neutralBase.withAlphaComponent(0.22) }
+                        else if ceilingValue == floorValue { color = Theme.raspberry }
+                        else { color = rampColor(for: CGFloat(pow(max(0, min(1, Double(ms - floorValue) / denom)), 0.88))) }
+                        color.setFill(); path.fill()
+                        if isActive { NSColor.white.withAlphaComponent(0.14).setFill(); path.fill() }
+                    } else {
+                        // Missing coverage stays hollow, distinct from a covered zero cell.
+                        Theme.surfaceSubtle.withAlphaComponent(0.06).setFill(); path.fill()
+                        Theme.borderSubtle.withAlphaComponent(0.55).setStroke(); path.lineWidth = 0.75; path.stroke()
+                    }
+                    if isActive {
+                        let rim = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: max(0, radius - 0.7), yRadius: max(0, radius - 0.7))
+                        (value != nil ? HomeInteraction.contrastingRim(for: color) : Theme.textPrimary).setStroke()
+                        rim.lineWidth = 1; rim.stroke()
                     }
                 }
             }
@@ -1590,17 +1661,16 @@ final class HomeHeatmapView: NSView {
 
         if case .available(let matrix, let maxMs) = availability {
             if let cell = hoveredCell ?? (isKeyboardFocused ? focusedCell : nil) {
-                let ms = matrix[cell.day][cell.hour]
-                let duration = ms > 0 ? FormatSupport.formatDuration(milliseconds: ms) : "No listening"
-                let text = "\(weekdayLabels[cell.day]) · \(hourLabel(cell.hour)) · \(duration)"
+                let value = matrix[cell.day][cell.hour]
+                let text = "\(weekdayLabels[cell.day]) · \(hourRangeLabel(cell.hour)) · \(durationLabel(for: value))"
                 let readoutAttrs: [NSAttributedString.Key: Any] = [
                     .font: FontSupport.monospacedDigit(size: 11.5, weight: .medium),
-                    .foregroundColor: ms > 0 ? Theme.textPrimary : Theme.textTertiary
+                    .foregroundColor: (value ?? 0) > 0 ? Theme.textPrimary : Theme.textTertiary
                 ]
                 let size = (text as NSString).size(withAttributes: readoutAttrs)
                 (text as NSString).draw(at: NSPoint(x: max(120, bounds.width - size.width), y: 2), withAttributes: readoutAttrs)
             } else if maxMs > 0, let peak = peakCell() {
-                let peakMs = matrix[peak.day][peak.hour]
+                let peakMs = matrix[peak.day][peak.hour] ?? 0
                 let text = "Peak: \(weekdayLabels[peak.day]) \(hourLabel(peak.hour)) · \(FormatSupport.formatDuration(milliseconds: peakMs))"
                 let peakAttrs: [NSAttributedString.Key: Any] = [
                     .font: FontSupport.monospacedDigit(size: 11, weight: .medium),

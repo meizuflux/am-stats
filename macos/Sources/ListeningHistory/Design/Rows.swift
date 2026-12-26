@@ -745,6 +745,14 @@ final class GenreRowView: NSView {
     private var isHovered = false {
         didSet { updateHoverAppearance() }
     }
+    private var isPointerHovered = false {
+        didSet { updateHoverAppearance() }
+    }
+    private var isInteractive: Bool {
+        guard let genre else { return false }
+        return !genre.isOther && !genre.isUnknown
+    }
+    private var showsHover: Bool { isHovered || (isPointerHovered && isInteractive) }
     private var trackingArea: NSTrackingArea?
 
     private let dot = NSView()
@@ -858,9 +866,11 @@ final class GenreRowView: NSView {
     private func applyColors() {
         guard let genre else { return }
         let color = Theme.genreColor(forKey: genre.key, name: genre.name)
-        dot.layer?.backgroundColor = resolvedCGColor(color)
+        let active = showsHover
+        let swatch = active ? (color.blended(withFraction: 0.16, of: .white) ?? color) : color
+        dot.layer?.backgroundColor = resolvedCGColor(swatch)
         track.layer?.backgroundColor = resolvedCGColor(Theme.surfaceSubtle)
-        fill.layer?.backgroundColor = resolvedCGColor(color.withAlphaComponent(isHovered ? 1.0 : 0.80))
+        fill.layer?.backgroundColor = resolvedCGColor(color.withAlphaComponent(active ? 1.0 : 0.80))
     }
 
     func refreshAppearance() {
@@ -883,7 +893,8 @@ final class GenreRowView: NSView {
             replacing: &trackingArea,
             options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
         )
-        if !inside && isHovered {
+        if !inside, isPointerHovered || isHovered {
+            isPointerHovered = false
             isHovered = false
             onHoverChanged?(nil)
         }
@@ -893,14 +904,41 @@ final class GenreRowView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         guard !suspendHover else { return }
-        isHovered = true
+        isPointerHovered = true
         if let genreKey { onHoverChanged?(genreKey) }
     }
 
     override func mouseExited(with event: NSEvent) {
+        isPointerHovered = false
         isHovered = false
         onHoverChanged?(nil)
     }
+
+    private func clearHover() {
+        if isPointerHovered || isHovered {
+            isPointerHovered = false
+            isHovered = false
+            onHoverChanged?(nil)
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            clearHover()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification, object: window)
+        }
+    }
+
+    @objc private func windowResignedKey() { clearHover() }
 
     override func mouseDown(with event: NSEvent) {
         guard let genre, !genre.isOther, !genre.isUnknown else { return }
@@ -914,9 +952,15 @@ final class GenreRowView: NSView {
     }
 
     private func updateHoverAppearance() {
-        guard let genre else { return }
-        let color = Theme.genreColor(forKey: genre.key, name: genre.name)
-        layer?.backgroundColor = isHovered ? resolvedCGColor(Theme.surfaceHover) : NSColor.clear.cgColor
-        fill.layer?.backgroundColor = resolvedCGColor(color.withAlphaComponent(isHovered ? 1.0 : 0.80))
+        guard genre != nil else { return }
+        let wash = HomeInteractionEnvironment.current.reduceTransparency
+            ? Theme.surfaceHover
+            : NSColor.white.withAlphaComponent(HomeInteractionMetrics.rowHoverWhite)
+        layer?.backgroundColor = showsHover ? resolvedCGColor(wash) : NSColor.clear.cgColor
+        applyColors()
     }
+
+    var isRowHoverActiveForTesting: Bool { showsHover }
+    var dotColorForTesting: CGColor? { dot.layer?.backgroundColor }
+    var fillColorForTesting: CGColor? { fill.layer?.backgroundColor }
 }

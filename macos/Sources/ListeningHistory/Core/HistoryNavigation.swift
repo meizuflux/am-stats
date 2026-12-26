@@ -216,6 +216,11 @@ final class SidebarItemButton: NSButton {
     private var isHovered = false
     private var isPressed = false
     private var trackingArea: NSTrackingArea?
+    private let selectionLayer = CALayer()
+    private let hoverLayer = CAGradientLayer()
+    private(set) var hoverPeakFraction: CGFloat = 0.5
+    var environmentOverride: HomeInteractionEnvironment?
+    private var interactionEnvironment: HomeInteractionEnvironment { environmentOverride ?? .current }
 
     var isSelectedItem = false {
         didSet { updateAppearance() }
@@ -281,6 +286,10 @@ final class SidebarItemButton: NSButton {
         addSubview(iconView)
         addSubview(captionLabel)
 
+        selectionLayer.cornerRadius = 8; selectionLayer.cornerCurve = .continuous; selectionLayer.opacity = 0
+        hoverLayer.type = .axial; hoverLayer.startPoint = CGPoint(x: 0, y: 0.5); hoverLayer.endPoint = CGPoint(x: 1, y: 0.5); hoverLayer.opacity = 0
+        layer?.insertSublayer(selectionLayer, at: 0); layer?.insertSublayer(hoverLayer, at: 1)
+
         // Leading=10 with 18pt icon places icon center at 28pt in the sidebar
         // (matching the midpoint of collapsedWidth=56) so icons never shift horizontally.
         NSLayoutConstraint.activate([
@@ -314,74 +323,60 @@ final class SidebarItemButton: NSButton {
         updateAppearance()
     }
 
+    override func layout() {
+        super.layout()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        selectionLayer.frame = bounds; hoverLayer.frame = bounds
+        CATransaction.commit()
+    }
+
     private func updateAppearance() {
-        if section.isWorkInProgress {
-            applyBackground(NSColor.clear)
-            layer?.borderColor = nil
-            layer?.borderWidth = 0
-            let muted = Theme.textTertiary.withAlphaComponent(0.42)
-            iconView.contentTintColor = muted
-            captionLabel.textColor = muted
+        let env = interactionEnvironment
+        let interactive = isEnabled && !section.isWorkInProgress
+        let selected = interactive && isSelectedItem
+        selectionLayer.frame = bounds; hoverLayer.frame = bounds
+        selectionLayer.backgroundColor = resolvedCGColor(env.reduceTransparency ? Theme.sidebarActive : Theme.sidebarGlassSelected)
+        setAccessibilitySelected(selected)
+        layer?.borderColor = nil; layer?.borderWidth = 0
+        if !interactive {
+            let muted = section.isWorkInProgress ? Theme.textTertiary.withAlphaComponent(0.42) : Theme.textTertiary
+            iconView.contentTintColor = muted; captionLabel.textColor = muted
             captionLabel.font = FontSupport.system(size: 13, weight: .regular)
-            setAccessibilitySelected(false)
-            return
-        }
-        if !isEnabled {
-            applyBackground(NSColor.clear)
-            layer?.borderColor = nil
-            layer?.borderWidth = 0
-            iconView.contentTintColor = Theme.textTertiary
-            captionLabel.textColor = Theme.textTertiary
-            captionLabel.font = FontSupport.system(size: 13, weight: .regular)
-            setAccessibilitySelected(false)
-            return
-        }
-        setAccessibilitySelected(isSelectedItem)
-        layer?.borderColor = nil
-        layer?.borderWidth = 0
-        if isSelectedItem {
-            let background = isPressed
-                ? Theme.raspberry.withAlphaComponent(0.22)
-                : Theme.sidebarGlassSelected
-            applyBackground(background)
-            iconView.contentTintColor = Theme.raspberryDeep
-            captionLabel.textColor = Theme.raspberryDeep
+        } else if selected {
+            iconView.contentTintColor = Theme.raspberry
+            captionLabel.textColor = HomeInteractionMetrics.warmWhite
             captionLabel.font = FontSupport.system(size: 13, weight: .semibold)
-        } else if isHovered || isPressed {
-            let background = isPressed
-                ? Theme.sidebarHover
-                : Theme.sidebarGlassHover
-            applyBackground(background)
-            iconView.contentTintColor = Theme.textPrimary.withAlphaComponent(0.9)
-            captionLabel.textColor = Theme.textPrimary
-            captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         } else {
-            applyBackground(NSColor.clear)
             iconView.contentTintColor = Theme.textSecondary
             captionLabel.textColor = Theme.textPrimary.withAlphaComponent(0.88)
             captionLabel.font = FontSupport.system(size: 13, weight: .medium)
         }
+        HomeInteraction.setOpacity(selectionLayer, to: selected ? 1 : 0, inDuration: 0.12, outDuration: 0.12, curve: .enter, key: "home.sidebarSelection", environment: env, windowVisible: window?.isVisible == true)
+        applyHover()
     }
 
-    private func applyBackground(_ color: NSColor) {
-        guard let layer else { return }
-        let target = effectiveAppearance.resolvedCGColor(color)
-        guard window?.isVisible == true, !Motion.systemReduceMotion else {
-            layer.removeAnimation(forKey: "motion.sidebarBackground")
-            layer.backgroundColor = target
-            return
+    private func applyHover() {
+        let env = interactionEnvironment
+        let active = isEnabled && !section.isWorkInProgress && !isSelectedItem && (isHovered || isPressed)
+        if env.reduceTransparency {
+            let opaque = resolvedCGColor(Theme.sidebarHover)
+            hoverLayer.colors = [opaque, opaque, opaque]; hoverLayer.locations = [0, 0.5, 1]
+        } else {
+            let peak = env.reduceMotion ? 0.5 : hoverPeakFraction
+            let clear = resolvedCGColor(NSColor.white.withAlphaComponent(0))
+            hoverLayer.colors = [clear, resolvedCGColor(NSColor.white.withAlphaComponent(HomeInteractionMetrics.sidebarHoverPeakOpacity)), clear]
+            hoverLayer.locations = [0, NSNumber(value: Double(peak)), 1]
         }
-        let from = layer.presentation()?.backgroundColor ?? layer.backgroundColor ?? NSColor.clear.cgColor
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.backgroundColor = target
-        let animation = CABasicAnimation(keyPath: "backgroundColor")
-        animation.fromValue = from
-        animation.toValue = target
-        animation.duration = Motion.micro
-        animation.timingFunction = Motion.timingFunction(.enter)
-        layer.removeAnimation(forKey: "motion.sidebarBackground")
-        layer.add(animation, forKey: "motion.sidebarBackground")
+        HomeInteraction.setOpacity(hoverLayer, to: active ? 1 : 0, inDuration: HomeInteractionMetrics.sidebarHoverIn, outDuration: HomeInteractionMetrics.sidebarHoverOut, curve: active ? .enter : .exit, key: "home.sidebarHover", environment: env, windowVisible: window?.isVisible == true)
+    }
+
+    private func updateHoverPeak(with event: NSEvent) {
+        let env = interactionEnvironment
+        guard !env.reduceMotion, !env.reduceTransparency, bounds.width > 0 else { hoverPeakFraction = 0.5; return }
+        let fraction = min(0.98, max(0.02, (convert(event.locationInWindow, from: nil).x - bounds.minX) / bounds.width))
+        hoverPeakFraction = fraction
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        hoverLayer.locations = [0, NSNumber(value: Double(fraction)), 1]
         CATransaction.commit()
     }
 
@@ -390,7 +385,7 @@ final class SidebarItemButton: NSButton {
         if let trackingArea { removeTrackingArea(trackingArea) }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -401,23 +396,36 @@ final class SidebarItemButton: NSButton {
     override func mouseEntered(with event: NSEvent) {
         guard isEnabled, !section.isWorkInProgress else { return }
         isHovered = true
-        updateAppearance()
+        updateHoverPeak(with: event)
+        applyHover()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard isHovered, isEnabled, !section.isWorkInProgress, !isSelectedItem else { return }
+        updateHoverPeak(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
         isPressed = false
-        updateAppearance()
+        applyHover()
     }
 
     override func mouseDown(with event: NSEvent) {
         guard !section.isWorkInProgress else { return }
-        isPressed = true
-        updateAppearance()
+        isPressed = true; applyHover()
         super.mouseDown(with: event)
-        isPressed = false
-        updateAppearance()
+        isPressed = false; applyHover()
     }
+
+    var hoverOpacityForTesting: Float { hoverLayer.opacity }
+    var selectionOpacityForTesting: Float { selectionLayer.opacity }
+    var selectionColorForTesting: CGColor? { selectionLayer.backgroundColor }
+    var hoverPeakOpacityForTesting: CGFloat {
+        guard let colors = hoverLayer.colors as? [CGColor], colors.count == 3 else { return 0 }
+        return colors[1].alpha
+    }
+    var hoverAnimationForTesting: CAAnimation? { hoverLayer.animation(forKey: "home.sidebarHover") }
 
     override var focusRingMaskBounds: NSRect {
         bounds.insetBy(dx: 1, dy: 1)

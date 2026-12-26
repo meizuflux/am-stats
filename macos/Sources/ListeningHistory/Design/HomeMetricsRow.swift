@@ -20,6 +20,13 @@ enum HomeLayout {
     static let genreDonutSize = NSSize(width: 240, height: 184)
 }
 
+private enum HomeMetricHoverMetrics {
+    static let horizontalPadding: CGFloat = 15
+    static let verticalPadding: CGFloat = 9
+    static let cornerRadius: CGFloat = 13
+    static let chevronGap: CGFloat = 8
+}
+
 @MainActor
 enum HomeHoverTracker {
     /// Replaces an enter/exit tracking area and returns whether the pointer is
@@ -109,14 +116,29 @@ final class HomeMetricButton: NSControl {
     private let footnoteLabel = NSTextField(labelWithString: "")
     private let comparisonLabel = NSTextField(labelWithString: "")
     private let valueRow = NSStackView()
+    private let contentStack = NSStackView()
+    private let glassBacking: LiquidGlassSurfaceView
     private var isHovered = false
+    private var isKeyboardFocused = false
     private var trackingArea: NSTrackingArea?
     var onPress: (() -> Void)?
+    var environmentOverride: HomeInteractionEnvironment?
     private var isInteractive = false
     private let style: Style
 
     init(title: String, style: Style) {
         self.style = style
+        glassBacking = LiquidGlassSurfaceView(configuration: .init(
+            style: .regular,
+            cornerRadius: HomeMetricHoverMetrics.cornerRadius,
+            tintColor: nil,
+            interactive: false,
+            fallbackMaterial: .hudWindow,
+            fallbackColor: Theme.surfaceRaised,
+            fallbackBorderColor: Theme.borderSubtle,
+            fallbackBorderWidth: 0.75,
+            groupingSpacing: nil
+        ))
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 6
@@ -159,12 +181,18 @@ final class HomeMetricButton: NSControl {
         valueRow.addArrangedSubview(valueLabel)
         valueRow.addArrangedSubview(comparisonLabel)
 
-        let stack = NSStackView(views: [titleLabel, valueRow, footnoteLabel])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = style.labelSpacing
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = style.labelSpacing
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(titleLabel)
+        contentStack.addArrangedSubview(valueRow)
+        contentStack.addArrangedSubview(footnoteLabel)
+        addSubview(contentStack)
+        glassBacking.translatesAutoresizingMaskIntoConstraints = true
+        glassBacking.layer?.opacity = 0
+        glassBacking.isHidden = true
+        addSubview(glassBacking, positioned: .below, relativeTo: contentStack)
 
         hoverChevron.translatesAutoresizingMaskIntoConstraints = false
         hoverChevron.contentTintColor = Theme.textTertiary
@@ -177,11 +205,11 @@ final class HomeMetricButton: NSControl {
         addSubview(hoverChevron)
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: hoverChevron.leadingAnchor, constant: -HomeMetricHoverMetrics.chevronGap),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
+            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
 
             hoverChevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             hoverChevron.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
@@ -233,7 +261,38 @@ final class HomeMetricButton: NSControl {
         let parts = [title, value, delta?.text, footnote].compactMap { $0 }.filter { !$0.isEmpty }
         setAccessibilityLabel(parts.joined(separator: ", "))
         setAccessibilityHelp(help)
+        needsLayout = true
         updateHoverAppearance()
+    }
+
+    override func layout() {
+        super.layout()
+        updateBackingFrame()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        bounds.contains(point) ? super.hitTest(point) : nil
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        isKeyboardFocused = true
+        updateHoverAppearance()
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        isKeyboardFocused = false
+        updateHoverAppearance()
+        return true
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            isHovered = false
+            isKeyboardFocused = false
+            updateHoverAppearance()
+        }
     }
 
     override func updateTrackingAreas() {
@@ -302,15 +361,50 @@ final class HomeMetricButton: NSControl {
         }
     }
 
-    private func updateHoverAppearance() {
-        if isInteractive && isHovered {
-            setLayerBackground(Theme.surfaceHover.withAlphaComponent(0.65))
-            hoverChevron.isHidden = false
-        } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
-            hoverChevron.isHidden = true
-        }
+    private func updateBackingFrame() {
+        let content = contentStack.frame
+        guard content.width > 0, content.height > 0 else { backingFrame = .zero; return }
+        let chevron = hoverChevron.frame
+        let minY = min(content.minY, chevron.minY)
+        let maxY = max(content.maxY, chevron.maxY)
+        let right = max(content.maxX, chevron.maxX)
+        let padH = HomeMetricHoverMetrics.horizontalPadding
+        let padV = HomeMetricHoverMetrics.verticalPadding
+        backingFrame = NSRect(x: content.minX - padH, y: minY - padV,
+                              width: right - content.minX + padH * 2,
+                              height: maxY - minY + padV * 2).integral
+        glassBacking.frame = backingFrame
     }
+
+    private func updateHoverAppearance() {
+        let env = environmentOverride ?? .current
+        let kind = LiquidGlassPolicy.surfaceKind(
+            osSupportsGlass: LiquidGlassPolicy.osSupportsGlass,
+            reduceTransparency: env.reduceTransparency,
+            increaseContrast: env.increaseContrast,
+            forceFallback: LiquidGlassPolicy.environmentForcesFallback()
+        )
+        if glassBacking.effectiveSurfaceKind != kind { glassBacking.applySurface(kind: kind) }
+        let active = isInteractive && (isHovered || isKeyboardFocused)
+        hoverChevron.isHidden = !active
+        glassBacking.isHidden = !active
+        layer?.backgroundColor = NSColor.clear.cgColor
+        guard let backingLayer = glassBacking.layer else { return }
+        HomeInteraction.setOpacity(backingLayer, to: active ? 1 : 0, inDuration: 0.14, outDuration: 0.18,
+            curve: active ? .enter : .exit, key: "home.metric.glass", environment: env,
+            windowVisible: window?.isVisible == true)
+    }
+
+    private var backingFrame: NSRect = .zero
+    var backingOpacityForTesting: Float { glassBacking.layer?.opacity ?? 0 }
+    var backingFrameForTesting: NSRect { backingFrame }
+    var contentFrameForTesting: NSRect { contentStack.frame }
+    var chevronFrameForTesting: NSRect { hoverChevron.frame }
+    var backingSurfaceKindForTesting: LiquidGlassSurfaceKind { glassBacking.effectiveSurfaceKind }
+    var backingAnimationForTesting: CAAnimation? { glassBacking.layer?.animation(forKey: "home.metric.glass") }
+    var isKeyboardFocusedForTesting: Bool { isKeyboardFocused }
+    var isChevronHiddenForTesting: Bool { hoverChevron.isHidden }
+    var isBackingHiddenForTesting: Bool { glassBacking.isHidden }
 }
 
 // MARK: - Quiet Editorial Context Header Above KPIs

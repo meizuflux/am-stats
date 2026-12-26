@@ -161,10 +161,11 @@ final class HomePlaylistsView: NSStackView {
     }
 }
 
-private final class HomePlaylistRowButton: NSButton {
+final class HomePlaylistRowButton: NSButton {
     var onHoverChange: ((Bool) -> Void)?
     private let rankLabel = NSTextField(labelWithString: "")
     private let coverView = AlbumArtView(cornerStyle: .rounded(radius: 6))
+    private let glint = HomeArtworkSheenView(frame: .zero)
     private let titleLabel = NSTextField(labelWithString: "")
     private let durationLabel = NSTextField(labelWithString: "")
     private let barTrack = NSView()
@@ -210,6 +211,8 @@ private final class HomePlaylistRowButton: NSButton {
         barFill.layer?.cornerRadius = 1
         barTrack.addSubview(barFill)
 
+        glint.pin(to: coverView)
+        glint.configure(cornerStyle: .rounded(radius: 6))
         for view in [rankLabel, coverView, titleLabel, durationLabel, barTrack] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -272,6 +275,7 @@ private final class HomePlaylistRowButton: NSButton {
         let metricText = FormatSupport.formatDuration(milliseconds: Int64(max(0, item.listenedMs ?? 0)))
         durationLabel.stringValue = metricText
         setAccessibilityLabel("\(rank), \(item.title), \(metricText)")
+        if isHovered { setHovered(false) }
         barFill.setLayerBackground(Theme.raspberry.withAlphaComponent(isLeader ? 0.72 : 0.36))
         updateBarWidth()
     }
@@ -291,12 +295,18 @@ private final class HomePlaylistRowButton: NSButton {
     func setHovered(_ hovered: Bool) {
         guard isHovered != hovered else { return }
         isHovered = hovered
-        layer?.backgroundColor = hovered
-            ? resolvedCGColor(Theme.surfaceHover.withAlphaComponent(0.75))
-            : NSColor.clear.cgColor
+        let env = HomeInteractionEnvironment.current
+        let wash = env.reduceTransparency ? Theme.surfaceHover : NSColor.white.withAlphaComponent(HomeInteractionMetrics.rowHoverWhite)
+        layer?.backgroundColor = hovered ? resolvedCGColor(wash) : NSColor.clear.cgColor
         let baseAlpha: CGFloat = isLeader ? 0.72 : 0.36
         barFill.setLayerBackground(Theme.raspberry.withAlphaComponent(hovered ? min(1.0, baseAlpha + 0.16) : baseAlpha))
+        HomeInteraction.setArtworkScale(coverView, hovered: hovered, environment: env)
+        glint.setVisible(hovered, environment: env)
     }
+
+    var rowHoverColorForTesting: CGColor? { layer?.backgroundColor }
+    var coverScaleForTesting: CGFloat { coverView.layer?.transform.m11 ?? 1 }
+    var glintOpacityForTesting: Float { glint.layer?.opacity ?? 0 }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -317,12 +327,28 @@ private final class HomePlaylistRowButton: NSButton {
         onHoverChange?(false)
     }
 
+    private func clearHoverAndNotify() {
+        if isHovered { setHovered(false); onHoverChange?(false) }
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil && isHovered {
-            setHovered(false)
+        if newWindow == nil {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            clearHoverAndNotify()
         }
     }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification, object: window)
+        }
+    }
+
+    @objc private func windowResignedKey() { clearHoverAndNotify() }
+    override func viewDidHide() { super.viewDidHide(); clearHoverAndNotify() }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .pointingHand)
