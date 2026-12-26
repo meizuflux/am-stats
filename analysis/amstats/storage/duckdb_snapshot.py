@@ -342,7 +342,7 @@ class SnapshotDatabase:
             "artist_name VARCHAR, "
             "song_key VARCHAR, "
             "song_title VARCHAR, "
-            "duration_ms BIGINT NOT NULL, genre VARCHAR)"
+            "duration_ms BIGINT NOT NULL, genre VARCHAR, playlist_id VARCHAR, playlist_title VARCHAR)"
         )
         self._connection.execute(
             "CREATE TABLE daily_song_plays ("
@@ -395,6 +395,8 @@ class SnapshotDatabase:
                 song_title,
                 duration_ms,
                 _optional_display(event.get("genre")),
+                event.get("playlist_id"),
+                _optional_display(event.get("playlist_title")),
             )
         )
         self._activity_events += 1
@@ -457,6 +459,7 @@ class SnapshotDatabase:
             through = coverage.get("through") or stats.get("through")
             metadata = {
                 "schema_version": str(SCHEMA_VERSION),
+                "activity_playlist_version": "1",
                 "activity_genre_version": str(ACTIVITY_GENRE_VERSION),
                 "activity_start_date": self._activity_start or "",
                 "activity_end_date": self._activity_end or "",

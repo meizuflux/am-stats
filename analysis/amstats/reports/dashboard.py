@@ -587,6 +587,66 @@ def _apply_catalog_lookup(
     return artist, genre, "matched" if filled else "no_new_fields"
 
 
+_MISSING_PLAYLIST_IDS = frozenset({"", "0", "-1", "null", "none", "unknown", "n/a"})
+
+
+def _clean_playlist_id(raw: str) -> str | None:
+    value = library.canonical_id(raw) or raw.strip()
+    return None if value.casefold() in _MISSING_PLAYLIST_IDS else value
+
+
+def _load_playlist_titles(activity_dir: Path) -> dict[str, str]:
+    """Map non-folder library playlist Container Identifiers to display titles."""
+    path = activity_dir / library.PLAYLISTS_ZIP
+    if not path.is_file():
+        return {}
+    try:
+        payload = library.load_json_zip(path)
+    except Exception:
+        return {}
+    if not isinstance(payload, list):
+        return {}
+    titles: dict[str, str] = {}
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        if library.clean_display(item.get("Container Type")) == "Folder":
+            continue
+        pid = _clean_playlist_id(str(item.get("Container Identifier") or ""))
+        title = library.clean_display(item.get("Title"))
+        if pid and title:
+            titles[pid] = title
+    return titles
+
+
+def _resolve_playlist_metadata(
+    container_type: str,
+    container_id_raw: str,
+    itunes_playlist_id_raw: str,
+    description_raw: str,
+    name_raw: str,
+    playlist_titles: dict[str, str] | None,
+) -> tuple[str | None, str | None]:
+    if container_type.strip().upper() != "PLAYLIST":
+        return None, None
+    container_id = _clean_playlist_id(container_id_raw)
+    itunes_id = _clean_playlist_id(itunes_playlist_id_raw)
+    titles = playlist_titles or {}
+    if itunes_id and itunes_id in titles:
+        return itunes_id, titles[itunes_id]
+    if container_id and container_id in titles:
+        return container_id, titles[container_id]
+    fallback_title = (
+        library.clean_display(description_raw)
+        or library.clean_display(name_raw)
+        or None
+    )
+    playlist_id = container_id or itunes_id
+    if not playlist_id:
+        return None, None
+    return playlist_id, fallback_title
+
+
 def stream_play_activity(
     csv_path: Path,
     index: dict[str, Any],
@@ -598,6 +658,7 @@ def stream_play_activity(
     catalog_metadata: Any | None = None,
     days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None,
     event_callback: Callable[[dict[str, Any]], None] | None = None,
+    playlist_titles: dict[str, str] | None = None,
 ) -> tuple[dict[tuple[str, str | None, str | None], int], dict[str, Any]]:
     """Stream the Play Activity CSV into grouped millisecond totals plus audits.
 
@@ -902,11 +963,21 @@ def stream_play_activity(
             else:
                 final_genre_prov = "unresolved"
             if event_callback is not None:
+                playlist_id, playlist_title = _resolve_playlist_metadata(
+                    cell(row, "Container Type"),
+                    cell(row, "Container ID"),
+                    cell(row, "Container iTunes Playlist ID"),
+                    cell(row, "Container Description"),
+                    cell(row, "Container Name"),
+                    playlist_titles,
+                )
                 event_callback(
                     {
                         "row": row_index,
                         "date": date_iso,
                         "local_hour": local_dt.hour,
+                        "playlist_id": playlist_id,
+                        "playlist_title": playlist_title,
                         "utc_date": utc_date,
                         "title": song,
                         "album": album,
@@ -1155,6 +1226,7 @@ def analyze_export(
         catalog_metadata = ITunesMetadata(activity_dir / library.DAILY_TRACKS_CSV, itunes_cache)
     if enrich and catalog_metadata_path is not None:
         catalog_metadata = load_catalog_metadata(catalog_metadata_path)
+    playlist_titles = _load_playlist_titles(activity_dir)
     grouped, report = stream_play_activity(
         csv_path,
         index,
@@ -1164,6 +1236,7 @@ def analyze_export(
         catalog_metadata=catalog_metadata,
         days_grouped=days_grouped,
         event_callback=event_callback,
+        playlist_titles=playlist_titles,
     )
 
     if enrich and itunes_cache is not None:
@@ -1541,6 +1614,7 @@ def main(argv: list[str] | None = None) -> int:
             inputs: list[tuple[str, Any]] = [
                 ("play_activity", activity_dir / library.PLAY_ACTIVITY_CSV),
                 ("tracks", activity_dir / library.TRACKS_ZIP),
+                ("playlists", activity_dir / library.PLAYLISTS_ZIP),
                 ("daily_tracks", activity_dir / library.DAILY_TRACKS_CSV),
             ]
             if args.music_library is not None:

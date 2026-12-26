@@ -116,6 +116,10 @@ def build_month_boundary_export(root: Path, *, daily: bool = True) -> Path:
             "Item Type": "STREAM",
         },
     ]
+    fields.extend(["Container Type", "Container ID", "Container Description"])
+    for row, kind, key in zip(rows, ["PLAYLIST", "ALBUM", "PLAYLIST", "PLAYLIST"],
+                              ["p1", "p2", " ", "p3"], strict=True):
+        row.update({"Container Type": kind, "Container ID": key, "Container Description": "Mix"})
     with (activity / dashboard.library.PLAY_ACTIVITY_CSV).open(
         "w", encoding="utf-8", newline=""
     ) as handle:
@@ -207,6 +211,7 @@ class DuckDBSnapshotTests(unittest.TestCase):
         )
         metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
         self.assertEqual(metadata["activity_genre_version"], "1")
+        self.assertEqual(metadata.get("activity_playlist_version"), "1")
 
     def test_cli_database_month_boundaries_counts_cache_and_privacy(self) -> None:
         export = build_month_boundary_export(self.root)
@@ -240,6 +245,10 @@ class DuckDBSnapshotTests(unittest.TestCase):
                 self.assertEqual(metadata["daily_tracks_start_date"], "2024-01-31")
                 self.assertEqual(metadata["daily_tracks_through_date"], "2024-02-01")
                 self.assert_dashboard_projection(con, out / "dashboard.json")
+                self.assertEqual(con.execute(
+                    "SELECT local_date, playlist_id, playlist_title, duration_ms "
+                    "FROM activity_duration WHERE playlist_id IS NOT NULL"
+                ).fetchall(), [("2024-01-31", "p1", "Mix", 60000)])
                 self.assertEqual(
                     con.execute("SELECT SUM(duration_ms) FROM activity_duration WHERE genre IS NULL").fetchone(),
                     (20000,),
@@ -307,8 +316,148 @@ class DuckDBSnapshotTests(unittest.TestCase):
         finally:
             con.close()
 
+    def test_playlist_titles_resolve_from_library_itunes_id_without_container_description(self) -> None:
+        export = self.root / "export_lib_pl"
+        activity = export / "Apple Music Activity"
+        activity.mkdir(parents=True)
+        write_zip(
+            activity / dashboard.library.TRACKS_ZIP,
+            [
+                {
+                    "Title": "Alpha Song",
+                    "Album": "Album One",
+                    "Artist": "Artist A",
+                    "Genre": "Pop",
+                    "Playlist Only Track": False,
+                    "Track Play Count": 0,
+                }
+            ],
+        )
+        playlists_path = activity / dashboard.library.PLAYLISTS_ZIP
+        write_zip(
+            playlists_path,
+            [
+                {"Container Identifier": 101, "Title": "Library Mix", "Container Type": "Playlist"},
+                {"Container Identifier": 102, "Title": "Ignored Folder", "Container Type": "Folder"},
+            ],
+        )
+        fields = [
+            "Event Type",
+            "Media Type",
+            "Event Start Timestamp",
+            "UTC Offset In Seconds",
+            "Play Duration Milliseconds",
+            "Media Duration In Milliseconds",
+            "Song Name",
+            "Album Name",
+            "Item Type",
+            "Container Type",
+            "Container ID",
+            "Container iTunes Playlist ID",
+            "Container Name",
+        ]
+        rows = [
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO",
+                "Event Start Timestamp": "2024-02-01T10:00:00Z", "UTC Offset In Seconds": "0",
+                "Play Duration Milliseconds": "60000", "Media Duration In Milliseconds": "180000",
+                "Song Name": "Alpha Song", "Album Name": "Album One", "Item Type": "STREAM",
+                "Container Type": "PLAYLIST", "Container ID": "pl.global-1",
+                "Container iTunes Playlist ID": "101", "Container Name": "",
+            },
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO",
+                "Event Start Timestamp": "2024-02-01T11:00:00Z", "UTC Offset In Seconds": "0",
+                "Play Duration Milliseconds": "30000", "Media Duration In Milliseconds": "180000",
+                "Song Name": "Alpha Song", "Album Name": "Album One", "Item Type": "STREAM",
+                "Container Type": "PLAYLIST", "Container ID": "",
+                "Container iTunes Playlist ID": "101", "Container Name": "",
+            },
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO",
+                "Event Start Timestamp": "2024-02-01T12:00:00Z", "UTC Offset In Seconds": "0",
+                "Play Duration Milliseconds": "20000", "Media Duration In Milliseconds": "180000",
+                "Song Name": "Alpha Song", "Album Name": "Album One", "Item Type": "STREAM",
+                "Container Type": "PLAYLIST", "Container ID": "pl.unmatched",
+                "Container iTunes Playlist ID": "999", "Container Name": "",
+            },
+            {
+                "Event Type": "PLAY_END", "Media Type": "AUDIO",
+                "Event Start Timestamp": "2024-02-01T13:00:00Z", "UTC Offset In Seconds": "0",
+                "Play Duration Milliseconds": "10000", "Media Duration In Milliseconds": "180000",
+                "Song Name": "Alpha Song", "Album Name": "Album One", "Item Type": "STREAM",
+                "Container Type": "PLAYLIST", "Container ID": "pl.folder",
+                "Container iTunes Playlist ID": "102", "Container Name": "",
+            },
+        ]
+        with (activity / dashboard.library.PLAY_ACTIVITY_CSV).open(
+            "w", encoding="utf-8", newline=""
+        ) as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+        (activity / dashboard.library.DAILY_TRACKS_CSV).write_text("", encoding="utf-8")
+
+        out = self.root / "out_lib_pl"
+        cache_dir = self.root / "cache_lib_pl"
+        db_path = out / "listening.duckdb"
+        argv = [
+            "--input", str(export),
+            "--output", str(out / "dashboard.json"),
+            "--duckdb-output", str(db_path),
+        ]
+        with mock.patch.dict(os.environ, {export_cache.ENV_CACHE: str(cache_dir)}):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dashboard.main(argv), 0)
+            con = duckdb.connect(str(db_path), read_only=True)
+            try:
+                grouped = con.execute(
+                    "SELECT playlist_id, playlist_title, CAST(SUM(duration_ms) AS BIGINT) "
+                    "FROM activity_duration GROUP BY playlist_id, playlist_title "
+                    "ORDER BY SUM(duration_ms) DESC"
+                ).fetchall()
+            finally:
+                con.close()
+            self.assertEqual(
+                grouped,
+                [
+                    ("101", "Library Mix", 90000),
+                    ("pl.unmatched", None, 20000),
+                    ("pl.folder", None, 10000),
+                ],
+            )
+
+            # Renaming a library playlist must invalidate the cached database.
+            write_zip(
+                playlists_path,
+                [
+                    {"Container Identifier": 101, "Title": "Renamed Mix", "Container Type": "Playlist"},
+                    {"Container Identifier": 102, "Title": "Ignored Folder", "Container Type": "Folder"},
+                ],
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dashboard.main(argv), 0)
+            con = duckdb.connect(str(db_path), read_only=True)
+            try:
+                renamed = con.execute(
+                    "SELECT playlist_id, playlist_title, CAST(SUM(duration_ms) AS BIGINT) "
+                    "FROM activity_duration WHERE playlist_id = '101' "
+                    "GROUP BY playlist_id, playlist_title"
+                ).fetchall()
+            finally:
+                con.close()
+            self.assertEqual(renamed, [("101", "Renamed Mix", 90000)])
+
     def test_reconcile_snapshot_adds_default_database_with_final_attribution(self) -> None:
         fixture = test_reconcile.build_fixture(self.root / "input")
+        activity = next(fixture.rglob(dashboard.library.PLAY_ACTIVITY_CSV))
+        with activity.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        rows[1].update({"Container Type": "PLAYLIST", "Container ID": "p9"})
+        with activity.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=[*test_reconcile.HEADER, "Container Type", "Container ID"])
+            writer.writeheader()
+            writer.writerows(rows)
         snapshot = self.root / "snapshot"
         report = self.root / "reconciliation.json"
         with test_reconcile.FakeModules().patch():
@@ -326,10 +475,10 @@ class DuckDBSnapshotTests(unittest.TestCase):
             self.assertEqual(total, 105000)
             self.assert_dashboard_projection(con, snapshot / "dashboard.json")
             recovered = con.execute(
-                "SELECT artist_name, duration_ms, genre FROM activity_duration "
+                "SELECT artist_name, duration_ms, genre, playlist_id FROM activity_duration "
                 "WHERE song_title = 'Missing Both'"
             ).fetchone()
-            self.assertEqual(recovered, ("Recovered Artist", 15000, "Pop"))
+            self.assertEqual(recovered, ("Recovered Artist", 15000, "Pop", "p9"))
             meta = dict(con.execute("SELECT key, value FROM metadata").fetchall())
             self.assertEqual(meta["schema_version"], "1")
             self.assertEqual(meta["daily_tracks_available"], "0")

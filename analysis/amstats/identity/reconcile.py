@@ -480,6 +480,8 @@ class Reconciler:
                 {
                     "date": date_iso,
                     "local_hour": event.get("local_hour"),
+                    "playlist_id": event.get("playlist_id"),
+                    "playlist_title": event.get("playlist_title"),
                     "title": title,
                     "artist": artist,
                     "genre": genre,
