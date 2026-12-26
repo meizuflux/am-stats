@@ -707,10 +707,10 @@ private final class CalendarMonthWheelView: NSView {
 }
 
 /// Primary Calendar (`.years`) destination:
-/// - Clean top bar with Journal / Year (3×4 / 4×3) mode switcher, active artist filter chip, and hover readout
-/// - Full-width continuous infinite-scroll virtualized Metal canvas across all active listening years
-/// - Right-hand floating controls: `2026 ⌄` year dropdown pill directly above a fixed-center 12-month infinite wheel
-///   (Journal mode), plus a compact bottom-right `Less … More` intensity legend pill
+/// - Clean top bar with Calendar title, active artist filter chip, and hover readout
+/// - Full-width reverse-chronological infinite-scroll virtualized Metal journal across all active listening years
+/// - Right-hand floating controls: `2026 ⌄` year dropdown pill directly above a fixed-center 12-month infinite wheel,
+///   plus a compact bottom-right `Less … More` intensity legend pill
 /// - Pinned sticky month header bar synced to scroll offset
 /// - Resizable bottom-docked `CalendarDayInspectorView` drawer (only opens when a day is selected)
 @MainActor
@@ -741,7 +741,6 @@ final class CalendarJournalView: NSView {
     private let topBar = LayerSurfaceView()
     private let topDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
     private let titleLabel = NSTextField(labelWithString: "Calendar")
-    private let modeControl = NSSegmentedControl(labels: ["Journal", "Year"], trackingMode: .selectOne, target: nil, action: nil)
     private let hoverLabel = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
 
@@ -792,7 +791,6 @@ final class CalendarJournalView: NSView {
         let artistName: String?
         let dailyTotals: [Int: Int64]
     }
-    private(set) var mode: CalendarJournalMode = .journal
     private(set) var dataset: CalendarJournalDataset = .empty
     private(set) var availableYears: [Int] = []
     private(set) var activeYearFilter: Int?
@@ -887,11 +885,7 @@ final class CalendarJournalView: NSView {
             self.onClearDay?()
         }
         metalView.onSelectMonth = { [weak self] year, month in
-            guard let self else { return }
-            if self.mode == .yearOverview {
-                self.setMode(.journal, scrollToMonth: (year, month))
-            }
-            self.onSelectMonth?(year, month)
+            self?.onSelectMonth?(year, month)
         }
         metalView.onHoverText = { [weak self] text in
             self?.hoverLabel.stringValue = text ?? ""
@@ -1073,15 +1067,6 @@ final class CalendarJournalView: NSView {
         titleLabel.font = FontSupport.system(size: 16, weight: .semibold)
         titleLabel.textColor = Theme.textPrimary
 
-        modeControl.selectedSegment = CalendarJournalMode.journal.rawValue
-        modeControl.segmentStyle = .rounded
-        modeControl.controlSize = .regular
-        modeControl.target = self
-        modeControl.action = #selector(modeChanged(_:))
-        modeControl.setAccessibilityLabel("Calendar view mode")
-        modeControl.setWidth(66, forSegment: 0)
-        modeControl.setWidth(56, forSegment: 1)
-
         filterChip.target = self
         filterChip.action = #selector(clearArtistPressed)
         filterChip.isHidden = true
@@ -1093,7 +1078,7 @@ final class CalendarJournalView: NSView {
         hoverLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         hoverLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let leftStack = NSStackView(views: [titleLabel, modeControl, filterChip])
+        let leftStack = NSStackView(views: [titleLabel, filterChip])
         leftStack.orientation = .horizontal
         leftStack.alignment = .centerY
         leftStack.spacing = 12
@@ -1293,27 +1278,6 @@ final class CalendarJournalView: NSView {
         }
     }
 
-    func setMode(_ newMode: CalendarJournalMode, scrollToMonth: (Int, Int)? = nil) {
-        guard mode != newMode else {
-            if let target = scrollToMonth {
-                self.scrollToMonth(year: target.0, month: target.1)
-            }
-            return
-        }
-        let anchorYear = yearPill.displayedYear ?? activeYearFilter ?? availableYears.last
-        mode = newMode
-        modeControl.selectedSegment = newMode.rawValue
-        updateFloatingDockVisibilityAndInsets()
-        syncLayoutAndMetal(force: true)
-        if let target = scrollToMonth {
-            self.scrollToMonth(year: target.0, month: target.1)
-        } else if let anchorYear {
-            scrollToYear(anchorYear, animated: false)
-        } else {
-            scrollTo(y: 0, ingestVelocity: false)
-        }
-    }
-
     /// Bottom day drawer can only open when a day is selected; passing `true` with no selected day is ignored.
     func setInspectorOpen(_ open: Bool) {
         let resolvedOpen = open && (selectedDayISO != nil)
@@ -1347,7 +1311,7 @@ final class CalendarJournalView: NSView {
     func updateSelectedDay(_ iso: String?, openInspector: Bool = true) {
         selectedDayISO = iso
         refreshInspectorNeighbors()
-        metalView.configure(dataset: dataset, mode: mode, selectedDayISO: iso, width: metalViewWidth())
+        metalView.configure(dataset: dataset, selectedDayISO: iso, width: metalViewWidth())
         if let iso, openInspector {
             setInspectorOpen(true)
             scrollToDay(iso: iso)
@@ -1359,16 +1323,6 @@ final class CalendarJournalView: NSView {
     }
 
     func scrollToYear(_ year: Int, animated: Bool = false) {
-        if mode == .yearOverview, let yearHeader = metalView.layoutModel.yearHeaderFrame(forYear: year) {
-            let targetY = max(0, yearHeader.minY - 12)
-            if animated && !metalView.isMotionReduced && window != nil {
-                animateScroll(to: targetY)
-            } else {
-                cancelScrollAnimation()
-                scrollTo(y: targetY, ingestVelocity: false)
-            }
-            return
-        }
         // In reverse-time journal mode, jump to the top (most recent) month of the requested year.
         if let firstMonthOfYear = dataset.months.first(where: { $0.year == year }) {
             scrollToMonth(year: year, month: firstMonthOfYear.month, animated: animated)
@@ -1459,7 +1413,7 @@ final class CalendarJournalView: NSView {
     func revealDocRect(_ docRect: CGRect) {
         let clipH = scrollView.contentView.bounds.height
         let currentY = scrollView.contentView.bounds.origin.y
-        let stickyOffset = mode == .journal ? metalView.layoutModel.stickyHeaderHeight : 0
+        let stickyOffset = metalView.layoutModel.stickyHeaderHeight
         if docRect.minY < currentY + stickyOffset {
             scrollTo(y: max(0, docRect.minY - stickyOffset), ingestVelocity: false)
         } else if docRect.maxY > currentY + clipH {
@@ -1502,7 +1456,7 @@ final class CalendarJournalView: NSView {
     private func syncLayoutAndMetal(force: Bool) {
         let w = metalViewWidth()
         guard w > 0 else { return }
-        metalView.configure(dataset: dataset, mode: mode, selectedDayISO: selectedDayISO, width: w)
+        metalView.configure(dataset: dataset, selectedDayISO: selectedDayISO, width: w)
         let docH = max(scrollView.contentView.bounds.height, metalView.layoutModel.contentHeight)
         documentSpacer.frame = NSRect(x: 0, y: 0, width: w, height: docH)
         let maxY = max(0, docH - scrollView.contentView.bounds.height)
@@ -1536,7 +1490,7 @@ final class CalendarJournalView: NSView {
     private func updateFloatingDockVisibilityAndInsets() {
         let hasData = !dataset.months.isEmpty
         yearPill.isHidden = !hasData
-        monthWheel.isHidden = !hasData || (mode != .journal)
+        monthWheel.isHidden = !hasData
         metalView.layoutLeadingInset = 0
         metalView.layoutTrailingInset = hasData
             ? (Self.floatingRightMargin + CalendarMonthWheelView.capsuleWidth + Self.floatingControlClearance)
@@ -1559,11 +1513,7 @@ final class CalendarJournalView: NSView {
         guard dataset.months.indices.contains(idx) else { return }
         pendingYearCommitAfterScroll = nil
         let target = dataset.months[idx]
-        if mode == .yearOverview {
-            setMode(.journal, scrollToMonth: (target.year, target.month))
-        } else {
-            scrollToMonth(year: target.year, month: target.month, animated: true)
-        }
+        scrollToMonth(year: target.year, month: target.month, animated: true)
     }
 
     private func updateStickyAndWheel(animatedWheel: Bool) {
@@ -1582,8 +1532,7 @@ final class CalendarJournalView: NSView {
             monthWheel.selectMonthIndex(nil, animated: false, reducedMotion: metalView.isMotionReduced)
         }
 
-        guard mode == .journal,
-              let state = metalView.layoutModel.stickyHeader(forScrollY: scrollY),
+        guard let state = metalView.layoutModel.stickyHeader(forScrollY: scrollY),
               dataset.months.indices.contains(state.monthIndex),
               metalView.layoutModel.monthLayouts.indices.contains(state.monthIndex) else {
             stickyHeader.isHidden = true
@@ -1632,11 +1581,6 @@ final class CalendarJournalView: NSView {
         let y = scrollView.contentView.bounds.origin.y
         metalView.setScrollOffset(y, ingestVelocity: true)
         updateStickyAndWheel(animatedWheel: true)
-    }
-
-    @objc private func modeChanged(_ sender: NSSegmentedControl) {
-        guard let next = CalendarJournalMode(rawValue: sender.selectedSegment) else { return }
-        setMode(next)
     }
 
     @objc private func clearArtistPressed() {

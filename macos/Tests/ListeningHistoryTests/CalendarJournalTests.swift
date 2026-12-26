@@ -81,9 +81,9 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(dataset.months[0].activeDays, 5)
     }
 
-    // MARK: - Virtualized Layout, 3×4 / 4×3 Overview & Sticky Header
+    // MARK: - Virtualized Layout & Sticky Header
 
-    func testLayoutModesVirtualizationAndStickyHeaderPush() {
+    func testJournalLayoutVirtualizationAndStickyHeaderPush() {
         let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
         let end = CivilDate(year: 2024, month: 12, day: 31).dayNumber
         let dataset = CalendarJournalDataset.build(
@@ -92,18 +92,8 @@ final class CalendarJournalTests: XCTestCase {
             validRange: start...end
         )
 
-        // Wide overview -> 4×3
-        let wideOverview = CalendarJournalLayout.build(dataset: dataset, mode: .yearOverview, width: 960)
-        XCTAssertEqual(wideOverview.columns, 4)
-        XCTAssertEqual(wideOverview.rows, 3)
-
-        // Narrow overview -> 3×4
-        let narrowOverview = CalendarJournalLayout.build(dataset: dataset, mode: .yearOverview, width: 680)
-        XCTAssertEqual(narrowOverview.columns, 3)
-        XCTAssertEqual(narrowOverview.rows, 4)
-
         // Journal virtualization: only visible months + overscan are returned.
-        let journal = CalendarJournalLayout.build(dataset: dataset, mode: .journal, width: 820)
+        let journal = CalendarJournalLayout.build(dataset: dataset, width: 820)
         XCTAssertEqual(journal.columns, 1)
         let topVisible = journal.visibleMonthIndices(scrollY: 0, viewportHeight: 420, overscan: 40)
         XCTAssertLessThan(topVisible.count, 12)
@@ -163,7 +153,7 @@ final class CalendarJournalTests: XCTestCase {
         let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
         let end = CivilDate(year: 2024, month: 12, day: 31).dayNumber
         let dataset = CalendarJournalDataset.build(years: [2024], dailyTotals: [start: 3_600_000], validRange: start...end)
-        view.configure(dataset: dataset, mode: .journal, selectedDayISO: nil, width: 820)
+        view.configure(dataset: dataset, selectedDayISO: nil, width: 820)
 
         XCTAssertTrue(view.mtkView.isPaused, "MTKView must remain paused for zero idle GPU redraw loops")
         XCTAssertTrue(view.mtkView.enableSetNeedsDisplay)
@@ -184,10 +174,10 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(view.focusedDayNumber, end - 1)
     }
 
-    // MARK: - Journal View Integration (Sticky Header, Modes, Docked Drawer)
+    // MARK: - Journal View Integration (Sticky Header, Wheel, Docked Drawer)
 
     @MainActor
-    func testCalendarJournalViewSwitchesModesUpdatesStickyHeaderAndOpensInspector() throws {
+    func testCalendarJournalViewUpdatesStickyHeaderWheelAndOpensInspector() throws {
         _ = NSApplication.shared
         let view = CalendarJournalView(frame: NSRect(x: 0, y: 0, width: 1020, height: 640))
         let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
@@ -215,13 +205,14 @@ final class CalendarJournalTests: XCTestCase {
             XCTFail("Expected April 2024 in full-year dataset")
         }
 
-        XCTAssertEqual(view.mode, .journal)
         XCTAssertFalse(view.isStickyHeaderVisible)
         XCTAssertFalse(view.isInspectorOpen)
-        XCTAssertTrue(view.isMonthDockVisible, "Right floating month wheel must be visible in Journal mode")
+        XCTAssertTrue(view.isMonthDockVisible, "Right floating month wheel must be visible")
         XCTAssertEqual(view.monthShortcutCount, 12)
+        XCTAssertEqual(view.yearOptionCount, 1)
         XCTAssertGreaterThan(view.floatingYearPillFrame.height, 0)
         XCTAssertGreaterThan(view.floatingMonthWheelFrame.height, 0)
+        XCTAssertGreaterThan(view.floatingLegendPillFrame.height, 0)
         XCTAssertLessThan(view.floatingYearPillFrame.maxY, view.floatingMonthWheelFrame.minY, "Year pill must sit directly above the month wheel")
         if let firstJournalMonth = view.metalView.layoutModel.monthLayouts.first?.frame {
             XCTAssertLessThanOrEqual(firstJournalMonth.maxX, view.floatingMonthWheelFrame.minX, "Journal grid must stay clear of right floating month wheel")
@@ -235,15 +226,6 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(view.displayedActiveMonth, 3)
         XCTAssertEqual(view.displayedYear, 2024)
         XCTAssertEqual(view.wheelCenterHighlightFrame, fixedCenterFrame, "Month wheel center highlight box must remain fixed while months roll through it")
-
-        view.setMode(.yearOverview)
-        XCTAssertEqual(view.mode, .yearOverview)
-        XCTAssertFalse(view.isStickyHeaderVisible)
-        XCTAssertFalse(view.isMonthDockVisible, "Right floating month wheel hides in Year Overview")
-        XCTAssertEqual(view.metalView.layoutModel.columns, 4)
-
-        XCTAssertEqual(view.yearOptionCount, 1)
-        XCTAssertGreaterThan(view.floatingLegendPillFrame.height, 0)
 
         // Bottom day drawer cannot open without a selected day.
         view.setInspectorOpen(true)
@@ -321,7 +303,7 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(view.displayedActiveMonth, 12)
     }
 
-    func testMultiYearOverviewGroupsByYearAndFindsAdjacentActiveDays() {
+    func testMultiYearDatasetFindsAdjacentActiveDaysAcrossYears() {
         let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
         let end = CivilDate(year: 2025, month: 12, day: 31).dayNumber
         let d1 = CivilDate(year: 2024, month: 3, day: 10).dayNumber
@@ -336,11 +318,6 @@ final class CalendarJournalTests: XCTestCase {
         XCTAssertEqual(dataset.adjacentActiveDayISO(from: "2024-06-01", direction: -1), "2024-03-10")
         XCTAssertEqual(dataset.adjacentActiveDayISO(from: "2024-06-01", direction: 1), "2025-01-05")
         XCTAssertNil(dataset.adjacentActiveDayISO(from: "2024-03-10", direction: -1))
-
-        let overview = CalendarJournalLayout.build(dataset: dataset, mode: .yearOverview, width: 1080, leadingInset: 124)
-        XCTAssertEqual(overview.yearHeaderLayouts.count, 2)
-        XCTAssertEqual(overview.yearHeaderLayouts.map(\.year), [2025, 2024])
-        XCTAssertGreaterThanOrEqual(overview.yearHeaderLayouts[0].frame.minX, 124)
     }
 
     func testIntensityScaleKeepsTypicalDaysInDeepBurgundyAndPeaksInVividCoral() {
@@ -369,7 +346,7 @@ final class CalendarJournalTests: XCTestCase {
     }
 
     @MainActor
-    func testYearOverviewUsesMetalCardPassAndSuppressesDoubleFocusRingOnClick() {
+    func testMetalSkipsCollapsedEmptyMonthsAndSuppressesDoubleFocusRingOnClick() {
         let start = CivilDate(year: 2024, month: 1, day: 1).dayNumber
         let end = CivilDate(year: 2025, month: 12, day: 31).dayNumber
         let dataset = CalendarJournalDataset.build(
@@ -377,14 +354,11 @@ final class CalendarJournalTests: XCTestCase {
             dailyTotals: [start: 3_600_000, start + 1: 7_200_000],
             validRange: start...end
         )
-        XCTAssertEqual(dataset.months[0].overviewTitle(includeYear: false), "Jan")
-        XCTAssertEqual(dataset.months[0].overviewTitle(includeYear: true), "Jan 2024")
 
         let view = CalendarJournalMetalView(frame: NSRect(x: 0, y: 0, width: 920, height: 640))
-        view.configure(dataset: dataset, mode: .yearOverview, selectedDayISO: "2024-01-01", width: 920)
+        view.configure(dataset: dataset, selectedDayISO: "2024-01-01", width: 920)
         // Metal Pass 2 emits day cells only for non-empty months (31 days for Jan 2024), skipping collapsed empty months.
         let snapshot = view.buildVisibleInstancesForCurrentViewport()
-        XCTAssertGreaterThan(snapshot.cards, 0, "Year Overview must render month card containers in Metal Pass 0 beneath day cells")
         XCTAssertEqual(snapshot.days.count, 31, "Collapsed empty months must not emit Metal day cell instances")
 
         let selectedDayFlags = UInt32(snapshot.days[0].metrics.w + 0.5)

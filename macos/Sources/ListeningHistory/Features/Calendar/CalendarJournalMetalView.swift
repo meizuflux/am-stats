@@ -64,22 +64,19 @@ private final class CalendarJournalOverlayView: NSView {
 
 // MARK: - Virtualized Metal Journal Viewport
 
-/// On-demand Metal renderer for the scrollable physical calendar journal and
-/// 3×4 / 4×3 year overview mode. Draws strictly on demand (`isPaused = true`,
-/// `enableSetNeedsDisplay = true`); an interaction-only decay timer runs solely
-/// while scroll-velocity momentum or hover/selection shimmer settles and stops
-/// immediately at rest.
+/// On-demand Metal renderer for the scrollable physical calendar journal.
+/// Draws strictly on demand (`isPaused = true`, `enableSetNeedsDisplay = true`);
+/// an interaction-only decay timer runs solely while scroll-velocity momentum or
+/// hover/selection shimmer settles and stops immediately at rest.
 @MainActor
 final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     let mtkView: MTKView
     let engine: MetalChartEngine?
-    private let cardRing: MetalChartBufferRing?
     private let dayRing: MetalChartBufferRing?
     private let gapRing: MetalChartBufferRing?
     private let overlayView = CalendarJournalOverlayView()
 
     private(set) var dataset: CalendarJournalDataset = .empty
-    private(set) var mode: CalendarJournalMode = .journal
     private(set) var layoutModel: CalendarJournalLayout = .empty
     private(set) var scrollOffsetY: CGFloat = 0
     private(set) var selectedDayISO: String?
@@ -102,7 +99,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     private var lastTickTime: TimeInterval = 0
 
     // Reusable instance arrays to avoid per-frame allocations during scrolling.
-    private var cardInstances: [RectInstance] = []
     private var dayInstances: [CalendarDayInstance] = []
     private var gapInstances: [CalendarGapInstance] = []
     private var trackingArea: NSTrackingArea?
@@ -122,7 +118,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
     // Testing & diagnostics seams
     var reduceMotionOverride: Bool?
     private(set) var drawCount = 0
-    private(set) var lastUploadedCardCount = 0
     private(set) var lastUploadedDayCount = 0
     private(set) var lastUploadedGapCount = 0
     private(set) var lastFocusAnnouncement: String?
@@ -141,7 +136,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         let device = engine?.device
         self.engine = engine
         self.mtkView = MTKView(frame: .zero, device: device)
-        self.cardRing = device.flatMap { MetalChartBufferRing(device: $0) }
         self.dayRing = device.flatMap { MetalChartBufferRing(device: $0) }
         self.gapRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(frame: frameRect)
@@ -153,7 +147,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         let device = engine?.device
         self.engine = engine
         self.mtkView = MTKView(frame: .zero, device: device)
-        self.cardRing = device.flatMap { MetalChartBufferRing(device: $0) }
         self.dayRing = device.flatMap { MetalChartBufferRing(device: $0) }
         self.gapRing = device.flatMap { MetalChartBufferRing(device: $0) }
         super.init(coder: coder)
@@ -238,14 +231,11 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
 
     func configure(
         dataset: CalendarJournalDataset,
-        mode: CalendarJournalMode,
         selectedDayISO: String?,
         width: CGFloat? = nil
     ) {
         let dataChanged = dataset != self.dataset
-        let modeChanged = mode != self.mode
         self.dataset = dataset
-        self.mode = mode
         if dataChanged {
             datasetGeneration &+= 1
             hoveredDayISO = nil
@@ -262,8 +252,8 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         if selectionChanged && selectedDayISO != nil && !isMotionReduced {
             triggerShimmerPulse()
         }
-        recomputeLayout(force: dataChanged || modeChanged, widthOverride: width)
-        rebuildAccessibilityIfNeeded(force: dataChanged || modeChanged)
+        recomputeLayout(force: dataChanged, widthOverride: width)
+        rebuildAccessibilityIfNeeded(force: dataChanged)
         requestRedraw()
     }
 
@@ -308,14 +298,13 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         }
         let insetsUnchanged = abs(lastAppliedLeadingInset - layoutLeadingInset) < 0.5
             && abs(lastAppliedTrailingInset - layoutTrailingInset) < 0.5
-        if !force && insetsUnchanged && abs(layoutModel.contentWidth - w) < 0.5 && layoutModel.mode == mode && !layoutModel.monthLayouts.isEmpty {
+        if !force && insetsUnchanged && abs(layoutModel.contentWidth - w) < 0.5 && !layoutModel.monthLayouts.isEmpty {
             return
         }
         lastAppliedLeadingInset = layoutLeadingInset
         lastAppliedTrailingInset = layoutTrailingInset
         layoutModel = CalendarJournalLayout.build(
             dataset: dataset,
-            mode: mode,
             width: w,
             leadingInset: layoutLeadingInset,
             trailingInset: layoutTrailingInset
@@ -404,7 +393,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         )
 
         buildVisibleInstances(for: visibleRange)
-        lastUploadedCardCount = cardInstances.count
         lastUploadedDayCount = dayInstances.count
         lastUploadedGapCount = gapInstances.count
 
@@ -447,27 +435,8 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             emptyWeekend: emptyWeekend
         )
 
-        var pendingCardSlot: Int?
         var pendingGapSlot: Int?
         var pendingDaySlot: Int?
-
-        // Pass 0: Year Overview month card containers rendered strictly beneath gap bands and day cells.
-        if !cardInstances.isEmpty,
-           let cardRing,
-           let cardSlot = cardRing.acquire(minimumLength: cardInstances.count * MemoryLayout<RectInstance>.stride),
-           let cardBuffer = cardRing.buffer(at: cardSlot) {
-            cardInstances.withUnsafeBytes { bytes in
-                if let base = bytes.baseAddress {
-                    cardBuffer.contents().copyMemory(from: base, byteCount: bytes.count)
-                }
-            }
-            var chartUniforms = ChartUniforms(viewportSize: SIMD2<Float>(vpWidth, vpHeight))
-            encoder.setRenderPipelineState(engine.rectPipeline)
-            encoder.setVertexBytes(&chartUniforms, length: MemoryLayout<ChartUniforms>.stride, index: 0)
-            encoder.setVertexBuffer(cardBuffer, offset: 0, index: 1)
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: cardInstances.count)
-            pendingCardSlot = cardSlot
-        }
 
         // Pass 1: Quiet-stretch diagonal gap-hatch bands beneath zero-listening weeks.
         if let gapPipe = engine.calendarGapPipeline,
@@ -487,7 +456,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             pendingGapSlot = gapSlot
         }
 
-        // Pass 2: Instanced SDF day cells (intensity + bevel + quiet ticks + hover lens + peak shimmer + selection ring).
+        // Pass 2: Instanced SDF day cells (intensity + bevel + quiet ticks + cursor shine + peak shimmer + selection ring).
         if !dayInstances.isEmpty,
            let dayRing,
            let daySlot = dayRing.acquire(minimumLength: dayInstances.count * MemoryLayout<CalendarDayInstance>.stride),
@@ -521,9 +490,6 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         }
 
         encoder.endEncoding()
-        if let pendingCardSlot {
-            cardRing?.bindCompletion(to: commandBuffer, slot: pendingCardSlot)
-        }
         if let pendingGapSlot {
             gapRing?.bindCompletion(to: commandBuffer, slot: pendingGapSlot)
         }
@@ -541,18 +507,17 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         drawCount &+= 1
     }
 
-    func buildVisibleInstancesForCurrentViewport() -> (cards: Int, gaps: Int, days: [CalendarDayInstance]) {
+    func buildVisibleInstancesForCurrentViewport() -> (gaps: Int, days: [CalendarDayInstance]) {
         let range = layoutModel.visibleMonthIndices(
             scrollY: scrollOffsetY,
             viewportHeight: max(1, bounds.height),
             overscan: 140
         )
         buildVisibleInstances(for: range)
-        return (cardInstances.count, gapInstances.count, dayInstances)
+        return (gapInstances.count, dayInstances)
     }
 
     private func buildVisibleInstances(for range: Range<Int>) {
-        cardInstances.removeAll(keepingCapacity: true)
         dayInstances.removeAll(keepingCapacity: true)
         gapInstances.removeAll(keepingCapacity: true)
         guard !range.isEmpty else { return }
@@ -560,34 +525,10 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         let accent = Theme.simdColor(accentColor, appearance: effectiveAppearance)
         let accentRGB = SIMD3<Float>(accent.x, accent.y, accent.z)
         let gapTint = Theme.simdColor(hex: 0x808088, alpha: 0.16)
-        let isOverview = (mode == .yearOverview)
-        let cardBorderColor = Theme.simdColor(Theme.borderSubtle, appearance: effectiveAppearance, alpha: 0.85)
-        let cardBorderHoverColor = Theme.simdColor(Theme.borderStrong, appearance: effectiveAppearance, alpha: 0.92)
-        let cardFillColor = Theme.simdColor(Theme.calendarOverviewCard, appearance: effectiveAppearance, alpha: 1.0)
-        let cardFillHoverColor = Theme.simdColor(Theme.calendarOverviewCardHover, appearance: effectiveAppearance, alpha: 1.0)
 
         for idx in range where layoutModel.monthLayouts.indices.contains(idx) && dataset.months.indices.contains(idx) {
             let monthLayout = layoutModel.monthLayouts[idx]
             let month = dataset.months[idx]
-            let isHoveredMonth = (hoveredMonthIndex == idx)
-
-            // Year Overview card container rendered in Metal Pass 0 (behind gap bands and day cells).
-            if isOverview {
-                let cardRect = monthLayout.frame.offsetBy(dx: 0, dy: -scrollOffsetY)
-                let borderRect = SIMD4<Float>(Float(cardRect.minX), Float(cardRect.minY), Float(cardRect.width), Float(cardRect.height))
-                let inner = cardRect.insetBy(dx: 0.75, dy: 0.75)
-                let fillRect = SIMD4<Float>(Float(inner.minX), Float(inner.minY), Float(inner.width), Float(inner.height))
-                cardInstances.append(RectInstance(
-                    rect: borderRect,
-                    color: isHoveredMonth ? cardBorderHoverColor : cardBorderColor,
-                    params: SIMD4<Float>(0, 0, 11.0, 0)
-                ))
-                cardInstances.append(RectInstance(
-                    rect: fillRect,
-                    color: isHoveredMonth ? cardFillHoverColor : cardFillColor,
-                    params: SIMD4<Float>(0, 0, 10.25, 0)
-                ))
-            }
 
             // Collapsed empty months render only their header + "No data" subtitle in the overlay (no day grid).
             if monthLayout.isCollapsedEmpty {
@@ -641,45 +582,11 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         let visibleRange = layoutModel.visibleMonthIndices(scrollY: scrollOffsetY, viewportHeight: bounds.height, overscan: 60)
         guard !visibleRange.isEmpty else { return }
 
-        let isOverview = (mode == .yearOverview)
-        let hasGroupedYearHeaders = isOverview && !layoutModel.yearHeaderLayouts.isEmpty
-        let includeYearInOverview = dataset.years.count > 1 && !hasGroupedYearHeaders
-        let titleFont = FontSupport.system(size: isOverview ? 12.5 : 17, weight: .semibold)
-        let metaFont = FontSupport.monospacedDigit(size: isOverview ? 10 : 11.5, weight: .medium)
-        let weekdayFont = FontSupport.system(size: isOverview ? 8.5 : 10, weight: .medium)
-        let dayNumFont = FontSupport.monospacedDigit(size: isOverview ? 9 : 10.5, weight: .semibold)
+        let titleFont = FontSupport.system(size: 17, weight: .semibold)
+        let metaFont = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        let weekdayFont = FontSupport.system(size: 10, weight: .medium)
+        let dayNumFont = FontSupport.monospacedDigit(size: 10.5, weight: .semibold)
         let dayDurFont = FontSupport.monospacedDigit(size: 10, weight: .bold)
-
-        // Grouped year section headers in multi-year Year Overview.
-        if hasGroupedYearHeaders {
-            let yearFont = FontSupport.monospacedDigit(size: 16, weight: .semibold)
-            let yearMetaFont = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
-            for yh in layoutModel.yearHeaderLayouts {
-                let yRect = yh.frame.offsetBy(dx: 0, dy: -scrollOffsetY)
-                guard yRect.maxY >= -20 && yRect.minY <= bounds.height + 20 else { continue }
-                let yearStr = String(yh.year) as NSString
-                let yearAttrs: [NSAttributedString.Key: Any] = [
-                    .font: yearFont,
-                    .foregroundColor: Theme.textPrimary
-                ]
-                let ySize = yearStr.size(withAttributes: yearAttrs)
-                yearStr.draw(at: NSPoint(x: yRect.minX, y: yRect.midY - ySize.height * 0.5 - 2), withAttributes: yearAttrs)
-
-                let summaryText = yh.totalMilliseconds > 0
-                    ? "\(FormatSupport.formatDuration(milliseconds: yh.totalMilliseconds)) · \(yh.activeDays)d"
-                    : "No listening"
-                let metaStr = summaryText as NSString
-                let metaAttrs: [NSAttributedString.Key: Any] = [
-                    .font: yearMetaFont,
-                    .foregroundColor: yh.totalMilliseconds > 0 ? Theme.textSecondary : Theme.textTertiary
-                ]
-                let mSize = metaStr.size(withAttributes: metaAttrs)
-                metaStr.draw(at: NSPoint(x: yRect.maxX - mSize.width, y: yRect.midY - mSize.height * 0.5 - 2), withAttributes: metaAttrs)
-
-                Theme.hairline.setFill()
-                NSRect(x: yRect.minX, y: yRect.maxY - 1, width: yRect.width, height: 1).fill()
-            }
-        }
 
         let weekdayAttrs: [NSAttributedString.Key: Any] = [
             .font: weekdayFont,
@@ -696,50 +603,31 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 let sectionRect = mLayout.frame.offsetBy(dx: 0, dy: -scrollOffsetY)
                 let hRect = mLayout.headerFrame.offsetBy(dx: 0, dy: -scrollOffsetY)
                 let subtitleText = (month.isInRange ? "No data" : "Outside span") as NSString
-                if isOverview {
-                    if hRect.maxY >= -20 && hRect.minY <= bounds.height + 20 {
-                        let titleText = month.overviewTitle(includeYear: includeYearInOverview) as NSString
-                        let titleAttrs: [NSAttributedString.Key: Any] = [
-                            .font: titleFont,
-                            .foregroundColor: isHoveredMonth ? Theme.raspberryDeep : Theme.textSecondary
-                        ]
-                        let tSize = titleText.size(withAttributes: titleAttrs)
-                        titleText.draw(at: NSPoint(x: hRect.minX, y: hRect.midY - tSize.height * 0.5), withAttributes: titleAttrs)
-                    }
-                    let subAttrs: [NSAttributedString.Key: Any] = [
-                        .font: FontSupport.system(size: 11, weight: .regular),
-                        .foregroundColor: Theme.textTertiary.withAlphaComponent(0.68)
+                if sectionRect.maxY >= -20 && sectionRect.minY <= bounds.height + 20 {
+                    let titleText = month.title as NSString
+                    let titleAttrs: [NSAttributedString.Key: Any] = [
+                        .font: titleFont,
+                        .foregroundColor: isHoveredMonth ? Theme.raspberryDeep : Theme.textSecondary
                     ]
-                    let sSize = subtitleText.size(withAttributes: subAttrs)
-                    let bodyMidY = hRect.maxY + (sectionRect.maxY - hRect.maxY) * 0.5
-                    subtitleText.draw(at: NSPoint(x: sectionRect.midX - sSize.width * 0.5, y: bodyMidY - sSize.height * 0.5), withAttributes: subAttrs)
-                } else {
-                    if sectionRect.maxY >= -20 && sectionRect.minY <= bounds.height + 20 {
-                        let titleText = month.title as NSString
-                        let titleAttrs: [NSAttributedString.Key: Any] = [
-                            .font: titleFont,
-                            .foregroundColor: isHoveredMonth ? Theme.raspberryDeep : Theme.textSecondary
-                        ]
-                        let tSize = titleText.size(withAttributes: titleAttrs)
-                        titleText.draw(at: NSPoint(x: hRect.minX, y: hRect.midY - tSize.height * 0.5 - 2), withAttributes: titleAttrs)
+                    let tSize = titleText.size(withAttributes: titleAttrs)
+                    titleText.draw(at: NSPoint(x: hRect.minX, y: hRect.midY - tSize.height * 0.5 - 2), withAttributes: titleAttrs)
 
-                        let subAttrs: [NSAttributedString.Key: Any] = [
-                            .font: FontSupport.system(size: 12, weight: .regular),
-                            .foregroundColor: Theme.textTertiary.withAlphaComponent(0.75)
-                        ]
-                        subtitleText.draw(at: NSPoint(x: hRect.minX, y: hRect.maxY - 4), withAttributes: subAttrs)
+                    let subAttrs: [NSAttributedString.Key: Any] = [
+                        .font: FontSupport.system(size: 12, weight: .regular),
+                        .foregroundColor: Theme.textTertiary.withAlphaComponent(0.75)
+                    ]
+                    subtitleText.draw(at: NSPoint(x: hRect.minX, y: hRect.maxY - 4), withAttributes: subAttrs)
 
-                        Theme.hairline.withAlphaComponent(0.55).setFill()
-                        NSRect(x: sectionRect.minX, y: sectionRect.maxY - 1, width: sectionRect.width, height: 1).fill()
-                    }
+                    Theme.hairline.withAlphaComponent(0.55).setFill()
+                    NSRect(x: sectionRect.minX, y: sectionRect.maxY - 1, width: sectionRect.width, height: 1).fill()
                 }
                 continue
             }
 
-            // Month header title + duration metadata (Year Overview card fills/borders render in Metal Pass 0).
+            // Month header title + duration metadata.
             let hRect = mLayout.headerFrame.offsetBy(dx: 0, dy: -scrollOffsetY)
             if hRect.maxY >= -20 && hRect.minY <= bounds.height + 20 {
-                let titleText = (isOverview ? month.overviewTitle(includeYear: includeYearInOverview) : month.title) as NSString
+                let titleText = month.title as NSString
                 let titleAttrs: [NSAttributedString.Key: Any] = [
                     .font: titleFont,
                     .foregroundColor: isHoveredMonth ? Theme.raspberryDeep : Theme.textPrimary
@@ -749,9 +637,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
 
                 let durText: String
                 if month.totalMilliseconds > 0 {
-                    durText = isOverview
-                        ? FormatSupport.formatDuration(milliseconds: month.totalMilliseconds)
-                        : "\(FormatSupport.formatDuration(milliseconds: month.totalMilliseconds)) · \(month.activeDays)d"
+                    durText = "\(FormatSupport.formatDuration(milliseconds: month.totalMilliseconds)) · \(month.activeDays)d"
                 } else if month.isInRange {
                     durText = month.gapDayCount >= dataset.quietStretchThresholdDays ? "Quiet stretch" : "No listening"
                 } else {
@@ -769,20 +655,16 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             // Weekday header row (Monday-first).
             let wRect = mLayout.weekdayFrame.offsetBy(dx: 0, dy: -scrollOffsetY)
             if wRect.maxY >= 0 && wRect.minY <= bounds.height {
-                let symbols = isOverview ? CalendarJournalDataset.mondayShortSymbols : CalendarJournalDataset.mondayWeekdaySymbols
-                for (col, sym) in symbols.enumerated() {
+                for (col, sym) in CalendarJournalDataset.mondayWeekdaySymbols.enumerated() {
                     let s = sym as NSString
                     let sz = s.size(withAttributes: weekdayAttrs)
                     let cellX = mLayout.gridFrame.minX + CGFloat(col) * (mLayout.cellSize.width + mLayout.cellGap)
-                    let tx = isOverview
-                        ? cellX + (mLayout.cellSize.width - sz.width) * 0.5
-                        : cellX + 9
-                    s.draw(at: NSPoint(x: tx, y: wRect.midY - sz.height * 0.5), withAttributes: weekdayAttrs)
+                    s.draw(at: NSPoint(x: cellX + 9, y: wRect.midY - sz.height * 0.5), withAttributes: weekdayAttrs)
                 }
             }
 
-            // Day numerals (and bold white durations inside journal cells).
-            let showDurationInCell = !isOverview && mLayout.cellSize.width >= 76 && mLayout.cellSize.height >= 40
+            // Day numerals and bold white durations inside journal cells.
+            let showDurationInCell = mLayout.cellSize.width >= 76 && mLayout.cellSize.height >= 40
             for (dIdx, day) in month.days.enumerated() where mLayout.dayRects.indices.contains(dIdx) {
                 let rect = mLayout.dayRects[dIdx].offsetBy(dx: 0, dy: -scrollOffsetY)
                 guard rect.maxY >= 0 && rect.minY <= bounds.height else { continue }
@@ -803,22 +685,15 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                     .font: dayNumFont,
                     .foregroundColor: numColor
                 ]
-                let nSize = numStr.size(withAttributes: numAttrs)
-                if isOverview {
-                    if rect.width >= 18 && rect.height >= 16 {
-                        numStr.draw(at: NSPoint(x: rect.midX - nSize.width * 0.5, y: rect.midY - nSize.height * 0.5), withAttributes: numAttrs)
-                    }
-                } else {
-                    numStr.draw(at: NSPoint(x: rect.minX + 9, y: rect.minY + 7), withAttributes: numAttrs)
-                    if showDurationInCell && day.milliseconds > 0 {
-                        let dur = FormatSupport.formatDuration(milliseconds: day.milliseconds) as NSString
-                        let durAttrs: [NSAttributedString.Key: Any] = [
-                            .font: dayDurFont,
-                            .foregroundColor: NSColor(white: 1.0, alpha: 0.96)
-                        ]
-                        let dSize = dur.size(withAttributes: durAttrs)
-                        dur.draw(at: NSPoint(x: rect.minX + 9, y: rect.maxY - dSize.height - 7), withAttributes: durAttrs)
-                    }
+                numStr.draw(at: NSPoint(x: rect.minX + 9, y: rect.minY + 7), withAttributes: numAttrs)
+                if showDurationInCell && day.milliseconds > 0 {
+                    let dur = FormatSupport.formatDuration(milliseconds: day.milliseconds) as NSString
+                    let durAttrs: [NSAttributedString.Key: Any] = [
+                        .font: dayDurFont,
+                        .foregroundColor: NSColor(white: 1.0, alpha: 0.96)
+                    ]
+                    let dSize = dur.size(withAttributes: durAttrs)
+                    dur.draw(at: NSPoint(x: rect.minX + 9, y: rect.maxY - dSize.height - 7), withAttributes: durAttrs)
                 }
             }
         }
@@ -860,8 +735,7 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
                 if hit.isPeakDay { detail += " · Peak" }
                 onHoverText?("\(hit.tooltip) · \(detail)")
             } else if let mIdx = newMonthIdx, dataset.months.indices.contains(mIdx) {
-                let m = dataset.months[mIdx]
-                onHoverText?(mode == .yearOverview ? "Open \(m.title)" : m.title)
+                onHoverText?(dataset.months[mIdx].title)
             } else {
                 onHoverText?(nil)
             }

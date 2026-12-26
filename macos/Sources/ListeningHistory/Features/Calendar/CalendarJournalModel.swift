@@ -1,25 +1,11 @@
 import AppKit
 import Foundation
 
-// MARK: - View Mode
-
-enum CalendarJournalMode: Int, CaseIterable, Sendable {
-    case journal = 0
-    case yearOverview = 1
-
-    var title: String {
-        switch self {
-        case .journal: return "Journal"
-        case .yearOverview: return "Year"
-        }
-    }
-}
-
 // MARK: - Log + Percentile Intensity Scale
 
 struct CalendarIntensityMetrics: Sendable, Equatable {
     let rawIntensity: Float     // ms / maxMs (0..1)
-    let logPercentile: Float    // calibrated blend of log1p(ms) and percentile rank (0..1)
+    let logPercentile: Float    // calibrated blend of magnitude and percentile rank (0..1)
     let isPeakDay: Bool
 }
 
@@ -48,7 +34,7 @@ struct CalendarIntensityScale: Sendable, Equatable {
         let maxMs = active[active.count - 1]
         let p95Index = min(active.count - 1, max(0, Int((Double(active.count - 1) * 0.95).rounded(.toNearestOrAwayFromZero))))
         let p95Ms = max(1, active[p95Index])
-        // Peak/marathon days: top ~5% (or >= 92% of p95 when sample is small) with at least 30 min so tiny fixtures still highlight authentically.
+        // Peak/marathon days: top ~5% (or >= 88% of max when sample is small) with at least 30 min so tiny fixtures still highlight authentically.
         let peakFloor: Int64 = active.count >= 20 ? p95Ms : max(1_800_000, Int64(Double(maxMs) * 0.88))
         let threshold = min(maxMs, peakFloor)
         return CalendarIntensityScale(
@@ -130,10 +116,6 @@ struct CalendarJournalMonth: Sendable, Equatable, Identifiable {
     var rowCount: Int { max(1, (firstMondayWeekday + days.count + 6) / 7) }
     var isInRange: Bool { days.contains(where: \.inRange) }
 
-    func overviewTitle(includeYear: Bool) -> String {
-        includeYear ? "\(shortTitle) \(year)" : shortTitle
-    }
-
     func day(matchingISO iso: String) -> CalendarJournalDay? {
         days.first { $0.iso == iso }
     }
@@ -165,7 +147,6 @@ struct CalendarJournalDataset: Sendable, Equatable {
     )
 
     static let mondayWeekdaySymbols = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    static let mondayShortSymbols = ["M", "T", "W", "T", "F", "S", "S"]
 
     static func daysInMonth(year: Int, month: Int) -> Int {
         let nextYear = month == 12 ? year + 1 : year
@@ -434,7 +415,7 @@ struct CalendarJournalDataset: Sendable, Equatable {
         return bestISO
     }
 
-    /// Computes total listening milliseconds per calendar year within `validRange`.
+    /// Computes total milliseconds per year inside `validRange` for selector bars and zero-usage filtering.
     static func yearTotals(
         from dailyTotals: [Int: Int64],
         years: [Int],
@@ -454,13 +435,6 @@ struct CalendarJournalDataset: Sendable, Equatable {
 
 // MARK: - Pure Virtualized Layout Calculator
 
-struct CalendarYearHeaderLayout: Sendable, Equatable {
-    let year: Int
-    let frame: CGRect
-    let totalMilliseconds: Int64
-    let activeDays: Int
-}
-
 struct CalendarMonthLayout: Sendable, Equatable {
     let monthIndex: Int
     let frame: CGRect         // full month section rect in document coordinates
@@ -476,31 +450,24 @@ struct CalendarMonthLayout: Sendable, Equatable {
 }
 
 struct CalendarJournalLayout: Sendable, Equatable {
-    let mode: CalendarJournalMode
     let contentWidth: CGFloat
     let contentHeight: CGFloat
     let columns: Int
     let rows: Int
     let monthLayouts: [CalendarMonthLayout]
-    let yearHeaderLayouts: [CalendarYearHeaderLayout]
     let stickyHeaderHeight: CGFloat
 
     static let empty = CalendarJournalLayout(
-        mode: .journal,
         contentWidth: 0,
         contentHeight: 0,
         columns: 1,
         rows: 0,
         monthLayouts: [],
-        yearHeaderLayouts: [],
         stickyHeaderHeight: 40
     )
 
-    static let overviewFourColumnBreakpoint: CGFloat = 820
-
     static func build(
         dataset: CalendarJournalDataset,
-        mode: CalendarJournalMode,
         width: CGFloat,
         horizontalPadding: CGFloat = 24,
         leadingInset: CGFloat = 0,
@@ -509,39 +476,6 @@ struct CalendarJournalLayout: Sendable, Equatable {
         bottomPadding: CGFloat = 32
     ) -> CalendarJournalLayout {
         guard width > 0, !dataset.months.isEmpty else { return .empty }
-        switch mode {
-        case .journal:
-            return buildJournal(
-                dataset: dataset,
-                width: width,
-                horizontalPadding: horizontalPadding,
-                leadingInset: leadingInset,
-                trailingInset: trailingInset,
-                topPadding: topPadding,
-                bottomPadding: bottomPadding
-            )
-        case .yearOverview:
-            return buildYearOverview(
-                dataset: dataset,
-                width: width,
-                horizontalPadding: horizontalPadding,
-                leadingInset: leadingInset,
-                trailingInset: trailingInset,
-                topPadding: topPadding,
-                bottomPadding: bottomPadding
-            )
-        }
-    }
-
-    private static func buildJournal(
-        dataset: CalendarJournalDataset,
-        width: CGFloat,
-        horizontalPadding: CGFloat,
-        leadingInset: CGFloat,
-        trailingInset: CGFloat,
-        topPadding: CGFloat,
-        bottomPadding: CGFloat
-    ) -> CalendarJournalLayout {
         let minLeft = max(horizontalPadding, leadingInset)
         let minRight = max(horizontalPadding, trailingInset)
         let symmetricMargin = max(minLeft, minRight)
@@ -636,180 +570,12 @@ struct CalendarJournalLayout: Sendable, Equatable {
 
         let totalHeight = max(cursorY - lastGap + bottomPadding, topPadding + bottomPadding)
         return CalendarJournalLayout(
-            mode: .journal,
             contentWidth: width,
             contentHeight: totalHeight,
             columns: 1,
             rows: dataset.months.count,
             monthLayouts: layouts,
-            yearHeaderLayouts: [],
             stickyHeaderHeight: headerH
-        )
-    }
-
-    private static func buildYearOverview(
-        dataset: CalendarJournalDataset,
-        width: CGFloat,
-        horizontalPadding: CGFloat,
-        leadingInset: CGFloat,
-        trailingInset: CGFloat,
-        topPadding: CGFloat,
-        bottomPadding: CGFloat
-    ) -> CalendarJournalLayout {
-        let minLeft = max(horizontalPadding, leadingInset)
-        let minRight = max(horizontalPadding, trailingInset)
-        let symmetricMargin = max(minLeft, minRight)
-        let useSymmetric = (width - symmetricMargin * 2) >= 620
-        let leftBound = useSymmetric ? symmetricMargin : minLeft
-        let rightBound = useSymmetric ? symmetricMargin : minRight
-        let usableW = max(240, width - leftBound - rightBound)
-        // Responsive 4×3 when wide, 3×4 when narrower.
-        let effectiveWidth = usableW + horizontalPadding * 2
-        let cols = effectiveWidth >= overviewFourColumnBreakpoint ? 4 : 3
-        let count = dataset.months.count
-        let colGap: CGFloat = 18
-        let rowGap: CGFloat = 20
-        let cardW = floor((usableW - colGap * CGFloat(cols - 1)) / CGFloat(cols))
-        let cardPadX: CGFloat = 12
-        let headerH: CGFloat = 24
-        let weekdayH: CGFloat = 15
-        let cellGap: CGFloat = 3.5
-        let gridW = max(70, cardW - cardPadX * 2)
-        let cellW = floor((gridW - cellGap * 6) / 7)
-        let cellH = min(28, max(16, cellW))
-        let actualGridW = cellW * 7 + cellGap * 6
-        let cornerR: CGFloat = 4.5
-        let cardBottomPad: CGFloat = 12
-        let fixedRows = 6 // uniform card height across all 12 months
-        let gridH = CGFloat(fixedRows) * cellH + CGFloat(fixedRows - 1) * cellGap
-        let cardH = 8 + headerH + 2 + weekdayH + 4 + gridH + cardBottomPad
-
-        let totalGridW = cardW * CGFloat(cols) + colGap * CGFloat(cols - 1)
-        let originX = leftBound + floor((usableW - totalGridW) * 0.5)
-        let groupByYear = dataset.years.count > 1
-        let yearHeaderH: CGFloat = 34
-        let yearHeaderGap: CGFloat = 10
-        let yearSectionGap: CGFloat = 28
-
-        var layouts: [CalendarMonthLayout] = []
-        layouts.reserveCapacity(count)
-        var yearHeaders: [CalendarYearHeaderLayout] = []
-
-        // Partition months into contiguous year groups preserving dataset order.
-        var groups: [(year: Int, indices: [Int])] = []
-        for (index, month) in dataset.months.enumerated() {
-            if let last = groups.last, last.year == month.year {
-                groups[groups.count - 1].indices.append(index)
-            } else {
-                groups.append((month.year, [index]))
-            }
-        }
-
-        var cursorY = topPadding
-        var totalRows = 0
-
-        for (groupIdx, group) in groups.enumerated() {
-            if groupIdx > 0 {
-                cursorY += yearSectionGap
-            }
-            if groupByYear {
-                var yearTotal: Int64 = 0
-                var yearActive = 0
-                for idx in group.indices {
-                    yearTotal = SafeMath.saturatingAdd(yearTotal, dataset.months[idx].totalMilliseconds)
-                    yearActive += dataset.months[idx].activeDays
-                }
-                yearHeaders.append(CalendarYearHeaderLayout(
-                    year: group.year,
-                    frame: CGRect(x: originX, y: cursorY, width: totalGridW, height: yearHeaderH),
-                    totalMilliseconds: yearTotal,
-                    activeDays: yearActive
-                ))
-                cursorY += yearHeaderH + yearHeaderGap
-            }
-
-            let groupRows = max(1, (group.indices.count + cols - 1) / cols)
-            // Place each year's overview cards Jan -> Dec left-to-right even when the journal stream is reverse-time,
-            // while keeping `layouts` parallel to `dataset.months`.
-            let orderedIndices = group.indices.sorted { dataset.months[$0].month < dataset.months[$1].month }
-            let visualPosByMonthIndex = Dictionary(uniqueKeysWithValues: orderedIndices.enumerated().map { ($1, $0) })
-            for monthIndex in group.indices {
-                let localIdx = visualPosByMonthIndex[monthIndex] ?? 0
-                let month = dataset.months[monthIndex]
-                let colIdx = localIdx % cols
-                let rowIdx = localIdx / cols
-                let cardX = originX + CGFloat(colIdx) * (cardW + colGap)
-                let cardY = cursorY + CGFloat(rowIdx) * (cardH + rowGap)
-                let gx = cardX + floor((cardW - actualGridW) * 0.5)
-                let headerFrame = CGRect(x: gx, y: cardY + 8, width: actualGridW, height: headerH)
-                let weekdayFrame = CGRect(x: gx, y: headerFrame.maxY + 2, width: actualGridW, height: weekdayH)
-                let gridY = weekdayFrame.maxY + 4
-                let gridFrame = CGRect(x: gx, y: gridY, width: actualGridW, height: gridH)
-                let sectionFrame = CGRect(x: cardX, y: cardY, width: cardW, height: cardH)
-                let isEmpty = month.totalMilliseconds <= 0
-
-                if isEmpty {
-                    layouts.append(CalendarMonthLayout(
-                        monthIndex: monthIndex,
-                        frame: sectionFrame,
-                        headerFrame: headerFrame,
-                        weekdayFrame: .zero,
-                        gridFrame: .zero,
-                        cellSize: .zero,
-                        cellGap: cellGap,
-                        cornerRadius: cornerR,
-                        dayRects: [],
-                        gapBandRects: [],
-                        isCollapsedEmpty: true
-                    ))
-                    continue
-                }
-
-                var dayRects: [CGRect] = []
-                dayRects.reserveCapacity(month.days.count)
-                for (dIdx, _) in month.days.enumerated() {
-                    let slot = month.firstMondayWeekday + dIdx
-                    let c = slot % 7
-                    let r = slot / 7
-                    let x = gx + CGFloat(c) * (cellW + cellGap)
-                    let y = gridY + CGFloat(r) * (cellH + cellGap)
-                    dayRects.append(CGRect(x: x, y: y, width: cellW, height: cellH))
-                }
-
-                let gapBands: [CGRect] = month.quietWeekRows.map { r in
-                    let y = gridY + CGFloat(r) * (cellH + cellGap) - 0.5
-                    return CGRect(x: gx - 1, y: y, width: actualGridW + 2, height: cellH + 1)
-                }
-
-                layouts.append(CalendarMonthLayout(
-                    monthIndex: monthIndex,
-                    frame: sectionFrame,
-                    headerFrame: headerFrame,
-                    weekdayFrame: weekdayFrame,
-                    gridFrame: gridFrame,
-                    cellSize: CGSize(width: cellW, height: cellH),
-                    cellGap: cellGap,
-                    cornerRadius: cornerR,
-                    dayRects: dayRects,
-                    gapBandRects: gapBands,
-                    isCollapsedEmpty: false
-                ))
-            }
-
-            cursorY += CGFloat(groupRows) * cardH + CGFloat(max(0, groupRows - 1)) * rowGap
-            totalRows += groupRows
-        }
-
-        let totalHeight = cursorY + bottomPadding
-        return CalendarJournalLayout(
-            mode: .yearOverview,
-            contentWidth: width,
-            contentHeight: totalHeight,
-            columns: cols,
-            rows: totalRows,
-            monthLayouts: layouts,
-            yearHeaderLayouts: yearHeaders,
-            stickyHeaderHeight: 0
         )
     }
 
@@ -834,7 +600,7 @@ struct CalendarJournalLayout: Sendable, Equatable {
 
     /// Resolves which month header is pinned at the top of the journal viewport.
     func stickyHeader(forScrollY scrollY: CGFloat) -> StickyHeaderState? {
-        guard mode == .journal, !monthLayouts.isEmpty, scrollY > 4 else { return nil }
+        guard !monthLayouts.isEmpty, scrollY > 4 else { return nil }
         var activeIdx: Int?
         for layout in monthLayouts {
             if layout.frame.minY <= scrollY + 2 {
@@ -885,10 +651,6 @@ struct CalendarJournalLayout: Sendable, Equatable {
         return bestIdx
     }
 
-    func yearHeaderFrame(forYear year: Int) -> CGRect? {
-        yearHeaderLayouts.first(where: { $0.year == year })?.frame
-    }
-
     func hitTestDay(at docPoint: CGPoint, in dataset: CalendarJournalDataset) -> (monthIndex: Int, dayIndex: Int, day: CalendarJournalDay)? {
         for layout in monthLayouts where layout.frame.insetBy(dx: -4, dy: -4).contains(docPoint) {
             guard dataset.months.indices.contains(layout.monthIndex) else { continue }
@@ -903,9 +665,6 @@ struct CalendarJournalLayout: Sendable, Equatable {
     func hitTestMonthHeader(at docPoint: CGPoint) -> Int? {
         for layout in monthLayouts {
             if layout.headerFrame.insetBy(dx: -2, dy: -2).contains(docPoint) {
-                return layout.monthIndex
-            }
-            if mode == .yearOverview && layout.frame.contains(docPoint) && !layout.gridFrame.contains(docPoint) {
                 return layout.monthIndex
             }
         }

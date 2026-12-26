@@ -324,11 +324,9 @@ enum Theme {
         NSColor(hex: 0x7F9DB0), NSColor(hex: 0xD9AE5C), NSColor(hex: 0x62B37F),
     ]
 
-    // Calendar journal & year-overview heat ramp (deeper burgundy for normal days, vivid coral for exceptional peaks; white ink throughout)
+    // Calendar journal heat ramp (deeper burgundy for normal days, vivid coral for exceptional peaks; white ink throughout)
     static let calendarEmptyCell = NSColor(hex: 0x1E1E23)
     static let calendarEmptyWeekendCell = NSColor(hex: 0x1A1A1F)
-    static let calendarOverviewCard = NSColor(hex: 0x1A1A1E)
-    static let calendarOverviewCardHover = NSColor(hex: 0x202026)
     static let calendarHeatRampStops: [(Float, NSColor)] = [
         (0.00, NSColor(hex: 0x2E141D)),
         (0.35, NSColor(hex: 0x4A1928)),
