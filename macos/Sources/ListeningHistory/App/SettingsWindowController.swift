@@ -272,7 +272,7 @@ private struct DataSettingsSection: View {
         } header: {
             Text("Snapshot")
         } footer: {
-            Text("Only the aggregate dashboard.json is loaded by this window.")
+            Text(SettingsWindowController.snapshotFooterText)
                 .foregroundStyle(.secondary)
         }
 
@@ -449,6 +449,8 @@ private struct SettingsPathRow: View {
 
 @MainActor
 final class SettingsWindowController: NSWindowController {
+    static let snapshotFooterText = "Loads the DuckDB snapshot and verified aggregate sibling files from this directory."
+
     let settings: AppSettings
     private(set) var store: DashboardStore
 

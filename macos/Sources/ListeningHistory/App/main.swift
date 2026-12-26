@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             recent: recentStore.load())
     }
     private var currentImportJob: ImportJob?
+    private var pendingDashboardURL: URL?
+
+    private static let zipExtractionUnavailableMessage = "This .zip archive was recognized, but direct .zip extraction isn't enabled yet. Extract the archive and select the folder containing Apple Music Activity."
 
     private struct ImportJob {
         let input: URL
@@ -175,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         currentImportRunner?.cancel()
         currentImportRunner = nil
         currentImportJob = nil
+        pendingDashboardURL = nil
         currentDataDir = snapshotURL.deletingLastPathComponent()
 
         onboardingWindow?.orderOut(nil)
@@ -230,9 +234,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 defer: false
             )
             window.title = title
+            NativeChrome.configureWindow(window)
+            window.minSize = NSSize(width: 860, height: 640)
             window.backgroundColor = Theme.canvas
             DarkAppearance.apply(to: window)
-            window.minSize = NSSize(width: 860, height: 640)
             window.isReleasedWhenClosed = false
             window.center()
             window.contentView = view
@@ -249,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         currentImportRunner?.cancel()
         currentImportRunner = nil
         currentImportJob = nil
+        pendingDashboardURL = nil
         importView = nil
 
         let view = WelcomeView()
@@ -257,6 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.onUseExistingLocal = { [weak self] in self?.openExistingLocalDashboard() }
         view.onOpenRecent = { [weak self] source in self?.openRecentSource(source) }
         view.onDropExportFolder = { [weak self] url in self?.handleImportFolder(url) }
+        view.onDropZipArchive = { [weak self] url in self?.handleImportZipArchive(url) }
         view.onDropSnapshot = { [weak self] url in self?.openSnapshotFromUser(url) }
         view.setFetchArtworkEnabled(AppSettings.shared.fetchMissingArtworkFromApple)
         view.onToggleFetchArtwork = { enabled in AppSettings.shared.fetchMissingArtworkFromApple = enabled }
@@ -290,6 +297,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     // MARK: - Import flow
 
     private func handleImportFolder(_ url: URL) {
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+           !isDirectory.boolValue,
+           url.pathExtension.lowercased() == "zip" {
+            handleImportZipArchive(url)
+            return
+        }
         guard ExportFolderInspector.looksLikeAppleMusicExport(url) else {
             showWelcome(error: ImportFailure.invalidExport(url.path).message)
             return
@@ -308,6 +322,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         startImport(input: url, dataDir: dataDir)
     }
 
+    private func handleImportZipArchive(_ url: URL) {
+        showWelcome(error: Self.zipExtractionUnavailableMessage)
+    }
+
+    private func returnToExistingDashboard() {
+        ArtworkFetchPolicy.setImportInProgress(false)
+        currentImportRunner?.cancel()
+        currentImportRunner = nil
+        currentImportJob = nil
+        pendingDashboardURL = nil
+        currentDataDir = windowController?.store.sourcePath.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
+        onboardingWindow?.orderOut(nil)
+        onboardingWindow?.close()
+        onboardingWindow = nil
+        importView = nil
+        windowController?.window?.makeKeyAndOrderFront(nil)
+    }
+
     private func importSetupFailed(_ message: String) {
         guard let window = windowController?.window else {
             showWelcome(error: message)
@@ -322,8 +354,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func startImport(input: URL, dataDir: URL) {
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: input.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+        guard FileManager.default.fileExists(atPath: input.path, isDirectory: &isDirectory) else {
             importSetupFailed(ImportFailure.missingExport(input.path).message)
+            return
+        }
+        if !isDirectory.boolValue {
+            importSetupFailed(input.pathExtension.lowercased() == "zip"
+                ? Self.zipExtractionUnavailableMessage
+                : ImportFailure.missingExport(input.path).message)
             return
         }
         guard ExportFolderInspector.looksLikeAppleMusicExport(input) else {
@@ -357,8 +395,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.onRetry = { [weak self] in self?.retryCurrentImport() }
         view.onChooseAnotherFolder = { [weak self] in self?.chooseExportFolder() }
         view.onBackToWelcome = { [weak self] in self?.showWelcome(error: nil) }
+        view.onReturnToDashboard = { [weak self] in self?.returnToExistingDashboard() }
         view.onOpenFolder = { [weak self] in self?.revealDataFolder(nil) }
-        view.onOpenDashboard = { [weak self] in self?.openDashboardIfPossible() }
+        view.onOpenDashboard = { [weak self] in
+            guard let self else { return }
+            if let url = self.pendingDashboardURL {
+                self.openDashboard(snapshotURL: url, afterImport: true)
+            } else {
+                self.openDashboardIfPossible()
+            }
+        }
+        view.setHasExistingDashboard(windowController != nil)
         view.setFetchArtworkEnabled(AppSettings.shared.fetchMissingArtworkFromApple)
         view.onToggleFetchArtwork = { enabled in AppSettings.shared.fetchMissingArtworkFromApple = enabled }
         importView = view
@@ -371,6 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         currentImportRunner = runner
         let job = ImportJob(input: input, dataDir: dataDir, skipDiscovery: options.skipDiscovery)
         currentImportJob = job
+        pendingDashboardURL = nil
         currentDataDir = dataDir
         view.apply(.running(stepIndex: 0, total: plan.count, stepTitle: plan.first?.title ?? "Preparing"))
 
@@ -430,24 +478,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             refreshRecentMenu()
             currentImportJob = nil
             currentDataDir = published
-            importView?.apply(.succeeded(dataDir: published.path))
-            openDashboard(snapshotURL: dashboardURL, afterImport: true)
-        case .failure(let failure):
-            if let controller = windowController {
-                currentDataDir = controller.store.sourcePath.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
-                currentImportJob = nil
-                onboardingWindow?.close()
-                onboardingWindow = nil
-                importView = nil
-                controller.window?.makeKeyAndOrderFront(nil)
-                if failure != .cancelled, let window = controller.window {
-                    let alert = NSAlert()
-                    alert.messageText = "Import failed. Your previous dashboard is still open."
-                    alert.informativeText = failure.message
-                    alert.beginSheetModal(for: window)
+            pendingDashboardURL = dashboardURL
+            importView?.onOpenDashboard = { [weak self] in
+                guard let self else { return }
+                if let url = self.pendingDashboardURL {
+                    self.openDashboard(snapshotURL: url, afterImport: true)
+                } else {
+                    self.openDashboardIfPossible()
                 }
-                return
             }
+            importView?.apply(.succeeded(dataDir: published.path))
+        case .failure(let failure):
+            importView?.setHasExistingDashboard(windowController != nil)
             if failure == .cancelled {
                 importView?.apply(.cancelled)
             } else {
@@ -469,11 +511,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 recent: recentStore.load(), fallback: fallback)
         }
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.folder, .zip]
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
-        panel.title = "Import Apple Music Export Folder"
-        panel.message = "Choose the extracted Apple Music export folder containing Apple Music Activity."
+        panel.title = "Import Apple Music Export"
+        panel.message = "Choose the extracted Apple Music export folder or a .zip archive containing Apple Music Activity."
         panel.prompt = reimport == nil ? "Import" : "Reimport"
         let selection = panel.runModal() == .OK ? panel.url : nil
         if let reimport {
@@ -726,7 +769,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             settingsWindowController = nil
             SessionStateStore.shared.clear()
         }
-        settingsWindowController?.selectSection(.data)
         settingsWindowController?.refresh(store: store, controls: dataControls, opened: openDashboardIdentity)
         if let window = settingsWindowController?.window, window.isMiniaturized {
             window.deminiaturize(nil)

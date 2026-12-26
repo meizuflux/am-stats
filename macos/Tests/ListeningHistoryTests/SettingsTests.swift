@@ -215,14 +215,17 @@ final class SettingsTests: XCTestCase {
 
         let snapshot = dir.appendingPathComponent("dashboard.json")
         try FileManager.default.copyItem(at: fixtureURL, to: snapshot)
+        try Data().write(to: dir.appendingPathComponent("listening.duckdb"))
         try "{}".write(to: dir.appendingPathComponent("days.json"), atomically: true, encoding: .utf8)
         try "{}".write(to: dir.appendingPathComponent("eras.json"), atomically: true, encoding: .utf8)
+        try "{}".write(to: dir.appendingPathComponent("topography.json"), atomically: true, encoding: .utf8)
 
         XCTAssertEqual(SettingsDataInspector.dataDirectoryURL(for: snapshot.path)?.path, dir.standardizedFileURL.path)
         XCTAssertTrue(SettingsDataInspector.snapshotExists(for: snapshot.path))
 
         let statuses = SettingsDataInspector.siblingStatuses(for: snapshot.path)
         XCTAssertEqual(SettingsDataInspector.siblingFileNames, [
+            "listening.duckdb",
             "days.json",
             "replay.json",
             "insights.json",
@@ -231,10 +234,16 @@ final class SettingsTests: XCTestCase {
             "song_behavior.json",
             "eras.json",
             "library_insights.json",
-            "discovery.json"
+            "discovery.json",
+            "topography.json"
         ])
         XCTAssertEqual(statuses.map(\.fileName), SettingsDataInspector.siblingFileNames)
-        XCTAssertEqual(statuses.filter(\.isAvailable).map(\.fileName), ["days.json", "eras.json"])
+        XCTAssertEqual(statuses.filter(\.isAvailable).map(\.fileName), [
+            "listening.duckdb",
+            "days.json",
+            "eras.json",
+            "topography.json"
+        ])
         XCTAssertEqual(statuses.filter { !$0.isAvailable }.map(\.fileName), [
             "replay.json",
             "insights.json",
@@ -247,6 +256,14 @@ final class SettingsTests: XCTestCase {
 
         XCTAssertTrue(SettingsDataInspector.siblingStatuses(for: nil).allSatisfy { !$0.isAvailable })
         XCTAssertFalse(SettingsDataInspector.snapshotExists(for: nil))
+    }
+
+    @MainActor
+    func testSnapshotFooterCopyMentionsDuckDBAndSiblings() {
+        let footer = SettingsWindowController.snapshotFooterText
+        XCTAssertTrue(footer.contains("DuckDB"))
+        XCTAssertTrue(footer.contains("verified aggregate sibling files"))
+        XCTAssertFalse(footer.contains("Only the aggregate dashboard.json"))
     }
 
     // MARK: - Settings window
