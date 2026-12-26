@@ -133,17 +133,20 @@ struct HomeDatabaseState: Equatable, Sendable {
     let current: ListeningSummary
     let prior: ListeningSummary?
     let matchedSongsDelta: HomeMatchedDelta?
+    let genres: HomeGenreBreakdown?
 
     init(
         request: HomeDatabaseRequest,
         current: ListeningSummary,
         prior: ListeningSummary?,
-        matchedSongsDelta: HomeMatchedDelta? = nil
+        matchedSongsDelta: HomeMatchedDelta? = nil,
+        genres: HomeGenreBreakdown? = nil
     ) {
         self.request = request
         self.current = current
         self.prior = prior
         self.matchedSongsDelta = matchedSongsDelta
+        self.genres = genres
     }
 
     var priorSuffix: String? { prior == nil ? nil : request.priorSuffix }
@@ -255,40 +258,76 @@ struct HomeDatabaseState: Equatable, Sendable {
 }
 
 enum HomeDatabaseLoader {
+    static func load(beside sourcePath: String, request: HomeDatabaseRequest) async -> HomeDatabaseState? {
+        guard !Task.isCancelled else { return nil }
+        let location = Task.detached(priority: .userInitiated) { () -> URL? in
+            guard !Task.isCancelled else { return nil }
+            return ListeningDatabaseLocation.url(beside: sourcePath)
+        }
+        let url = await withTaskCancellationHandler {
+            await location.value
+        } onCancel: {
+            location.cancel()
+        }
+        guard !Task.isCancelled, let url else { return nil }
+        return await load(url: url, request: request)
+    }
+
     static func load(url: URL, request: HomeDatabaseRequest) async -> HomeDatabaseState? {
-        guard let current = try? await ListeningDatabase.loadAsync(
-            at: url,
-            query: request.currentQuery
-        ) else { return nil }
-        var prior: ListeningSummary?
-        var matchedSongsDelta: HomeMatchedDelta?
-        if let query = request.priorQuery {
-            prior = try? await ListeningDatabase.loadAsync(at: url, query: query)
-            if let prior,
-               current.activityCoverage != .none, prior.activityCoverage != .none,
-               (current.activityCoverage == .partial || prior.activityCoverage == .partial) {
-                matchedSongsDelta = await loadMatchedSongsDelta(
-                    url: url,
-                    request: request,
-                    current: current,
-                    prior: prior
-                )
+        guard !Task.isCancelled else { return nil }
+        let task = Task.detached(priority: .userInitiated) { () -> HomeDatabaseState? in
+            do {
+                return try ListeningDatabase.withReadOnlySession(at: url) { session in
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    let current = try session.load(query: request.currentQuery)
+                    var prior: ListeningSummary?
+                    var matchedSongsDelta: HomeMatchedDelta?
+                    if let query = request.priorQuery,
+                       session.coverage.activityCoverage(for: query) != .none ||
+                       session.coverage.dailyTracksCoverage(for: query) != .none {
+                        guard !Task.isCancelled else { throw CancellationError() }
+                        prior = try session.load(query: query)
+                        if let prior,
+                           current.activityCoverage != .none, prior.activityCoverage != .none,
+                           (current.activityCoverage == .partial || prior.activityCoverage == .partial) {
+                            guard !Task.isCancelled else { throw CancellationError() }
+                            matchedSongsDelta = loadMatchedSongsDelta(
+                                session: session,
+                                request: request,
+                                current: current,
+                                prior: prior
+                            )
+                        }
+                    }
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    let genres = try? HomeDashboardReader.genres(
+                        session: session, request: request, current: current)
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    return HomeDatabaseState(
+                        request: request,
+                        current: current,
+                        prior: prior,
+                        matchedSongsDelta: matchedSongsDelta,
+                        genres: genres
+                    )
+                }
+            } catch {
+                return nil
             }
         }
-        return HomeDatabaseState(
-            request: request,
-            current: current,
-            prior: prior,
-            matchedSongsDelta: matchedSongsDelta
-        )
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     private static func loadMatchedSongsDelta(
-        url: URL,
+        session: ListeningDatabase.Session,
         request: HomeDatabaseRequest,
         current: ListeningSummary,
         prior: ListeningSummary
-    ) async -> HomeMatchedDelta? {
+    ) -> HomeMatchedDelta? {
         let count = min(current.dailyActivity.count, prior.dailyActivity.count)
         guard count > 0 else { return nil }
         var firstIdx: Int?
@@ -309,13 +348,14 @@ enum HomeDatabaseLoader {
         let curEnd = current.dailyActivity[lastIdx].date
         let priStart = prior.dailyActivity[firstIdx].date
         let priEnd = prior.dailyActivity[lastIdx].date
-        let curQuery = ListeningQuery(startDate: curStart, endDate: curEnd, artist: request.artist)
-        let priQuery = ListeningQuery(startDate: priStart, endDate: priEnd, artist: request.artist)
-        guard let counts = try? await Task.detached(priority: .userInitiated, operation: {
-            let curCount = try ListeningDatabase.distinctSongsCount(at: url, query: curQuery)
-            let priCount = try ListeningDatabase.distinctSongsCount(at: url, query: priQuery)
-            return (curCount, priCount)
-        }).value, counts.1 > 0 else {
+        guard let priorCount = try? matchedDistinctSongs(
+            session: session, request: request, summary: prior,
+            startDate: priStart, endDate: priEnd
+        ), priorCount > 0,
+              let currentCount = try? matchedDistinctSongs(
+            session: session, request: request, summary: current,
+            startDate: curStart, endDate: curEnd
+        ) else {
             return nil
         }
         let (suffix, label) = HomeDatabaseState.matchedLabels(
@@ -327,13 +367,32 @@ enum HomeDatabaseLoader {
         )
         guard let suffix, let label,
               let delta = HomeMetricsBuilder.makeDelta(
-                  current: Double(counts.0),
-                  prior: Double(counts.1),
+                  current: Double(currentCount),
+                  prior: Double(priorCount),
                   suffix: suffix
               ) else {
             return nil
         }
-        return HomeMatchedDelta(delta: delta, priorValue: Int64(counts.1), priorLabel: label)
+        return HomeMatchedDelta(delta: delta, priorValue: Int64(priorCount), priorLabel: label)
+    }
+
+    private static func matchedDistinctSongs(
+        session: ListeningDatabase.Session,
+        request: HomeDatabaseRequest,
+        summary: ListeningSummary,
+        startDate: String,
+        endDate: String
+    ) throws -> Int {
+        if summary.activityCoverage == .full,
+           summary.query.startDate == startDate,
+           summary.query.endDate == endDate,
+           summary.query.artist == request.artist,
+           let distinct = summary.distinctSongs {
+            return distinct
+        }
+        return try session.distinctSongsCount(
+            query: ListeningQuery(startDate: startDate, endDate: endDate, artist: request.artist)
+        )
     }
 }
 
@@ -342,9 +401,12 @@ final class HomeDatabaseCoordinator {
     private(set) var request: HomeDatabaseRequest?
     private(set) var state: HomeDatabaseState?
     private var task: Task<Void, Never>?
-    private var cache: [HomeDatabaseRequest: HomeDatabaseState] = [:]
-    private var failed: Set<HomeDatabaseRequest> = []
+    private var cache: [HomeDatabaseRequest: (state: HomeDatabaseState, fingerprint: SnapshotSourceFingerprint?)] = [:]
+    private var loadToken: UInt64 = 0
+    private var failedAttempts = 0
+    private var failedFingerprint: SnapshotSourceFingerprint?
     private let maxCacheEntries = 16
+    private let maxLoadAttempts = 3
 
     /// Resolves the current Home scope. Returns a cached state synchronously;
     /// otherwise starts one detached read-only query pair and reports later.
@@ -356,7 +418,6 @@ final class HomeDatabaseCoordinator {
         onChange: @escaping @MainActor (HomeDatabaseState?) -> Void
     ) -> HomeDatabaseState? {
         guard let sourcePath,
-              let url = ListeningDatabaseLocation.url(beside: sourcePath),
               let next = HomeDatabaseRequest.make(
                   store: store,
                   snapshot: snapshot,
@@ -367,46 +428,71 @@ final class HomeDatabaseCoordinator {
             return nil
         }
         if next == request {
-            return state
-        }
-        task?.cancel()
-        task = nil
-        request = next
-        if let cached = cache[next] {
-            state = cached
-            return cached
-        }
-        state = nil
-        if failed.contains(next) { return nil }
-        task = Task { [weak self] in
-            let loaded = await HomeDatabaseLoader.load(url: url, request: next)
-            guard !Task.isCancelled, let self, self.request == next else { return }
-            self.task = nil
-            if let loaded {
-                if self.cache.count >= self.maxCacheEntries {
-                    self.cache.removeAll(keepingCapacity: true)
-                }
-                self.cache[next] = loaded
-                self.state = loaded
-                onChange(loaded)
-            } else {
-                self.failed.insert(next)
-                self.state = nil
-                onChange(nil)
+            guard task == nil else { return nil }
+            let fingerprint = SnapshotGeneration.sourceFingerprint(beside: sourcePath)
+            if let entry = cache[next] {
+                if entry.fingerprint == fingerprint { state = entry.state; return entry.state }
+                cache.removeValue(forKey: next); state = nil; resetFailure()
             }
+            if failedFingerprint != fingerprint { resetFailure() }
+            guard failedAttempts < maxLoadAttempts else { return nil }
+            startLoad(next, sourcePath: sourcePath, fingerprint: fingerprint, onChange: onChange)
+            return nil
         }
+        stopTask()
+        let fingerprint = SnapshotGeneration.sourceFingerprint(beside: sourcePath)
+        request = next
+        resetFailure()
+        if let entry = cache[next], entry.fingerprint == fingerprint {
+            state = entry.state; return entry.state
+        }
+        cache.removeValue(forKey: next); state = nil
+        startLoad(next, sourcePath: sourcePath, fingerprint: fingerprint, onChange: onChange)
         return nil
     }
 
+    private func startLoad(
+        _ next: HomeDatabaseRequest, sourcePath: String,
+        fingerprint: SnapshotSourceFingerprint?, onChange: @escaping @MainActor (HomeDatabaseState?) -> Void
+    ) {
+        loadToken &+= 1
+        let token = loadToken; task?.cancel()
+        task = Task { [weak self] in
+            let loaded = await HomeDatabaseLoader.load(beside: sourcePath, request: next)
+            guard !Task.isCancelled, let self,
+                  self.loadToken == token, self.request == next else { return }
+            self.task = nil
+            guard let loaded, SnapshotGeneration.sourceFingerprint(beside: sourcePath) == fingerprint else {
+                self.state = nil
+                if loaded != nil { self.resetFailure() } else {
+                    self.failedAttempts += 1; self.failedFingerprint = fingerprint
+                }
+                onChange(nil)
+                return
+            }
+            self.resetFailure()
+            if self.cache.count >= self.maxCacheEntries { self.cache.removeAll(keepingCapacity: true) }
+            self.cache[next] = (loaded, fingerprint)
+            self.state = loaded
+            onChange(loaded)
+        }
+    }
+
+    private func stopTask() { task?.cancel(); task = nil; loadToken &+= 1 }
+    private func resetFailure() { failedAttempts = 0; failedFingerprint = nil }
+
     func cancel() {
-        task?.cancel()
-        task = nil
+        stopTask()
         request = nil
         state = nil
+        resetFailure()
     }
 
     func invalidate() {
+        stopTask()
         cache.removeAll()
-        failed.removeAll()
+        resetFailure()
+        state = nil
+        SnapshotGeneration.invalidateValidationCache()
     }
 }

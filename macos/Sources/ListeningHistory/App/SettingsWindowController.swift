@@ -37,6 +37,10 @@ struct SettingsActions {
     var revealSnapshot: @MainActor () -> Void
     var copySnapshotPath: @MainActor () -> Void
     var copyDiagnostics: @MainActor () -> Void
+    var items: [SnapshotDataControls.Item] = []
+    var status = ""
+    var reveal: @MainActor (SnapshotDataControls.Item) -> Void = { _ in }
+    var remove: @MainActor (SnapshotDataControls.Item) -> Void = { _ in }
 }
 
 // MARK: - SwiftUI content
@@ -64,6 +68,9 @@ struct SettingsRootView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Color(white: 0.105))
+        .tint(Color(nsColor: .systemRed))
         .frame(minWidth: 560, idealWidth: 640, minHeight: 280, idealHeight: 444)
         .accessibilityElement(children: .contain)
     }
@@ -192,6 +199,31 @@ private struct DataSettingsSection: View {
         let statuses = SettingsDataInspector.siblingStatuses(for: snapshotPath)
 
         Section {
+            if !actions.status.isEmpty { Text(actions.status).foregroundStyle(.secondary) }
+            ForEach(actions.items) { item in
+                let title = item.date.formatted(date: .abbreviated, time: .standard)
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).fontWeight(.medium)
+                        Text("\(item.active ? "Active" : "Saved") · \(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file)) · \(item.id.uuidString.prefix(8))")
+                            .foregroundStyle(.secondary).font(.callout)
+                    }
+                    Spacer()
+                    Button("Reveal") { actions.reveal(item) }
+                        .accessibilityLabel("Reveal snapshot from \(title)")
+                    Divider().padding(.horizontal, 6)
+                    Button("Move to Trash…", role: .destructive) { actions.remove(item) }
+                        .disabled(!item.removable)
+                        .accessibilityLabel("Move snapshot from \(title) to Trash")
+                }.padding(.vertical, 4)
+            }
+        } header: {
+            Text("Managed snapshots")
+        } footer: {
+            Text("Only verified imports in the default data folder appear here. A legacy dashboard prevents removal of the active import.")
+        }
+
+        Section {
             SettingsPathRow(
                 title: "Snapshot file",
                 value: snapshotPath ?? "No snapshot path was supplied."
@@ -234,7 +266,7 @@ private struct DataSettingsSection: View {
         } header: {
             Text("Optional sibling files")
         } footer: {
-            Text("Presence only. Settings never reads or displays the contents of these files.")
+            Text("Availability only. Report contents are never displayed here.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -390,9 +422,69 @@ private struct SettingsPathRow: View {
 @MainActor
 final class SettingsWindowController: NSWindowController {
     let settings: AppSettings
-    let store: DashboardStore
+    private(set) var store: DashboardStore
 
     private var hostingView: NSHostingView<SettingsRootView>!
+    private var controls: SnapshotDataControls?
+    private var items: [SnapshotDataControls.Item] = []
+    private var status = ""
+    private var revision = UUID()
+    var canModify: () -> Bool = { false }
+    var didRemove: (SnapshotDataControls.Item) -> Void = { _ in }
+
+    func refresh(store: DashboardStore, repository: URL?) {
+        self.store = store
+        controls = repository.map { SnapshotDataControls(repository: $0) }
+        reload()
+    }
+
+    private func reload() {
+        revision = UUID()
+        let token = revision
+        items = []
+        status = "Checking imports…"
+        hostingView.rootView = makeRootView()
+        guard let controls else {
+            status = "Managed data folder unavailable."
+            hostingView.rootView = makeRootView()
+            return
+        }
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) { try? controls.list() }.value
+            guard let self, revision == token else { return }
+            items = result ?? []
+            status = result == nil ? "Managed data folder unavailable." : items.isEmpty ? "No verified imports." : ""
+            hostingView.rootView = makeRootView()
+        }
+    }
+
+    private func confirm(_ item: SnapshotDataControls.Item) {
+        guard let window, let controls, canModify() else { return unavailable() }
+        let alert = NSAlert()
+        alert.messageText = "Move snapshot from \(item.date.formatted(date: .abbreviated, time: .standard)) to Trash?"
+        let effect = item.active ? "The active dashboard will close and Welcome will open." :
+            "This saved snapshot will be removed. If open, its dashboard will close."
+        alert.informativeText = "\(item.id.uuidString)\n\(effect) Your original export and other snapshots will stay untouched."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertSecondButtonReturn, let self else { return }
+            guard canModify(), items.contains(item) else { return unavailable() }
+            do {
+                try controls.moveToTrash(item)
+                reload()
+                didRemove(item)
+            } catch SnapshotDataControls.Failure.rollback {
+                unavailable("Could not restore the active pointer. Reopen a verified import before continuing.")
+            } catch { unavailable() }
+        }
+    }
+
+    private func unavailable(_ message: String = "Data changed, is busy, or cannot be moved safely. Reopen Settings to refresh.") {
+        items = []
+        status = message
+        hostingView.rootView = makeRootView()
+    }
     private let shellView = NSView()
     let tabBar = SettingsTabBarView()
     private let contentContainer = NSView()
@@ -473,7 +565,16 @@ final class SettingsWindowController: NSWindowController {
             actions: SettingsActions(
                 revealSnapshot: { [weak self] in self?.revealSnapshotInFinder() },
                 copySnapshotPath: { [weak self] in self?.copySnapshotPath() },
-                copyDiagnostics: { [weak self] in self?.copyDiagnostics() }
+                copyDiagnostics: { [weak self] in self?.copyDiagnostics() },
+                items: items, status: status,
+                reveal: { [weak self] item in
+                    guard let url = try? self?.controls?.verifiedURL(item) else {
+                        self?.unavailable()
+                        return
+                    }
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                },
+                remove: { [weak self] in self?.confirm($0) }
             )
         )
     }

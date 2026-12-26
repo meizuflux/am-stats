@@ -1,0 +1,199 @@
+import Darwin
+import Foundation
+
+struct SnapshotDataControls: Sendable {
+    enum Failure: Error { case unsafe, busy, rollback }
+    struct Item: Identifiable, Equatable, Sendable {
+        let id: UUID
+        let date: Date
+        let bytes: Int64
+        let active: Bool
+        let removable: Bool
+        fileprivate let stamps: [String: [Int64]]
+    }
+
+    // Record the opened file while aliases are still resolvable. An import's
+    // current pointer is independent of which dashboard the user opened.
+    struct OpenDashboard {
+        private let device: Int64
+        private let inode: Int64
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { return nil }
+            device = Int64(info.st_dev)
+            inode = Int64(bitPattern: info.st_ino)
+        }
+
+        func belongs(to item: Item) -> Bool {
+            guard let file = item.stamps["file/dashboard.json"] else { return false }
+            return file[1] == inode && file[2] == device
+        }
+    }
+    private struct Pointer: Codable { let id: UUID }
+    private struct Header: Decodable {
+        struct Report: Decodable {}
+        let id: UUID
+        let version: Int
+        let generatedAt: Date
+        let source: Data
+        let reports: [String: Report]
+        let database: Report?
+    }
+    private let root: URL
+    private var snapshots: URL { root.appendingPathComponent("snapshots", isDirectory: true) }
+    private var pointer: URL { root.appendingPathComponent("current.json") }
+    private var fm: FileManager { .default }
+
+    init(repository: URL) {
+        root = repository.appendingPathComponent("analysis/local", isDirectory: true)
+    }
+
+    static func exclusive<T>(_ directory: URL, perform: () throws -> T) throws -> T {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure.unsafe }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Failure.busy }
+        return try perform()
+    }
+
+    static func importing<T>(_ directory: URL, perform: (URL) throws -> T) throws -> T {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: directory.path) {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let destination = directory.resolvingSymlinksInPath().standardizedFileURL
+        do { return try exclusive(destination) { try perform(destination) } }
+        catch is Failure { throw ImportFailure.validationFailed("Data folder unavailable or busy.") }
+    }
+
+    // Resolve reads before acquiring a writer lock. Keep the explicit snapshot
+    // and cache precedence of SnapshotPreparer, including forced generation.
+    static func headless(
+        options: LaunchOptions, force: Bool, repository: URL?, cwd: URL,
+        run: (URL, URL) throws -> URL
+    ) throws -> URL {
+        let forced = force || options.generate || options.importOnly
+        if let path = options.snapshotPath, options.inputPath == nil || options.noGenerate || !forced {
+            return SnapshotPreparer.resolveSnapshotPath(path, repoRoot: repository, cwd: cwd)
+        }
+        let root = try SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repository, cwd: cwd)
+        let raw = options.inputPath ?? (options.generate || options.importOnly ? "temp" : nil)
+        guard let raw else { return try SnapshotGeneration.current(in: root) }
+        let input = SnapshotPreparer.resolveInputPath(raw, repoRoot: repository, cwd: cwd)
+        if options.noGenerate { return try SnapshotGeneration.current(in: root, matching: input) }
+        if !forced, let current = try? SnapshotGeneration.current(in: root, matching: input),
+           SnapshotValidator.isValid(current) { return current }
+        guard repository != nil else {
+            throw ImportFailure.invalidConfiguration("Could not locate the am-stats repository. Set AM_STATS_ROOT.")
+        }
+        guard ExportFolderInspector.looksLikeAppleMusicExport(input) else {
+            throw ImportFailure.invalidExport(input.path)
+        }
+        return try run(input, root)
+    }
+
+    private func stamp(_ url: URL, directory: Bool = false) throws -> [Int64] {
+        var s = stat()
+        guard lstat(url.path, &s) == 0, s.st_uid == geteuid(),
+              (s.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG),
+              directory || s.st_nlink == 1, s.st_mode & 0o022 == 0 else { throw Failure.unsafe }
+        return [Int64(s.st_size), Int64(bitPattern: s.st_ino), Int64(s.st_dev),
+                Int64(s.st_ctimespec.tv_sec), Int64(s.st_ctimespec.tv_nsec)]
+    }
+
+    private typealias Context = (UUID?, [String: [Int64]], Bool)
+    private func context() throws -> Context {
+        guard root.isFileURL, root.path == root.resolvingSymlinksInPath().standardizedFileURL.path,
+              root.pathComponents.count > 4 else { throw Failure.unsafe }
+        let base = try stamp(root, directory: true)
+        let children = try stamp(snapshots, directory: true)
+        guard base[2] == children[2] else { throw Failure.unsafe }
+        var stamps = ["root": base, "snapshots": children]
+        let names = try fm.contentsOfDirectory(atPath: root.path)
+        let legacy = names.contains { $0.lowercased() == "dashboard.json" }
+        guard names.contains("current.json") else {
+            guard !names.contains(where: { $0.lowercased() == "current.json" }) else { throw Failure.unsafe }
+            return (nil, stamps, legacy)
+        }
+        let file = try stamp(pointer)
+        guard file[0] < 256 else { throw Failure.unsafe }
+        stamps["pointer"] = file
+        let data = try Data(contentsOf: pointer)
+        let value = try JSONDecoder().decode(Pointer.self, from: data)
+        guard try JSONEncoder().encode(value) == data else { throw Failure.unsafe }
+        return (value.id, stamps, legacy)
+    }
+
+    private func directory(_ id: UUID) -> URL {
+        snapshots.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    private func inspect(_ id: UUID, state: Context) throws -> Item {
+        let folder = directory(id)
+        var stamps = state.1
+        let identity = try stamp(folder, directory: true)
+        guard identity[2] == stamps["root"]?[2] else { throw Failure.unsafe }
+        stamps["folder"] = identity
+        let names = try fm.contentsOfDirectory(atPath: folder.path)
+        guard names.contains("manifest.json"), names.count <= 13 else { throw Failure.unsafe }
+        var bytes: Int64 = 0
+        for name in names {
+            let file = try stamp(folder.appendingPathComponent(name))
+            stamps["file/" + name] = file
+            bytes += file[0]
+        }
+        guard let size = stamps["file/manifest.json"]?.first, size < 65536 else { throw Failure.unsafe }
+        let manifest = try JSONDecoder().decode(Header.self, from: Data(contentsOf: folder.appendingPathComponent("manifest.json")))
+        var expected = Set(manifest.reports.keys.map { $0 + ".json" })
+        expected.insert("manifest.json")
+        if manifest.database != nil { expected.insert("listening.duckdb") }
+        guard manifest.version == 2, manifest.source.count == 32, manifest.id == id,
+              expected == Set(names) else { throw Failure.unsafe }
+        _ = try SnapshotGeneration.checkedDashboard(in: folder, matching: nil)
+        let active = state.0 == id
+        return Item(id: id, date: manifest.generatedAt, bytes: bytes, active: active,
+                    removable: !active || !state.2, stamps: stamps)
+    }
+
+    func list() throws -> [Item] {
+        let state = try context()
+        return try fm.contentsOfDirectory(atPath: snapshots.path).compactMap { name -> Item? in
+            guard let id = UUID(uuidString: name), id.uuidString == name else { return nil }
+            return try? inspect(id, state: state)
+        }.sorted { $0.date > $1.date }
+    }
+
+    func verifiedURL(_ item: Item) throws -> URL {
+        guard try inspect(item.id, state: context()) == item else { throw Failure.unsafe }
+        return directory(item.id)
+    }
+
+    func moveToTrash(_ item: Item, trash: (URL) throws -> Void = {
+        try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+    }) throws {
+        guard item.removable else { throw Failure.unsafe }
+        try Self.exclusive(root) {
+            let target = try verifiedURL(item)
+            // A sibling backup keeps the generation unchanged for Finder Put Back.
+            // Exclusive rename never overwrites a newly published pointer.
+            let saved = root.appendingPathComponent(".current-\(UUID().uuidString).json")
+            if item.active {
+                guard renamex_np(pointer.path, saved.path, UInt32(RENAME_EXCL)) == 0 else {
+                    throw Failure.unsafe
+                }
+            }
+            do { try trash(target) }
+            catch {
+                if item.active, renamex_np(saved.path, pointer.path, UInt32(RENAME_EXCL)) != 0 {
+                    // Leave the recovery file in place and the generation valid.
+                    throw Failure.rollback
+                }
+                throw error
+            }
+            // Only discard the detached pointer metadata, never snapshot data.
+            if item.active { _ = unlink(saved.path) }
+            SnapshotGeneration.invalidateValidationCache()
+        }
+    }
+}

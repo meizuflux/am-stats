@@ -471,6 +471,70 @@ class DuckDBSnapshotTests(unittest.TestCase):
         finally:
             con.close()
 
+    def test_daily_tracks_stream_bounded_chunks_and_roll_back(self) -> None:
+        statements: list[str] = []
+        real_connect = duckdb.connect
+
+        class RecordingConnection:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, query, *args, **kwargs):
+                statements.append(query)
+                return self._inner.execute(query, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def connect(*args, **kwargs):
+            return RecordingConnection(real_connect(*args, **kwargs))
+
+        def record(index: int) -> dict[str, object]:
+            return {
+                "local_date": "2024-02-01", "artist_key": f"a{index}",
+                "artist_name": f"A{index}", "song_key": f"s{index}",
+                "song_title": f"S{index}", "plays": index, "skips": 0,
+            }
+
+        available = {"available": True, "through": "2024-02-01"}
+        coverage = {"available": True, "startDate": "2024-02-01", "through": "2024-02-01"}
+        with mock.patch.object(duckdb_snapshot.duckdb, "connect", connect), mock.patch.object(
+            duckdb_snapshot, "INSERT_CHUNK_SIZE", 2
+        ):
+            destination = self.root / "stream" / "listening.duckdb"
+            builder = duckdb_snapshot.SnapshotDatabase(destination)
+            builder.add_daily_tracks((record(i) for i in range(5)), available, coverage)
+            inserts = [q for q in statements if q.startswith("INSERT INTO daily_song_plays VALUES ")]
+            self.assertEqual([q.count("),(") + 1 for q in inserts], [2, 2, 1])
+            self.assertEqual(sum(q == "COMMIT" for q in statements), 1)
+            builder.close()
+            builder.publish()
+
+            statements.clear()
+            aborted = self.root / "rollback" / "listening.duckdb"
+            builder = duckdb_snapshot.SnapshotDatabase(aborted)
+
+            def failing_records():
+                for index in range(3):
+                    yield record(index)
+                raise RuntimeError("invalid daily record")
+
+            with self.assertRaises(RuntimeError):
+                builder.add_daily_tracks(failing_records(), available, coverage)
+            self.assertIn("ROLLBACK", statements)
+            builder.add_daily_tracks([record(9)], available, coverage)
+            builder.close()
+            builder.publish()
+
+        con = real_connect(str(aborted), read_only=True)
+        try:
+            self.assertEqual(
+                con.execute("SELECT artist_key FROM daily_song_plays").fetchall(),
+                [("a9",)],
+            )
+        finally:
+            con.close()
+
     def test_database_closes_before_atomic_publication_and_aborts_cleanly(self) -> None:
         destination = self.root / "db" / "listening.duckdb"
         builder = duckdb_snapshot.SnapshotDatabase(destination)

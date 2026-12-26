@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let options: LaunchOptions
     private let recentStore = RecentSourcesStore()
     private var windowController: DashboardWindowController?
+    private var openDashboardIdentity: SnapshotDataControls.OpenDashboard?
     private var settingsWindowController: SettingsWindowController?
     private var onboardingWindow: NSWindow?
     private var welcomeView: WelcomeView?
@@ -172,6 +173,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.showSettings(nil)
         }
         windowController = controller
+        openDashboardIdentity = SnapshotDataControls.OpenDashboard(snapshotURL)
+        settingsWindowController?.refresh(store: store, repository: repoRoot)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         if afterImport {
@@ -358,14 +361,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result: Result<URL, ImportFailure>
             do {
-                let dashboard = try service.runPipeline(
-                    input: input,
-                    dataDir: dataDir,
-                    skipDiscovery: skipDiscovery,
-                    runner: runner,
-                    onProgress: onProgress,
-                    onOutput: onOutput
-                )
+                let dashboard = try SnapshotDataControls.importing(dataDir) { destination in
+                    try service.runPipeline(
+                        input: input, dataDir: destination, skipDiscovery: skipDiscovery,
+                        runner: runner, onProgress: onProgress, onOutput: onOutput
+                    )
+                }
                 result = .success(dashboard)
             } catch let failure as ImportFailure {
                 result = .failure(failure)
@@ -646,6 +647,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(store: store, settings: .shared)
         }
+        settingsWindowController?.canModify = { [weak self] in
+            guard let self else { return false }
+            return currentImportRunner == nil && currentImportJob == nil
+        }
+        settingsWindowController?.didRemove = { [weak self] item in
+            guard let self else { return }
+            refreshRecentMenu()
+            guard openDashboardIdentity?.belongs(to: item) == true else { return }
+            openDashboardIdentity = nil
+            currentDataDir = nil
+            showWelcome(error: nil)
+            windowController?.close()
+            windowController = nil
+            settingsWindowController?.close()
+            settingsWindowController = nil
+            SessionStateStore.shared.clear()
+        }
+        settingsWindowController?.refresh(store: store, repository: repoRoot)
         if let window = settingsWindowController?.window, window.isMiniaturized {
             window.deminiaturize(nil)
         }
@@ -680,12 +699,22 @@ private func runImportPipelineHeadless(options: LaunchOptions, force: Bool, toSt
     let output: @Sendable (String) -> Void = { line in
         if toStdout { writeStdoutLine(line) } else { writeStderrLine(line) }
     }
-    return try SnapshotPreparer.resolveSnapshotPath(
-        options: options,
-        forcePipeline: force,
-        onProgress: progress,
-        onOutput: output
-    )
+    let repository = RepoRootResolver.resolve()
+    let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    return try SnapshotDataControls.headless(
+        options: options, force: force, repository: repository, cwd: cwd
+    ) { input, root in
+        let service = try ImportService.resolve(
+            repoRoot: repository, environment: ProcessInfo.processInfo.environment,
+            cwd: cwd, executablePath: Bundle.main.executableURL?.path
+        )
+        return try SnapshotDataControls.importing(root) { destination in
+            try service.runPipeline(
+                input: input, dataDir: destination, skipDiscovery: options.skipDiscovery,
+                runner: ProcessImportRunner(), onProgress: progress, onOutput: output
+            )
+        }
+    }
 }
 
 let options = LaunchOptions(args: CommandLine.arguments)

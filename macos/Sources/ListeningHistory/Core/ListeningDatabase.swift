@@ -242,7 +242,18 @@ enum ListeningDatabaseLocation {
 enum ListeningDatabase {
     static let schemaVersion = 1
 
-    static func load(at url: URL, query: ListeningQuery) throws -> ListeningSummary {
+    /// Canonical artist key matching exporter `normalize_text` (NFC/case folding
+    /// plus whitespace collapse); punctuation, diacritics, width preserved.
+    static func canonicalArtistKey(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let folded = raw.unicodeScalars.allSatisfy(\.isASCII)
+            ? raw.lowercased()
+            : raw.precomposedStringWithCanonicalMapping
+                .folding(options: [.caseInsensitive], locale: nil)
+        return folded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    fileprivate static func validateRange(_ query: ListeningQuery) throws {
         guard let start = CivilDate.parseISO(query.startDate),
               let end = CivilDate.parseISO(query.endDate),
               CivilDate.isSupported(start),
@@ -251,11 +262,67 @@ enum ListeningDatabase {
               end.dayNumber - start.dayNumber < CivilDate.maximumSupportedSpanDays else {
             throw ListeningDatabaseError.invalidRange
         }
+    }
+
+    /// Read-only handle scoped to one coordinated load over a single connection.
+    struct Session: Sendable {
+        fileprivate let connection: Connection
+        fileprivate let metadata: [String: String]
+        let coverage: ListeningDatabaseCoverage
+
+        /// Keep the whole window for the denominator of each filtered genre.
+        func dashboardRows(startDate: String, endDate: String) throws -> [DashboardRow]? {
+            let range = ListeningQuery(startDate: startDate, endDate: endDate)
+            try ListeningDatabase.validateRange(range)
+            guard metadata["activity_genre_version"] == "1" else { return nil }
+            do {
+                let result = try ListeningDatabase.statement(connection, """
+                    SELECT local_date, artist_name, genre, CAST(SUM(duration_ms) AS BIGINT),
+                           MIN(duration_ms)
+                    FROM activity_duration
+                    WHERE local_date BETWEEN ? AND ?
+                    GROUP BY local_date, artist_name, genre
+                    ORDER BY local_date, artist_name, genre
+                    """, [startDate, endDate])
+                return try HomeDashboardReader.decode(result, range: range, coverage: coverage)
+            } catch {
+                throw ListeningDatabaseError.invalidDatabase
+            }
+        }
+
+        func load(query: ListeningQuery) throws -> ListeningSummary {
+            try ListeningDatabase.validateRange(query)
+            do {
+                return try ListeningDatabase.summarize(
+                    connection: connection, query: query, metadata: metadata, coverage: coverage)
+            } catch let error as ListeningDatabaseError {
+                throw error
+            } catch {
+                throw ListeningDatabaseError.invalidDatabase
+            }
+        }
+
+        func distinctSongsCount(query: ListeningQuery) throws -> Int {
+            try ListeningDatabase.validateRange(query)
+            do {
+                return try ListeningDatabase.distinctSongsCount(connection: connection, query: query)
+            } catch let error as ListeningDatabaseError {
+                throw error
+            } catch {
+                throw ListeningDatabaseError.invalidDatabase
+            }
+        }
+    }
+
+    /// Opens the snapshot read-only once and releases the handle when `body`
+    /// returns or throws, including on failure.
+    static func withReadOnlySession<T>(at url: URL, _ body: (Session) throws -> T) throws -> T {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
               !isDirectory.boolValue else {
             throw ListeningDatabaseError.missingDatabase
         }
+        let session: Session
         do {
             let configuration = Database.Configuration()
             try configuration.setValue("READ_ONLY", forKey: "access_mode")
@@ -269,24 +336,34 @@ enum ListeningDatabase {
             guard version == schemaVersion else {
                 throw ListeningDatabaseError.unsupportedSchema(version)
             }
-            let coverage = ListeningDatabaseCoverage(
-                activityStartDate: validatedDate(metadata["activity_start_date"]),
-                activityEndDate: validatedDate(metadata["activity_end_date"]),
-                dailyTracksAvailable: metadata["daily_tracks_available"] == "1",
-                dailyTracksStartDate: validatedDate(metadata["daily_tracks_start_date"]),
-                dailyTracksThroughDate: validatedDate(metadata["daily_tracks_through_date"])
-            )
-            return try summarize(
+            session = Session(
                 connection: connection,
-                query: query,
                 metadata: metadata,
-                coverage: coverage
-            )
+                coverage: ListeningDatabaseCoverage(
+                    activityStartDate: validatedDate(metadata["activity_start_date"]),
+                    activityEndDate: validatedDate(metadata["activity_end_date"]),
+                    dailyTracksAvailable: metadata["daily_tracks_available"] == "1",
+                    dailyTracksStartDate: validatedDate(metadata["daily_tracks_start_date"]),
+                    dailyTracksThroughDate: validatedDate(metadata["daily_tracks_through_date"])))
         } catch let error as ListeningDatabaseError {
             throw error
         } catch {
             throw ListeningDatabaseError.invalidDatabase
         }
+        return try body(session)
+    }
+
+    static func withReadOnlySessionAsync<T: Sendable>(
+        at url: URL, _ body: @escaping @Sendable (Session) throws -> T
+    ) async throws -> T {
+        try await Task.detached(priority: .userInitiated) {
+            try withReadOnlySession(at: url, body)
+        }.value
+    }
+
+    static func load(at url: URL, query: ListeningQuery) throws -> ListeningSummary {
+        try validateRange(query)
+        return try withReadOnlySession(at: url) { try $0.load(query: query) }
     }
 
     /// Opens, queries, and closes the read-only database away from the main thread.
@@ -298,40 +375,19 @@ enum ListeningDatabase {
 
     /// Returns the distinct song count from `activity_duration` for an inclusive date range.
     static func distinctSongsCount(at url: URL, query: ListeningQuery) throws -> Int {
-        guard let start = CivilDate.parseISO(query.startDate),
-              let end = CivilDate.parseISO(query.endDate),
-              CivilDate.isSupported(start), CivilDate.isSupported(end),
-              start.dayNumber <= end.dayNumber else {
-            throw ListeningDatabaseError.invalidRange
-        }
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw ListeningDatabaseError.missingDatabase
-        }
-        do {
-            let configuration = Database.Configuration()
-            try configuration.setValue("READ_ONLY", forKey: "access_mode")
-            let database = try Database(store: .file(at: url), configuration: configuration)
-            let connection = try database.connect()
-            let metadata = try readMetadata(connection)
-            guard let versionRaw = metadata["schema_version"], let version = Int(versionRaw) else {
-                throw ListeningDatabaseError.invalidDatabase
-            }
-            guard version == schemaVersion else {
-                throw ListeningDatabaseError.unsupportedSchema(version)
-            }
-            let queryFilter = filter(for: query)
-            let sql = """
-                SELECT CAST(COUNT(DISTINCT CASE WHEN song_key IS NOT NULL
-                    THEN COALESCE(artist_key, '') || CHR(31) || song_key END) AS BIGINT)
-                FROM activity_duration
-                WHERE \(queryFilter.sql)
-                """
-            return Int(try scalarInt64(connection, sql, queryFilter.binds))
-        } catch let error as ListeningDatabaseError {
-            throw error
-        } catch {
-            throw ListeningDatabaseError.invalidDatabase
-        }
+        try validateRange(query)
+        return try withReadOnlySession(at: url) { try $0.distinctSongsCount(query: query) }
+    }
+
+    fileprivate static func distinctSongsCount(connection: Connection, query: ListeningQuery) throws -> Int {
+        let queryFilter = filter(for: query)
+        let sql = """
+            SELECT CAST(COUNT(DISTINCT CASE WHEN song_key IS NOT NULL
+                THEN COALESCE(artist_key, '') || CHR(31) || song_key END) AS BIGINT)
+            FROM activity_duration
+            WHERE \(queryFilter.sql)
+            """
+        return Int(try scalarInt64(connection, sql, queryFilter.binds))
     }
 
     // MARK: - Calendar journal queries
@@ -1005,11 +1061,11 @@ enum ListeningDatabase {
         var binds: [String?] = [query.startDate, query.endDate]
         if let artistKey = query.artistKey, !artistKey.isEmpty {
             conditions.append("artist_key = ?")
-            binds.append(artistKey)
+            binds.append(canonicalArtistKey(artistKey))
         }
         if let artist = query.artist, !artist.isEmpty {
-            conditions.append("artist_name = ?")
-            binds.append(artist)
+            conditions.append("artist_key = ?")
+            binds.append(canonicalArtistKey(artist))
         }
         return QueryFilter(sql: conditions.joined(separator: " AND "), binds: binds)
     }
@@ -1036,7 +1092,7 @@ enum ListeningDatabase {
         return result[0].cast(to: Int64.self)[0] ?? 0
     }
 
-    private static func summarize(
+    fileprivate static func summarize(
         connection: Connection,
         query: ListeningQuery,
         metadata: [String: String],

@@ -17,6 +17,7 @@ import csv
 import datetime as dt
 import os
 import uuid
+from itertools import batched
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -78,46 +79,54 @@ def _sql_literal(value: Any) -> str:
         return "TRUE" if value else "FALSE"
     if isinstance(value, int):
         return str(value)
-    escaped = str(value).replace("'", "''")
-    if "\x00" in escaped:
-        parts = escaped.split("\x00")
-        return "(" + " || chr(0) || ".join(f"'{part}'" for part in parts) + ")"
-    return "'" + escaped + "'"
+    text = str(value)
+    if "\x00" in text:
+        return (
+            "("
+            + " || chr(0) || ".join(
+                "'" + part.replace("'", "''") + "'"
+                for part in text.split("\x00")
+            )
+            + ")"
+        )
+    return "'" + text.replace("'", "''") + "'"
 
 
 def _insert_rows(
     connection: Any,
     table: str,
-    rows: list[tuple[Any, ...]],
+    rows: Iterable[tuple[Any, ...]],
     *,
     chunk_size: int | None = None,
 ) -> None:
     """Insert bounded row chunks set-wise in one atomic transaction.
 
     DuckDB's Python ``executemany`` binds every value row by row; large
-    event/daily batches made that the dominant import cost.  Rendering bounded
-    ``VALUES`` chunks keeps statement size and memory constant while avoiding
-    per-row transactions and parameter binding overhead.
+    event/daily batches made that the dominant import cost.  Streaming bounded
+    ``VALUES`` chunks from any iterable keeps statement size and Python memory
+    constant while avoiding per-row transactions and parameter binding overhead.
     """
-    if not rows:
-        return
     if chunk_size is None:
         chunk_size = INSERT_CHUNK_SIZE
-    connection.execute("BEGIN")
+    started = False
     try:
-        for start in range(0, len(rows), chunk_size):
-            chunk = rows[start : start + chunk_size]
+        for chunk in batched(rows, chunk_size):
+            if not started:
+                connection.execute("BEGIN")
+                started = True
             values = ",".join(
                 "(" + ",".join(_sql_literal(value) for value in row) + ")"
                 for row in chunk
             )
             connection.execute(f"INSERT INTO {table} VALUES {values}")
-        connection.execute("COMMIT")
+        if started:
+            connection.execute("COMMIT")
     except BaseException:
-        try:
-            connection.execute("ROLLBACK")
-        except Exception:
-            pass
+        if started:
+            try:
+                connection.execute("ROLLBACK")
+            except Exception:
+                pass
         raise
 
 
@@ -150,14 +159,14 @@ def load_daily_tracks_records(
         "unavailableReason": None,
     }
 
-    def unavailable(reason: str, *, status: str = "unavailable") -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    def unavailable(
+        reason: str,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
         stats["available"] = False
         stats["unavailableReason"] = reason
         coverage["available"] = False
         coverage["unavailableReason"] = reason
-        if status == "missing":
-            return [], stats, coverage
-        return [], {**stats, "available": False}, coverage
+        return [], stats, coverage
 
     if not csv_path:
         return unavailable("missing_file")
@@ -169,7 +178,7 @@ def load_daily_tracks_records(
     except OSError:
         return unavailable("unreadable")
 
-    batch: list[dict[str, Any]] = []
+    batch: list[tuple[str, str, str, str, str, str, int, int]] = []
     partials: list[Any] = []
     schema = {
         "day": pl.String,
@@ -186,10 +195,9 @@ def load_daily_tracks_records(
     max_batch = max(1, int(batch_size))
 
     def flush_batch() -> None:
-        nonlocal batch
         if not batch:
             return
-        frame = pl.DataFrame(batch, schema=schema)
+        frame = pl.DataFrame(batch, schema=schema, orient="row")
         partials.append(
             frame.group_by(["day", "title_key", "artist_key", "track_id"]).agg(
                 pl.col("plays").sum(),
@@ -198,7 +206,7 @@ def load_daily_tracks_records(
                 pl.col("artist").max(),
             )
         )
-        batch = []
+        batch.clear()
 
     try:
         with handle:
@@ -234,16 +242,16 @@ def load_daily_tracks_records(
                     stats["invalidRows"] += 1
                     continue
                 batch.append(
-                    {
-                        "day": day,
-                        "title_key": title_key,
-                        "artist_key": artist_key,
-                        "track_id": track_id,
-                        "title": title,
-                        "artist": artist,
-                        "plays": int(plays),
-                        "skips": int(skips),
-                    }
+                    (
+                        day,
+                        title_key,
+                        artist_key,
+                        track_id,
+                        title,
+                        artist,
+                        int(plays),
+                        int(skips),
+                    )
                 )
                 stats["includedRows"] += 1
                 if first_day is None or day < first_day:
@@ -288,7 +296,7 @@ def load_daily_tracks_records(
                 "skips": int(row["skips"]),
                 "source": "daily_tracks_exact",
             }
-            for row in matched.to_dicts()
+            for row in matched.iter_rows(named=True)
         ]
     if through is not None:
         stats["through"] = through
@@ -348,7 +356,6 @@ class SnapshotDatabase:
             "source VARCHAR NOT NULL)"
         )
         self._event_batch: list[tuple[Any, ...]] = []
-        self._daily_records: list[tuple[Any, ...]] = []
         self._daily_stats: dict[str, Any] | None = None
         self._daily_coverage: dict[str, Any] | None = None
         self._activity_start: str | None = None
@@ -407,9 +414,12 @@ class SnapshotDatabase:
     ) -> None:
         if self._closed:
             raise RuntimeError("Snapshot database is already closed")
-        if self._daily_records or self._daily_stats is not None:
+        if self._daily_stats is not None:
             raise RuntimeError("Daily Tracks records were already added")
-        self._daily_records = [
+        assert self._connection is not None
+        daily_stats = dict(stats or {})
+        daily_coverage = dict(coverage or {})
+        rows = (
             (
                 record["local_date"],
                 record["artist_key"],
@@ -421,9 +431,10 @@ class SnapshotDatabase:
                 record.get("source", "daily_tracks_exact"),
             )
             for record in records
-        ]
-        self._daily_stats = dict(stats or {})
-        self._daily_coverage = dict(coverage or {})
+        )
+        _insert_rows(self._connection, "daily_song_plays", rows)
+        self._daily_stats = daily_stats
+        self._daily_coverage = daily_coverage
 
     def _flush_events(self) -> None:
         if not self._event_batch:
@@ -432,20 +443,12 @@ class SnapshotDatabase:
         _insert_rows(self._connection, "activity_duration", self._event_batch)
         self._event_batch.clear()
 
-    def _flush_daily(self) -> None:
-        if not self._daily_records:
-            return
-        assert self._connection is not None
-        _insert_rows(self._connection, "daily_song_plays", self._daily_records)
-        self._daily_records.clear()
-
     def close(self) -> None:
         """Finish writes and close the DuckDB connection before publication."""
         if self._closed:
             return
         try:
             self._flush_events()
-            self._flush_daily()
             assert self._connection is not None
             stats = self._daily_stats or {}
             coverage = self._daily_coverage or {}
@@ -467,9 +470,7 @@ class SnapshotDatabase:
                 reason = stats.get("unavailableReason") or coverage.get("unavailableReason")
                 if reason:
                     metadata["daily_tracks_unavailable_reason"] = str(reason)
-            _insert_rows(
-                self._connection, "metadata", list(metadata.items())
-            )
+            _insert_rows(self._connection, "metadata", metadata.items())
             self._connection.execute("CHECKPOINT")
             self._connection.close()
             self._connection = None
@@ -521,8 +522,7 @@ class SnapshotDatabase:
         if not self._published:
             for path in (
                 self.temp_path,
-                Path(str(self.temp_path) + ".wal"),
-                self.temp_path.with_suffix(self.temp_path.suffix + ".wal"),
+                self.temp_path.with_name(self.temp_path.name + ".wal"),
             ):
                 try:
                     path.unlink()

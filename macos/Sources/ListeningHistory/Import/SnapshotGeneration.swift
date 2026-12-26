@@ -1,5 +1,12 @@
 import CryptoKit
+import Darwin
 import Foundation
+
+/// Metadata-only identity for an export location; never reads file contents.
+/// Stamp entries are [size, mtime sec, mtime nsec, ctime sec, ctime nsec, inode, device].
+struct SnapshotSourceFingerprint: Hashable, Sendable {
+    let directoryPath: String; let files: [String: [Int64]]
+}
 
 /// Each reader pins a concrete directory. Only current.json is replaced on publication.
 struct SnapshotGeneration {
@@ -20,6 +27,13 @@ struct SnapshotGeneration {
         let reports: [String: Report]
         let database: Report?
     }
+
+    private struct ValidationKey: Hashable {
+        let fingerprint: SnapshotSourceFingerprint; let inputIdentity: String?
+    }
+    private static let validationLock = NSLock()
+    nonisolated(unsafe) private static var validationCache: [ValidationKey: Manifest] = [:]
+    private static let maxValidationCacheEntries = 16
 
     private static let required = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras"]
     private static let optional = ["library_insights", "topography", "discovery"]
@@ -62,7 +76,52 @@ struct SnapshotGeneration {
             && UUID(uuidString: directory.lastPathComponent) != nil
     }
 
+    private static func fileStamp(at url: URL) -> [Int64]? {
+        var info = stat()
+        guard url.path.withCString({ stat($0, &info) }) == 0 else { return nil }
+        return [
+            Int64(info.st_size), Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec),
+            Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec), Int64(info.st_ino), Int64(info.st_dev)
+        ]
+    }
+
+    private static func directoryFingerprint(_ directory: URL) -> SnapshotSourceFingerprint {
+        let standardized = directory.standardizedFileURL
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: standardized.path)) ?? []
+        var files: [String: [Int64]] = [:]
+        for name in names { files[name] = fileStamp(at: standardized.appendingPathComponent(name)) ?? [] }
+        return SnapshotSourceFingerprint(directoryPath: standardized.path, files: files)
+    }
+
+    static func sourceFingerprint(beside sourcePath: String) -> SnapshotSourceFingerprint? {
+        guard !sourcePath.isEmpty else { return nil }
+        let dashboardURL = URL(fileURLWithPath: sourcePath)
+        guard dashboardURL.lastPathComponent == "dashboard.json" else { return nil }
+        let directory = dashboardURL.deletingLastPathComponent()
+        if isGeneration(directory) { return directoryFingerprint(directory) }
+        let standardized = directory.standardizedFileURL
+        let database = standardized.appendingPathComponent(databaseFileName)
+        let files = fileStamp(at: database).map { [databaseFileName: $0] } ?? [:]
+        return SnapshotSourceFingerprint(directoryPath: standardized.path, files: files)
+    }
+
+    static func invalidateValidationCache() {
+        validationLock.withLock { validationCache.removeAll() }
+    }
+
     private static func validatedManifest(in directory: URL, matching input: URL?) throws -> Manifest {
+        let standardized = directory.standardizedFileURL
+        let key = ValidationKey(fingerprint: directoryFingerprint(standardized), inputIdentity: input.map { identity($0) })
+        if let cached = validationLock.withLock({ validationCache[key] }) { return cached }
+        let manifest = try validateManifest(in: standardized, matching: input)
+        validationLock.withLock {
+            if validationCache.count >= maxValidationCacheEntries { validationCache.removeAll(keepingCapacity: true) }
+            validationCache[key] = manifest
+        }
+        return manifest
+    }
+
+    private static func validateManifest(in directory: URL, matching input: URL?) throws -> Manifest {
         let file = directory.appendingPathComponent("manifest.json")
         guard let data = try? Data(contentsOf: file),
               let manifest = try? JSONDecoder().decode(Manifest.self, from: data),

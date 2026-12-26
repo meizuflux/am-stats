@@ -248,7 +248,11 @@ final class SettingsTabBarView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        setLayerBackground(Theme.canvas)
+        let glass = LiquidGlassSurfaceView(configuration: .init(
+            cornerRadius: 20, fallbackColor: NSColor(white: 0.16, alpha: 1)
+        ))
+        glass.setAccessibilityElement(false)
+        addSubview(glass)
         setAccessibilityElement(true)
         setAccessibilityRole(.tabGroup)
         setAccessibilityLabel("Settings sections")
@@ -279,6 +283,10 @@ final class SettingsTabBarView: NSView {
             hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
             hairline.heightAnchor.constraint(equalToConstant: 1),
 
+            glass.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: -5),
+            glass.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: 5),
+            glass.centerYAnchor.constraint(equalTo: stack.centerYAnchor),
+            glass.heightAnchor.constraint(equalToConstant: 40),
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -0.5),
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
