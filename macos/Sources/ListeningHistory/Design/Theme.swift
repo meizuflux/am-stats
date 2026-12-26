@@ -82,6 +82,7 @@ enum Theme {
     static let meterTrack = hairline
     static let barMuted = NSColor(hex: 0xFF627B, alpha: 0.75)
     static let successText = NSColor(hex: 0x7BD69F)
+    static let successFill = NSColor(hex: 0x1C3226)
 
     // Shell materials and control surfaces
     static let sidebarGlassTint = NSColor(hex: 0x101012, alpha: 0.72)
