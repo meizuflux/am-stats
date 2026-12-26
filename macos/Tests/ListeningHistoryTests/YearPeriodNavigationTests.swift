@@ -480,11 +480,23 @@ final class YearPeriodNavigationTests: XCTestCase {
         let unselectedLabel = try XCTUnwrap(InsightTestSupport.allViews(songsButton).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Songs" })
         let settingsIcon = try XCTUnwrap(InsightTestSupport.allViews(nav.settingsButton).compactMap { $0 as? NSImageView }.first)
 
-        XCTAssertEqual(selectedIcon.contentTintColor, Theme.raspberryDeep)
-        XCTAssertEqual(selectedLabel.textColor, Theme.raspberryDeep)
+        XCTAssertEqual(selectedIcon.contentTintColor, Theme.raspberry)
+        XCTAssertEqual(selectedLabel.textColor, HomeInteractionMetrics.warmWhite)
         XCTAssertEqual(unselectedIcon.contentTintColor, Theme.textSecondary)
         XCTAssertEqual(settingsIcon.contentTintColor, Theme.textSecondary)
         XCTAssertEqual(unselectedLabel.textColor, Theme.textPrimary.withAlphaComponent(0.88))
+
+        let hover = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .mouseMoved, location: songsButton.convert(NSPoint.zero, to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        ))
+        songsButton.mouseEntered(with: hover)
+        XCTAssertEqual(songsButton.hoverOpacityForTesting, 1)
+        XCTAssertEqual(unselectedIcon.contentTintColor, Theme.textSecondary)
+        XCTAssertEqual(unselectedLabel.textColor, Theme.textPrimary.withAlphaComponent(0.88))
+        XCTAssertEqual(selectedIcon.contentTintColor, Theme.raspberry)
+        songsButton.mouseExited(with: hover)
 
         // Darker sidebar sits below canvas luminance.
         let sidebarRGB = Theme.sidebar.usingColorSpace(.sRGB)!
