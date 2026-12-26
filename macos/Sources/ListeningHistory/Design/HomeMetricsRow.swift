@@ -22,17 +22,20 @@ enum HomeLayout {
 
 @MainActor
 enum HomeHoverTracker {
-    /// Replaces an enter/exit tracking area and returns whether the pointer is
+    /// Ensures an enter/exit tracking area is installed and returns whether the pointer is
     /// currently inside the view's visible clipped rect after scroll/layout.
     static func refresh(
         on view: NSView,
         replacing existing: inout NSTrackingArea?,
         options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect]
     ) -> Bool {
-        if let existing { view.removeTrackingArea(existing) }
-        let area = NSTrackingArea(rect: .zero, options: options, owner: view, userInfo: nil)
-        view.addTrackingArea(area)
-        existing = area
+        // AppKit keeps .inVisibleRect areas in sync through scrolling and layout.
+        if existing?.options != options {
+            if let existing { view.removeTrackingArea(existing) }
+            let area = NSTrackingArea(rect: .zero, options: options, owner: view, userInfo: nil)
+            view.addTrackingArea(area)
+            existing = area
+        }
         guard let window = view.window, !view.isHidden else { return false }
         let local = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
         return view.visibleRect.contains(local)
