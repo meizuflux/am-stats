@@ -714,17 +714,18 @@ final class SidebarArchiveSummaryView: NSView {
         needsDisplay = true
     }
 
+    private static let heading = "All Time"
     private static let verticalPadding: CGFloat = 8
     private static let lineHeight: CGFloat = 15
     private static let lineSpacing: CGFloat = 2
 
     private static func height(for summary: SidebarArchiveSummary) -> CGFloat {
-        let count = CGFloat(summary.lines.count)
+        let count = CGFloat(summary.lines.count + 1)
         return verticalPadding * 2 + count * lineHeight + max(0, count - 1) * lineSpacing
     }
 
     private func syncAccessibility() {
-        setAccessibilityLabel(summary.accessibleSummary)
+        setAccessibilityLabel("\(Self.heading), \(summary.accessibleSummary)")
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -736,8 +737,14 @@ final class SidebarArchiveSummaryView: NSView {
         let valueColor = Theme.textPrimary.withAlphaComponent(0.84)
         let unitColor = Theme.textTertiary.withAlphaComponent(0.9)
 
+        NSAttributedString(string: Self.heading, attributes: [
+            .font: FontSupport.system(size: 11, weight: .medium),
+            .foregroundColor: unitColor,
+            .paragraphStyle: style
+        ]).draw(in: NSRect(x: insetX, y: Self.verticalPadding, width: drawWidth, height: Self.lineHeight))
+
         for (index, line) in summary.lines.enumerated() {
-            let y = Self.verticalPadding + CGFloat(index) * (Self.lineHeight + Self.lineSpacing)
+            let y = Self.verticalPadding + CGFloat(index + 1) * (Self.lineHeight + Self.lineSpacing)
             let attr = NSMutableAttributedString(
                 string: line.value,
                 attributes: [
