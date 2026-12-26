@@ -233,7 +233,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
 
-        let scale = max(min(bounds.height * 0.42, bounds.width * 0.155), 1.0)
+        let scale = max(min(bounds.height * 0.44, bounds.width * 0.17), 1.0)
         // Flip into top-left-origin scaled coordinates centered at bounds.mid so geometry matches Metal shader.
         ctx.translateBy(x: bounds.midX, y: bounds.midY)
         ctx.scaleBy(x: scale, y: -scale)

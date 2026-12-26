@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 // MARK: - Step row
 
@@ -127,31 +128,31 @@ private final class ImportStatusPill: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 11
+        layer?.cornerRadius = 14
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.75
         layer?.backgroundColor = fill.cgColor
         layer?.borderColor = border.cgColor
 
         iconLabel.stringValue = icon
-        iconLabel.font = FontSupport.system(size: 11, weight: .semibold)
+        iconLabel.font = FontSupport.system(size: 11.5, weight: .bold)
         iconLabel.textColor = tint
         iconLabel.translatesAutoresizingMaskIntoConstraints = false
 
         textLabel.stringValue = text
-        textLabel.font = FontSupport.system(size: 11.5, weight: .medium)
+        textLabel.font = FontSupport.system(size: 12.5, weight: .medium)
         textLabel.textColor = Theme.textPrimary
         textLabel.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(iconLabel)
         addSubview(textLabel)
         NSLayoutConstraint.activate([
-            iconLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            iconLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 13),
             iconLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            textLabel.leadingAnchor.constraint(equalTo: iconLabel.trailingAnchor, constant: 6),
-            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            textLabel.leadingAnchor.constraint(equalTo: iconLabel.trailingAnchor, constant: 8),
+            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             textLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            heightAnchor.constraint(equalToConstant: 24)
+            heightAnchor.constraint(equalToConstant: 32)
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
@@ -160,6 +161,83 @@ private final class ImportStatusPill: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+}
+
+// MARK: - Crimson capsule progress bar
+
+@MainActor
+final class CrimsonProgressBar: NSView {
+    private let trackLayer = CALayer()
+    private let fillLayer = CAGradientLayer()
+
+    var doubleValue: Double = 0 {
+        didSet {
+            let clamped = min(max(doubleValue, 0), 1)
+            if clamped != doubleValue { doubleValue = clamped }
+            updateFillFrame(animated: window != nil && !Motion.systemReduceMotion)
+            setAccessibilityValue(Int((clamped * 100).rounded()))
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.progressIndicator)
+        setAccessibilityLabel("Import progress")
+        setAccessibilityIdentifier("import.determinateProgress")
+
+        trackLayer.backgroundColor = NSColor(hex: 0x2B2B30).cgColor
+        trackLayer.cornerRadius = 3
+        trackLayer.masksToBounds = true
+
+        fillLayer.colors = [
+            Theme.raspberry.cgColor,
+            NSColor(hex: 0xFF5A75).cgColor
+        ]
+        fillLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        fillLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        fillLayer.cornerRadius = 3
+        fillLayer.shadowColor = Theme.raspberry.cgColor
+        fillLayer.shadowRadius = 6
+        fillLayer.shadowOpacity = 0.45
+        fillLayer.shadowOffset = .zero
+
+        layer?.addSublayer(trackLayer)
+        trackLayer.addSublayer(fillLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: 6)
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trackLayer.frame = bounds
+        trackLayer.cornerRadius = bounds.height * 0.5
+        fillLayer.cornerRadius = bounds.height * 0.5
+        CATransaction.commit()
+        updateFillFrame(animated: false)
+    }
+
+    private func updateFillFrame(animated: Bool) {
+        let width = bounds.width * CGFloat(min(max(doubleValue, 0), 1))
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated)
+        if animated {
+            CATransaction.setAnimationDuration(0.16)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        }
+        fillLayer.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+        CATransaction.commit()
     }
 }
 
@@ -195,7 +273,7 @@ final class ImportView: NSView {
     let statusLabel = NSTextField(wrappingLabelWithString: "Preparing…")
     let metricLabel = NSTextField(labelWithString: "")
     let progressIndicator = NSProgressIndicator()
-    let determinateProgressBar = NSProgressIndicator()
+    let determinateProgressBar = CrimsonProgressBar(frame: .zero)
     let fetchArtworkCheckbox = NSButton(checkboxWithTitle: ArtworkPrivacyCopy.toggleTitle, target: nil, action: nil)
     let fetchArtworkDisclosure = NSTextField(wrappingLabelWithString: ArtworkPrivacyCopy.shortDisclosure)
     let stepsStack = NSStackView()
@@ -239,24 +317,16 @@ final class ImportView: NSView {
     private static let integerFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.usesGroupingSeparator = true
+        formatter.groupingSeparator = ","
+        formatter.locale = Locale(identifier: "en_US")
         return formatter
     }()
 
-    private let glassCard = LiquidGlassSurfaceView(
-        configuration: LiquidGlassSurfaceView.Configuration(
-            style: .regular,
-            cornerRadius: 20,
-            tintColor: NSColor(hex: 0x1B1B1F, alpha: 0.65),
-            interactive: false,
-            fallbackMaterial: .hudWindow,
-            fallbackColor: NSColor(hex: 0x1B1B1F, alpha: 0.94),
-            fallbackBorderColor: NSColor(hex: 0xFFFFFF, alpha: 0.08),
-            fallbackBorderWidth: 0.75
-        )
-    )
+    private let diagnosticsCard = NSView()
     private let diagnostics = NSStackView()
     private let diagnosticsMetaLabel = NSTextField(wrappingLabelWithString: "")
+    private let artworkOptionStack = NSStackView()
     private let detailsButton = NSButton(title: "View import details", target: nil, action: nil)
 
     override init(frame frameRect: NSRect) {
@@ -315,27 +385,30 @@ final class ImportView: NSView {
     private func applyAppearanceColors() {
         wantsLayer = true
         layer?.backgroundColor = Theme.canvas.cgColor
+        diagnosticsCard.layer?.backgroundColor = NSColor(hex: 0x1A1A1E).cgColor
+        diagnosticsCard.layer?.borderColor = NSColor(hex: 0xFFFFFF, alpha: 0.08).cgColor
+        diagnosticsCard.layer?.borderWidth = 0.75
         errorBox.layer?.backgroundColor = Theme.onboardingErrorBackground.cgColor
         errorBox.layer?.borderColor = Theme.onboardingErrorBorder.cgColor
         errorBox.layer?.borderWidth = 0.75
         errorLabel.textColor = Theme.onboardingErrorText
         errorDetailsLabel.textColor = Theme.onboardingErrorDetailText
         titleLabel.textColor = Theme.textPrimary
-        subtitleLabel.textColor = Theme.textSecondary
-        statusLabel.textColor = Theme.textPrimary
-        metricLabel.textColor = Theme.raspberryDeep
+        subtitleLabel.textColor = Theme.textTertiary
+        statusLabel.textColor = Theme.textSecondary
+        metricLabel.textColor = Theme.textSecondary
         diagnosticsMetaLabel.textColor = Theme.textTertiary
-        logScrollView.backgroundColor = NSColor(hex: 0x151518)
-        logScrollView.layer?.backgroundColor = NSColor(hex: 0x151518).cgColor
+        logScrollView.backgroundColor = NSColor(hex: 0x131316)
+        logScrollView.layer?.backgroundColor = NSColor(hex: 0x131316).cgColor
         logScrollView.layer?.borderColor = NSColor(hex: 0xFFFFFF, alpha: 0.06).cgColor
         logScrollView.layer?.borderWidth = 0.75
         logTextView.textColor = Theme.textSecondary
-        cancelButton.contentTintColor = Theme.textPrimary
+        cancelButton.contentTintColor = Theme.textSecondary
         retryButton.bezelColor = Theme.raspberry
         chooseFolderButton.contentTintColor = Theme.textPrimary
         backToWelcomeButton.contentTintColor = Theme.textPrimary
         returnToDashboardButton.contentTintColor = Theme.textPrimary
-        openFolderButton.contentTintColor = Theme.textPrimary
+        openFolderButton.contentTintColor = Theme.textSecondary
         openDashboardButton.bezelColor = Theme.raspberry
         updateDetailsButtonAppearance()
         for row in stepRows { row.applyAppearance() }
@@ -347,15 +420,10 @@ final class ImportView: NSView {
         let color = expanded ? Theme.textPrimary : Theme.textSecondary
         detailsButton.title = title
         detailsButton.attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: FontSupport.system(size: 11.5, weight: .medium),
+            .font: FontSupport.system(size: 13, weight: .medium),
             .foregroundColor: color
         ])
-        detailsButton.image = NSImage(
-            systemSymbolName: expanded ? "chevron.down" : "chevron.right",
-            accessibilityDescription: nil
-        )
-        detailsButton.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
-        detailsButton.imagePosition = .imageTrailing
+        detailsButton.image = nil
         detailsButton.contentTintColor = color
         detailsButton.setAccessibilityLabel(title)
     }
@@ -364,57 +432,48 @@ final class ImportView: NSView {
         wantsLayer = true
         appearance = DarkAppearance.aqua
 
-        titleLabel.font = FontSupport.system(size: 26, weight: .semibold)
+        titleLabel.font = FontSupport.system(size: 30, weight: .semibold)
+        titleLabel.alignment = .center
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        subtitleLabel.font = FontSupport.system(size: 11.5)
-        subtitleLabel.textColor = Theme.textSecondary
+        subtitleLabel.font = FontSupport.system(size: 11)
+        subtitleLabel.textColor = Theme.textTertiary
+        subtitleLabel.alignment = .center
         subtitleLabel.maximumNumberOfLines = 2
         subtitleLabel.isSelectable = true
         subtitleLabel.lineBreakMode = .byTruncatingMiddle
 
-        statusLabel.font = FontSupport.system(size: 13, weight: .medium)
-        statusLabel.textColor = Theme.textPrimary
-        statusLabel.maximumNumberOfLines = 0
+        statusLabel.font = FontSupport.system(size: 14.5, weight: .regular)
+        statusLabel.textColor = Theme.textSecondary
+        statusLabel.alignment = .center
+        statusLabel.maximumNumberOfLines = 2
 
-        metricLabel.font = FontSupport.monospacedDigit(size: 12.5, weight: .semibold)
-        metricLabel.textColor = Theme.raspberryDeep
+        metricLabel.font = FontSupport.monospacedDigit(size: 15, weight: .medium)
+        metricLabel.textColor = Theme.textSecondary
+        metricLabel.alignment = .center
         metricLabel.isHidden = true
 
         progressIndicator.style = .spinning
         progressIndicator.controlSize = .small
         progressIndicator.isIndeterminate = true
         progressIndicator.translatesAutoresizingMaskIntoConstraints = false
-        progressIndicator.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        progressIndicator.heightAnchor.constraint(equalToConstant: 16).isActive = true
-
-        determinateProgressBar.style = .bar
-        determinateProgressBar.controlSize = .small
-        determinateProgressBar.isIndeterminate = false
-        determinateProgressBar.minValue = 0
-        determinateProgressBar.maxValue = 1
-        determinateProgressBar.doubleValue = 0
-        determinateProgressBar.wantsLayer = true
-        determinateProgressBar.layer?.cornerRadius = 3
-        determinateProgressBar.layer?.masksToBounds = true
-        determinateProgressBar.translatesAutoresizingMaskIntoConstraints = false
-        determinateProgressBar.setAccessibilityIdentifier("import.determinateProgress")
-        determinateProgressBar.setAccessibilityLabel("Import progress")
+        progressIndicator.widthAnchor.constraint(equalToConstant: 14).isActive = true
+        progressIndicator.heightAnchor.constraint(equalToConstant: 14).isActive = true
 
         let statusRow = NSStackView(views: [progressIndicator, statusLabel])
         statusRow.orientation = .horizontal
         statusRow.alignment = .centerY
         statusRow.spacing = 8
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
 
         statusPillsStack.orientation = .horizontal
         statusPillsStack.alignment = .centerY
-        statusPillsStack.spacing = 8
+        statusPillsStack.spacing = 10
         statusPillsStack.isHidden = true
 
         summaryStack.orientation = .horizontal
-        summaryStack.distribution = .fillEqually
         summaryStack.alignment = .centerY
-        summaryStack.spacing = 12
+        summaryStack.spacing = 0
         summaryStack.isHidden = true
         summaryStack.setAccessibilityIdentifier("import.summary")
 
@@ -425,18 +484,18 @@ final class ImportView: NSView {
 
         // Error details
         errorBox.wantsLayer = true
-        errorBox.layer?.cornerRadius = 10
+        errorBox.layer?.cornerRadius = 12
         errorBox.layer?.cornerCurve = .continuous
         errorBox.layer?.borderWidth = 0.75
         errorBox.translatesAutoresizingMaskIntoConstraints = false
         errorBox.isHidden = true
 
-        errorLabel.font = FontSupport.system(size: 13, weight: .semibold)
+        errorLabel.font = FontSupport.system(size: 13.5, weight: .semibold)
         errorLabel.maximumNumberOfLines = 0
         errorLabel.isSelectable = true
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        errorDetailsLabel.font = FontSupport.system(size: 11)
+        errorDetailsLabel.font = FontSupport.system(size: 11.5)
         errorDetailsLabel.maximumNumberOfLines = 0
         errorDetailsLabel.isSelectable = true
         errorDetailsLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -444,13 +503,13 @@ final class ImportView: NSView {
         errorBox.addSubview(errorLabel)
         errorBox.addSubview(errorDetailsLabel)
         NSLayoutConstraint.activate([
-            errorLabel.leadingAnchor.constraint(equalTo: errorBox.leadingAnchor, constant: 12),
-            errorLabel.trailingAnchor.constraint(equalTo: errorBox.trailingAnchor, constant: -12),
-            errorLabel.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 10),
+            errorLabel.leadingAnchor.constraint(equalTo: errorBox.leadingAnchor, constant: 14),
+            errorLabel.trailingAnchor.constraint(equalTo: errorBox.trailingAnchor, constant: -14),
+            errorLabel.topAnchor.constraint(equalTo: errorBox.topAnchor, constant: 12),
             errorDetailsLabel.leadingAnchor.constraint(equalTo: errorLabel.leadingAnchor),
             errorDetailsLabel.trailingAnchor.constraint(equalTo: errorLabel.trailingAnchor),
             errorDetailsLabel.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 4),
-            errorDetailsLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -10)
+            errorDetailsLabel.bottomAnchor.constraint(equalTo: errorBox.bottomAnchor, constant: -12)
         ])
 
         // Aggregate-only streaming log
@@ -458,7 +517,7 @@ final class ImportView: NSView {
         logScrollView.hasVerticalScroller = true
         logScrollView.borderType = .noBorder
         logScrollView.drawsBackground = true
-        logScrollView.backgroundColor = NSColor(hex: 0x151518)
+        logScrollView.backgroundColor = NSColor(hex: 0x131316)
         logScrollView.wantsLayer = true
         logScrollView.layer?.cornerRadius = 10
         logScrollView.layer?.cornerCurve = .continuous
@@ -477,10 +536,11 @@ final class ImportView: NSView {
         logScrollView.documentView = logTextView
 
         diagnosticsMetaLabel.font = FontSupport.system(size: 11)
+        diagnosticsMetaLabel.alignment = .center
         diagnosticsMetaLabel.maximumNumberOfLines = 2
         diagnosticsMetaLabel.isHidden = true
 
-        // Footer buttons
+        // Action buttons
         style(primary: cancelButton, isPrimary: false)
         cancelButton.target = self
         cancelButton.action = #selector(cancelClicked)
@@ -523,8 +583,18 @@ final class ImportView: NSView {
         openDashboardButton.action = #selector(openDashboardClicked)
         openDashboardButton.setAccessibilityIdentifier("import.openDashboard")
 
+        detailsButton.isBordered = false
+        detailsButton.setButtonType(.pushOnPushOff)
+        detailsButton.font = FontSupport.system(size: 13, weight: .medium)
+        detailsButton.contentTintColor = Theme.textSecondary
+        detailsButton.target = self
+        detailsButton.action = #selector(toggleDetails)
+        updateDetailsButtonAppearance()
+        detailsButton.setAccessibilityIdentifier("import.details")
+        detailsButton.setAccessibilityHelp("Show import steps, cache hits, skipped stages, and aggregate logs")
+
         fetchArtworkCheckbox.state = .on
-        fetchArtworkCheckbox.font = FontSupport.system(size: 12.5, weight: .medium)
+        fetchArtworkCheckbox.font = FontSupport.system(size: 12, weight: .medium)
         fetchArtworkCheckbox.target = self
         fetchArtworkCheckbox.action = #selector(fetchArtworkToggled(_:))
         fetchArtworkCheckbox.setAccessibilityIdentifier("import.fetchArtwork")
@@ -535,125 +605,142 @@ final class ImportView: NSView {
         fetchArtworkDisclosure.maximumNumberOfLines = 2
         fetchArtworkDisclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let artworkOptionStack = NSStackView(views: [fetchArtworkCheckbox, fetchArtworkDisclosure])
         artworkOptionStack.orientation = .vertical
         artworkOptionStack.alignment = .leading
         artworkOptionStack.spacing = 2
         artworkOptionStack.translatesAutoresizingMaskIntoConstraints = false
+        artworkOptionStack.addArrangedSubview(fetchArtworkCheckbox)
+        artworkOptionStack.addArrangedSubview(fetchArtworkDisclosure)
+        artworkOptionStack.isHidden = true
 
         let buttons = NSStackView(views: [
-            openDashboardButton, cancelButton, retryButton, chooseFolderButton,
-            returnToDashboardButton, backToWelcomeButton, openFolderButton
+            openDashboardButton, retryButton, chooseFolderButton,
+            returnToDashboardButton, backToWelcomeButton, cancelButton,
+            detailsButton, openFolderButton
         ])
         buttons.orientation = .horizontal
         buttons.alignment = .centerY
-        buttons.spacing = 10
+        buttons.spacing = 14
 
-        detailsButton.isBordered = false
-        detailsButton.setButtonType(.pushOnPushOff)
-        detailsButton.font = FontSupport.system(size: 11.5, weight: .medium)
-        detailsButton.contentTintColor = Theme.textSecondary
-        detailsButton.target = self
-        detailsButton.action = #selector(toggleDetails)
-        updateDetailsButtonAppearance()
-        detailsButton.setAccessibilityIdentifier("import.details")
-        detailsButton.setAccessibilityHelp("Show import steps, cache hits, skipped stages, and aggregate logs")
-
-        statusRow.addArrangedSubview(NSView())
-        statusRow.addArrangedSubview(metricLabel)
-        statusRow.addArrangedSubview(detailsButton)
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
+        // Diagnostics panel (replaces hero cleanly when View import details is expanded)
         let stepScroll = NSScrollView()
         stepScroll.drawsBackground = false
         stepScroll.hasVerticalScroller = true
         stepScroll.documentView = stepsStack
         stepScroll.translatesAutoresizingMaskIntoConstraints = false
+
         diagnostics.orientation = .horizontal
         diagnostics.alignment = .top
         diagnostics.spacing = 12
+        diagnostics.translatesAutoresizingMaskIntoConstraints = false
         diagnostics.addArrangedSubview(stepScroll)
         diagnostics.addArrangedSubview(logScrollView)
-        diagnostics.isHidden = true
 
-        // Fixed footprint so toggling details keeps primary actions stationary.
+        diagnosticsCard.wantsLayer = true
+        diagnosticsCard.layer?.cornerRadius = 14
+        diagnosticsCard.layer?.cornerCurve = .continuous
+        diagnosticsCard.translatesAutoresizingMaskIntoConstraints = false
+        diagnosticsCard.addSubview(diagnostics)
+        diagnosticsCard.isHidden = true
+        NSLayoutConstraint.activate([
+            diagnostics.leadingAnchor.constraint(equalTo: diagnosticsCard.leadingAnchor, constant: 14),
+            diagnostics.trailingAnchor.constraint(equalTo: diagnosticsCard.trailingAnchor, constant: -14),
+            diagnostics.topAnchor.constraint(equalTo: diagnosticsCard.topAnchor, constant: 14),
+            diagnostics.bottomAnchor.constraint(equalTo: diagnosticsCard.bottomAnchor, constant: -14)
+        ])
+
+        // Full-bleed hero stage container (zero card border, seamless obsidian canvas)
         let preview = NSView()
         preview.translatesAutoresizingMaskIntoConstraints = false
-        for subview in [heroView, diagnostics] as [NSView] {
-            subview.translatesAutoresizingMaskIntoConstraints = false
-            preview.addSubview(subview)
-            NSLayoutConstraint.activate([
-                subview.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
-                subview.trailingAnchor.constraint(equalTo: preview.trailingAnchor),
-                subview.topAnchor.constraint(equalTo: preview.topAnchor),
-                subview.bottomAnchor.constraint(equalTo: preview.bottomAnchor)
-            ])
-        }
+        heroView.translatesAutoresizingMaskIntoConstraints = false
+        preview.addSubview(heroView)
+        preview.addSubview(diagnosticsCard)
+        NSLayoutConstraint.activate([
+            heroView.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
+            heroView.trailingAnchor.constraint(equalTo: preview.trailingAnchor),
+            heroView.topAnchor.constraint(equalTo: preview.topAnchor),
+            heroView.bottomAnchor.constraint(equalTo: preview.bottomAnchor),
+
+            diagnosticsCard.centerXAnchor.constraint(equalTo: preview.centerXAnchor),
+            diagnosticsCard.widthAnchor.constraint(lessThanOrEqualToConstant: 740),
+            diagnosticsCard.widthAnchor.constraint(equalTo: preview.widthAnchor).withLowPriority(),
+            diagnosticsCard.topAnchor.constraint(equalTo: preview.topAnchor),
+            diagnosticsCard.bottomAnchor.constraint(equalTo: preview.bottomAnchor)
+        ])
 
         contentStack.orientation = .vertical
-        contentStack.alignment = .leading
+        contentStack.alignment = .centerX
         contentStack.spacing = 12
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.addArrangedSubview(titleLabel)
-        contentStack.addArrangedSubview(subtitleLabel)
         contentStack.addArrangedSubview(preview)
+        contentStack.addArrangedSubview(titleLabel)
+        contentStack.addArrangedSubview(statusRow)
+        contentStack.addArrangedSubview(metricLabel)
         contentStack.addArrangedSubview(determinateProgressBar)
         contentStack.addArrangedSubview(statusPillsStack)
         contentStack.addArrangedSubview(summaryStack)
-        contentStack.addArrangedSubview(statusRow)
-        contentStack.addArrangedSubview(diagnosticsMetaLabel)
         contentStack.addArrangedSubview(errorBox)
-        contentStack.addArrangedSubview(artworkOptionStack)
         contentStack.addArrangedSubview(buttons)
+        contentStack.addArrangedSubview(subtitleLabel)
+        contentStack.addArrangedSubview(diagnosticsMetaLabel)
+        contentStack.addArrangedSubview(artworkOptionStack)
 
-        glassCard.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(glassCard)
         addSubview(contentStack)
         addSubview(stepperView)
 
-        let preferredCardWidth = glassCard.widthAnchor.constraint(equalToConstant: 760)
-        preferredCardWidth.priority = .defaultHigh
+        let preferredContentWidth = contentStack.widthAnchor.constraint(equalToConstant: 820)
+        preferredContentWidth.priority = .defaultHigh
+        let progressBarWidth = determinateProgressBar.widthAnchor.constraint(equalToConstant: 460)
+        progressBarWidth.priority = .defaultHigh
+        let stepperPreferredWidth = stepperView.widthAnchor.constraint(equalToConstant: 640)
+        stepperPreferredWidth.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
-            glassCard.centerXAnchor.constraint(equalTo: centerXAnchor),
-            glassCard.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -24),
-            glassCard.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 28),
-            glassCard.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -28),
-            glassCard.widthAnchor.constraint(lessThanOrEqualToConstant: 760),
-            preferredCardWidth,
+            contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -24),
+            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 40),
+            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -40),
+            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 860),
+            contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 44),
+            preferredContentWidth,
 
-            contentStack.topAnchor.constraint(equalTo: glassCard.topAnchor, constant: 26),
-            contentStack.bottomAnchor.constraint(equalTo: glassCard.bottomAnchor, constant: -24),
-            contentStack.leadingAnchor.constraint(equalTo: glassCard.leadingAnchor, constant: 28),
-            contentStack.trailingAnchor.constraint(equalTo: glassCard.trailingAnchor, constant: -28),
-
-            titleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            subtitleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             preview.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            preview.heightAnchor.constraint(equalToConstant: 152),
-            determinateProgressBar.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            preview.heightAnchor.constraint(equalToConstant: 230),
+            titleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            statusRow.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
+            determinateProgressBar.heightAnchor.constraint(equalToConstant: 6),
+            determinateProgressBar.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
+            progressBarWidth,
             statusPillsStack.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
-            summaryStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            statusRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            diagnosticsMetaLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            errorBox.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            stepScroll.widthAnchor.constraint(equalTo: preview.widthAnchor, multiplier: 0.4),
-            stepScroll.heightAnchor.constraint(equalTo: preview.heightAnchor),
+            errorBox.widthAnchor.constraint(lessThanOrEqualToConstant: 640),
+            errorBox.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
+            subtitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 680),
+            diagnosticsMetaLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 680),
+            artworkOptionStack.widthAnchor.constraint(lessThanOrEqualToConstant: 680),
+            fetchArtworkDisclosure.widthAnchor.constraint(equalTo: artworkOptionStack.widthAnchor),
+
+            stepScroll.widthAnchor.constraint(equalTo: diagnostics.widthAnchor, multiplier: 0.38),
+            stepScroll.heightAnchor.constraint(equalTo: diagnostics.heightAnchor),
             stepsStack.widthAnchor.constraint(equalTo: stepScroll.contentView.widthAnchor),
             stepsStack.topAnchor.constraint(equalTo: stepScroll.contentView.topAnchor),
             stepsStack.leadingAnchor.constraint(equalTo: stepScroll.contentView.leadingAnchor),
-            logScrollView.heightAnchor.constraint(equalTo: preview.heightAnchor),
-            artworkOptionStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            fetchArtworkDisclosure.widthAnchor.constraint(equalTo: artworkOptionStack.widthAnchor),
+            logScrollView.heightAnchor.constraint(equalTo: diagnostics.heightAnchor),
 
             stepperView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stepperView.widthAnchor.constraint(equalTo: glassCard.widthAnchor),
+            stepperView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 40),
+            stepperView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -40),
+            stepperPreferredWidth,
             stepperView.heightAnchor.constraint(equalToConstant: ImportStepperView.preferredHeight),
-            stepperView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -20),
-            stepperView.topAnchor.constraint(greaterThanOrEqualTo: glassCard.bottomAnchor, constant: 12)
+            stepperView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+            stepperView.topAnchor.constraint(greaterThanOrEqualTo: contentStack.bottomAnchor, constant: 16)
         ])
 
-        contentStack.setCustomSpacing(8, after: preview)
+        contentStack.setCustomSpacing(18, after: preview)
+        contentStack.setCustomSpacing(6, after: titleLabel)
+        contentStack.setCustomSpacing(6, after: statusRow)
+        contentStack.setCustomSpacing(16, after: metricLabel)
+        contentStack.setCustomSpacing(16, after: determinateProgressBar)
+        contentStack.setCustomSpacing(20, after: summaryStack)
         contentStack.setCustomSpacing(14, after: errorBox)
         applyAppearanceColors()
         apply(.idle)
@@ -662,7 +749,7 @@ final class ImportView: NSView {
     private func style(primary button: NSButton, isPrimary: Bool) {
         button.bezelStyle = .rounded
         button.controlSize = .large
-        button.font = FontSupport.system(size: 13, weight: isPrimary ? .semibold : .medium)
+        button.font = FontSupport.system(size: 13.5, weight: isPrimary ? .semibold : .medium)
         if isPrimary {
             button.contentTintColor = .white
         }
@@ -714,7 +801,7 @@ final class ImportView: NSView {
                 )
                 statusPillsStack.isHidden = phase != .prepare
                 summaryStack.isHidden = phase != .ready
-                determinateProgressBar.isHidden = phase == .select || phase == .ready
+                determinateProgressBar.isHidden = phase == .select || phase == .prepare || phase == .ready
                 if running {
                     progressIndicator.isHidden = false
                     progressIndicator.startAnimation(nil)
@@ -763,18 +850,15 @@ final class ImportView: NSView {
             heroView.setPhase(phase, progress: stageProgress, running: !heroView.isHidden, failed: false)
             progressIndicator.isHidden = false
             progressIndicator.startAnimation(nil)
-            updateDiagnosticsMetaLabel()
 
         case .stage:
-            guard let stageID = event.stage else { return }
-            let status = event.stageStatus ?? .started
-            stageStatuses[stageID] = status
+            guard let stageID = event.stage, let stageStatus = event.stageStatus else { return }
+            stageStatuses[stageID] = stageStatus
             if event.cached == true {
                 cachedStages.insert(stageID)
             }
-
             if let index = steps.firstIndex(where: { $0.id == stageID }), index < stepRows.count {
-                switch status {
+                switch stageStatus {
                 case .started:
                     activeStepIndex = index
                     stepRows[index].setStatus(.active)
@@ -817,8 +901,7 @@ final class ImportView: NSView {
             determinateProgressBar.isHidden = true
             populateSummaryStack(with: summary)
             apply(.succeeded(dataDir: lastDataDir))
-            let cacheSuffix = summary.cacheHits > 0 ? " · \(summary.cacheHits) cached" : ""
-            statusLabel.stringValue = "\(summary.startDate) – \(summary.endDate) · \(Self.formatInteger(summary.distinctDays)) days\(cacheSuffix)"
+            statusLabel.stringValue = "Explore the music you've lived with."
             metricLabel.stringValue = ""
             metricLabel.isHidden = true
             summaryStack.isHidden = false
@@ -878,7 +961,7 @@ final class ImportView: NSView {
             resetRows(to: .pending)
 
         case .running(let stepIndex, let total, let stepTitle):
-            titleLabel.stringValue = "Importing your listening history"
+            titleLabel.stringValue = "Preparing your import"
             let fraction = Double(stepIndex) / Double(max(1, total))
             lastFraction = max(lastFraction, fraction)
             determinateProgressBar.doubleValue = min(max(lastFraction, 0), 1)
@@ -936,13 +1019,19 @@ final class ImportView: NSView {
 
         case .succeeded:
             currentPhase = .ready
-            titleLabel.stringValue = "Your listening history is ready"
+            titleLabel.stringValue = "Your history is ready"
             heroView.setPhase(.ready, progress: 1, running: false, failed: false)
             stepperView.setPhase(.ready)
-            statusLabel.stringValue = "Import complete. Your dashboard is ready to open."
+            if lastSummary != nil {
+                statusLabel.stringValue = "Explore the music you've lived with."
+                summaryStack.isHidden = false
+            } else {
+                statusLabel.stringValue = "Import complete. Your dashboard is ready to open."
+            }
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
             determinateProgressBar.isHidden = true
+            statusPillsStack.isHidden = true
             errorBox.isHidden = true
             cancelButton.isHidden = true
             retryButton.isHidden = true
@@ -1056,46 +1145,42 @@ final class ImportView: NSView {
             view.removeFromSuperview()
         }
         let metrics: [(String, String)] = [
-            ("\(Self.formatInteger(summary.totalHours)) hours", "Total listening"),
-            ("\(Self.formatInteger(summary.distinctArtists)) artists", "Distinct artists"),
-            ("\(Self.formatInteger(summary.distinctSongs)) songs", "Songs identified")
+            (Self.formatInteger(summary.totalHours), "hours"),
+            (Self.formatInteger(summary.distinctArtists), "artists"),
+            (Self.formatInteger(summary.distinctSongs), "songs")
         ]
-        for (value, label) in metrics {
-            let cell = NSView()
-            cell.translatesAutoresizingMaskIntoConstraints = false
-            cell.wantsLayer = true
-            cell.layer?.cornerRadius = 12
-            cell.layer?.cornerCurve = .continuous
-            cell.layer?.backgroundColor = NSColor(hex: 0xFFFFFF, alpha: 0.04).cgColor
-            cell.layer?.borderColor = NSColor(hex: 0xFFFFFF, alpha: 0.08).cgColor
-            cell.layer?.borderWidth = 0.75
+        for (idx, item) in metrics.enumerated() {
+            if idx > 0 {
+                let divider = NSView()
+                divider.translatesAutoresizingMaskIntoConstraints = false
+                divider.wantsLayer = true
+                divider.layer?.backgroundColor = NSColor(hex: 0xFFFFFF, alpha: 0.14).cgColor
+                NSLayoutConstraint.activate([
+                    divider.widthAnchor.constraint(equalToConstant: 1),
+                    divider.heightAnchor.constraint(equalToConstant: 24)
+                ])
+                summaryStack.addArrangedSubview(divider)
+            }
 
-            let valueField = NSTextField(labelWithString: value)
-            valueField.font = FontSupport.monospacedDigit(size: 18, weight: .semibold)
+            let cell = NSStackView()
+            cell.orientation = .horizontal
+            cell.alignment = .firstBaseline
+            cell.spacing = 6
+            cell.edgeInsets = NSEdgeInsets(top: 4, left: 22, bottom: 4, right: 22)
+
+            let valueField = NSTextField(labelWithString: item.0)
+            valueField.font = FontSupport.monospacedDigit(size: 20, weight: .semibold)
             valueField.textColor = Theme.textPrimary
-            valueField.alignment = .center
-            valueField.translatesAutoresizingMaskIntoConstraints = false
 
-            let labelField = NSTextField(labelWithString: label)
-            labelField.font = FontSupport.system(size: 11, weight: .medium)
+            let labelField = NSTextField(labelWithString: item.1)
+            labelField.font = FontSupport.system(size: 14, weight: .regular)
             labelField.textColor = Theme.textSecondary
-            labelField.alignment = .center
-            labelField.translatesAutoresizingMaskIntoConstraints = false
 
-            cell.addSubview(valueField)
-            cell.addSubview(labelField)
-            NSLayoutConstraint.activate([
-                valueField.topAnchor.constraint(equalTo: cell.topAnchor, constant: 10),
-                valueField.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-                valueField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
-                labelField.topAnchor.constraint(equalTo: valueField.bottomAnchor, constant: 2),
-                labelField.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-                labelField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
-                labelField.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -10)
-            ])
+            cell.addArrangedSubview(valueField)
+            cell.addArrangedSubview(labelField)
             cell.setAccessibilityElement(true)
             cell.setAccessibilityRole(.staticText)
-            cell.setAccessibilityLabel("\(value), \(label)")
+            cell.setAccessibilityLabel("\(item.0) \(item.1)")
             summaryStack.addArrangedSubview(cell)
         }
     }
@@ -1115,9 +1200,9 @@ final class ImportView: NSView {
         switch preflightStatus {
         case .done:
             exportIcon = "✓"
-            exportText = "Apple Music export verified"
+            exportText = "Apple Music export"
             exportTint = Theme.onboardingSuccessText
-            exportFill = Theme.successFill
+            exportFill = NSColor(hex: 0x1A1B1E)
             exportBorder = Theme.onboardingSuccessText.withAlphaComponent(0.35)
         case .failed:
             exportIcon = "✕"
@@ -1129,44 +1214,50 @@ final class ImportView: NSView {
             exportIcon = "○"
             exportText = "Checking Apple Music export"
             exportTint = Theme.raspberryDeep
-            exportFill = Theme.raspberryTint.withAlphaComponent(0.6)
-            exportBorder = Theme.raspberryBorder.withAlphaComponent(0.6)
+            exportFill = NSColor(hex: 0x1A1A1E)
+            exportBorder = NSColor(hex: 0xFFFFFF, alpha: 0.12)
         }
         statusPillsStack.addArrangedSubview(
             ImportStatusPill(icon: exportIcon, text: exportText, tint: exportTint, fill: exportFill, border: exportBorder)
         )
 
-        let musicLibStatus = stageStatuses["music_library"]
-        let libIcon: String
-        let libText: String
-        let libTint: NSColor
-        switch musicLibStatus {
-        case .done:
-            libIcon = "✓"
-            libText = "Local Music library matched"
-            libTint = Theme.onboardingSuccessText
-        case .skipped:
-            libIcon = "–"
-            libText = "Local Music library — skipped"
-            libTint = Theme.textTertiary
-        default:
-            libIcon = "–"
-            libText = "Local Music library — optional"
-            libTint = Theme.textSecondary
-        }
-        statusPillsStack.addArrangedSubview(
-            ImportStatusPill(
-                icon: libIcon,
-                text: libText,
-                tint: libTint,
-                fill: NSColor(hex: 0xFFFFFF, alpha: 0.04),
-                border: NSColor(hex: 0xFFFFFF, alpha: 0.10)
+        if let musicLibStatus = stageStatuses["music_library"] {
+            let libIcon: String
+            let libText: String
+            let libTint: NSColor
+            switch musicLibStatus {
+            case .done:
+                libIcon = "✓"
+                libText = "Local Music library"
+                libTint = Theme.onboardingSuccessText
+            case .skipped:
+                libIcon = "–"
+                libText = "Local Music library skipped"
+                libTint = Theme.textTertiary
+            default:
+                libIcon = "○"
+                libText = "Local Music library"
+                libTint = Theme.textSecondary
+            }
+            statusPillsStack.addArrangedSubview(
+                ImportStatusPill(
+                    icon: libIcon,
+                    text: libText,
+                    tint: libTint,
+                    fill: NSColor(hex: 0x1A1A1E),
+                    border: NSColor(hex: 0xFFFFFF, alpha: 0.10)
+                )
             )
-        )
+        }
     }
 
     private func updateDiagnosticsMetaLabel() {
         var parts: [String] = []
+        if let summary = lastSummary {
+            if !summary.startDate.isEmpty && !summary.endDate.isEmpty {
+                parts.append("\(summary.startDate) – \(summary.endDate) (\(Self.formatInteger(summary.distinctDays)) days)")
+            }
+        }
         let cacheCount = lastSummary?.cacheHits ?? cachedStages.count
         if cacheCount > 0 {
             parts.append("Cache hits: \(cacheCount)")
@@ -1182,9 +1273,6 @@ final class ImportView: NSView {
         diagnosticsMetaLabel.isHidden = !isDetailsExpanded || diagnosticsMetaLabel.stringValue.isEmpty
     }
 
-    /// ImportService reports an optional step failure only through the
-    /// aggregate stream log. Record it so later steps and the final success
-    /// state never repaint that row as completed.
     private func recordOptionalStepSkipIfNeeded(in line: String) {
         let prefix = "Optional step "
         guard line.hasPrefix(prefix) else { return }
@@ -1207,8 +1295,9 @@ final class ImportView: NSView {
     @objc private func toggleDetails() {
         isDetailsExpanded = detailsButton.state == .on
         heroView.isHidden = isDetailsExpanded
-        diagnostics.isHidden = !isDetailsExpanded
+        diagnosticsCard.isHidden = !isDetailsExpanded
         subtitleLabel.isHidden = !isDetailsExpanded
+        artworkOptionStack.isHidden = !isDetailsExpanded
         diagnosticsMetaLabel.isHidden = !isDetailsExpanded || diagnosticsMetaLabel.stringValue.isEmpty
         updateDetailsButtonAppearance()
         if case let .running(index, total, _) = state {
@@ -1227,5 +1316,12 @@ final class ImportView: NSView {
     @objc private func openDashboardClicked() { onOpenDashboard?() }
     @objc private func fetchArtworkToggled(_ sender: NSButton) {
         onToggleFetchArtwork?(sender.state == .on)
+    }
+}
+
+private extension NSLayoutConstraint {
+    func withLowPriority() -> NSLayoutConstraint {
+        priority = .defaultHigh
+        return self
     }
 }

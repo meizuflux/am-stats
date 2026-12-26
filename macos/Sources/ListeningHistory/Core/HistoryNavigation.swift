@@ -807,14 +807,10 @@ final class HistoryNavigation: NSView {
         groupingSpacing: nil
     ))
 
-    /// Artist filter lives in the detail utility strip on dashboard sections.
-    let artist = ArtistSearchComboBox()
-    var onClearArtist: (() -> Void)?
     let previews = NSStackView()
     let insight = NSTextField(labelWithString: "")
 
     var onPeriod: ((ListeningPeriod?) -> Void)?
-    var onArtist: ((Int) -> Void)?
     var onSection: ((HistorySection) -> Void)?
     var onSettings: (() -> Void)?
     var onSidebarCollapsedChanged: ((Bool) -> Void)?
@@ -831,8 +827,6 @@ final class HistoryNavigation: NSView {
     private var cachedEraTiles: [PeriodTile] = []
     private var cachedYearPeriods: [ListeningPeriod] = []
     private var cachedEraPeriods: [ListeningPeriod] = []
-    private var artists: [ArtistStat] = []
-    private var artistComboIndices: [Int] = []
 
     init(store: DashboardStore) {
         self.store = store
@@ -980,18 +974,6 @@ final class HistoryNavigation: NSView {
         footerColumn.addArrangedSubview(footerRule)
         footerColumn.addArrangedSubview(footerView)
 
-        // Artist combobox configured here; placed into detail utility strip by controller.
-        artist.placeholderString = ""
-        artist.placeholderText = "Find artist…"
-        artist.setAccessibilityLabel("Find artist in this period")
-        artist.completes = true
-        artist.numberOfVisibleItems = 12
-        artist.font = FontSupport.system(size: 11.5, weight: .regular)
-        artist.controlSize = .small
-        artist.target = self
-        artist.action = #selector(filter)
-        artist.onClear = { [weak self] in self?.onClearArtist?() }
-
         insight.isHidden = true
         insight.textColor = Theme.raspberryDeep
         insight.font = FontSupport.system(size: 12.5, weight: .medium)
@@ -1057,7 +1039,6 @@ final class HistoryNavigation: NSView {
         for button in sectionButtons { button.refreshAppearance() }
         archiveSummaryView?.refreshAppearance()
         settingsButton.refreshAppearance()
-        artist.refreshAppearance()
     }
 
     func button(for section: HistorySection) -> SidebarItemButton? {
@@ -1215,8 +1196,6 @@ final class HistoryNavigation: NSView {
 
     private func switchSection(preferredYear: Int?) {
         let section = currentSection
-        artist.isHidden = !section.isDashboard
-        artist.isEnabled = section.isDashboard
         insight.isHidden = true
         syncSelectionHighlight()
         onSection?(section)
@@ -1279,19 +1258,6 @@ final class HistoryNavigation: NSView {
         onPeriod?(periods[button.tag])
     }
 
-    @objc private func filter() {
-        let text = artist.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        guard let hit = artists.first(where: { $0.name.localizedCaseInsensitiveCompare(text) == .orderedSame })
-                ?? artists.first(where: { $0.name.localizedStandardContains(text) }) else {
-            artist.selectText(nil)
-            return
-        }
-        onArtist?(hit.index)
-        artist.stringValue = hit.name
-        artist.refreshAppearance()
-    }
-
     func update(_ snapshot: DashboardSnapshot) {
         if currentSection == .overview && store.period == nil {
             syncSelectionHighlight()
@@ -1310,19 +1276,6 @@ final class HistoryNavigation: NSView {
             insight.stringValue = gain
             insight.toolTip = gain
             insight.isHidden = false
-        }
-        let ranked = snapshot.rankedArtists
-        let rankedIndices = ranked.map(\.index)
-        if rankedIndices != artistComboIndices {
-            artistComboIndices = rankedIndices
-            artists = ranked
-            artist.removeAllItems()
-            artist.addItems(withObjectValues: artists.map(\.name))
-        }
-        let artistText = snapshot.selectedArtistIsUnknown ? "" : snapshot.selectedArtist ?? ""
-        if artist.stringValue != artistText {
-            artist.stringValue = artistText
-            artist.refreshAppearance()
         }
     }
 }

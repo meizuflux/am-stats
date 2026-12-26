@@ -7,7 +7,7 @@ Listening History is a local, single-user macOS app (Swift/AppKit, Metal, and Du
 
 ## What works today
 
-- **Overview metrics and Metal charts:** 7-day, 30-day, 90-day, and All Time views with Metal charts (bar, donut, and line), weekday-by-hour listening heatmap, adaptive daily/monthly/yearly buckets, artist filtering, genre shares, and day drilldowns.
+- **Overview metrics and Metal charts:** 7-day, 30-day, 90-day, and All Time views with Metal activity charts, weekday-by-hour listening heatmap, Top Songs, Top Artists, Top Playlists, genre shares, adaptive daily/monthly/yearly buckets, artist filtering, and day drilldowns.
 - **Metal Calendar journal:** Year, month, and day browsing backed by Metal rendering, with an inline day timeline and listening clusters when DuckDB hourly data is present.
 - **Songs, Artists, Albums, and Playlists browsers:** Search and sort across recorded history, inspect per-song plays/skips/behavior heatmaps, and browse playlists, additions, and favorites.
 - **Local artwork extraction:** `just artwork` builds and runs `music-library-bridge` offline to export hashed ~512px thumbnails from your local Music library (`iTunesLibrary` and `~/Music/Music/Media.localized`) into `analysis/local/artwork/`.

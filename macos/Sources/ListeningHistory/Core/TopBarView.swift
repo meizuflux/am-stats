@@ -47,8 +47,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private let searchPill = NSView()
     private let searchIcon = NSImageView()
     let searchField = NSTextField()
-    private let sharePill = NSView()
-    let shareButton: NSButton = HomeLinkButton()
 
     private weak var hostWindow: NSWindow?
     var onSearchSubmit: ((String) -> Void)?
@@ -204,25 +202,8 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         searchPill.addSubview(searchIcon)
         searchPill.addSubview(searchField)
 
-        stylePill(sharePill)
-        sharePill.toolTip = "Share (WIP)"
-        shareButton.isBordered = false
-        shareButton.title = ""
-        shareButton.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Share (WIP)")
-        shareButton.symbolConfiguration = .init(pointSize: 12.5, weight: .medium)
-        shareButton.contentTintColor = Theme.textTertiary
-        shareButton.isEnabled = false
-        shareButton.toolTip = "Share (WIP)"
-        shareButton.setAccessibilityRole(.button)
-        shareButton.setAccessibilityLabel("Share (WIP)")
-        shareButton.setAccessibilityHelp("Export and share are work in progress.")
-        shareButton.translatesAutoresizingMaskIntoConstraints = false
-        sharePill.addSubview(shareButton)
-
-        sharePill.isHidden = true
         rightCluster.addSubview(datePill)
         rightCluster.addSubview(searchPill)
-        rightCluster.addSubview(sharePill)
 
         let searchWidth = searchPill.widthAnchor.constraint(equalToConstant: 210)
         searchWidth.priority = .defaultHigh
@@ -252,17 +233,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
 
             searchField.leadingAnchor.constraint(equalTo: searchIcon.trailingAnchor, constant: 6),
             searchField.trailingAnchor.constraint(equalTo: searchPill.trailingAnchor, constant: -9),
-            searchField.centerYAnchor.constraint(equalTo: searchPill.centerYAnchor),
-
-            sharePill.trailingAnchor.constraint(equalTo: rightCluster.trailingAnchor, constant: -2),
-            sharePill.centerYAnchor.constraint(equalTo: rightCluster.centerYAnchor),
-            sharePill.widthAnchor.constraint(equalToConstant: 30),
-            sharePill.heightAnchor.constraint(equalToConstant: 28),
-
-            shareButton.leadingAnchor.constraint(equalTo: sharePill.leadingAnchor),
-            shareButton.trailingAnchor.constraint(equalTo: sharePill.trailingAnchor),
-            shareButton.topAnchor.constraint(equalTo: sharePill.topAnchor),
-            shareButton.bottomAnchor.constraint(equalTo: sharePill.bottomAnchor)
+            searchField.centerYAnchor.constraint(equalTo: searchPill.centerYAnchor)
         ])
     }
 
@@ -279,14 +250,13 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     func refreshAppearance() {
         backdropView.setLayerBackground(Theme.sidebar)
         brandTitle.textColor = Theme.textPrimary
-        for pill in [navPill, collapsePill, datePill, searchPill, sharePill] {
+        for pill in [navPill, collapsePill, datePill, searchPill] {
             pill.setLayerBackground(Theme.surfaceSubtle)
             pill.setLayerBorder(Theme.border)
         }
         dateButton.contentTintColor = Theme.textPrimary
         searchIcon.contentTintColor = Theme.textTertiary
         searchField.textColor = Theme.textPrimary
-        shareButton.contentTintColor = Theme.textTertiary
     }
 
     func updateDate(title: String, activeTag: Int) {

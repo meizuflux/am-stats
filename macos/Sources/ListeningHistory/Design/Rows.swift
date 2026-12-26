@@ -1,11 +1,10 @@
 import AppKit
 
-// MARK: - Genre Legend Row (calm inline swatch + hairline bar, bidirectional hover)
+// MARK: - Genre Legend Row (calm inline swatch + hairline bar)
 
 final class GenreRowView: NSView {
     private var genre: GenreStat?
     var genreKey: String? { genre?.key }
-    var onHoverChanged: ((String?) -> Void)?
     var onSelectGenre: ((GenreStat) -> Void)?
 
     private var isHovered = false {
@@ -162,7 +161,6 @@ final class GenreRowView: NSView {
         if !inside, isPointerHovered || isHovered {
             isPointerHovered = false
             isHovered = false
-            onHoverChanged?(nil)
         }
     }
 
@@ -171,20 +169,17 @@ final class GenreRowView: NSView {
     override func mouseEntered(with event: NSEvent) {
         guard !suspendHover else { return }
         isPointerHovered = true
-        if let genreKey { onHoverChanged?(genreKey) }
     }
 
     override func mouseExited(with event: NSEvent) {
         isPointerHovered = false
         isHovered = false
-        onHoverChanged?(nil)
     }
 
     private func clearHover() {
         if isPointerHovered || isHovered {
             isPointerHovered = false
             isHovered = false
-            onHoverChanged?(nil)
         }
     }
 

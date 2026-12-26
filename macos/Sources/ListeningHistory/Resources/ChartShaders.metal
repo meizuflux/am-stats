@@ -740,7 +740,7 @@ fragment float4 importFragment(
     constant ImportHeroUniforms& uniforms [[buffer(0)]]
 ) {
     float2 size = max(uniforms.viewportSize, float2(1.0));
-    float scale = max(min(size.y * 0.42, size.x * 0.155), 1.0);
+    float scale = max(min(size.y * 0.44, size.x * 0.17), 1.0);
     float2 p = (in.logicalPos - size * 0.5) / scale;
     float aa = max(fwidth(p.x) * 0.85, 0.008);
 
@@ -755,11 +755,14 @@ fragment float4 importFragment(
     float3 core = mix(float3(0.980, 0.220, 0.341), float3(1.000, 0.541, 0.478), failed * 0.72); // #FA3857 -> #FF8A7A
     float3 soft = mix(float3(1.000, 0.384, 0.482), float3(1.000, 0.706, 0.659), failed * 0.62); // #FF627B
     float3 peak = mix(float3(1.000, 0.537, 0.612), float3(1.000, 0.812, 0.776), failed * 0.52); // #FF899C
-    float3 obsidian = float3(0.078, 0.078, 0.086);                                               // #141416
+    float3 obsidian = float3(0.07843, 0.07843, 0.08627);                                         // exact Theme.canvas #141416
 
-    // Quiet obsidian Liquid Glass horizon dome.
-    float dome = exp(-dot(p * float2(0.32, 0.72), p * float2(0.32, 0.72)) * 1.15);
-    float4 accum = float4(mix(obsidian, obsidian + float3(0.024, 0.014, 0.019), dome), 1.0);
+    // Soft radial ambient bloom that melts completely into Theme.canvas well before the viewport edges.
+    float2 uv = in.logicalPos / size;
+    float edgeMask = smoothstep(0.0, 0.16, min(uv.x, 1.0 - uv.x))
+                   * smoothstep(0.0, 0.18, min(uv.y, 1.0 - uv.y));
+    float dome = exp(-dot(p * float2(0.36, 0.78), p * float2(0.36, 0.78)) * 1.35) * edgeMask;
+    float4 accum = float4(obsidian + float3(0.036, 0.012, 0.018) * dome, 1.0);
 
     float4 hero = float4(0.0);
     float w0 = ihPhaseWeight(phase, 0.0);
@@ -777,10 +780,8 @@ fragment float4 importFragment(
     if (w4 > 0.002) hero += ihRenderBuild(p, t, prog, motion, aa, core, soft, peak) * (w4 / wSum);
     if (w5 > 0.002) hero += ihRenderReady(p, t, failed, motion, aa, core, soft, peak) * (w5 / wSum);
 
-    // Gentle edge vignette keeps the hero floating cleanly inside the obsidian sheet.
-    float2 uv = in.logicalPos / size;
-    float edgeFade = smoothstep(0.0, 0.07, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
-    hero *= (0.45 + 0.55 * energy) * mix(0.65, 1.0, edgeFade);
+    // Smooth edge fade keeps the hero floating seamlessly on the fullscreen obsidian canvas.
+    hero *= (0.50 + 0.50 * energy) * edgeMask;
 
     float3 finalRGB = hero.rgb + accum.rgb * (1.0 - hero.a);
     return float4(finalRGB, 1.0);

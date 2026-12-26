@@ -1539,7 +1539,7 @@ final class WelcomeImportViewTests: XCTestCase {
     func testWelcomeViewActionsStateAndLayout() throws {
         let view = WelcomeView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
         view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(view.importButton.title, "Import Apple Music Export Folder…")
+        XCTAssertEqual(view.importButton.title, "Choose file…")
         XCTAssertEqual(view.openSnapshotButton.title, "Open Dashboard Snapshot…")
         XCTAssertEqual(view.existingLocalButton.title, "Use existing analysis/local")
         XCTAssertTrue(view.existingLocalButton.isHidden)

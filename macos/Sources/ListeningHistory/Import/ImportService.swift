@@ -171,11 +171,17 @@ enum RepoRootResolver {
 }
 
 enum PythonRunner: Equatable, Sendable {
+    case bundled(python: URL, analysisDirectory: URL)
     case virtualEnvironment(python: URL)
     case uv(executable: URL)
 
     var usesUV: Bool {
         if case .uv = self { return true }
+        return false
+    }
+
+    var isBundled: Bool {
+        if case .bundled = self { return true }
         return false
     }
 }
@@ -191,8 +197,13 @@ enum PythonRunnerResolver {
         repoRoot: URL,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         fallbackDirectories: [String] = defaultFallbackDirectories,
+        resourceURL: URL? = Bundle.main.resourceURL,
         fileManager: FileManager = .default
     ) -> PythonRunner? {
+        if let bundled = BundledRuntimeResolver.resolve(resourceURL: resourceURL, fileManager: fileManager) {
+            return .bundled(python: bundled.pythonExecutable, analysisDirectory: bundled.analysisDirectory)
+        }
+
         let venvPython = repoRoot.appendingPathComponent("analysis/.venv/bin/python")
         if fileManager.isExecutableFile(atPath: venvPython.path) {
             return .virtualEnvironment(python: venvPython)
@@ -795,8 +806,22 @@ struct ImportService: Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         cwd: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
         executablePath: String? = nil,
-        fallbackDirectories: [String] = PythonRunnerResolver.defaultFallbackDirectories
+        fallbackDirectories: [String] = PythonRunnerResolver.defaultFallbackDirectories,
+        resourceURL: URL? = Bundle.main.resourceURL
     ) throws -> ImportService {
+        if repoRoot == nil,
+           let bundled = BundledRuntimeResolver.resolve(resourceURL: resourceURL) {
+            return ImportService(
+                repoRoot: bundled.analysisDirectory.deletingLastPathComponent(),
+                python: .bundled(
+                    python: bundled.pythonExecutable,
+                    analysisDirectory: bundled.analysisDirectory
+                ),
+                baseEnvironment: environment,
+                fallbackDirectories: fallbackDirectories,
+                musicLibraryExport: { try MusicLibrarySnapshot.export(to: $0) }
+            )
+        }
         let root = repoRoot ?? RepoRootResolver.resolve(
             environment: environment,
             cwd: cwd,
@@ -810,7 +835,8 @@ struct ImportService: Sendable {
         guard let runner = PythonRunnerResolver.resolve(
             repoRoot: root,
             environment: environment,
-            fallbackDirectories: fallbackDirectories
+            fallbackDirectories: fallbackDirectories,
+            resourceURL: resourceURL
         ) else {
             throw ImportFailure.runnerUnavailable(
                 "No Python runner found. Install uv or create analysis/.venv."
@@ -840,7 +866,15 @@ struct ImportService: Sendable {
             .flatMap { $0.split(separator: ":").map(String.init) }
             .filter { seen.insert($0).inserted }
             .joined(separator: ":")
-        let analysisDir = repoRoot.appendingPathComponent("analysis").path
+        let analysisDir: String
+        switch python {
+        case .bundled(_, let bundledAnalysisDir):
+            analysisDir = bundledAnalysisDir.path
+            env["PYTHONNOUSERSITE"] = "1"
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+        case .virtualEnvironment, .uv:
+            analysisDir = repoRoot.appendingPathComponent("analysis").path
+        }
         if let existing = env["PYTHONPATH"], !existing.isEmpty {
             env["PYTHONPATH"] = "\(analysisDir):\(existing)"
         } else {
@@ -862,6 +896,14 @@ struct ImportService: Sendable {
     ) -> ImportCommand {
         let analysisDir = repoRoot.appendingPathComponent("analysis")
         switch python {
+        case .bundled(let pythonURL, _):
+            return ImportCommand(
+                id: id,
+                title: title,
+                executable: pythonURL.path,
+                arguments: ["-m", module] + arguments,
+                isOptional: isOptional
+            )
         case .virtualEnvironment(let pythonURL):
             return ImportCommand(
                 id: id,
@@ -980,12 +1022,38 @@ struct ImportService: Sendable {
         var availableMusicSnapshot: URL?
         if let musicLibraryExport {
             if runner.isCancelled { throw ImportFailure.cancelled }
+            onEvent?(.phase(
+                tsMs: 0,
+                phase: .prepare,
+                status: .active,
+                headline: "Preparing your import",
+                detail: "Reading local Music library metadata."
+            ))
+            onEvent?(.stage(tsMs: 0, stage: "music_library", phase: .prepare, status: .started))
+            let musicStart = Date()
             do {
                 try musicLibraryExport(musicSnapshot)
                 availableMusicSnapshot = musicSnapshot
+                let durationMs = max(0, Int(Date().timeIntervalSince(musicStart) * 1000))
+                onEvent?(.stage(
+                    tsMs: durationMs,
+                    stage: "music_library",
+                    phase: .prepare,
+                    status: .done,
+                    durationMs: durationMs
+                ))
                 onOutput("Music library metadata available for artist matching.")
             } catch {
                 try removeTemporaryFile(musicSnapshot)
+                let durationMs = max(0, Int(Date().timeIntervalSince(musicStart) * 1000))
+                onEvent?(.stage(
+                    tsMs: durationMs,
+                    stage: "music_library",
+                    phase: .prepare,
+                    status: .skipped,
+                    durationMs: durationMs,
+                    reasonCode: .missingOptionalFile
+                ))
                 onOutput("Music library unavailable; continuing with export metadata.")
             }
         }

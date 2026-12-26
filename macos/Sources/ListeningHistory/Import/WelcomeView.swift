@@ -112,24 +112,12 @@ final class RecentSourcesStore {
     var recentSources: [RecentSource] { store.recentSources }
     var showsUseExistingLocal: Bool { store.showsUseExistingLocal }
 
-    let titleLabel = NSTextField(labelWithString: "Explore your listening history")
+    let titleLabel = NSTextField(labelWithString: "Import your listening history")
     let brandBadge = BrandBadgeView(frame: .zero)
     let heroWaveform = ImportFlowView(frame: .zero)
     let dropZone = WelcomeDropZoneView()
-    let glassCard = LiquidGlassSurfaceView(
-        configuration: LiquidGlassSurfaceView.Configuration(
-            style: .regular,
-            cornerRadius: 20,
-            tintColor: NSColor(hex: 0x1B1B1F, alpha: 0.65),
-            interactive: false,
-            fallbackMaterial: .hudWindow,
-            fallbackColor: NSColor(hex: 0x1B1B1F, alpha: 0.94),
-            fallbackBorderColor: NSColor(hex: 0xFFFFFF, alpha: 0.08),
-            fallbackBorderWidth: 0.75
-        )
-    )
     let stepperView = ImportStepperView()
-    let importButton = NSButton(title: "Import Apple Music Export Folder…", target: nil, action: nil)
+    let importButton = NSButton(title: "Choose file…", target: nil, action: nil)
     let openSnapshotButton = NSButton(title: "Open Dashboard Snapshot…", target: nil, action: nil)
     let existingLocalButton = NSButton(title: "Use existing analysis/local", target: nil, action: nil)
     let fetchArtworkCheckbox = NSButton(checkboxWithTitle: ArtworkPrivacyCopy.toggleTitle, target: nil, action: nil)
@@ -160,6 +148,7 @@ final class RecentSourcesStore {
 
         titleLabel.font = FontSupport.system(size: 32, weight: .semibold)
         titleLabel.textColor = Theme.textPrimary
+        titleLabel.alignment = .center
         titleLabel.maximumNumberOfLines = 2
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -168,7 +157,7 @@ final class RecentSourcesStore {
         configure(existingLocalButton, #selector(useExistingLocalClicked), "welcome.useExistingLocal")
 
         fetchArtworkCheckbox.state = .on
-        fetchArtworkCheckbox.font = FontSupport.system(size: 12.5, weight: .medium)
+        fetchArtworkCheckbox.font = FontSupport.system(size: 12, weight: .medium)
         fetchArtworkCheckbox.target = self
         fetchArtworkCheckbox.action = #selector(fetchArtworkToggled(_:))
         fetchArtworkCheckbox.setAccessibilityIdentifier("welcome.fetchArtwork")
@@ -205,12 +194,12 @@ final class RecentSourcesStore {
     private func configure(_ button: NSButton, _ action: Selector, _ id: String, primary: Bool = false) {
         button.bezelStyle = .rounded
         button.controlSize = .large
-        button.font = FontSupport.system(size: 13, weight: primary ? .semibold : .medium)
+        button.font = FontSupport.system(size: 13.5, weight: primary ? .semibold : .medium)
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.target = self
         button.action = action
         button.setAccessibilityIdentifier(id)
-        button.contentTintColor = primary ? .white : Theme.textPrimary
+        button.contentTintColor = primary ? .white : Theme.textSecondary
         if primary { button.bezelColor = Theme.raspberry }
     }
 
@@ -337,23 +326,37 @@ final class RecentSourcesStore {
 
 @MainActor final class WelcomeDropZoneView: NSView {
     var isHighlighted = false { didSet { applyAppearance() } }
+    private let dashedBorder = CAShapeLayer()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 14
+        layer?.cornerRadius = 18
         layer?.cornerCurve = .continuous
+        dashedBorder.fillColor = NSColor.clear.cgColor
+        dashedBorder.lineDashPattern = [7, 5]
+        layer?.addSublayer(dashedBorder)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dashedBorder.frame = bounds
+        let inset = bounds.insetBy(dx: 1, dy: 1)
+        dashedBorder.path = CGPath(roundedRect: inset, cornerWidth: 17, cornerHeight: 17, transform: nil)
+        CATransaction.commit()
+    }
+
     func applyAppearance() {
         wantsLayer = true
-        layer?.borderColor = (isHighlighted ? Theme.raspberry : NSColor(hex: 0xFFFFFF, alpha: 0.10)).cgColor
-        layer?.backgroundColor = (isHighlighted ? Theme.raspberryTint.withAlphaComponent(0.75) : NSColor(hex: 0x18181C, alpha: 0.65)).cgColor
-        layer?.borderWidth = isHighlighted ? 2.0 : 1.0
+        dashedBorder.strokeColor = (isHighlighted ? Theme.raspberry : NSColor(hex: 0xFFFFFF, alpha: 0.22)).cgColor
+        dashedBorder.lineWidth = isHighlighted ? 2.0 : 1.25
+        layer?.backgroundColor = (isHighlighted ? Theme.raspberryTint.withAlphaComponent(0.55) : NSColor(hex: 0x18181B, alpha: 0.50)).cgColor
         layer?.shadowColor = isHighlighted ? Theme.raspberry.cgColor : NSColor.clear.cgColor
-        layer?.shadowRadius = isHighlighted ? 14 : 0
+        layer?.shadowRadius = isHighlighted ? 18 : 0
         layer?.shadowOpacity = isHighlighted ? 0.35 : 0
         layer?.shadowOffset = .zero
     }
@@ -398,100 +401,97 @@ final class RecentSourcesStore {
     var body: some View {
         if let owner {
             VStack(spacing: 0) {
-                Spacer(minLength: 16)
+                Spacer(minLength: 28)
 
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        WelcomeAppKitView(view: owner.brandBadge).frame(width: 28, height: 28)
-                        Text("LISTENING HISTORY").welcomeFont(11, .semibold, color: Theme.raspberryDeep)
+                VStack(alignment: .center, spacing: 18) {
+                    VStack(spacing: 6) {
+                        WelcomeAppKitView(view: owner.titleLabel)
+                            .frame(maxWidth: 640)
+                        Text("Choose your Apple Music data export folder or .zip archive. Analysis stays private on this Mac.")
+                            .welcomeFont(14, color: Theme.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    WelcomeAppKitView(view: owner.titleLabel)
-                    Text("Choose your Apple Music export folder, .zip archive, or saved dashboard snapshot. Analysis runs privately on this Mac.")
-                        .welcomeFont(13.5, color: Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        VStack(spacing: 6) {
-                            WelcomeAppKitView(view: owner.heroWaveform)
-                                .frame(width: 140, height: 34)
-                                .accessibilityHidden(true)
-                            Text("Drop your export folder or .zip archive here")
-                                .welcomeFont(14, .semibold, color: Theme.textPrimary)
-                            Text("You can also drop a saved dashboard.json.")
-                                .welcomeFont(12, color: Theme.textSecondary)
-                        }
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 16)
-                        .frame(maxWidth: .infinity, minHeight: 112)
-                        .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("Drop zone. Drop your Apple Music export folder, .zip archive, or saved dashboard snapshot here.")
-                        .accessibilityHint("Or use the Import Apple Music Export Folder button below.")
+                    VStack(spacing: 14) {
+                        WelcomeAppKitView(view: owner.heroWaveform)
+                            .frame(width: 180, height: 68)
+                            .accessibilityHidden(true)
 
-                        HStack(spacing: 10) {
-                            WelcomeAppKitView(view: owner.importButton).fixedSize()
-                            WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
-                            if store.showsUseExistingLocal {
-                                WelcomeAppKitView(view: owner.existingLocalButton).fixedSize()
-                            }
-                        }
+                        WelcomeAppKitView(view: owner.importButton)
+                            .fixedSize()
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            WelcomeAppKitView(view: owner.fetchArtworkCheckbox).fixedSize()
-                            WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("or drag your export folder, .zip, or dashboard.json here")
+                            .welcomeFont(12.5, color: Theme.textSecondary)
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 28)
+                    .frame(maxWidth: 480, minHeight: 214)
+                    .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Drop zone. Drop your Apple Music export folder, .zip archive, or saved dashboard snapshot here.")
+                    .accessibilityHint("Or use the Choose file button.")
+
+                    HStack(spacing: 12) {
+                        WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
+                        if store.showsUseExistingLocal {
+                            WelcomeAppKitView(view: owner.existingLocalButton).fixedSize()
                         }
                     }
 
                     if case .working(let message) = store.state, !message.isEmpty {
                         Text(message)
-                            .welcomeFont(12, .medium, color: Theme.textSecondary)
+                            .welcomeFont(12.5, .medium, color: Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+
                     if case .error(let message) = store.state, !message.isEmpty {
                         WelcomeWrappingLabel(label: owner.errorLabel)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                             .padding(.vertical, 10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: 560, alignment: .leading)
                             .background(WelcomeAppKitView(view: owner.errorBox).frame(maxWidth: .infinity, maxHeight: .infinity))
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Recent sources").welcomeFont(12, .semibold, color: Theme.textSecondary)
-                        if store.recentSources.isEmpty {
-                            Text("No recent sources yet.").welcomeFont(12, color: Theme.textTertiary)
-                        } else {
-                            VStack(alignment: .leading, spacing: 5) {
-                                ForEach(Array(store.recentSources.enumerated()), id: \.offset) { _, source in
-                                    Button { owner.onOpenRecent?(source) } label: {
-                                        Text("\(source.displayName)   —   \(source.detail)")
-                                            .welcomeFont(12.5, .medium, color: Theme.raspberryDeep)
-                                            .multilineTextAlignment(.leading)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(source.path)
-                                    .accessibilityLabel("Open recent \(source.displayName)")
+                    if !store.recentSources.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Recent sources").welcomeFont(11.5, .semibold, color: Theme.textTertiary)
+                            ForEach(Array(store.recentSources.prefix(3).enumerated()), id: \.offset) { _, source in
+                                Button { owner.onOpenRecent?(source) } label: {
+                                    Text("\(source.displayName)  —  \(source.detail)")
+                                        .welcomeFont(12, .medium, color: Theme.raspberryDeep)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+                                .help(source.path)
+                                .accessibilityLabel("Open recent \(source.displayName)")
                             }
                         }
+                        .frame(maxWidth: 480, alignment: .leading)
+                        .padding(.top, 2)
                     }
-                }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 24)
-                .background(WelcomeAppKitView(view: owner.glassCard).frame(maxWidth: .infinity, maxHeight: .infinity))
-                .frame(maxWidth: 760, alignment: .leading)
-                .padding(.horizontal, 28)
 
-                Spacer(minLength: 12)
+                    VStack(alignment: .leading, spacing: 2) {
+                        WelcomeAppKitView(view: owner.fetchArtworkCheckbox).fixedSize()
+                        WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .padding(.top, 2)
+                }
+                .padding(.horizontal, 36)
+
+                Spacer(minLength: 16)
 
                 WelcomeAppKitView(view: owner.stepperView)
                     .frame(height: ImportStepperView.preferredHeight)
-                    .frame(maxWidth: 760)
-                    .padding(.horizontal, 28)
-                    .padding(.bottom, 20)
+                    .frame(maxWidth: 640)
+                    .padding(.horizontal, 40)
+                    .padding(.bottom, 24)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .background(Color(nsColor: Theme.canvas))

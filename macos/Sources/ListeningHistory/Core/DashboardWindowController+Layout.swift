@@ -139,11 +139,6 @@ extension DashboardWindowController {
             self.saveSessionState()
             self.scrollDocument.scroll(.zero)
         }
-        navigation.onArtist = { [weak self] index in
-            guard let self else { return }
-            if self.store.selectedArtistIndex != index { self.toggleArtist(index: index) }
-            self.scrollDocument.scroll(.zero)
-        }
         navigation.onSection = { [weak self] section in
             self?.show(section: section)
         }

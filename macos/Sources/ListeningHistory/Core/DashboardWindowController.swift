@@ -62,13 +62,6 @@ final class DashboardWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers == "f",
-           let nav = sidebarNavigation,
-           nav.currentSection.isDashboard, !nav.artist.isHiddenOrHasHiddenAncestor {
-            nav.artist.selectText(nil)
-            return true
-        }
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           event.charactersIgnoringModifiers == "f",
            let topBar = (delegate as? DashboardWindowController)?.unifiedTopBar {
             topBar.focusSearch()
             return true
@@ -1374,26 +1367,5 @@ extension DashboardWindowController: NSPopoverDelegate {
               popover === customRangePopover else { return }
         customRangePopover = nil
         customRangeController = nil
-    }
-}
-
-// MARK: - Combo box field editor Escape handling
-
-extension DashboardWindowController: NSComboBoxDelegate {
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard control === navigation.artist,
-              commandSelector == #selector(NSResponder.cancelOperation(_:)) else {
-            return false
-        }
-        let hadFilter = store.selectedArtistIndex != nil
-        let cleared = clearArtistFilter()
-        let window = control.window ?? self.window
-        window?.makeFirstResponder(nil)
-        if !cleared && !hadFilter {
-            // Preserve window-level Escape behaviour (day detail / section exit)
-            // when the combo editor is focused but no artist filter is active.
-            _ = handleEscape()
-        }
-        return true
     }
 }

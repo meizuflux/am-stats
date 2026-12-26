@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var currentDataDir: URL?
     private var currentImportRunner: (any ImportProcessRunning)?
     private var dataControls: SnapshotDataControls? {
-        guard let configured = try? SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
+        guard let configured = try? resolveAppDataDirectory()
         else { return nil }
         return SnapshotDataControls(configured: configured,
             opened: windowController?.store.sourcePath.map { URL(fileURLWithPath: $0) },
@@ -27,8 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     private var currentImportJob: ImportJob?
     private var pendingDashboardURL: URL?
-
-    private static let zipExtractionUnavailableMessage = "This .zip archive was recognized, but direct .zip extraction isn't enabled yet. Extract the archive and select the folder containing Apple Music Activity."
 
     private struct ImportJob {
         let input: URL
@@ -96,13 +94,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         // Input folder / generate: fast-path an existing valid dashboard unless --generate.
         if options.inputPath != nil || options.generate || options.importOnly {
-            guard let repoRoot else {
+            guard repoRoot != nil || BundledRuntimeResolver.resolve() != nil else {
                 showWelcome(error: ImportFailure.invalidConfiguration("Could not locate the am-stats repository. Set AM_STATS_ROOT or run from inside the repository.").message)
                 return
             }
             let dataDir: URL
             do {
-                dataDir = try SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
+                dataDir = try resolveAppDataDirectory()
             } catch {
                 showWelcome(error: error.localizedDescription)
                 return
@@ -129,8 +127,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 showWelcome(error: "The export folder could not be found at \(inputURL.path). Choose an Apple Music export folder to continue.")
                 return
             }
-            guard ExportFolderInspector.looksLikeAppleMusicExport(inputURL) else {
-                showWelcome(error: ImportFailure.invalidExport(inputURL.path).message)
+            let inspection = ExportFolderInspector.inspect(inputURL)
+            guard inspection.isValid else {
+                showWelcome(error: inspection.message)
                 return
             }
             startImport(input: inputURL, dataDir: dataDir)
@@ -144,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
         // Default launch also supports legacy flat dashboards.
-        let dataDir = try? SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
+        let dataDir = try? resolveAppDataDirectory()
         currentDataDir = dataDir
         if let dataDir {
             guard let target = try? SnapshotGeneration.current(in: dataDir) else {
@@ -263,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.onUseExistingLocal = { [weak self] in self?.openExistingLocalDashboard() }
         view.onOpenRecent = { [weak self] source in self?.openRecentSource(source) }
         view.onDropExportFolder = { [weak self] url in self?.handleImportFolder(url) }
-        view.onDropZipArchive = { [weak self] url in self?.handleImportZipArchive(url) }
+        view.onDropZipArchive = { [weak self] url in self?.handleImportFolder(url) }
         view.onDropSnapshot = { [weak self] url in self?.openSnapshotFromUser(url) }
         view.setFetchArtworkEnabled(AppSettings.shared.fetchMissingArtworkFromApple)
         view.onToggleFetchArtwork = { enabled in AppSettings.shared.fetchMissingArtworkFromApple = enabled }
@@ -296,34 +295,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: - Import flow
 
+    private func resolveAppDataDirectory() throws -> URL {
+        if let raw = options.dataDir, !raw.isEmpty {
+            return try SnapshotPreparer.resolveDataDirectory(raw, repoRoot: repoRoot, cwd: cwd)
+        }
+        if let repoRoot {
+            return try SnapshotPreparer.resolveDataDirectory(nil, repoRoot: repoRoot, cwd: cwd)
+        }
+        if BundledRuntimeResolver.resolve() != nil,
+           let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            return appSupport.appendingPathComponent("ListeningHistory", isDirectory: true).standardizedFileURL
+        }
+        return try SnapshotPreparer.resolveDataDirectory(nil, repoRoot: nil, cwd: cwd)
+    }
+
     private func handleImportFolder(_ url: URL) {
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
-           !isDirectory.boolValue,
-           url.pathExtension.lowercased() == "zip" {
-            handleImportZipArchive(url)
-            return
-        }
-        guard ExportFolderInspector.looksLikeAppleMusicExport(url) else {
-            showWelcome(error: ImportFailure.invalidExport(url.path).message)
-            return
-        }
-        guard let repoRoot else {
-            showWelcome(error: ImportFailure.invalidConfiguration("Could not locate the am-stats repository. Set AM_STATS_ROOT or run from inside the repository.").message)
+        let inspection = ExportFolderInspector.inspect(url)
+        guard inspection.isValid else {
+            showWelcome(error: inspection.message)
             return
         }
         let dataDir: URL
         do {
-            dataDir = try SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
+            dataDir = try resolveAppDataDirectory()
         } catch {
             showWelcome(error: error.localizedDescription)
             return
         }
         startImport(input: url, dataDir: dataDir)
-    }
-
-    private func handleImportZipArchive(_ url: URL) {
-        showWelcome(error: Self.zipExtractionUnavailableMessage)
     }
 
     private func returnToExistingDashboard() {
@@ -353,19 +352,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func startImport(input: URL, dataDir: URL) {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: input.path, isDirectory: &isDirectory) else {
+        guard FileManager.default.fileExists(atPath: input.path) else {
             importSetupFailed(ImportFailure.missingExport(input.path).message)
             return
         }
-        if !isDirectory.boolValue {
-            importSetupFailed(input.pathExtension.lowercased() == "zip"
-                ? Self.zipExtractionUnavailableMessage
-                : ImportFailure.missingExport(input.path).message)
-            return
-        }
-        guard ExportFolderInspector.looksLikeAppleMusicExport(input) else {
-            importSetupFailed(ImportFailure.invalidExport(input.path).message)
+        let inspection = ExportFolderInspector.inspect(input)
+        guard inspection.isValid else {
+            importSetupFailed(inspection.message)
             return
         }
         let service: ImportService
@@ -422,10 +415,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         currentDataDir = dataDir
         view.apply(.running(stepIndex: 0, total: plan.count, stepTitle: plan.first?.title ?? "Preparing"))
 
-        let onProgress: @Sendable (ImportProgress) -> Void = { [weak self] progress in
+        let onEvent: @Sendable (ImportProgressEvent) -> Void = { [weak self] event in
             DispatchQueue.main.async {
                 guard let self, self.currentImportRunner === runner else { return }
-                self.importView?.setStep(progress)
+                self.importView?.apply(event: event)
             }
         }
         let onOutput: @Sendable (String) -> Void = { [weak self] line in
@@ -441,7 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 let dashboard = try SnapshotDataControls.importing(dataDir) { destination in
                     try service.runPipeline(
                         input: input, dataDir: destination, skipDiscovery: skipDiscovery,
-                        runner: runner, onProgress: onProgress, onOutput: onOutput
+                        runner: runner, onProgress: nil, onOutput: onOutput, onEvent: onEvent
                     )
                 }
                 result = .success(dashboard)
@@ -571,10 +564,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             let dataDir: URL?
             if let raw = source.dataDir {
                 dataDir = URL(fileURLWithPath: raw)
-            } else if let repoRoot {
-                dataDir = try? SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
             } else {
-                dataDir = nil
+                dataDir = try? resolveAppDataDirectory()
             }
             guard let dataDir else {
                 showWelcome(error: ImportFailure.invalidConfiguration("Could not resolve the data directory for that recent export.").message)
@@ -633,7 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func revealDataFolder(_ sender: Any?) {
         let fm = FileManager.default
         let candidate = currentDataDir
-            ?? (try? SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd))
+            ?? (try? resolveAppDataDirectory())
             ?? repoRoot?.appendingPathComponent("analysis/local")
         guard let candidate else { return }
         if fm.fileExists(atPath: candidate.path) {

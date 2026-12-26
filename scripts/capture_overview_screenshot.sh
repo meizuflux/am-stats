@@ -42,13 +42,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "Generating synthetic demo dataset in temporary directory..."
+echo "Generating synthetic demo export in temporary directory..."
 env PYTHONPATH="$REPO_ROOT/analysis" \
-  uv run --project "$REPO_ROOT/analysis" --extra ml \
+  uv run --project "$REPO_ROOT/analysis" \
   python -m amstats.storage.demo \
   --output-dir "$TMP_DIR/export" \
   --data-dir "$TMP_DIR/data" \
+  --no-pipeline \
   --clean
+
+echo "Running unified core import pipeline into temporary data directory..."
+mkdir -p "$TMP_DIR/data"
+chmod 700 "$TMP_DIR/data"
+env PYTHONPATH="$REPO_ROOT/analysis" \
+  AM_STATS_EXPORT_CACHE="$TMP_DIR/export-cache" \
+  AM_STATS_EVENT_CACHE="$TMP_DIR/event-cache.json.gz" \
+  uv run --project "$REPO_ROOT/analysis" \
+  python -m amstats.import_pipeline \
+  --input "$TMP_DIR/export" \
+  --output-dir "$TMP_DIR/data" \
+  --profile core
 
 SWIFT_ENV=()
 if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then

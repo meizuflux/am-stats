@@ -251,9 +251,20 @@ final class ImportUIExperienceTests: XCTestCase {
         XCTAssertFalse(view.heroView.isAnimating, "Ready state must keep hero shader paused")
 
         XCTAssertFalse(view.isDetailsExpanded)
+        view.apply(event: .progress(
+            tsMs: 998,
+            phase: .read,
+            stage: "reconcile",
+            fraction: 0.5,
+            overallFraction: 0.5,
+            metric: ImportMetric(label: "records read", value: 162_000, total: nil),
+            cached: false
+        ))
+        XCTAssertEqual(view.metricLabel.stringValue, "162,000 records read")
         view.apply(event: .log(tsMs: 999, level: .info, stage: "build", message: "Details test line"))
         XCTAssertTrue(view.logText.contains("Details test line"))
         view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(view.bounds.contains(view.stepperView.frame), "Bottom 6-stage stepper must remain inside bounds")
         XCTAssertGreaterThan(view.logScrollView.frame.width, 300)
         XCTAssertGreaterThan(view.logScrollView.frame.height, 100)
     }
