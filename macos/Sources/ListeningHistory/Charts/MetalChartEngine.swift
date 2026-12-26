@@ -56,12 +56,13 @@ struct RibbonInstance {
 // MARK: - Physical Calendar Journal GPU structs (matching ChartShaders.metal)
 
 struct CalendarDayFlags {
-    static let inRange: UInt32    = 1 << 0
-    static let focused: UInt32    = 1 << 3
-    static let gapStretch: UInt32 = 1 << 4
-    static let peakDay: UInt32    = 1 << 5
-    static let dimmed: UInt32     = 1 << 6
-    static let weekend: UInt32    = 1 << 7
+    static let inRange: UInt32     = 1 << 0
+    static let focused: UInt32     = 1 << 3
+    static let gapStretch: UInt32  = 1 << 4
+    static let peakDay: UInt32     = 1 << 5
+    static let dimmed: UInt32      = 1 << 6
+    static let weekend: UInt32     = 1 << 7
+    static let inQuietBand: UInt32 = 1 << 8
 }
 
 struct CalendarUniforms {
@@ -71,6 +72,13 @@ struct CalendarUniforms {
     var scrollVelocity: Float
     var timeSeconds: Float
     var reducedMotion: Float
+    var ramp0: SIMD4<Float>        // rgb + stop position in w
+    var ramp1: SIMD4<Float>
+    var ramp2: SIMD4<Float>
+    var ramp3: SIMD4<Float>
+    var ramp4: SIMD4<Float>
+    var emptyWeekday: SIMD4<Float> // rgb + alpha
+    var emptyWeekend: SIMD4<Float> // rgb + alpha
 }
 
 struct CalendarDayInstance {

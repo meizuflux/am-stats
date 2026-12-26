@@ -1,48 +1,190 @@
 import AppKit
 
-/// Docked trailing Day Inspector drawer for `CalendarJournalView`.
-/// Today it renders the existing `DayDetailSummary` fallback (`days.json` or
-/// `DashboardStore` aggregates); Phase 3 can supply DuckDB-backed summaries
-/// through `provider` without modifying the drawer layout.
+/// Top-edge draggable resize bar for the bottom-docked Day Inspector drawer.
+private final class InspectorResizeHandleView: NSView {
+    var onDragDeltaY: ((CGFloat) -> Void)?
+    private let pill = NSView()
+    private var lastDragScreenY: CGFloat?
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 1.5
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(pill)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 10),
+            pill.centerXAnchor.constraint(equalTo: centerXAnchor),
+            pill.centerYAnchor.constraint(equalTo: centerYAnchor),
+            pill.widthAnchor.constraint(equalToConstant: 36),
+            pill.heightAnchor.constraint(equalToConstant: 3)
+        ])
+        refreshAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refreshAppearance() {
+        let color = (isHovered || lastDragScreenY != nil) ? Theme.borderStrong : Theme.borderSubtle
+        pill.layer?.backgroundColor = color.cgColor
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeUpDown)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        refreshAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        refreshAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        lastDragScreenY = NSEvent.mouseLocation.y
+        refreshAppearance()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let prevY = lastDragScreenY else { return }
+        let currentY = NSEvent.mouseLocation.y
+        let deltaUp = currentY - prevY
+        lastDragScreenY = currentY
+        if abs(deltaUp) > 0.25 {
+            onDragDeltaY?(deltaUp)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        lastDragScreenY = nil
+        refreshAppearance()
+    }
+}
+
+/// Docked bottom Day Inspector drawer for `CalendarJournalView`.
+/// Displays a draggable resize handle, an interactive 24-hour listening timeline
+/// and detected session clusters (with exact Daily Tracks plays/skips from sibling
+/// `listening.duckdb` when covered), a quiet-day empty state with active-day jumps,
+/// and side-by-side Artists and Tracks lists scoped to the whole day or a clicked hour/session.
 @MainActor
 final class CalendarDayInspectorView: NSView {
     static let defaultWidth: CGFloat = 336
+    static let defaultHeight: CGFloat = 304
+    static let minHeight: CGFloat = 180
+
+    enum TrackSortMode: Int, Sendable, Equatable {
+        case mostPlayed = 0
+        case byTime = 1
+    }
 
     var onClose: (() -> Void)?
     var onStepDay: ((Int) -> Void)?
+    var onJumpToDay: ((String) -> Void)?
     var onToggleArtist: ((Int) -> Void)?
     var onOpenDetail: ((MusicRoute) -> Void)?
+    var onDragResize: ((CGFloat) -> Void)?
 
-    /// Optional Phase 3 async seam (e.g. DuckDB day detail query). When `nil`,
-    /// the drawer uses `DayDetailLoadCache` / `days.json` fallback automatically.
+    /// Optional async seam for custom day detail providers.
     var externalProvider: ((String) async -> DayDetailSummary?)?
 
     private(set) var summary: DayDetailSummary?
     private(set) var selectedDayISO: String?
+    private(set) var timeline: CalendarDayTimeline?
+    private(set) var timelineSelection: DayHourlyTimelineView.Selection = .allDay
+    private(set) var trackSortMode: TrackSortMode = .mostPlayed
+    private(set) var previousActiveDayISO: String?
+    private(set) var nextActiveDayISO: String?
     var loadCache: DayDetailLoadCache = .shared
 
-    private var loadTask: Task<Void, Never>?
-    private var loadGeneration = 0
+    // Test hooks
+    var isEmptyStateVisible: Bool { !emptyStateContainer.isHidden }
 
+    private var loadTask: Task<Void, Never>?
+    private var timelineTask: Task<Void, Never>?
+    private var loadGeneration = 0
+    struct ArtistLookup {
+        private let names: [String]
+        private let indices: [String: [Int]]
+
+        init(_ names: [String]) {
+            self.names = names
+            indices = Dictionary(grouping: names.indices) {
+                ListeningDatabase.canonicalArtistKey(names[$0])
+            }
+        }
+
+        subscript(name: String) -> Int? {
+            guard let matches = indices[ListeningDatabase.canonicalArtistKey(name)] else { return nil }
+            return matches.first { names[$0] == name } ?? matches.first
+        }
+    }
+
+    private var artistLookup = ArtistLookup([])
+
+    private let topDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
+    private let resizeHandle = InspectorResizeHandleView()
     private let headerDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
-    private let leadingDivider = HairlineView(axis: .vertical, color: Theme.hairline)
+    private let timelineDivider = HairlineView(axis: .horizontal, color: Theme.hairline)
+    private let columnDivider = HairlineView(axis: .vertical, color: Theme.hairline)
+
+    // Header
     private let dateLabel = NSTextField(labelWithString: "Select a day")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let totalLabel = NSTextField(labelWithString: "—")
+    private let sessionSummaryLabel = NSTextField(labelWithString: "")
     private let prevButton = NSButton()
     private let nextButton = NSButton()
     private let closeButton = NSButton()
+
+    // Timeline + Listening Clusters section (auto-hidden when hourly DuckDB data is absent)
+    private let timelineSection = NSView()
+    private let timelineHeaderLabel = NSTextField(labelWithString: "LISTENING TIMELINE")
+    private let timelineHoverLabel = NSTextField(labelWithString: "")
+    let hourlyTimelineView = DayHourlyTimelineView()
+    private let clusterScrollView = NSScrollView()
+    private let clusterStack = NSStackView()
+    private var timelineHeightConstraint: NSLayoutConstraint?
+
+    // Lower 2-column body (Artists | Tracks) + Quiet-day empty state overlay
+    private let bodyContainer = NSView()
+    private let columnsContainer = NSView()
+    private let emptyStateContainer = NSView()
+    private let emptyTitleLabel = NSTextField(labelWithString: "No listening recorded on this day")
+    private let emptyPrevActiveButton = NSButton()
+    private let emptyNextActiveButton = NSButton()
+
     private let statusBanner = NSTextField(wrappingLabelWithString: "")
-    private let scrollView = NSScrollView()
-    private let contentStack = NSStackView()
     private let artistsHeader = NSTextField(labelWithString: "ARTISTS")
+    private let artistsScrollView = NSScrollView()
     private let artistsStack = NSStackView()
     private let songsHeader = NSTextField(labelWithString: "TRACKS")
+    private let trackSortControl = NSSegmentedControl(labels: ["Top", "By Time"], trackingMode: .selectOne, target: nil, action: nil)
+    private let songsScrollView = NSScrollView()
     private let songsStack = NSStackView()
     private let unassignedLabel = NSTextField(wrappingLabelWithString: "")
     private let showAllButton = AccentButton(title: "Show all")
+
     private var showingAllSongs = false
-    private let initialSongCap = 14
+    private let initialSongCap = 18
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -56,6 +198,7 @@ final class CalendarDayInspectorView: NSView {
 
     deinit {
         loadTask?.cancel()
+        timelineTask?.cancel()
     }
 
     private func setup() {
@@ -64,25 +207,42 @@ final class CalendarDayInspectorView: NSView {
         setAccessibilityRole(.group)
         setAccessibilityLabel("Day inspector drawer")
 
-        dateLabel.font = FontSupport.system(size: 16, weight: .semibold)
+        resizeHandle.translatesAutoresizingMaskIntoConstraints = false
+        resizeHandle.onDragDeltaY = { [weak self] deltaUp in
+            self?.onDragResize?(deltaUp)
+        }
+
+        // Header controls (all explicitly Auto Layout managed so labels never clip).
+        dateLabel.font = FontSupport.system(size: 15, weight: .semibold)
         dateLabel.textColor = Theme.textPrimary
         dateLabel.lineBreakMode = .byTruncatingTail
+        dateLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        subtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
+        subtitleLabel.font = FontSupport.system(size: 12, weight: .medium)
         subtitleLabel.textColor = Theme.textTertiary
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        totalLabel.font = FontSupport.monospacedDigit(size: 22, weight: .semibold)
-        totalLabel.textColor = Theme.textPrimary
+        totalLabel.font = FontSupport.monospacedDigit(size: 15, weight: .bold)
+        totalLabel.textColor = Theme.raspberryDeep
+        totalLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        totalLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        for (btn, symbol, label, action) in [
-            (prevButton, "chevron.left", "Previous day", #selector(prevPressed)),
-            (nextButton, "chevron.right", "Next day", #selector(nextPressed)),
-            (closeButton, "xmark", "Close day inspector", #selector(closePressed))
+        sessionSummaryLabel.font = FontSupport.monospacedDigit(size: 11.5, weight: .medium)
+        sessionSummaryLabel.textColor = Theme.textSecondary
+        sessionSummaryLabel.lineBreakMode = .byTruncatingTail
+        sessionSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        sessionSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        for (btn, symbol, label, tooltip, action) in [
+            (prevButton, "chevron.left", "Previous day", "Previous day (⌥-click for previous active day)", #selector(prevPressed)),
+            (nextButton, "chevron.right", "Next day", "Next day (⌥-click for next active day)", #selector(nextPressed)),
+            (closeButton, "xmark", "Close day inspector", "Close day inspector (Esc)", #selector(closePressed))
         ] {
             btn.isBordered = false
             btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
             btn.symbolConfiguration = .init(pointSize: 11.5, weight: .semibold)
             btn.contentTintColor = Theme.textSecondary
+            btn.toolTip = tooltip
             btn.setAccessibilityLabel(label)
             btn.target = self
             btn.action = action
@@ -93,53 +253,154 @@ final class CalendarDayInspectorView: NSView {
             ])
         }
 
+        let headerLeft = NSStackView(views: [dateLabel, subtitleLabel, totalLabel, sessionSummaryLabel])
+        headerLeft.orientation = .horizontal
+        headerLeft.alignment = .firstBaseline
+        headerLeft.spacing = 10
+        headerLeft.translatesAutoresizingMaskIntoConstraints = false
+
         let navStack = NSStackView(views: [prevButton, nextButton, closeButton])
         navStack.orientation = .horizontal
         navStack.alignment = .centerY
         navStack.spacing = 2
         navStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let headerText = NSStackView(views: [dateLabel, subtitleLabel])
-        headerText.orientation = .vertical
-        headerText.alignment = .leading
-        headerText.spacing = 2
-        headerText.translatesAutoresizingMaskIntoConstraints = false
-
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(headerText)
+        header.addSubview(headerLeft)
         header.addSubview(navStack)
-        header.addSubview(totalLabel)
         NSLayoutConstraint.activate([
-            headerText.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
-            headerText.topAnchor.constraint(equalTo: header.topAnchor, constant: 14),
-            headerText.trailingAnchor.constraint(lessThanOrEqualTo: navStack.leadingAnchor, constant: -8),
-
-            navStack.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -10),
-            navStack.topAnchor.constraint(equalTo: header.topAnchor, constant: 12),
-
-            totalLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
-            totalLabel.topAnchor.constraint(equalTo: headerText.bottomAnchor, constant: 10),
-            totalLabel.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -12)
+            header.heightAnchor.constraint(equalToConstant: 36),
+            headerLeft.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 18),
+            headerLeft.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            headerLeft.trailingAnchor.constraint(lessThanOrEqualTo: navStack.leadingAnchor, constant: -12),
+            navStack.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
+            navStack.centerYAnchor.constraint(equalTo: header.centerYAnchor)
         ])
 
+        // Timeline + cluster chips band.
+        timelineSection.translatesAutoresizingMaskIntoConstraints = false
+        timelineSection.isHidden = true
+
+        timelineHeaderLabel.font = FontSupport.system(size: 10, weight: .semibold)
+        timelineHeaderLabel.textColor = Theme.textTertiary
+        timelineHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        timelineHoverLabel.font = FontSupport.monospacedDigit(size: 11, weight: .medium)
+        timelineHoverLabel.textColor = Theme.textSecondary
+        timelineHoverLabel.alignment = .right
+        timelineHoverLabel.lineBreakMode = .byTruncatingTail
+        timelineHoverLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        hourlyTimelineView.translatesAutoresizingMaskIntoConstraints = false
+        hourlyTimelineView.onSelect = { [weak self] selection in
+            self?.selectTimelineScope(selection)
+        }
+        hourlyTimelineView.onHoverHour = { [weak self] bucket in
+            self?.updateTimelineHoverReadout(bucket)
+        }
+
+        clusterStack.orientation = .horizontal
+        clusterStack.alignment = .centerY
+        clusterStack.spacing = 6
+        clusterStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let clusterDoc = NSView()
+        clusterDoc.translatesAutoresizingMaskIntoConstraints = false
+        clusterDoc.addSubview(clusterStack)
+        NSLayoutConstraint.activate([
+            clusterStack.leadingAnchor.constraint(equalTo: clusterDoc.leadingAnchor),
+            clusterStack.trailingAnchor.constraint(equalTo: clusterDoc.trailingAnchor),
+            clusterStack.topAnchor.constraint(equalTo: clusterDoc.topAnchor),
+            clusterStack.bottomAnchor.constraint(equalTo: clusterDoc.bottomAnchor)
+        ])
+
+        clusterScrollView.hasHorizontalScroller = false
+        clusterScrollView.hasVerticalScroller = false
+        clusterScrollView.drawsBackground = false
+        clusterScrollView.borderType = .noBorder
+        clusterScrollView.documentView = clusterDoc
+        clusterScrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        timelineDivider.translatesAutoresizingMaskIntoConstraints = false
+        timelineSection.addSubview(timelineHeaderLabel)
+        timelineSection.addSubview(timelineHoverLabel)
+        timelineSection.addSubview(hourlyTimelineView)
+        timelineSection.addSubview(clusterScrollView)
+        timelineSection.addSubview(timelineDivider)
+
+        let tlHeight = timelineSection.heightAnchor.constraint(equalToConstant: 0)
+        self.timelineHeightConstraint = tlHeight
+
+        NSLayoutConstraint.activate([
+            tlHeight,
+            timelineHeaderLabel.leadingAnchor.constraint(equalTo: timelineSection.leadingAnchor, constant: 18),
+            timelineHeaderLabel.topAnchor.constraint(equalTo: timelineSection.topAnchor, constant: 8),
+
+            timelineHoverLabel.trailingAnchor.constraint(equalTo: timelineSection.trailingAnchor, constant: -18),
+            timelineHoverLabel.firstBaselineAnchor.constraint(equalTo: timelineHeaderLabel.firstBaselineAnchor),
+            timelineHoverLabel.leadingAnchor.constraint(greaterThanOrEqualTo: timelineHeaderLabel.trailingAnchor, constant: 12),
+
+            hourlyTimelineView.leadingAnchor.constraint(equalTo: timelineSection.leadingAnchor, constant: 14),
+            hourlyTimelineView.trailingAnchor.constraint(equalTo: timelineSection.trailingAnchor, constant: -14),
+            hourlyTimelineView.topAnchor.constraint(equalTo: timelineHeaderLabel.bottomAnchor, constant: 4),
+            hourlyTimelineView.heightAnchor.constraint(equalToConstant: 56),
+
+            clusterScrollView.leadingAnchor.constraint(equalTo: timelineSection.leadingAnchor, constant: 18),
+            clusterScrollView.trailingAnchor.constraint(equalTo: timelineSection.trailingAnchor, constant: -18),
+            clusterScrollView.topAnchor.constraint(equalTo: hourlyTimelineView.bottomAnchor, constant: 4),
+            clusterScrollView.heightAnchor.constraint(equalToConstant: 24),
+
+            timelineDivider.leadingAnchor.constraint(equalTo: timelineSection.leadingAnchor),
+            timelineDivider.trailingAnchor.constraint(equalTo: timelineSection.trailingAnchor),
+            timelineDivider.bottomAnchor.constraint(equalTo: timelineSection.bottomAnchor)
+        ])
+
+        // Lower 2-column detail area: Artists (left) | Tracks (right).
         statusBanner.font = FontSupport.system(size: 11, weight: .regular)
         statusBanner.textColor = Theme.textTertiary
-        statusBanner.maximumNumberOfLines = 0
+        statusBanner.maximumNumberOfLines = 1
+        statusBanner.lineBreakMode = .byTruncatingTail
         statusBanner.isHidden = true
+        statusBanner.translatesAutoresizingMaskIntoConstraints = false
 
         for hdr in [artistsHeader, songsHeader] {
-            hdr.font = FontSupport.system(size: 10.5, weight: .semibold)
+            hdr.font = FontSupport.system(size: 10, weight: .semibold)
             hdr.textColor = Theme.textTertiary
+            hdr.translatesAutoresizingMaskIntoConstraints = false
         }
+
+        trackSortControl.selectedSegment = TrackSortMode.mostPlayed.rawValue
+        trackSortControl.segmentStyle = .rounded
+        trackSortControl.controlSize = .mini
+        trackSortControl.target = self
+        trackSortControl.action = #selector(trackSortChanged(_:))
+        trackSortControl.setAccessibilityLabel("Sort tracks")
+        trackSortControl.setWidth(40, forSegment: 0)
+        trackSortControl.setWidth(56, forSegment: 1)
+        trackSortControl.isHidden = true
+        trackSortControl.translatesAutoresizingMaskIntoConstraints = false
 
         artistsStack.orientation = .vertical
         artistsStack.alignment = .width
         artistsStack.spacing = 4
-
-        songsStack.orientation = .vertical
-        songsStack.alignment = .width
-        songsStack.spacing = 4
+        artistsStack.edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 10, right: 0)
+        artistsStack.translatesAutoresizingMaskIntoConstraints = false
+        let artistsDoc = FlippedView()
+        artistsDoc.translatesAutoresizingMaskIntoConstraints = false
+        artistsDoc.addSubview(artistsStack)
+        NSLayoutConstraint.activate([
+            artistsStack.leadingAnchor.constraint(equalTo: artistsDoc.leadingAnchor),
+            artistsStack.trailingAnchor.constraint(equalTo: artistsDoc.trailingAnchor),
+            artistsStack.topAnchor.constraint(equalTo: artistsDoc.topAnchor),
+            artistsStack.bottomAnchor.constraint(equalTo: artistsDoc.bottomAnchor)
+        ])
+        artistsScrollView.hasVerticalScroller = true
+        artistsScrollView.autohidesScrollers = true
+        artistsScrollView.drawsBackground = false
+        artistsScrollView.borderType = .noBorder
+        artistsScrollView.documentView = artistsDoc
+        artistsScrollView.translatesAutoresizingMaskIntoConstraints = false
 
         unassignedLabel.font = FontSupport.system(size: 11, weight: .regular)
         unassignedLabel.textColor = Theme.textTertiary
@@ -150,69 +411,199 @@ final class CalendarDayInspectorView: NSView {
         showAllButton.action = #selector(toggleShowAll)
         showAllButton.isHidden = true
 
-        contentStack.orientation = .vertical
-        contentStack.alignment = .leading
-        contentStack.spacing = 12
-        contentStack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 20, right: 16)
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        for v in [statusBanner, artistsHeader, artistsStack, songsHeader, songsStack, showAllButton, unassignedLabel] as [NSView] {
-            contentStack.addArrangedSubview(v)
-            if v !== showAllButton {
-                v.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -32).isActive = true
-            }
-        }
-
-        let doc = FlippedView()
-        doc.translatesAutoresizingMaskIntoConstraints = false
-        doc.addSubview(contentStack)
+        songsStack.orientation = .vertical
+        songsStack.alignment = .width
+        songsStack.spacing = 3
+        songsStack.edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 10, right: 0)
+        songsStack.translatesAutoresizingMaskIntoConstraints = false
+        let songsDoc = FlippedView()
+        songsDoc.translatesAutoresizingMaskIntoConstraints = false
+        songsDoc.addSubview(songsStack)
         NSLayoutConstraint.activate([
-            contentStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
-            contentStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
-            contentStack.topAnchor.constraint(equalTo: doc.topAnchor),
-            contentStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor)
+            songsStack.leadingAnchor.constraint(equalTo: songsDoc.leadingAnchor),
+            songsStack.trailingAnchor.constraint(equalTo: songsDoc.trailingAnchor),
+            songsStack.topAnchor.constraint(equalTo: songsDoc.topAnchor),
+            songsStack.bottomAnchor.constraint(equalTo: songsDoc.bottomAnchor)
+        ])
+        songsScrollView.hasVerticalScroller = true
+        songsScrollView.autohidesScrollers = true
+        songsScrollView.drawsBackground = false
+        songsScrollView.borderType = .noBorder
+        songsScrollView.documentView = songsDoc
+        songsScrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        let artistsPane = NSView()
+        artistsPane.translatesAutoresizingMaskIntoConstraints = false
+        artistsPane.addSubview(artistsHeader)
+        artistsPane.addSubview(artistsScrollView)
+        NSLayoutConstraint.activate([
+            artistsHeader.leadingAnchor.constraint(equalTo: artistsPane.leadingAnchor, constant: 18),
+            artistsHeader.topAnchor.constraint(equalTo: artistsPane.topAnchor, constant: 8),
+            artistsScrollView.leadingAnchor.constraint(equalTo: artistsPane.leadingAnchor, constant: 14),
+            artistsScrollView.trailingAnchor.constraint(equalTo: artistsPane.trailingAnchor, constant: -10),
+            artistsScrollView.topAnchor.constraint(equalTo: artistsHeader.bottomAnchor, constant: 2),
+            artistsScrollView.bottomAnchor.constraint(equalTo: artistsPane.bottomAnchor),
+            artistsDoc.widthAnchor.constraint(equalTo: artistsScrollView.contentView.widthAnchor)
         ])
 
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.documentView = doc
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        let songsPane = NSView()
+        songsPane.translatesAutoresizingMaskIntoConstraints = false
+        songsPane.addSubview(songsHeader)
+        songsPane.addSubview(statusBanner)
+        songsPane.addSubview(trackSortControl)
+        songsPane.addSubview(songsScrollView)
+        NSLayoutConstraint.activate([
+            songsHeader.leadingAnchor.constraint(equalTo: songsPane.leadingAnchor, constant: 14),
+            songsHeader.topAnchor.constraint(equalTo: songsPane.topAnchor, constant: 8),
 
-        leadingDivider.translatesAutoresizingMaskIntoConstraints = false
-        headerDivider.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(leadingDivider)
-        addSubview(header)
-        addSubview(headerDivider)
-        addSubview(scrollView)
+            trackSortControl.trailingAnchor.constraint(equalTo: songsPane.trailingAnchor, constant: -18),
+            trackSortControl.centerYAnchor.constraint(equalTo: songsHeader.centerYAnchor),
+
+            statusBanner.leadingAnchor.constraint(greaterThanOrEqualTo: songsHeader.trailingAnchor, constant: 10),
+            statusBanner.trailingAnchor.constraint(lessThanOrEqualTo: trackSortControl.leadingAnchor, constant: -10),
+            statusBanner.firstBaselineAnchor.constraint(equalTo: songsHeader.firstBaselineAnchor),
+
+            songsScrollView.leadingAnchor.constraint(equalTo: songsPane.leadingAnchor, constant: 10),
+            songsScrollView.trailingAnchor.constraint(equalTo: songsPane.trailingAnchor, constant: -14),
+            songsScrollView.topAnchor.constraint(equalTo: songsHeader.bottomAnchor, constant: 2),
+            songsScrollView.bottomAnchor.constraint(equalTo: songsPane.bottomAnchor),
+            songsDoc.widthAnchor.constraint(equalTo: songsScrollView.contentView.widthAnchor)
+        ])
+
+        columnsContainer.translatesAutoresizingMaskIntoConstraints = false
+        columnDivider.translatesAutoresizingMaskIntoConstraints = false
+        columnsContainer.addSubview(artistsPane)
+        columnsContainer.addSubview(columnDivider)
+        columnsContainer.addSubview(songsPane)
 
         NSLayoutConstraint.activate([
-            leadingDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            leadingDivider.topAnchor.constraint(equalTo: topAnchor),
-            leadingDivider.bottomAnchor.constraint(equalTo: bottomAnchor),
+            artistsPane.leadingAnchor.constraint(equalTo: columnsContainer.leadingAnchor),
+            artistsPane.topAnchor.constraint(equalTo: columnsContainer.topAnchor),
+            artistsPane.bottomAnchor.constraint(equalTo: columnsContainer.bottomAnchor),
+            artistsPane.widthAnchor.constraint(equalTo: columnsContainer.widthAnchor, multiplier: 0.34),
 
-            header.leadingAnchor.constraint(equalTo: leadingDivider.trailingAnchor),
+            columnDivider.leadingAnchor.constraint(equalTo: artistsPane.trailingAnchor),
+            columnDivider.topAnchor.constraint(equalTo: columnsContainer.topAnchor, constant: 6),
+            columnDivider.bottomAnchor.constraint(equalTo: columnsContainer.bottomAnchor, constant: -6),
+
+            songsPane.leadingAnchor.constraint(equalTo: columnDivider.trailingAnchor),
+            songsPane.trailingAnchor.constraint(equalTo: columnsContainer.trailingAnchor),
+            songsPane.topAnchor.constraint(equalTo: columnsContainer.topAnchor),
+            songsPane.bottomAnchor.constraint(equalTo: columnsContainer.bottomAnchor)
+        ])
+
+        // Quiet-day empty state with quick jump buttons to adjacent active days.
+        emptyStateContainer.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateContainer.isHidden = true
+        emptyTitleLabel.font = FontSupport.system(size: 13, weight: .medium)
+        emptyTitleLabel.textColor = Theme.textSecondary
+        emptyTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        configureJumpButton(emptyPrevActiveButton, title: "← Previous active day", action: #selector(jumpPreviousActivePressed))
+        configureJumpButton(emptyNextActiveButton, title: "Next active day →", action: #selector(jumpNextActivePressed))
+
+        let emptyButtons = NSStackView(views: [emptyPrevActiveButton, emptyNextActiveButton])
+        emptyButtons.orientation = .horizontal
+        emptyButtons.alignment = .centerY
+        emptyButtons.spacing = 10
+        emptyButtons.translatesAutoresizingMaskIntoConstraints = false
+
+        let emptyStack = NSStackView(views: [emptyTitleLabel, emptyButtons])
+        emptyStack.orientation = .vertical
+        emptyStack.alignment = .centerX
+        emptyStack.spacing = 10
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+        emptyStateContainer.addSubview(emptyStack)
+        NSLayoutConstraint.activate([
+            emptyStack.centerXAnchor.constraint(equalTo: emptyStateContainer.centerXAnchor),
+            emptyStack.centerYAnchor.constraint(equalTo: emptyStateContainer.centerYAnchor)
+        ])
+
+        bodyContainer.translatesAutoresizingMaskIntoConstraints = false
+        bodyContainer.addSubview(columnsContainer)
+        bodyContainer.addSubview(emptyStateContainer)
+        NSLayoutConstraint.activate([
+            columnsContainer.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+            columnsContainer.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+            columnsContainer.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            columnsContainer.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+
+            emptyStateContainer.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+            emptyStateContainer.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+            emptyStateContainer.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            emptyStateContainer.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor)
+        ])
+
+        topDivider.translatesAutoresizingMaskIntoConstraints = false
+        headerDivider.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(topDivider)
+        addSubview(resizeHandle)
+        addSubview(header)
+        addSubview(headerDivider)
+        addSubview(timelineSection)
+        addSubview(bodyContainer)
+
+        NSLayoutConstraint.activate([
+            topDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
+            topDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
+            topDivider.topAnchor.constraint(equalTo: topAnchor),
+
+            resizeHandle.leadingAnchor.constraint(equalTo: leadingAnchor),
+            resizeHandle.trailingAnchor.constraint(equalTo: trailingAnchor),
+            resizeHandle.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+
+            header.leadingAnchor.constraint(equalTo: leadingAnchor),
             header.trailingAnchor.constraint(equalTo: trailingAnchor),
-            header.topAnchor.constraint(equalTo: topAnchor),
+            header.topAnchor.constraint(equalTo: resizeHandle.bottomAnchor),
 
-            headerDivider.leadingAnchor.constraint(equalTo: leadingDivider.trailingAnchor),
+            headerDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
             headerDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
             headerDivider.topAnchor.constraint(equalTo: header.bottomAnchor),
 
-            scrollView.leadingAnchor.constraint(equalTo: leadingDivider.trailingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            timelineSection.leadingAnchor.constraint(equalTo: leadingAnchor),
+            timelineSection.trailingAnchor.constraint(equalTo: trailingAnchor),
+            timelineSection.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
 
-            doc.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor)
+            bodyContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bodyContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bodyContainer.topAnchor.constraint(equalTo: timelineSection.bottomAnchor),
+            bodyContainer.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    private func configureJumpButton(_ button: NSButton, title: String, action: Selector) {
+        button.title = title
+        button.isBordered = false
+        button.font = FontSupport.system(size: 11.5, weight: .semibold)
+        button.contentTintColor = Theme.textPrimary
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 7
+        button.layer?.backgroundColor = Theme.surface.cgColor
+        button.layer?.borderWidth = 0.75
+        button.layer?.borderColor = Theme.borderSubtle.cgColor
+        button.target = self
+        button.action = action
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.heightAnchor.constraint(equalToConstant: 26),
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 146)
         ])
     }
 
     func refreshAppearance() {
         setLayerBackground(Theme.sidebar)
+        resizeHandle.refreshAppearance()
         dateLabel.textColor = Theme.textPrimary
         subtitleLabel.textColor = Theme.textTertiary
-        totalLabel.textColor = Theme.textPrimary
+        totalLabel.textColor = Theme.raspberryDeep
+        sessionSummaryLabel.textColor = Theme.textSecondary
+        emptyTitleLabel.textColor = Theme.textSecondary
+        for button in [emptyPrevActiveButton, emptyNextActiveButton] {
+            button.layer?.backgroundColor = Theme.surface.cgColor
+            button.layer?.borderColor = Theme.borderSubtle.cgColor
+        }
+        hourlyTimelineView.needsDisplay = true
+        rebuildClusterChips()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -220,27 +611,51 @@ final class CalendarDayInspectorView: NSView {
         refreshAppearance()
     }
 
+    func updateActiveDayNeighbors(previousISO: String?, nextISO: String?) {
+        previousActiveDayISO = previousISO
+        nextActiveDayISO = nextISO
+        emptyPrevActiveButton.isEnabled = (previousISO != nil)
+        emptyNextActiveButton.isEnabled = (nextISO != nil)
+        emptyPrevActiveButton.alphaValue = previousISO == nil ? 0.4 : 1.0
+        emptyNextActiveButton.alphaValue = nextISO == nil ? 0.4 : 1.0
+    }
+
+    func setTrackSortMode(_ mode: TrackSortMode) {
+        guard trackSortMode != mode else { return }
+        trackSortMode = mode
+        trackSortControl.selectedSegment = mode.rawValue
+        renderScopedLists()
+    }
+
     func clear() {
         loadGeneration &+= 1
         loadTask?.cancel()
         loadTask = nil
+        timelineTask?.cancel()
+        timelineTask = nil
         selectedDayISO = nil
         summary = nil
+        timeline = nil
+        timelineSelection = .allDay
         showingAllSongs = false
         dateLabel.stringValue = "Select a day"
-        subtitleLabel.stringValue = "Click any day cell to inspect"
+        subtitleLabel.stringValue = ""
         totalLabel.stringValue = "—"
+        sessionSummaryLabel.stringValue = ""
+        timelineHoverLabel.stringValue = ""
         statusBanner.isHidden = true
+        trackSortControl.isHidden = true
         artistsHeader.isHidden = true
         songsHeader.isHidden = true
-        showAllButton.isHidden = true
-        unassignedLabel.isHidden = true
+        emptyStateContainer.isHidden = true
+        columnsContainer.isHidden = false
+        setTimelineVisible(false)
+        clearStack(clusterStack)
         clearStack(artistsStack)
         clearStack(songsStack)
     }
 
-    /// Loads day detail using Phase 3 `externalProvider` if installed, or falls back to
-    /// `DayDetailLoadCache` / `DayDetailBuilder` for snapshots without DuckDB.
+    /// Loads day detail (`days.json` / fallback) AND asynchronous hourly DuckDB timeline, clusters, and plays/skips.
     func load(
         isoDay: String,
         store: DashboardStore,
@@ -250,13 +665,38 @@ final class CalendarDayInspectorView: NSView {
     ) {
         selectedDayISO = isoDay
         showingAllSongs = false
+        timelineSelection = .allDay
         prevButton.isEnabled = canStepPrevious
         nextButton.isEnabled = canStepNext
+
+        artistLookup = ArtistLookup(store.artistNames)
+        let selectedArtistName = selectedArtistIndex.flatMap {
+            store.artistNames.indices.contains($0) ? store.artistNames[$0] : nil
+        }
 
         loadGeneration &+= 1
         let gen = loadGeneration
         loadTask?.cancel()
         loadTask = nil
+        timelineTask?.cancel()
+        timelineTask = nil
+        timeline = nil
+        setTimelineVisible(false)
+
+        // Launch DuckDB hourly timeline + session cluster + Daily Tracks plays/skips query concurrently.
+        let sourcePath = store.sourcePath
+        timelineTask = Task { [weak self] in
+            let loadedTimeline = await CalendarDayTimelineCache.shared.load(
+                isoDay: isoDay,
+                beside: sourcePath,
+                artistName: selectedArtistName
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.loadGeneration == gen else { return }
+                self.apply(timeline: loadedTimeline)
+            }
+        }
 
         if let provider = externalProvider {
             let placeholder = DayDetailBuilder.build(
@@ -308,9 +748,8 @@ final class CalendarDayInspectorView: NSView {
         }
 
         let cache = loadCache
-        let path = store.sourcePath
         loadTask = Task { [weak self] in
-            let result = await cache.load(beside: path)
+            let result = await cache.load(beside: sourcePath)
             guard !Task.isCancelled else { return }
             let archive: DayDetailArchive?
             if case .loaded(let loaded, _) = result {
@@ -342,32 +781,220 @@ final class CalendarDayInspectorView: NSView {
             dateLabel.stringValue = summary.isoDay
             subtitleLabel.stringValue = ""
         }
-        totalLabel.stringValue = FormatSupport.formatDuration(milliseconds: summary.totalMilliseconds)
+        totalLabel.stringValue = summary.totalMilliseconds > 0
+            ? FormatSupport.formatDuration(milliseconds: summary.totalMilliseconds)
+            : "No listening"
+        totalLabel.textColor = summary.totalMilliseconds > 0 ? Theme.raspberryDeep : Theme.textTertiary
+        updateHeaderSummary()
 
         switch summary.source {
         case .loadingDaysFile:
             statusBanner.stringValue = "Loading track breakdown…"
             statusBanner.isHidden = false
         case .legacyFallback:
-            statusBanner.stringValue = "Showing store aggregates (no sibling days.json or DuckDB detail yet)."
+            statusBanner.stringValue = "Aggregate totals only"
             statusBanner.isHidden = false
         case .daysFile:
             if let filter = summary.filteredArtistName {
-                statusBanner.stringValue = "Filtered to \(filter) · day total \(FormatSupport.formatDuration(milliseconds: summary.dayTotalMilliseconds))"
+                statusBanner.stringValue = "Filtered: \(filter) (day total \(FormatSupport.formatDuration(milliseconds: summary.dayTotalMilliseconds)))"
                 statusBanner.isHidden = false
             } else {
                 statusBanner.isHidden = true
             }
         }
 
-        rebuildArtists(summary.artists)
-        rebuildSongs(summary.songs)
+        renderScopedLists()
+    }
 
-        if summary.unassignedTotalMilliseconds > 0 {
-            unassignedLabel.stringValue = "Unassigned: \(FormatSupport.formatDuration(milliseconds: summary.unassignedTotalMilliseconds))"
-            unassignedLabel.isHidden = false
+    func apply(timeline: CalendarDayTimeline?) {
+        self.timeline = timeline
+        self.timelineSelection = .allDay
+        let hasHourlyData = (timeline?.activeHourCount ?? 0) > 0
+        setTimelineVisible(hasHourlyData)
+        trackSortControl.isHidden = !hasHourlyData
+        hourlyTimelineView.configure(timeline: timeline, selection: .allDay)
+        rebuildClusterChips()
+        updateHeaderSummary()
+        updateTimelineHoverReadout(nil)
+        renderScopedLists()
+    }
+
+    func selectTimelineScope(_ selection: DayHourlyTimelineView.Selection) {
+        timelineSelection = selection
+        showingAllSongs = false
+        hourlyTimelineView.configure(timeline: timeline, selection: selection)
+        rebuildClusterChips()
+        renderScopedLists()
+    }
+
+    private func setTimelineVisible(_ visible: Bool) {
+        timelineSection.isHidden = !visible
+        timelineHeightConstraint?.constant = visible ? 112 : 0
+    }
+
+    private func updateHeaderSummary() {
+        var parts: [String] = []
+        if let timeline {
+            if let plays = timeline.plays, plays > 0 {
+                parts.append("\(plays) \(plays == 1 ? "play" : "plays")")
+            }
+            if let skips = timeline.skips, skips > 0 {
+                parts.append("\(skips) \(skips == 1 ? "skip" : "skips")")
+            }
+            if timeline.activeHourCount > 0 {
+                let sessionWord = timeline.clusters.count == 1 ? "session" : "sessions"
+                parts.append("\(timeline.clusters.count) \(sessionWord)")
+                if let peak = timeline.peakHour {
+                    parts.append("peak \(CalendarDayTimeline.formatHourFull(peak))")
+                }
+            }
+        } else if let summary, summary.totalMilliseconds > 0 {
+            let artists = summary.artists.filter { !$0.isUnassigned }.count
+            let tracks = summary.songs.count
+            if tracks > 0 {
+                parts.append("\(artists) \(artists == 1 ? "artist" : "artists")")
+                parts.append("\(tracks) \(tracks == 1 ? "track" : "tracks")")
+            }
+        }
+        sessionSummaryLabel.stringValue = parts.isEmpty ? "" : "· " + parts.joined(separator: " · ")
+    }
+
+    private func updateTimelineHoverReadout(_ bucket: CalendarHourBucket?) {
+        guard let bucket else {
+            if let timeline, !timeline.clusters.isEmpty {
+                timelineHoverLabel.stringValue = "Click an hour or session to filter tracks"
+            } else {
+                timelineHoverLabel.stringValue = ""
+            }
+            return
+        }
+        let hourText = CalendarDayTimeline.formatHourFull(bucket.hour)
+        if bucket.milliseconds <= 0 {
+            timelineHoverLabel.stringValue = "\(hourText) · Quiet"
+            return
+        }
+        let dur = FormatSupport.formatDuration(milliseconds: bucket.milliseconds)
+        if let top = bucket.topTrack {
+            let artistSuffix = bucket.topArtist.map { " — \($0)" } ?? ""
+            timelineHoverLabel.stringValue = "\(hourText) · \(dur) · \(top)\(artistSuffix)"
         } else {
-            unassignedLabel.isHidden = true
+            timelineHoverLabel.stringValue = "\(hourText) · \(dur)"
+        }
+    }
+
+    private func rebuildClusterChips() {
+        clearStack(clusterStack)
+        guard let timeline, !timeline.clusters.isEmpty else { return }
+
+        let allBtn = ClusterChipButton(
+            title: "All Day",
+            isSelected: timelineSelection == .allDay
+        ) { [weak self] in
+            self?.selectTimelineScope(.allDay)
+        }
+        clusterStack.addArrangedSubview(allBtn)
+
+        for cluster in timeline.clusters {
+            let dur = FormatSupport.formatDuration(milliseconds: cluster.totalMilliseconds)
+            let label = "\(cluster.timeOfDayName) \(cluster.shortRangeLabel) · \(dur)"
+            let isSelected: Bool
+            if case .cluster(let cid) = timelineSelection {
+                isSelected = (cid == cluster.id)
+            } else {
+                isSelected = false
+            }
+            let chip = ClusterChipButton(title: label, isSelected: isSelected) { [weak self] in
+                guard let self else { return }
+                let next: DayHourlyTimelineView.Selection = isSelected ? .allDay : .cluster(cluster.id)
+                self.selectTimelineScope(next)
+            }
+            clusterStack.addArrangedSubview(chip)
+        }
+    }
+
+    private func renderScopedLists() {
+        let isLoading = (summary?.source == .loadingDaysFile)
+        let hasListening = (summary?.totalMilliseconds ?? 0) > 0 || (timeline?.totalMilliseconds ?? 0) > 0
+        if !isLoading && !hasListening && (summary != nil || timeline != nil) {
+            columnsContainer.isHidden = true
+            emptyStateContainer.isHidden = false
+            return
+        }
+        columnsContainer.isHidden = false
+        emptyStateContainer.isHidden = true
+
+        switch timelineSelection {
+        case .allDay:
+            if let summary {
+                artistsHeader.stringValue = "ARTISTS"
+                songsHeader.stringValue = "TRACKS"
+                rebuildArtists(summary.artists)
+                rebuildSongs(summary.songs, peakHoursByKey: buildPeakHourLookup())
+            } else if let timeline {
+                artistsHeader.stringValue = "ARTISTS"
+                songsHeader.stringValue = "TRACKS"
+                let allTracks = timeline.clusters.flatMap(\.tracks)
+                rebuildArtists(artistsFromHourlyTracks(allTracks))
+                rebuildHourlyTracks(allTracks)
+            }
+        case .cluster(let clusterID):
+            if let cluster = timeline?.clusters.first(where: { $0.id == clusterID }) {
+                artistsHeader.stringValue = "ARTISTS · \(cluster.shortRangeLabel.uppercased())"
+                songsHeader.stringValue = "TRACKS · \(cluster.timeOfDayName.uppercased()) (\(cluster.shortRangeLabel.uppercased()))"
+                rebuildArtists(artistsFromPairs(cluster.artists))
+                rebuildHourlyTracks(cluster.tracks)
+            }
+        case .hour(let hour):
+            if let bucket = timeline?.hours.first(where: { $0.hour == hour }) {
+                let label = CalendarDayTimeline.formatHourFull(hour).uppercased()
+                artistsHeader.stringValue = "ARTISTS · \(label)"
+                songsHeader.stringValue = "TRACKS · \(label)"
+                rebuildArtists(artistsFromHourlyTracks(bucket.tracks))
+                rebuildHourlyTracks(bucket.tracks)
+            }
+        }
+    }
+
+    private func buildPeakHourLookup() -> [String: Int] {
+        guard let timeline else { return [:] }
+        var best: [String: (hour: Int, ms: Int64)] = [:]
+        for bucket in timeline.hours {
+            for t in bucket.tracks {
+                let key = CalendarDayTimeline.trackLookupKey(artist: t.artist, title: t.title)
+                if let prev = best[key] {
+                    if t.milliseconds > prev.ms { best[key] = (bucket.hour, t.milliseconds) }
+                } else {
+                    best[key] = (bucket.hour, t.milliseconds)
+                }
+            }
+        }
+        return best.mapValues(\.hour)
+    }
+
+    private func artistsFromHourlyTracks(_ tracks: [CalendarHourTrack]) -> [DayDetailSummary.ArtistItem] {
+        var totals: [String: Int64] = [:]
+        for t in tracks {
+            let name = t.artist ?? "Unknown artist"
+            totals[name] = SafeMath.saturatingAdd(totals[name] ?? 0, t.milliseconds)
+        }
+        let sorted = totals.map { (name: $0.key, milliseconds: $0.value) }.sorted {
+            if $0.milliseconds != $1.milliseconds { return $0.milliseconds > $1.milliseconds }
+            return $0.name < $1.name
+        }
+        return artistsFromPairs(sorted)
+    }
+
+    private func artistsFromPairs(_ pairs: [(name: String, milliseconds: Int64)]) -> [DayDetailSummary.ArtistItem] {
+        let total = max(Int64(1), pairs.reduce(Int64(0)) { SafeMath.saturatingAdd($0, $1.milliseconds) })
+        return pairs.map { pair in
+            let idx = artistLookup[pair.name]
+            return DayDetailSummary.ArtistItem(
+                name: pair.name,
+                artistIndex: idx, genre: summary?.artists.first { $0.name == pair.name }?.genre ?? "Unknown genre",
+                milliseconds: pair.milliseconds,
+                shareOfTotal: Double(pair.milliseconds) / Double(total),
+                isUnassigned: pair.name == "Unknown artist"
+            )
         }
     }
 
@@ -375,7 +1002,7 @@ final class CalendarDayInspectorView: NSView {
         clearStack(artistsStack)
         artistsHeader.isHidden = artists.isEmpty
         let maxMs = max(1, artists.map(\.milliseconds).max() ?? 1)
-        for artist in artists.prefix(12) {
+        for artist in artists.prefix(14) {
             let row = InspectorArtistRow(artist: artist, ratio: CGFloat(artist.milliseconds) / CGFloat(maxMs)) { [weak self] idx in
                 if let idx { self?.onToggleArtist?(idx) }
             }
@@ -384,21 +1011,99 @@ final class CalendarDayInspectorView: NSView {
         }
     }
 
-    private func rebuildSongs(_ songs: [DayDetailSummary.SongItem]) {
+    private func rebuildSongs(_ songs: [DayDetailSummary.SongItem], peakHoursByKey: [String: Int]) {
         clearStack(songsStack)
         songsHeader.isHidden = songs.isEmpty
-        let visible = showingAllSongs ? songs : Array(songs.prefix(initialSongCap))
+
+        let ordered: [DayDetailSummary.SongItem]
+        if trackSortMode == .byTime && !peakHoursByKey.isEmpty {
+            ordered = songs.sorted { lhs, rhs in
+                let lh = peakHoursByKey[CalendarDayTimeline.trackLookupKey(artist: lhs.artist, title: lhs.title)] ?? 99
+                let rh = peakHoursByKey[CalendarDayTimeline.trackLookupKey(artist: rhs.artist, title: rhs.title)] ?? 99
+                if lh != rh { return lh < rh }
+                return lhs.milliseconds > rhs.milliseconds
+            }
+        } else {
+            ordered = songs
+        }
+
+        let visible = showingAllSongs ? ordered : Array(ordered.prefix(initialSongCap))
         for song in visible {
-            let row = InspectorSongRow(song: song) { [weak self] in
+            let lookupKey = CalendarDayTimeline.trackLookupKey(artist: song.artist, title: song.title)
+            let hourBadge = peakHoursByKey[lookupKey].map { CalendarDayTimeline.formatHourShort($0) }
+            let exactPlays = timeline?.playStats(artist: song.artist, title: song.title)?.plays ?? song.plays.map(Int64.init)
+            let playBadge = exactPlays.flatMap { $0 > 0 ? "\($0)×" : nil }
+            let row = InspectorSongRow(
+                title: song.title,
+                artist: song.artist,
+                milliseconds: song.milliseconds,
+                hourBadge: hourBadge,
+                playBadge: playBadge
+            ) { [weak self] in
                 guard let title = song.title, !title.isEmpty else { return }
                 self?.onOpenDetail?(.song(id: nil, title: title, artist: song.artist))
             }
             songsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: songsStack.widthAnchor).isActive = true
         }
-        let hasMore = songs.count > initialSongCap
-        showAllButton.isHidden = !hasMore
-        showAllButton.title = showingAllSongs ? "Show fewer" : "Show all \(songs.count)"
+        if ordered.count > initialSongCap {
+            showAllButton.isHidden = false
+            showAllButton.title = showingAllSongs ? "Show fewer" : "Show all \(ordered.count)"
+            songsStack.addArrangedSubview(showAllButton)
+        } else {
+            showAllButton.isHidden = true
+        }
+        if let summary, summary.unassignedTotalMilliseconds > 0, timelineSelection == .allDay {
+            unassignedLabel.stringValue = "Unassigned: \(FormatSupport.formatDuration(milliseconds: summary.unassignedTotalMilliseconds))"
+            unassignedLabel.isHidden = false
+            songsStack.addArrangedSubview(unassignedLabel)
+        } else {
+            unassignedLabel.isHidden = true
+        }
+    }
+
+    private func rebuildHourlyTracks(_ tracks: [CalendarHourTrack]) {
+        clearStack(songsStack)
+        songsHeader.isHidden = tracks.isEmpty
+
+        let ordered: [CalendarHourTrack]
+        switch trackSortMode {
+        case .byTime:
+            ordered = tracks.sorted {
+                if $0.hour != $1.hour { return $0.hour < $1.hour }
+                return $0.milliseconds > $1.milliseconds
+            }
+        case .mostPlayed:
+            ordered = tracks.sorted {
+                if $0.milliseconds != $1.milliseconds { return $0.milliseconds > $1.milliseconds }
+                return $0.hour < $1.hour
+            }
+        }
+
+        let visible = showingAllSongs ? ordered : Array(ordered.prefix(initialSongCap))
+        for track in visible {
+            let exactPlays = timeline?.playStats(artist: track.artist, title: track.title)?.plays
+            let playBadge = exactPlays.flatMap { $0 > 0 ? "\($0)×" : nil }
+            let row = InspectorSongRow(
+                title: track.title,
+                artist: track.artist,
+                milliseconds: track.milliseconds,
+                hourBadge: CalendarDayTimeline.formatHourShort(track.hour),
+                playBadge: playBadge
+            ) { [weak self] in
+                guard let title = track.title, !title.isEmpty else { return }
+                self?.onOpenDetail?(.song(id: nil, title: title, artist: track.artist))
+            }
+            songsStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: songsStack.widthAnchor).isActive = true
+        }
+        if ordered.count > initialSongCap {
+            showAllButton.isHidden = false
+            showAllButton.title = showingAllSongs ? "Show fewer" : "Show all \(ordered.count)"
+            songsStack.addArrangedSubview(showAllButton)
+        } else {
+            showAllButton.isHidden = true
+        }
     }
 
     private func clearStack(_ stack: NSStackView) {
@@ -408,13 +1113,126 @@ final class CalendarDayInspectorView: NSView {
         }
     }
 
-    @objc private func prevPressed() { onStepDay?(-1) }
-    @objc private func nextPressed() { onStepDay?(1) }
+    @objc private func prevPressed() {
+        if NSEvent.modifierFlags.contains(.option), let prevActive = previousActiveDayISO {
+            onJumpToDay?(prevActive)
+            return
+        }
+        onStepDay?(-1)
+    }
+
+    @objc private func nextPressed() {
+        if NSEvent.modifierFlags.contains(.option), let nextActive = nextActiveDayISO {
+            onJumpToDay?(nextActive)
+            return
+        }
+        onStepDay?(1)
+    }
+
+    @objc private func jumpPreviousActivePressed() {
+        if let prevActive = previousActiveDayISO {
+            onJumpToDay?(prevActive)
+        }
+    }
+
+    @objc private func jumpNextActivePressed() {
+        if let nextActive = nextActiveDayISO {
+            onJumpToDay?(nextActive)
+        }
+    }
+
     @objc private func closePressed() { onClose?() }
+
+    @objc private func trackSortChanged(_ sender: NSSegmentedControl) {
+        guard let mode = TrackSortMode(rawValue: sender.selectedSegment) else { return }
+        setTrackSortMode(mode)
+    }
 
     @objc private func toggleShowAll() {
         showingAllSongs.toggle()
-        if let summary { rebuildSongs(summary.songs) }
+        renderScopedLists()
+    }
+}
+
+// MARK: - Cluster Filter Chip
+
+private final class ClusterChipButton: NSControl {
+    private let onClick: () -> Void
+    private let isSelectedChip: Bool
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
+
+    init(title: String, isSelected: Bool, onClick: @escaping () -> Void) {
+        self.isSelectedChip = isSelected
+        self.onClick = onClick
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 0.75
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let label = NSTextField(labelWithString: title)
+        label.font = FontSupport.monospacedDigit(size: 10.5, weight: isSelected ? .semibold : .medium)
+        label.textColor = isSelected ? Theme.textPrimary : Theme.textSecondary
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 22),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+        applyStyle()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        applyStyle()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        applyStyle()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick()
+    }
+
+    private func applyStyle() {
+        if isSelectedChip {
+            layer?.backgroundColor = Theme.sidebarActive.cgColor
+            layer?.borderColor = Theme.raspberryBorder.cgColor
+        } else if isHovered {
+            layer?.backgroundColor = Theme.surfaceHover.cgColor
+            layer?.borderColor = Theme.borderStrong.cgColor
+        } else {
+            layer?.backgroundColor = Theme.surface.cgColor
+            layer?.borderColor = Theme.borderSubtle.cgColor
+        }
     }
 }
 
@@ -423,6 +1241,8 @@ final class CalendarDayInspectorView: NSView {
 private final class InspectorArtistRow: NSControl {
     private let artistIndex: Int?
     private let onClick: (Int?) -> Void
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
 
     init(artist: DayDetailSummary.ArtistItem, ratio: CGFloat, onClick: @escaping (Int?) -> Void) {
         self.artistIndex = artist.isUnassigned ? nil : artist.artistIndex
@@ -452,7 +1272,7 @@ private final class InspectorArtistRow: NSControl {
 
         let fill = NSView()
         fill.wantsLayer = true
-        fill.layer?.backgroundColor = (artist.isUnassigned ? Theme.mutedBar : Theme.raspberrySoft).withAlphaComponent(0.75).cgColor
+        fill.layer?.backgroundColor = (artist.isUnassigned ? Theme.mutedBar : Theme.raspberrySoft).withAlphaComponent(0.78).cgColor
         fill.layer?.cornerRadius = 1.5
         fill.translatesAutoresizingMaskIntoConstraints = false
         track.addSubview(fill)
@@ -462,17 +1282,17 @@ private final class InspectorArtistRow: NSControl {
         addSubview(track)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 32),
+            heightAnchor.constraint(equalToConstant: 30),
 
-            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            name.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            name.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             name.trailingAnchor.constraint(lessThanOrEqualTo: dur.leadingAnchor, constant: -8),
 
-            dur.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            dur.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             dur.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
 
-            track.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            track.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            track.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            track.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             track.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
             track.heightAnchor.constraint(equalToConstant: 3),
 
@@ -488,6 +1308,36 @@ private final class InspectorArtistRow: NSControl {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func resetCursorRects() {
+        if artistIndex != nil {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard artistIndex != nil else { return }
+        isHovered = true
+        layer?.backgroundColor = Theme.surfaceHover.withAlphaComponent(0.7).cgColor
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
     override func mouseDown(with event: NSEvent) {
         onClick(artistIndex)
     }
@@ -495,57 +1345,138 @@ private final class InspectorArtistRow: NSControl {
 
 private final class InspectorSongRow: NSControl {
     private let onClick: () -> Void
+    private let isClickable: Bool
+    private var trackingArea: NSTrackingArea?
 
-    init(song: DayDetailSummary.SongItem, onClick: @escaping () -> Void) {
+    init(
+        title: String?,
+        artist: String?,
+        milliseconds: Int64,
+        hourBadge: String?,
+        playBadge: String?,
+        onClick: @escaping () -> Void
+    ) {
         self.onClick = onClick
+        self.isClickable = (title != nil && !(title?.isEmpty ?? true))
         super.init(frame: .zero)
         wantsLayer = true
+        layer?.cornerRadius = 6
         translatesAutoresizingMaskIntoConstraints = false
 
-        let title = NSTextField(labelWithString: song.title ?? "Untitled / missing metadata")
-        title.font = FontSupport.system(size: 12, weight: .medium)
-        title.textColor = song.title == nil ? Theme.textTertiary : Theme.textPrimary
-        title.lineBreakMode = .byTruncatingTail
-        title.translatesAutoresizingMaskIntoConstraints = false
+        let titleField = NSTextField(labelWithString: title ?? "Untitled / missing metadata")
+        titleField.font = FontSupport.system(size: 12, weight: .medium)
+        titleField.textColor = title == nil ? Theme.textTertiary : Theme.textPrimary
+        titleField.lineBreakMode = .byTruncatingTail
+        titleField.translatesAutoresizingMaskIntoConstraints = false
 
-        let artist = NSTextField(labelWithString: song.artist ?? "Unknown artist")
-        artist.font = FontSupport.system(size: 10.5, weight: .regular)
-        artist.textColor = Theme.textTertiary
-        artist.lineBreakMode = .byTruncatingTail
-        artist.translatesAutoresizingMaskIntoConstraints = false
+        let artistField = NSTextField(labelWithString: artist ?? "Unknown artist")
+        artistField.font = FontSupport.system(size: 10.5, weight: .regular)
+        artistField.textColor = Theme.textTertiary
+        artistField.lineBreakMode = .byTruncatingTail
+        artistField.translatesAutoresizingMaskIntoConstraints = false
 
-        let dur = NSTextField(labelWithString: FormatSupport.formatDuration(milliseconds: song.milliseconds))
-        dur.font = FontSupport.monospacedDigit(size: 11, weight: .regular)
-        dur.textColor = Theme.textSecondary
-        dur.setContentCompressionResistancePriority(.required, for: .horizontal)
-        dur.translatesAutoresizingMaskIntoConstraints = false
+        let durField = NSTextField(labelWithString: FormatSupport.formatDuration(milliseconds: milliseconds))
+        durField.font = FontSupport.monospacedDigit(size: 11, weight: .medium)
+        durField.textColor = Theme.textSecondary
+        durField.setContentCompressionResistancePriority(.required, for: .horizontal)
+        durField.translatesAutoresizingMaskIntoConstraints = false
 
-        addSubview(title)
-        addSubview(artist)
-        addSubview(dur)
+        addSubview(titleField)
+        addSubview(artistField)
+        addSubview(durField)
+
+        var trailingAnchorForText: NSLayoutXAxisAnchor = durField.leadingAnchor
+
+        if let playBadge, !playBadge.isEmpty {
+            let pBadge = NSTextField(labelWithString: playBadge)
+            pBadge.font = FontSupport.monospacedDigit(size: 10, weight: .semibold)
+            pBadge.textColor = Theme.raspberryDeep
+            pBadge.alignment = .center
+            pBadge.wantsLayer = true
+            pBadge.layer?.backgroundColor = Theme.raspberryTint.withAlphaComponent(0.75).cgColor
+            pBadge.layer?.cornerRadius = 4
+            pBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+            pBadge.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(pBadge)
+            NSLayoutConstraint.activate([
+                pBadge.trailingAnchor.constraint(equalTo: trailingAnchorForText, constant: -6),
+                pBadge.centerYAnchor.constraint(equalTo: centerYAnchor),
+                pBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 26),
+                pBadge.heightAnchor.constraint(equalToConstant: 18)
+            ])
+            trailingAnchorForText = pBadge.leadingAnchor
+        }
+
+        if let hourBadge, !hourBadge.isEmpty {
+            let badge = NSTextField(labelWithString: hourBadge)
+            badge.font = FontSupport.monospacedDigit(size: 10, weight: .medium)
+            badge.textColor = Theme.textTertiary
+            badge.alignment = .center
+            badge.wantsLayer = true
+            badge.layer?.backgroundColor = Theme.surfaceSubtle.cgColor
+            badge.layer?.cornerRadius = 4
+            badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(badge)
+            NSLayoutConstraint.activate([
+                badge.trailingAnchor.constraint(equalTo: trailingAnchorForText, constant: -6),
+                badge.centerYAnchor.constraint(equalTo: centerYAnchor),
+                badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 30),
+                badge.heightAnchor.constraint(equalToConstant: 18)
+            ])
+            trailingAnchorForText = badge.leadingAnchor
+        }
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 36),
+            heightAnchor.constraint(equalToConstant: 34),
 
-            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            title.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: dur.leadingAnchor, constant: -8),
+            titleField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            titleField.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            titleField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchorForText, constant: -8),
 
-            artist.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            artist.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
-            artist.trailingAnchor.constraint(lessThanOrEqualTo: dur.leadingAnchor, constant: -8),
+            artistField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            artistField.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 1),
+            artistField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchorForText, constant: -8),
 
-            dur.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            dur.centerYAnchor.constraint(equalTo: centerYAnchor)
+            durField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            durField.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
         setAccessibilityRole(.button)
-        setAccessibilityLabel("\(title.stringValue) by \(artist.stringValue), \(dur.stringValue)")
+        setAccessibilityLabel("\(titleField.stringValue) by \(artistField.stringValue), \(durField.stringValue)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func resetCursorRects() {
+        if isClickable {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isClickable else { return }
+        layer?.backgroundColor = Theme.surfaceHover.withAlphaComponent(0.7).cgColor
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
     override func mouseDown(with event: NSEvent) {
-        onClick()
+        if isClickable { onClick() }
     }
 }

@@ -324,6 +324,57 @@ enum Theme {
         NSColor(hex: 0x7F9DB0), NSColor(hex: 0xD9AE5C), NSColor(hex: 0x62B37F),
     ]
 
+    // Calendar journal & year-overview heat ramp (deeper burgundy for normal days, vivid coral for exceptional peaks; white ink throughout)
+    static let calendarEmptyCell = NSColor(hex: 0x1E1E23)
+    static let calendarEmptyWeekendCell = NSColor(hex: 0x1A1A1F)
+    static let calendarOverviewCard = NSColor(hex: 0x1A1A1E)
+    static let calendarOverviewCardHover = NSColor(hex: 0x202026)
+    static let calendarHeatRampStops: [(Float, NSColor)] = [
+        (0.00, NSColor(hex: 0x2E141D)),
+        (0.35, NSColor(hex: 0x4A1928)),
+        (0.66, NSColor(hex: 0x6F2037)),
+        (0.86, NSColor(hex: 0xA82A46)),
+        (1.00, NSColor(hex: 0xEC4D60)),
+    ]
+
+    static var calendarLegendColors: [NSColor] {
+        [
+            calendarEmptyCell,
+            calendarHeatColor(for: 0.14),
+            calendarHeatColor(for: 0.50),
+            calendarHeatColor(for: 0.80),
+            calendarHeatColor(for: 1.00),
+        ]
+    }
+
+    static func calendarHeatColor(for intensity: Float) -> NSColor {
+        let clamped = max(0, min(1, intensity))
+        var lower = calendarHeatRampStops[0]
+        var upper = calendarHeatRampStops[calendarHeatRampStops.count - 1]
+        for index in 0..<(calendarHeatRampStops.count - 1) {
+            let a = calendarHeatRampStops[index]
+            let b = calendarHeatRampStops[index + 1]
+            if clamped >= a.0 && clamped <= b.0 {
+                lower = a
+                upper = b
+                break
+            }
+        }
+        let span = max(0.0001, upper.0 - lower.0)
+        let local = CGFloat((clamped - lower.0) / span)
+        return interpolateColor(lower.1, upper.1, local)
+    }
+
+    static func relativeLuminance(of color: NSColor) -> CGFloat {
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        srgb.getRed(&r, green: &g, blue: &b, alpha: &a)
+        func linearize(_ c: CGFloat) -> CGFloat {
+            c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+    }
+
     static func insightForeground(for direction: String?) -> NSColor {
         switch direction?.lowercased() {
         case "up": return positiveInk

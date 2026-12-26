@@ -434,6 +434,13 @@ struct CalendarUniforms {
     float scrollVelocity; // signed normalized scroll velocity (-1..1); 0 at rest
     float timeSeconds;    // interaction-only clock (0 at rest)
     float reducedMotion;  // 1.0 disables hover lift, sweep motion, and velocity streaks
+    float4 ramp0;         // rgb + stop position in w
+    float4 ramp1;
+    float4 ramp2;
+    float4 ramp3;
+    float4 ramp4;
+    float4 emptyWeekday;  // rgb + alpha
+    float4 emptyWeekend;  // rgb + alpha
 };
 
 struct CalendarDayInstance {
@@ -455,40 +462,35 @@ struct CalendarStreakUniforms {
     float reducedMotion;  // 1.0 disables streak rendering completely
 };
 
-constant uint kCalFlagInRange    = 1u;
-constant uint kCalFlagFocused    = 8u;
-constant uint kCalFlagGapStretch = 16u;
-constant uint kCalFlagPeakDay    = 32u;
-constant uint kCalFlagDimmed     = 64u;
-constant uint kCalFlagWeekend    = 128u;
+constant uint kCalFlagInRange     = 1u;
+constant uint kCalFlagFocused     = 8u;
+constant uint kCalFlagGapStretch  = 16u;
+constant uint kCalFlagPeakDay     = 32u;
+constant uint kCalFlagDimmed      = 64u;
+constant uint kCalFlagWeekend     = 128u;
+constant uint kCalFlagInQuietBand = 256u;
 
 static inline bool calHasFlag(float bits, uint mask) {
     return (uint(bits + 0.5) & mask) != 0u;
 }
 
-static inline float3 calendarIntensityRamp(float t, float3 accent) {
-    // Physical journal ink ramp: warm dark graphite-plum -> deep rose -> luminous raspberry -> warm apricot marathon tip.
-    float3 s0 = float3(0.165, 0.102, 0.125); // faint warm wine well
-    float3 s1 = mix(float3(0.320, 0.118, 0.184), accent * 0.55, 0.35);
-    float3 s2 = mix(float3(0.660, 0.165, 0.275), accent * 0.85, 0.45);
-    float3 s3 = mix(accent, float3(1.000, 0.420, 0.525), 0.35);
-    float3 s4 = float3(1.000, 0.720, 0.560); // marathon / peak highlight stop
-
+static inline float3 calendarIntensityRamp(float t, constant CalendarUniforms& uniforms) {
     float u = saturate(t);
-    if (u < 0.28) {
-        return mix(s0, s1, u / 0.28);
-    } else if (u < 0.62) {
-        return mix(s1, s2, (u - 0.28) / 0.34);
-    } else if (u < 0.88) {
-        return mix(s2, s3, (u - 0.62) / 0.26);
+    if (u <= uniforms.ramp1.w) {
+        return mix(uniforms.ramp0.rgb, uniforms.ramp1.rgb, saturate((u - uniforms.ramp0.w) / max(0.0001, uniforms.ramp1.w - uniforms.ramp0.w)));
+    } else if (u <= uniforms.ramp2.w) {
+        return mix(uniforms.ramp1.rgb, uniforms.ramp2.rgb, saturate((u - uniforms.ramp1.w) / max(0.0001, uniforms.ramp2.w - uniforms.ramp1.w)));
+    } else if (u <= uniforms.ramp3.w) {
+        return mix(uniforms.ramp2.rgb, uniforms.ramp3.rgb, saturate((u - uniforms.ramp2.w) / max(0.0001, uniforms.ramp3.w - uniforms.ramp2.w)));
     } else {
-        return mix(s3, s4, (u - 0.88) / 0.12);
+        return mix(uniforms.ramp3.rgb, uniforms.ramp4.rgb, saturate((u - uniforms.ramp3.w) / max(0.0001, uniforms.ramp4.w - uniforms.ramp3.w)));
     }
 }
 
 struct CalendarDayVarying {
     float4 position [[position]];
     float2 localPos;
+    float2 docPos;
     float2 size;
     float4 metrics;
     float4 colors;
@@ -509,8 +511,10 @@ vertex CalendarDayVarying calendarDayVertex(
 
     float hoverBlend = saturate(inst.colors.w);
     float motionScale = uniforms.reducedMotion > 0.5 ? 0.0 : 1.0;
-    // Subtle hover lens expansion around cell center (up to +1.4pt per side).
-    float lift = 1.4 * hoverBlend * motionScale;
+    float cellMin = min(inst.rect.z, inst.rect.w);
+    float compactScale = smoothstep(16.0, 34.0, cellMin);
+    // Subtle hover lens expansion scaled to tile size so compact overview tiles don't crowd neighbors.
+    float lift = mix(0.55, 1.15, compactScale) * hoverBlend * motionScale;
     float2 cellOrigin = inst.rect.xy - lift;
     float2 cellSize = inst.rect.zw + lift * 2.0;
 
@@ -524,6 +528,7 @@ vertex CalendarDayVarying calendarDayVertex(
     CalendarDayVarying out;
     out.position = float4(toClipSpace(viewPos, uniforms.viewportSize), 0.0, 1.0);
     out.localPos = docPos - cellOrigin;
+    out.docPos = docPos;
     out.size = cellSize;
     out.metrics = inst.metrics;
     out.colors = inst.colors;
@@ -534,7 +539,10 @@ vertex CalendarDayVarying calendarDayVertex(
     return out;
 }
 
-fragment float4 calendarDayFragment(CalendarDayVarying in [[stage_in]]) {
+fragment float4 calendarDayFragment(
+    CalendarDayVarying in [[stage_in]],
+    constant CalendarUniforms& uniforms [[buffer(0)]]
+) {
     float2 halfSize = in.size * 0.5;
     float2 p = in.localPos - halfSize;
     float cornerR = min(in.metrics.z, min(halfSize.x, halfSize.y));
@@ -543,6 +551,7 @@ fragment float4 calendarDayFragment(CalendarDayVarying in [[stage_in]]) {
 
     bool inRange = calHasFlag(in.metrics.w, kCalFlagInRange);
     bool isGap = calHasFlag(in.metrics.w, kCalFlagGapStretch);
+    bool inQuietBand = calHasFlag(in.metrics.w, kCalFlagInQuietBand);
     bool isPeak = calHasFlag(in.metrics.w, kCalFlagPeakDay);
     bool isFocused = calHasFlag(in.metrics.w, kCalFlagFocused);
     bool isDimmed = calHasFlag(in.metrics.w, kCalFlagDimmed);
@@ -552,6 +561,9 @@ fragment float4 calendarDayFragment(CalendarDayVarying in [[stage_in]]) {
     float selectionBlend = saturate(in.extra.x);
     float shimmerAmt = saturate(in.extra.y);
     float motionOn = in.reducedMotion > 0.5 ? 0.0 : 1.0;
+
+    float cellMin = min(in.size.x, in.size.y);
+    float compactScale = smoothstep(16.0, 34.0, cellMin);
 
     // Out-of-range cells: ultra-faint dashed physical journal slot border, zero fill.
     if (!inRange) {
@@ -567,24 +579,27 @@ fragment float4 calendarDayFragment(CalendarDayVarying in [[stage_in]]) {
     float3 accent = in.colors.xyz;
     float logPct = saturate(in.metrics.y);
     float rawInt = saturate(in.metrics.x);
+    bool isEmpty = (rawInt <= 0.0005 && logPct <= 0.0005);
 
-    // Base fill: tactile recessed graphite well for zero days, calibrated log-percentile ramp for active days.
+    // Base fill: calm graphite well for zero days, calibrated Theme ramp for active days.
     float3 baseRGB;
     float baseAlpha;
-    if (rawInt <= 0.0005 && logPct <= 0.0005) {
-        baseRGB = isWeekend ? float3(0.118, 0.118, 0.130) : float3(0.134, 0.134, 0.147);
-        baseAlpha = 0.92;
+    if (isEmpty) {
+        float4 emptyColor = isWeekend ? uniforms.emptyWeekend : uniforms.emptyWeekday;
+        baseRGB = emptyColor.rgb;
+        // Let full quiet-week spanning bands show cleanly through recessed slots without double-hatching.
+        baseAlpha = (isGap && inQuietBand) ? 0.32 : emptyColor.a;
     } else {
-        float curved = pow(max(logPct, 0.0), 0.92);
-        baseRGB = calendarIntensityRamp(curved, accent);
-        // Subtle vertical tonal falloff gives each physical cell a pressed-tile presence.
+        baseRGB = calendarIntensityRamp(logPct, uniforms);
+        // Subtle vertical tonal falloff gives journal tiles pressed-tile depth without muddying overview cells.
         float vGrad = clamp(in.localPos.y / max(in.size.y, 1.0), 0.0, 1.0);
-        baseRGB *= mix(1.06, 0.94, vGrad);
+        float gradRange = mix(0.015, 0.035, compactScale);
+        baseRGB *= mix(1.0 + gradRange, 1.0 - gradRange, vGrad);
         baseAlpha = 0.98;
     }
 
     // Gentle tactile micro-grain variance per day cell (deterministic, zero animation).
-    float microTint = (in.extra.w - 0.5) * 0.018;
+    float microTint = (in.extra.w - 0.5) * mix(0.004, 0.009, compactScale);
     baseRGB = saturate(baseRGB + microTint);
 
     if (isDimmed) {
@@ -592,56 +607,61 @@ fragment float4 calendarDayFragment(CalendarDayVarying in [[stage_in]]) {
         baseRGB = mix(baseRGB, float3(luma), 0.55) * 0.72;
     }
 
-    // Subtle inner bezel hairline (top lip catches soft overhead light, bottom lip recedes).
-    float bezelBand = smoothstep(-1.45, -0.65, dist) * (1.0 - smoothstep(-0.35, 0.15, dist));
+    // Subtle inner bevel hairline scaled down on compact overview cells so small tiles stay crisp.
+    float bevelStrength = mix(0.22, 0.85, compactScale);
+    float bezelBand = smoothstep(-1.25, -0.55, dist) * (1.0 - smoothstep(-0.25, 0.15, dist));
     float topBias = clamp(-p.y / max(halfSize.y, 1.0), -1.0, 1.0);
     float topCatch = max(topBias, 0.0);
     float botShade = max(-topBias, 0.0);
-    baseRGB += float3(1.0) * (bezelBand * (0.045 + 0.055 * topCatch));
-    baseRGB -= float3(1.0) * (bezelBand * 0.065 * botShade);
+    baseRGB += float3(1.0) * (bezelBand * (0.028 + 0.036 * topCatch) * bevelStrength);
+    baseRGB -= float3(1.0) * (bezelBand * 0.042 * botShade * bevelStrength);
 
     // Subtle outer hairline border anchoring each tile on the graphite page.
-    float innerEdge = 1.0 - smoothstep(0.42 - aa * 0.5, 0.42 + aa * 0.5, abs(dist + 0.45));
-    float3 edgeColor = (logPct > 0.01) ? mix(baseRGB * 1.18, float3(1.0), 0.12) : float3(0.28, 0.28, 0.31);
-    float edgeAlpha = (logPct > 0.01) ? 0.26 : 0.34;
+    float innerEdge = 1.0 - smoothstep(0.40 - aa * 0.5, 0.40 + aa * 0.5, abs(dist + 0.42));
+    float3 edgeColor = !isEmpty ? mix(baseRGB * 1.15, float3(1.0), 0.10) : float3(0.30, 0.30, 0.34);
+    float edgeAlpha = !isEmpty ? mix(0.10, 0.18, compactScale) : mix(0.18, 0.28, compactScale);
     baseRGB = mix(baseRGB, edgeColor, innerEdge * edgeAlpha);
 
-    // Gap-hatch micro-ticks for multi-week zero-listening stretches.
-    if (isGap && rawInt <= 0.0005) {
-        float diag = (p.x + p.y) * 0.70710678;
-        float spacing = 5.4;
-        float stripe = abs(fract((diag + in.extra.z * 2.0) / spacing + 0.5) - 0.5) * spacing;
-        float hatchAA = max(fwidth(diag) * 0.75, 0.40);
-        float hatchCov = 1.0 - smoothstep(0.30 - hatchAA, 0.30 + hatchAA, stripe);
-        float insetClip = 1.0 - smoothstep(-1.4, -0.7, dist);
-        baseRGB = mix(baseRGB, float3(0.46, 0.47, 0.52), hatchCov * insetClip * 0.24);
+    // Partial-week gap-hatch micro-ticks aligned in document space to match Pass 1's 7.0pt spanning bands.
+    if (isGap && isEmpty && !inQuietBand) {
+        float diag = (in.docPos.x + in.docPos.y) * 0.70710678;
+        float spacing = 7.0;
+        float stripe = abs(fract(diag / spacing + 0.5) - 0.5) * spacing;
+        float hatchAA = max(fwidth(diag) * 0.70, 0.40);
+        float hatchCov = 1.0 - smoothstep(0.42 - hatchAA, 0.42 + hatchAA, stripe);
+        float insetClip = 1.0 - smoothstep(-1.2, -0.5, dist);
+        baseRGB = mix(baseRGB, float3(0.50, 0.50, 0.55), hatchCov * insetClip * 0.20);
     }
 
-    // Hover lens: crisp radial glass sheen centered slightly above middle + luminous inner rim.
+    // Hover lens: luminance-aware sheen (prevents chalky blowout on bright tiles) + crisp inner rim.
     if (hoverBlend > 0.002) {
+        float fillLuma = dot(baseRGB, float3(0.2126, 0.7152, 0.0722));
+        float liftBoost = mix(0.11, 0.032, smoothstep(0.08, 0.36, fillLuma));
         float2 lensCenter = float2(0.0, -halfSize.y * 0.22);
         float lensR = max(length(halfSize), 1.0);
         float lens = 1.0 - smoothstep(0.0, lensR * 0.92, length(p - lensCenter));
-        baseRGB = mix(baseRGB, baseRGB + float3(0.16, 0.15, 0.18), lens * 0.58 * hoverBlend);
-        float hoverRim = 1.0 - smoothstep(0.55 - aa * 0.5, 0.55 + aa * 0.5, abs(dist + 0.45));
-        baseRGB = mix(baseRGB, float3(1.0, 0.96, 0.97), hoverRim * 0.58 * hoverBlend);
+        baseRGB = saturate(baseRGB + float3(liftBoost) * lens * hoverBlend);
+        float hoverRim = 1.0 - smoothstep(0.50 - aa * 0.5, 0.50 + aa * 0.5, abs(dist + 0.45));
+        float3 rimInk = fillLuma > 0.30 ? float3(1.0, 0.97, 0.98) : float3(1.0, 0.92, 0.95);
+        baseRGB = mix(baseRGB, rimInk, hoverRim * 0.50 * hoverBlend);
     }
 
-    // Peak-day / marathon-session rim shimmer (low-amplitude diagonal sweep gated to hover/selection or subtle rest).
+    // Peak-day / marathon-session refined inner gold rim (low-amplitude diagonal sweep on interaction).
     if (isPeak) {
-        float rimMask = smoothstep(-2.1, -0.95, dist) * (1.0 - smoothstep(-0.2, 0.35, dist));
+        float rimWidth = mix(1.05, 1.45, compactScale);
+        float rimMask = smoothstep(-rimWidth, -rimWidth * 0.45, dist) * (1.0 - smoothstep(-0.18, 0.25, dist));
         float diagCoord = (p.x * 0.65 - p.y * 0.76) / max(halfSize.x + halfSize.y, 1.0);
         float sweepCenter = mix(-0.85, 0.85, in.shimmerPhase) * motionOn;
         float sweep = exp(-pow((diagCoord - sweepCenter) * 4.2, 2.0));
         float interactionGate = max(hoverBlend, selectionBlend);
-        float restAmp = 0.14;
-        float activeAmp = 0.48 * shimmerAmt;
+        float restAmp = mix(0.14, 0.22, compactScale);
+        float activeAmp = 0.45 * shimmerAmt;
         float shimmerPower = mix(restAmp, restAmp + activeAmp, interactionGate);
         if (motionOn < 0.5) {
             sweep = 0.65;
-            shimmerPower = mix(0.12, 0.32, interactionGate);
+            shimmerPower = mix(0.14, 0.30, interactionGate);
         }
-        float3 shimmerInk = float3(1.0, 0.85, 0.72);
+        float3 shimmerInk = float3(1.0, 0.82, 0.62);
         baseRGB = mix(baseRGB, shimmerInk, rimMask * sweep * shimmerPower);
     }
 
@@ -649,23 +669,28 @@ fragment float4 calendarDayFragment(CalendarDayVarying in [[stage_in]]) {
     float outAlpha = baseAlpha * bodyCov;
     float3 outRGB = baseRGB * outAlpha;
 
-    // Selection ring + soft outer halo in the exact same instanced pass.
+    // Selection ring + soft outer halo scaled tightly so Year Overview cells never collide.
     if (selectionBlend > 0.002) {
-        float selRing = 1.0 - smoothstep(0.85 - aa * 0.6, 0.85 + aa * 0.6, abs(dist - 1.55));
-        float selAlpha = selRing * 0.95 * selectionBlend;
+        float ringOffset = mix(0.85, 1.35, compactScale);
+        float ringHalfW = mix(0.62, 0.80, compactScale);
+        float selRing = 1.0 - smoothstep(ringHalfW - aa * 0.6, ringHalfW + aa * 0.6, abs(dist - ringOffset));
+        float selAlpha = selRing * 0.94 * selectionBlend;
         float3 selColor = float3(0.96, 0.96, 0.98);
         outRGB = selColor * selAlpha + outRGB * (1.0 - selAlpha);
         outAlpha = selAlpha + outAlpha * (1.0 - selAlpha);
 
-        float glowBand = exp(-pow(max(dist - 1.7, 0.0) / 1.9, 2.0)) * step(0.4, dist);
-        float glowAlpha = glowBand * 0.24 * selectionBlend;
+        float glowSpread = mix(1.1, 1.8, compactScale);
+        float glowBand = exp(-pow(max(dist - (ringOffset + 0.2), 0.0) / glowSpread, 2.0)) * step(0.35, dist);
+        float glowAlpha = glowBand * mix(0.14, 0.22, compactScale) * selectionBlend;
         outRGB = accent * glowAlpha + outRGB * (1.0 - glowAlpha);
         outAlpha = glowAlpha + outAlpha * (1.0 - glowAlpha);
     }
 
-    // Keyboard / VoiceOver focus ring (distinct crisp outer accent ring).
+    // Keyboard / VoiceOver focus ring (distinct crisp outer accent ring; suppressed on already-selected cell).
     if (isFocused) {
-        float focusRing = 1.0 - smoothstep(0.75 - aa * 0.6, 0.75 + aa * 0.6, abs(dist - 2.35));
+        float focusOffset = mix(1.05, 1.95, compactScale);
+        float focusHalfW = mix(0.58, 0.72, compactScale);
+        float focusRing = 1.0 - smoothstep(focusHalfW - aa * 0.6, focusHalfW + aa * 0.6, abs(dist - focusOffset));
         float focusAlpha = focusRing * 0.88;
         float3 focusColor = mix(accent, float3(1.0), 0.42);
         outRGB = focusColor * focusAlpha + outRGB * (1.0 - focusAlpha);
@@ -681,6 +706,7 @@ fragment float4 calendarDayFragment(CalendarDayVarying in [[stage_in]]) {
 struct CalendarGapVarying {
     float4 position [[position]];
     float2 localPos;
+    float2 docPos;
     float2 size;
     float4 color;
     float4 params;
@@ -703,6 +729,7 @@ vertex CalendarGapVarying calendarGapVertex(
     CalendarGapVarying out;
     out.position = float4(toClipSpace(viewPos, uniforms.viewportSize), 0.0, 1.0);
     out.localPos = docPos - inst.rect.xy;
+    out.docPos = docPos;
     out.size = inst.rect.zw;
     out.color = inst.color;
     out.params = inst.params;
@@ -720,7 +747,7 @@ fragment float4 calendarGapFragment(CalendarGapVarying in [[stage_in]]) {
 
     float spacing = max(in.params.x, 3.0);
     float tickW = max(in.params.y, 0.4);
-    float diag = (in.localPos.x + in.localPos.y) * 0.70710678;
+    float diag = (in.docPos.x + in.docPos.y) * 0.70710678;
     float stripe = abs(fract(diag / spacing + 0.5) - 0.5) * spacing;
     float hatchAA = max(fwidth(diag) * 0.7, 0.4);
     float hatch = 1.0 - smoothstep(tickW * 0.5 - hatchAA, tickW * 0.5 + hatchAA, stripe);
@@ -760,25 +787,26 @@ fragment float4 calendarStreakFragment(
     constant CalendarStreakUniforms& uniforms [[buffer(0)]]
 ) {
     float speed = saturate(abs(uniforms.velocity));
-    if (speed < 0.005 || uniforms.reducedMotion > 0.5) discard_fragment();
+    if (speed < 0.08 || uniforms.reducedMotion > 0.5) discard_fragment();
 
+    // Gentle quadratic ramp keeps normal scrolling calm and only whispers on fast flicks.
+    float easedSpeed = speed * speed;
     float2 uv = in.logicalPos / max(uniforms.viewportSize, float2(1.0));
     float dir = uniforms.velocity >= 0.0 ? 1.0 : -1.0;
 
-    // Directional edge momentum sheen (softly trails the incoming edge while scrolling).
+    // Tight, subtle directional edge sheen at the leading edge.
     float leadEdge = dir > 0.0 ? (1.0 - uv.y) : uv.y;
-    float edgeWash = exp(-leadEdge * 10.5) * 0.095 * speed;
+    float edgeWash = exp(-leadEdge * 22.0) * 0.030 * easedSpeed;
 
-    // Faint vertical hairline momentum streaks confined to the outer journal gutters.
+    // Whisper-faint outer hairline along viewport edges (no flashing dashes).
     float leftDist = in.logicalPos.x;
     float rightDist = uniforms.viewportSize.x - in.logicalPos.x;
     float gutterDist = min(leftDist, rightDist);
-    float gutterMask = 1.0 - smoothstep(1.0, 16.0, gutterDist);
-    float dashPattern = 0.55 + 0.45 * sin((uv.y * 18.0 + uniforms.velocity * 6.0) * 6.2831853);
-    float streakAlpha = gutterMask * dashPattern * 0.16 * speed;
+    float gutterMask = 1.0 - smoothstep(0.0, 5.0, gutterDist);
+    float streakAlpha = gutterMask * 0.025 * easedSpeed;
 
     float alpha = saturate(edgeWash + streakAlpha);
     if (alpha < 0.002) discard_fragment();
-    float3 tint = mix(float3(1.0, 0.52, 0.62), float3(0.95, 0.94, 0.97), 0.45);
+    float3 tint = mix(float3(0.94, 0.42, 0.52), float3(0.86, 0.86, 0.90), 0.65);
     return float4(tint * alpha, alpha);
 }
