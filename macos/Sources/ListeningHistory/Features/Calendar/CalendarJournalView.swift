@@ -255,23 +255,38 @@ private final class CalendarYearPillView: NSControl {
 }
 
 /// One slot inside the fixed-center infinite month wheel.
+/// Continuously interpolates brightness and subtle emphasis from exact subpixel distance to the center box,
+/// and smoothly highlights / restores on pointer hover.
+@MainActor
 private final class CalendarMonthWheelSlot: NSControl {
+    private static let centerFont = FontSupport.system(size: 11.2, weight: .semibold)
+    private static let activeFont = FontSupport.system(size: 10.6, weight: .medium)
+    private static let outerFont = FontSupport.system(size: 10.2, weight: .regular)
+
     private let label = NSTextField(labelWithString: "")
     private var monthIndex: Int?
     private var isCenterSlot = false
     private var isHovered = false
+    private var baseTextAlpha: CGFloat = 0.5
     private var onClick: ((Int) -> Void)?
+    private var onHoverChange: ((Int?, Bool) -> Void)?
     private var trackingArea: NSTrackingArea?
 
     override var isFlipped: Bool { true }
 
-    init(onClick: @escaping (Int) -> Void) {
+    init(
+        onClick: @escaping (Int) -> Void,
+        onHoverChange: @escaping (Int?, Bool) -> Void
+    ) {
         self.onClick = onClick
+        self.onHoverChange = onHoverChange
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 6
         label.alignment = .center
         label.lineBreakMode = .byClipping
+        label.font = Self.activeFont
+        label.wantsLayer = true
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
@@ -286,58 +301,92 @@ private final class CalendarMonthWheelSlot: NSControl {
 
     var displayedText: String { label.stringValue }
 
-    func configure(monthIndex: Int?, text: String, tooltip: String?, offset: Int, hasListening: Bool) {
+    func configure(
+        monthIndex: Int?,
+        text: String,
+        tooltip: String?,
+        continuousDistance: CGFloat,
+        hasListening: Bool,
+        reducedMotion: Bool
+    ) {
+        let wasEmpty = (self.monthIndex == nil)
         self.monthIndex = monthIndex
-        self.isCenterSlot = (offset == 0)
-        isHidden = (monthIndex == nil)
-        label.stringValue = text
-        toolTip = tooltip
-        setAccessibilityLabel(tooltip ?? text)
+        self.isCenterSlot = (continuousDistance < 0.35)
+        let shouldHide = (monthIndex == nil)
+        if isHidden != shouldHide {
+            isHidden = shouldHide
+        }
+        if shouldHide {
+            if isHovered {
+                isHovered = false
+                layer?.backgroundColor = NSColor.clear.cgColor
+            }
+            if !label.stringValue.isEmpty { label.stringValue = "" }
+            return
+        }
+
+        if label.stringValue != text {
+            label.stringValue = text
+        }
+        if toolTip != tooltip {
+            toolTip = tooltip
+            setAccessibilityLabel(tooltip ?? text)
+        }
         setAccessibilitySelected(isCenterSlot)
 
-        let distance = abs(offset)
-        let fontSize: CGFloat
-        let weight: NSFont.Weight
-        let alpha: CGFloat
-        switch distance {
-        case 0:
-            fontSize = 11.5
-            weight = .semibold
-            alpha = 1.0
-        case 1:
-            fontSize = 11.0
-            weight = .medium
-            alpha = hasListening ? 0.84 : 0.40
-        case 2:
-            fontSize = 10.5
-            weight = .medium
-            alpha = hasListening ? 0.68 : 0.32
-        case 3:
-            fontSize = 10.5
-            weight = .regular
-            alpha = hasListening ? 0.54 : 0.25
-        case 4:
-            fontSize = 10.0
-            weight = .regular
-            alpha = hasListening ? 0.42 : 0.20
-        case 5:
-            fontSize = 9.5
-            weight = .regular
-            alpha = hasListening ? 0.31 : 0.15
-        case 6:
-            fontSize = 9.5
-            weight = .regular
-            alpha = hasListening ? 0.22 : 0.11
-        default:
-            fontSize = 9.0
-            weight = .regular
-            alpha = 0.08
+        // Smooth continuous visual falloff from exact distance to the fixed center box.
+        let d = max(0, continuousDistance)
+        let targetFont: NSFont
+        if d < 0.45 {
+            targetFont = Self.centerFont
+        } else if d < 2.2 {
+            targetFont = Self.activeFont
+        } else {
+            targetFont = Self.outerFont
         }
-        label.font = FontSupport.system(size: fontSize, weight: weight)
-        label.textColor = NSColor(white: 1.0, alpha: isHovered && !isCenterSlot ? 0.94 : alpha)
-        layer?.backgroundColor = (isHovered && !isCenterSlot && monthIndex != nil)
-            ? Theme.surfaceHover.withAlphaComponent(0.6).cgColor
+        if label.font != targetFont {
+            label.font = targetFont
+        }
+
+        // Smooth exponential brightness curve: 1.0 at center, gracefully tapering to ~0.22 at slot 6.
+        let activeAlpha = max(0.16, min(1.0, exp(-d * 0.24)))
+        let emptyAlpha = max(0.10, min(1.0, 0.10 + 0.90 * exp(-d * 0.62) * (d < 0.5 ? 1.0 : 0.48)))
+        baseTextAlpha = hasListening ? activeAlpha : (d < 0.45 ? 0.96 : emptyAlpha)
+
+        if !reducedMotion, let labelLayer = label.layer {
+            let centerFocus = max(0, 1.0 - min(1.0, d / 3.0))
+            let scale = 0.94 + 0.06 * centerFocus
+            labelLayer.transform = CATransform3DMakeScale(scale, scale, 1.0)
+        } else {
+            label.layer?.transform = CATransform3DIdentity
+        }
+
+        if isCenterSlot && isHovered {
+            isHovered = false
+        }
+        applyInteractiveVisuals(animated: !wasEmpty && !reducedMotion)
+    }
+
+    private func applyInteractiveVisuals(animated: Bool) {
+        let showHover = isHovered && !isCenterSlot && monthIndex != nil
+        let targetAlpha = showHover ? 0.96 : baseTextAlpha
+        label.textColor = NSColor(white: 1.0, alpha: targetAlpha)
+
+        let targetBg = showHover
+            ? Theme.surfaceHover.withAlphaComponent(0.62).cgColor
             : NSColor.clear.cgColor
+        if animated {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.12)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            layer?.backgroundColor = targetBg
+            CATransaction.commit()
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.backgroundColor = targetBg
+            CATransaction.commit()
+        }
     }
 
     override func resetCursorRects() {
@@ -360,16 +409,18 @@ private final class CalendarMonthWheelSlot: NSControl {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard monthIndex != nil, !isCenterSlot else { return }
+        guard let idx = monthIndex, !isCenterSlot else { return }
         isHovered = true
-        layer?.backgroundColor = Theme.surfaceHover.withAlphaComponent(0.6).cgColor
-        label.textColor = NSColor(white: 1.0, alpha: 0.94)
+        applyInteractiveVisuals(animated: true)
+        onHoverChange?(idx, true)
     }
 
     override func mouseExited(with event: NSEvent) {
         guard isHovered else { return }
+        let idx = monthIndex
         isHovered = false
-        layer?.backgroundColor = NSColor.clear.cgColor
+        applyInteractiveVisuals(animated: true)
+        onHoverChange?(idx, false)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -379,14 +430,15 @@ private final class CalendarMonthWheelSlot: NSControl {
     }
 }
 
-/// Fixed-center 12-month infinite wheel.
-/// The center highlight box stays fixed while the month track springs cleanly on discrete month changes.
+/// Fixed-center 12-month infinite wheel driven by a display-synced spring (`CADisplayLink`).
+/// The target is always a discrete integer month (zero intermediate resting states), while the
+/// month track rolls smoothly with continuous subpixel opacity/scale and soft top/bottom edge fade.
 @MainActor
 private final class CalendarMonthWheelView: NSView {
     static let visibleTopRadius = 5     // 5 above + center + 6 below = 12 visible months
     static let visibleBottomRadius = 6
-    static let overscanTopRadius = 6
-    static let overscanBottomRadius = 7
+    static let overscanTopRadius = 7
+    static let overscanBottomRadius = 8
     static let slotHeight: CGFloat = 20
     static let verticalPadding: CGFloat = 6
     static let capsuleWidth: CGFloat = 74
@@ -396,6 +448,7 @@ private final class CalendarMonthWheelView: NSView {
     }
 
     var onSelectMonthIndex: ((Int) -> Void)?
+    var onHoverMonthIndex: ((Int?) -> Void)?
 
     private let backdrop = LiquidGlassSurfaceView(configuration: .init(
         style: .regular,
@@ -411,10 +464,17 @@ private final class CalendarMonthWheelView: NSView {
     private let clipContainer = FlippedView()
     private let centerHighlightBox = NSView()
     private let wheelTrack = FlippedView()
+    private let trackMaskLayer = CAGradientLayer()
     private var slots: [(offset: Int, view: CalendarMonthWheelSlot)] = []
 
     private var months: [CalendarJournalMonth] = []
     private(set) var currentIndex: Int?
+    private var renderedIndex: CGFloat = 0
+    private var targetIndex: CGFloat = 0
+    private var springVelocity: CGFloat = 0
+    private var lastStepTimestamp: TimeInterval = 0
+    private var motionReduced = false
+    nonisolated(unsafe) private var wheelDisplayLink: CADisplayLink?
 
     override var isFlipped: Bool { true }
 
@@ -458,14 +518,37 @@ private final class CalendarMonthWheelView: NSView {
         )
         clipContainer.addSubview(centerHighlightBox)
 
+        let maskedTrackHost = FlippedView(frame: NSRect(x: 0, y: 0, width: Self.capsuleWidth, height: Self.capsuleHeight))
+        maskedTrackHost.wantsLayer = true
+        // Soft vertical fade mask so months melt gracefully into the top/bottom glass edges.
+        trackMaskLayer.frame = maskedTrackHost.bounds
+        trackMaskLayer.colors = [
+            NSColor(white: 1, alpha: 0.0).cgColor,
+            NSColor(white: 1, alpha: 0.85).cgColor,
+            NSColor(white: 1, alpha: 1.0).cgColor,
+            NSColor(white: 1, alpha: 1.0).cgColor,
+            NSColor(white: 1, alpha: 0.85).cgColor,
+            NSColor(white: 1, alpha: 0.0).cgColor
+        ]
+        trackMaskLayer.locations = [0.0, 0.10, 0.20, 0.80, 0.90, 1.0]
+        trackMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        trackMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        maskedTrackHost.layer?.mask = trackMaskLayer
+        clipContainer.addSubview(maskedTrackHost)
+
         wheelTrack.wantsLayer = true
         wheelTrack.frame = NSRect(x: 0, y: 0, width: Self.capsuleWidth, height: Self.capsuleHeight)
-        clipContainer.addSubview(wheelTrack)
+        maskedTrackHost.addSubview(wheelTrack)
 
         for offset in (-Self.overscanTopRadius)...Self.overscanBottomRadius {
-            let slot = CalendarMonthWheelSlot { [weak self] idx in
-                self?.onSelectMonthIndex?(idx)
-            }
+            let slot = CalendarMonthWheelSlot(
+                onClick: { [weak self] idx in
+                    self?.onSelectMonthIndex?(idx)
+                },
+                onHoverChange: { [weak self] idx, entered in
+                    self?.onHoverMonthIndex?(entered ? idx : nil)
+                }
+            )
             let y = Self.verticalPadding + CGFloat(offset + Self.visibleTopRadius) * Self.slotHeight
             slot.frame = NSRect(x: 6, y: y, width: Self.capsuleWidth - 12, height: Self.slotHeight)
             wheelTrack.addSubview(slot)
@@ -493,63 +576,127 @@ private final class CalendarMonthWheelView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        wheelDisplayLink?.invalidate()
+        wheelDisplayLink = nil
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            stopWheelDisplayLink()
+        }
+    }
+
     func setMonths(_ newMonths: [CalendarJournalMonth]) {
         months = newMonths
         if let currentIndex, !months.indices.contains(currentIndex) {
             self.currentIndex = nil
+            stopWheelDisplayLink()
         }
     }
 
     func selectMonthIndex(_ index: Int?, animated: Bool, reducedMotion: Bool) {
+        motionReduced = reducedMotion
         guard let index, months.indices.contains(index) else {
             currentIndex = nil
+            stopWheelDisplayLink()
             for slot in slots {
-                slot.view.configure(monthIndex: nil, text: "", tooltip: nil, offset: slot.offset, hasListening: false)
+                slot.view.configure(monthIndex: nil, text: "", tooltip: nil, continuousDistance: 10, hasListening: false, reducedMotion: reducedMotion)
             }
             return
         }
 
         let previous = currentIndex
         currentIndex = index
-        let changed = (previous != nil && previous != index)
-        let delta = previous.map { index - $0 } ?? 0
+        targetIndex = CGFloat(index)
+
+        if previous == nil || !animated || reducedMotion || window == nil {
+            stopWheelDisplayLink()
+            renderedIndex = targetIndex
+            springVelocity = 0
+            applyRenderedPosition()
+            return
+        }
+
+        // Keep long multi-year jumps crisp and legible by capping unrolled visual lag to 7 slots.
+        let delta = targetIndex - renderedIndex
+        if abs(delta) > 7.0 {
+            renderedIndex = targetIndex - (delta > 0 ? 7.0 : -7.0)
+        }
+        startWheelDisplayLinkIfNeeded()
+    }
+
+    private func startWheelDisplayLinkIfNeeded() {
+        guard wheelDisplayLink == nil, window != nil else { return }
+        lastStepTimestamp = CACurrentMediaTime()
+        let link = displayLink(target: self, selector: #selector(handleWheelDisplayLink(_:)))
+        link.add(to: .main, forMode: .common)
+        wheelDisplayLink = link
+    }
+
+    private func stopWheelDisplayLink() {
+        wheelDisplayLink?.invalidate()
+        wheelDisplayLink = nil
+    }
+
+    @objc private func handleWheelDisplayLink(_ link: CADisplayLink) {
+        let now = link.targetTimestamp > 0 ? link.targetTimestamp : CACurrentMediaTime()
+        let rawDt = max(1.0 / 240.0, min(1.0 / 30.0, now - lastStepTimestamp))
+        lastStepTimestamp = now
+
+        // Sub-stepped second-order spring (zeta ~ 0.75) for smooth roll + clean gentle settle onto exact integer slot.
+        let stiffness: CGFloat = 340
+        let damping: CGFloat = 28
+        let subSteps = 2
+        let dt = CGFloat(rawDt) / CGFloat(subSteps)
+        for _ in 0..<subSteps {
+            let displacement = targetIndex - renderedIndex
+            let accel = displacement * stiffness - springVelocity * damping
+            springVelocity += accel * dt
+            renderedIndex += springVelocity * dt
+        }
+
+        if abs(targetIndex - renderedIndex) < 0.002 && abs(springVelocity) < 0.015 {
+            renderedIndex = targetIndex
+            springVelocity = 0
+            stopWheelDisplayLink()
+        }
+        applyRenderedPosition()
+    }
+
+    private func applyRenderedPosition() {
+        let baseIdx = Int(renderedIndex.rounded())
+        let fractional = renderedIndex - CGFloat(baseIdx) // -0.5 ... +0.5
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        wheelTrack.layer?.transform = CATransform3DMakeTranslation(0, -fractional * Self.slotHeight, 0)
+        CATransaction.commit()
 
         for slot in slots {
-            let targetIdx = index + slot.offset
+            let targetIdx = baseIdx + slot.offset
+            let distFromCenter = abs(CGFloat(slot.offset) - fractional)
             if months.indices.contains(targetIdx) {
                 let m = months[targetIdx]
                 slot.view.configure(
                     monthIndex: targetIdx,
                     text: m.shortTitle,
                     tooltip: m.title,
-                    offset: slot.offset,
-                    hasListening: m.totalMilliseconds > 0
+                    continuousDistance: distFromCenter,
+                    hasListening: m.totalMilliseconds > 0,
+                    reducedMotion: motionReduced
                 )
             } else {
-                slot.view.configure(monthIndex: nil, text: "", tooltip: nil, offset: slot.offset, hasListening: false)
+                slot.view.configure(
+                    monthIndex: nil,
+                    text: "",
+                    tooltip: nil,
+                    continuousDistance: distFromCenter,
+                    hasListening: false,
+                    reducedMotion: motionReduced
+                )
             }
-        }
-
-        guard let trackLayer = wheelTrack.layer else { return }
-        if changed && animated && !reducedMotion && window != nil && delta != 0 {
-            let presentationOffset = (trackLayer.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat) ?? 0
-            let clampedSteps = CGFloat(max(-3, min(3, delta)))
-            let fromY = presentationOffset + clampedSteps * Self.slotHeight
-
-            let spring = CASpringAnimation(keyPath: "transform.translation.y")
-            spring.fromValue = fromY
-            spring.toValue = 0.0
-            spring.mass = 1.0
-            spring.stiffness = 430
-            spring.damping = 26
-            spring.initialVelocity = 0
-            spring.duration = spring.settlingDuration
-            spring.fillMode = .backwards
-            spring.isRemovedOnCompletion = true
-            trackLayer.add(spring, forKey: "wheelRollSpring")
-        } else if !animated || reducedMotion {
-            trackLayer.removeAnimation(forKey: "wheelRollSpring")
-            trackLayer.transform = CATransform3DIdentity
         }
     }
 
@@ -562,7 +709,7 @@ private final class CalendarMonthWheelView: NSView {
 /// Primary Calendar (`.years`) destination:
 /// - Clean top bar with Journal / Year (3×4 / 4×3) mode switcher, active artist filter chip, and hover readout
 /// - Full-width continuous infinite-scroll virtualized Metal canvas across all active listening years
-/// - Right-hand floating controls: `2026 ⌄` year dropdown pill directly above a fixed-center infinite month wheel
+/// - Right-hand floating controls: `2026 ⌄` year dropdown pill directly above a fixed-center 12-month infinite wheel
 ///   (Journal mode), plus a compact bottom-right `Less … More` intensity legend pill
 /// - Pinned sticky month header bar synced to scroll offset
 /// - Resizable bottom-docked `CalendarDayInspectorView` drawer (only opens when a day is selected)
@@ -598,7 +745,7 @@ final class CalendarJournalView: NSView {
     private let hoverLabel = NSTextField(labelWithString: "")
     private let filterChip = FilterChipButton()
 
-    // Right-hand floating navigation stack: [ 2026 ⌄ ] above fixed-center infinite month wheel + bottom-right legend
+    // Right-hand floating navigation stack: [ 2026 ⌄ ] above fixed-center 12-month infinite wheel + bottom-right legend
     private let rightDockStack = NSStackView()
     private let yearPill = CalendarYearPillView()
     private let monthWheel = CalendarMonthWheelView()
@@ -618,12 +765,14 @@ final class CalendarJournalView: NSView {
     private let legendStack = NSStackView()
     private var legendSwatches: [NSView] = []
 
-    // Interaction-only smooth scroll animation (clicking a month on the wheel or switching years)
-    nonisolated(unsafe) private var scrollAnimationTimer: Timer?
+    // Display-synced smooth scroll animation (clicking a month on the wheel or switching years)
+    nonisolated(unsafe) private var scrollDisplayLink: CADisplayLink?
     private var scrollAnimStartY: CGFloat = 0
     private var scrollAnimTargetY: CGFloat = 0
     private var scrollAnimStartTime: TimeInterval = 0
-    private var scrollAnimDuration: TimeInterval = 0.28
+    private var scrollAnimDuration: TimeInterval = 0.34
+    private var isProgrammaticScroll = false
+    private var pendingYearCommitAfterScroll: Int?
 
     // Layout constraints for resizable bottom-docked day drawer
     private var inspectorHeightConstraint: NSLayoutConstraint?
@@ -651,7 +800,6 @@ final class CalendarJournalView: NSView {
     private(set) var isInspectorOpen = false
     private var hasConfiguredOnce = false
     private var lastDatasetCacheKey: DatasetCacheKey?
-    private var inFlightYearJumpTarget: Int?
     private var activeMonthIndexValue: Int?
     private var inspectorDragGrabOffsetY: CGFloat = 6
 
@@ -695,8 +843,8 @@ final class CalendarJournalView: NSView {
     }
 
     deinit {
-        scrollAnimationTimer?.invalidate()
-        scrollAnimationTimer = nil
+        scrollDisplayLink?.invalidate()
+        scrollDisplayLink = nil
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -908,6 +1056,7 @@ final class CalendarJournalView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        pendingYearCommitAfterScroll = nil
         cancelScrollAnimation()
         let local = convert(event.locationInWindow, from: nil)
         if !inspectorView.isHidden && inspectorView.frame.contains(local) {
@@ -974,6 +1123,20 @@ final class CalendarJournalView: NSView {
 
         monthWheel.onSelectMonthIndex = { [weak self] idx in
             self?.jumpToMonthIndexFromWheel(idx)
+        }
+        monthWheel.onHoverMonthIndex = { [weak self] idx in
+            guard let self else { return }
+            if let idx, self.dataset.months.indices.contains(idx) {
+                let m = self.dataset.months[idx]
+                let summary = m.totalMilliseconds > 0
+                    ? "\(m.title) · \(FormatSupport.formatDuration(milliseconds: m.totalMilliseconds)) · \(m.activeDays)d"
+                    : "\(m.title) · No data"
+                self.hoverLabel.stringValue = summary
+                self.hoverLabel.toolTip = summary
+            } else {
+                self.hoverLabel.stringValue = ""
+                self.hoverLabel.toolTip = nil
+            }
         }
 
         rightDockStack.orientation = .vertical
@@ -1064,6 +1227,7 @@ final class CalendarJournalView: NSView {
         let resolvedTargetYear = activeYear ?? filteredYears.last
         let firstLoad = !hasConfiguredOnce
         let externalYearChanged = hasConfiguredOnce && (resolvedTargetYear != activeYearFilter)
+        let selectionChanged = (selectedDayISO != self.selectedDayISO)
         hasConfiguredOnce = true
 
         self.availableYears = filteredYears
@@ -1108,22 +1272,16 @@ final class CalendarJournalView: NSView {
             datasetChanged = false
         }
 
-        let isAnimatingChosenYear = (inFlightYearJumpTarget != nil && inFlightYearJumpTarget == resolvedTargetYear)
-        if !isAnimatingChosenYear {
-            yearPill.configure(years: filteredYears, currentYear: resolvedTargetYear)
-        } else {
-            yearPill.configure(years: filteredYears, currentYear: yearPill.displayedYear ?? resolvedTargetYear)
-        }
+        yearPill.configure(years: filteredYears, currentYear: yearPill.displayedYear ?? resolvedTargetYear)
         updateFloatingDockVisibilityAndInsets()
         refreshInspectorNeighbors()
-        if datasetChanged || firstLoad || !isAnimatingChosenYear {
+        if datasetChanged || firstLoad || selectionChanged || externalYearChanged {
             syncLayoutAndMetal(force: datasetChanged)
         }
         setInspectorOpen(selectedDayISO != nil)
 
-        if isAnimatingChosenYear {
-            inFlightYearJumpTarget = nil
-        } else if firstLoad || externalYearChanged {
+        if firstLoad || externalYearChanged {
+            pendingYearCommitAfterScroll = nil
             cancelScrollAnimation()
             if let iso = selectedDayISO, dataset.day(forISO: iso) != nil {
                 scrollToDay(iso: iso)
@@ -1237,6 +1395,7 @@ final class CalendarJournalView: NSView {
         if abs(clampedTarget - startY) < 1.0 {
             cancelScrollAnimation()
             scrollTo(y: clampedTarget, ingestVelocity: false)
+            commitPendingYearSelectionIfNeeded()
             return
         }
         cancelScrollAnimation()
@@ -1244,36 +1403,51 @@ final class CalendarJournalView: NSView {
         scrollAnimTargetY = clampedTarget
         scrollAnimStartTime = CACurrentMediaTime()
         let distance = abs(clampedTarget - startY)
-        scrollAnimDuration = min(0.36, max(0.18, Double(distance) / 3400.0 + 0.15))
-        // Immediately advance the first frame so movement starts on the exact click/selection frame (0ms delay).
-        let initialT = min(1.0, (1.0 / 120.0) / max(0.001, scrollAnimDuration))
-        let initialEased = 1.0 - pow(1.0 - initialT, 3.0)
-        scrollTo(y: startY + (clampedTarget - startY) * CGFloat(initialEased), ingestVelocity: true)
+        // Smooth distance-adaptive duration (0.26s for nearby months up to 0.50s for multi-year leaps).
+        scrollAnimDuration = min(0.50, max(0.26, 0.20 + Double(sqrt(distance)) * 0.0034))
 
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.stepScrollAnimation()
-            }
-        }
-        timer.tolerance = 0.004
-        RunLoop.main.add(timer, forMode: .common)
-        scrollAnimationTimer = timer
+        let link = displayLink(target: self, selector: #selector(handleScrollDisplayLink(_:)))
+        link.add(to: .main, forMode: .common)
+        scrollDisplayLink = link
+
+        // Immediately advance the initial step on click frame so motion begins with 0ms perceived latency.
+        stepScrollAnimation(at: scrollAnimStartTime + (1.0 / 120.0))
     }
 
-    private func stepScrollAnimation() {
-        let elapsed = CACurrentMediaTime() - scrollAnimStartTime
-        let progress = min(1.0, max(0.0, elapsed / max(0.001, scrollAnimDuration)))
-        let eased = 1.0 - pow(1.0 - progress, 3.0)
+    @objc private func handleScrollDisplayLink(_ link: CADisplayLink) {
+        let now = link.targetTimestamp > 0 ? link.targetTimestamp : CACurrentMediaTime()
+        stepScrollAnimation(at: now)
+    }
+
+    private func stepScrollAnimation(at now: TimeInterval) {
+        let elapsed = max(0, now - scrollAnimStartTime)
+        let progress = min(1.0, elapsed / max(0.001, scrollAnimDuration))
+        // Silky quartic ease-out: immediate responsive launch with feather-soft deceleration into place.
+        let inv = 1.0 - progress
+        let eased = 1.0 - inv * inv * inv * inv
         let nextY = scrollAnimStartY + (scrollAnimTargetY - scrollAnimStartY) * CGFloat(eased)
-        scrollTo(y: nextY, ingestVelocity: true)
-        if progress >= 1.0 {
+        let finished = progress >= 1.0
+        scrollTo(
+            y: finished ? scrollAnimTargetY : nextY,
+            ingestVelocity: !finished,
+            deferAccessibility: !finished
+        )
+        if finished {
             cancelScrollAnimation()
+            metalView.flushAccessibility()
+            commitPendingYearSelectionIfNeeded()
         }
     }
 
     private func cancelScrollAnimation() {
-        scrollAnimationTimer?.invalidate()
-        scrollAnimationTimer = nil
+        scrollDisplayLink?.invalidate()
+        scrollDisplayLink = nil
+    }
+
+    private func commitPendingYearSelectionIfNeeded() {
+        guard let year = pendingYearCommitAfterScroll else { return }
+        pendingYearCommitAfterScroll = nil
+        onSelectYear?(year)
     }
 
     func scrollToDay(iso: String) {
@@ -1293,12 +1467,14 @@ final class CalendarJournalView: NSView {
         }
     }
 
-    func scrollTo(y: CGFloat, ingestVelocity: Bool) {
+    func scrollTo(y: CGFloat, ingestVelocity: Bool, deferAccessibility: Bool = false) {
         let maxY = max(0, documentSpacer.frame.height - scrollView.contentView.bounds.height)
         let clamped = min(max(0, y), maxY)
+        isProgrammaticScroll = true
         scrollView.contentView.setBoundsOrigin(NSPoint(x: 0, y: clamped))
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        metalView.setScrollOffset(clamped, ingestVelocity: ingestVelocity)
+        isProgrammaticScroll = false
+        metalView.setScrollOffset(clamped, ingestVelocity: ingestVelocity, deferAccessibility: deferAccessibility)
         updateStickyAndWheel(animatedWheel: ingestVelocity)
     }
 
@@ -1332,8 +1508,10 @@ final class CalendarJournalView: NSView {
         let maxY = max(0, docH - scrollView.contentView.bounds.height)
         let clamped = min(max(0, scrollView.contentView.bounds.origin.y), maxY)
         if abs(clamped - scrollView.contentView.bounds.origin.y) > 0.5 {
+            isProgrammaticScroll = true
             scrollView.contentView.setBoundsOrigin(NSPoint(x: 0, y: clamped))
             scrollView.reflectScrolledClipView(scrollView.contentView)
+            isProgrammaticScroll = false
         }
         metalView.setScrollOffset(clamped, ingestVelocity: false)
         updateStickyAndWheel(animatedWheel: false)
@@ -1367,20 +1545,19 @@ final class CalendarJournalView: NSView {
 
     private func jumpToYearFromPill(_ year: Int) {
         activeYearFilter = year
-        inFlightYearJumpTarget = year
         yearPill.updateCurrentYear(year)
-        // Fire the scroll animation immediately before notifying host controller so NSMenu close + render never stalls it.
+        // Defer host controller period commit & session persistence until AFTER the display-synced
+        // scroll animation lands, eliminating all mid-flight main-thread stalls.
+        pendingYearCommitAfterScroll = year
         scrollToYear(year, animated: true)
-        if let onSelectYear {
-            DispatchQueue.main.async { [weak self] in
-                guard self != nil else { return }
-                onSelectYear(year)
-            }
+        if scrollDisplayLink == nil {
+            commitPendingYearSelectionIfNeeded()
         }
     }
 
     private func jumpToMonthIndexFromWheel(_ idx: Int) {
         guard dataset.months.indices.contains(idx) else { return }
+        pendingYearCommitAfterScroll = nil
         let target = dataset.months[idx]
         if mode == .yearOverview {
             setMode(.journal, scrollToMonth: (target.year, target.month))
@@ -1451,6 +1628,7 @@ final class CalendarJournalView: NSView {
     // MARK: - Actions
 
     @objc private func scrollBoundsDidChange(_ notification: Notification) {
+        guard !isProgrammaticScroll else { return }
         let y = scrollView.contentView.bounds.origin.y
         metalView.setScrollOffset(y, ingestVelocity: true)
         updateStickyAndWheel(animatedWheel: true)

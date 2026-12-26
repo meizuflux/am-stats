@@ -267,7 +267,12 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
         requestRedraw()
     }
 
-    func setScrollOffset(_ y: CGFloat, ingestVelocity: Bool, timestamp: TimeInterval = CACurrentMediaTime()) {
+    func setScrollOffset(
+        _ y: CGFloat,
+        ingestVelocity: Bool,
+        deferAccessibility: Bool = false,
+        timestamp: TimeInterval = CACurrentMediaTime()
+    ) {
         let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
         let clampedY = (max(0, y) * scale).rounded() / scale
         let delta = clampedY - scrollOffsetY
@@ -276,8 +281,14 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             velocityTracker.ingestScroll(deltaY: delta, timestamp: timestamp)
             ensureInteractionTimerRunning()
         }
-        rebuildAccessibilityIfNeeded(force: false)
+        if !deferAccessibility {
+            rebuildAccessibilityIfNeeded(force: false)
+        }
         requestRedraw()
+    }
+
+    func flushAccessibility() {
+        rebuildAccessibilityIfNeeded(force: false)
     }
 
     func stopAllMotion() {
@@ -360,7 +371,8 @@ final class CalendarJournalMetalView: NSView, MTKViewDelegate {
             }
         }
 
-        requestRedraw()
+        // Scroll velocity streaks and peak shimmer live strictly in Metal; avoid redundant CPU text redraws.
+        mtkView.setNeedsDisplay(mtkView.bounds)
         if !stillScrolling && !stillShimmering {
             interactionTimer?.invalidate()
             interactionTimer = nil
