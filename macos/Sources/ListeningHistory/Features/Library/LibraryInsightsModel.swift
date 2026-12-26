@@ -57,6 +57,7 @@ struct LibraryPlaylistHighlight: Codable, Equatable, Sendable {
     let representativeSongID: String?
     let representativeTitle: String?
     let representativeArtist: String?
+    var artworkKey: String? = nil
 
     init(
         title: String,
@@ -84,6 +85,7 @@ struct LibraryPlaylistHighlight: Codable, Equatable, Sendable {
 }
 
 struct LibraryRecentPlaylist: Codable, Equatable, Sendable {
+    var artworkKey: String? = nil
     let title: String
     let addedDate: String
     let trackCount: Int
@@ -171,6 +173,10 @@ struct LibraryInsights: Codable, Equatable, Sendable {
         guard let snapshotPath, !snapshotPath.isEmpty,
               URL(fileURLWithPath: snapshotPath).lastPathComponent == "dashboard.json" else {
             return nil
+        }
+        if let database = ListeningDatabaseLocation.url(beside: snapshotPath),
+           let insights = try? LibraryDatabaseReader.read(database) {
+            return insights
         }
         let url = URL(fileURLWithPath: snapshotPath)
             .deletingLastPathComponent()

@@ -584,7 +584,8 @@ struct ImportService: Sendable {
                 id: "replay",
                 title: "Replay archive",
                 module: "amstats.reports.replay",
-                arguments: ["--input", inputPath, "--output", replay],
+                arguments: ["--input", inputPath, "--output", replay,
+                            "--staged-database", dataDir.appendingPathComponent("listening.duckdb").path],
                 requiresML: false,
                 isOptional: false
             ),
@@ -612,7 +613,8 @@ struct ImportService: Sendable {
                 id: "songs",
                 title: "Songs",
                 module: "amstats.metrics.song_explorer",
-                arguments: ["--input", inputPath, "--output", songs],
+                arguments: ["--input", inputPath, "--output", songs,
+                            "--staged-database", dataDir.appendingPathComponent("listening.duckdb").path],
                 requiresML: false,
                 isOptional: false
             ),
@@ -628,7 +630,8 @@ struct ImportService: Sendable {
                 id: "eras",
                 title: "Listening eras",
                 module: "amstats.reports.eras",
-                arguments: ["--input", inputPath, "--output-prefix", erasPrefix],
+                arguments: ["--input", inputPath, "--output-prefix", erasPrefix,
+                            "--staged-database", dataDir.appendingPathComponent("listening.duckdb").path],
                 requiresML: false,
                 isOptional: false
             ),
@@ -636,7 +639,8 @@ struct ImportService: Sendable {
                 id: "library_insights",
                 title: "Library insights (optional)",
                 module: "amstats.reports.library_insights",
-                arguments: ["--input", inputPath, "--output", libraryInsights],
+                arguments: ["--input", inputPath, "--output", libraryInsights,
+                            "--staged-database", dataDir.appendingPathComponent("listening.duckdb").path],
                 requiresML: false,
                 isOptional: true
             ),
@@ -777,6 +781,10 @@ struct ImportService: Sendable {
             successful.insert(command.id)
         }
         if runner.isCancelled { throw ImportFailure.cancelled }
+        let database = generation.directory.appendingPathComponent("listening.duckdb")
+        if fm.fileExists(atPath: database.path) {
+            try ReplayArchive.validateStaged(database: database)
+        }
         // Remove temporary inputs before publication; cleanup failure must not publish.
         try removeTemporaryFile(musicSnapshot)
         try removeTemporaryFile(reconciliation)

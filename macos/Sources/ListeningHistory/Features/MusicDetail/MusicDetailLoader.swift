@@ -34,11 +34,13 @@ private struct MusicDetailSnapshotKey: Hashable, Sendable {
     let dashboardEndDateISO: String
     let dashboard: MusicDetailFileStamp?
     let songs: MusicDetailFileStamp?
+    let songDatabase: MusicDetailFileStamp?
     let days: MusicDetailFileStamp?
 
     init(store: DashboardStore, path: String?) {
         let resolved = path ?? store.sourcePath
         dashboardPath = resolved
+        songDatabase = MusicDetailFileStamp(path: ListeningDatabaseLocation.url(beside: resolved)?.path)
         dashboardEndDateISO = store.endDate.isoString
         if let resolved, URL(fileURLWithPath: resolved).lastPathComponent == "dashboard.json" {
             dashboard = MusicDetailFileStamp(path: resolved)
@@ -53,7 +55,14 @@ private struct MusicDetailSnapshotKey: Hashable, Sendable {
 }
 
 private enum MusicDetailFileLoader {
-    static func loadSongs(at url: URL?) -> (SongsArchive?, MusicSourceStatus) {
+    static func loadSongs(at url: URL?, database: MusicDetailFileStamp?) -> (SongsArchive?, MusicSourceStatus) {
+        if let database {
+            do {
+                if let songs = try SongsDatabaseReader.read(URL(fileURLWithPath: database.path)) {
+                    return (songs, .available)
+                }
+            } catch { return (nil, .invalid) }
+        }
         guard let url else { return (nil, .missing) }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
@@ -136,7 +145,7 @@ actor MusicDetailIndexCache {
         decodesStarted += 1
         let task = Task.detached(priority: .userInitiated) { () -> MusicDetailIndex? in
             if Task.isCancelled { return nil }
-            let songsResult = MusicDetailFileLoader.loadSongs(at: songsURL)
+            let songsResult = MusicDetailFileLoader.loadSongs(at: songsURL, database: key.songDatabase)
             if Task.isCancelled { return nil }
             let daysResult = MusicDetailFileLoader.loadDays(at: daysURL)
             if Task.isCancelled { return nil }

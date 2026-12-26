@@ -54,11 +54,12 @@ struct ListeningPeriod: Equatable {
         }
     }
 
-    private struct Report: Decodable {
+    struct EraReport: Decodable {
         struct Validation: Decodable { let actual_recorded_ms: Int64 }
         struct Primary: Decodable { let eras_compact: [Era] }
         struct Era: Decodable {
-            let block_start_monday, start_monday, end_sunday, confidence: String
+            let block_start_monday, start_monday, end_sunday: String
+            let confidence: String?
             let supported_weeks: Int
         }
         let validation: Validation
@@ -69,8 +70,7 @@ struct ListeningPeriod: Equatable {
         guard let path = store.sourcePath else { return [] }
         let file = URL(fileURLWithPath: path)
         guard file.lastPathComponent == "dashboard.json",
-              let data = try? Data(contentsOf: file.deletingLastPathComponent().appendingPathComponent("eras.json")),
-              let report = try? JSONDecoder().decode(Report.self, from: data),
+              let report = try? EraPeriodReader.load(beside: file),
               report.validation.actual_recorded_ms >= 0,
               report.validation.actual_recorded_ms == store.computeTotalMilliseconds(for: .allTime)
         else { return [] }
@@ -85,8 +85,9 @@ struct ListeningPeriod: Equatable {
             guard start <= end, start > (periods.last?.days.upperBound ?? Int.min) else { return [] }
             let label = era.start_monday != era.block_start_monday ? "Possible shift" :
                 (periods.isEmpty ? "First period" : "After a gap")
+            let confidence = era.confidence.map { " · \($0) confidence" } ?? ""
             periods.append(Self(kind: .era, title: "Era \(periods.count + 1)", days: start...end,
-                                note: "\(label) · \(era.supported_weeks) weeks of data · \(era.confidence) confidence"))
+                                note: "\(label) · \(era.supported_weeks) weeks of data\(confidence)"))
         }
         return periods
     }

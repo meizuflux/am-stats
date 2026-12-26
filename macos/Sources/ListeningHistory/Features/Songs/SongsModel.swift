@@ -52,6 +52,11 @@ struct SongsArchive: Codable, Sendable, Equatable {
     /// Loads and validates sibling song history only when the handoff path is
     /// the expected `dashboard.json`. Returns nil for missing or invalid data.
     static func load(beside path: String?) -> Self? {
+        if let database = ListeningDatabaseLocation.url(beside: path) {
+            do {
+                if let archive = try SongsDatabaseReader.read(database) { return archive }
+            } catch { return nil }
+        }
         guard let file = siblingURL(beside: path),
               let data = try? Data(contentsOf: file) else { return nil }
         guard let archive = decode(data),
@@ -197,10 +202,18 @@ struct SongsArchive: Codable, Sendable, Equatable {
         (48...57).contains(byte) ? Int(byte - 48) : nil
     }
 
-    /// Loads, validates, indexes, and pre-sorts `songs.json` off the main thread.
+    /// Loads, validates, indexes, and pre-sorts the song archive off the main thread.
     /// Reuses cached results when the file path, modification date, and size match.
     static func loadPrepared(beside path: String?) async -> SongExplorerLoadResult {
         guard let file = siblingURL(beside: path) else { return .missing }
+        if let database = ListeningDatabaseLocation.url(beside: path) {
+            let result = await SongExplorerLoadCache.shared.loadDatabase(database)
+            if case .missing = result {
+                // Older generations have no Songs tables.
+            } else {
+                return result
+            }
+        }
         return await SongExplorerLoadCache.shared.load(fileURL: file)
     }
 }
@@ -305,21 +318,24 @@ actor FileStampedLoadCache<Value: Sendable> {
         stampChangePolicy: HandoffStampChangePolicy = .retry(limit: 2),
         transform: @escaping @Sendable (Data, URL) -> HandoffLoadOutcome<Value>
     ) async -> HandoffLoadOutcome<Value> {
-        await load(
+        await loadSource(
             fileURL: fileURL,
             attempt: 0,
             priority: priority,
-            stampChangePolicy: stampChangePolicy,
-            transform: transform
-        )
+            stampChangePolicy: stampChangePolicy
+        ) { url in
+            guard let data = try? Data(contentsOf: url) else { return .missing }
+            if Task.isCancelled { return .cancelled }
+            return transform(data, url)
+        }
     }
 
-    private func load(
+    private func loadSource(
         fileURL: URL,
         attempt: Int,
         priority: TaskPriority,
         stampChangePolicy: HandoffStampChangePolicy,
-        transform: @escaping @Sendable (Data, URL) -> HandoffLoadOutcome<Value>
+        transform: @escaping @Sendable (URL) -> HandoffLoadOutcome<Value>
     ) async -> HandoffLoadOutcome<Value> {
         if Task.isCancelled { return .cancelled }
         guard let key = HandoffFileStamp(fileURL: fileURL) else {
@@ -336,9 +352,7 @@ actor FileStampedLoadCache<Value: Sendable> {
         // Perform heavy file read, decode, validation, folding, and sorting off-actor.
         let task = Task.detached(priority: priority) { () -> HandoffLoadOutcome<Value> in
             if Task.isCancelled { return .cancelled }
-            guard let data = try? Data(contentsOf: fileURL) else { return .missing }
-            if Task.isCancelled { return .cancelled }
-            let outcome = transform(data, fileURL)
+            let outcome = transform(fileURL)
             if Task.isCancelled { return .cancelled }
             return outcome
         }
@@ -362,7 +376,7 @@ actor FileStampedLoadCache<Value: Sendable> {
             switch stampChangePolicy {
             case let .retry(limit):
                 if attempt < limit {
-                    return await load(
+                    return await loadSource(
                         fileURL: fileURL,
                         attempt: attempt + 1,
                         priority: priority,
@@ -396,6 +410,19 @@ enum SongExplorerLoadCache {
 }
 
 extension FileStampedLoadCache where Value == SongExplorerPreparedData {
+    func loadDatabase(_ database: URL) async -> SongExplorerLoadResult {
+        let result = await loadSource(fileURL: database, attempt: 0, priority: .userInitiated,
+                                      stampChangePolicy: .retry(limit: 2)) { url in
+            do {
+                guard let archive = try SongsDatabaseReader.read(url) else { return .missing }
+                guard let data = SongExplorerPreparedData.build(from: archive, checkCancellation: true)
+                else { return Task.isCancelled ? .cancelled : .invalid }
+                return .loaded(data)
+            } catch { return Task.isCancelled ? .cancelled : .invalid }
+        }
+        return songResult(result)
+    }
+
     func load(fileURL: URL) async -> SongExplorerLoadResult {
         let outcome = await load(
             fileURL: fileURL,
@@ -411,6 +438,10 @@ extension FileStampedLoadCache where Value == SongExplorerPreparedData {
             }
             return .loaded(prepared)
         }
+        return songResult(outcome)
+    }
+
+    private func songResult(_ outcome: HandoffLoadOutcome<SongExplorerPreparedData>) -> SongExplorerLoadResult {
         switch outcome {
         case let .loaded(prepared):
             return .loaded(prepared)

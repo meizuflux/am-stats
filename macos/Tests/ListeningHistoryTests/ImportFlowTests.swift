@@ -559,7 +559,8 @@ final class ImportServiceTests: XCTestCase {
             "--days-output", "\(dataPath)/days.json"
         ])
         XCTAssertEqual(commands[1].arguments, [
-            "-m", "amstats.reports.replay", "--input", inputPath, "--output", "\(dataPath)/replay.json"
+            "-m", "amstats.reports.replay", "--input", inputPath, "--output", "\(dataPath)/replay.json",
+            "--staged-database", "\(dataPath)/listening.duckdb"
         ])
         XCTAssertEqual(commands[2].arguments, [
             "-m", "amstats.reports.insights", "--input", "\(dataPath)/replay.json", "--output", "\(dataPath)/insights.json"
@@ -568,16 +569,19 @@ final class ImportServiceTests: XCTestCase {
             "-m", "amstats.metrics.statistics_export", "--input", inputPath, "--output", "\(dataPath)/statistics.json", "--weekdays"
         ])
         XCTAssertEqual(commands[4].arguments, [
-            "-m", "amstats.metrics.song_explorer", "--input", inputPath, "--output", "\(dataPath)/songs.json"
+            "-m", "amstats.metrics.song_explorer", "--input", inputPath, "--output", "\(dataPath)/songs.json",
+            "--staged-database", "\(dataPath)/listening.duckdb"
         ])
         XCTAssertEqual(commands[5].arguments, [
             "-m", "amstats.metrics.song_behavior", "--input", inputPath, "--output", "\(dataPath)/song_behavior.json"
         ])
         XCTAssertEqual(commands[6].arguments, [
-            "-m", "amstats.reports.eras", "--input", inputPath, "--output-prefix", "\(dataPath)/eras"
+            "-m", "amstats.reports.eras", "--input", inputPath, "--output-prefix", "\(dataPath)/eras",
+            "--staged-database", "\(dataPath)/listening.duckdb"
         ])
         XCTAssertEqual(commands[7].arguments, [
-            "-m", "amstats.reports.library_insights", "--input", inputPath, "--output", "\(dataPath)/library_insights.json"
+            "-m", "amstats.reports.library_insights", "--input", inputPath, "--output", "\(dataPath)/library_insights.json",
+            "--staged-database", "\(dataPath)/listening.duckdb"
         ])
         XCTAssertEqual(commands[8].arguments, [
             "-m", "amstats.metrics.topography", "--input", inputPath, "--output", "\(dataPath)/topography.json"
