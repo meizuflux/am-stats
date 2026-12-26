@@ -157,8 +157,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
-        let bg = Theme.simdColor(Theme.canvas)
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(Double(bg.x), Double(bg.y), Double(bg.z), 1.0)
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
             return false
@@ -206,14 +205,16 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         }
         if canvas == nil {
             let view = MTKView(frame: bounds, device: engine.device)
+            view.wantsLayer = true
+            view.layer?.isOpaque = false
+            view.layer?.backgroundColor = NSColor.clear.cgColor
             view.isPaused = true
             view.enableSetNeedsDisplay = true
             view.autoresizingMask = [.width, .height]
             view.preferredFramesPerSecond = 60
             view.delegate = self
             view.setAccessibilityElement(false)
-            let color = Theme.simdColor(Theme.canvas)
-            view.clearColor = MTLClearColorMake(Double(color.x), Double(color.y), Double(color.z), 1)
+            view.clearColor = MTLClearColorMake(0, 0, 0, 0)
             addSubview(view)
             canvas = view
         }
@@ -243,13 +244,12 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         super.draw(dirtyRect)
         guard canvas?.isHidden != false, bounds.width > 0, bounds.height > 0 else { return }
 
-        Theme.canvas.setFill()
-        bounds.fill()
-
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
 
-        let scale = max(min(bounds.height * 0.44, bounds.width * 0.17), 1.0)
+        let scale = currentPhase == .select
+            ? max(min(bounds.height * 0.54, bounds.width * 0.42), 1.0)
+            : max(min(bounds.height * 0.50, bounds.width * 0.195), 1.0)
         // Flip into top-left-origin scaled coordinates centered at bounds.mid so geometry matches Metal shader.
         ctx.translateBy(x: bounds.midX, y: bounds.midY)
         ctx.scaleBy(x: scale, y: -scale)

@@ -192,15 +192,21 @@ final class RecentSourcesStore {
     }
 
     private func configure(_ button: NSButton, _ action: Selector, _ id: String, primary: Bool = false) {
-        button.bezelStyle = .rounded
-        button.controlSize = .large
-        button.font = FontSupport.system(size: 13.5, weight: primary ? .semibold : .medium)
+        if primary {
+            button.bezelStyle = .rounded
+            button.controlSize = .large
+            button.font = FontSupport.system(size: 13.5, weight: .semibold)
+            button.contentTintColor = .white
+            button.bezelColor = Theme.raspberry
+        } else {
+            button.isBordered = false
+            button.font = FontSupport.system(size: 12.5, weight: .medium)
+            button.contentTintColor = Theme.textSecondary
+        }
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.target = self
         button.action = action
         button.setAccessibilityIdentifier(id)
-        button.contentTintColor = primary ? .white : Theme.textSecondary
-        if primary { button.bezelColor = Theme.raspberry }
     }
 
     // MARK: State
@@ -352,9 +358,9 @@ final class RecentSourcesStore {
 
     func applyAppearance() {
         wantsLayer = true
-        dashedBorder.strokeColor = (isHighlighted ? Theme.raspberry : NSColor(hex: 0xFFFFFF, alpha: 0.22)).cgColor
+        dashedBorder.strokeColor = (isHighlighted ? Theme.raspberry : NSColor(hex: 0xFFFFFF, alpha: 0.20)).cgColor
         dashedBorder.lineWidth = isHighlighted ? 2.0 : 1.25
-        layer?.backgroundColor = (isHighlighted ? Theme.raspberryTint.withAlphaComponent(0.55) : NSColor(hex: 0x18181B, alpha: 0.50)).cgColor
+        layer?.backgroundColor = (isHighlighted ? Theme.raspberryTint.withAlphaComponent(0.35) : NSColor.clear).cgColor
         layer?.shadowColor = isHighlighted ? Theme.raspberry.cgColor : NSColor.clear.cgColor
         layer?.shadowRadius = isHighlighted ? 18 : 0
         layer?.shadowOpacity = isHighlighted ? 0.35 : 0
@@ -401,41 +407,42 @@ final class RecentSourcesStore {
     var body: some View {
         if let owner {
             VStack(spacing: 0) {
-                Spacer(minLength: 28)
+                Spacer(minLength: 20)
 
-                VStack(alignment: .center, spacing: 18) {
+                VStack(alignment: .center, spacing: 14) {
                     VStack(spacing: 6) {
                         WelcomeAppKitView(view: owner.titleLabel)
                             .frame(maxWidth: 640)
-                        Text("Choose your Apple Music data export folder or .zip archive. Analysis stays private on this Mac.")
+                        Text("Choose your Apple Music data export.")
                             .welcomeFont(14, color: Theme.textSecondary)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    VStack(spacing: 14) {
+                    VStack(spacing: 12) {
                         WelcomeAppKitView(view: owner.heroWaveform)
-                            .frame(width: 210, height: 92)
+                            .frame(width: 148, height: 92)
                             .accessibilityHidden(true)
 
                         WelcomeAppKitView(view: owner.importButton)
                             .fixedSize()
 
-                        Text("or drag your export folder, .zip, or dashboard.json here")
+                        Text("or drag it here")
                             .welcomeFont(12.5, color: Theme.textSecondary)
                     }
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 28)
-                    .padding(.vertical, 28)
-                    .frame(maxWidth: 480, minHeight: 214)
+                    .padding(.vertical, 22)
+                    .frame(maxWidth: 440, minHeight: 196)
                     .background(WelcomeAppKitView(view: owner.dropZone).frame(maxWidth: .infinity, maxHeight: .infinity))
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("Drop zone. Drop your Apple Music export folder, .zip archive, or saved dashboard snapshot here.")
                     .accessibilityHint("Or use the Choose file button.")
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 16) {
                         WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
                         if store.showsUseExistingLocal {
+                            Text("·").welcomeFont(12, color: Theme.textTertiary)
                             WelcomeAppKitView(view: owner.existingLocalButton).fixedSize()
                         }
                     }
@@ -450,29 +457,35 @@ final class RecentSourcesStore {
                         WelcomeWrappingLabel(label: owner.errorLabel)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
-                            .frame(maxWidth: 560, alignment: .leading)
+                            .frame(maxWidth: 540, alignment: .leading)
                             .background(WelcomeAppKitView(view: owner.errorBox).frame(maxWidth: .infinity, maxHeight: .infinity))
                     }
 
                     if !store.recentSources.isEmpty {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Recent sources").welcomeFont(11.5, .semibold, color: Theme.textTertiary)
-                            ForEach(Array(store.recentSources.prefix(3).enumerated()), id: \.offset) { _, source in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Recent").welcomeFont(11, .semibold, color: Theme.textTertiary)
+                            ForEach(Array(store.recentSources.prefix(2).enumerated()), id: \.offset) { _, source in
                                 Button { owner.onOpenRecent?(source) } label: {
-                                    Text("\(source.displayName)  —  \(source.detail)")
-                                        .welcomeFont(12, .medium, color: Theme.raspberryDeep)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
+                                    HStack(spacing: 8) {
+                                        Text(source.name)
+                                            .welcomeFont(12, .medium, color: Theme.textSecondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 8)
+                                        Text(source.kind == .exportFolder ? "Export" : "Snapshot")
+                                            .welcomeFont(11, color: Theme.textTertiary)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color(nsColor: NSColor(hex: 0xFFFFFF, alpha: 0.035)))
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .help(source.path)
                                 .accessibilityLabel("Open recent \(source.displayName)")
                             }
                         }
-                        .frame(maxWidth: 480, alignment: .leading)
-                        .padding(.top, 2)
+                        .frame(maxWidth: 440, alignment: .leading)
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
@@ -480,18 +493,17 @@ final class RecentSourcesStore {
                         WelcomeWrappingLabel(label: owner.fetchArtworkDisclosure)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: 480, alignment: .leading)
-                    .padding(.top, 2)
+                    .frame(maxWidth: 440, alignment: .leading)
                 }
                 .padding(.horizontal, 36)
 
-                Spacer(minLength: 16)
+                Spacer(minLength: 14)
 
                 WelcomeAppKitView(view: owner.stepperView)
                     .frame(height: ImportStepperView.preferredHeight)
                     .frame(maxWidth: 640)
                     .padding(.horizontal, 40)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 20)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .background(Color(nsColor: Theme.canvas))

@@ -114,33 +114,48 @@ static inline float4 ihRenderWaveform(
     float3 core,
     float3 soft,
     float3 peak,
-    bool showLensRing
+    bool showFileEmblem
 ) {
     float4 outCol = float4(0.0);
     float2 q = (p - center) / max(scale, 0.001);
 
     float haloR = length(q);
-    float breathe = 1.0 + 0.09 * sin(time * 2.1) * motion;
-    float halo = exp(-haloR * haloR * 1.55) * 0.28 * breathe;
+    float breathe = 1.0 + 0.08 * sin(time * 2.1) * motion;
+    float halo = exp(-haloR * haloR * 1.75) * 0.22 * breathe;
     outCol = ihCompositeOver(outCol, core, halo);
 
-    if (showLensRing) {
-        float medR = 0.86;
-        float medDist = haloR - medR;
-        float discCov = 1.0 - smoothstep(-aa, aa, medDist);
-        float topSheen = saturate(0.45 - q.y * 0.90);
-        float3 glassFill = mix(float3(0.098, 0.095, 0.106), float3(0.155, 0.115, 0.132), topSheen);
-        outCol = ihCompositeOver(outCol, glassFill, discCov * 0.42);
+    float barScale = 1.0;
+    float2 barOffset = float2(0.0);
+    if (showFileEmblem) {
+        // Sleek Liquid Glass rounded document silhouette with folded top-right corner.
+        float2 halfDoc = float2(0.58, 0.72);
+        float docBase = sdRoundBox(q, halfDoc, 0.13);
+        // Clip top-right corner diagonally for the subtle folded-page silhouette.
+        float foldPlane = ((q.x - 0.24) + (-q.y - 0.38)) * 0.70710678;
+        float docDist = max(docBase, foldPlane);
+        float docCov = 1.0 - smoothstep(-aa, aa, docDist);
+        float topSheen = saturate(0.50 - q.y * 0.65);
+        float3 glassFill = mix(float3(0.165, 0.165, 0.180), float3(0.225, 0.220, 0.240), topSheen);
+        outCol = ihCompositeOver(outCol, glassFill, docCov * 0.82);
 
-        // Refractive specular crescent along top & subtle bottom rim.
-        float rim = 1.0 - smoothstep(0.0, 0.020 + aa, abs(medDist));
-        float botCatch = saturate(q.y * 0.85 - 0.15);
-        float3 rimCol = mix(soft, float3(1.0, 0.95, 0.97), topSheen * 0.65);
-        outCol = ihCompositeOver(outCol, rimCol, rim * (0.09 + 0.26 * topSheen + 0.08 * botCatch));
+        // Subtle glass rim + folded corner crease.
+        float rim = 1.0 - smoothstep(0.0, 0.018 + aa, abs(docDist));
+        float3 rimCol = mix(float3(0.55, 0.55, 0.60), float3(1.0, 0.96, 0.98), topSheen * 0.65);
+        outCol = ihCompositeOver(outCol, rimCol, rim * (0.18 + 0.16 * topSheen));
+
+        float2 foldCorner = float2(0.24, -0.38);
+        float f1 = ihSdSegment(q, float2(0.24, -0.72), foldCorner);
+        float f2 = ihSdSegment(q, foldCorner, float2(0.58, -0.38));
+        float crease = (1.0 - smoothstep(0.008, 0.018 + aa, min(f1, f2))) * docCov;
+        outCol = ihCompositeOver(outCol, float3(0.70, 0.70, 0.75), crease * 0.30);
+
+        barScale = 0.66;
+        barOffset = float2(0.0, 0.07);
     }
 
+    float2 bq = (q - barOffset) / barScale;
     float barSpacing = 0.195;
-    float barHalfW = 0.055;
+    float barHalfW = 0.056;
     float glowAccum = 0.0;
     float barCov = 0.0;
     float barTopGrad = 0.0;
@@ -152,13 +167,13 @@ static inline float4 ihRenderWaveform(
         float wave = sin(time * 3.1 - fi * 0.85) * 0.095 * motion
                    + cos(time * 1.9 + fi * 1.2) * 0.032 * motion;
         float hh = max(0.10, kImportWaveBaseHalfH[i] + wave * (1.0 - 0.10 * abs(fi)));
-        float d = sdRoundBox(q - float2(bx, 0.0), float2(barHalfW, hh), barHalfW);
-        float glow = exp(-max(d, 0.0) * 6.0) * (0.22 + 0.06 * (1.0 - abs(fi) * 0.35));
+        float d = sdRoundBox(bq - float2(bx, 0.0), float2(barHalfW, hh), barHalfW);
+        float glow = exp(-max(d, 0.0) * 6.0) * (0.20 + 0.05 * (1.0 - abs(fi) * 0.35));
         glowAccum = max(glowAccum, glow);
-        float c = 1.0 - smoothstep(-aa, aa, d);
+        float c = 1.0 - smoothstep(-aa / barScale, aa / barScale, d);
         if (c > barCov) {
             barCov = c;
-            barTopGrad = saturate(0.5 - q.y / max(hh * 2.0, 0.01));
+            barTopGrad = saturate(0.5 - bq.y / max(hh * 2.0, 0.01));
             barHighlight = 1.0 - smoothstep(0.0, 0.04, abs(fi));
         }
     }
@@ -585,14 +600,17 @@ fragment float4 importFragment(
     constant ImportHeroUniforms& uniforms [[buffer(0)]]
 ) {
     float2 size = max(uniforms.viewportSize, float2(1.0));
-    float scale = max(min(size.y * 0.50, size.x * 0.195), 1.0);
+    float phase = clamp(uniforms.phase, 0.0, 5.0);
+    // Select phase (0) is a compact vertical emblem; active phases (1..5) span wide horizontal compositions.
+    float selectScale = max(min(size.y * 0.54, size.x * 0.42), 1.0);
+    float stageScale = max(min(size.y * 0.50, size.x * 0.195), 1.0);
+    float scale = mix(selectScale, stageScale, smoothstep(0.0, 0.85, phase));
     float2 p = (in.logicalPos - size * 0.5) / scale;
     float aa = max(fwidth(p.x) * 0.85, 0.007);
 
     float failed = saturate(uniforms.failed);
     float motion = (1.0 - saturate(uniforms.reducedMotion)) * mix(1.0, 0.18, failed);
     float energy = saturate(uniforms.intensity);
-    float phase = clamp(uniforms.phase, 0.0, 5.0);
     float prog = saturate(uniforms.stageProgress);
     float t = uniforms.time;
 
@@ -600,14 +618,13 @@ fragment float4 importFragment(
     float3 core = mix(float3(0.980, 0.220, 0.341), float3(1.000, 0.541, 0.478), failed * 0.72); // #FA3857 -> #FF8A7A
     float3 soft = mix(float3(1.000, 0.384, 0.482), float3(1.000, 0.706, 0.659), failed * 0.62); // #FF627B
     float3 peak = mix(float3(1.000, 0.537, 0.612), float3(1.000, 0.812, 0.776), failed * 0.52); // #FF899C
-    float3 obsidian = float3(0.07843, 0.07843, 0.08627);                                         // exact Theme.canvas #141416
 
-    // Soft radial ambient bloom that melts completely into Theme.canvas before the viewport edges.
+    // Pure premultiplied transparent output so the hero blends seamlessly over any surface with zero inset box.
     float2 uv = in.logicalPos / size;
-    float edgeMask = smoothstep(0.0, 0.14, min(uv.x, 1.0 - uv.x))
-                   * smoothstep(0.0, 0.16, min(uv.y, 1.0 - uv.y));
-    float dome = exp(-dot(p * float2(0.38, 0.78), p * float2(0.38, 0.78)) * 1.40) * edgeMask;
-    float4 accum = float4(obsidian + float3(0.032, 0.010, 0.016) * dome, 1.0);
+    float edgeMask = smoothstep(0.0, 0.12, min(uv.x, 1.0 - uv.x))
+                   * smoothstep(0.0, 0.12, min(uv.y, 1.0 - uv.y));
+    float dome = exp(-dot(p * float2(0.42, 0.80), p * float2(0.42, 0.80)) * 1.65) * edgeMask;
+    float bloomAlpha = 0.085 * dome * smoothstep(0.15, 0.9, phase);
 
     float4 hero = float4(0.0);
     float w0 = ihPhaseWeight(phase, 0.0);
@@ -625,10 +642,12 @@ fragment float4 importFragment(
     if (w4 > 0.002) hero += ihRenderBuild(p, t, prog, motion, aa, core, soft, peak) * (w4 / wSum);
     if (w5 > 0.002) hero += ihRenderReady(p, t, failed, motion, aa, core, soft, peak) * (w5 / wSum);
 
-    hero *= (0.55 + 0.45 * energy) * edgeMask;
+    hero *= (0.58 + 0.42 * energy) * edgeMask;
 
-    float3 finalRGB = hero.rgb + accum.rgb * (1.0 - hero.a);
-    return float4(finalRGB, 1.0);
+    float3 bloomRGB = core * bloomAlpha;
+    float3 finalRGB = hero.rgb + bloomRGB * (1.0 - hero.a);
+    float finalAlpha = saturate(hero.a + bloomAlpha * (1.0 - hero.a));
+    return float4(finalRGB, finalAlpha);
 }
 
 // MARK: - Physical Calendar Journal (Instanced SDF Day Cells, Gap Hatch, Peak Shimmer, Scroll Streak)

@@ -339,5 +339,15 @@ final class ImportUIExperienceTests: XCTestCase {
 
         XCTAssertEqual(view.stepperView.currentPhase, .select)
         XCTAssertFalse(view.heroWaveform.isAnimating, "Ambient Select emblem must stay paused at rest")
+
+        // Verify stepper stays fully inside bounds even at minimum onboarding height with recent sources populated.
+        view.setRecentSources([
+            RecentSource(path: root.path, kind: .exportFolder, dataDir: nil, date: Date()),
+            RecentSource(path: zipURL.path, kind: .exportFolder, dataDir: nil, date: Date())
+        ])
+        view.frame = NSRect(x: 0, y: 0, width: 860, height: 640)
+        view.layoutSubtreeIfNeeded()
+        let stepperInView = view.stepperView.convert(view.stepperView.bounds, to: view)
+        XCTAssertTrue(view.bounds.contains(stepperInView), "Welcome stepper must not clip at minimum window height (640pt); got \(stepperInView)")
     }
 }
