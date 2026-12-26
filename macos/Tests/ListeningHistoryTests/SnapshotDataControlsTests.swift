@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ListeningHistory
 
@@ -12,8 +13,8 @@ final class SnapshotDataControlsTests: XCTestCase {
         if fm.fileExists(atPath: repo.path) { try fm.removeItem(at: repo) }
     }
 
-    private func publish() throws -> URL {
-        let generation = try SnapshotGeneration(root: root, input: repo)
+    private func publish(input: URL? = nil, companions: ((URL) throws -> Void)? = nil) throws -> URL {
+        let generation = try SnapshotGeneration(root: root, input: input ?? repo)
         let dir = generation.directory
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/synthetic_snapshot.json")
@@ -25,6 +26,7 @@ final class SnapshotDataControlsTests: XCTestCase {
         }
         try Data(#"{"schemaVersion":1,"days":{}}"#.utf8).write(to: dir.appendingPathComponent("days.json"))
         try Data(#"{"schema_version":1,"primary":{}}"#.utf8).write(to: dir.appendingPathComponent("eras.json"))
+        try companions?(dir)
         return try generation.publish(successful: [], cancelled: { false })
     }
 
@@ -164,6 +166,87 @@ final class SnapshotDataControlsTests: XCTestCase {
         try fm.moveItem(at: pointer, to: outside)
         try fm.createSymbolicLink(at: pointer, withDestinationURL: outside)
         XCTAssertThrowsError(try controls.list())
+    }
+
+    @MainActor
+    func testDataActionsChooseFreshImportAndIgnoreCancel() throws {
+        _ = NSApplication.shared
+        let source = repo.appendingPathComponent("export")
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        for name in [ExportFolderInspector.playActivityCSVName, ExportFolderInspector.tracksArchiveName] {
+            try Data().write(to: source.appendingPathComponent(name))
+        }
+        let dashboard = try publish(input: source)
+        XCTAssertEqual(try SnapshotGeneration.current(in: root, matching: source).path, dashboard.path)
+        let recent = RecentSource(path: source.path, kind: .exportFolder,
+                                  dataDir: dashboard.deletingLastPathComponent().path, date: Date())
+        let alternate = SnapshotDataControls(configured: repo.appendingPathComponent("other"),
+                                             opened: dashboard, recent: [recent])
+        XCTAssertEqual(alternate.root.path, root.path)
+        XCTAssertEqual(alternate.suggestedSource(opened: dashboard, recent: [recent], fallback: nil)?.path, source.path)
+        let store = DashboardStore.load(path: dashboard.path)
+        let controller = SettingsWindowController(store: store)
+        controller.selectSection(.data)
+        controller.refresh(store: store, controls: alternate, opened: .init(dashboard))
+        var selected: URL?
+        var starts: [URL] = []
+        controller.onReimport = {
+            alternate.reimport(selection: selected) { input, destination in
+                XCTAssertEqual(destination.path, self.root.path)
+                starts.append(input)
+            }
+        }
+        let view = controller.makeRootView()
+        XCTAssertEqual(view.section, .data)
+        view.actions.reimport()
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertEqual(try SnapshotGeneration.current(in: root).path, dashboard.path)
+        selected = source
+        view.actions.reimport()
+        selected = repo
+        view.actions.reimport()
+        XCTAssertEqual(starts.map(\.path), [source.path, repo.path])
+        XCTAssertTrue(controller.store === store)
+    }
+
+    func testProductionCompanionsAndRemovalSuppressFlatDevFallback() throws {
+        let dashboard = try publish { dir in
+            try Data(#"{"schemaVersion":1,"mode":"reconciled-dashboard","endDate":"2024-03-15","conservation":{"preserved":true}}"#.utf8)
+                .write(to: dir.appendingPathComponent("dashboard-report.json"))
+            try Data("# Listening eras (private timeline)\n\nPrivate, aggregate-timeline report\n## Validation and extraction\n".utf8)
+                .write(to: dir.appendingPathComponent("eras.md"))
+        }
+        let flat = root.appendingPathComponent("dashboard.json")
+        try fm.copyItem(at: dashboard, to: flat)
+        let configured = SnapshotDataControls(configured: root, opened: dashboard, recent: [])
+        let item = try XCTUnwrap(configured.list().first)
+        let opened = try XCTUnwrap(SnapshotDataControls.OpenDashboard(dashboard))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(configured.needsWelcome(defaults: defaults))
+        try configured.moveToTrash(item) { try fm.moveItem(at: $0, to: repo.appendingPathComponent("fake-trash")) }
+        XCTAssertTrue(configured.removed(item, opened: opened, defaults: defaults))
+        XCTAssertTrue(configured.needsWelcome(defaults: defaults))
+        XCTAssertTrue(fm.fileExists(atPath: flat.path))
+        _ = try publish()
+        XCTAssertFalse(configured.needsWelcome(defaults: defaults))
+    }
+
+    func testRejectsUnexpectedCompanionContents() throws {
+        _ = try publish { dir in
+            try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard-report.json"))
+            try Data("unrelated".utf8).write(to: dir.appendingPathComponent("eras.md"))
+        }
+        XCTAssertTrue(try controls.list().isEmpty)
+    }
+
+    func testExternalSnapshotCannotSelectItsOwnManagedRoot() throws {
+        let dashboard = try publish()
+        let other = repo.appendingPathComponent("other")
+        let configured = SnapshotDataControls(configured: other, opened: dashboard, recent: [])
+        XCTAssertEqual(configured.root.path, other.path)
+        XCTAssertThrowsError(try configured.list())
     }
 
     func testRefusesLegacyExtraContentAndSymlink() throws {

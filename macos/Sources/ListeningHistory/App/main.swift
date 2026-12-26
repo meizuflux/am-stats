@@ -18,6 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var repoRoot: URL?
     private var currentDataDir: URL?
     private var currentImportRunner: (any ImportProcessRunning)?
+    private var dataControls: SnapshotDataControls? {
+        guard let configured = try? SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
+        else { return nil }
+        return SnapshotDataControls(configured: configured,
+            opened: windowController?.store.sourcePath.map { URL(fileURLWithPath: $0) },
+            recent: recentStore.load())
+    }
     private var currentImportJob: ImportJob?
 
     private struct ImportJob {
@@ -98,6 +105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return
             }
             currentDataDir = dataDir
+            if !options.generate, !options.importOnly, dataControls?.needsWelcome() == true {
+                showWelcome(error: nil)
+                return
+            }
             let inputRaw = options.inputPath ?? "temp"
             let inputURL = SnapshotPreparer.resolveInputPath(inputRaw, repoRoot: repoRoot, cwd: cwd)
 
@@ -123,6 +134,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
 
+        // A bare dev launch may regenerate a flat dashboard from temp.
+        // Respect the user's removal until another managed import is published.
+        if dataControls?.needsWelcome() == true {
+            showWelcome(error: nil)
+            return
+        }
         // Default launch also supports legacy flat dashboards.
         let dataDir = try? SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd)
         currentDataDir = dataDir
@@ -174,7 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         windowController = controller
         openDashboardIdentity = SnapshotDataControls.OpenDashboard(snapshotURL)
-        settingsWindowController?.refresh(store: store, repository: repoRoot)
+        settingsWindowController?.refresh(store: store, controls: dataControls, opened: openDashboardIdentity)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         if afterImport {
@@ -253,8 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func existingLocalDashboardURL() -> URL? {
-        guard let repoRoot else { return nil }
-        return try? SnapshotGeneration.current(in: repoRoot.appendingPathComponent("analysis/local"))
+        guard let controls = dataControls, !controls.needsWelcome() else { return nil }
+        return try? SnapshotGeneration.current(in: controls.root)
     }
 
     private func existingLocalDashboardExists() -> Bool {
@@ -291,14 +308,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         startImport(input: url, dataDir: dataDir)
     }
 
+    private func importSetupFailed(_ message: String) {
+        guard let window = windowController?.window else {
+            showWelcome(error: message)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Could not start the import. Your dashboard is unchanged."
+        alert.informativeText = message
+        alert.beginSheetModal(for: settingsWindowController?.window?.isVisible == true
+            ? settingsWindowController?.window ?? window : window)
+    }
+
     private func startImport(input: URL, dataDir: URL) {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: input.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            showWelcome(error: ImportFailure.missingExport(input.path).message)
+            importSetupFailed(ImportFailure.missingExport(input.path).message)
             return
         }
         guard ExportFolderInspector.looksLikeAppleMusicExport(input) else {
-            showWelcome(error: ImportFailure.invalidExport(input.path).message)
+            importSetupFailed(ImportFailure.invalidExport(input.path).message)
             return
         }
         let service: ImportService
@@ -310,10 +339,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 executablePath: executablePath
             )
         } catch let failure as ImportFailure {
-            showWelcome(error: failure.message)
+            importSetupFailed(failure.message)
             return
         } catch {
-            showWelcome(error: error.localizedDescription)
+            importSetupFailed(error.localizedDescription)
             return
         }
 
@@ -404,6 +433,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             importView?.apply(.succeeded(dataDir: published.path))
             openDashboard(snapshotURL: dashboardURL, afterImport: true)
         case .failure(let failure):
+            if let controller = windowController {
+                currentDataDir = controller.store.sourcePath.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
+                currentImportJob = nil
+                onboardingWindow?.close()
+                onboardingWindow = nil
+                importView = nil
+                controller.window?.makeKeyAndOrderFront(nil)
+                if failure != .cancelled, let window = controller.window {
+                    let alert = NSAlert()
+                    alert.messageText = "Import failed. Your previous dashboard is still open."
+                    alert.informativeText = failure.message
+                    alert.beginSheetModal(for: window)
+                }
+                return
+            }
             if failure == .cancelled {
                 importView?.apply(.cancelled)
             } else {
@@ -414,17 +458,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // MARK: - Panels and recent sources
 
-    private func chooseExportFolder() {
+    private func chooseExportFolder(reimport: SnapshotDataControls? = nil) {
         let panel = NSOpenPanel()
+        if let reimport {
+            let fallback = repoRoot.map {
+                SnapshotPreparer.resolveInputPath(options.inputPath ?? "temp", repoRoot: $0, cwd: cwd)
+            }
+            panel.directoryURL = reimport.suggestedSource(
+                opened: windowController?.store.sourcePath.map { URL(fileURLWithPath: $0) },
+                recent: recentStore.load(), fallback: fallback)
+        }
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
         panel.title = "Import Apple Music Export Folder"
         panel.message = "Choose the extracted Apple Music export folder containing Apple Music Activity."
-        panel.prompt = "Import"
-        if panel.runModal() == .OK, let url = panel.url {
-            handleImportFolder(url)
+        panel.prompt = reimport == nil ? "Import" : "Reimport"
+        let selection = panel.runModal() == .OK ? panel.url : nil
+        if let reimport {
+            guard currentImportRunner == nil else { return }
+            reimport.reimport(selection: selection) { input, destination in
+                startImport(input: input, dataDir: destination)
+            }
+        } else if let selection {
+            handleImportFolder(selection)
         }
     }
 
@@ -651,10 +709,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard let self else { return false }
             return currentImportRunner == nil && currentImportJob == nil
         }
-        settingsWindowController?.didRemove = { [weak self] item in
+        settingsWindowController?.onReimport = { [weak self] in
+            guard let self, currentImportRunner == nil else { return }
+            chooseExportFolder(reimport: dataControls)
+        }
+        settingsWindowController?.didRemove = { [weak self] controls, item in
             guard let self else { return }
             refreshRecentMenu()
-            guard openDashboardIdentity?.belongs(to: item) == true else { return }
+            guard controls.removed(item, opened: openDashboardIdentity) else { return }
             openDashboardIdentity = nil
             currentDataDir = nil
             showWelcome(error: nil)
@@ -664,7 +726,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             settingsWindowController = nil
             SessionStateStore.shared.clear()
         }
-        settingsWindowController?.refresh(store: store, repository: repoRoot)
+        settingsWindowController?.selectSection(.data)
+        settingsWindowController?.refresh(store: store, controls: dataControls, opened: openDashboardIdentity)
         if let window = settingsWindowController?.window, window.isMiniaturized {
             window.deminiaturize(nil)
         }

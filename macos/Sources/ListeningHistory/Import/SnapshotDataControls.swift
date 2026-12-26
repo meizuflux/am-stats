@@ -32,7 +32,7 @@ struct SnapshotDataControls: Sendable {
     }
     private struct Pointer: Codable { let id: UUID }
     private struct Header: Decodable {
-        struct Report: Decodable {}
+        struct Report: Decodable { let through: String? }
         let id: UUID
         let version: Int
         let generatedAt: Date
@@ -40,7 +40,43 @@ struct SnapshotDataControls: Sendable {
         let reports: [String: Report]
         let database: Report?
     }
-    private let root: URL
+    let root: URL
+
+    // Only configured destinations and previously published app imports confer
+    // authority. Opening a JSON file never grants access to its parent.
+    init(configured: URL, opened: URL?, recent: [RecentSource]) {
+        if let folder = opened?.resolvingSymlinksInPath().deletingLastPathComponent(),
+           SnapshotGeneration.isGeneration(folder),
+           recent.contains(where: { $0.kind == .exportFolder && $0.dataDir == folder.path }) {
+            root = folder.deletingLastPathComponent().deletingLastPathComponent()
+        } else {
+            root = configured
+        }
+    }
+
+    func suggestedSource(opened: URL?, recent: [RecentSource], fallback: URL?) -> URL? {
+        let folder = opened?.resolvingSymlinksInPath().deletingLastPathComponent()
+        let candidates = recent.filter { $0.kind == .exportFolder }
+        let pinned = candidates.first { $0.dataDir == folder?.path }?.url
+        return ([pinned].compactMap { $0 } + candidates.map(\.url) + [fallback].compactMap { $0 })
+            .first { ExportFolderInspector.looksLikeAppleMusicExport($0) }
+    }
+
+    func reimport(selection: URL?, start: (URL, URL) -> Void) {
+        guard let selection else { return }
+        // Never use openRecentSource or the launch-time reuse path here.
+        start(selection, root)
+    }
+
+    private var welcomeKey: String { "amstats.removedCurrent." + root.resolvingSymlinksInPath().path }
+    func needsWelcome(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: welcomeKey) && !fm.fileExists(atPath: pointer.path)
+    }
+
+    func removed(_ item: Item, opened: OpenDashboard?, defaults: UserDefaults = .standard) -> Bool {
+        if item.active { defaults.set(true, forKey: welcomeKey) }
+        return opened?.belongs(to: item) == true
+    }
     private var snapshots: URL { root.appendingPathComponent("snapshots", isDirectory: true) }
     private var pointer: URL { root.appendingPathComponent("current.json") }
     private var fm: FileManager { .default }
@@ -99,7 +135,8 @@ struct SnapshotDataControls: Sendable {
               (s.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG),
               directory || s.st_nlink == 1, s.st_mode & 0o022 == 0 else { throw Failure.unsafe }
         return [Int64(s.st_size), Int64(bitPattern: s.st_ino), Int64(s.st_dev),
-                Int64(s.st_ctimespec.tv_sec), Int64(s.st_ctimespec.tv_nsec)]
+                Int64(s.st_ctimespec.tv_sec), Int64(s.st_ctimespec.tv_nsec),
+                Int64(s.st_mtimespec.tv_sec), Int64(s.st_mtimespec.tv_nsec)]
     }
 
     private typealias Context = (UUID?, [String: [Int64]], Bool)
@@ -111,7 +148,11 @@ struct SnapshotDataControls: Sendable {
         guard base[2] == children[2] else { throw Failure.unsafe }
         var stamps = ["root": base, "snapshots": children]
         let names = try fm.contentsOfDirectory(atPath: root.path)
+        // A regular flat dashboard can coexist with a managed import. Keep it
+        // untouched and suppress automatic fallback after explicit removal.
+        let flat = root.appendingPathComponent("dashboard.json")
         let legacy = names.contains { $0.lowercased() == "dashboard.json" }
+            && ((try? stamp(flat).first) ?? 0) == 0
         guard names.contains("current.json") else {
             guard !names.contains(where: { $0.lowercased() == "current.json" }) else { throw Failure.unsafe }
             return (nil, stamps, legacy)
@@ -136,7 +177,7 @@ struct SnapshotDataControls: Sendable {
         guard identity[2] == stamps["root"]?[2] else { throw Failure.unsafe }
         stamps["folder"] = identity
         let names = try fm.contentsOfDirectory(atPath: folder.path)
-        guard names.contains("manifest.json"), names.count <= 13 else { throw Failure.unsafe }
+        guard names.contains("manifest.json"), names.count <= 15 else { throw Failure.unsafe }
         var bytes: Int64 = 0
         for name in names {
             let file = try stamp(folder.appendingPathComponent(name))
@@ -148,6 +189,27 @@ struct SnapshotDataControls: Sendable {
         var expected = Set(manifest.reports.keys.map { $0 + ".json" })
         expected.insert("manifest.json")
         if manifest.database != nil { expected.insert("listening.duckdb") }
+        // Reconciliation and eras emit companion reports outside manifest v2.
+        // Accept only the paired production formats, never arbitrary siblings.
+        if names.contains("dashboard-report.json") || names.contains("eras.md") {
+            guard let publication = stamps["file/manifest.json"]?.suffix(2),
+                  ["dashboard-report.json", "eras.md"].allSatisfy({ name in
+                      guard let modified = stamps["file/" + name]?.suffix(2) else { return false }
+                      return !publication.lexicographicallyPrecedes(modified)
+                  }),
+                  let reportSize = stamps["file/dashboard-report.json"]?.first, reportSize < 4_194_304,
+                  let markdownSize = stamps["file/eras.md"]?.first, markdownSize < 16_777_216,
+                  let report = try JSONSerialization.jsonObject(with: Data(contentsOf:
+                    folder.appendingPathComponent("dashboard-report.json"))) as? [String: Any],
+                  report["schemaVersion"] as? Int == 1, report["mode"] as? String == "reconciled-dashboard",
+                  let conservation = report["conservation"] as? [String: Any],
+                  conservation["preserved"] as? Bool == true,
+                  let date = report["endDate"] as? String, date == manifest.reports["dashboard"]?.through, CivilDate.parseISO(date) != nil,
+                  let markdown = String(data: try Data(contentsOf: folder.appendingPathComponent("eras.md")), encoding: .utf8),
+                  markdown.hasPrefix("# Listening eras (private timeline)\n\nPrivate, aggregate-timeline report"),
+                  markdown.contains("\n## Validation and extraction\n") else { throw Failure.unsafe }
+            expected.formUnion(["dashboard-report.json", "eras.md"])
+        }
         guard manifest.version == 2, manifest.source.count == 32, manifest.id == id,
               expected == Set(names) else { throw Failure.unsafe }
         _ = try SnapshotGeneration.checkedDashboard(in: folder, matching: nil)

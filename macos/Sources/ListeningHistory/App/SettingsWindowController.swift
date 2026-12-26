@@ -39,6 +39,8 @@ struct SettingsActions {
     var copyDiagnostics: @MainActor () -> Void
     var items: [SnapshotDataControls.Item] = []
     var status = ""
+    var current: SnapshotDataControls.Item?
+    var reimport: @MainActor () -> Void = {}
     var reveal: @MainActor (SnapshotDataControls.Item) -> Void = { _ in }
     var remove: @MainActor (SnapshotDataControls.Item) -> Void = { _ in }
 }
@@ -199,8 +201,36 @@ private struct DataSettingsSection: View {
         let statuses = SettingsDataInspector.siblingStatuses(for: snapshotPath)
 
         Section {
-            if !actions.status.isEmpty { Text(actions.status).foregroundStyle(.secondary) }
-            ForEach(actions.items) { item in
+            if let current = actions.current {
+                Text(current.date.formatted(date: .long, time: .standard)).fontWeight(.semibold)
+                Text("\(current.active ? "Current import" : "Open saved import") · \(ByteCountFormatter.string(fromByteCount: current.bytes, countStyle: .file))")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(actions.status).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Reimport…") { actions.reimport() }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityHint("Choose the same export or a different folder to build a fresh import.")
+                Spacer()
+                if let current = actions.current {
+                    Button("Reveal") { actions.reveal(current) }
+                    Divider().padding(.horizontal, 6)
+                }
+                Button("Move to Trash…", role: .destructive) {
+                    if let current = actions.current { actions.remove(current) }
+                }.disabled(actions.current?.removable != true)
+            }
+        } header: {
+            Text("Open dashboard")
+        } footer: {
+            Text(actions.current?.removable == false
+                 ? "An unsafe legacy dashboard prevents removal. You can still reimport."
+                 : "Reimport creates a fresh snapshot. Your original export stays untouched.")
+        }
+
+        Section {
+            ForEach(actions.items.filter { $0.id != actions.current?.id }) { item in
                 let title = item.date.formatted(date: .abbreviated, time: .standard)
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
@@ -218,9 +248,7 @@ private struct DataSettingsSection: View {
                 }.padding(.vertical, 4)
             }
         } header: {
-            Text("Managed snapshots")
-        } footer: {
-            Text("Only verified imports in the default data folder appear here. A legacy dashboard prevents removal of the active import.")
+            if actions.items.count > (actions.current == nil ? 0 : 1) { Text("Other managed imports") }
         }
 
         Section {
@@ -430,11 +458,17 @@ final class SettingsWindowController: NSWindowController {
     private var status = ""
     private var revision = UUID()
     var canModify: () -> Bool = { false }
-    var didRemove: (SnapshotDataControls.Item) -> Void = { _ in }
+    var didRemove: (SnapshotDataControls, SnapshotDataControls.Item) -> Void = { _, _ in }
+    var onReimport: () -> Void = {}
+    private var opened: SnapshotDataControls.OpenDashboard?
+    private var current: SnapshotDataControls.Item? {
+        items.first { opened?.belongs(to: $0) == true }
+    }
 
-    func refresh(store: DashboardStore, repository: URL?) {
+    func refresh(store: DashboardStore, controls: SnapshotDataControls?, opened: SnapshotDataControls.OpenDashboard?) {
         self.store = store
-        controls = repository.map { SnapshotDataControls(repository: $0) }
+        self.opened = opened
+        self.controls = controls
         reload()
     }
 
@@ -445,7 +479,7 @@ final class SettingsWindowController: NSWindowController {
         status = "Checking imports…"
         hostingView.rootView = makeRootView()
         guard let controls else {
-            status = "Managed data folder unavailable."
+            status = "No managed folder is configured. Only verified app imports can move to Trash."
             hostingView.rootView = makeRootView()
             return
         }
@@ -453,7 +487,9 @@ final class SettingsWindowController: NSWindowController {
             let result = await Task.detached(priority: .utility) { try? controls.list() }.value
             guard let self, revision == token else { return }
             items = result ?? []
-            status = result == nil ? "Managed data folder unavailable." : items.isEmpty ? "No verified imports." : ""
+            status = current == nil
+                ? "This dashboard is a legacy file, an external snapshot, or could not be verified. Only verified app imports can move to Trash."
+                : ""
             hostingView.rootView = makeRootView()
         }
     }
@@ -462,8 +498,9 @@ final class SettingsWindowController: NSWindowController {
         guard let window, let controls, canModify() else { return unavailable() }
         let alert = NSAlert()
         alert.messageText = "Move snapshot from \(item.date.formatted(date: .abbreviated, time: .standard)) to Trash?"
-        let effect = item.active ? "The active dashboard will close and Welcome will open." :
-            "This saved snapshot will be removed. If open, its dashboard will close."
+        let effect = current == item ? "This dashboard will close and Welcome will open." :
+            item.active ? "The default import will be removed. This dashboard will stay open." :
+            "This saved snapshot will be removed. This dashboard will stay open."
         alert.informativeText = "\(item.id.uuidString)\n\(effect) Your original export and other snapshots will stay untouched."
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
         alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
@@ -473,7 +510,7 @@ final class SettingsWindowController: NSWindowController {
             do {
                 try controls.moveToTrash(item)
                 reload()
-                didRemove(item)
+                didRemove(controls, item)
             } catch SnapshotDataControls.Failure.rollback {
                 unavailable("Could not restore the active pointer. Reopen a verified import before continuing.")
             } catch { unavailable() }
@@ -557,7 +594,7 @@ final class SettingsWindowController: NSWindowController {
         ])
     }
 
-    private func makeRootView() -> SettingsRootView {
+    func makeRootView() -> SettingsRootView {
         SettingsRootView(
             settings: settings,
             section: selectedSection,
@@ -566,7 +603,8 @@ final class SettingsWindowController: NSWindowController {
                 revealSnapshot: { [weak self] in self?.revealSnapshotInFinder() },
                 copySnapshotPath: { [weak self] in self?.copySnapshotPath() },
                 copyDiagnostics: { [weak self] in self?.copyDiagnostics() },
-                items: items, status: status,
+                items: items, status: status, current: current,
+                reimport: { [weak self] in self?.onReimport() },
                 reveal: { [weak self] item in
                     guard let url = try? self?.controls?.verifiedURL(item) else {
                         self?.unavailable()
