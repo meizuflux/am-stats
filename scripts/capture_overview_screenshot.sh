@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/capture_overview_screenshot.sh [options]
+
+Generates a deterministic synthetic demo dataset in a temporary directory,
+builds the debug ListeningHistory binary, captures the Overview view at 2x
+Retina scale (1140x854 logical), and saves it to docs/assets/overview.png.
+
+Never reads or modifies temp/ or analysis/local/.
+
+Options:
+  -h, --help    Show this help message and exit.
+EOF
+}
+
+if [[ $# -gt 0 ]]; then
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+OUTPUT_DIR="$REPO_ROOT/docs/assets"
+OUTPUT_FILE="$OUTPUT_DIR/overview.png"
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/am-stats-screenshot.XXXXXX")"
+chmod 700 "$TMP_DIR"
+cleanup() {
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+
+echo "Generating synthetic demo dataset in temporary directory..."
+env PYTHONPATH="$REPO_ROOT/analysis" \
+  uv run --project "$REPO_ROOT/analysis" --extra ml \
+  python -m amstats.storage.demo \
+  --output-dir "$TMP_DIR/export" \
+  --data-dir "$TMP_DIR/data" \
+  --clean
+
+SWIFT_ENV=()
+if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+  SWIFT_ENV=(env "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer")
+fi
+
+echo "Building debug ListeningHistory binary..."
+${SWIFT_ENV[@]+"${SWIFT_ENV[@]}"} swift build --package-path "$REPO_ROOT/macos"
+BIN_DIR="$(${SWIFT_ENV[@]+"${SWIFT_ENV[@]}"} swift build --package-path "$REPO_ROOT/macos" --show-bin-path)"
+BIN_PATH="$BIN_DIR/ListeningHistory"
+
+if [[ ! -x "$BIN_PATH" ]]; then
+  echo "Expected debug binary not found at: $BIN_PATH" >&2
+  exit 1
+fi
+
+echo "Capturing headless 2x screenshots from synthetic demo snapshot..."
+"${BIN_PATH}" --capture-dir "$TMP_DIR/captures" "$TMP_DIR/data/dashboard.json"
+
+CAPTURED_PNG="$TMP_DIR/captures/overview-1140x854.png"
+if [[ ! -f "$CAPTURED_PNG" ]]; then
+  echo "Expected capture not found at: $CAPTURED_PNG" >&2
+  exit 1
+fi
+
+mkdir -p "$OUTPUT_DIR"
+cp "$CAPTURED_PNG" "$OUTPUT_FILE"
+chmod 644 "$OUTPUT_FILE"
+
+PIXEL_W="$(sips -g pixelWidth "$OUTPUT_FILE" | awk '/pixelWidth/ {print $2}')"
+PIXEL_H="$(sips -g pixelHeight "$OUTPUT_FILE" | awk '/pixelHeight/ {print $2}')"
+FILE_SIZE="$(ls -lh "$OUTPUT_FILE" | awk '{print $5}')"
+
+echo "Saved $OUTPUT_FILE (${PIXEL_W}x${PIXEL_H} px, ${FILE_SIZE})"
