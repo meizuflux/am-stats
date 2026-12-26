@@ -317,6 +317,141 @@ class DuckDBSnapshotTests(unittest.TestCase):
         finally:
             con.close()
 
+    def test_bulk_inserts_are_bounded_set_based_and_preserve_literals(self) -> None:
+        destination = self.root / "bulk" / "listening.duckdb"
+        statements: list[tuple[str, str]] = []
+        real_connect = duckdb.connect
+
+        class SpyConnection:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, query, *args, **kwargs):
+                statements.append(("execute", query))
+                return self._inner.execute(query, *args, **kwargs)
+
+            def executemany(self, query, params, *args, **kwargs):
+                statements.append(("executemany", query))
+                return self._inner.executemany(query, params, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def connect(*args, **kwargs):
+            return SpyConnection(real_connect(*args, **kwargs))
+
+        events = [
+            {
+                "date": "2024-02-01", "local_hour": 0,
+                "title": "Don't Stop", "artist": "Artist \\ One",
+                "duration_ms": 1000,
+            },
+            {
+                "date": "2024-02-01", "local_hour": 23,
+                "title": "üñíçødé 🎵", "artist": "Artist Two",
+                "duration_ms": 2000,
+            },
+            {
+                "date": "2024-02-02", "local_hour": 12,
+                "title": None, "artist": "",
+                "duration_ms": 3000,
+            },
+            {
+                "date": "2024-02-02", "local_hour": 13,
+                "title": "  spaced   out  ", "artist": "Artist Three",
+                "duration_ms": 4000,
+            },
+            {
+                "date": "2024-02-03", "local_hour": 5,
+                "title": "Quote ' and \\ slash", "artist": None,
+                "duration_ms": 5000,
+            },
+        ]
+        daily = {
+            "local_date": "2024-02-01",
+            "artist_key": "artist 'a'",
+            "artist_name": "Artist 'A'",
+            "song_key": "nul\x00key",
+            "song_title": "Rock 'n' Roll \\ Test\nLine",
+            "plays": 3,
+            "skips": 1,
+            "source": "daily_tracks_exact",
+        }
+        with mock.patch.object(
+            duckdb_snapshot.duckdb, "connect", connect
+        ), mock.patch.object(
+            duckdb_snapshot, "EVENT_BATCH_SIZE", 5
+        ), mock.patch.object(
+            duckdb_snapshot, "INSERT_CHUNK_SIZE", 2
+        ):
+            builder = duckdb_snapshot.SnapshotDatabase(destination)
+            for event in events:
+                builder.add_event(event)
+            builder.add_daily_tracks(
+                [daily],
+                {"available": True, "through": "2024-02-01"},
+                {"available": True, "startDate": "2024-02-01", "through": "2024-02-01"},
+            )
+            builder.close()
+            builder.publish()
+
+        self.assertFalse(
+            [query for kind, query in statements if kind == "executemany"]
+        )
+        activity_inserts = [
+            query
+            for kind, query in statements
+            if kind == "execute"
+            and query.startswith("INSERT INTO activity_duration VALUES ")
+        ]
+        self.assertEqual(
+            [query.count("),(") + 1 for query in activity_inserts],
+            [2, 2, 1],
+        )
+        self.assertEqual(
+            sum(1 for kind, query in statements if kind == "execute" and query == "BEGIN"),
+            3,
+        )
+        self.assertEqual(
+            sum(1 for kind, query in statements if kind == "execute" and query == "COMMIT"),
+            3,
+        )
+
+        con = real_connect(str(destination), read_only=True)
+        try:
+            activity = con.execute(
+                "SELECT local_date, local_hour, artist_key, artist_name, "
+                "song_key, song_title, duration_ms FROM activity_duration "
+                "ORDER BY local_hour, duration_ms"
+            ).fetchall()
+            self.assertEqual(
+                activity,
+                [
+                    ("2024-02-01", 0, "artist \\ one", "Artist \\ One", "don't stop", "Don't Stop", 1000),
+                    ("2024-02-03", 5, None, None, "quote ' and \\ slash", "Quote ' and \\ slash", 5000),
+                    ("2024-02-02", 12, None, None, None, None, 3000),
+                    ("2024-02-02", 13, "artist three", "Artist Three", "spaced out", "spaced out", 4000),
+                    ("2024-02-01", 23, "artist two", "Artist Two", "üñíçødé 🎵", "üñíçødé 🎵", 2000),
+                ],
+            )
+            stored = con.execute(
+                "SELECT local_date, artist_key, artist_name, song_key, "
+                "song_title, plays, skips, source FROM daily_song_plays"
+            ).fetchone()
+            self.assertEqual(
+                stored,
+                (
+                    "2024-02-01", "artist 'a'", "Artist 'A'", "nul\x00key",
+                    "Rock 'n' Roll \\ Test\nLine", 3, 1, "daily_tracks_exact",
+                ),
+            )
+            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+            self.assertEqual(metadata["activity_event_count"], "5")
+            self.assertEqual(metadata["activity_total_ms"], "15000")
+            self.assertEqual(metadata["daily_tracks_available"], "1")
+        finally:
+            con.close()
+
     def test_database_closes_before_atomic_publication_and_aborts_cleanly(self) -> None:
         destination = self.root / "db" / "listening.duckdb"
         builder = duckdb_snapshot.SnapshotDatabase(destination)

@@ -29,6 +29,7 @@ SNAPSHOT_FILENAME = "listening.duckdb"
 SCHEMA_VERSION = 1
 POLARS_BATCH_SIZE = 20_000
 EVENT_BATCH_SIZE = 20_000
+INSERT_CHUNK_SIZE = 500
 
 EVENT_COLUMNS = (
     "local_date",
@@ -64,6 +65,57 @@ def _normalized_key(value: str | None) -> str | None:
         return None
     key = library.normalize_text(value)
     return key or None
+
+
+def _sql_literal(value: Any) -> str:
+    """Render one bound value as a safe DuckDB SQL literal."""
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, int):
+        return str(value)
+    escaped = str(value).replace("'", "''")
+    if "\x00" in escaped:
+        parts = escaped.split("\x00")
+        return "(" + " || chr(0) || ".join(f"'{part}'" for part in parts) + ")"
+    return "'" + escaped + "'"
+
+
+def _insert_rows(
+    connection: Any,
+    table: str,
+    rows: list[tuple[Any, ...]],
+    *,
+    chunk_size: int | None = None,
+) -> None:
+    """Insert bounded row chunks set-wise in one atomic transaction.
+
+    DuckDB's Python ``executemany`` binds every value row by row; large
+    event/daily batches made that the dominant import cost.  Rendering bounded
+    ``VALUES`` chunks keeps statement size and memory constant while avoiding
+    per-row transactions and parameter binding overhead.
+    """
+    if not rows:
+        return
+    if chunk_size is None:
+        chunk_size = INSERT_CHUNK_SIZE
+    connection.execute("BEGIN")
+    try:
+        for start in range(0, len(rows), chunk_size):
+            chunk = rows[start : start + chunk_size]
+            values = ",".join(
+                "(" + ",".join(_sql_literal(value) for value in row) + ")"
+                for row in chunk
+            )
+            connection.execute(f"INSERT INTO {table} VALUES {values}")
+        connection.execute("COMMIT")
+    except BaseException:
+        try:
+            connection.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
 
 
 def load_daily_tracks_records(
@@ -373,20 +425,14 @@ class SnapshotDatabase:
         if not self._event_batch:
             return
         assert self._connection is not None
-        self._connection.executemany(
-            "INSERT INTO activity_duration VALUES (?, ?, ?, ?, ?, ?, ?)",
-            self._event_batch,
-        )
+        _insert_rows(self._connection, "activity_duration", self._event_batch)
         self._event_batch.clear()
 
     def _flush_daily(self) -> None:
         if not self._daily_records:
             return
         assert self._connection is not None
-        self._connection.executemany(
-            "INSERT INTO daily_song_plays VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            self._daily_records,
-        )
+        _insert_rows(self._connection, "daily_song_plays", self._daily_records)
         self._daily_records.clear()
 
     def close(self) -> None:
@@ -416,9 +462,8 @@ class SnapshotDatabase:
                 reason = stats.get("unavailableReason") or coverage.get("unavailableReason")
                 if reason:
                     metadata["daily_tracks_unavailable_reason"] = str(reason)
-            self._connection.executemany(
-                "INSERT INTO metadata VALUES (?, ?)",
-                list(metadata.items()),
+            _insert_rows(
+                self._connection, "metadata", list(metadata.items())
             )
             self._connection.execute("CHECKPOINT")
             self._connection.close()
