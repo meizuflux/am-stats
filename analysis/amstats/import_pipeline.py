@@ -1373,9 +1373,12 @@ def run_pipeline(
             if stage.id == "reconcile":
                 from amstats.identity import reconcile as reconcile_module
 
+                first_read_tick = True
+
                 def on_progress(
                     records_read: int, total_records: int | None = None
                 ) -> None:
+                    nonlocal first_read_tick
                     if records_read <= 0:
                         return
                     if isinstance(total_records, int) and total_records > 0:
@@ -1399,8 +1402,9 @@ def run_pipeline(
                         fraction,
                         overall_base + fraction / max(1, total_stages),
                         metric=metric,
-                        force=True,
+                        force=first_read_tick,
                     )
+                    first_read_tick = False
 
                 try:
                     result = reconcile_module.run_reconciliation(
