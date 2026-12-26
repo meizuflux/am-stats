@@ -55,7 +55,6 @@ extension DashboardWindowController {
     }
 
     @objc func beginScrolling() {
-        donutChartView.suspendHover = true
         homeChartsPair.activityChart.suspendHover = true
         homeChartsPair.heatmap.suspendHover = true
         homeChartsPair.activityChart.clearHover()
@@ -68,11 +67,9 @@ extension DashboardWindowController {
             row.suspendHover = true
             row.setHighlighted(false)
         }
-        donutChartView.setHoveredGenre(nil, notify: true)
     }
 
     @objc func endScrolling() {
-        donutChartView.suspendHover = false
         homeChartsPair.activityChart.suspendHover = false
         homeChartsPair.heatmap.suspendHover = false
         homeMetricsRow.suspendHover = false
@@ -167,11 +164,6 @@ extension DashboardWindowController {
             mainAreaContainer.topAnchor.constraint(equalTo: detailContainer.topAnchor),
             mainAreaContainer.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor)
         ])
-
-        // Top utility bar for dashboard sections
-        buildUtilityBar()
-        utilityBar.translatesAutoresizingMaskIntoConstraints = false
-        mainAreaContainer.addSubview(utilityBar)
 
         // Single Overview scroll surface
         scrollView.hasHorizontalScroller = false
@@ -312,19 +304,10 @@ extension DashboardWindowController {
         mainStackRef = mainStack
         homeOnlyViews = [homeHeaderView, homeMetricsRow, homeChartsPair]
 
-        let barHeight = utilityBar.heightAnchor.constraint(equalToConstant: 0)
-        utilityBarHeightConstraint = barHeight
-        utilityBar.isHidden = true
-
         dashboardConstraints = [
-            utilityBar.leadingAnchor.constraint(equalTo: mainAreaContainer.leadingAnchor),
-            utilityBar.trailingAnchor.constraint(equalTo: mainAreaContainer.trailingAnchor),
-            utilityBar.topAnchor.constraint(equalTo: mainAreaContainer.topAnchor),
-            barHeight,
-
             scrollView.leadingAnchor.constraint(equalTo: mainAreaContainer.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: mainAreaContainer.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: utilityBar.bottomAnchor),
+            scrollView.topAnchor.constraint(equalTo: mainAreaContainer.topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: mainAreaContainer.bottomAnchor)
         ]
         NSLayoutConstraint.activate(dashboardConstraints)
@@ -360,13 +343,6 @@ extension DashboardWindowController {
 
         applyHomeOrCalendarChrome()
         updateHomeResponsiveSpacing()
-
-        donutChartView.onHoverGenreChanged = { [weak self] key in
-            guard let self else { return }
-            for row in self.genreRowViews {
-                row.setHighlighted(key != nil && row.genreKey == key)
-            }
-        }
     }
 
     private func configureCalendarJournalHost(_ host: NSView) {
@@ -406,157 +382,15 @@ extension DashboardWindowController {
         }
     }
 
-    func buildUtilityBar() {
-        utilityBar.backgroundColorProvider = { Theme.canvas }
-
-        spanLabel.font = FontSupport.system(size: 12.5, weight: .medium)
-        spanLabel.textColor = Theme.textSecondary
-        spanLabel.lineBreakMode = .byTruncatingTail
-        spanLabel.setContentCompressionResistancePriority(.init(49), for: .horizontal)
-
-        subtitleTail.font = FontSupport.system(size: 12, weight: .regular)
-        subtitleTail.textColor = Theme.textTertiary
-        subtitleTail.lineBreakMode = .byTruncatingTail
-        subtitleTail.setContentCompressionResistancePriority(.init(48), for: .horizontal)
-
-        filterChip.target = self
-        filterChip.action = #selector(clearArtistAction(_:))
-        filterChip.isHidden = true
-        filterChip.widthAnchor.constraint(lessThanOrEqualToConstant: 190).isActive = true
-        filterChip.setContentCompressionResistancePriority(.init(47), for: .horizontal)
-        filterChip.cell?.lineBreakMode = .byTruncatingTail
-
-        let leftStack = NSStackView(views: [spanLabel, subtitleTail, filterChip])
-        leftStack.orientation = .horizontal
-        leftStack.alignment = .centerY
-        leftStack.spacing = 8
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
-
-        rangeControl.target = self
-        rangeControl.action = #selector(rangeSegmentChanged(_:))
-        rangeControl.selectedSegment = 1
-        rangeControl.setAccessibilityLabel("Time range")
-        rangeControl.setAccessibilityHelp("Select a preset range with ⌘1–⌘4, or choose a custom number of days.")
-        rangeControl.toolTip = "Time range (⌘1–⌘4) · Custom days"
-        rangeControl.translatesAutoresizingMaskIntoConstraints = false
-        rangeControl.heightAnchor.constraint(equalToConstant: UtilityRangeControl.controlHeight).isActive = true
-
-        resetButton.target = self
-        resetButton.action = #selector(resetAction(_:))
-        resetButton.setAccessibilityLabel("Reset view")
-        resetButton.toolTip = "Reset to 30 days and all artists (⌘0)"
-        resetButton.translatesAutoresizingMaskIntoConstraints = false
-
-        dateMenu.controlSize = .regular
-        dateMenu.isBordered = false
-        dateMenu.font = FontSupport.system(size: 12, weight: .medium)
-        dateMenu.contentTintColor = Theme.textPrimary
-        dateMenu.imagePosition = .imageLeading
-        dateMenu.addItem(withTitle: "All Time")
-        if let calendarSymbol = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11.5, weight: .medium)) {
-            calendarSymbol.isTemplate = true
-            dateMenu.item(at: 0)?.image = calendarSymbol
-        }
-        dateMenu.setAccessibilityLabel("Listening period")
-        dateMenu.toolTip = "Choose a year, rolling range, or calendar"
-        let all = NSMenuItem(title: "All Time", action: #selector(chooseDateRange(_:)), keyEquivalent: "")
-        all.target = self
-        all.tag = TimeRange.allTime.rawValue
-        dateMenu.menu?.addItem(all)
-        for period in ListeningPeriod.years(in: store).reversed() {
-            let item = NSMenuItem(title: period.title, action: #selector(chooseHomeYear(_:)), keyEquivalent: "")
-            item.representedObject = period
-            item.target = self
-            item.tag = period.startYear
-            dateMenu.menu?.addItem(item)
-        }
-        dateMenu.menu?.addItem(.separator())
-        for range in [TimeRange.days7, .days30, .days90, .custom] {
-            let title = range == .custom ? "Custom Days…" : "Last " + range.label
-            let item = NSMenuItem(title: title, action: #selector(chooseDateRange(_:)), keyEquivalent: "")
-            item.tag = range.rawValue
-            item.target = self
-            dateMenu.menu?.addItem(item)
-        }
-        dateMenu.menu?.addItem(.separator())
-        let calendar = NSMenuItem(title: "Browse Calendar…", action: #selector(browseCalendar), keyEquivalent: "")
-        calendar.target = self
-        calendar.tag = -1
-        dateMenu.menu?.addItem(calendar)
-        let rangeStack = NSStackView(views: [rangeControl, dateMenu, resetButton])
-        rangeStack.orientation = .horizontal
-        rangeStack.alignment = .centerY
-        rangeStack.spacing = 4
-        rangeStack.translatesAutoresizingMaskIntoConstraints = false
-
-        rangeControlGroup.translatesAutoresizingMaskIntoConstraints = false
-        rangeControlGroup.addSubview(rangeStack)
-        NSLayoutConstraint.activate([
-            rangeStack.leadingAnchor.constraint(equalTo: rangeControlGroup.leadingAnchor, constant: 6),
-            rangeStack.trailingAnchor.constraint(equalTo: rangeControlGroup.trailingAnchor, constant: -6),
-            rangeStack.centerYAnchor.constraint(equalTo: rangeControlGroup.centerYAnchor),
-            rangeStack.topAnchor.constraint(greaterThanOrEqualTo: rangeControlGroup.topAnchor, constant: 2),
-            rangeStack.bottomAnchor.constraint(lessThanOrEqualTo: rangeControlGroup.bottomAnchor, constant: -2),
-            rangeControlGroup.heightAnchor.constraint(equalToConstant: 30)
-        ])
-
-        let artistField = navigation.artist
-        artistField.controlSize = .small
-        artistField.font = FontSupport.system(size: 11.5, weight: .regular)
-        artistField.delegate = self
-        artistField.translatesAutoresizingMaskIntoConstraints = false
-        let preferredWidth = artistField.widthAnchor.constraint(equalToConstant: 170)
-        preferredWidth.priority = .defaultHigh
-        preferredWidth.isActive = true
-        artistField.widthAnchor.constraint(greaterThanOrEqualToConstant: 112).isActive = true
-        artistField.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        artistField.toolTip = "Find artist in this period (⌘F)"
-        artistField.setAccessibilityHelp("Type to find an artist. Return selects a match, Escape clears the filter. (⌘F)")
-        navigation.onClearArtist = { [weak self] in
-            _ = self?.clearArtistFilter()
-        }
-
-        let rightStack = NSStackView(views: [artistField, rangeControlGroup])
-        rightStack.orientation = .horizontal
-        rightStack.alignment = .centerY
-        rightStack.spacing = 10
-        rightStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let bottomLine = HairlineView(axis: .horizontal, color: Theme.hairline)
-
-        utilityBar.addSubview(leftStack)
-        utilityBar.addSubview(rightStack)
-        utilityBar.addSubview(bottomLine)
-
-        NSLayoutConstraint.activate([
-            leftStack.leadingAnchor.constraint(equalTo: utilityBar.leadingAnchor, constant: 28),
-            leftStack.centerYAnchor.constraint(equalTo: utilityBar.centerYAnchor),
-            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -12),
-
-            rightStack.trailingAnchor.constraint(equalTo: utilityBar.trailingAnchor, constant: -28),
-            rightStack.centerYAnchor.constraint(equalTo: utilityBar.centerYAnchor),
-
-            bottomLine.leadingAnchor.constraint(equalTo: utilityBar.leadingAnchor),
-            bottomLine.trailingAnchor.constraint(equalTo: utilityBar.trailingAnchor),
-            bottomLine.bottomAnchor.constraint(equalTo: utilityBar.bottomAnchor)
-        ])
-    }
-
     func makeBreakdownSection() -> NSView {
-        let artistsColumn = NSView()
         let genreColumn = makeGenreColumn()
-        let verticalRule = HairlineView(axis: .vertical, color: Theme.hairline)
         homePlaylistsView.onSeeAll = { [weak self] in
             self?.navigation.select(.library)
         }
         let split = BreakdownSplitView(
-            artistsColumn: artistsColumn,
-            verticalRule: verticalRule,
             genreColumn: genreColumn,
             playlistsColumn: homePlaylistsView
         )
-        split.genresOnly = true
         breakdownSplitView = split
         return split
     }
@@ -579,8 +413,6 @@ extension DashboardWindowController {
         titleStack.alignment = .leading
         titleStack.spacing = 2
         titleStack.translatesAutoresizingMaskIntoConstraints = false
-
-        donutChartView.translatesAutoresizingMaskIntoConstraints = false
 
         genreRowsStack.orientation = .vertical
         genreRowsStack.alignment = .width
@@ -612,215 +444,60 @@ extension DashboardWindowController {
             genreNoteLabel.bottomAnchor.constraint(equalTo: genreNoteBox.bottomAnchor, constant: -8)
         ])
 
-        let contentView = GenreBreakdownContentView(donut: donutChartView, details: detailsStack)
-        contentView.translatesAutoresizingMaskIntoConstraints = false
-        genreContentView = contentView
-
         container.addSubview(titleStack)
-        container.addSubview(contentView)
+        container.addSubview(detailsStack)
 
         NSLayoutConstraint.activate([
             titleStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             titleStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             titleStack.topAnchor.constraint(equalTo: container.topAnchor),
 
-            contentView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            contentView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            contentView.topAnchor.constraint(equalTo: titleStack.bottomAnchor, constant: 10),
-            contentView.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
+            detailsStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: -6),
+            detailsStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: 6),
+            detailsStack.topAnchor.constraint(equalTo: titleStack.bottomAnchor, constant: 10),
+            detailsStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
         ])
 
         return container
     }
 }
 
-final class GenreBreakdownContentView: NSView {
-    private let donut: NSView
-    private let details: NSView
-    private var wideConstraints: [NSLayoutConstraint] = []
-    private var stackedConstraints: [NSLayoutConstraint] = []
-    private var listOnlyConstraints: [NSLayoutConstraint] = []
-    private var isWide = false
-    private var activeMode: Int = -1
-
-    var prefersWideLayout = false {
-        didSet {
-            if oldValue != prefersWideLayout { updateLayoutMode() }
-        }
-    }
-
-    var hidesDonut = false {
-        didSet {
-            if oldValue != hidesDonut { updateLayoutMode() }
-        }
-    }
-
-    init(donut: NSView, details: NSView) {
-        self.donut = donut
-        self.details = details
-        super.init(frame: .zero)
-        donut.translatesAutoresizingMaskIntoConstraints = false
-        details.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(donut)
-        addSubview(details)
-
-        let detailsPreferredWidth = details.widthAnchor.constraint(equalToConstant: 520)
-        detailsPreferredWidth.priority = .defaultHigh
-
-        wideConstraints = [
-            donut.leadingAnchor.constraint(equalTo: leadingAnchor),
-            donut.centerYAnchor.constraint(equalTo: centerYAnchor),
-            donut.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
-            donut.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
-            donut.widthAnchor.constraint(equalToConstant: HomeLayout.genreDonutSize.width),
-            donut.heightAnchor.constraint(equalToConstant: HomeLayout.genreDonutSize.height),
-
-            details.leadingAnchor.constraint(equalTo: donut.trailingAnchor, constant: 32),
-            details.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            details.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
-            detailsPreferredWidth,
-            details.topAnchor.constraint(equalTo: topAnchor),
-            details.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
-        ]
-
-        stackedConstraints = [
-            donut.leadingAnchor.constraint(equalTo: leadingAnchor),
-            donut.trailingAnchor.constraint(equalTo: trailingAnchor),
-            donut.topAnchor.constraint(equalTo: topAnchor),
-            donut.heightAnchor.constraint(equalToConstant: 158),
-
-            details.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -6),
-            details.trailingAnchor.constraint(equalTo: trailingAnchor, constant: 6),
-            details.topAnchor.constraint(equalTo: donut.bottomAnchor, constant: 10),
-            details.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
-        ]
-
-        listOnlyConstraints = [
-            details.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -6),
-            details.trailingAnchor.constraint(equalTo: trailingAnchor, constant: 6),
-            details.topAnchor.constraint(equalTo: topAnchor),
-            details.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
-        ]
-
-        updateLayoutMode()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var isFlipped: Bool { true }
-
-    override func layout() {
-        super.layout()
-        updateLayoutMode()
-    }
-
-    private func updateLayoutMode() {
-        let shouldWide = !hidesDonut && prefersWideLayout && (bounds.width == 0 || bounds.width >= HomeLayout.genreWideThreshold)
-        let mode = hidesDonut ? 2 : (shouldWide ? 1 : 0)
-        guard mode != activeMode else { return }
-        activeMode = mode
-        isWide = shouldWide
-        donut.isHidden = hidesDonut
-        NSLayoutConstraint.deactivate(stackedConstraints)
-        NSLayoutConstraint.deactivate(wideConstraints)
-        NSLayoutConstraint.deactivate(listOnlyConstraints)
-        switch mode {
-        case 2: NSLayoutConstraint.activate(listOnlyConstraints)
-        case 1: NSLayoutConstraint.activate(wideConstraints)
-        default: NSLayoutConstraint.activate(stackedConstraints)
-        }
-    }
-}
-
 final class BreakdownSplitView: NSView {
-    private let artistsColumn: NSView
-    private let verticalRule: NSView
     private let genreColumn: NSView
-    private let playlistsColumn: NSView?
+    private let playlistsColumn: NSView
     private var horizontalConstraints: [NSLayoutConstraint] = []
     private var verticalConstraints: [NSLayoutConstraint] = []
-    private var genresPairHorizontalConstraints: [NSLayoutConstraint] = []
-    private var genresPairVerticalConstraints: [NSLayoutConstraint] = []
-    private var genresOnlyConstraints: [NSLayoutConstraint] = []
     private var isStacked = false
 
-    var genresOnly = false {
-        didSet {
-            if oldValue != genresOnly { updateActiveConstraints() }
-        }
-    }
-
-    init(artistsColumn: NSView, verticalRule: NSView, genreColumn: NSView, playlistsColumn: NSView? = nil) {
-        self.artistsColumn = artistsColumn
-        self.verticalRule = verticalRule
+    init(genreColumn: NSView, playlistsColumn: NSView) {
         self.genreColumn = genreColumn
         self.playlistsColumn = playlistsColumn
         super.init(frame: .zero)
-        artistsColumn.translatesAutoresizingMaskIntoConstraints = false
-        verticalRule.translatesAutoresizingMaskIntoConstraints = false
         genreColumn.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(artistsColumn)
-        addSubview(verticalRule)
+        playlistsColumn.translatesAutoresizingMaskIntoConstraints = false
         addSubview(genreColumn)
-        if let playlistsColumn {
-            playlistsColumn.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(playlistsColumn)
-            genresPairHorizontalConstraints = [
-                genreColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
-                genreColumn.topAnchor.constraint(equalTo: topAnchor),
-                genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
-
-                playlistsColumn.leadingAnchor.constraint(equalTo: genreColumn.trailingAnchor, constant: HomeLayout.rankingColumnGutter),
-                playlistsColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
-                playlistsColumn.topAnchor.constraint(equalTo: topAnchor),
-                playlistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
-                playlistsColumn.widthAnchor.constraint(equalTo: genreColumn.widthAnchor)
-            ]
-            genresPairVerticalConstraints = [
-                genreColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
-                genreColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
-                genreColumn.topAnchor.constraint(equalTo: topAnchor),
-
-                playlistsColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
-                playlistsColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
-                playlistsColumn.topAnchor.constraint(equalTo: genreColumn.bottomAnchor, constant: 24),
-                playlistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
-            ]
-        }
+        addSubview(playlistsColumn)
 
         horizontalConstraints = [
-            artistsColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
-            artistsColumn.topAnchor.constraint(equalTo: topAnchor),
-            artistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
-
-            verticalRule.leadingAnchor.constraint(equalTo: artistsColumn.trailingAnchor, constant: 24),
-            verticalRule.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            verticalRule.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-
-            genreColumn.leadingAnchor.constraint(equalTo: verticalRule.trailingAnchor, constant: 24),
-            genreColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+            genreColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
             genreColumn.topAnchor.constraint(equalTo: topAnchor),
             genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
 
-            genreColumn.widthAnchor.constraint(greaterThanOrEqualToConstant: 248),
-            genreColumn.widthAnchor.constraint(lessThanOrEqualToConstant: 330),
-            genreColumn.widthAnchor.constraint(equalTo: artistsColumn.widthAnchor, multiplier: 0.56).withPriority(.defaultLow)
+            playlistsColumn.leadingAnchor.constraint(equalTo: genreColumn.trailingAnchor, constant: HomeLayout.rankingColumnGutter),
+            playlistsColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+            playlistsColumn.topAnchor.constraint(equalTo: topAnchor),
+            playlistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+            playlistsColumn.widthAnchor.constraint(equalTo: genreColumn.widthAnchor)
         ]
         verticalConstraints = [
-            artistsColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
-            artistsColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
-            artistsColumn.topAnchor.constraint(equalTo: topAnchor),
-
-            genreColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
-            genreColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
-            genreColumn.topAnchor.constraint(equalTo: artistsColumn.bottomAnchor, constant: 24),
-            genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
-        ]
-        genresOnlyConstraints = [
             genreColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
             genreColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
             genreColumn.topAnchor.constraint(equalTo: topAnchor),
-            genreColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
+
+            playlistsColumn.leadingAnchor.constraint(equalTo: leadingAnchor),
+            playlistsColumn.trailingAnchor.constraint(equalTo: trailingAnchor),
+            playlistsColumn.topAnchor.constraint(equalTo: genreColumn.bottomAnchor, constant: 24),
+            playlistsColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
         ]
         updateActiveConstraints()
     }
@@ -841,30 +518,6 @@ final class BreakdownSplitView: NSView {
     private func updateActiveConstraints() {
         NSLayoutConstraint.deactivate(horizontalConstraints)
         NSLayoutConstraint.deactivate(verticalConstraints)
-        NSLayoutConstraint.deactivate(genresPairHorizontalConstraints)
-        NSLayoutConstraint.deactivate(genresPairVerticalConstraints)
-        NSLayoutConstraint.deactivate(genresOnlyConstraints)
-        if genresOnly {
-            artistsColumn.isHidden = true
-            verticalRule.isHidden = true
-            if playlistsColumn != nil {
-                playlistsColumn?.isHidden = false
-                NSLayoutConstraint.activate(isStacked ? genresPairVerticalConstraints : genresPairHorizontalConstraints)
-            } else {
-                NSLayoutConstraint.activate(genresOnlyConstraints)
-            }
-        } else {
-            artistsColumn.isHidden = false
-            playlistsColumn?.isHidden = true
-            verticalRule.isHidden = isStacked
-            NSLayoutConstraint.activate(isStacked ? verticalConstraints : horizontalConstraints)
-        }
-    }
-}
-
-private extension NSLayoutConstraint {
-    func withPriority(_ priority: NSLayoutConstraint.Priority) -> NSLayoutConstraint {
-        self.priority = priority
-        return self
+        NSLayoutConstraint.activate(isStacked ? verticalConstraints : horizontalConstraints)
     }
 }

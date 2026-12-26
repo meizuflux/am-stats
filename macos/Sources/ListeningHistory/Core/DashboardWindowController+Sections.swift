@@ -234,8 +234,6 @@ extension DashboardWindowController {
     }
 
     func setDashboardVisible(_ visible: Bool) {
-        utilityBar.isHidden = true
-        utilityBarHeightConstraint?.constant = 0
         scrollView.isHidden = !visible
         if visible {
             applyHomeOrCalendarChrome()

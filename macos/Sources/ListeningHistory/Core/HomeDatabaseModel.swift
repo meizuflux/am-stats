@@ -324,6 +324,15 @@ struct HomeDatabaseState: Equatable, Sendable {
 }
 
 enum HomeDatabaseLoader {
+    static func loadSync(beside sourcePath: String, request: HomeDatabaseRequest) -> HomeDatabaseState? {
+        guard let url = ListeningDatabaseLocation.url(beside: sourcePath) else { return nil }
+        return loadSync(url: url, request: request)
+    }
+
+    static func loadSync(url: URL, request: HomeDatabaseRequest) -> HomeDatabaseState? {
+        loadState(url: url, request: request, checkCancellation: false)
+    }
+
     static func load(beside sourcePath: String, request: HomeDatabaseRequest) async -> HomeDatabaseState? {
         guard !Task.isCancelled else { return nil }
         let location = Task.detached(priority: .userInitiated) { () -> URL? in
@@ -342,50 +351,58 @@ enum HomeDatabaseLoader {
     static func load(url: URL, request: HomeDatabaseRequest) async -> HomeDatabaseState? {
         guard !Task.isCancelled else { return nil }
         let task = Task.detached(priority: .userInitiated) { () -> HomeDatabaseState? in
-            do {
-                return try ListeningDatabase.withReadOnlySession(at: url) { session in
-                    guard !Task.isCancelled else { throw CancellationError() }
-                    let current = try session.load(query: request.currentQuery)
-                    var prior: ListeningSummary?
-                    var matchedSongsDelta: HomeMatchedDelta?
-                    if let query = request.priorQuery,
-                       session.coverage.activityCoverage(for: query) != .none ||
-                       session.coverage.dailyTracksCoverage(for: query) != .none {
-                        guard !Task.isCancelled else { throw CancellationError() }
-                        prior = try session.load(query: query)
-                        if let prior,
-                           current.activityCoverage != .none, prior.activityCoverage != .none,
-                           (current.activityCoverage == .partial || prior.activityCoverage == .partial) {
-                            guard !Task.isCancelled else { throw CancellationError() }
-                            matchedSongsDelta = loadMatchedSongsDelta(
-                                session: session,
-                                request: request,
-                                current: current,
-                                prior: prior
-                            )
-                        }
-                    }
-                    guard !Task.isCancelled else { throw CancellationError() }
-                    let genres = try? HomeDashboardReader.genres(
-                        session: session, request: request, current: current)
-                    guard !Task.isCancelled else { throw CancellationError() }
-                    return HomeDatabaseState(
-                        request: request,
-                        current: current,
-                        prior: prior,
-                        matchedSongsDelta: matchedSongsDelta,
-                        playlists: try? session.playlists(query: request.currentQuery),
-                        genres: genres
-                    )
-                }
-            } catch {
-                return nil
-            }
+            loadState(url: url, request: request, checkCancellation: true)
         }
         return await withTaskCancellationHandler {
             await task.value
         } onCancel: {
             task.cancel()
+        }
+    }
+
+    private static func loadState(
+        url: URL,
+        request: HomeDatabaseRequest,
+        checkCancellation: Bool
+    ) -> HomeDatabaseState? {
+        do {
+            return try ListeningDatabase.withReadOnlySession(at: url) { session in
+                if checkCancellation, Task.isCancelled { throw CancellationError() }
+                let current = try session.load(query: request.currentQuery)
+                var prior: ListeningSummary?
+                var matchedSongsDelta: HomeMatchedDelta?
+                if let query = request.priorQuery,
+                   session.coverage.activityCoverage(for: query) != .none ||
+                   session.coverage.dailyTracksCoverage(for: query) != .none {
+                    if checkCancellation, Task.isCancelled { throw CancellationError() }
+                    prior = try session.load(query: query)
+                    if let prior,
+                       current.activityCoverage != .none, prior.activityCoverage != .none,
+                       (current.activityCoverage == .partial || prior.activityCoverage == .partial) {
+                        if checkCancellation, Task.isCancelled { throw CancellationError() }
+                        matchedSongsDelta = loadMatchedSongsDelta(
+                            session: session,
+                            request: request,
+                            current: current,
+                            prior: prior
+                        )
+                    }
+                }
+                if checkCancellation, Task.isCancelled { throw CancellationError() }
+                let genres = try? HomeDashboardReader.genres(
+                    session: session, request: request, current: current)
+                if checkCancellation, Task.isCancelled { throw CancellationError() }
+                return HomeDatabaseState(
+                    request: request,
+                    current: current,
+                    prior: prior,
+                    matchedSongsDelta: matchedSongsDelta,
+                    playlists: try? session.playlists(query: request.currentQuery),
+                    genres: genres
+                )
+            }
+        } catch {
+            return nil
         }
     }
 
@@ -494,6 +511,41 @@ final class HomeDatabaseCoordinator {
         guard failedAttempts < maxLoadAttempts else { return nil }
         startLoad(next, onChange: onChange)
         return nil
+    }
+
+    /// Resolves the current Home scope synchronously on the calling thread,
+    /// cancelling any in-flight async task so stale completions cannot overwrite it.
+    func resolveSynchronously(_ context: HomeDatabaseRequest?) -> HomeDatabaseState? {
+        guard let next = context, !next.sourcePath.isEmpty else { cancel(); return nil }
+        if next != request {
+            stopTask()
+            request = next
+            state = nil
+            resetFailure()
+        } else if task != nil {
+            stopTask()
+        }
+        if let cached = cache[next] {
+            resetFailure()
+            state = cached
+            return cached
+        }
+        guard failedAttempts < maxLoadAttempts else { return nil }
+        let loaded = HomeDatabaseLoader.loadSync(beside: next.sourcePath, request: next)
+        guard SnapshotGeneration.sourceFingerprint(beside: next.sourcePath) == next.fingerprint else {
+            cancel()
+            return nil
+        }
+        guard let loaded else {
+            state = nil
+            failedAttempts += 1
+            return nil
+        }
+        resetFailure()
+        if cache.count >= maxCacheEntries { cache.removeAll(keepingCapacity: true) }
+        cache[next] = loaded
+        state = loaded
+        return loaded
     }
 
     private func startLoad(

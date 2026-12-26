@@ -20,39 +20,6 @@ struct BarInstance {
     var params: SIMD4<Float> // x = topRadius, y = alpha, z = isHovered, w = unused
 }
 
-struct DonutSegment {
-    var color: SIMD4<Float>
-    var angles: SIMD4<Float> // x = startRad, y = endRad, z = cornerRadius, w = unused
-    var basis: SIMD4<Float>  // x = cos(mid), y = sin(mid), z = sin(halfSpan), w = cos(halfSpan)
-
-    init(color: SIMD4<Float>, angles: SIMD4<Float>) {
-        self.color = color
-        self.angles = angles
-        let midAngle = 0.5 * (angles.x + angles.y)
-        let halfSpan = 0.5 * (angles.y - angles.x)
-        self.basis = SIMD4<Float>(cos(midAngle), sin(midAngle), sin(halfSpan), cos(halfSpan))
-    }
-}
-
-struct DonutUniforms {
-    var viewportSize: SIMD2<Float>
-    var center: SIMD2<Float>
-    var innerRadius: Float
-    var outerRadius: Float
-    var segmentCount: UInt32
-    var gapPixels: Float
-}
-
-/// One alluvial flow ribbon (start/end nodes, share-derived half thicknesses,
-/// straight sRGB endpoints and alpha/highlight params). 64 bytes, float4 packed.
-struct RibbonInstance {
-    var p0: SIMD4<Float>
-    var p1: SIMD4<Float>
-    var colorA: SIMD4<Float>
-    var colorB: SIMD4<Float>
-    var params: SIMD4<Float>
-}
-
 // MARK: - Physical Calendar Journal GPU structs (matching ChartShaders.metal)
 
 struct CalendarDayFlags {
@@ -113,10 +80,8 @@ final class MetalChartEngine {
     let librarySourceKind: String
     let rectPipeline: MTLRenderPipelineState
     let barPipeline: MTLRenderPipelineState
-    let donutPipeline: MTLRenderPipelineState
     let importPipeline: MTLRenderPipelineState?
     let contourPipeline: MTLRenderPipelineState?
-    let ribbonPipeline: MTLRenderPipelineState
     let calendarDayPipeline: MTLRenderPipelineState?
     let calendarGapPipeline: MTLRenderPipelineState?
     let calendarStreakPipeline: MTLRenderPipelineState?
@@ -134,11 +99,7 @@ final class MetalChartEngine {
         guard let rectVert = library.makeFunction(name: "rectVertex"),
               let rectFrag = library.makeFunction(name: "rectFragment"),
               let barVert = library.makeFunction(name: "barVertex"),
-              let barFrag = library.makeFunction(name: "barFragment"),
-              let donutVert = library.makeFunction(name: "donutVertex"),
-              let donutFrag = library.makeFunction(name: "donutFragment"),
-              let ribbonVert = library.makeFunction(name: "ribbonVertex"),
-              let ribbonFrag = library.makeFunction(name: "ribbonFragment") else {
+              let barFrag = library.makeFunction(name: "barFragment") else {
             return nil
         }
 
@@ -163,9 +124,7 @@ final class MetalChartEngine {
         }
 
         guard let rectPipe = makePremultipliedPipeline(vertex: rectVert, fragment: rectFrag, label: "ChartRectPipeline"),
-              let barPipe = makePremultipliedPipeline(vertex: barVert, fragment: barFrag, label: "ChartBarPipeline"),
-              let donutPipe = makePremultipliedPipeline(vertex: donutVert, fragment: donutFrag, label: "ChartDonutPipeline"),
-              let ribbonPipe = makePremultipliedPipeline(vertex: ribbonVert, fragment: ribbonFrag, label: "InsightRibbonPipeline") else {
+              let barPipe = makePremultipliedPipeline(vertex: barVert, fragment: barFrag, label: "ChartBarPipeline") else {
             return nil
         }
 
@@ -204,8 +163,6 @@ final class MetalChartEngine {
         self.librarySourceKind = sourceKind
         self.rectPipeline = rectPipe
         self.barPipeline = barPipe
-        self.donutPipeline = donutPipe
-        self.ribbonPipeline = ribbonPipe
     }
 
     private static func loadLibrary(device: MTLDevice) -> (MTLLibrary, String)? {

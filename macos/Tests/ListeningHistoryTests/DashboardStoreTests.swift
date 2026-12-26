@@ -196,7 +196,7 @@ final class DashboardStoreTests: XCTestCase {
         XCTAssertEqual(filtered.selectedArtistShareOfWindow, 1_800_000.0 / 5_390_000.0, accuracy: 1e-12)
     }
 
-    // MARK: - Large-collection limits, Other donut bucket, honest counts
+    // MARK: - Large-collection limits, Other genre bucket, honest counts
 
     func testLargeCollectionLimitsArtistsAndGenresHonestly() {
         let store = fixtureStore()

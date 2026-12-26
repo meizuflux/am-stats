@@ -175,44 +175,6 @@ final class MotionTests: XCTestCase {
         let settled = current!.sample(at: time + current!.duration)
         XCTAssertEqual(settled.milliseconds, targets.last!)
         XCTAssertTrue(settled.isFinished)
-
-        var ranges: [MetalDonutSegmentRange] = [
-            MetalDonutSegmentRange(key: "a", name: "A", start: 0, end: 1.2),
-            MetalDonutSegmentRange(key: "b", name: "B", start: 1.2, end: 2),
-            MetalDonutSegmentRange(key: "c", name: "C", start: 2, end: .pi * 2)
-        ]
-        var donutTime = 0.0
-        var donut: MetalDonutTransition?
-        let donutTargets: [[MetalDonutSegmentRange]] = [
-            [
-                MetalDonutSegmentRange(key: "a", name: "A", start: 0, end: 0.6),
-                MetalDonutSegmentRange(key: "b", name: "B", start: 0.6, end: 2),
-                MetalDonutSegmentRange(key: "c", name: "C", start: 2, end: .pi * 2)
-            ],
-            [
-                MetalDonutSegmentRange(key: "a", name: "A", start: 0, end: 2),
-                MetalDonutSegmentRange(key: "c", name: "C", start: 2, end: .pi * 2),
-                MetalDonutSegmentRange(key: "d", name: "D", start: 0, end: 0)
-            ]
-        ]
-        for (index, target) in donutTargets.enumerated() {
-            donut = MetalDonutTransition(
-                fromSegments: ranges,
-                toSegments: target,
-                startTime: donutTime
-            )
-            donutTime += 0.09
-            if index < donutTargets.count - 1 {
-                ranges = donut!.sample(at: donutTime).segments
-            }
-        }
-        let finalDonut = donut!.sample(at: donutTime + donut!.duration)
-        XCTAssertTrue(finalDonut.isFinished)
-        let visible = finalDonut.segments.filter { $0.end - $0.start > 0.0001 }
-        XCTAssertEqual(visible.map(\.key), ["a", "c"])
-        XCTAssertEqual(visible[0].end, 2, accuracy: 0.0001)
-        XCTAssertEqual(visible[1].start, 2, accuracy: 0.0001)
-        XCTAssertEqual(visible[1].end, Float.pi * 2, accuracy: 0.0001)
     }
 
     func testRapidSidebarToggleSettlesToExactWidthAndLeavesNoStaleAlpha() throws {

@@ -15,9 +15,6 @@ enum HomeLayout {
     static let rankingArtworkSize: CGFloat = 40
     static let rankingColumnGutter: CGFloat = 48
     static let rankingsStackThreshold: CGFloat = 600
-
-    static let genreWideThreshold: CGFloat = 600
-    static let genreDonutSize = NSSize(width: 240, height: 184)
 }
 
 private enum HomeMetricHoverMetrics {

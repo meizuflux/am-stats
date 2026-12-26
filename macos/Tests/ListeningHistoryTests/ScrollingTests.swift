@@ -36,7 +36,6 @@ final class ScrollingTests: XCTestCase {
         XCTAssertTrue((window as? DashboardWindow)?.dashboardScrollView === scroll)
         NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         XCTAssertTrue(chart.suspendHover)
-        XCTAssertTrue(controller.donutChartView.suspendHover)
         let start = chart.convert(.zero as NSPoint, to: content).y
         // Drive the clip view directly instead of injecting host-wheel CGEvent
         // scrolls (which the window server may drop in headless/CI runs).
@@ -53,6 +52,5 @@ final class ScrollingTests: XCTestCase {
         }
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
         XCTAssertFalse(chart.suspendHover)
-        XCTAssertFalse(controller.donutChartView.suspendHover)
     }
 }

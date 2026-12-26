@@ -118,13 +118,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     let homeDatabaseCoordinator = HomeDatabaseCoordinator()
     private(set) lazy var breakdownSection = makeBreakdownSection()
     var breakdownSplitView: BreakdownSplitView?
-    var genreContentView: GenreBreakdownContentView?
-    let donutChartView = MetalDonutChartView()
     var homeSongsArchive: SongsArchive?
     var homeSongScopeIndex: [HomeSongScope: HomeSongScopeStats] = [:]
     var homeStatsArchive: StatisticsArchive?
     var calendarNeedsRefresh = false
-    var utilityBarHeightConstraint: NSLayoutConstraint?
     var homeOnlyViews: [NSView] = []
     weak var mainStackRef: NSStackView?
     var mainStackTopConstraint: NSLayoutConstraint?
@@ -132,33 +129,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     var unifiedTopBar: UnifiedTopBarView?
 
-    // Compact top utility strip controls
-    let utilityBar = LayerSurfaceView()
-    let spanLabel = NSTextField(labelWithString: "")
-    let subtitleTail = NSTextField(labelWithString: "")
-    let filterChip = FilterChipButton()
-    let resetButton = AccentButton(title: "Reset")
     private let latestYear: ListeningPeriod?
     var homeYear: ListeningPeriod?
     private var showingHomeYear = false
-    let dateMenu = NSPopUpButton(frame: .zero, pullsDown: true)
-    let rangeControl = UtilityRangeControl(
-        labels: ["7D", "30D", "90D", "All", "Custom"],
-        accessibilityLabels: ["Last 7 days", "Last 30 days", "Last 90 days", "All time", "Custom range"],
-        segmentWidths: [34, 34, 34, 34, 50],
-        height: UtilityRangeControl.controlHeight
-    )
-    let rangeControlGroup = LiquidGlassSurfaceView(configuration: .init(
-        style: .regular,
-        cornerRadius: 10,
-        tintColor: Theme.controlGlassTint,
-        interactive: true,
-        fallbackMaterial: .headerView,
-        fallbackColor: Theme.controlSurface,
-        fallbackBorderColor: Theme.border,
-        fallbackBorderWidth: 0.75,
-        groupingSpacing: 8
-    ))
 
     // Physical scrollable Metal Calendar journal.
     let calendarJournalView = CalendarJournalView()
@@ -200,6 +173,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var selectedDayISO: String?
     private(set) var dayDetailArchive: DayDetailArchive?
     var usesSynchronousDayArchive = false
+    var usesSynchronousHomeDatabase = false
 
     // All-history music detail flow. One shared overlay host sits above every
     // section so artist, album and song pages keep the source view untouched.
@@ -548,10 +522,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
-        if store.snapshot.selectedArtist != nil {
-            let compactBar = utilityBar.bounds.width > 0 && utilityBar.bounds.width < 660
-            filterChip.isHidden = compactBar && !navigation.artist.isHidden
-        }
         updateHomeResponsiveSpacing()
         updateMusicInspectorLayout()
         persistFrameIfThrottled()
@@ -574,16 +544,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         if musicDetailHost.layer != nil {
             musicDetailHost.setLayerBackground(Theme.canvas)
         }
-        if utilityBar.layer != nil {
-            utilityBar.setLayerBackground(Theme.canvas)
-        }
         if genreNoteBox.layer != nil {
             genreNoteBox.setLayerBackground(Theme.surfaceSubtle.withAlphaComponent(0.75))
         }
-        rangeControl.refreshAppearance()
         navigation.refreshAppearance()
         unifiedTopBar?.refreshAppearance()
-        donutChartView.refreshAppearance()
         calendarJournalView.refreshAppearance()
         songsView?.refreshAppearance()
         artistsView?.refreshAppearance()
@@ -605,27 +570,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - Actions
-
-    @objc func rangeSegmentChanged(_ sender: NSSegmentedControl) {
-        let index = sender.selectedSegment
-        if index == TimeRange.allCases.count {
-            presentCustomRangeEditor()
-            return
-        }
-        guard index >= 0, index < TimeRange.allCases.count else {
-            syncRangeControl(store.snapshot)
-            return
-        }
-        setRange(TimeRange.allCases[index])
-    }
-
-    @objc func resetAction(_ sender: Any?) {
-        resetView()
-    }
-
-    @objc func clearArtistAction(_ sender: Any?) {
-        clearArtistFilter()
-    }
 
     /// Clears any selected chart day / Day Inspector drilldown. Called whenever
     /// the active time range changes so stale day selection never survives.
@@ -693,7 +637,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             saveSessionState()
         } else {
             captureOverviewContextIfNeeded()
-            syncRangeControl(store.snapshot)
         }
     }
 
@@ -731,7 +674,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         popover.delegate = self
         customRangeController = editor
         customRangePopover = popover
-        let anchor: NSView = unifiedTopBar?.dateButton ?? (dateMenu.isHidden ? rangeControl : dateMenu)
+        guard let anchor = unifiedTopBar?.dateButton ?? window?.contentView else { return }
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
     }
 
@@ -741,25 +684,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         customRangeController = nil
         popover?.delegate = nil
         popover?.close()
-        if syncSelection {
-            syncRangeControl(store.snapshot)
-        }
-    }
-
-    func syncRangeControl(_ s: DashboardSnapshot) {
-        if let idx = TimeRange.allCases.firstIndex(of: s.range) {
-            rangeControl.selectedSegment = idx
-            rangeControl.setDisplayLabel(nil, forSegment: TimeRange.allCases.count)
-            rangeControl.setAccessibilityLabel("Custom range", forSegment: TimeRange.allCases.count)
-        } else if s.range == .custom {
-            let days = s.customDayCount ?? store.customDayCount ?? 30
-            rangeControl.selectedSegment = TimeRange.allCases.count
-            rangeControl.setDisplayLabel("\(days)D", forSegment: TimeRange.allCases.count)
-            rangeControl.setAccessibilityLabel(
-                "Custom range, \(days) day\(days == 1 ? "" : "s")",
-                forSegment: TimeRange.allCases.count
-            )
-        }
     }
 
     func toggleArtist(index: Int) {
@@ -1226,6 +1150,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         statisticsPreloadTask = nil
         usesSynchronousDayArchive = true
         usesSynchronousStatisticsCapture = true
+        usesSynchronousHomeDatabase = true
+        homeDatabaseCoordinator.cancel()
+        homeLibraryInsights = LibraryInsights.load(beside: store.sourcePath)
+        hasLoadedHomeLibrary = true
         sectionLoader.resetPreloadedData()
         // Rebuild lazily loaded views so they pick up synchronous archives.
         if let songs = songsView {
@@ -1237,6 +1165,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             songsView = nil
         }
         dayDetailArchive = DayDetailArchive.load(beside: store.sourcePath)
+        if currentSection == .overview {
+            render(store.snapshot)
+        }
     }
 
     /// Loads sibling `days.json` synchronously on demand (used by headless verification captures).
@@ -1443,7 +1374,6 @@ extension DashboardWindowController: NSPopoverDelegate {
               popover === customRangePopover else { return }
         customRangePopover = nil
         customRangeController = nil
-        syncRangeControl(store.snapshot)
     }
 }
 

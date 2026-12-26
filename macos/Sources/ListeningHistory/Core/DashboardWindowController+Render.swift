@@ -5,34 +5,11 @@ extension DashboardWindowController {
 
     func updateResetControlState() {
         updateHistoryButtons()
-        let available = isResetAvailable
-        if resetButton.isHidden != !available { resetButton.isHidden = !available }
-        if resetButton.isEnabled != available { resetButton.isEnabled = available }
-        if resetButton.activeStyle != available { resetButton.activeStyle = available }
-        let defaultLabel = homeYear?.title ?? "All Time"
-        resetButton.toolTip = available
-            ? "Reset to \(defaultLabel) and all artists (⌘0)"
-            : "Already at \(defaultLabel) and all artists"
-        resetButton.setAccessibilityHelp(available
-            ? "Reset the time range, artist filter, and selected day to \(defaultLabel)."
-            : "Nothing to reset. Already showing \(defaultLabel), all artists, with no day selected.")
-        resetButton.setAccessibilityValue(available ? "Available" : "Unavailable")
-        resetMenuItem?.isEnabled = available
+        resetMenuItem?.isEnabled = isResetAvailable
     }
 
     func render(_ s: DashboardSnapshot) {
         navigation.update(s)
-        let calendarScope = store.period?.kind == .year || (store.period == nil && s.range == .allTime)
-        dateMenu.isHidden = currentSection != .overview || homeYear == nil
-        if !dateMenu.isHidden {
-            let title = calendarScope ? (store.period?.title ?? "All Time") : (store.period?.title ?? "Years")
-            dateMenu.item(at: 0)?.title = title
-            dateMenu.setAccessibilityValue(title)
-            for item in dateMenu.itemArray.dropFirst() where !item.isSeparatorItem {
-                item.state = item.tag == (store.period?.startYear ?? s.range.rawValue) ? .on : .off
-            }
-        }
-        rangeControl.isHidden = store.period != nil || (calendarScope && !dateMenu.isHidden)
 
         let activePeriodForTitle = effectiveHomePeriod(for: s)
         let topDateTitle: String
@@ -45,45 +22,7 @@ extension DashboardWindowController {
         }
         unifiedTopBar?.updateDate(title: topDateTitle, activeTag: activePeriodForTitle?.startYear ?? s.range.rawValue)
 
-        // Utility strip context
-        let spanText: String
-        let subtitleText: String
-        if let period = store.period {
-            switch period.kind {
-            case .year:
-                spanText = period.span
-            case .month:
-                spanText = "\(period.title) · \(period.span)"
-            case .era:
-                spanText = "\(period.title) · \(period.span)"
-            }
-            subtitleText = period.note
-        } else {
-            spanText = s.dateSpanLabel
-            subtitleText = s.selectedArtist == nil ? "Play Activity" : ""
-        }
-        if spanLabel.stringValue != spanText {
-            spanLabel.stringValue = spanText
-            spanLabel.toolTip = spanText
-        }
-        if subtitleTail.stringValue != subtitleText {
-            subtitleTail.stringValue = subtitleText
-            subtitleTail.toolTip = subtitleText
-        }
-
-        if let artist = s.selectedArtist {
-            subtitleTail.isHidden = true
-            filterChip.setArtist(artist)
-            let compactBar = utilityBar.bounds.width > 0 && utilityBar.bounds.width < 660
-            filterChip.isHidden = compactBar && !navigation.artist.isHidden
-        } else {
-            subtitleTail.isHidden = subtitleTail.stringValue.isEmpty || currentSection == .overview
-            filterChip.isHidden = true
-        }
-
-        syncRangeControl(s)
         updateResetControlState()
-        rangeControlGroup.isHidden = dateMenu.isHidden && rangeControl.isHidden && resetButton.isHidden
 
         let isHome = currentSection == .overview
         if isHome {
@@ -101,11 +40,16 @@ extension DashboardWindowController {
         let context = isHome ? HomeDatabaseRequest.make(
             store: store, snapshot: s, effectivePeriod: effectivePeriod, sourcePath: store.sourcePath
         ) : nil
-        let databaseState = homeDatabaseCoordinator.resolve(context) { [weak self] state in
-            guard let self, let context, self.currentSection == .overview,
-                  self.homeDatabaseCoordinator.request == context,
-                  context.matches(self.store.snapshot, sourcePath: self.store.sourcePath) else { return }
-            self.applyHomeDatabaseState(state, snapshot: self.store.snapshot, scope: scope)
+        let databaseState: HomeDatabaseState?
+        if usesSynchronousHomeDatabase {
+            databaseState = homeDatabaseCoordinator.resolveSynchronously(context)
+        } else {
+            databaseState = homeDatabaseCoordinator.resolve(context) { [weak self] state in
+                guard let self, let context, self.currentSection == .overview,
+                      self.homeDatabaseCoordinator.request == context,
+                      context.matches(self.store.snapshot, sourcePath: self.store.sourcePath) else { return }
+                self.applyHomeDatabaseState(state, snapshot: self.store.snapshot, scope: scope)
+            }
         }
         applyHomeOrCalendarChrome()
         updateHomeResponsiveSpacing()
@@ -152,13 +96,9 @@ extension DashboardWindowController {
         }
         let subtitle = partial ? genreSubtitle + " · Partial coverage" : genreSubtitle
         if genreSubtitleLabel.stringValue != subtitle { genreSubtitleLabel.stringValue = subtitle }
-        donutChartView.update(genres: displayedGenres, totalMilliseconds: total)
 
         while genreRowViews.count < displayedGenres.count {
             let row = GenreRowView()
-            row.onHoverChanged = { [weak self] key in
-                self?.donutChartView.setHoveredGenre(key, notify: false)
-            }
             row.onSelectGenre = { [weak self, weak row] genre in
                 guard let self, let row, !genre.isOther, !genre.isUnknown else { return }
                 self.presentGenreArtistsPopover(for: genre, from: row)
@@ -166,13 +106,12 @@ extension DashboardWindowController {
             genreRowsStack.addArrangedSubview(row)
             genreRowViews.append(row)
         }
-        let hoveredKey = donutChartView.hoveredGenreKey
         for (i, row) in genreRowViews.enumerated() {
             if i < displayedGenres.count {
                 let genre = displayedGenres[i]
                 row.isHidden = false
                 row.configure(genre: genre)
-                row.setHighlighted(hoveredKey != nil && row.genreKey == hoveredKey)
+                row.setHighlighted(false)
             } else {
                 row.isHidden = true
             }
@@ -236,12 +175,7 @@ extension DashboardWindowController {
 
     func applyHomeOrCalendarChrome() {
         let isHome = currentSection == .overview
-        utilityBar.isHidden = true
-        utilityBarHeightConstraint?.constant = 0
         for view in homeOnlyViews { view.isHidden = !isHome }
-        breakdownSplitView?.genresOnly = true
-        genreContentView?.hidesDonut = true
-        genreContentView?.prefersWideLayout = false
         homePlaylistsView.update(insights: homeLibraryInsights, covers: covers, resolved: hasLoadedHomeLibrary)
         homeRankings.isHidden = !isHome
         breakdownSection.isHidden = !isHome

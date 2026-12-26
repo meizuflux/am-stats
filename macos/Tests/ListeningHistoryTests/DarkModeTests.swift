@@ -291,12 +291,9 @@ final class DarkModeTests: XCTestCase {
 
         let darkCanvas = rgb(Theme.canvas, appearance: darkAqua)
         let journalClear = controller.calendarJournalView.metalView.mtkView.clearColor
-        let donutClear = controller.donutChartView.mtkView.clearColor
         assertNear(CGFloat(journalClear.red), darkCanvas.r, accuracy: 0.01)
         assertNear(CGFloat(journalClear.green), darkCanvas.g, accuracy: 0.01)
         assertNear(CGFloat(journalClear.blue), darkCanvas.b, accuracy: 0.01)
-        assertNear(CGFloat(donutClear.red), darkCanvas.r, accuracy: 0.01)
-        assertNear(CGFloat(donutClear.blue), darkCanvas.b, accuracy: 0.01)
 
         let insight = AppSurfaceView(frame: NSRect(x: 0, y: 0, width: 200, height: 120))
         insight.fillColor = Theme.surface

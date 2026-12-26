@@ -272,49 +272,30 @@ final class DayDetailTests: XCTestCase {
             dailyAverage: controller.store.snapshot.chartAverageMinutes,
             yAxisUpperBound: controller.store.snapshot.yAxisUpperBound
         )
-        let donut = MetalDonutChartView(frame: NSRect(x: 0, y: 240, width: 220, height: 220))
-        donut.update(
-            genres: controller.store.snapshot.genreBreakdown,
-            totalMilliseconds: controller.store.snapshot.totalMilliseconds
-        )
         window.contentView?.addSubview(bar)
-        window.contentView?.addSubview(donut)
         window.contentView?.layoutSubtreeIfNeeded()
         bar.redrawNow()
-        donut.redrawNow()
         let barDrawsBefore = bar.drawCount
-        let donutDrawsBefore = donut.drawCount
 
-        // Force one busy frame on each chart, trigger a synchronous draw, then allow retry.
+        // Force one busy frame, trigger a synchronous draw, then allow retry.
         var barBusyOnce = true
         bar.forceBusyFrameForTesting = {
             if barBusyOnce { barBusyOnce = false; return true }
             return false
         }
-        var donutBusyOnce = true
-        donut.forceBusyFrameForTesting = {
-            if donutBusyOnce { donutBusyOnce = false; return true }
-            return false
-        }
 
         bar.mtkView.draw()
-        donut.mtkView.draw()
         XCTAssertEqual(bar.skippedBusyFrameCount, 1)
-        XCTAssertEqual(donut.skippedBusyFrameCount, 1)
         XCTAssertTrue(bar.hasPendingBusyRetry)
-        XCTAssertTrue(donut.hasPendingBusyRetry)
         XCTAssertEqual(bar.drawCount, barDrawsBefore)
-        XCTAssertEqual(donut.drawCount, donutDrawsBefore)
 
         // Pump main loop until retry fires and lands the final redraw.
         let deadline = Date(timeIntervalSinceNow: 1.5)
-        while (bar.hasPendingBusyRetry || donut.hasPendingBusyRetry || bar.drawCount == barDrawsBefore || donut.drawCount == donutDrawsBefore) && Date() < deadline {
+        while (bar.hasPendingBusyRetry || bar.drawCount == barDrawsBefore) && Date() < deadline {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
         }
         XCTAssertFalse(bar.hasPendingBusyRetry)
-        XCTAssertFalse(donut.hasPendingBusyRetry)
         XCTAssertGreaterThan(bar.drawCount, barDrawsBefore)
-        XCTAssertGreaterThan(donut.drawCount, donutDrawsBefore)
     }
 
     // MARK: - Lazy async DayDetailCache inspector wiring
