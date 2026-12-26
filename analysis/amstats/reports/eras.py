@@ -2470,12 +2470,29 @@ def _stdout_with_current_paths(
     return "".join(lines)
 
 
+def _stage_eras(database: Path | None, encoded: bytes) -> None:
+    if database is None:
+        return
+    from amstats.storage.duckdb_eras import write_eras
+    from amstats.storage.staged_reports import insert_report
+
+    try:
+        # Use the same serialized contract for fresh and cached reports.
+        report = json.loads(encoded)
+        if report["schema_version"] != SCHEMA_VERSION:
+            raise ValueError("Unsupported eras schema")
+        insert_report(database, report, write_eras)
+    except Exception:
+        raise ErasError("Could not store eras in the staged snapshot") from None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Detect sustained weekly artist-composition eras (private aggregate outputs)."
     )
     parser.add_argument("--input", default=DEFAULT_INPUT)
     parser.add_argument("--output-prefix", default=DEFAULT_OUTPUT_PREFIX)
+    parser.add_argument("--staged-database", type=Path, help="Unpublished listening.duckdb to enrich")
     parser.add_argument("--seed", type=int, default=EraConfig.seed)
     parser.add_argument("--skip-sensitivity", action="store_true")
     parser.add_argument(
@@ -2524,6 +2541,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "eras", 1, key, ["json", "md", "stdout"]
             )
             if cached is not None:
+                _stage_eras(args.staged_database, cached["json"])
                 export_cache.write_atomic_bytes(json_path, cached["json"])
                 export_cache.write_atomic_bytes(md_path, cached["md"])
                 sys.stdout.write(
@@ -2546,6 +2564,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         md_text = render_markdown(report)
         json_bytes = json_text.encode("utf-8")
         md_bytes = md_text.encode("utf-8")
+        _stage_eras(args.staged_database, json_bytes)
         _write_outputs_atomic([(json_path, json_text), (md_path, md_text)])
         val = report["validation"]
         prim = report["primary"]

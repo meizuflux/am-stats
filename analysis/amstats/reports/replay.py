@@ -781,7 +781,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--input", default=str(DEFAULT_INPUT), help="Export root or activity folder")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="Output replay.json path")
+    parser.add_argument("--staged-database", type=Path, help="Unpublished listening.duckdb to enrich")
     return parser
+
+
+def _stage_replay(database: Path | None, archive: dict[str, Any]) -> None:
+    if database is None:
+        return
+    from amstats.storage.duckdb_replay import write_replay
+    from amstats.storage.staged_reports import insert_report
+
+    try:
+        if archive.get("schemaVersion") != SCHEMA_VERSION:
+            raise ValueError("Unsupported Replay schema")
+        insert_report(database, archive, write_replay)
+    except Exception:
+        raise ReplayError("Could not store Replay in the staged snapshot") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -809,6 +824,8 @@ def main(argv: list[str] | None = None) -> int:
                 "replay", 1, key, ["json", "stdout"]
             )
             if cached is not None:
+                if args.staged_database is not None:
+                    _stage_replay(args.staged_database, json.loads(cached["json"]))
                 export_cache.write_atomic_bytes(destination, cached["json"])
                 sys.stdout.write(
                     _stdout_with_current_output(
@@ -819,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
         except export_cache.CacheError:
             key = None
         archive = build_archive(args.input)
+        _stage_replay(args.staged_database, archive)
         destination = write_json_atomic(args.output, archive)
         stdout_text = format_summary(archive, destination) + "\n"
         sys.stdout.write(stdout_text)

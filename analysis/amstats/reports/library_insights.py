@@ -1033,6 +1033,40 @@ def _cache_input_path(export_dir: Path, name: str) -> Path:
     return path
 
 
+def _stage_library(database: Path | None, payload: dict[str, Any]) -> None:
+    if database is None:
+        return
+    from amstats.storage.duckdb_library import write_library
+    from amstats.storage.staged_reports import insert_report
+
+    def write(connection, report):
+        if report["schemaVersion"] != SCHEMA_VERSION:
+            raise ValueError("Unsupported Library schema")
+        write_library(connection, report)
+        # Empty rankings and absent playback coverage have different meanings.
+        connection.execute(
+            "INSERT OR REPLACE INTO metadata VALUES ('library_playback_available', ?)",
+            ["1" if report["playlists"].get("topByPlayTime") is not None else "0"],
+        )
+        # An empty counts map produces no genre facts but still represents a month.
+        connection.execute(
+            "CREATE OR REPLACE TABLE library_stream_months "
+            "(position INTEGER PRIMARY KEY, month VARCHAR NOT NULL)"
+        )
+        growth = (report.get("extended") or {}).get("growth") or {}
+        months = (growth.get("genreStreamgraph") or {}).get("months") or []
+        if months:
+            connection.executemany(
+                "INSERT INTO library_stream_months VALUES (?, ?)",
+                [(i, point["month"]) for i, point in enumerate(months)],
+            )
+
+    try:
+        insert_report(database, payload, write)
+    except Exception:
+        raise InsightsError("Could not store library insights in staged snapshot") from None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -1042,6 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--input", default=DEFAULT_INPUT, help="Export root or activity folder")
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help="Private output JSON path")
+    parser.add_argument("--staged-database", type=Path, help="Unpublished listening.duckdb to enrich")
     parser.add_argument(
         "--top-artists",
         type=int,
@@ -1094,6 +1129,7 @@ def main(argv: list[str] | None = None) -> int:
                 cached_payload = json.loads(cached["json"].decode("utf-8"))
                 summary_text = format_summary(cached_payload, args.output)
                 export_cache.write_atomic_bytes(destination, cached["json"])
+                _stage_library(args.staged_database, cached_payload)
                 print(summary_text)
                 return 0
         except (
@@ -1114,6 +1150,7 @@ def main(argv: list[str] | None = None) -> int:
                 key,
                 {"json": Path(destination).read_bytes()},
             )
+        _stage_library(args.staged_database, payload)
     except InsightsError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

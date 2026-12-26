@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -41,10 +42,25 @@ _DISABLED_VALUES = frozenset({"0", "off", "false", "no", "none", "disable", "dis
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,60}$")
+_STREAM_CHUNK_BYTES = 1024 * 1024
+_CACHE_EXCEPTIONS = (
+    OSError, ValueError, TypeError, KeyError, EOFError,
+    gzip.BadGzipFile, zlib.error, UnicodeDecodeError,
+)
 
 
 class CacheError(Exception):
     """Internal cache validation/IO failure; callers recompute instead."""
+
+
+_CACHE_FAILURES = (CacheError, *_CACHE_EXCEPTIONS)
+
+
+def _remove_file(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def cache_enabled() -> bool:
@@ -190,6 +206,121 @@ def _atomic_write(path: Path, data: bytes, *, mode: int = 0o600) -> None:
             pass
 
 
+def _fsync_directory(directory: Path) -> None:
+    try:
+        descriptor = os.open(str(directory), os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError:
+        pass
+
+
+def _store_streamed_entry(source: Path, destination: Path) -> dict[str, Any]:
+    """Compress one file into a private temp, then atomically publish it."""
+    if destination.is_symlink():
+        raise CacheError("Refusing to replace a symlink cache path")
+    descriptor, temp_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.", suffix=".tmp", dir=str(destination.parent)
+    )
+    temporary = Path(temp_name)
+    handle = None
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        os.fchmod(descriptor, 0o600)
+        handle = os.fdopen(descriptor, "wb")
+        descriptor = -1
+        with handle:
+            with gzip.GzipFile(
+                filename="",
+                mode="wb",
+                fileobj=handle,
+                compresslevel=4,
+                mtime=0,
+            ) as compressed:
+                with open(source, "rb") as raw:
+                    while chunk := raw.read(_STREAM_CHUNK_BYTES):
+                        digest.update(chunk)
+                        size += len(chunk)
+                        compressed.write(chunk)
+            handle.flush()
+            os.fsync(handle.fileno())
+        handle = None
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, destination)
+        try:
+            os.chmod(destination, 0o600)
+        except OSError:
+            pass
+        _fsync_directory(destination.parent)
+    except BaseException:
+        if handle is not None:
+            handle.close()
+        if descriptor != -1:
+            os.close(descriptor)
+        _remove_file(temporary)
+        raise
+    return {"size": size, "sha256": digest.hexdigest()}
+
+
+def _stage_streamed_cache_file(
+    data_path: Path,
+    destination: Path,
+    expected_size: int,
+    expected_sha256: str,
+) -> Path:
+    """Bounded-memory gzip decompress into a private temp next to destination."""
+    if data_path.is_symlink() or not data_path.is_file():
+        raise CacheError("Cached stream is missing")
+    if destination.is_symlink():
+        raise CacheError("Refusing to replace a symlink output path")
+    private_io.ensure_private_parent(destination)
+    descriptor, temp_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.",
+        suffix=".tmp",
+        dir=str(destination.parent),
+    )
+    temporary = Path(temp_name)
+    handle = None
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        os.fchmod(descriptor, 0o600)
+        handle = os.fdopen(descriptor, "wb")
+        descriptor = -1
+        with handle:
+            with open(data_path, "rb") as raw:
+                with gzip.GzipFile(fileobj=raw, mode="rb") as reader:
+                    while True:
+                        limit = min(
+                            _STREAM_CHUNK_BYTES, expected_size - size + 1
+                        )
+                        chunk = reader.read(limit)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > expected_size:
+                            raise CacheError("Cached file exceeds expected size")
+                        digest.update(chunk)
+                        handle.write(chunk)
+            handle.flush()
+            os.fsync(handle.fileno())
+        handle = None
+        if size != expected_size or digest.hexdigest() != expected_sha256:
+            raise CacheError("Cached file digest mismatch")
+        os.chmod(temporary, 0o600)
+        return temporary
+    except BaseException:
+        if handle is not None:
+            handle.close()
+        if descriptor != -1:
+            os.close(descriptor)
+        _remove_file(temporary)
+        raise
+
+
 def write_atomic_bytes(path: str | os.PathLike[str], data: bytes) -> Path:
     """Write report bytes atomically, creating new private parent dirs (0700)."""
     destination = Path(path)
@@ -254,18 +385,111 @@ def load_cached(
                 return None
             outputs[name] = data
         return outputs
-    except (
-        CacheError,
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        EOFError,
-        gzip.BadGzipFile,
-        zlib.error,
-        UnicodeDecodeError,
-    ):
+    except _CACHE_FAILURES:
         return None
+
+
+def restore_cached_files(
+    component: str,
+    version: int,
+    key: str,
+    names: Sequence[str],
+    destinations: Mapping[str, str | os.PathLike[str]],
+    *,
+    root: str | os.PathLike[str] | None = None,
+) -> dict[str, bytes] | None:
+    """Restore cached outputs, streaming selected names to file destinations.
+
+    Names present in ``destinations`` are decompressed in bounded chunks into
+    private same-directory temp files, verified against the manifest size and
+    SHA-256, and published atomically only after every requested output passes
+    validation. Names not in ``destinations`` are returned as bytes. Returns
+    None on any miss, corruption, or IO failure, leaving destinations intact
+    and removing any staged temporary files.
+    """
+    if not cache_enabled() or refresh_requested():
+        return None
+    cache_root = resolve_cache_root(root)
+    if cache_root is None:
+        return None
+    staged: list[tuple[Path, Path]] = []
+    try:
+        if cache_root.is_symlink():
+            return None
+        entry = _entry_dir(cache_root, component, key)
+        if entry.is_symlink() or not entry.is_dir():
+            return None
+        manifest_path = entry / "manifest.json"
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            return None
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            return None
+        if manifest.get("schemaVersion") != CACHE_SCHEMA_VERSION:
+            return None
+        if manifest.get("component") != component:
+            return None
+        if manifest.get("version") != int(version):
+            return None
+        if manifest.get("key") != key:
+            return None
+        files = manifest.get("files")
+        if not isinstance(files, dict):
+            return None
+        requested = list(names)
+        if set(files) != set(requested):
+            return None
+        if not set(destinations).issubset(set(requested)):
+            return None
+        outputs: dict[str, bytes] = {}
+        for name in requested:
+            _validate_name(name)
+            metadata = files.get(name)
+            if not isinstance(metadata, dict):
+                return None
+            size = metadata.get("size")
+            expected_digest = metadata.get("sha256")
+            if (
+                not isinstance(size, int)
+                or isinstance(size, bool)
+                or size < 0
+                or not isinstance(expected_digest, str)
+            ):
+                return None
+            data_path = entry / (name + ".gz")
+            if data_path.is_symlink() or not data_path.is_file():
+                return None
+            if name in destinations:
+                destination = Path(destinations[name])
+                temporary = _stage_streamed_cache_file(data_path, destination, size, expected_digest)
+                staged.append((temporary, destination))
+            else:
+                compressed = data_path.read_bytes()
+                data = gzip.decompress(compressed)
+                if (
+                    len(data) != size
+                    or hashlib.sha256(data).hexdigest() != expected_digest
+                ):
+                    return None
+                outputs[name] = data
+        for temporary, destination in staged:
+            if destination.is_symlink():
+                raise CacheError("Refusing to replace a symlink output path")
+            os.replace(temporary, destination)
+            try:
+                os.chmod(destination, 0o600)
+            except OSError:
+                pass
+        published = staged
+        staged = []
+        for directory in {destination.parent for _, destination in published}:
+            _fsync_directory(directory)
+        return outputs
+    except _CACHE_FAILURES:
+        return None
+    finally:
+        for temporary, _destination in staged:
+            _remove_file(temporary)
 
 
 def store_cached(
@@ -274,15 +498,23 @@ def store_cached(
     key: str,
     outputs: Mapping[str, bytes],
     *,
+    source_paths: Mapping[str, str | os.PathLike[str]] | None = None,
     root: str | os.PathLike[str] | None = None,
 ) -> bool:
-    """Best-effort atomic cache write; never raises to callers."""
+    """Best-effort atomic cache write; never raises to callers.
+
+    ``source_paths`` optionally names outputs whose bytes should be streamed
+    from a private file into gzip storage instead of being held in memory.
+    """
     if not cache_enabled():
         return False
     cache_root = resolve_cache_root(root)
     if cache_root is None:
         return False
     try:
+        streamed = dict(source_paths or {})
+        if set(streamed) & set(outputs):
+            raise CacheError("Duplicate cache output name")
         if cache_root.is_symlink():
             return False
         entry = _entry_dir(cache_root, component, key)
@@ -296,8 +528,14 @@ def store_cached(
         except OSError:
             pass
         manifest_files: dict[str, dict[str, Any]] = {}
-        for name in sorted(outputs):
+        names = sorted(set(outputs) | set(streamed))
+        for name in names:
             _validate_name(name)
+            if name in streamed:
+                manifest_files[name] = _store_streamed_entry(
+                    Path(streamed[name]), entry / (name + ".gz")
+                )
+                continue
             data = bytes(outputs[name])
             compressed = gzip.compress(data, compresslevel=4, mtime=0)
             _atomic_write(
@@ -329,5 +567,5 @@ def store_cached(
         except OSError:
             pass
         return True
-    except (CacheError, OSError, ValueError, TypeError):
+    except _CACHE_FAILURES:
         return False

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import sys
 from collections import defaultdict
@@ -219,10 +220,26 @@ def build_songs(input_path: str | os.PathLike[str]) -> tuple[dict[str, Any], dic
 def export_songs(
     input_path: str | os.PathLike[str],
     output_path: str | os.PathLike[str] = DEFAULT_OUTPUT,
+    *,
+    staged_database: Path | None = None,
 ) -> tuple[Path, dict[str, int]]:
     payload, stats = build_songs(input_path)
+    if staged_database is not None:
+        _stage_songs(staged_database, payload)
     destination = statistics_export.write_json_atomic(output_path, payload)
     return destination, stats
+
+
+def _stage_songs(database: Path, payload: dict[str, Any]) -> None:
+    from amstats.storage.duckdb_songs import write_songs
+    from amstats.storage.staged_reports import insert_report
+
+    try:
+        if payload["schemaVersion"] != SCHEMA_VERSION:
+            raise ValueError("Unsupported Songs schema")
+        insert_report(database, payload, write_songs)
+    except Exception:
+        raise SongExplorerError("Could not store songs in the staged snapshot") from None
 
 
 def format_summary(stats: dict[str, int]) -> str:
@@ -250,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--input", default=DEFAULT_INPUT, help="Export root or Daily Tracks CSV")
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help="Private JSON output path")
+    parser.add_argument("--staged-database", type=Path, help="Unpublished listening.duckdb to enrich")
     args = parser.parse_args(argv)
     try:
         from amstats.storage import export_cache
@@ -273,12 +291,14 @@ def main(argv: list[str] | None = None) -> int:
                 "song_explorer", 1, key, ["json", "stdout"]
             )
             if cached is not None:
+                if args.staged_database is not None:
+                    _stage_songs(args.staged_database, json.loads(cached["json"]))
                 export_cache.write_atomic_bytes(destination, cached["json"])
                 sys.stdout.write(cached["stdout"].decode("utf-8"))
                 return 0
         except export_cache.CacheError:
             key = None
-        _, stats = export_songs(args.input, args.output)
+        _, stats = export_songs(args.input, args.output, staged_database=args.staged_database)
         stdout_text = format_summary(stats) + "\n"
         sys.stdout.write(stdout_text)
         if key is not None:

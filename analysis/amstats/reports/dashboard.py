@@ -1561,8 +1561,17 @@ def main(argv: list[str] | None = None) -> int:
                 options=vars(args),
                 modules=modules,
             )
-            cached = export_cache.load_cached(
-                "dashboard", cache_version, key, cache_names
+            file_destinations = (
+                {"duckdb": duckdb_destination}
+                if duckdb_destination is not None
+                else {}
+            )
+            cached = export_cache.restore_cached_files(
+                "dashboard",
+                cache_version,
+                key,
+                cache_names,
+                file_destinations,
             )
             if cached is not None:
                 export_cache.write_atomic_bytes(destination, cached["dashboard"])
@@ -1572,10 +1581,6 @@ def main(argv: list[str] | None = None) -> int:
                 if days_destination is not None:
                     export_cache.write_atomic_bytes(
                         days_destination, cached["days"]
-                    )
-                if duckdb_destination is not None and cached["duckdb"]:
-                    export_cache.write_atomic_bytes(
-                        duckdb_destination, cached["duckdb"]
                     )
                 sys.stdout.write(cached["stdout"].decode("utf-8"))
                 return 0
@@ -1650,15 +1655,19 @@ def main(argv: list[str] | None = None) -> int:
                     if days_destination is not None
                     else b""
                 ),
-                "duckdb": (
-                    Path(duckdb_destination).read_bytes()
-                    if duckdb_destination is not None
-                    else b""
-                ),
                 "stdout": stdout_text.encode("utf-8"),
             }
+            source_paths: dict[str, str | os.PathLike[str]] = {}
+            if duckdb_destination is not None:
+                source_paths["duckdb"] = duckdb_destination
+            else:
+                cached_payload["duckdb"] = b""
             export_cache.store_cached(
-                "dashboard", cache_version, key, cached_payload
+                "dashboard",
+                cache_version,
+                key,
+                cached_payload,
+                source_paths=source_paths,
             )
         return 0
     except DashboardError as exc:
