@@ -270,6 +270,31 @@ enum ListeningDatabase {
         fileprivate let metadata: [String: String]
         let coverage: ListeningDatabaseCoverage
 
+        func playlists(query: ListeningQuery) throws -> [HomePlaylist]? {
+            guard metadata["activity_playlist_version"] == "1" else { return nil }
+            try ListeningDatabase.validateRange(query)
+            let scope = ListeningDatabase.filter(for: query)
+            let result = try ListeningDatabase.statement(connection, """
+                SELECT COALESCE(first(playlist_title ORDER BY local_date DESC, local_hour DESC,
+                                      playlist_title) FILTER (WHERE playlist_title IS NOT NULL),
+                                'Untitled playlist'),
+                       CAST(SUM(duration_ms) AS BIGINT) AS total
+                FROM activity_duration
+                WHERE \(scope.sql) AND NULLIF(trim(playlist_id), '') IS NOT NULL
+                GROUP BY playlist_id
+                HAVING MIN(duration_ms) > 0
+                ORDER BY total DESC, playlist_id LIMIT 6
+                """, scope.binds)
+            let titles = result[0].cast(to: String.self)
+            let totals = result[1].cast(to: Int64.self)
+            return try (0..<result.rowCount).map { index in
+                guard let title = titles[index], let ms = totals[index] else {
+                    throw ListeningDatabaseError.invalidDatabase
+                }
+                return HomePlaylist(title: title, listenedMs: ms)
+            }
+        }
+
         /// Keep the whole window for the denominator of each filtered genre.
         func dashboardRows(startDate: String, endDate: String) throws -> [DashboardRow]? {
             let range = ListeningQuery(startDate: startDate, endDate: endDate)

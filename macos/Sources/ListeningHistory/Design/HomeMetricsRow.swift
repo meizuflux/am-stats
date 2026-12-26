@@ -118,8 +118,7 @@ final class HomeMetricButton: NSControl {
     private let valueLabel = NSTextField(labelWithString: "—")
     private let footnoteLabel = NSTextField(labelWithString: "")
     private let comparisonLabel = NSTextField(labelWithString: "")
-    private let valueRow = NSStackView()
-    private let contentStack = NSStackView()
+    private let contentStack = NSView()
     private let glassBacking: LiquidGlassSurfaceView
     private var isHovered = false
     private var isKeyboardFocused = false
@@ -178,26 +177,23 @@ final class HomeMetricButton: NSControl {
         footnoteLabel.maximumNumberOfLines = 1
         footnoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        valueRow.orientation = .horizontal
-        valueRow.alignment = .firstBaseline
-        valueRow.spacing = 7
-        valueRow.addArrangedSubview(valueLabel)
-        valueRow.addArrangedSubview(comparisonLabel)
-
-        contentStack.orientation = .vertical
-        contentStack.alignment = .leading
-        contentStack.spacing = style.labelSpacing
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.addArrangedSubview(titleLabel)
-        contentStack.addArrangedSubview(valueRow)
-        contentStack.addArrangedSubview(footnoteLabel)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = true
+        valueLabel.translatesAutoresizingMaskIntoConstraints = true
+        comparisonLabel.translatesAutoresizingMaskIntoConstraints = true
+        footnoteLabel.translatesAutoresizingMaskIntoConstraints = true
+        contentStack.autoresizesSubviews = false
+        contentStack.translatesAutoresizingMaskIntoConstraints = true
+        contentStack.addSubview(titleLabel)
+        contentStack.addSubview(valueLabel)
+        contentStack.addSubview(comparisonLabel)
+        contentStack.addSubview(footnoteLabel)
         addSubview(contentStack)
         glassBacking.translatesAutoresizingMaskIntoConstraints = true
         glassBacking.layer?.opacity = 0
         glassBacking.isHidden = true
         addSubview(glassBacking, positioned: .below, relativeTo: contentStack)
 
-        hoverChevron.translatesAutoresizingMaskIntoConstraints = false
+        hoverChevron.translatesAutoresizingMaskIntoConstraints = true
         hoverChevron.contentTintColor = Theme.textTertiary
         hoverChevron.isHidden = true
         if let chevron = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
@@ -206,19 +202,6 @@ final class HomeMetricButton: NSControl {
             hoverChevron.image = chevron
         }
         addSubview(hoverChevron)
-
-        NSLayoutConstraint.activate([
-            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: hoverChevron.leadingAnchor, constant: -HomeMetricHoverMetrics.chevronGap),
-            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
-            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
-
-            hoverChevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            hoverChevron.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            hoverChevron.widthAnchor.constraint(equalToConstant: 10),
-            hoverChevron.heightAnchor.constraint(equalToConstant: 12)
-        ])
 
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
@@ -270,6 +253,7 @@ final class HomeMetricButton: NSControl {
 
     override func layout() {
         super.layout()
+        layoutContent()
         updateBackingFrame()
     }
 
@@ -364,6 +348,56 @@ final class HomeMetricButton: NSControl {
         }
     }
 
+    private func fittedSize(_ label: NSTextField) -> NSSize {
+        let size = label.sizeThatFits(NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        return NSSize(width: ceil(size.width), height: ceil(size.height))
+    }
+
+    private func layoutContent() {
+        let width = bounds.width, height = bounds.height
+        guard width > 0, height > 0 else { return }
+        let valueFont = FontSupport.monospacedDigit(size: style.valueSize, weight: style.valueWeight)
+        let comparisonFont = FontSupport.monospacedDigit(size: style.deltaSize, weight: .semibold)
+        let titleFont = FontSupport.system(size: 10, weight: .semibold)
+        let footnoteFont = FontSupport.system(size: 11.5, weight: .regular)
+        let primaryFont = FontSupport.monospacedDigit(size: Style.primary.valueSize, weight: Style.primary.valueWeight)
+        func lineHeight(_ font: NSFont) -> CGFloat { ceil(font.ascender - font.descender + font.leading) }
+        let available = max(0, width - 4 - 6 - 10 - HomeMetricHoverMetrics.chevronGap)
+        let titleSize = fittedSize(titleLabel)
+        let valueSize = fittedSize(valueLabel)
+        let comparisonSize = comparisonLabel.isHidden ? .zero : fittedSize(comparisonLabel)
+        let footnoteSize = fittedSize(footnoteLabel)
+        let titleHeight = max(lineHeight(titleFont), titleSize.height)
+        let valueSlot = lineHeight(primaryFont)
+        let footnoteHeight = max(lineHeight(footnoteFont), footnoteSize.height)
+        let valueHeight = valueSize.height > 0 ? valueSize.height : lineHeight(valueFont)
+        let sharedHeight = titleHeight + valueSlot + footnoteHeight
+        let gap: CGFloat = height < sharedHeight + 4 ? 0 : 1
+        let contentHeight = sharedHeight + 2 * gap
+        let topMargin = max(0, floor((height - contentHeight) / 2))
+        let deltaGap: CGFloat = 7
+        let hasDelta = comparisonSize.width > 0
+        let valueRowWidth = valueSize.width + (hasDelta ? deltaGap + comparisonSize.width : 0)
+        let contentWidth = min(available, max(titleSize.width, max(footnoteSize.width, valueRowWidth)))
+        let baselineFromTop = titleHeight + gap + primaryFont.ascender
+        let valueWidth = min(valueSize.width, contentWidth)
+        let deltaWidth = hasDelta ? min(comparisonSize.width, max(0, contentWidth - valueWidth - deltaGap)) : 0
+        contentStack.frame = NSRect(x: 4, y: topMargin, width: contentWidth, height: contentHeight)
+        titleLabel.frame = NSRect(x: 0, y: contentHeight - titleHeight, width: min(titleSize.width, contentWidth), height: titleHeight)
+        valueLabel.frame = NSRect(x: 0, y: contentHeight - (baselineFromTop - valueFont.ascender) - valueHeight, width: valueWidth, height: valueHeight)
+        comparisonLabel.frame = deltaWidth > 0
+            ? NSRect(x: valueWidth + deltaGap, y: contentHeight - (baselineFromTop - comparisonFont.ascender) - comparisonSize.height,
+                     width: deltaWidth, height: comparisonSize.height)
+            : .zero
+        footnoteLabel.frame = NSRect(x: 0, y: 0, width: min(footnoteSize.width, contentWidth), height: footnoteHeight)
+        let titleMidY = frameInButton(titleLabel).midY
+        hoverChevron.frame = NSRect(x: width - 16, y: titleMidY - 6, width: 10, height: 12)
+    }
+
+    private func frameInButton(_ view: NSView) -> NSRect {
+        view.convert(view.bounds, to: self)
+    }
+
     private func updateBackingFrame() {
         let content = contentStack.frame
         guard content.width > 0, content.height > 0 else { backingFrame = .zero; return }
@@ -403,6 +437,24 @@ final class HomeMetricButton: NSControl {
     var backingFrameForTesting: NSRect { backingFrame }
     var contentFrameForTesting: NSRect { contentStack.frame }
     var chevronFrameForTesting: NSRect { hoverChevron.frame }
+    var titleFrameForTesting: NSRect { frameInButton(titleLabel) }
+    var valueFrameForTesting: NSRect { frameInButton(valueLabel) }
+    var comparisonFrameForTesting: NSRect { frameInButton(comparisonLabel) }
+    var footnoteFrameForTesting: NSRect { frameInButton(footnoteLabel) }
+    var titleBaselineForTesting: CGFloat {
+        titleFrameForTesting.minY + FontSupport.system(size: 10, weight: .semibold).ascender
+    }
+    var valueBaselineForTesting: CGFloat {
+        valueFrameForTesting.minY + FontSupport.monospacedDigit(size: style.valueSize, weight: style.valueWeight).ascender
+    }
+    var footnoteBaselineForTesting: CGFloat {
+        footnoteFrameForTesting.minY + FontSupport.system(size: 11.5, weight: .regular).ascender
+    }
+    var valueNaturalWidthForTesting: CGFloat { fittedSize(valueLabel).width }
+    var titleRequiredWidthForTesting: CGFloat { fittedSize(titleLabel).width }
+    var valueRequiredWidthForTesting: CGFloat { fittedSize(valueLabel).width }
+    var comparisonRequiredWidthForTesting: CGFloat { fittedSize(comparisonLabel).width }
+    var footnoteRequiredWidthForTesting: CGFloat { fittedSize(footnoteLabel).width }
     var backingSurfaceKindForTesting: LiquidGlassSurfaceKind { glassBacking.effectiveSurfaceKind }
     var backingAnimationForTesting: CAAnimation? { glassBacking.layer?.animation(forKey: "home.metric.glass") }
     var isKeyboardFocusedForTesting: Bool { isKeyboardFocused }
@@ -516,6 +568,9 @@ final class HomeMetricsRow: NSView {
     private var wideConstraints: [NSLayoutConstraint] = []
     private var compactConstraints: [NSLayoutConstraint] = []
     private var isCompact = false
+    var metricsForTesting: [HomeMetricButton] {
+        [listeningMetric, playsMetric, artistsMetric, songsMetric]
+    }
     static let compactThreshold: CGFloat = HomeLayout.metricsCompactThreshold
     static let standardHeight: CGFloat = HomeLayout.metricsHeight
 

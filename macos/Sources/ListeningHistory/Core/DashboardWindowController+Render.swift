@@ -99,17 +99,24 @@ extension DashboardWindowController {
         // Only calendar periods can be ranked from the monthly song archive.
         let effectivePeriod = effectiveHomePeriod(for: s)
         let scope = currentHomeSongScope(for: s, effectivePeriod: effectivePeriod)
-        let databaseState = homeDatabaseCoordinator.resolve(
-            sourcePath: store.sourcePath,
-            store: store,
-            snapshot: s,
-            effectivePeriod: effectivePeriod
-        ) { [weak self] state in
-            self?.applyHomeDatabaseState(state)
+        let context = isHome ? HomeDatabaseRequest.make(
+            store: store, snapshot: s, effectivePeriod: effectivePeriod, sourcePath: store.sourcePath
+        ) : nil
+        let databaseState = homeDatabaseCoordinator.resolve(context) { [weak self] state in
+            guard let self, let context, self.currentSection == .overview,
+                  self.homeDatabaseCoordinator.request == context,
+                  context.matches(self.store.snapshot, sourcePath: self.store.sourcePath) else { return }
+            self.applyHomeDatabaseState(state, snapshot: self.store.snapshot, scope: scope)
         }
         applyHomeOrCalendarChrome()
         updateHomeResponsiveSpacing()
-        updateHomeMetrics(for: s, scope: scope, database: databaseState)
+        updateHomeMetrics(for: s, scope: scope, database: databaseState, request: context)
+        // Start at the snapshot bounds, including sparse leading buckets.
+        // A subsequent user trim survives a refresh of the same selection.
+        if isHome, homeChartsPair.trimLeadingSparse,
+           homeChartsPair.activityChart.series.buckets.isEmpty {
+            homeChartsPair.toggleTrimLeadingSparse()
+        }
         homeChartsPair.update(
             snapshot: s,
             period: effectivePeriod,
@@ -119,24 +126,34 @@ extension DashboardWindowController {
         homeRankings.recoveryActionTitle = homeYear.map { "Switch to \($0.title)" } ?? "Switch to All Time"
         homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers, alwaysShow: isHome)
         homeRankings.applyDatabase(databaseState)
+        homePlaylistsView.apply(databaseState, loading: homeDatabaseCoordinator.isLoading, covers: covers)
         breakdownSection.isHidden = false
 
+        updateGenreBreakdown(for: s, genres: isHome ? databaseState?.genres : nil,
+                             partial: databaseState?.coveragePolicy.activity.current == .partial)
+        captureOverviewContextIfNeeded()
+    }
+
+    func updateGenreBreakdown(for s: DashboardSnapshot, genres: HomeGenreBreakdown?, partial: Bool = false) {
+        let total = genres?.totalMilliseconds ?? s.totalMilliseconds
+        let otherCount = genres?.otherMemberCount ?? s.otherGenreMemberCount
         // Genre Breakdown (normalize aliases BEFORE computing subtitle count so totals always reconcile!)
-        let displayedGenres = HomeMetricsBuilder.normalizedGenreBreakdown(s.genreBreakdown, totalMilliseconds: s.totalMilliseconds)
+        let displayedGenres = HomeMetricsBuilder.normalizedGenreBreakdown(genres?.items ?? s.genreBreakdown, totalMilliseconds: total)
         let namedGenreCount = displayedGenres.filter { !$0.isOther }.count
-        let reconciledGenreTotal = namedGenreCount + s.otherGenreMemberCount
+        let reconciledGenreTotal = namedGenreCount + otherCount
         let genreSubtitle: String
         if let selected = s.selectedArtist {
-            genreSubtitle = s.otherGenreMemberCount > 0
-                ? "Filtered to \(selected) · \(s.otherGenreMemberCount) in Other"
+            genreSubtitle = otherCount > 0
+                ? "Filtered to \(selected) · \(otherCount) in Other"
                 : "Filtered to \(selected)"
-        } else if s.otherGenreMemberCount > 0 && reconciledGenreTotal > namedGenreCount {
-            genreSubtitle = "Top \(namedGenreCount) of \(reconciledGenreTotal) · \(s.otherGenreMemberCount) in Other"
+        } else if otherCount > 0 && reconciledGenreTotal > namedGenreCount {
+            genreSubtitle = "Top \(namedGenreCount) of \(reconciledGenreTotal) · \(otherCount) in Other"
         } else {
             genreSubtitle = "Share of recorded time"
         }
-        if genreSubtitleLabel.stringValue != genreSubtitle { genreSubtitleLabel.stringValue = genreSubtitle }
-        donutChartView.update(genres: displayedGenres, totalMilliseconds: s.totalMilliseconds)
+        let subtitle = partial ? genreSubtitle + " · Partial coverage" : genreSubtitle
+        if genreSubtitleLabel.stringValue != subtitle { genreSubtitleLabel.stringValue = subtitle }
+        donutChartView.update(genres: displayedGenres, totalMilliseconds: total)
 
         while genreRowViews.count < displayedGenres.count {
             let row = GenreRowView()
@@ -170,8 +187,6 @@ extension DashboardWindowController {
         } else if !genreNoteBox.isHidden {
             genreNoteBox.isHidden = true
         }
-
-        captureOverviewContextIfNeeded()
     }
 
     func effectiveHomePeriod(for s: DashboardSnapshot) -> ListeningPeriod? {
@@ -197,13 +212,26 @@ extension DashboardWindowController {
             return nil
         }
         if let period = effectivePeriod ?? effectiveHomePeriod(for: s) {
+            guard period.days == s.windowStartDayNumber...s.endDayNumber else { return nil }
+            let start = CivilDate.fromDayNumber(s.windowStartDayNumber)
+            let end = CivilDate.fromDayNumber(s.endDayNumber)
+            let next = CivilDate.fromDayNumber(s.endDayNumber + 1)
+            guard start.day == 1 || s.windowStartDayNumber == store.allTimeStartDayNumber,
+                  next.day == 1 || s.endDayNumber == store.endDayNumber else { return nil }
             switch period.kind {
-            case .year: return .year(period.startYear)
-            case .month: return .month(period.startYear, period.startMonth)
+            case .year:
+                guard start.year == end.year,
+                      start.month == 1 || s.windowStartDayNumber == store.allTimeStartDayNumber,
+                      end.month == 12 || s.endDayNumber == store.endDayNumber else { return nil }
+                return .year(period.startYear)
+            case .month:
+                guard start.year == end.year, start.month == end.month else { return nil }
+                return .month(period.startYear, period.startMonth)
             case .era: return nil
             }
         }
-        guard s.range == .allTime else { return nil }
+        guard s.range == .allTime, s.windowStartDayNumber == store.allTimeStartDayNumber,
+              s.endDayNumber == store.endDayNumber else { return nil }
         return .all
     }
 
@@ -271,41 +299,28 @@ extension DashboardWindowController {
     }
 
     func currentHomeDatabaseState(for s: DashboardSnapshot) -> HomeDatabaseState? {
-        guard let state = homeDatabaseCoordinator.state else { return nil }
-        let period = effectiveHomePeriod(for: s)
-        guard let request = HomeDatabaseRequest.make(
-            store: store,
-            snapshot: s,
-            effectivePeriod: period,
-            sourcePath: store.sourcePath
-        ), request == state.request else { return nil }
+        guard let state = homeDatabaseCoordinator.state,
+              state.request.matches(s, sourcePath: store.sourcePath),
+              state.request.fingerprint == SnapshotGeneration.sourceFingerprint(beside: state.request.sourcePath)
+        else { return nil }
         return state
     }
 
-    func applyHomeDatabaseState(_ state: HomeDatabaseState?) {
-        let s = store.snapshot
-        let period = effectiveHomePeriod(for: s)
-        let scope = currentHomeSongScope(for: s, effectivePeriod: period)
-        var matched: HomeDatabaseState?
-        if let state,
-           let request = HomeDatabaseRequest.make(
-               store: store,
-               snapshot: s,
-               effectivePeriod: period,
-               sourcePath: store.sourcePath
-           ),
-           request == state.request {
-            matched = state
-        }
-        updateHomeMetrics(for: s, scope: scope, database: matched)
-        homeChartsPair.applyDatabase(matched)
-        homeRankings.applyDatabase(matched)
+    private func applyHomeDatabaseState(
+        _ state: HomeDatabaseState?, snapshot s: DashboardSnapshot, scope: HomeSongScope?
+    ) {
+        updateHomeMetrics(for: s, scope: scope, database: state)
+        homeChartsPair.applyDatabase(state)
+        homeRankings.applyDatabase(state)
+        homePlaylistsView.apply(state, loading: false, covers: covers)
+        updateGenreBreakdown(for: s, genres: state?.genres, partial: state?.coveragePolicy.activity.current == .partial)
     }
 
     func updateHomeMetrics(
         for s: DashboardSnapshot,
         scope: HomeSongScope?,
-        database: HomeDatabaseState? = nil
+        database: HomeDatabaseState? = nil,
+        request: HomeDatabaseRequest? = nil
     ) {
         let effectivePeriod = effectiveHomePeriod(for: s)
         let title: String
@@ -320,14 +335,22 @@ extension DashboardWindowController {
             title = s.range.label
             span = s.dateSpanLabel
         }
+        let activeDatabase = database ?? currentHomeDatabaseState(for: s)
         let coverageNote: String?
-        if let songsThrough = homeSongsArchive?.through, songsThrough < s.endDateISO {
+        if let policy = activeDatabase?.coveragePolicy {
+            switch (policy.activity.current, policy.dailyTracks.current) {
+            case (.full, .full): coverageNote = nil
+            case (.none, .none): coverageNote = "No coverage"
+            case (.full, .none): coverageNote = "Play Activity only"
+            case (.none, .full): coverageNote = "Daily Tracks only"
+            default: coverageNote = "Partial coverage"
+            }
+        } else if scope != nil, let songsThrough = homeSongsArchive?.through, songsThrough < s.endDateISO {
             let short = CivilDate.parseISO(songsThrough)?.shortMonthDay ?? songsThrough
             coverageNote = "Songs through \(short)"
         } else {
             coverageNote = nil
         }
-        let activeDatabase = database ?? currentHomeDatabaseState(for: s)
         let data = HomeMetricsBuilder.build(
             store: store,
             snapshot: s,
@@ -336,15 +359,17 @@ extension DashboardWindowController {
             statsArchive: homeStatsArchive,
             songsArchive: homeSongsArchive,
             songScopeIndex: homeSongScopeIndex.isEmpty ? nil : homeSongScopeIndex,
-            database: activeDatabase
+            database: activeDatabase,
+            request: request ?? activeDatabase?.request
         )
-        let comparisonCue: String? = [data.listeningDelta, data.artistsDelta, data.playsDelta, data.songsDelta]
+        let comparisonCues = Set([data.listeningDelta, data.artistsDelta, data.playsDelta, data.songsDelta]
             .compactMap { delta -> String? in
                 guard let text = delta?.text, let idx = text.firstIndex(of: " ") else { return nil }
                 let suffix = text[idx...].trimmingCharacters(in: .whitespaces)
                 return suffix.isEmpty ? nil : suffix
             }
-            .first
+        )
+        let comparisonCue = comparisonCues.count == 1 ? comparisonCues.first : nil
         let headerSpan = comparisonCue.map { span.isEmpty ? $0 : "\(span) · \($0)" } ?? span
         homeHeaderView.update(
             title: title,

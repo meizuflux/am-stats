@@ -1,14 +1,12 @@
 import AppKit
 
 /// Pure-AppKit flat Top Playlists column displayed beside Genres on Home.
-/// Ranks non-folder playlists strictly by deduplicated Play Activity
-/// listening time (`topByPlayTime`).
 @MainActor
 final class HomePlaylistsView: NSStackView {
     var onSeeAll: (() -> Void)?
 
     private let subtitleLabel = NSTextField(labelWithString: "")
-    private let seeAllButton = HomeLinkButton(title: "See all", target: nil, action: nil)
+    private let seeAllButton = HomeLinkButton(title: "Library", target: nil, action: nil)
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let rowsStack = NSStackView()
     private var rowViews: [HomePlaylistRowButton] = []
@@ -32,7 +30,7 @@ final class HomePlaylistsView: NSStackView {
         subtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         subtitleLabel.textColor = Theme.textTertiary
         subtitleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.stringValue = "Loading library…"
+        subtitleLabel.stringValue = "Loading playlist activity…"
 
         seeAllButton.isBordered = false
         seeAllButton.font = FontSupport.system(size: 12, weight: .medium)
@@ -40,7 +38,7 @@ final class HomePlaylistsView: NSStackView {
         seeAllButton.focusRingType = .exterior
         seeAllButton.target = self
         seeAllButton.action = #selector(seeAllPressed)
-        seeAllButton.setAccessibilityLabel("See all playlists")
+        seeAllButton.setAccessibilityLabel("See library playlists")
         seeAllButton.setContentHuggingPriority(.required, for: .horizontal)
 
         let titleRow = NSStackView(views: [title, NSView(), seeAllButton])
@@ -82,45 +80,34 @@ final class HomePlaylistsView: NSStackView {
     }
 
     func update(insights: LibraryInsights?, covers: CoverLibrary? = nil, resolved: Bool) {
-        guard resolved else {
-            subtitleLabel.stringValue = "Loading library…"
-            subtitleLabel.toolTip = nil
-            emptyLabel.isHidden = true
-            rowsStack.isHidden = true
-            seeAllButton.isHidden = true
+        // The independent library callback controls only the library link.
+        seeAllButton.isHidden = !resolved || (insights?.playlists.total ?? 0) == 0
+    }
+
+    func apply(_ state: HomeDatabaseState?, loading: Bool, covers: CoverLibrary?) {
+        clearHover()
+        rowsStack.isHidden = true
+        emptyLabel.isHidden = false
+        subtitleLabel.toolTip = "Only plays with an explicit playlist ID in Play Activity are counted."
+        guard let state, let items = state.playlists else {
+            subtitleLabel.stringValue = loading ? "Loading playlist activity…" : "Playlist activity unavailable"
+            emptyLabel.isHidden = loading
+            emptyLabel.stringValue = state == nil
+                ? "No playlist data available for this selection."
+                : "Reimport your export to include dated playlist activity."
             return
         }
-        guard let insights else {
-            subtitleLabel.stringValue = "Library export unavailable"
-            subtitleLabel.toolTip = nil
-            emptyLabel.stringValue = "Playlists aren’t included in this snapshot."
-            emptyLabel.isHidden = false
-            rowsStack.isHidden = true
-            seeAllButton.isHidden = true
-            return
-        }
-        let playlists = insights.playlists
-        let total = playlists.total
-        let playlistCountLabel = "\(FormatSupport.groupedInteger(total)) \(total == 1 ? "playlist" : "playlists") in library"
-        subtitleLabel.stringValue = total > 0
-            ? "By track play-time · \(playlistCountLabel)"
-            : "By track play-time"
-        subtitleLabel.toolTip = "Total recorded play-time for tracks currently in each playlist. Apple Music Play Activity does not record which playlist started playback."
-        let items = Array((playlists.topByPlayTime ?? []).prefix(6))
-        seeAllButton.isHidden = total == 0
-        guard !items.isEmpty else {
-            emptyLabel.stringValue = total > 0
-                ? "No recorded play-time matched saved playlists."
-                : "No playlists saved in this library."
-            emptyLabel.isHidden = false
-            rowsStack.isHidden = true
+        subtitleLabel.stringValue = state.current.activityCoverage == .partial
+            ? "Listening time · Partial coverage" : "Playlist listening time"
+        guard let leader = items.first else {
+            emptyLabel.stringValue = state.current.activityCoverage == .none
+                ? "No Play Activity coverage for this period."
+                : "No plays with playlist IDs in this selection."
             return
         }
         emptyLabel.isHidden = true
         rowsStack.isHidden = false
-        clearHover()
-
-        let maxMs = Double(max(1, items.compactMap(\.listenedMs).max() ?? 1))
+        let maxMs = Double(max(1, leader.listenedMs))
         while rowViews.count < items.count {
             let row = HomePlaylistRowButton()
             row.target = self
@@ -146,7 +133,7 @@ final class HomePlaylistsView: NSStackView {
                 row.configure(
                     rank: idx + 1,
                     item: item,
-                    shareRatio: Double(item.listenedMs ?? 0) / maxMs,
+                    shareRatio: Double(item.listenedMs) / maxMs,
                     covers: covers
                 )
                 row.isHidden = false
@@ -256,7 +243,7 @@ final class HomePlaylistRowButton: NSButton {
 
     func configure(
         rank: Int,
-        item: LibraryPlaylistHighlight,
+        item: HomePlaylist,
         shareRatio: Double,
         covers: CoverLibrary?
     ) {
@@ -264,15 +251,9 @@ final class HomePlaylistRowButton: NSButton {
         self.isLeader = rank == 1
         rankLabel.stringValue = String(rank)
         titleLabel.stringValue = item.title
-        coverView.displayPlaylist(
-            using: covers,
-            playlistTitle: item.title,
-            fallbackSongID: item.representativeSongID,
-            fallbackTitle: item.representativeTitle,
-            fallbackArtist: item.representativeArtist
-        )
+        coverView.displayPlaylist(using: covers, playlistTitle: item.title)
         coverView.accessibilityText = "Cover for playlist \(item.title)"
-        let metricText = FormatSupport.formatDuration(milliseconds: Int64(max(0, item.listenedMs ?? 0)))
+        let metricText = FormatSupport.formatDuration(milliseconds: item.listenedMs)
         durationLabel.stringValue = metricText
         setAccessibilityLabel("\(rank), \(item.title), \(metricText)")
         if isHovered { setHovered(false) }

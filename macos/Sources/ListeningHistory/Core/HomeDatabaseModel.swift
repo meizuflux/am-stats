@@ -1,5 +1,10 @@
 import Foundation
 
+struct HomePlaylist: Equatable, Sendable {
+    let title: String
+    let listenedMs: Int64
+}
+
 /// One Home scope (inclusive current and optional equal prior range) resolved
 /// against the optional private DuckDB snapshot. JSON rendering stays the
 /// fallback whenever no database or state is available.
@@ -11,7 +16,38 @@ struct HomeDatabaseRequest: Hashable, Sendable {
     let priorEndDate: String?
     let priorLabel: String?
     let priorSuffix: String?
-    let artist: String?
+    let fingerprint: SnapshotSourceFingerprint?
+    private let filter: ArtistFilter?
+    var artist: String? { filter?.display }
+    var artistKey: String? { filter?.key }
+
+    private struct ArtistFilter: Hashable, Sendable {
+        let display: String
+        let key: String
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.key == rhs.key }
+        func hash(into hasher: inout Hasher) { hasher.combine(key) }
+    }
+
+    init(sourcePath: String, startDate: String, endDate: String,
+         priorStartDate: String?, priorEndDate: String?, priorLabel: String?,
+         priorSuffix: String?, artist: String?) {
+        self.sourcePath = sourcePath
+        fingerprint = SnapshotGeneration.sourceFingerprint(beside: sourcePath)
+        self.startDate = startDate
+        self.endDate = endDate
+        self.priorStartDate = priorStartDate
+        self.priorEndDate = priorEndDate
+        self.priorLabel = priorLabel
+        self.priorSuffix = priorSuffix
+        filter = artist.map { ArtistFilter(display: $0, key: ListeningDatabase.canonicalArtistKey($0)) }
+    }
+
+    func matches(_ snapshot: DashboardSnapshot, sourcePath: String?) -> Bool {
+        self.sourcePath == sourcePath && !snapshot.selectedArtistIsUnknown
+            && snapshot.selectedArtist.map { ListeningDatabase.canonicalArtistKey($0) } == artistKey
+            && CivilDate.fromDayNumber(snapshot.windowStartDayNumber).isoString == startDate
+            && CivilDate.fromDayNumber(snapshot.endDayNumber).isoString == endDate
+    }
 
     var currentQuery: ListeningQuery {
         ListeningQuery(startDate: startDate, endDate: endDate, artist: artist)
@@ -40,8 +76,16 @@ struct HomeDatabaseRequest: Hashable, Sendable {
         effectivePeriod: ListeningPeriod?,
         sourcePath: String?
     ) -> HomeDatabaseRequest? {
-        guard let sourcePath, !sourcePath.isEmpty,
-              !s.selectedArtistIsUnknown else { return nil }
+        guard let sourcePath, !sourcePath.isEmpty else { return nil }
+        return scoped(store: store, snapshot: s, effectivePeriod: effectivePeriod, sourcePath: sourcePath)
+    }
+
+    /// An in-memory index can share the comparison rules without a database path.
+    static func scoped(
+        store: DashboardStore, snapshot s: DashboardSnapshot,
+        effectivePeriod: ListeningPeriod?, sourcePath: String
+    ) -> HomeDatabaseRequest? {
+        guard !s.selectedArtistIsUnknown else { return nil }
         let startDay = s.windowStartDayNumber
         let endDay = s.endDayNumber
         guard supported(startDay), supported(endDay), startDay <= endDay else { return nil }
@@ -53,7 +97,10 @@ struct HomeDatabaseRequest: Hashable, Sendable {
         var priorLabel: String?
         var priorSuffix: String?
 
-        if let period = effectivePeriod, store.period != nil || s.range != .allTime {
+        // Explicit calendar selections retain calendar-aligned comparisons.
+        // Arbitrary periods and custom windows compare equal elapsed days.
+        if let period = effectivePeriod, period.kind != .era, s.range != .custom,
+           period.days == startDay...endDay, store.period != nil || s.range != .allTime {
             switch period.kind {
             case .month:
                 let py = period.startMonth == 1 ? period.startYear - 1 : period.startYear
@@ -96,8 +143,8 @@ struct HomeDatabaseRequest: Hashable, Sendable {
             case .era:
                 break
             }
-        } else if store.period == nil && s.range != .allTime {
-            let length = max(1, store.windowDayCount(for: s.range))
+        } else if store.period != nil || s.range != .allTime {
+            let length = endDay - startDay + 1
             let priorEnd = startDay - 1
             let priorStart = priorEnd - length + 1
             if priorStart >= store.allTimeStartDayNumber, priorStart <= priorEnd,
@@ -133,27 +180,56 @@ struct HomeDatabaseState: Equatable, Sendable {
     let current: ListeningSummary
     let prior: ListeningSummary?
     let matchedSongsDelta: HomeMatchedDelta?
+    let playlists: [HomePlaylist]?
     let genres: HomeGenreBreakdown?
+    let coveragePolicy: HomeCoveragePolicy
 
     init(
         request: HomeDatabaseRequest,
         current: ListeningSummary,
         prior: ListeningSummary?,
         matchedSongsDelta: HomeMatchedDelta? = nil,
+        playlists: [HomePlaylist]? = nil,
         genres: HomeGenreBreakdown? = nil
     ) {
         self.request = request
         self.current = current
         self.prior = prior
         self.matchedSongsDelta = matchedSongsDelta
+        self.playlists = playlists
         self.genres = genres
+        coveragePolicy = HomeCoveragePolicy(request: request, currentSummary: current, priorSummary: prior,
+                                            current: EffectiveCoverage(current), prior: prior.map(EffectiveCoverage.init))
     }
+
+    // Effective source spans never replace the requested comparison bounds.
+    struct EffectiveCoverage: Equatable, Sendable {
+        let activity: ClosedRange<String>?
+        let dailyTracks: ClosedRange<String>?
+
+        init(_ summary: ListeningSummary) {
+            func intersection(_ start: String?, _ end: String?) -> ClosedRange<String>? {
+                guard let start, let end else { return nil }
+                let lower = max(summary.query.startDate, start)
+                let upper = min(summary.query.endDate, end)
+                return lower <= upper ? lower...upper : nil
+            }
+            let coverage = summary.coverage
+            activity = summary.activityCoverage == .none ? nil :
+                intersection(coverage.activityStartDate, coverage.activityEndDate)
+            dailyTracks = summary.dailyTracksCoverage == .none ? nil :
+                intersection(coverage.dailyTracksStartDate, coverage.dailyTracksThroughDate)
+        }
+    }
+
+    var currentCoverage: EffectiveCoverage { EffectiveCoverage(current) }
+    var priorCoverage: EffectiveCoverage? { prior.map(EffectiveCoverage.init) }
 
     var priorSuffix: String? { prior == nil ? nil : request.priorSuffix }
     var priorLabel: String? { prior == nil ? nil : request.priorLabel }
 
-    var currentActivityFull: Bool { current.activityCoverage == .full }
-    var currentDailyFull: Bool { current.dailyTracksCoverage == .full }
+    var currentActivityFull: Bool { coveragePolicy.activity.current == .full }
+    var currentDailyFull: Bool { coveragePolicy.dailyTracks.current == .full }
 
     func delta(
         current: Int64?,
@@ -162,7 +238,7 @@ struct HomeDatabaseState: Equatable, Sendable {
         priorCoverage: ListeningMetricCoverage
     ) -> HomeMetricDelta? {
         guard let current, let prior, prior > 0,
-              coverage == .full, priorCoverage == .full,
+              coverage == .full, priorCoverage == .full, coveragePolicy.activity.comparison == .full,
               let suffix = priorSuffix else { return nil }
         return HomeMetricsBuilder.makeDelta(
             current: Double(current),
@@ -176,7 +252,8 @@ struct HomeDatabaseState: Equatable, Sendable {
     /// (for example Oct 1–25 vs Sep 1–25).
     func playsDelta() -> HomeMatchedDelta? {
         guard let prior else { return nil }
-        if current.dailyTracksCoverage == .full && prior.dailyTracksCoverage == .full {
+        let comparison = coveragePolicy.dailyTracks.comparison
+        if comparison == .full {
             guard let cur = current.plays, let pri = prior.plays, pri > 0,
                   let suffix = request.priorSuffix, let label = request.priorLabel,
                   let delta = HomeMetricsBuilder.makeDelta(current: Double(cur), prior: Double(pri), suffix: suffix) else {
@@ -184,29 +261,19 @@ struct HomeDatabaseState: Equatable, Sendable {
             }
             return HomeMatchedDelta(delta: delta, priorValue: pri, priorLabel: label)
         }
-        guard current.dailyTracksCoverage != .none, prior.dailyTracksCoverage != .none else { return nil }
-        let count = min(current.dailyActivity.count, prior.dailyActivity.count)
-        guard count > 0 else { return nil }
+        guard case let .matched(indices) = comparison else { return nil }
         var curSum: Int64 = 0
         var priSum: Int64 = 0
-        var firstIdx: Int?
-        var lastIdx: Int?
-        var matchedDays = 0
-        for i in 0..<count {
-            if let cur = current.dailyActivity[i].plays,
-               let pri = prior.dailyActivity[i].plays {
-                curSum = SafeMath.saturatingAdd(curSum, cur)
-                priSum = SafeMath.saturatingAdd(priSum, pri)
-                if firstIdx == nil { firstIdx = i }
-                lastIdx = i
-                matchedDays += 1
-            }
+        for i in indices {
+            guard let cur = current.dailyActivity[i].plays, let pri = prior.dailyActivity[i].plays else { return nil }
+            curSum = SafeMath.saturatingAdd(curSum, cur)
+            priSum = SafeMath.saturatingAdd(priSum, pri)
         }
-        guard matchedDays > 0, priSum > 0, let firstIdx, let lastIdx else { return nil }
+        guard priSum > 0 else { return nil }
         let (suffix, label) = Self.matchedLabels(
-            startISO: prior.dailyActivity[firstIdx].date,
-            endISO: prior.dailyActivity[lastIdx].date,
-            isContiguous: matchedDays == (lastIdx - firstIdx + 1),
+            startISO: prior.dailyActivity[indices.lowerBound].date,
+            endISO: prior.dailyActivity[indices.upperBound].date,
+            isContiguous: true,
             fallbackSuffix: request.priorSuffix,
             fallbackLabel: request.priorLabel
         )
@@ -221,9 +288,10 @@ struct HomeDatabaseState: Equatable, Sendable {
     /// totals when both windows are fully covered; otherwise uses the precomputed
     /// matched-day DuckDB distinct count from `HomeDatabaseLoader`.
     func songsDelta() -> HomeMatchedDelta? {
-        if let matchedSongsDelta { return matchedSongsDelta }
+        let comparison = coveragePolicy.activity.comparison
+        if case .matched = comparison { return matchedSongsDelta }
         guard let prior,
-              current.activityCoverage == .full, prior.activityCoverage == .full,
+              comparison == .full,
               let cur = current.distinctSongs, let pri = prior.distinctSongs, pri > 0,
               let suffix = request.priorSuffix, let label = request.priorLabel,
               let delta = HomeMetricsBuilder.makeDelta(current: Double(cur), prior: Double(pri), suffix: suffix) else {
@@ -253,7 +321,8 @@ struct HomeDatabaseState: Equatable, Sendable {
             let month = CivilDate.monthNames[e.month - 1]
             return ("vs \(s.year) YTD", "\(s.year) YTD (through \(month) \(e.day))")
         }
-        return (fallbackSuffix, fallbackLabel)
+        let span = TimeRange.rangeLabel(start: s, end: e)
+        return ("vs \(span)", span)
     }
 }
 
@@ -308,6 +377,7 @@ enum HomeDatabaseLoader {
                         current: current,
                         prior: prior,
                         matchedSongsDelta: matchedSongsDelta,
+                        playlists: try? session.playlists(query: request.currentQuery),
                         genres: genres
                     )
                 }
@@ -328,26 +398,12 @@ enum HomeDatabaseLoader {
         current: ListeningSummary,
         prior: ListeningSummary
     ) -> HomeMatchedDelta? {
-        let count = min(current.dailyActivity.count, prior.dailyActivity.count)
-        guard count > 0 else { return nil }
-        var firstIdx: Int?
-        var lastIdx: Int?
-        var matchedDays = 0
-        for i in 0..<count {
-            if current.dailyActivity[i].milliseconds != nil && prior.dailyActivity[i].milliseconds != nil {
-                if firstIdx == nil { firstIdx = i }
-                lastIdx = i
-                matchedDays += 1
-            }
-        }
-        guard matchedDays > 0, let firstIdx, let lastIdx,
-              matchedDays == (lastIdx - firstIdx + 1) else {
-            return nil
-        }
-        let curStart = current.dailyActivity[firstIdx].date
-        let curEnd = current.dailyActivity[lastIdx].date
-        let priStart = prior.dailyActivity[firstIdx].date
-        let priEnd = prior.dailyActivity[lastIdx].date
+        let policy = HomeDatabaseState(request: request, current: current, prior: prior).coveragePolicy
+        guard case let .matched(indices) = policy.activity.comparison else { return nil }
+        let curStart = current.dailyActivity[indices.lowerBound].date
+        let curEnd = current.dailyActivity[indices.upperBound].date
+        let priStart = prior.dailyActivity[indices.lowerBound].date
+        let priEnd = prior.dailyActivity[indices.upperBound].date
         guard let priorCount = try? matchedDistinctSongs(
             session: session, request: request, summary: prior,
             startDate: priStart, endDate: priEnd
@@ -400,11 +456,11 @@ enum HomeDatabaseLoader {
 final class HomeDatabaseCoordinator {
     private(set) var request: HomeDatabaseRequest?
     private(set) var state: HomeDatabaseState?
+    var isLoading: Bool { task != nil }
     private var task: Task<Void, Never>?
-    private var cache: [HomeDatabaseRequest: (state: HomeDatabaseState, fingerprint: SnapshotSourceFingerprint?)] = [:]
+    private var cache: [HomeDatabaseRequest: HomeDatabaseState] = [:]
     private var loadToken: UInt64 = 0
     private var failedAttempts = 0
-    private var failedFingerprint: SnapshotSourceFingerprint?
     private let maxCacheEntries = 16
     private let maxLoadAttempts = 3
 
@@ -417,44 +473,36 @@ final class HomeDatabaseCoordinator {
         effectivePeriod: ListeningPeriod?,
         onChange: @escaping @MainActor (HomeDatabaseState?) -> Void
     ) -> HomeDatabaseState? {
-        guard let sourcePath,
-              let next = HomeDatabaseRequest.make(
-                  store: store,
-                  snapshot: snapshot,
-                  effectivePeriod: effectivePeriod,
-                  sourcePath: sourcePath
-              ) else {
-            cancel()
-            return nil
+        resolve(HomeDatabaseRequest.make(store: store, snapshot: snapshot,
+                                         effectivePeriod: effectivePeriod, sourcePath: sourcePath),
+                onChange: onChange)
+    }
+
+    func resolve(
+        _ context: HomeDatabaseRequest?,
+        onChange: @escaping @MainActor (HomeDatabaseState?) -> Void
+    ) -> HomeDatabaseState? {
+        guard let next = context, !next.sourcePath.isEmpty else { cancel(); return nil }
+        if next != request {
+            stopTask()
+            request = next
+            state = nil
+            resetFailure()
         }
-        if next == request {
-            guard task == nil else { return nil }
-            let fingerprint = SnapshotGeneration.sourceFingerprint(beside: sourcePath)
-            if let entry = cache[next] {
-                if entry.fingerprint == fingerprint { state = entry.state; return entry.state }
-                cache.removeValue(forKey: next); state = nil; resetFailure()
-            }
-            if failedFingerprint != fingerprint { resetFailure() }
-            guard failedAttempts < maxLoadAttempts else { return nil }
-            startLoad(next, sourcePath: sourcePath, fingerprint: fingerprint, onChange: onChange)
-            return nil
+        guard task == nil else { return nil }
+        if let cached = cache[next] {
+            state = cached
+            return cached
         }
-        stopTask()
-        let fingerprint = SnapshotGeneration.sourceFingerprint(beside: sourcePath)
-        request = next
-        resetFailure()
-        if let entry = cache[next], entry.fingerprint == fingerprint {
-            state = entry.state; return entry.state
-        }
-        cache.removeValue(forKey: next); state = nil
-        startLoad(next, sourcePath: sourcePath, fingerprint: fingerprint, onChange: onChange)
+        guard failedAttempts < maxLoadAttempts else { return nil }
+        startLoad(next, onChange: onChange)
         return nil
     }
 
     private func startLoad(
-        _ next: HomeDatabaseRequest, sourcePath: String,
-        fingerprint: SnapshotSourceFingerprint?, onChange: @escaping @MainActor (HomeDatabaseState?) -> Void
+        _ next: HomeDatabaseRequest, onChange: @escaping @MainActor (HomeDatabaseState?) -> Void
     ) {
+        let sourcePath = next.sourcePath
         loadToken &+= 1
         let token = loadToken; task?.cancel()
         task = Task { [weak self] in
@@ -462,24 +510,26 @@ final class HomeDatabaseCoordinator {
             guard !Task.isCancelled, let self,
                   self.loadToken == token, self.request == next else { return }
             self.task = nil
-            guard let loaded, SnapshotGeneration.sourceFingerprint(beside: sourcePath) == fingerprint else {
+            guard SnapshotGeneration.sourceFingerprint(beside: sourcePath) == next.fingerprint else {
+                self.cancel()
+                return
+            }
+            guard let loaded else {
                 self.state = nil
-                if loaded != nil { self.resetFailure() } else {
-                    self.failedAttempts += 1; self.failedFingerprint = fingerprint
-                }
+                self.failedAttempts += 1
                 onChange(nil)
                 return
             }
             self.resetFailure()
             if self.cache.count >= self.maxCacheEntries { self.cache.removeAll(keepingCapacity: true) }
-            self.cache[next] = (loaded, fingerprint)
+            self.cache[next] = loaded
             self.state = loaded
             onChange(loaded)
         }
     }
 
     private func stopTask() { task?.cancel(); task = nil; loadToken &+= 1 }
-    private func resetFailure() { failedAttempts = 0; failedFingerprint = nil }
+    private func resetFailure() { failedAttempts = 0 }
 
     func cancel() {
         stopTask()

@@ -392,7 +392,7 @@ enum HomeActivitySeriesBuilder {
 
     /// Chooses clean sparse ticks matching human duration scales (minutes for
     /// shorter scales, hours for longer weekly/monthly/yearly totals).
-    private static func niceYAxis(maxMinutes: Double) -> (upper: Double, step: Double, usesHours: Bool) {
+    static func niceYAxis(maxMinutes: Double) -> (upper: Double, step: Double, usesHours: Bool) {
         if maxMinutes <= 300 {
             let raw = max(maxMinutes * 1.12, 20)
             let step: Double
@@ -422,6 +422,8 @@ final class HomeActivityChartView: NSView {
     var onToggleTrim: (() -> Void)?
 
     private(set) var series: HomeActivitySeries = .empty
+    private(set) var presentation: HomeChartPresentation = .empty
+    private var inputSeries: HomeActivitySeries = .empty
     private var activeIndex: Int?
     private var hoveredIndex: Int?
     private var selectedKey: String?
@@ -509,21 +511,52 @@ final class HomeActivityChartView: NSView {
 
     override func layout() {
         super.layout()
+        if presentation.width != plotRect().width { rebuildPresentation() }
         syncTooltip()
+    }
+
+    private func rebuildPresentation() {
+        let labelFont = FontSupport.system(size: 10.5, weight: .regular)
+        let input = inputSeries
+        presentation = HomeChartPresentation.make(
+            series: input,
+            plotWidth: plotRect().width,
+            measureLabel: { (($0 as NSString).size(withAttributes: [.font: labelFont])).width }
+        )
+        let buckets = presentation.buckets
+        let maxMs = buckets.map(\.milliseconds).max() ?? 0
+        let grouped = presentation.sourceIndices.contains { $0.count > 1 }
+        let (yMax, yStep, hours) = grouped
+            ? HomeActivitySeriesBuilder.niceYAxis(maxMinutes: max(0, Double(maxMs) / 60_000))
+            : (input.yAxisMaxMinutes, input.yAxisStepMinutes, input.usesHoursAxis)
+        series = HomeActivitySeries(
+            granularity: displayGranularity, buckets: buckets, spanLabel: input.spanLabel,
+            trimmedNote: input.trimmedNote, canTrimLeading: input.canTrimLeading,
+            maxMilliseconds: grouped ? maxMs : input.maxMilliseconds,
+            yAxisMaxMinutes: yMax, yAxisStepMinutes: yStep, usesHoursAxis: hours,
+            firstDateLabel: input.firstDateLabel, lastDateLabel: input.lastDateLabel,
+            hasGaps: buckets.contains(where: \.isGap), hasAnyListening: input.hasAnyListening
+        )
+        if let active = activeIndex, !buckets.indices.contains(active) { activeIndex = nil }
+        if let hovered = hoveredIndex, !buckets.indices.contains(hovered) { hoveredIndex = nil }
+    }
+
+    private var displayGranularity: HomeActivityGranularity {
+        switch presentation.resolution {
+        case .single, .daily: return .day
+        case .weekly: return .week
+        case .monthly: return .month
+        case .yearly: return .year
+        }
     }
 
     func update(series next: HomeActivitySeries, selectedArtist: String?, selectedKey: String? = nil) {
         self.selectedKey = selectedKey
-        let changed = self.series != next
-        self.series = next
-        if let active = activeIndex, !next.buckets.indices.contains(active) {
-            activeIndex = nil
-        }
-        if let hovered = hoveredIndex, !next.buckets.indices.contains(hovered) {
-            hoveredIndex = nil
-        }
+        let changed = self.inputSeries != next
+        self.inputSeries = next
+        rebuildPresentation()
         let artistNote = selectedArtist.map { " for \($0)" } ?? ""
-        setAccessibilityLabel("Listening activity\(artistNote), \(next.granularity.title.lowercased())")
+        setAccessibilityLabel("Listening activity\(artistNote), \(presentation.resolution.title.lowercased())")
         if changed {
             revealChartUpdate()
         }
@@ -547,10 +580,8 @@ final class HomeActivityChartView: NSView {
     }
 
     private func xPosition(for index: Int, in plot: NSRect) -> CGFloat {
-        let count = series.buckets.count
-        guard count > 1 else { return plot.midX }
-        let ratio = CGFloat(index) / CGFloat(count - 1)
-        return plot.minX + ratio * plot.width
+        guard let layout = presentation.layout(for: index), layout.isVisible else { return plot.midX }
+        return plot.minX + layout.centerX
     }
 
     private func yPosition(for minutes: Double, in plot: NSRect) -> CGFloat {
@@ -561,11 +592,8 @@ final class HomeActivityChartView: NSView {
 
     private func nearestBucketIndex(at point: NSPoint) -> Int? {
         let plot = plotRect()
-        let count = series.buckets.count
-        guard count > 0, plot.insetBy(dx: -8, dy: -6).contains(point) else { return nil }
-        if count == 1 { return 0 }
-        let t = max(0, min(1, (point.x - plot.minX) / max(1, plot.width)))
-        return Int((t * CGFloat(count - 1)).rounded())
+        guard !series.buckets.isEmpty, plot.insetBy(dx: -8, dy: -6).contains(point) else { return nil }
+        return presentation.bucketIndex(atX: point.x - plot.minX)
     }
 
     // MARK: - Interaction
@@ -602,7 +630,8 @@ final class HomeActivityChartView: NSView {
     var tooltipViewForTesting: HomeGlassTooltipView { tooltip }
     func plotRectForTesting() -> NSRect { plotRect() }
     func bucketPointForTesting(_ index: Int) -> NSPoint? {
-        guard series.buckets.indices.contains(index) else { return nil }
+        guard series.buckets.indices.contains(index),
+              let layout = presentation.layout(for: index), layout.isVisible else { return nil }
         let plot = plotRect(), bucket = series.buckets[index]
         return NSPoint(x: xPosition(for: index, in: plot), y: bucket.isGap ? plot.maxY : yPosition(for: bucket.minutes, in: plot))
     }
@@ -773,25 +802,20 @@ final class HomeActivityChartView: NSView {
         let inspected = hoveredIndex ?? (isKeyboardFocused ? activeIndex : nil)
         let selectedIndex = selectedKey.flatMap { key in series.buckets.firstIndex(where: { $0.key == key }) }
 
-        // Group consecutive non-gap points so missing periods visibly break the line and area.
-        var segments: [[(index: Int, point: CGPoint)]] = []
-        var current: [(index: Int, point: CGPoint)] = []
+        // Presentation segments break at gaps and uncovered dates without inventing buckets.
         var gapPoints: [CGPoint] = []
-
-        for (i, bucket) in series.buckets.enumerated() {
-            let x = xPosition(for: i, in: plot)
-            if bucket.isGap {
-                if !current.isEmpty {
-                    segments.append(current)
-                    current = []
-                }
-                gapPoints.append(CGPoint(x: x, y: plot.maxY))
-            } else {
-                let y = yPosition(for: bucket.minutes, in: plot)
-                current.append((i, CGPoint(x: x, y: y)))
+        for layout in presentation.layouts where layout.isVisible {
+            if series.buckets[layout.index].isGap {
+                gapPoints.append(CGPoint(x: plot.minX + layout.centerX, y: plot.maxY))
             }
         }
-        if !current.isEmpty { segments.append(current) }
+        let segments: [[(index: Int, point: CGPoint)]] = presentation.segments.map { segment in
+            segment.compactMap { index in
+                guard let layout = presentation.layout(for: index) else { return nil }
+                let bucket = series.buckets[index]
+                return (index, CGPoint(x: plot.minX + layout.centerX, y: yPosition(for: bucket.minutes, in: plot)))
+            }
+        }
 
         let accent = Theme.raspberry
         let accentCG = resolvedCGColor(accent)
@@ -946,7 +970,7 @@ final class HomeActivityChartView: NSView {
             .font: FontSupport.system(size: 11.5, weight: .regular),
             .foregroundColor: Theme.textTertiary
         ]
-        var subParts: [String] = [series.granularity.title]
+        var subParts: [String] = [presentation.resolution.title]
         let observedMinutes = series.buckets.compactMap { $0.isGap ? nil : $0.minutes }
         if observedMinutes.count >= 2 {
             let avgMinutes = observedMinutes.reduce(0, +) / Double(observedMinutes.count)
@@ -1020,62 +1044,31 @@ final class HomeActivityChartView: NSView {
         }
         ctx.restoreGState()
 
-        // Sparse X ticks — always include first and last dates cleanly without overlap.
-        let count = series.buckets.count
-        guard count > 0 else { return }
+        // Real calendar boundary hairlines (month/week/year) and collision-free localized labels.
+        ctx.saveGState()
+        for marker in presentation.markers {
+            let x = plot.minX + marker.x
+            let alpha: CGFloat = marker.kind == .week ? 0.45 : 0.7
+            ctx.setStrokeColor(resolvedCGColor(Theme.hairline.withAlphaComponent(alpha)))
+            ctx.setLineWidth(marker.kind == .year ? 0.9 : 0.6)
+            ctx.move(to: CGPoint(x: x, y: plot.minY))
+            ctx.addLine(to: CGPoint(x: x, y: plot.maxY + 3))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+
         let xAttrs: [NSAttributedString.Key: Any] = [
             .font: FontSupport.system(size: 10.5, weight: .regular),
             .foregroundColor: Theme.textTertiary
         ]
-
-        if count == 1 {
-            let text = series.firstDateLabel
-            let size = (text as NSString).size(withAttributes: xAttrs)
-            (text as NSString).draw(at: NSPoint(x: plot.midX - size.width * 0.5, y: plot.maxY + 7), withAttributes: xAttrs)
-            return
-        }
-
-        let firstText = series.firstDateLabel
-        let lastText = series.lastDateLabel
-        let firstSize = (firstText as NSString).size(withAttributes: xAttrs)
-        let lastSize = (lastText as NSString).size(withAttributes: xAttrs)
-        let firstX = plot.minX
-        let lastX = max(plot.minX, plot.maxX - lastSize.width)
-
-        (firstText as NSString).draw(at: NSPoint(x: firstX, y: plot.maxY + 7), withAttributes: xAttrs)
-        if lastX > firstX + firstSize.width + 10 {
-            (lastText as NSString).draw(at: NSPoint(x: lastX, y: plot.maxY + 7), withAttributes: xAttrs)
-        }
-
-        // Compute evenly spaced interior ticks so spacing stays balanced right up to the last date.
-        guard count > 2 else { return }
-        let maxTicks = max(2, min(count, Int((plot.width / 84.0).rounded(.down)) + 1))
-        var chosenIntervals = maxTicks - 1
-        // Prefer exact divisors of (count - 1) for crisp uniform year/month labels (e.g., 2017, 2020, 2023, 2026).
-        for candidate in stride(from: maxTicks - 1, through: 2, by: -1) where (count - 1) % candidate == 0 {
-            chosenIntervals = candidate
-            break
-        }
-        guard chosenIntervals >= 2 else { return }
-        var placedRightEdge = firstX + firstSize.width + 16
-        let rightLimit = lastX - 16
-        for step in 1..<chosenIntervals {
-            let idx = Int((Double(step) * Double(count - 1) / Double(chosenIntervals)).rounded())
-            guard idx > 0, idx < count - 1 else { continue }
-            let b = series.buckets[idx]
-            let size = (b.shortLabel as NSString).size(withAttributes: xAttrs)
-            let cx = xPosition(for: idx, in: plot)
-            let left = cx - size.width * 0.5
-            let right = cx + size.width * 0.5
-            if left >= placedRightEdge && right <= rightLimit {
-                (b.shortLabel as NSString).draw(at: NSPoint(x: left, y: plot.maxY + 7), withAttributes: xAttrs)
-                placedRightEdge = right + 18
-                ctx.setStrokeColor(resolvedCGColor(Theme.axisBaseline))
-                ctx.setLineWidth(0.75)
-                ctx.move(to: CGPoint(x: cx, y: plot.maxY))
-                ctx.addLine(to: CGPoint(x: cx, y: plot.maxY + 3.5))
-                ctx.strokePath()
+        for item in presentation.axisLabels {
+            let x: CGFloat
+            switch item.anchor {
+            case .start: x = plot.minX + item.x
+            case .center: x = plot.minX + item.x - item.width / 2
+            case .end: x = plot.minX + item.x - item.width
             }
+            (item.text as NSString).draw(at: NSPoint(x: x, y: plot.maxY + 7), withAttributes: xAttrs)
         }
     }
 

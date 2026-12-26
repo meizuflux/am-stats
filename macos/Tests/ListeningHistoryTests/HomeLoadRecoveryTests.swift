@@ -263,3 +263,58 @@ final class HomeLoadRecoveryTests: XCTestCase {
         XCTAssertEqual(callbacks.count, before + 1)
     }
 }
+
+final class HomeListeningContextTests: XCTestCase {
+    func testArbitraryFilteredPeriodUsesActualInclusiveDays() throws {
+        let store = DashboardStore(rawRows: [
+            DashboardRow(date: "2023-10-01", artist: "Example", genre: nil, milliseconds: 10),
+            DashboardRow(date: "2024-01-01", artist: "Example", genre: nil, milliseconds: 20)
+        ], endDate: try XCTUnwrap(CivilDate.parseISO("2024-03-01")))
+        let first = try XCTUnwrap(CivilDate.parseISO("2023-12-15")).dayNumber
+        store.selectPeriod(ListeningPeriod(kind: .era, title: "Selection", days: first...(first + 42), note: ""))
+        XCTAssertTrue(store.toggleArtist(named: "Example"))
+        let request = try XCTUnwrap(HomeDatabaseRequest.make(store: store, snapshot: store.snapshot,
+                                                             effectivePeriod: store.period, sourcePath: "synthetic"))
+        XCTAssertEqual(request.currentQuery, ListeningQuery(startDate: "2023-12-15", endDate: "2024-01-26", artist: "Example"))
+        XCTAssertEqual(request.priorQuery, ListeningQuery(startDate: "2023-11-02", endDate: "2023-12-14", artist: "Example"))
+        XCTAssertEqual(request.artistKey, "example")
+        XCTAssertTrue(request.matches(store.snapshot, sourcePath: "synthetic"))
+        _ = store.clearArtistFilter()
+        XCTAssertFalse(request.matches(store.snapshot, sourcePath: "synthetic"))
+    }
+
+    @MainActor func testSamePathReplacementDuringLoadAndAfterCache() async throws {
+        let dir = try recoveryTempDirectory("home-context")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json")
+        let db = dir.appendingPathComponent("listening.duckdb")
+        try FileManager.default.copyItem(at: recoveryFixtureURL(), to: dashboard)
+        let store = DashboardStore.load(path: dashboard.path)
+        store.setCustomRange(days: 43)
+        let coordinator = HomeDatabaseCoordinator()
+        var callbacks = 0
+        func resolve() -> HomeDatabaseState? {
+            coordinator.resolve(sourcePath: dashboard.path, store: store, snapshot: store.snapshot,
+                                effectivePeriod: nil) { _ in callbacks += 1 }
+        }
+        XCTAssertNil(resolve())
+        let obsolete = coordinator.request
+        try writeRecoveryDatabase(to: db, milliseconds: 500)
+        XCTAssertNil(resolve())
+        XCTAssertNotEqual(coordinator.request, obsolete)
+        await waitForRecovery { !coordinator.isLoading }
+        let loaded = try XCTUnwrap(coordinator.state)
+        XCTAssertEqual(callbacks, 1)
+        XCTAssertEqual(loaded.current.durationMilliseconds, 500)
+        XCTAssertEqual(loaded.request.priorStartDate, "2023-12-21")
+        XCTAssertEqual(loaded.priorCoverage?.activity, "2024-01-01"..."2024-02-01")
+        XCTAssertNil(loaded.currentCoverage.dailyTracks)
+        XCTAssertEqual(resolve(), loaded)
+        try writeRecoveryDatabase(to: db, milliseconds: 800)
+        XCTAssertNil(resolve())
+        XCTAssertNil(coordinator.state)
+        await waitForRecovery { !coordinator.isLoading }
+        XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 800)
+        XCTAssertEqual(callbacks, 2)
+    }
+}

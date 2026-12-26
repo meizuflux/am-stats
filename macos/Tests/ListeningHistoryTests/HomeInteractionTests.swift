@@ -288,7 +288,7 @@ final class HomeInteractionTests: XCTestCase {
         let playlistRow = HomePlaylistRowButton(frame: .zero)
         let playlistWindow = host(playlistRow, size: NSSize(width: 320, height: 42))
         defer { playlistWindow.close() }
-        let item = LibraryPlaylistHighlight(title: "Synthetic", trackCount: 1, addedDate: nil, lastPlayedDate: nil, isFavorite: false, isShared: false, listenedMs: 600_000)
+        let item = HomePlaylist(title: "Synthetic", listenedMs: 600_000)
         playlistRow.configure(rank: 1, item: item, shareRatio: 1, covers: nil)
         playlistRow.layoutSubtreeIfNeeded()
         let point = NSPoint(x: 160, y: 21)

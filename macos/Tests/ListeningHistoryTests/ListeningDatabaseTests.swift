@@ -1,3 +1,4 @@
+import AppKit
 import DuckDB
 import XCTest
 @testable import ListeningHistory
@@ -365,28 +366,34 @@ final class ListeningDatabaseTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("listening.duckdb")
         try writeDatabase(to: url)
-        let current = try ListeningDatabase.load(
-            at: url,
-            query: ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01")
-        )
-        let prior = try ListeningDatabase.load(
-            at: url,
-            query: ListeningQuery(startDate: "2024-01-31", endDate: "2024-01-31")
-        )
-        let fixture = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
-        let store = DashboardStore.load(path: fixture.path)
-        let request = HomeDatabaseRequest(
-            sourcePath: "/tmp/dashboard.json",
-            startDate: "2024-01-31",
-            endDate: "2024-02-01",
-            priorStartDate: "2024-01-31",
-            priorEndDate: "2024-01-31",
-            priorLabel: "Jan 31",
-            priorSuffix: "vs Jan 31",
-            artist: nil
-        )
+        // Extend only this fixture with a nonempty preceding two-day window.
+        do {
+            let database = try Database(store: .file(at: url))
+            let connection = try database.connect()
+            try connection.execute("""
+                UPDATE metadata SET value = '2024-01-29'
+                    WHERE key IN ('activity_start_date', 'daily_tracks_start_date');
+                UPDATE metadata SET value = '8' WHERE key = 'activity_event_count';
+                UPDATE metadata SET value = '400000' WHERE key = 'activity_total_ms';
+                INSERT INTO activity_duration VALUES
+                    ('2024-01-29', 12, 'a', 'A', 's', 'S', 60000);
+                INSERT INTO daily_song_plays VALUES
+                    ('2024-01-29', 'a', 'A', 's', 'S', 3, 0, 'daily_tracks_exact');
+                """)
+        }
+        let store = DashboardStore(rawRows: [
+            DashboardRow(date: "2024-01-29", artist: "A", genre: nil, milliseconds: 60_000),
+            DashboardRow(date: "2024-01-31", artist: "A", genre: nil, milliseconds: 70_000),
+            DashboardRow(date: "2024-02-01", artist: "A", genre: nil, milliseconds: 270_000)
+        ], endDate: try XCTUnwrap(CivilDate.parseISO("2024-02-01")))
+        store.setCustomRange(days: 2)
+        let request = try XCTUnwrap(HomeDatabaseRequest.make(
+            store: store, snapshot: store.snapshot, effectivePeriod: nil,
+            sourcePath: dir.appendingPathComponent("dashboard.json").path))
+        XCTAssertEqual(request.currentQuery, ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01"))
+        XCTAssertEqual(request.priorQuery, ListeningQuery(startDate: "2024-01-29", endDate: "2024-01-30"))
+        let current = try ListeningDatabase.load(at: url, query: request.currentQuery)
+        let prior = try ListeningDatabase.load(at: url, query: XCTUnwrap(request.priorQuery))
         let state = HomeDatabaseState(request: request, current: current, prior: prior)
 
         let data = HomeMetricsBuilder.build(
@@ -408,7 +415,24 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertNotNil(data.songsDelta)
         XCTAssertTrue(data.playsAvailable)
         XCTAssertTrue(data.songsAvailable)
-        XCTAssertTrue(data.listeningHelp.contains("Compared to Jan 31"))
+        XCTAssertTrue(data.listeningHelp.contains("Compared to prior 2d"))
+
+        // Equal lengths alone are insufficient. Jan 31 belongs to the current window.
+        let overlap = HomeDatabaseRequest(
+            sourcePath: request.sourcePath, startDate: request.startDate, endDate: request.endDate,
+            priorStartDate: "2024-01-30", priorEndDate: "2024-01-31",
+            priorLabel: "Jan 30–31", priorSuffix: "vs Jan 30–31", artist: nil)
+        let overlappingPrior = try ListeningDatabase.load(at: url, query: XCTUnwrap(overlap.priorQuery))
+        let rejected = HomeMetricsBuilder.build(
+            store: store, snapshot: store.snapshot, effectivePeriod: nil, scope: .all,
+            statsArchive: nil, songsArchive: nil,
+            database: HomeDatabaseState(request: overlap, current: current, prior: overlappingPrior))
+        XCTAssertEqual(rejected.totalPlays, "25")
+        XCTAssertNil(rejected.listeningDelta)
+        XCTAssertNil(rejected.playsDelta)
+        XCTAssertNil(rejected.artistsDelta)
+        XCTAssertNil(rejected.songsDelta)
+        XCTAssertFalse(rejected.listeningHelp.contains("Compared to"))
 
         // Missing coverage stays distinct from zero in Home metrics.
         let missing = try ListeningDatabase.load(
@@ -487,6 +511,77 @@ final class ListeningDatabaseTests: XCTestCase {
     }
 
     @MainActor
+    func testHomePlaylistRangeChange() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dashboard = dir.appendingPathComponent("dashboard.json")
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+        try FileManager.default.copyItem(at: fixture, to: dashboard)
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+        do {
+            let db = try Database(store: .file(at: url))
+            let connection = try db.connect()
+            try connection.execute("""
+                INSERT INTO metadata VALUES ('activity_playlist_version','1');
+                ALTER TABLE activity_duration ADD COLUMN playlist_id VARCHAR;
+                ALTER TABLE activity_duration ADD COLUMN playlist_title VARCHAR;
+                UPDATE activity_duration SET playlist_id = 'a', playlist_title = 'First'
+                    WHERE artist_key = 'artist a';
+                UPDATE activity_duration SET playlist_id = 'b', playlist_title = 'Second'
+                    WHERE artist_key IN ('sample f','sample b');
+                """)
+        }
+        try ListeningDatabase.withReadOnlySession(at: url) { session in
+            let filtered = ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01", artist: "Artist A")
+            XCTAssertEqual(try session.playlists(query: filtered), [HomePlaylist(title: "First", listenedMs: 90000)])
+            let empty = ListeningQuery(startDate: "2024-02-01", endDate: "2024-02-01", artist: "Sample C")
+            XCTAssertEqual(try session.playlists(query: empty), [])
+        }
+        let store = DashboardStore.load(path: dashboard.path)
+        let controller = DashboardWindowController(store: store, afterImport: true)
+        defer { controller.close() }
+        let view = controller.homePlaylistsView
+        func titles() -> [String] {
+            InsightTestSupport.allViews(view).compactMap { subview in
+                guard !subview.isHiddenOrHasHiddenAncestor,
+                      let text = (subview as? NSTextField)?.stringValue,
+                      ["First", "Second"].contains(text) else { return nil }
+                return text
+            }
+        }
+        func select(_ month: Int) throws {
+            let period = try XCTUnwrap(ListeningPeriod.month(year: 2024, month: month, in: store))
+            store.selectPeriod(period)
+            controller.render(store.snapshot)
+        }
+        func settle() async throws {
+            for _ in 0..<300 {
+                if controller.homeDatabaseCoordinator.state != nil { return }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTFail("Home query timed out")
+        }
+        try select(1)
+        try await settle()
+        XCTAssertEqual(titles(), ["First", "Second"])
+        try select(2)
+        XCTAssertEqual(titles(), [])
+        try await settle()
+        XCTAssertEqual(titles(), ["Second", "First"])
+        XCTAssertEqual(controller.homeDatabaseCoordinator.state?.playlists?.map(\.listenedMs), [120000, 30000])
+        view.update(insights: nil, resolved: true)
+        XCTAssertEqual(titles(), ["Second", "First"])
+        try select(3)
+        try select(1)
+        XCTAssertEqual(titles(), ["First", "Second"])
+        try select(3)
+        try await settle()
+        XCTAssertEqual(titles(), [])
+    }
+
+    @MainActor
     func testHomeDatabaseCoordinatorLoadsOffMainAndCaches() async throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -516,6 +611,12 @@ final class ListeningDatabaseTests: XCTestCase {
         }
         let state = try XCTUnwrap(loaded)
         XCTAssertEqual(state.request, coordinator.request)
+        XCTAssertNil(state.playlists)
+        let view = HomePlaylistsView(frame: .zero)
+        view.apply(state, loading: false, covers: nil)
+        XCTAssertTrue(InsightTestSupport.allViews(view).contains {
+            ($0 as? NSTextField)?.stringValue.contains("Reimport") == true
+        })
         let cached = coordinator.resolve(
             sourcePath: dashboard.path,
             store: store,
