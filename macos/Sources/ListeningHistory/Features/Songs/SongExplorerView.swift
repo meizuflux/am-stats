@@ -222,7 +222,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
             refreshBehaviorArchive()
             refreshResults(selectFirst: true)
         } else {
-            let missing = archive == nil && !HandoffContract.siblingExists(SongsArchive.fileName, beside: sourcePath)
+            let missing = archive == nil && !SongsArchive.hasSource(beside: sourcePath)
             configureEmptyMessage(missing: missing)
             buildEmptyState()
         }
@@ -249,13 +249,9 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
             buildContent()
             refreshBehaviorArchive()
             refreshResults(selectFirst: true)
-        } else if loadAsync, let siblingURL = SongsArchive.siblingURL(beside: sourcePath) {
-            if FileManager.default.fileExists(atPath: siblingURL.path) {
-                buildLoadingState()
-                startAsyncLoad()
-            } else {
-                showEmptyState(missing: true)
-            }
+        } else if loadAsync, SongsArchive.hasSource(beside: sourcePath) {
+            buildLoadingState()
+            startAsyncLoad()
         } else {
             showEmptyState(missing: true)
         }
@@ -280,13 +276,7 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
     /// Starts (or restarts) loading `songs.json` off the main thread with caching.
     func startAsyncLoad() {
         cancelLoading()
-        guard let sourcePath, let siblingURL = SongsArchive.siblingURL(beside: sourcePath) else {
-            clearLoadedData()
-            showEmptyState(missing: true)
-            onArchiveUpdated?(nil)
-            return
-        }
-        guard FileManager.default.fileExists(atPath: siblingURL.path) else {
+        guard let sourcePath, SongsArchive.hasSource(beside: sourcePath) else {
             clearLoadedData()
             showEmptyState(missing: true)
             onArchiveUpdated?(nil)
@@ -594,8 +584,11 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         )
         sourceLabel.stringValue = display
         sourceLabel.setAccessibilityLabel("Song explorer source: \(provenance)")
+        let usesDatabase = FeatureDatabaseLocation.url(for: sourcePath) != nil
+            || SongsArchive.isDirectDatabasePath(sourcePath)
+        let sourceFile = usesDatabase ? FeatureDatabaseLocation.fileName : SongsArchive.fileName
         sourceLabel.toolTip = sourcePath.map {
-            "\(provenance)\n\($0)\n\(SongsArchive.fileName) in the same folder · all songs with monthly plays, skips and time"
+            "\(provenance)\n\($0)\n\(sourceFile) · all songs with monthly plays, skips and time"
         } ?? provenance
         onMetadataChanged?()
     }
@@ -609,9 +602,9 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
         searchField.target = self
         searchField.action = #selector(searchChanged(_:))
         searchField.delegate = self
-        searchField.toolTip = "Search every song title and artist in songs.json, beyond the top 100"
+        searchField.toolTip = "Search every song title and artist in listening.duckdb, beyond the top 100"
         searchField.setAccessibilityLabel("Search all songs and artists")
-        searchField.setAccessibilityHelp("Filters every song in songs.json by title and artist. Press Escape or use the clear button to restore all songs.")
+        searchField.setAccessibilityHelp("Filters every song in listening.duckdb by title and artist. Press Escape or use the clear button to restore all songs.")
         searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
@@ -829,8 +822,8 @@ final class SongExplorerView: AppSurfaceView, NSSearchFieldDelegate, NSTableView
             ? "Import your listening history to see month-by-month plays and skips."
             : "Your song history could not be read. Import your listening history again."
         emptyStateMessageLabel.toolTip = missing
-            ? "Expected songs.json (schema version 1) beside dashboard.json."
-            : "Check songs.json for schema version 1, a valid through date, unique songs and valid monthly counts."
+            ? "Expected songs data in listening.duckdb."
+            : "Check listening.duckdb for schema version 1, songs metadata, a valid through date, unique songs and valid monthly counts."
     }
 
     private func buildEmptyState() {

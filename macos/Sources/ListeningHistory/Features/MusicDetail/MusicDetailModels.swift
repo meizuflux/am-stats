@@ -39,14 +39,14 @@ enum MusicSourceStatus: Equatable, Sendable {
         }
     }
 
-    func description(for file: String) -> String {
+    func description(for source: String) -> String {
         switch self {
         case .available:
-            return "\(file) is available."
+            return "\(source) is available."
         case .missing:
-            return "\(file) is missing beside dashboard.json."
+            return "\(source) is missing from listening.duckdb."
         case .invalid:
-            return "\(file) could not be read as a valid schema version 1 file."
+            return "\(source) in listening.duckdb could not be read as schema version 1."
         }
     }
 }

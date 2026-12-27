@@ -1087,14 +1087,14 @@ private struct DataSettingsSection: View {
         }
 
         SettingsGlassCard(
-            "Snapshot",
+            "Listening database",
             footer: SettingsWindowController.snapshotFooterText
         ) {
             SettingsCardRow {
                 VStack(alignment: .leading, spacing: 10) {
                     SettingsPathRow(
-                        title: "Snapshot file",
-                        value: snapshotPath ?? "No snapshot path was supplied."
+                        title: "Database file",
+                        value: snapshotPath ?? "No database path was supplied."
                     )
                     HStack(spacing: 8) {
                         Button {
@@ -1104,7 +1104,7 @@ private struct DataSettingsSection: View {
                         }
                         .settingsGlassButton(.neutral, compact: true)
                         .disabled(!snapshotExists)
-                        .accessibilityLabel("Show snapshot in folder")
+                        .accessibilityLabel("Show database in folder")
 
                         Button {
                             actions.copySnapshotPath()
@@ -1113,7 +1113,7 @@ private struct DataSettingsSection: View {
                         }
                         .settingsGlassButton(.neutral, compact: true)
                         .disabled(snapshotPath == nil)
-                        .accessibilityLabel("Copy snapshot path")
+                        .accessibilityLabel("Copy database path")
                     }
                 }
             }
@@ -1264,7 +1264,7 @@ private struct SettingsPathRow: View {
 
 @MainActor
 final class SettingsWindowController: NSWindowController {
-    static let snapshotFooterText = "Loads the DuckDB snapshot and verified aggregate sibling files from this directory."
+    static let snapshotFooterText = "Loads listening.duckdb and verified optional sibling files from this directory."
 
     let settings: AppSettings
     private(set) var artworkCacheModel: ArtworkCacheInspectorModel
@@ -1310,7 +1310,7 @@ final class SettingsWindowController: NSWindowController {
             guard let self, revision == token else { return }
             items = result ?? []
             status = current == nil
-                ? "This dashboard is a legacy file, an external snapshot, or could not be verified. Only verified app imports can be deleted."
+                ? "This database is external or could not be verified. Only verified app imports can be deleted."
                 : ""
             hostingView.rootView = makeRootView()
         }

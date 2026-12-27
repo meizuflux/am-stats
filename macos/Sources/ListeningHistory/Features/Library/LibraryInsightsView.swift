@@ -376,12 +376,13 @@ final class LibraryInsightsView: NSView {
         self.insights = loaded
         self.store = LibraryInsightsStore(insights: loaded)
         if loaded == nil {
-            let unreadable = HandoffContract.siblingExists(LibraryInsights.fileName, beside: snapshotPath)
+            let hasDatabase = FeatureDatabaseLocation.url(for: snapshotPath) != nil
+            let unreadable = hasDatabase || HandoffContract.siblingExists(LibraryInsights.fileName, beside: snapshotPath)
             missingStateView = LibraryMissingStateView(
                 title: unreadable ? "Library insights unavailable" : "Library insights not found",
                 message: unreadable
-                    ? "library_insights.json could not be read as schema version 1. Rebuild it beside dashboard.json with complete summary, additions, playlists, favorites, activity and listening fields, then reopen this section. Run this from the repository root:"
-                    : "Place the private library_insights.json (schema version 1) beside dashboard.json, then reopen this section. It must include complete summary, additions, playlists, favorites, activity and listening fields. Run this from the repository root:"
+                    ? "Library data in listening.duckdb could not be read as schema version 1. Rebuild the snapshot with complete summary, additions, playlists, favorites, activity and listening fields, then reopen this section. Run this from the repository root:"
+                    : "Import a snapshot with library data in listening.duckdb, then reopen this section. It must include complete summary, additions, playlists, favorites, activity and listening fields. Run this from the repository root:"
             )
             super.init(frame: .zero)
             wantsLayer = true

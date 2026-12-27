@@ -77,13 +77,12 @@ extension DashboardWindowController {
 
     func startBackgroundPreloads() {
         guard let sourcePath = store.sourcePath,
-              URL(fileURLWithPath: sourcePath).lastPathComponent == "dashboard.json" else {
+              ListeningDatabaseLocation.acceptsSourcePath(sourcePath) else {
             return
         }
-        // Preload Statistics and Song Explorer archives off main actor so opening
-        // Songs stays instant and never blocks UI clicks on JSON decode/sort.
-        // Day detail stays lazy and loads through CalendarDayInspectorView + DayDetailLoadCache
-        // only when a day is selected; no eager days.json decode blocks startup.
+        // Preload optional libraries off main actor so opening Songs stays instant
+        // and never blocks UI clicks on decode/sort. Day detail and the full Music
+        // detail index stay lazy until their destination actually needs them.
         let hasDatabase = ListeningDatabaseLocation.url(beside: sourcePath) != nil
         prefetchTopArtwork(stats: nil, songsData: nil)
         statisticsPreloadTask = Task { [weak self] in
@@ -92,10 +91,6 @@ extension DashboardWindowController {
                 // DuckDB snapshots read Home directly from listening.duckdb.
                 // statistics.json and topography.json are disabled WIP stages,
                 // and Songs loads on demand when the user opens it.
-                Task.detached(priority: .utility) { [store = self.store] in
-                    guard !Task.isCancelled else { return }
-                    _ = await MusicDetailIndexCache.shared.load(store: store, beside: sourcePath)
-                }
                 Task.detached(priority: .utility) { [weak self] in
                     let insights = LibraryInsights.load(beside: sourcePath)
                     guard !Task.isCancelled else { return }
@@ -150,11 +145,7 @@ extension DashboardWindowController {
             self.homeStatsArchive = stats
             self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
             self.sectionLoader.recordPreloadedSongsData(songsData)
-            // Warm the detail index and library playlists in the background.
-            Task.detached(priority: .utility) { [store = self.store] in
-                guard !Task.isCancelled else { return }
-                _ = await MusicDetailIndexCache.shared.load(store: store, beside: sourcePath)
-            }
+            // Library playlists stay available; the full Music detail index stays lazy.
             Task.detached(priority: .utility) { [weak self] in
                 let insights = LibraryInsights.load(beside: sourcePath)
                 guard !Task.isCancelled else { return }

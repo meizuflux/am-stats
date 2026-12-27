@@ -564,8 +564,8 @@ def run_pipeline_stage(
     daily_tracks_df: Any | None = None,
     daily_tracks_provider: Any | None = None,
     precomputed_digests: Any | None = None,
+    write_json: bool = True,
 ) -> dict[str, Any]:
-    """Run the Songs stage with shared rows and cache reuse."""
     from amstats.storage import export_cache
 
     destination = Path(output_path)
@@ -578,7 +578,8 @@ def run_pipeline_stage(
             )
             if cached is not None:
                 payload = json.loads(cached["json"])
-                export_cache.write_atomic_bytes(destination, cached["json"])
+                if write_json:
+                    export_cache.write_atomic_bytes(destination, cached["json"])
                 return {
                     "exit_code": 0,
                     "stdout": cached["stdout"].decode("utf-8"),
@@ -593,8 +594,14 @@ def run_pipeline_stage(
         payload, stats = build_songs(
             input_path, daily_tracks_df=daily_tracks_df
         )
-        statistics_export.write_json_atomic(output_path, payload, indent=None)
         stdout_text = format_summary(stats) + "\n"
+        if write_json:
+            statistics_export.write_json_atomic(output_path, payload, indent=None)
+            json_bytes = Path(destination).read_bytes()
+        else:
+            json_bytes = (
+                json.dumps(payload, ensure_ascii=False, indent=None) + "\n"
+            ).encode("utf-8")
         if key is not None:
             try:
                 export_cache.store_cached(
@@ -602,7 +609,7 @@ def run_pipeline_stage(
                     1,
                     key,
                     {
-                        "json": Path(destination).read_bytes(),
+                        "json": json_bytes,
                         "stdout": stdout_text.encode("utf-8"),
                     },
                 )

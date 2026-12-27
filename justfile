@@ -19,7 +19,7 @@ swift := if xcode_dir != "" { "env DEVELOPER_DIR=" + quote(xcode_dir) + " swift"
 default:
     @just --list
 
-# Bare dev resolves current.json (or legacy flat dashboard.json); an explicit path is literal.
+# Bare dev resolves current.json (or a flat listening.duckdb); an explicit path is literal.
 # Watch Swift and Metal sources and restart the debug app on successful builds.
 [group('app')]
 [positional-arguments]
@@ -27,18 +27,18 @@ dev snapshot="":
     # fish includes the recipe name in $argv[1].
     uv run --project analysis python macos/dev.py "$argv[2]"
 
-# Launch the macOS app (bare launch resolves current.json generation or legacy flat snapshot).
+# Launch the macOS app (bare launch resolves current.json generation or flat listening.duckdb).
 [group('app')]
 [positional-arguments]
 run *args:
-    @if not set -q argv[2]; and not test -e analysis/local/current.json; and not test -e analysis/local/dashboard.json; and test -d temp; {{py}} -m amstats.reports.dashboard --input temp --output analysis/local/dashboard.json --days-output analysis/local/days.json; end
+    @if not set -q argv[2]; and not test -e analysis/local/current.json; and not test -f analysis/local/listening.duckdb; and test -d temp; {{py}} -m amstats.import_pipeline --input temp --output-dir analysis/local --profile core; end
     macos/run.command $argv[2..]
 
-# Resolves analysis/local/current.json to its generation, or legacy flat dashboard.json.
+# Resolves analysis/local/current.json to its generation, or flat listening.duckdb.
 # Verify the real app against the shared private snapshot (aggregate output only).
 [group('app')]
 verify:
-    @if not test -e analysis/local/current.json; and not test -f analysis/local/dashboard.json; echo "Missing analysis/local/current.json or analysis/local/dashboard.json; import an export or run 'just analyze' first." >&2; exit 1; end
+    @if not test -e analysis/local/current.json; and not test -f analysis/local/listening.duckdb; echo "Missing analysis/local/current.json or analysis/local/listening.duckdb; import an export or run 'just analyze' first." >&2; exit 1; end
     macos/run.command --verify
 
 # Never reads or overwrites temp/ or real outputs.

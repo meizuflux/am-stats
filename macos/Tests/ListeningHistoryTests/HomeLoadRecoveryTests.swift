@@ -21,7 +21,7 @@ private func writeRecoveryDatabase(to url: URL, milliseconds: Int) throws {
         CREATE TABLE daily_song_plays (local_date VARCHAR NOT NULL, artist_key VARCHAR NOT NULL, artist_name VARCHAR NOT NULL,
             song_key VARCHAR NOT NULL, song_title VARCHAR NOT NULL, plays BIGINT NOT NULL, skips BIGINT NOT NULL, source VARCHAR NOT NULL);
         """)
-    let metadata = [("schema_version", "1"), ("activity_start_date", "2024-01-01"), ("activity_end_date", "2024-12-31"),
+    let metadata = [("schema_version", "1"), ("activity_start_date", "2024-01-01"), ("activity_end_date", "2024-03-15"),
         ("activity_event_count", "1"), ("activity_total_ms", "\(milliseconds)"), ("daily_tracks_available", "0"),
         ("daily_tracks_start_date", ""), ("daily_tracks_through_date", "")]
     for (key, value) in metadata { try connection.execute("INSERT INTO metadata VALUES ('\(key)', '\(value)')") }

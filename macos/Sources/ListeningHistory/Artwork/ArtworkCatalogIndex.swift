@@ -1,8 +1,9 @@
 import Foundation
 
-/// Resolves ranking display names to song records from the sibling `songs.json`
-/// handoff so rows can pick a representative song cover without doing file I/O
-/// on the main actor. Missing, invalid, or unrelated files resolve to `nil`.
+/// Resolves ranking display names to song records from `listening.duckdb` (or a
+/// legacy sibling `songs.json` fixture) so rows can pick a representative song
+/// cover without doing file I/O on the main actor. Missing, invalid, or
+/// unrelated sources resolve to `nil`.
 struct ArtworkCatalogIndex: Sendable {
     struct PairKey: Hashable, Sendable {
         let title: String
@@ -14,10 +15,16 @@ struct ArtworkCatalogIndex: Sendable {
     private let uniqueByTitle: [String: SongRecord]
     private let fallbackIDsByPair: [PairKey: String]
 
-    /// Loads and caches the songs index off the main actor for a dashboard
-    /// handoff path. Only a literal `dashboard.json` sibling resolves.
+    /// Loads and caches the songs index off the main actor for a database or
+    /// legacy dashboard fixture path. Database snapshots read the persisted
+    /// songs catalog through the cached read-only handle; standalone fixtures
+    /// without a database keep the isolated sibling `songs.json` path.
     static func load(beside path: String?) async -> ArtworkCatalogIndex? {
-        guard let path, let fileURL = SongsArchive.siblingURL(beside: path) else { return nil }
+        guard let path, !path.isEmpty else { return nil }
+        if let database = ListeningDatabaseLocation.url(beside: path) {
+            return await ArtworkCatalogDatabaseCache.shared.load(database)
+        }
+        guard let fileURL = SongsArchive.siblingURL(beside: path) else { return nil }
         return await ArtworkCatalogIndexCache.shared.load(fileURL: fileURL)
     }
 
@@ -75,8 +82,9 @@ struct ArtworkCatalogIndex: Sendable {
         self.fallbackIDsByPair = fallbackIDsByPair
     }
 
-    /// Resolves a numeric catalog ID using `songs.json` first, then falling
-    /// back to locally cached iTunes lookup metadata for Play Activity-only songs.
+    /// Resolves a numeric catalog ID using the loaded songs catalog first,
+    /// then falling back to locally cached iTunes lookup metadata for Play
+    /// Activity-only songs.
     func resolveCatalogID(title: String?, artist: String?) -> String? {
         if let record = resolve(title: title, artist: artist) {
             return record.id
@@ -164,6 +172,37 @@ struct ArtworkCatalogIndex: Sendable {
 
 private enum ArtworkCatalogIndexCache {
     static let shared = FileStampedLoadCache<ArtworkCatalogIndex>()
+}
+
+private actor ArtworkCatalogDatabaseCache {
+    static let shared = ArtworkCatalogDatabaseCache()
+
+    private var stamp: HandoffFileStamp?
+    private var value: ArtworkCatalogIndex?
+
+    func load(_ database: URL) async -> ArtworkCatalogIndex? {
+        guard let current = HandoffFileStamp(fileURL: database) else {
+            stamp = nil
+            value = nil
+            return nil
+        }
+        if current == stamp, let value { return value }
+        if stamp != current {
+            stamp = nil
+            value = nil
+        }
+        let loaded = await Task.detached(priority: .utility) { () -> ArtworkCatalogIndex? in
+            guard let archive = try? SongsDatabaseReader.read(database) else { return nil }
+            let fallback = ArtworkCatalogIndex.loadITunesCacheFallbackIDs(beside: database)
+            return ArtworkCatalogIndex(songs: archive.songs).withFallbackIDs(fallback)
+        }.value
+        guard let loaded, let after = HandoffFileStamp(fileURL: database), after == current else {
+            return loaded
+        }
+        stamp = current
+        value = loaded
+        return loaded
+    }
 }
 
 extension FileStampedLoadCache where Value == ArtworkCatalogIndex {

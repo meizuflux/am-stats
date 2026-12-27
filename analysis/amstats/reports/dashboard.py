@@ -2223,7 +2223,7 @@ def main(argv: list[str] | None = None) -> int:
         except export_cache.CacheError:
             key = None
         days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = None
-        if args.days_output is not None:
+        if args.days_output is not None or duckdb_destination is not None:
             days_grouped = {}
         event_callback = None
         if duckdb_destination is not None:
@@ -2255,17 +2255,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             if builder is not None:
                 builder.add_daily_tracks(day_records, day_stats, day_coverage)
+            day_payload = build_days_payload(
+                days_grouped or {},
+                day_play_counts=duckdb_snapshot.counts_by_key(day_records),
+                play_coverage=day_stats,
+            )
+            if builder is not None:
+                builder.add_day_detail(day_payload)
             if args.days_output is not None:
-                outputs.append(
-                    (
-                        args.days_output,
-                        build_days_payload(
-                            days_grouped or {},
-                            day_play_counts=duckdb_snapshot.counts_by_key(day_records),
-                            play_coverage=day_stats,
-                        ),
-                    )
-                )
+                outputs.append((args.days_output, day_payload))
         if builder is not None:
             builder.close()
         destination, report_destination, *extra_destinations = write_json_outputs_atomic(

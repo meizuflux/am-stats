@@ -1,10 +1,10 @@
 import Foundation
 
-// MARK: - Private sibling days.json handoff
+// MARK: - Day detail models and database snapshot
 
-/// Per-day title-level detail handoff at `analysis/local/days.json` beside `dashboard.json`:
-/// `{schemaVersion: 1, days: {"YYYY-MM-DD": [{title, album, artist, genre, reason, milliseconds}]}}`.
-/// Missing titles stay `nil` in the model and are never coerced to placeholder strings.
+/// Per-day title-level rows from `listening.duckdb` (`day_detail` plus
+/// `day_play_coverage`). Missing fields stay `nil` and are never coerced to
+/// placeholder strings. The Codable decoder remains for isolated fixture tests.
 struct DayPlayCoverage: Codable, Sendable, Equatable {
     let available: Bool?
     let through: String?
@@ -73,7 +73,8 @@ struct DayDetailRow: Codable, Sendable, Equatable {
     }
 }
 
-/// Validated read-only index of `days.json`.
+/// Read-only snapshot of day detail rows, loaded from `listening.duckdb` for
+/// runtime callers or constructed in memory by focused tests.
 struct DayDetailArchive: Sendable, Equatable {
     static let fileName = "days.json"
 
@@ -85,21 +86,18 @@ struct DayDetailArchive: Sendable, Equatable {
         self.playCoverage = playCoverage
     }
 
-    static func siblingURL(beside dashboardPath: String?) -> URL? {
-        guard let dashboardPath, !dashboardPath.isEmpty else { return nil }
-        let url = URL(fileURLWithPath: dashboardPath)
-        guard url.lastPathComponent == "dashboard.json" else { return nil }
-        return url.deletingLastPathComponent().appendingPathComponent(fileName)
-    }
-
-    /// Loads and validates `days.json` beside `dashboard.json`. Returns `nil` when absent or invalid.
-    static func load(beside dashboardPath: String?) -> DayDetailArchive? {
-        guard let file = siblingURL(beside: dashboardPath) else { return nil }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue else {
-            return nil
+    /// Loads all day-detail rows from `listening.duckdb` (direct URL or sibling
+    /// of a legacy dashboard fixture). Explicit standalone JSON fixtures without
+    /// a database keep their isolated sibling `days.json`; database snapshots
+    /// never fall back to JSON when the table is absent or invalid.
+    static func load(beside sourcePath: String?) -> DayDetailArchive? {
+        if let url = FeatureDatabaseLocation.url(for: sourcePath) {
+            return try? DayDetailDatabaseReader.readAll(at: url)
         }
+        guard let sourcePath, !sourcePath.isEmpty else { return nil }
+        let sourceURL = URL(fileURLWithPath: sourcePath)
+        guard sourceURL.lastPathComponent == "dashboard.json" else { return nil }
+        let file = sourceURL.deletingLastPathComponent().appendingPathComponent(fileName)
         guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
         return decode(data)
     }
@@ -263,6 +261,28 @@ enum DayDetailBuilder {
         isArchiveLoading: Bool = false,
         selectedArtistIndex: Int?
     ) -> DayDetailSummary? {
+        let day = archive.map {
+            DayDetailDatabaseDay(
+                rows: $0.rows(for: isoDay) ?? [],
+                coverage: $0.playCoverage
+            )
+        }
+        return build(
+            isoDay: isoDay,
+            store: store,
+            day: day,
+            isLoading: isArchiveLoading,
+            selectedArtistIndex: selectedArtistIndex
+        )
+    }
+
+    static func build(
+        isoDay: String,
+        store: DashboardStore,
+        day: DayDetailDatabaseDay?,
+        isLoading: Bool = false,
+        selectedArtistIndex: Int?
+    ) -> DayDetailSummary? {
         guard let civil = CivilDate.parseISO(isoDay) else { return nil }
         let daysAgo = store.endDayNumber - civil.dayNumber
 
@@ -293,9 +313,10 @@ enum DayDetailBuilder {
             }
         }
 
-        // Use days.json if available; otherwise fall back cleanly to dashboard aggregates.
-        if let archive {
-            let rawRows = archive.rows(for: isoDay) ?? []
+        // Use database day-detail rows when available; otherwise fall back cleanly
+        // to dashboard aggregates.
+        if let day {
+            let rawRows = day.rows
             guard let archiveDayTotalMs = SafeMath.sum(rawRows.map(\.milliseconds)) else { return nil }
             let totalsMatch = (archiveDayTotalMs == dashboardDayTotalMs)
 
@@ -461,7 +482,7 @@ enum DayDetailBuilder {
                 totalsMatchDashboard: totalsMatch,
                 emptyMessage: emptyMessage,
                 playCountsAvailable: playCountsAvailable,
-                playCoverageThrough: archive.playCoverage?.through
+                playCoverageThrough: day.coverage?.through
             )
         }
 
@@ -531,7 +552,7 @@ enum DayDetailBuilder {
         return DayDetailSummary(
             isoDay: isoDay,
             displayDate: civil.tooltipLabel,
-            source: isArchiveLoading ? .loadingDaysFile : .legacyFallback,
+            source: isLoading ? .loadingDaysFile : .legacyFallback,
             filteredArtistName: selectedName,
             filteredArtistIsUnassigned: selectedIsUnassigned,
             totalMilliseconds: filteredTotalMs,

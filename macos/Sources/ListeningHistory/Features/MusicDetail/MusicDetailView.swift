@@ -364,7 +364,7 @@ final class MusicDetailView: NSView {
     }
 
     private func ensureBehaviorLoaded() {
-        guard let sourcePath, URL(fileURLWithPath: sourcePath).lastPathComponent == "dashboard.json" else {
+        guard let sourcePath, FeatureDatabaseLocation.acceptsSourcePath(sourcePath) else {
             behaviorWasSet = true
             behaviorFileStamp = nil
             behaviorArchive = nil

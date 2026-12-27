@@ -1742,10 +1742,10 @@ def run_pipeline(
     py = sys.executable
     steps: list[list[str]] = [
         [
-            py, "-m", "amstats.reports.dashboard",
+            py, "-m", "amstats.import_pipeline",
             "--input", str(export_dir),
-            "--output", str(data_dir / "dashboard.json"),
-            "--days-output", str(data_dir / "days.json"),
+            "--output-dir", str(data_dir),
+            "--profile", "core",
         ],
         [
             py, "-m", "amstats.reports.replay",
@@ -1764,26 +1764,12 @@ def run_pipeline(
             "--weekdays",
         ],
         [
-            py, "-m", "amstats.metrics.song_explorer",
-            "--input", str(export_dir),
-            "--output", str(data_dir / "songs.json"),
-        ],
-        [
             py, "-m", "amstats.metrics.song_behavior",
             "--input", str(export_dir),
             "--output", str(data_dir / "song_behavior.json"),
         ],
         _eras_command(py, export_dir, data_dir),
     ]
-    has_library_insights = (SCRIPT_DIR / "amstats" / "reports" / "library_insights.py").is_file()
-    if has_library_insights:
-        steps.append(
-            [
-                py, "-m", "amstats.reports.library_insights",
-                "--input", str(export_dir),
-                "--output", str(data_dir / "library_insights.json"),
-            ]
-        )
     discovery_note = ""
     if skip_discovery:
         discovery_note = "skipped by flag"
@@ -1799,9 +1785,7 @@ def run_pipeline(
         )
 
     results: list[dict[str, Any]] = []
-    names = ["dashboard", "replay", "insights", "statistics", "songs", "song_behavior", "eras"]
-    if has_library_insights:
-        names.append("library_insights")
+    names = ["import", "replay", "insights", "statistics", "song_behavior", "eras"]
     if not discovery_note:
         names.append("discovery")
     for name, args in zip(names, steps):
@@ -1830,16 +1814,29 @@ def _safe_json(path: Path) -> Any:
 
 def summarize_outputs(data_dir: Path) -> dict[str, Any]:
     summary: dict[str, Any] = {}
-    dashboard = _safe_json(data_dir / "dashboard.json")
-    if isinstance(dashboard, dict):
-        rows = dashboard.get("rows")
-        summary["dashboard_rows"] = len(rows) if isinstance(rows, list) else 0
-        summary["dashboard_end_date"] = dashboard.get("endDate")
-        summary["dashboard_dates"] = len({r.get("date") for r in rows if isinstance(r, dict)}) if isinstance(rows, list) else 0
-    days = _safe_json(data_dir / "days.json")
-    if isinstance(days, dict):
-        day_map = days.get("days")
-        summary["days"] = len(day_map) if isinstance(day_map, (dict, list)) else 0
+    database = data_dir / "listening.duckdb"
+    if database.is_file():
+        try:
+            import duckdb
+
+            con = duckdb.connect(str(database), read_only=True)
+            try:
+                summary["day_detail_rows"] = int(
+                    con.execute("SELECT COUNT(*) FROM day_detail").fetchone()[0]
+                )
+                summary["days"] = int(
+                    con.execute("SELECT COUNT(DISTINCT local_date) FROM day_detail").fetchone()[0]
+                )
+                summary["songs"] = int(
+                    con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0]
+                )
+                summary["dashboard_end_date"] = con.execute(
+                    "SELECT MAX(local_date) FROM day_detail"
+                ).fetchone()[0]
+            finally:
+                con.close()
+        except Exception:
+            pass
     replay = _safe_json(data_dir / "replay.json")
     if isinstance(replay, dict):
         periods = replay.get("periods")
@@ -1852,10 +1849,6 @@ def summarize_outputs(data_dir: Path) -> dict[str, Any]:
     if isinstance(statistics, dict):
         periods = statistics.get("periods")
         summary["statistics_periods"] = len(periods) if isinstance(periods, list) else 0
-    songs = _safe_json(data_dir / "songs.json")
-    if isinstance(songs, dict):
-        song_list = songs.get("songs")
-        summary["songs"] = len(song_list) if isinstance(song_list, list) else 0
     eras = _safe_json(data_dir / "eras.json")
     if isinstance(eras, dict):
         primary = eras.get("primary")
@@ -1967,13 +1960,13 @@ def main(argv: list[str] | None = None) -> int:
         summary_bits = " ".join(f"{key}={value}" for key, value in summary.items())
         print(f"Pipeline total: {total_pipeline:.2f}s | outputs: {data_dir}")
         print(f"Output summary: {summary_bits}")
-        snapshot = (data_dir / "dashboard.json").resolve()
+        snapshot = (data_dir / "listening.duckdb").resolve()
         print("")
         print("Launch the macOS app with this synthetic demo snapshot:")
         print(f"  macos/run.command {snapshot}")
         print("Headless verification (aggregate output only):")
         print(f"  macos/run.command --verify {snapshot}")
-        print("Days detail and sibling analysis files (discovery/eras/insights/songs/statistics) load from the same directory.")
+        print("Optional analysis files (discovery/eras/insights/statistics/song_behavior) load from the same directory.")
         print("Everything here is synthetic and lives under git-ignored analysis/local/demo/.")
         return 0
     except DemoError as exc:

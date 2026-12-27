@@ -167,17 +167,15 @@ struct LibraryInsights: Codable, Equatable, Sendable {
     let limitations: [String]
     let extended: LibraryExtendedInsights?
 
-    /// Loads the private library handoff that sits beside the snapshot.
-    /// Only `dashboard.json` snapshots have a sibling handoff.
+    /// Loads library data from `listening.duckdb` (direct URL or sibling of a
+    /// legacy dashboard fixture). Explicit standalone dashboard fixtures may
+    /// still resolve a sibling `library_insights.json` when no database is present.
     static func load(beside snapshotPath: String?) -> LibraryInsights? {
-        guard let snapshotPath, !snapshotPath.isEmpty,
-              URL(fileURLWithPath: snapshotPath).lastPathComponent == "dashboard.json" else {
-            return nil
+        guard let snapshotPath, !snapshotPath.isEmpty else { return nil }
+        if let database = FeatureDatabaseLocation.url(for: snapshotPath) {
+            return try? LibraryDatabaseReader.read(database)
         }
-        if let database = ListeningDatabaseLocation.url(beside: snapshotPath),
-           let insights = try? LibraryDatabaseReader.read(database) {
-            return insights
-        }
+        guard FormatSupport.isDashboardPath(snapshotPath) else { return nil }
         let url = URL(fileURLWithPath: snapshotPath)
             .deletingLastPathComponent()
             .appendingPathComponent(fileName)
@@ -723,8 +721,8 @@ enum LibraryInsightsPresentation {
     static func sourceSummary(throughDate: String?) -> String {
         let through = throughDate.map { formatDate($0) } ?? "unknown date"
         return FormatSupport.sourceSummary(
-            files: LibraryInsights.fileName,
-            besideDashboard: true,
+            files: FeatureDatabaseLocation.fileName,
+            besideDashboard: false,
             through: through
         )
     }

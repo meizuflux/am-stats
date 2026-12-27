@@ -34,7 +34,7 @@ final class SongDetailPageView: NSView {
     let behaviorSectionView = SongBehaviorSectionView()
     let monthlyTableView = SongMonthlyTableView(contentInset: 0, tableInset: -4, prefersChart: true)
 
-    // Day-only hero header (songs observed in days.json without a songs.json record).
+    // Day-only hero header (songs observed in listening.duckdb day detail without a songs record).
     let dayOnlyHero = NSView()
     let dayOnlyCover = AlbumArtView(cornerStyle: .rounded(radius: 8))
     let dayOnlyTitle = NSTextField(wrappingLabelWithString: "")

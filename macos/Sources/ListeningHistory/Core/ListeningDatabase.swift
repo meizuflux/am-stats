@@ -138,6 +138,50 @@ enum ListeningDatabase {
             }
         }
 
+        /// Aggregated dashboard rows for the store bootstrap, restricted to the
+        /// Play Activity archive boundaries when metadata provides them. Uses
+        /// the same cached read-only handle as Home and Calendar queries.
+        func dashboardRows() throws -> [DashboardRow] {
+            do {
+                let columnRows = try connection.query("""
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_schema = 'main' AND table_name = 'activity_duration'
+                    """)
+                let names = columnRows[0].cast(to: String.self)
+                var columns = Set<String>()
+                for index in 0..<columnRows.rowCount {
+                    if let name = names[DBInt(index)] { columns.insert(name) }
+                }
+                guard columns.contains("local_date"), columns.contains("duration_ms") else {
+                    throw ListeningDatabaseError.invalidDatabase
+                }
+                let artistExpression = columns.contains("artist_name") ? "artist_name" : "NULL"
+                let genreExpression = columns.contains("genre") ? "genre" : "NULL"
+                var whereClause = ""
+                var binds: [String?] = []
+                if let start = coverage.activityStartDate,
+                   let end = coverage.activityEndDate,
+                   start <= end {
+                    whereClause = "WHERE local_date >= ? AND local_date <= ?"
+                    binds = [start, end]
+                }
+                let result = try ListeningDatabase.statement(connection, """
+                    SELECT local_date, \(artistExpression), \(genreExpression),
+                           CAST(SUM(duration_ms) AS BIGINT) AS total
+                    FROM activity_duration
+                    \(whereClause)
+                    GROUP BY 1, 2, 3
+                    HAVING SUM(duration_ms) > 0
+                    ORDER BY 1, 2, 3
+                    """, binds)
+                return try HomeDashboardReader.decode(result)
+            } catch let error as ListeningDatabaseError {
+                throw error
+            } catch {
+                throw ListeningDatabaseError.invalidDatabase
+            }
+        }
+
         func load(query: ListeningQuery) throws -> ListeningSummary {
             try ListeningDatabase.validateRange(query)
             do {
@@ -194,6 +238,18 @@ enum ListeningDatabase {
         try await Task.detached(priority: .userInitiated) {
             try withReadOnlySession(at: url, body)
         }.value
+    }
+
+    static func coverage(at url: URL) throws -> ListeningDatabaseCoverage {
+        try withReadOnlySession(at: url) { $0.coverage }
+    }
+
+    static func dashboardSnapshot(
+        at url: URL
+    ) throws -> (rows: [DashboardRow], coverage: ListeningDatabaseCoverage) {
+        try withReadOnlySession(at: url) { session in
+            (rows: try session.dashboardRows(), coverage: session.coverage)
+        }
     }
 
     static func load(at url: URL, query: ListeningQuery) throws -> ListeningSummary {

@@ -678,7 +678,8 @@ final class CalendarDayInspectorView: NSView {
         clearStack(songsStack)
     }
 
-    /// Loads day detail (`days.json` / fallback) AND asynchronous hourly DuckDB timeline, clusters, and plays/skips.
+    /// Loads selected-day detail from `listening.duckdb` (or aggregate fallback)
+    /// AND asynchronous hourly DuckDB timeline, clusters, and plays/skips.
     func load(
         isoDay: String,
         store: DashboardStore,
@@ -708,7 +709,7 @@ final class CalendarDayInspectorView: NSView {
         // Reserve timeline band height synchronously when DuckDB is available for an active day
         // so the 24-hour graph loads in place with zero layout shift of Artists/Tracks below.
         let sourcePath = store.sourcePath
-        let hasDatabase = ListeningDatabaseLocation.url(beside: sourcePath) != nil
+        let hasDatabase = FeatureDatabaseLocation.url(for: sourcePath) != nil
         let dayHasListening: Bool = {
             guard let dayNum = CivilDate.parseISO(isoDay)?.dayNumber else { return false }
             let totals = store.dailyTotals(in: dayNum...dayNum, artistIndex: selectedArtistIndex)
@@ -767,18 +768,12 @@ final class CalendarDayInspectorView: NSView {
             return
         }
 
-        let hasDaysFile: Bool = {
-            guard let url = DayDetailArchive.siblingURL(beside: store.sourcePath) else { return false }
-            var isDir: ObjCBool = false
-            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
-        }()
-
-        if !hasDaysFile {
+        guard let databaseURL = FeatureDatabaseLocation.url(for: sourcePath) else {
             if let fallback = DayDetailBuilder.build(
                 isoDay: isoDay,
                 store: store,
-                archive: nil,
-                isArchiveLoading: false,
+                day: nil,
+                isLoading: false,
                 selectedArtistIndex: selectedArtistIndex
             ) {
                 apply(summary: fallback)
@@ -789,8 +784,8 @@ final class CalendarDayInspectorView: NSView {
         if let loading = DayDetailBuilder.build(
             isoDay: isoDay,
             store: store,
-            archive: nil,
-            isArchiveLoading: true,
+            day: nil,
+            isLoading: true,
             selectedArtistIndex: selectedArtistIndex
         ) {
             apply(summary: loading)
@@ -798,21 +793,21 @@ final class CalendarDayInspectorView: NSView {
 
         let cache = loadCache
         loadTask = Task { [weak self] in
-            let result = await cache.load(beside: sourcePath)
+            let result = await cache.load(isoDay: isoDay, at: databaseURL)
             guard !Task.isCancelled else { return }
-            let archive: DayDetailArchive?
+            let day: DayDetailDatabaseDay?
             if case .loaded(let loaded, _) = result {
-                archive = loaded
+                day = loaded
             } else {
-                archive = nil
+                day = nil
             }
             await MainActor.run {
                 guard let self, self.loadGeneration == gen else { return }
                 if let resolved = DayDetailBuilder.build(
                     isoDay: isoDay,
                     store: store,
-                    archive: archive,
-                    isArchiveLoading: false,
+                    day: day,
+                    isLoading: false,
                     selectedArtistIndex: selectedArtistIndex
                 ) {
                     self.apply(summary: resolved)

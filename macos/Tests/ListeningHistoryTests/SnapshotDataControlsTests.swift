@@ -1,6 +1,23 @@
 import AppKit
+import DuckDB
 import XCTest
 @testable import ListeningHistory
+
+
+private func writeControlsDatabase(to url: URL) throws {
+    if FileManager.default.fileExists(atPath: url.path) {
+        try FileManager.default.removeItem(at: url)
+    }
+    let db = try Database(store: .file(at: url))
+    let con = try db.connect()
+    try con.execute("""
+        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+        INSERT INTO metadata VALUES ('schema_version', '1');
+        CREATE TABLE activity_duration (local_date VARCHAR, duration_ms BIGINT);
+        CREATE TABLE daily_song_plays (local_date VARCHAR, plays BIGINT);
+        """)
+    try con.execute("CHECKPOINT")
+}
 
 final class SnapshotDataControlsTests: XCTestCase {
     private let fm = FileManager.default
@@ -26,7 +43,7 @@ final class SnapshotDataControlsTests: XCTestCase {
         }
         try Data(#"{"schemaVersion":1,"days":{}}"#.utf8).write(to: dir.appendingPathComponent("days.json"))
         try Data(#"{"schema_version":1,"primary":{}}"#.utf8).write(to: dir.appendingPathComponent("eras.json"))
-        try Data("synthetic-listening-database".utf8).write(to: dir.appendingPathComponent("listening.duckdb"))
+        try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"))
         try companions?(dir)
         return try generation.publish(
             successful: ["replay", "insights", "statistics", "songs", "song_behavior", "eras"],
@@ -160,7 +177,9 @@ final class SnapshotDataControlsTests: XCTestCase {
                                              opened: dashboard, recent: [recent])
         XCTAssertEqual(alternate.root.path, root.path)
         XCTAssertEqual(alternate.suggestedSource(opened: dashboard, recent: [recent], fallback: nil)?.path, source.path)
-        let store = DashboardStore.load(path: dashboard.path)
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/synthetic_snapshot.json")
+        let store = DashboardStore.load(path: fixture.path)
         let controller = SettingsWindowController(store: store)
         controller.selectSection(.data)
         controller.refresh(store: store, controls: alternate, opened: .init(dashboard))
@@ -196,7 +215,7 @@ final class SnapshotDataControlsTests: XCTestCase {
             .write(to: dir.appendingPathComponent("songs.json"))
         try Data(#"{"schemaVersion":1,"throughDate":"2024-03-15","summary":{"tracks":0}}"#.utf8)
             .write(to: dir.appendingPathComponent("library_insights.json"))
-        try Data("synthetic-core-database".utf8).write(to: dir.appendingPathComponent("listening.duckdb"))
+        try writeControlsDatabase(to: dir.appendingPathComponent("listening.duckdb"))
         try Data(#"{"schemaVersion":1,"mode":"reconciled-dashboard","endDate":"2024-03-15","conservation":{"preserved":true}}"#.utf8)
             .write(to: dir.appendingPathComponent("dashboard-report.json"))
         let dashboard = try generation.publish(

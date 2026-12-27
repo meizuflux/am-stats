@@ -73,10 +73,13 @@ if __name__ == "__main__":
         arguments.append(snapshot)
     else:
         local = ROOT.parent / "analysis/local"
-        if not (local / "current.json").exists() and not (local / "dashboard.json").exists() and (ROOT.parent / "temp").is_dir():
+        if not (local / "current.json").exists() and not (local / "listening.duckdb").exists() and (ROOT.parent / "temp").is_dir():
             env = dict(os.environ)
             env["PYTHONPATH"] = str(ROOT.parent / "analysis")
-            subprocess.run([sys.executable, "-m", "amstats.reports.dashboard"], cwd=ROOT.parent, env=env, check=True)
+            subprocess.run([
+                sys.executable, "-m", "amstats.import_pipeline",
+                "--input", "temp", "--output-dir", str(local), "--profile", "core",
+            ], cwd=ROOT.parent, env=env, check=True)
     try:
         watch(arguments)
     except KeyboardInterrupt:

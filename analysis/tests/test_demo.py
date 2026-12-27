@@ -337,43 +337,75 @@ class DemoSmallPipelineTests(unittest.TestCase):
             discovery_available = demo._ml_available()
             results = demo.run_pipeline(export_dir, data_dir, skip_discovery=not discovery_available)
             names = {r["name"] for r in results}
-            self.assertTrue({"dashboard", "replay", "insights", "statistics", "songs", "eras"} <= names)
+            self.assertTrue(
+                {"import", "replay", "insights", "statistics", "song_behavior", "eras"}
+                <= names
+            )
             for filename in (
-                "dashboard.json",
-                "dashboard-report.json",
-                "days.json",
+                "reconciliation.json",
+                "listening.duckdb",
                 "replay.json",
                 "insights.json",
                 "statistics.json",
-                "songs.json",
+                "song_behavior.json",
                 "eras.json",
                 "eras.md",
             ):
                 self.assertTrue((data_dir / filename).is_file(), filename)
+            for omitted in (
+                "dashboard.json",
+                "dashboard-report.json",
+                "days.json",
+                "songs.json",
+                "library_insights.json",
+            ):
+                self.assertFalse((data_dir / omitted).exists(), omitted)
             if discovery_available:
                 self.assertTrue((data_dir / "discovery.json").is_file())
 
-            dashboard = json.loads((data_dir / "dashboard.json").read_text(encoding="utf-8"))
-            days = json.loads((data_dir / "days.json").read_text(encoding="utf-8"))
-            report = json.loads((data_dir / "dashboard-report.json").read_text(encoding="utf-8"))
             replay = json.loads((data_dir / "replay.json").read_text(encoding="utf-8"))
             insights = json.loads((data_dir / "insights.json").read_text(encoding="utf-8"))
             statistics = json.loads((data_dir / "statistics.json").read_text(encoding="utf-8"))
-            songs = json.loads((data_dir / "songs.json").read_text(encoding="utf-8"))
             eras = json.loads((data_dir / "eras.json").read_text(encoding="utf-8"))
-            self.assertEqual(dashboard["schemaVersion"], 1)
-            self.assertEqual(days["schemaVersion"], 1)
             self.assertEqual(replay["schemaVersion"], 1)
             self.assertEqual(statistics["schemaVersion"], 1)
-            self.assertEqual(songs["schemaVersion"], 1)
-            self.assertEqual(len(dashboard["rows"]), len({(r["date"], r.get("artist"), r.get("genre"), r["milliseconds"]) for r in dashboard["rows"]}))
-            dashboard_ms = sum(row["milliseconds"] for row in dashboard["rows"])
-            self.assertEqual(dashboard_ms, report["allTime"]["total"]["ms"])
-            self.assertEqual(dashboard_ms, sum(item["milliseconds"] for day in days["days"].values() for item in day))
+            import duckdb
+
+            con = duckdb.connect(str(data_dir / "listening.duckdb"), read_only=True)
+            try:
+                metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+                self.assertEqual(metadata["schema_version"], "1")
+                detail_count, detail_ms = con.execute(
+                    "SELECT COUNT(*), CAST(SUM(milliseconds) AS BIGINT) FROM day_detail"
+                ).fetchone()
+                self.assertGreater(detail_count, 0)
+                self.assertEqual(str(detail_ms), metadata["activity_total_ms"])
+                coverage = con.execute(
+                    "SELECT available, through, matched_day_rows, unmatched_day_rows, "
+                    "ambiguous_keys, unavailable_reason FROM day_play_coverage"
+                ).fetchall()
+                self.assertEqual(len(coverage), 1)
+                self.assertTrue(coverage[0][0])
+                self.assertEqual(coverage[0][2] + coverage[0][3], detail_count)
+                self.assertIsNotNone(coverage[0][1])
+                songs_count = con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0]
+                self.assertGreater(songs_count, 0)
+                self.assertEqual(
+                    con.execute("SELECT schema_version FROM songs_metadata").fetchone(),
+                    (1,),
+                )
+                self.assertGreater(
+                    con.execute("SELECT tracks FROM library_summary").fetchone()[0], 0
+                )
+                song_ms = con.execute(
+                    "SELECT CAST(SUM(milliseconds) AS BIGINT) FROM songs_monthly"
+                ).fetchone()[0]
+            finally:
+                con.close()
+            dashboard_ms = int(detail_ms)
             self.assertGreater(len(statistics["periods"]), 1)
             self.assertGreater(len(replay["periods"]), 1)
             self.assertTrue(insights["insights"])
-            self.assertTrue(songs["songs"])
             self.assertGreaterEqual(eras["primary"]["era_count"], 1)
             if discovery_available:
                 discovery = json.loads((data_dir / "discovery.json").read_text(encoding="utf-8"))
@@ -395,7 +427,6 @@ class DemoSmallPipelineTests(unittest.TestCase):
             all_stats = next(period for period in statistics["periods"] if period["key"] == "all")
             self.assertEqual(all_stats["milliseconds"], expected_ms)
             # Song explorer monthly sums conserve the same filtered total.
-            song_ms = sum(month["milliseconds"] for song in songs["songs"] for month in song["months"])
             self.assertEqual(song_ms, expected_ms)
             # Replay year totals agree with statistics year totals.
             stat_years = {p["key"]: p for p in statistics["periods"] if len(p["key"]) == 4}

@@ -267,7 +267,7 @@ actor CalendarDayTimelineCache {
     private let limit = 48
 
     func load(isoDay: String, beside sourcePath: String?, artistName: String?) async -> CalendarDayTimeline? {
-        guard let url = ListeningDatabaseLocation.url(beside: sourcePath) else { return nil }
+        guard let url = FeatureDatabaseLocation.url(for: sourcePath) else { return nil }
         let artistKey = ListeningDatabase.canonicalArtistKey(artistName)
         let key = CacheKey(dbPath: url.path, isoDay: isoDay, artistKey: artistKey)
         if let cached = storage[key] {

@@ -67,10 +67,10 @@ struct ListeningPeriod: Equatable {
     }
 
     static func eras(in store: DashboardStore) -> [Self] {
-        guard let path = store.sourcePath else { return [] }
+        guard let path = store.sourcePath,
+              ListeningDatabaseLocation.acceptsSourcePath(path) else { return [] }
         let file = URL(fileURLWithPath: path)
-        guard file.lastPathComponent == "dashboard.json",
-              let report = try? EraPeriodReader.load(beside: file),
+        guard let report = try? EraPeriodReader.load(beside: file),
               report.validation.actual_recorded_ms >= 0,
               report.validation.actual_recorded_ms == store.computeTotalMilliseconds(for: .allTime)
         else { return [] }

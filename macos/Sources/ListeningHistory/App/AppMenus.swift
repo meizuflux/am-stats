@@ -16,7 +16,7 @@ enum MenuContent {
     • from the repository: macos/run.command --input temp
 
     No export handy? Run `just demo` in the repository, then open:
-    analysis/local/demo/data/dashboard.json
+    analysis/local/demo/data/listening.duckdb
 
     Shortcuts:
     • ⌘1–⌘4: last 7 / 30 / 90 days / All Time
@@ -31,7 +31,7 @@ enum MenuContent {
 
     static let privacyTitle = "Privacy & Data"
     static let privacyBody = """
-    Listening History analyzes your listening data locally. It reads the dashboard snapshot and optional sibling JSON files you point it at, plus your export folder while importing.
+    Listening History analyzes your listening data locally. It reads the listening.duckdb database and optional sibling JSON files you point it at, plus your export folder while importing.
 
     No analytics, no tracking, no accounts, and no network calls are made during imports, tests, headless checks, or captures. The import pipeline runs offline with UV_OFFLINE=1.
 

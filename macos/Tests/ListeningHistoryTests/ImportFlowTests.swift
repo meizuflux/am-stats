@@ -122,12 +122,17 @@ private func writeJSONObject(_ object: [String: Any], to path: String) throws {
     try data.write(to: url)
 }
 
-private func writeCoreDatabase(to url: URL, includeSongs: Bool, includeLibrary: Bool) throws {
+private func writeCoreDatabase(
+    to url: URL,
+    includeSongs: Bool,
+    includeLibrary: Bool,
+    schemaVersion: String = "1"
+) throws {
     let db = try Database(store: .file(at: url))
     let con = try db.connect()
     try con.execute("""
         CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-        INSERT INTO metadata VALUES ('schema_version', '1');
+        INSERT INTO metadata VALUES ('schema_version', '\(schemaVersion)');
         CREATE TABLE activity_duration (local_date VARCHAR, local_hour TINYINT, artist_key VARCHAR,
             artist_name VARCHAR, song_key VARCHAR, song_title VARCHAR, duration_ms BIGINT,
             genre VARCHAR, playlist_id VARCHAR, playlist_title VARCHAR);
@@ -166,40 +171,48 @@ private func writeCoreGeneration(
     includeLibraryInsights: Bool = true,
     malformedDashboard: Bool = false,
     malformedSongs: Bool = false,
-    malformedLibraryInsights: Bool = false
+    malformedLibraryInsights: Bool = false,
+    includeCoreJSON: Bool = true,
+    databaseSchemaVersion: String = "1",
+    omitDatabase: Bool = false
 ) throws {
     let fm = FileManager.default
     try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-    let dashboard = directory.appendingPathComponent("dashboard.json")
-    if malformedDashboard {
-        try Data("{not json".utf8).write(to: dashboard)
-    } else {
-        if fm.fileExists(atPath: dashboard.path) { try fm.removeItem(at: dashboard) }
-        try fm.copyItem(at: fixtureURL(), to: dashboard)
-    }
-    try writeJSONObject(["schemaVersion": 1, "days": [String: Any]()], to: directory.appendingPathComponent("days.json").path)
-    if malformedSongs {
-        try Data("{not json".utf8).write(to: directory.appendingPathComponent("songs.json"))
-    } else {
-        try writeJSONObject(["schemaVersion": 1, "through": through, "songs": [Any]()],
-                            to: directory.appendingPathComponent("songs.json").path)
-    }
-    if includeLibraryInsights {
-        let libraryURL = directory.appendingPathComponent("library_insights.json")
-        if malformedLibraryInsights {
-            try Data("{not json".utf8).write(to: libraryURL)
+    if includeCoreJSON {
+        let dashboard = directory.appendingPathComponent("dashboard.json")
+        if malformedDashboard {
+            try Data("{not json".utf8).write(to: dashboard)
         } else {
-            try writeJSONObject(
-                ["schemaVersion": 1, "throughDate": through, "summary": ["tracks": 0]],
-                to: libraryURL.path
-            )
+            if fm.fileExists(atPath: dashboard.path) { try fm.removeItem(at: dashboard) }
+            try fm.copyItem(at: fixtureURL(), to: dashboard)
+        }
+        try writeJSONObject(["schemaVersion": 1, "days": [String: Any]()], to: directory.appendingPathComponent("days.json").path)
+        if malformedSongs {
+            try Data("{not json".utf8).write(to: directory.appendingPathComponent("songs.json"))
+        } else {
+            try writeJSONObject(["schemaVersion": 1, "through": through, "songs": [Any]()],
+                                to: directory.appendingPathComponent("songs.json").path)
+        }
+        if includeLibraryInsights {
+            let libraryURL = directory.appendingPathComponent("library_insights.json")
+            if malformedLibraryInsights {
+                try Data("{not json".utf8).write(to: libraryURL)
+            } else {
+                try writeJSONObject(
+                    ["schemaVersion": 1, "throughDate": through, "summary": ["tracks": 0]],
+                    to: libraryURL.path
+                )
+            }
         }
     }
-    try writeCoreDatabase(
-        to: directory.appendingPathComponent("listening.duckdb"),
-        includeSongs: !malformedSongs,
-        includeLibrary: includeLibraryInsights && !malformedLibraryInsights
-    )
+    if !omitDatabase {
+        try writeCoreDatabase(
+            to: directory.appendingPathComponent("listening.duckdb"),
+            includeSongs: !malformedSongs,
+            includeLibrary: includeLibraryInsights && !malformedLibraryInsights && !malformedSongs,
+            schemaVersion: databaseSchemaVersion
+        )
+    }
 }
 
 private func emitJSON(_ object: [String: Any], onOutput: @escaping @Sendable (String) -> Void) {
@@ -271,7 +284,10 @@ private func coreImportHandler(
     malformedLibraryInsights: Bool = false,
     libraryInsightsSkipped: Bool = false,
     songsFailed: Bool = false,
-    exitCode: Int32 = 0
+    exitCode: Int32 = 0,
+    includeCoreJSON: Bool = true,
+    databaseSchemaVersion: String = "1",
+    omitDatabase: Bool = false
 ) -> @Sendable (ImportCommand, @escaping @Sendable (String) -> Void) throws -> Int32 {
     return { command, onOutput in
         guard command.id == "import",
@@ -295,7 +311,10 @@ private func coreImportHandler(
             includeLibraryInsights: includeLibraryInsights && !libraryInsightsSkipped,
             malformedDashboard: malformedDashboard,
             malformedSongs: malformedSongs,
-            malformedLibraryInsights: malformedLibraryInsights
+            malformedLibraryInsights: malformedLibraryInsights,
+            includeCoreJSON: includeCoreJSON,
+            databaseSchemaVersion: databaseSchemaVersion,
+            omitDatabase: omitDatabase
         )
         return exitCode
     }
@@ -324,7 +343,7 @@ private func assertPublishedGeneration(
 ) throws {
     let standardized = dashboard.standardizedFileURL
     let generationDir = standardized.deletingLastPathComponent()
-    XCTAssertEqual(standardized.lastPathComponent, "dashboard.json", file: file, line: line)
+    XCTAssertEqual(standardized.lastPathComponent, "listening.duckdb", file: file, line: line)
     XCTAssertTrue(SnapshotGeneration.isGeneration(generationDir), file: file, line: line)
     XCTAssertEqual(
         generationDir.deletingLastPathComponent().standardizedFileURL.path,
@@ -885,16 +904,42 @@ final class ImportServiceTests: XCTestCase {
         let dashboard = try service.runPipeline(input: input, dataDir: dataDir, runner: runner)
         try assertPublishedGeneration(dashboard, in: dataDir, matching: input)
         let generationDir = dashboard.deletingLastPathComponent()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("library_insights.json").path))
+        for name in ["dashboard.json", "days.json", "songs.json", "library_insights.json"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent(name).path))
+        }
         let manifest = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(contentsOf: generationDir.appendingPathComponent("manifest.json"))) as? [String: Any]
         )
         let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
-        XCTAssertNil(reports["library_insights"])
-        XCTAssertNotNil(reports["dashboard"])
-        XCTAssertNotNil(reports["days"])
-        XCTAssertNotNil(reports["songs"])
+        XCTAssertTrue(reports.isEmpty)
         XCTAssertNotNil(manifest["database"])
+    }
+
+    func testRunPipelinePublishesDatabaseOnlyWithoutCoreJSON() throws {
+        let repo = try makeFakeRepo()
+        let input = try makeTempDirectory("input")
+        let dataDir = try makeTempDirectory("data")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: dataDir)
+        }
+        let service = try makeService(repo: repo)
+        let runner = MockImportRunner(handler: coreImportHandler(includeCoreJSON: false))
+        let database = try service.runPipeline(input: input, dataDir: dataDir, runner: runner)
+        try assertPublishedGeneration(database, in: dataDir, matching: input)
+        let generationDir = database.deletingLastPathComponent()
+        for name in ["dashboard.json", "days.json", "songs.json", "library_insights.json"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent(name).path))
+        }
+        let manifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: generationDir.appendingPathComponent("manifest.json"))) as? [String: Any]
+        )
+        let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
+        XCTAssertTrue(reports.isEmpty)
+        XCTAssertNotNil(manifest["database"])
+        XCTAssertEqual(try manifestVersion(of: database), 3)
+        XCTAssertTrue(SnapshotValidator.isValid(database))
     }
 
     func testFailedRequiredMalformedSiblingAndCancellationPreservePreviousPointer() throws {
@@ -1031,12 +1076,20 @@ final class ImportServiceTests: XCTestCase {
             }
         }
 
-        let invalidRunner = MockImportRunner(handler: coreImportHandler(malformedDashboard: true))
+        let invalidRunner = MockImportRunner(handler: coreImportHandler(databaseSchemaVersion: "2"))
         XCTAssertThrowsError(try service.runPipeline(input: input, dataDir: dataDir, runner: invalidRunner)) { error in
             guard case .validationFailed(let details) = error as? ImportFailure else {
                 return XCTFail("Expected validationFailed, got \(error)")
             }
             XCTAssertFalse(details.isEmpty)
+        }
+
+        // Malformed disposable core JSON is ignored and removed when the DB is valid.
+        let ignoredCoreJSON = MockImportRunner(handler: coreImportHandler(malformedDashboard: true))
+        let ignored = try service.runPipeline(input: input, dataDir: dataDir, runner: ignoredCoreJSON)
+        let ignoredDirectory = ignored.deletingLastPathComponent()
+        for name in ["dashboard.json", "days.json", "songs.json", "library_insights.json"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: ignoredDirectory.appendingPathComponent(name).path))
         }
     }
 
@@ -1178,9 +1231,10 @@ final class SnapshotPreparerTests: XCTestCase {
         let generationDir = result.deletingLastPathComponent()
         XCTAssertEqual(counter.current, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: result.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("days.json").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("library_insights.json").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent("discovery.json").path))
+        XCTAssertEqual(result.lastPathComponent, "listening.duckdb")
+        for name in ["dashboard.json", "days.json", "songs.json", "library_insights.json", "discovery.json"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: generationDir.appendingPathComponent(name).path))
+        }
         XCTAssertEqual(runner.invocations.map(\.command.id), ["import"])
         XCTAssertEqual(
             flagValue("--output-dir", in: try XCTUnwrap(runner.invocations.last?.command)),

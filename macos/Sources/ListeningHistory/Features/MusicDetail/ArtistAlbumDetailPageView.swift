@@ -403,17 +403,17 @@ final class ArtistAlbumDetailPageView: NSStackView {
             firstDetail = "unavailable"
         }
         setKPIs([
-            MusicDetailUI.makeKPICard(title: "Total Playtime", value: playtimeValue, detail: playtimeDetail, toolTip: activity == nil ? "Matched song time from songs.json" : "Credited playtime from dashboard.json"),
-            MusicDetailUI.makeKPICard(title: "Total Plays", value: playsValue, detail: songs.isEmpty ? "unavailable" : "matched songs", toolTip: "Sum of songs matched to this artist in songs.json"),
+            MusicDetailUI.makeKPICard(title: "Total Playtime", value: playtimeValue, detail: playtimeDetail, toolTip: activity == nil ? "Matched song time from listening.duckdb" : "Credited playtime from listening.duckdb"),
+            MusicDetailUI.makeKPICard(title: "Total Plays", value: playsValue, detail: songs.isEmpty ? "unavailable" : "matched songs", toolTip: "Sum of songs matched to this artist in listening.duckdb"),
             MusicDetailUI.makeKPICard(title: "Active Days", value: activeDaysValue, detail: activity == nil ? "unavailable" : "with listening", toolTip: "Active days with credited Play Activity"),
             MusicDetailUI.makeKPICard(title: "First Listened", value: firstValue, detail: firstDetail, toolTip: "First credited Play Activity day")
         ])
 
         var albumBody: [NSView] = []
         if page.daysStatus != .available {
-            albumBody.append(MusicDetailUI.stateLabel("Unavailable — \(page.daysStatus.description(for: "days.json")) Album credits need day-detail rows."))
+            albumBody.append(MusicDetailUI.stateLabel("Unavailable — \(page.daysStatus.description(for: "Day detail")) Album credits need day-detail rows."))
         } else if page.albums.isEmpty {
-            albumBody.append(MusicDetailUI.stateLabel("No album credits in days.json match this artist."))
+            albumBody.append(MusicDetailUI.stateLabel("No album credits in listening.duckdb match this artist."))
         } else {
             let limit = 10
             for (index, album) in page.albums.prefix(limit).enumerated() {
@@ -450,9 +450,9 @@ final class ArtistAlbumDetailPageView: NSStackView {
 
         var songBody: [NSView] = []
         if page.songsStatus != .available {
-            songBody.append(MusicDetailUI.stateLabel("Unavailable — \(page.songsStatus.description(for: "songs.json")) Run `just songs` to generate song history."))
+            songBody.append(MusicDetailUI.stateLabel("Unavailable — \(page.songsStatus.description(for: "Songs data")) Run `just songs` to generate song history."))
         } else if page.songs.isEmpty {
-            songBody.append(MusicDetailUI.stateLabel("No songs in songs.json credit this artist."))
+            songBody.append(MusicDetailUI.stateLabel("No songs in listening.duckdb credit this artist."))
         } else {
             let limit = 10
             for (index, song) in page.songs.prefix(limit).enumerated() {
@@ -474,7 +474,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
                     artwork: RankedRowArtwork(id: song.id, title: song.title, artist: song.artist ?? page.name, album: nil),
                     shareFraction: fraction,
                     color: Theme.raspberry,
-                    shareToolTip: "Share of songs.json time matched to this artist"
+                    shareToolTip: "Share of listening.duckdb song time matched to this artist"
                 ))
             }
             if page.songs.count > limit {
@@ -483,16 +483,16 @@ final class ArtistAlbumDetailPageView: NSStackView {
         }
 
         let albumsCard = MusicDetailUI.makeBentoCard(title: "Top Albums", body: albumBody)
-        albumsCard.toolTip = "days.json · observed album + credited artist rows"
+        albumsCard.toolTip = "listening.duckdb · observed album + credited artist rows"
         let songsCard = MusicDetailUI.makeBentoCard(title: "Top Songs", body: songBody)
-        songsCard.toolTip = "songs.json · Daily Tracks plays, skips and time"
+        songsCard.toolTip = "listening.duckdb · Daily Tracks plays, skips and time"
         let columns = AdaptiveCardPairView(first: albumsCard, second: songsCard)
         columns.translatesAutoresizingMaskIntoConstraints = false
         MusicDetailUI.appendFullWidth(columns, to: sectionsStack)
 
         var summaryBody: [NSView] = []
         if page.dashboardStatus != .available {
-            summaryBody.append(MusicDetailUI.stateLabel("Unavailable — dashboard.json could not be loaded."))
+            summaryBody.append(MusicDetailUI.stateLabel("Unavailable — Play Activity could not be loaded from listening.duckdb."))
         } else if let activity = page.playActivity {
             if activity.topGenres.isEmpty {
                 summaryBody.append(MusicDetailUI.stateLabel("No genre credits recorded for this artist."))
@@ -513,7 +513,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
             summaryBody.append(MusicDetailUI.stateLabel("No credited Play Activity rows match this artist."))
         }
         let summaryCard = MusicDetailUI.makeBentoCard(title: "Genres", body: summaryBody)
-        summaryCard.toolTip = "dashboard.json · credited time and genres · all-history"
+        summaryCard.toolTip = "listening.duckdb · credited time and genres · all-history"
         MusicDetailUI.appendFullWidth(summaryCard, to: sectionsStack)
 
         titleLabel.toolTip = ([titleLabel.stringValue] + page.notes).joined(separator: "\n")
@@ -587,7 +587,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
         }
 
         setKPIs([
-            MusicDetailUI.makeKPICard(title: "Total Playtime", value: playtimeValue, detail: "recorded time", toolTip: "Observed album time in days.json"),
+            MusicDetailUI.makeKPICard(title: "Total Playtime", value: playtimeValue, detail: "recorded time", toolTip: "Observed album time in listening.duckdb"),
             MusicDetailUI.makeKPICard(title: "Total Plays", value: playsKPI.value, detail: page.plays.state == .complete ? "total plays" : playsKPI.detail, toolTip: playsKPI.help),
             MusicDetailUI.makeKPICard(title: "Active Days", value: observedDaysValue, detail: "with listening", toolTip: "Days with observed rows for this album"),
             MusicDetailUI.makeKPICard(title: "First Played", value: firstObserved, detail: firstDetail, toolTip: "First and last observed dates for this album")
@@ -612,7 +612,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
                     titleView = makeNavigationButton(
                         title: track.title,
                         accessibilityLabel: "Choose among \(count) matching songs for \(track.title)",
-                        toolTip: "\(count) songs in songs.json match this title; choose one",
+                        toolTip: "\(count) songs in listening.duckdb match this title; choose one",
                         route: route,
                         identifier: "music-detail-track-ambiguous"
                     )
@@ -663,7 +663,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
             }
         }
         let tracksCard = MusicDetailUI.makeBentoCard(title: "Tracks", body: trackBody)
-        tracksCard.toolTip = "days.json · observed titles for this album credit"
+        tracksCard.toolTip = "listening.duckdb · observed titles for this album credit"
         MusicDetailUI.appendFullWidth(tracksCard, to: sectionsStack)
 
         var coverageBody: [NSView] = []
@@ -672,7 +672,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
             coverageBody.append(MusicDetailUI.stateLabel("\(page.untitledRowCount) \(page.untitledRowCount == 1 ? "row" : "rows") lack a title and are included in observed time but not listed as tracks."))
         }
         let coverageCard = MusicDetailUI.makeBentoCard(title: "Listening details", body: coverageBody)
-        coverageCard.toolTip = "days.json · \(page.artist ?? "No credited artist")"
+        coverageCard.toolTip = "listening.duckdb · \(page.artist ?? "No credited artist")"
         MusicDetailUI.appendFullWidth(coverageCard, to: sectionsStack)
 
         titleLabel.toolTip = ([titleLabel.stringValue] + page.notes).joined(separator: "\n")
@@ -713,7 +713,7 @@ final class ArtistAlbumDetailPageView: NSStackView {
         }
         let choiceCard = MusicDetailUI.makeBentoCard(
             title: "Choose a song",
-            source: "songs.json · exact song ID stays distinct",
+            source: "listening.duckdb · exact song ID stays distinct",
             body: [rowStack]
         )
         MusicDetailUI.appendFullWidth(choiceCard, to: sectionsStack)

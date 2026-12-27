@@ -34,8 +34,11 @@ struct SnapshotGeneration {
     nonisolated(unsafe) private static var validationCache: [ValidationKey: Manifest] = [:]
     private static let maxValidationCacheEntries = 16
 
-    private static let coreRequired = ["dashboard", "days", "songs"]
-    private static let allReports = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "topography", "discovery"]
+    private static let disposableCoreReports = ["dashboard", "days", "songs", "library_insights"]
+    private static let optionalReports = ["replay", "insights", "statistics", "song_behavior", "eras", "topography", "discovery"]
+    // Older generations may still list core JSON reports; they remain readable
+    // only when the required listening database is present.
+    private static let allReports = optionalReports + disposableCoreReports
     private static let databaseFileName = "listening.duckdb"
     private let root: URL
     private let source: String
@@ -56,11 +59,12 @@ struct SnapshotGeneration {
                                                 attributes: [.posixPermissions: 0o700])
     }
 
-    /// A legacy flat file is safe for default launch, but cannot prove which export it belongs to.
+    /// A flat database without a pointer is safe for default launch, but cannot
+    /// prove which export it belongs to.
     static func current(in root: URL, matching input: URL? = nil) throws -> URL {
         let pointer = root.appendingPathComponent("current.json")
         if !FileManager.default.fileExists(atPath: pointer.path), input == nil {
-            return root.appendingPathComponent("dashboard.json")
+            return root.appendingPathComponent(databaseFileName)
         }
         guard let data = try? Data(contentsOf: pointer),
               let current = try? JSONDecoder().decode(Pointer.self, from: data) else {
@@ -94,9 +98,10 @@ struct SnapshotGeneration {
 
     static func sourceFingerprint(beside sourcePath: String) -> SnapshotSourceFingerprint? {
         guard !sourcePath.isEmpty else { return nil }
-        let dashboardURL = URL(fileURLWithPath: sourcePath)
-        guard dashboardURL.lastPathComponent == "dashboard.json" else { return nil }
-        let directory = dashboardURL.deletingLastPathComponent()
+        let sourceURL = URL(fileURLWithPath: sourcePath)
+        guard sourceURL.lastPathComponent == databaseFileName
+            || sourceURL.lastPathComponent == "dashboard.json" else { return nil }
+        let directory = sourceURL.deletingLastPathComponent()
         if isGeneration(directory) { return directoryFingerprint(directory) }
         let standardized = directory.standardizedFileURL
         let database = standardized.appendingPathComponent(databaseFileName)
@@ -127,8 +132,7 @@ struct SnapshotGeneration {
               manifest.version == 3,
               manifest.id.uuidString == directory.lastPathComponent,
               input.map({ identity($0) == manifest.source }) ?? true,
-              Set(manifest.reports.keys).isSubset(of: Set(allReports)),
-              Set(coreRequired).isSubset(of: manifest.reports.keys) else {
+              Set(manifest.reports.keys).isSubset(of: Set(allReports)) else {
             throw ImportFailure.validationFailed("Import manifest missing or source mismatch.")
         }
         for (name, metadata) in manifest.reports {
@@ -153,7 +157,7 @@ struct SnapshotGeneration {
 
     static func checkedDashboard(in directory: URL, matching input: URL?) throws -> URL {
         _ = try validatedManifest(in: directory, matching: input)
-        return directory.appendingPathComponent("dashboard.json")
+        return directory.appendingPathComponent(databaseFileName)
     }
 
     /// Returns the report URL only when the generation manifest lists it.
@@ -197,6 +201,17 @@ struct SnapshotGeneration {
         return Report(schemaVersion: 1, bytes: data.count, through: through)
     }
 
+
+    private func songsCoverageThrough(in database: URL) -> String? {
+        guard let store = try? ListeningDatabase.readOnlyDatabase(at: database),
+              let connection = try? store.connect(),
+              let rows = try? connection.query(
+                "SELECT CAST(through AS VARCHAR) FROM songs_metadata LIMIT 1"
+              ),
+              rows.rowCount == 1 else { return nil }
+        return rows[0].cast(to: String.self)[0]
+    }
+
     private func inspectDatabase(in directory: URL) throws -> Report? {
         let url = directory.appendingPathComponent(Self.databaseFileName)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
@@ -210,16 +225,29 @@ struct SnapshotGeneration {
     }
 
     func publish(successful: Set<String>, cancelled: () -> Bool) throws -> URL {
-        let dashboard = directory.appendingPathComponent("dashboard.json")
-        try SnapshotValidator.validate(dashboard)
+        let databaseURL = directory.appendingPathComponent(Self.databaseFileName)
+        try SnapshotValidator.validate(databaseURL)
+        if cancelled() { throw ImportFailure.cancelled }
         let fm = FileManager.default
-        let required = Self.coreRequired
-        var reports: [String: Report] = [:]
-        for name in Self.allReports {
+        // Core data lives only in listening.duckdb. Remove known disposable
+        // staged duplicates only after the database has validated.
+        for name in Self.disposableCoreReports {
             if cancelled() { throw ImportFailure.cancelled }
-            let isRequired = required.contains(name)
             let file = directory.appendingPathComponent("\(name).json")
-            if !isRequired && !successful.contains(name) {
+            guard fm.fileExists(atPath: file.path) else { continue }
+            do {
+                try fm.removeItem(at: file)
+            } catch {
+                throw ImportFailure.validationFailed(
+                    "Could not remove temporary import file \(file.lastPathComponent): \(error.localizedDescription)"
+                )
+            }
+        }
+        var reports: [String: Report] = [:]
+        for name in Self.optionalReports {
+            if cancelled() { throw ImportFailure.cancelled }
+            let file = directory.appendingPathComponent("\(name).json")
+            if !successful.contains(name) {
                 // A failed optional command may have written a partial file before exiting.
                 if fm.fileExists(atPath: file.path) {
                     try fm.removeItem(at: file)
@@ -229,8 +257,6 @@ struct SnapshotGeneration {
             let report = try? autoreleasepool { try inspect(name) }
             if let report {
                 reports[name] = report
-            } else if isRequired {
-                throw ImportFailure.validationFailed("Missing or invalid \(name).json.")
             } else if fm.fileExists(atPath: file.path) {
                 try fm.removeItem(at: file)
             }
@@ -240,8 +266,8 @@ struct SnapshotGeneration {
            replayThrough != insightsThrough {
             throw ImportFailure.validationFailed("Dependent reports disagree on coverage.")
         }
-        if let songsThrough = reports["songs"]?.through,
-           let behaviorThrough = reports["song_behavior"]?.through,
+        if let behaviorThrough = reports["song_behavior"]?.through,
+           let songsThrough = songsCoverageThrough(in: databaseURL),
            songsThrough != behaviorThrough {
             throw ImportFailure.validationFailed("Dependent reports disagree on coverage.")
         }
@@ -262,6 +288,6 @@ struct SnapshotGeneration {
         let pointer = root.appendingPathComponent("current.json")
         if cancelled() { throw ImportFailure.cancelled }
         try encoder.encode(Pointer(id: id)).write(to: pointer, options: .atomic)
-        return dashboard
+        return databaseURL
     }
 }

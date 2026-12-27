@@ -79,15 +79,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 openDashboard(snapshotURL: url)
             } else {
                 let defaultDashboard = (try? SnapshotPreparer.resolveDataDirectory(options.dataDir, repoRoot: repoRoot, cwd: cwd))?
-                    .appendingPathComponent("dashboard.json")
+                    .appendingPathComponent(ListeningDatabaseLocation.fileName)
                 let isMissingImplicitDefault = defaultDashboard?.path == url.path && !fm.fileExists(atPath: url.path)
                 if isMissingImplicitDefault {
                     // A bare `run.command` launch with no generated snapshot should
                     // land on the calm Welcome screen, not an error wall.
                     showWelcome(error: nil)
                 } else {
-                    let detail = SnapshotValidator.errorMessage(for: url) ?? "The dashboard snapshot could not be loaded."
-                    showWelcome(error: "Could not open that dashboard snapshot.\n\(detail)")
+                    let detail = SnapshotValidator.errorMessage(for: url) ?? "The listening database could not be loaded."
+                    showWelcome(error: "Could not open that listening database.\n\(detail)")
                 }
             }
             return
@@ -137,13 +137,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
 
-        // A bare dev launch may regenerate a flat dashboard from temp.
         // Respect the user's removal until another managed import is published.
         if dataControls?.needsWelcome() == true {
             showWelcome(error: nil)
             return
         }
-        // Default launch also supports legacy flat dashboards.
+        // Default launch opens the current managed snapshot database.
         let dataDir = try? resolveAppDataDirectory()
         currentDataDir = dataDir
         if let dataDir {
@@ -156,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return
             }
             if options.noGenerate {
-                let detail = SnapshotValidator.errorMessage(for: target) ?? "No valid dashboard.json exists in \(dataDir.path)."
+                let detail = SnapshotValidator.errorMessage(for: target) ?? "No valid listening.duckdb exists in \(dataDir.path)."
                 showWelcome(error: "Could not open the existing dashboard.\n\(detail)")
                 return
             }
@@ -169,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func openDashboard(snapshotURL: URL, afterImport: Bool = false) {
         let store = DashboardStore.load(path: snapshotURL.path)
         if let error = store.loadError {
-            showWelcome(error: "Could not open that dashboard snapshot.\n\(error)")
+            showWelcome(error: "Could not open that listening database.\n\(error)")
             return
         }
         let settings = AppSettings.shared
@@ -517,9 +516,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.json]
-        panel.title = "Open Dashboard Snapshot"
-        panel.message = "Choose a dashboard.json snapshot."
+        panel.allowedContentTypes = [UTType(filenameExtension: "duckdb") ?? .data]
+        panel.title = "Open Listening Database"
+        panel.message = "Choose a listening.duckdb database."
         panel.prompt = "Open"
         if panel.runModal() == .OK, let url = panel.url {
             openSnapshotFromUser(url)
@@ -529,8 +528,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func openSnapshotFromUser(_ url: URL) {
         let standardized = url.standardizedFileURL
         guard SnapshotValidator.isValid(standardized) else {
-            let detail = SnapshotValidator.errorMessage(for: standardized) ?? "The file is not a valid dashboard snapshot."
-            showWelcome(error: "That file isn't a valid dashboard snapshot.\n\(detail)")
+            let detail = SnapshotValidator.errorMessage(for: standardized) ?? "The file is not a valid listening database."
+            showWelcome(error: "That file isn't a valid listening database.\n\(detail)")
             return
         }
         recentStore.add(path: standardized.path, kind: .snapshot, dataDir: nil)
@@ -938,7 +937,7 @@ if options.importOnly {
     ArtworkFetchPolicy.setProcessDisabled(true)
     do {
         let dashboard = try runImportPipelineHeadless(options: options, force: true, toStdout: true)
-        writeStdoutLine("Import complete. Dashboard validated at \(dashboard.path)")
+        writeStdoutLine("Import complete. Database validated at \(dashboard.path)")
         exit(0)
     } catch {
         let message = (error as? ImportFailure)?.message ?? error.localizedDescription

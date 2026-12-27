@@ -169,15 +169,15 @@ class UnifiedPipelineTests(unittest.TestCase):
             ["eras", "replay", "insights", "statistics", "song_behavior", "topography", "discovery"],
         )
 
-        for name in (
+        for omitted in (
             "dashboard.json",
-            "days.json",
             "dashboard-report.json",
+            "days.json",
             "songs.json",
-            "listening.duckdb",
+            "library_insights.json",
         ):
-            self.assertTrue((output / name).is_file(), name)
-        self.assertTrue((output / "library_insights.json").is_file())
+            self.assertFalse((output / omitted).exists(), omitted)
+        self.assertTrue((output / "listening.duckdb").is_file())
         self.assertTrue((output / "reconciliation.json").is_file())
 
         # Progress JSONL contains aggregate counts and enum ids only, no paths.
@@ -187,10 +187,6 @@ class UnifiedPipelineTests(unittest.TestCase):
         self.assertNotIn(str(self.root), text)
         self.assertNotIn("Apple Music Activity", text)
 
-        songs = json.loads((output / "songs.json").read_text(encoding="utf-8"))
-        library_report = json.loads(
-            (output / "library_insights.json").read_text(encoding="utf-8")
-        )
         with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
             tables = {
                 row[0]
@@ -203,6 +199,8 @@ class UnifiedPipelineTests(unittest.TestCase):
                 "metadata",
                 "activity_duration",
                 "daily_song_plays",
+                "day_detail",
+                "day_play_coverage",
                 "songs_metadata",
                 "songs_catalog",
                 "songs_monthly",
@@ -218,18 +216,20 @@ class UnifiedPipelineTests(unittest.TestCase):
                 ).fetchone(),
                 ("1",),
             )
-            self.assertEqual(
-                con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0],
-                len(songs["songs"]),
+            self.assertGreater(
+                con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0], 0
             )
-            expected_months = sum(len(song["months"]) for song in songs["songs"])
-            self.assertEqual(
-                con.execute("SELECT COUNT(*) FROM songs_monthly").fetchone()[0],
-                expected_months,
+            self.assertGreater(
+                con.execute("SELECT COUNT(*) FROM songs_monthly").fetchone()[0], 0
+            )
+            self.assertGreater(
+                con.execute("SELECT tracks FROM library_summary").fetchone()[0], 0
+            )
+            self.assertGreater(
+                con.execute("SELECT COUNT(*) FROM day_detail").fetchone()[0], 0
             )
             self.assertEqual(
-                con.execute("SELECT tracks FROM library_summary").fetchone()[0],
-                library_report["summary"]["tracks"],
+                con.execute("SELECT COUNT(*) FROM day_play_coverage").fetchone()[0], 1
             )
             self.assertGreater(
                 con.execute("SELECT COUNT(*) FROM activity_duration").fetchone()[0], 0
@@ -335,12 +335,14 @@ class UnifiedPipelineTests(unittest.TestCase):
         rc, output, events, _ = self.run_core(name="warm-corrupt")
         self.assertEqual(rc, 0)
         self.assertEqual(events[-1]["summary"]["cacheHits"], 0)
-        self.assertTrue((output / "dashboard.json").is_file())
-        self.assertTrue((output / "songs.json").is_file())
-        self.assertTrue((output / "library_insights.json").is_file())
+        self.assertTrue((output / "listening.duckdb").is_file())
+        self.assertTrue((output / "reconciliation.json").is_file())
         with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
             self.assertGreater(
                 con.execute("SELECT COUNT(*) FROM activity_duration").fetchone()[0], 0
+            )
+            self.assertGreater(
+                con.execute("SELECT COUNT(*) FROM day_detail").fetchone()[0], 0
             )
 
     def test_zip_archive_input_and_safe_extraction_guards(self) -> None:
@@ -348,7 +350,7 @@ class UnifiedPipelineTests(unittest.TestCase):
         before = set(Path(tempfile.gettempdir()).glob("amstats-export-*"))
         rc, output, events, _ = self.run_core(input_path=zip_path, name="zip-gen")
         self.assertEqual(rc, 0)
-        self.assertTrue((output / "dashboard.json").is_file())
+        self.assertFalse((output / "dashboard.json").exists())
         self.assertTrue((output / "listening.duckdb").is_file())
         self.assertEqual(events[-1]["type"], "complete")
         after = set(Path(tempfile.gettempdir()).glob("amstats-export-*"))
@@ -454,16 +456,24 @@ class UnifiedPipelineTests(unittest.TestCase):
         rc, output, events, _ = self.run_core(input_path=export_copy, name="partial-gen")
         self.assertEqual(rc, 0)
         self.assertNotIn("error", {event["type"] for event in events})
-        dashboard_payload = json.loads(
-            (output / "dashboard.json").read_text(encoding="utf-8")
-        )
-        songs = json.loads((output / "songs.json").read_text(encoding="utf-8"))
-        self.assertEqual(songs["songs"], [])
-        self.assertEqual(songs["through"], dashboard_payload["endDate"])
+        self.assertFalse((output / "dashboard.json").exists())
+        self.assertFalse((output / "songs.json").exists())
+        self.assertFalse((output / "library_insights.json").exists())
         with duckdb.connect(str(output / "listening.duckdb"), read_only=True) as con:
             self.assertEqual(
                 con.execute("SELECT COUNT(*) FROM songs_catalog").fetchone()[0], 0
             )
+            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+            songs_through = con.execute(
+                "SELECT through::VARCHAR FROM songs_metadata"
+            ).fetchone()
+            self.assertEqual(songs_through, (metadata["activity_end_date"],))
+            coverage = con.execute(
+                "SELECT available, unavailable_reason FROM day_play_coverage"
+            ).fetchall()
+            self.assertEqual(len(coverage), 1)
+            self.assertFalse(coverage[0][0])
+            self.assertEqual(coverage[0][1], "missing_file")
         # library_insights either completes with limitations or is skipped cleanly.
         stage_status = {
             event["status"]
@@ -471,7 +481,7 @@ class UnifiedPipelineTests(unittest.TestCase):
             if event.get("type") == "stage" and event.get("stage") == "library_insights"
         }
         self.assertTrue(stage_status <= {"started", "done", "skipped"})
-        self.assertTrue("skipped" in stage_status or (output / "library_insights.json").is_file())
+        self.assertTrue("skipped" in stage_status or (output / "listening.duckdb").is_file())
 
     def test_enable_stage_adds_single_wip_stage_without_rewiring(self) -> None:
         rc, output, events, _ = self.run_core(

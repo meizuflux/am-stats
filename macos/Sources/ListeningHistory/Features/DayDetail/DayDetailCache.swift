@@ -2,9 +2,9 @@ import Foundation
 
 // MARK: - Snapshot identity
 
-/// Identity of one on-disk `days.json` snapshot. Includes the file's device
-/// and inode numbers so an atomic write-and-rename replacement invalidates the
-/// cache even when byte size and modification timestamp happen to match.
+/// Identity of one on-disk DuckDB snapshot. Includes the file's device and
+/// inode numbers so an atomic write-and-rename replacement invalidates cached
+/// day results even when byte size and modification timestamp happen to match.
 struct DayDetailSnapshotIdentity: Hashable, Sendable {
     let path: String
     let device: UInt64
@@ -26,34 +26,34 @@ struct DayDetailSnapshotIdentity: Hashable, Sendable {
 }
 
 enum DayDetailLoadResult: Sendable, Equatable {
-    /// Parsed archive plus the exact snapshot it was decoded from.
-    case loaded(DayDetailArchive, DayDetailSnapshotIdentity)
-    /// No sibling `days.json` exists at the requested path.
+    /// Day-detail rows and coverage plus the exact database snapshot they came from.
+    case loaded(DayDetailDatabaseDay, DayDetailSnapshotIdentity)
+    /// No database or no `day_detail` capability at the requested path.
     case missing
-    /// File exists but could not be read as valid v1 `days.json`.
+    /// Database exists but the day-detail query could not be read as valid schema version 1.
     case invalid
-    /// The file changed while it was being decoded; the stale archive was not cached.
+    /// The database changed while it was being queried; stale rows were not cached.
     case stale
     /// The awaiting task was cancelled before starting.
     case cancelled
 }
 
-// MARK: - Bounded, coalescing load cache
+// MARK: - Bounded, coalescing on-demand day cache
 
-/// Lazily decodes `days.json` off the main actor on first drill-down and reuses
-/// the validated archive across repeated drill-downs while the file snapshot
-/// is unchanged.
-///
-/// - Duplicate concurrent loads of the same snapshot share one detached decode.
-/// - Cached snapshots are bounded (LRU by path); default keeps two snapshots.
-/// - A file replacement invalidates the previous snapshot and never lets an
-///   in-flight decode overwrite or populate the cache for the newer snapshot.
+/// Queries only the selected day's rows from the cached read-only DuckDB handle
+/// and reuses them across repeated drill-downs while the database snapshot is
+/// unchanged. Duplicate concurrent loads share one detached query.
 actor DayDetailLoadCache {
     static let shared = DayDetailLoadCache()
 
-    private struct Entry {
+    private struct CacheKey: Hashable {
         let identity: DayDetailSnapshotIdentity
-        let archive: DayDetailArchive
+        let isoDay: String
+    }
+
+    private struct Entry {
+        let key: CacheKey
+        let day: DayDetailDatabaseDay
         var lastUsed: UInt64
     }
 
@@ -62,22 +62,24 @@ actor DayDetailLoadCache {
         let task: Task<DayDetailLoadResult, Never>
     }
 
-    private var entries: [String: Entry] = [:]
-    private var inFlight: [DayDetailSnapshotIdentity: InFlightTask] = [:]
+    private var entries: [CacheKey: Entry] = [:]
+    private var inFlight: [CacheKey: InFlightTask] = [:]
     private var nextInFlightToken: UInt64 = 0
     private var useClock: UInt64 = 0
-    private var decodesStarted = 0
+    private var queriesStarted = 0
     private var generation: UInt64 = 0
 
     let maxSnapshots: Int
-    private let decoder: @Sendable (Data) -> DayDetailArchive?
+    private let reader: @Sendable (URL, String) throws -> DayDetailDatabaseDay?
 
     init(
         maxSnapshots: Int = 2,
-        decoder: @escaping @Sendable (Data) -> DayDetailArchive? = DayDetailArchive.decode
+        reader: @escaping @Sendable (URL, String) throws -> DayDetailDatabaseDay? = {
+            try DayDetailDatabaseReader.readDay(at: $0, isoDay: $1)
+        }
     ) {
         self.maxSnapshots = max(1, maxSnapshots)
-        self.decoder = decoder
+        self.reader = reader
     }
 
     func clear() {
@@ -90,94 +92,92 @@ actor DayDetailLoadCache {
         }
     }
 
-    /// Loads `days.json` beside `dashboard.json` (nil or non-dashboard paths
-    /// report `.missing`, matching `DayDetailArchive.siblingURL`).
-    func load(beside dashboardPath: String?) async -> DayDetailLoadResult {
-        guard let fileURL = DayDetailArchive.siblingURL(beside: dashboardPath) else {
+    /// Resolves a direct `listening.duckdb` URL or legacy sibling database path.
+    func load(isoDay: String, beside sourcePath: String?) async -> DayDetailLoadResult {
+        guard let fileURL = FeatureDatabaseLocation.url(for: sourcePath) else {
             return .missing
         }
-        return await load(fileURL: fileURL)
+        return await load(isoDay: isoDay, at: fileURL)
     }
 
-    func load(fileURL: URL) async -> DayDetailLoadResult {
+    func load(isoDay: String, at fileURL: URL) async -> DayDetailLoadResult {
         if Task.isCancelled { return .cancelled }
         let requestGeneration = generation
 
         guard let identity = DayDetailSnapshotIdentity(fileURL: fileURL) else {
-            entries.removeValue(forKey: fileURL.path)
+            removeEntries(forPath: fileURL.path)
             return .missing
         }
 
-        if var entry = entries[fileURL.path], entry.identity == identity {
+        let key = CacheKey(identity: identity, isoDay: isoDay)
+        if var entry = entries[key] {
             useClock &+= 1
             entry.lastUsed = useClock
-            entries[fileURL.path] = entry
-            return .loaded(entry.archive, identity)
+            entries[key] = entry
+            return .loaded(entry.day, identity)
         }
 
-        // Any previously cached archive for this path is from another snapshot.
-        entries.removeValue(forKey: fileURL.path)
+        // Drop rows cached from a previous snapshot of the same database path.
+        entries = entries.filter { cacheKey, _ in
+            cacheKey.identity.path != fileURL.path || cacheKey.identity == identity
+        }
 
-        let key = identity
         if let existing = inFlight[key] {
             let result = await existing.task.value
-            return finish(result, fileURL: fileURL, identity: identity, requestGeneration: requestGeneration)
+            return finish(result, fileURL: fileURL, key: key, requestGeneration: requestGeneration)
         }
 
-        decodesStarted += 1
-        let decoder = self.decoder
+        queriesStarted += 1
+        let reader = self.reader
+        let isoDay = isoDay
         let task = Task.detached(priority: .userInitiated) { () -> DayDetailLoadResult in
             if Task.isCancelled { return .cancelled }
-            guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else {
-                return .invalid
+            do {
+                guard let day = try reader(fileURL, isoDay) else { return .missing }
+                if Task.isCancelled { return .cancelled }
+                return .loaded(day, identity)
+            } catch {
+                return Task.isCancelled ? .cancelled : .invalid
             }
-            if Task.isCancelled { return .cancelled }
-            guard let archive = decoder(data) else { return .invalid }
-            if Task.isCancelled { return .cancelled }
-            return .loaded(archive, identity)
         }
         nextInFlightToken &+= 1
         let token = nextInFlightToken
         inFlight[key] = InFlightTask(token: token, task: task)
         let result = await task.value
-        // Only the matching task may remove itself; a stale completion left
-        // over from before clear() must not drop a newer in-flight task.
         if inFlight[key]?.token == token {
             inFlight.removeValue(forKey: key)
         }
-        return finish(result, fileURL: fileURL, identity: identity, requestGeneration: requestGeneration)
+        return finish(result, fileURL: fileURL, key: key, requestGeneration: requestGeneration)
     }
 
     private func finish(
         _ result: DayDetailLoadResult,
         fileURL: URL,
-        identity: DayDetailSnapshotIdentity,
+        key: CacheKey,
         requestGeneration: UInt64
     ) -> DayDetailLoadResult {
         if Task.isCancelled || generation != requestGeneration {
             return .cancelled
         }
         switch result {
-        case .loaded(let archive, let loadedIdentity):
-            // If the file was replaced mid-decode, never cache or surface the
-            // old snapshot as current.
+        case .loaded(let day, let loadedIdentity):
             guard let current = DayDetailSnapshotIdentity(fileURL: fileURL),
                   current == loadedIdentity else {
-                if entries[fileURL.path]?.identity == loadedIdentity {
-                    entries.removeValue(forKey: fileURL.path)
-                }
+                entries.removeValue(forKey: key)
                 return .stale
             }
             useClock &+= 1
-            entries[fileURL.path] = Entry(identity: loadedIdentity, archive: archive, lastUsed: useClock)
+            entries[key] = Entry(key: key, day: day, lastUsed: useClock)
             evictIfNeeded()
-            return .loaded(archive, loadedIdentity)
+            return .loaded(day, loadedIdentity)
         case .missing, .invalid, .stale, .cancelled:
-            if entries[fileURL.path]?.identity == identity {
-                entries.removeValue(forKey: fileURL.path)
-            }
+            entries.removeValue(forKey: key)
             return result
         }
+    }
+
+    private func removeEntries(forPath path: String) {
+        entries = entries.filter { $0.key.identity.path != path }
     }
 
     private func evictIfNeeded() {
@@ -194,10 +194,14 @@ actor DayDetailLoadCache {
     }
 
     func cachedIdentity(forPath path: String) -> DayDetailSnapshotIdentity? {
-        entries[path]?.identity
+        entries.values.first { $0.key.identity.path == path }?.key.identity
+    }
+
+    func cachedIdentity(forPath path: String, isoDay: String) -> DayDetailSnapshotIdentity? {
+        entries.first { $0.key.identity.path == path && $0.key.isoDay == isoDay }?.key.identity
     }
 
     func decodeStartCount() -> Int {
-        decodesStarted
+        queriesStarted
     }
 }

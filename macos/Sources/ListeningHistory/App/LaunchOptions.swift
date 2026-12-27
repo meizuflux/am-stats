@@ -22,15 +22,15 @@ struct LaunchOptions: Equatable, Sendable {
     }
 
     static let usage = """
-    Usage: ListeningHistory [SNAPSHOT.json | --snapshot PATH]
+    Usage: ListeningHistory [listening.duckdb | --snapshot PATH]
                             [--input EXPORT_FOLDER] [--data-dir DIR]
                             [--generate | --no-generate] [--skip-discovery]
                             [--import-only] [--show-settings] [--verify] [--capture-dir DIR]
 
-      --snapshot PATH      Open a specific dashboard JSON snapshot.
+      --snapshot PATH      Open a specific listening.duckdb snapshot.
       --input PATH         Apple Music export folder to build a dashboard from.
       --data-dir DIR       Output directory for generated files (default: analysis/local).
-      --generate           Force rebuilding the pipeline even if dashboard.json exists.
+      --generate           Force rebuilding the pipeline even if listening.duckdb exists.
       --no-generate        Never run the pipeline; use an existing snapshot only.
       --skip-discovery     Skip the optional ML discovery step when importing.
       --import-only        Run the import pipeline headlessly and exit.

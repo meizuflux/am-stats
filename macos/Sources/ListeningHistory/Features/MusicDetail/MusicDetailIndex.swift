@@ -6,10 +6,10 @@ import Foundation
 /// and song detail pages.
 ///
 /// Sources stay separate and are never added together:
-/// - `dashboard.json` (`DashboardStore`): Play Activity credited artist time and genres.
-/// - `songs.json` (`SongsArchive`): opaque song IDs with monthly Daily Tracks plays/skips/time.
-///   No album or genre is implied.
-/// - `days.json` (`DayDetailArchive`): observed album + credited artist rows, dates,
+/// - Play Activity (`DashboardStore`): credited artist time and genres.
+/// - `listening.duckdb` songs tables (`SongsArchive`): opaque song IDs with monthly
+///   Daily Tracks plays/skips/time. No album or genre is implied.
+/// - `listening.duckdb` `day_detail` rows: observed album + credited artist rows, dates,
 ///   heard titles and optional counters. Compilations can split by credited artist and
 ///   editions with the same title/artist can merge.
 ///
@@ -490,7 +490,7 @@ struct MusicDetailIndex: Sendable {
         if songsStatus == .available, let through = songsThroughISO {
             parts.append("Daily Tracks through \(through)")
         } else {
-            parts.append("songs.json \(songsStatus.coverageWord)")
+            parts.append("Songs \(songsStatus.coverageWord)")
         }
         if daysStatus == .available {
             if let through = daysThroughISO {
@@ -499,7 +499,7 @@ struct MusicDetailIndex: Sendable {
                 parts.append("Day detail available")
             }
         } else {
-            parts.append("days.json \(daysStatus.coverageWord)")
+            parts.append("Day detail \(daysStatus.coverageWord)")
         }
         return parts.joined(separator: " · ")
     }
@@ -656,7 +656,7 @@ struct MusicDetailIndex: Sendable {
                 }
             } else {
                 scopedSongs = []
-                notes.append("Daily Tracks songs are unavailable: \(songsStatus.description(for: "songs.json"))")
+                notes.append("Daily Tracks songs are unavailable: \(songsStatus.description(for: "Songs data"))")
             }
 
             let scopedAlbums: [MusicAlbumLink] = (albumKeysByArtist[key] ?? []).compactMap { albumKey -> MusicAlbumLink? in
@@ -865,8 +865,8 @@ struct MusicDetailIndex: Sendable {
             let allUnavailable = dashboardStatus != .available && songsStatus != .available && daysStatus != .available
             let reason: MusicMissingReason = allUnavailable ? .sourcesUnavailable : .notFound
             let message = allUnavailable
-                ? "Artist details are unavailable because dashboard.json, songs.json and days.json could not be read."
-                : "No recorded artist in dashboard.json, songs.json, or days.json matches \"\(displayName)\"."
+                ? "Artist details are unavailable because listening.duckdb could not be read."
+                : "No recorded artist in listening.duckdb matches \"\(displayName)\"."
             return .unavailable(MusicUnavailablePage(
                 kind: .artist,
                 query: displayName,
@@ -879,15 +879,15 @@ struct MusicDetailIndex: Sendable {
 
         var notes: [String] = []
         if dashboardStatus != .available {
-            notes.append("Play Activity is unavailable: dashboard.json could not be loaded.")
+            notes.append("Play Activity is unavailable: listening.duckdb could not be loaded.")
         } else if activity == nil {
-            notes.append("No credited Play Activity rows match this artist in dashboard.json.")
+            notes.append("No credited Play Activity rows match this artist in listening.duckdb.")
         }
         if songsStatus != .available {
-            notes.append("Daily Tracks songs are unavailable: \(songsStatus.description(for: "songs.json"))")
+            notes.append("Daily Tracks songs are unavailable: \(songsStatus.description(for: "Songs data"))")
         }
         if daysStatus != .available {
-            notes.append("Observed albums are unavailable: \(daysStatus.description(for: "days.json"))")
+            notes.append("Observed albums are unavailable: \(daysStatus.description(for: "Day detail"))")
         }
         if let activity, activity.hasUnknownGenreTime {
             notes.append("Some credited Play Activity rows for this artist have no genre tag.")
@@ -938,7 +938,7 @@ struct MusicDetailIndex: Sendable {
                 query: titleDisplay,
                 reason: .sourcesUnavailable,
                 title: "Album unavailable",
-                message: "Album detail requires days.json beside dashboard.json. \(daysStatus.description(for: "days.json"))",
+                message: "Album detail requires day-detail rows in listening.duckdb. \(daysStatus.description(for: "Day detail"))",
                 notes: ["Dashboard play totals do not include album credits; album pages are built only from observed day-detail rows."]
             ))
         }
@@ -951,7 +951,7 @@ struct MusicDetailIndex: Sendable {
                     query: titleDisplay,
                     reason: .notFound,
                     title: "Album not found",
-                    message: "No observed album named \"\(titleDisplay)\" appears in days.json.",
+                    message: "No observed album named \"\(titleDisplay)\" appears in listening.duckdb.",
                     notes: []
                 ))
             }
@@ -977,9 +977,9 @@ struct MusicDetailIndex: Sendable {
         guard albums[key] != nil else {
             let message: String
             if let artistDisplay {
-                message = "No observed days.json rows match album \"\(titleDisplay)\" credited to \"\(artistDisplay)\"."
+                message = "No observed day-detail rows in listening.duckdb match album \"\(titleDisplay)\" credited to \"\(artistDisplay)\"."
             } else {
-                message = "No observed days.json rows match an album named \"\(titleDisplay)\" with no credited artist."
+                message = "No observed day-detail rows in listening.duckdb match an album named \"\(titleDisplay)\" with no credited artist."
             }
             return .unavailable(MusicUnavailablePage(
                 kind: .album,
@@ -1059,7 +1059,7 @@ struct MusicDetailIndex: Sendable {
 
         var notes: [String] = []
         if songsStatus != .available {
-            notes.append("Song links are unavailable: \(songsStatus.description(for: "songs.json"))")
+            notes.append("Song links are unavailable: \(songsStatus.description(for: "Songs data"))")
         }
         if acc.untitledRowCount > 0 {
             let noun = acc.untitledRowCount == 1 ? "row" : "rows"
@@ -1068,7 +1068,7 @@ struct MusicDetailIndex: Sendable {
         if plays.state != .complete || skips.state != .complete {
             notes.append("Some day-detail rows lack Daily Tracks play counters; missing counters are shown as not covered, never as zero.")
         }
-        notes.append("Observed albums group days.json rows by album title and credited artist. Compilations can split across credited artists, and editions with the same title and credited artist can merge.")
+        notes.append("Observed albums group day-detail rows from listening.duckdb by album title and credited artist. Compilations can split across credited artists, and editions with the same title and credited artist can merge.")
 
         return MusicAlbumPage(
             title: acc.titleDisplay,
@@ -1150,7 +1150,7 @@ struct MusicDetailIndex: Sendable {
                     var notes: [String] = []
                     if let trimmedID, songsByID[trimmedID] == nil {
                         let basis = artistDisplay == nil ? "unique title" : "title and artist"
-                        notes.append("Song ID \"\(trimmedID)\" is not in songs.json; this page matched by \(basis).")
+                        notes.append("Song ID \"\(trimmedID)\" is not in listening.duckdb songs; this page matched by \(basis).")
                     }
                     return .song(makeSongPage(record: record, routeNotes: notes))
                 case .many(let records):
@@ -1160,7 +1160,7 @@ struct MusicDetailIndex: Sendable {
                         candidates: records.map(Self.songCandidate)
                     )
                 case .none:
-                    if let partial = partialSongPage(title: titleDisplay, artist: artistDisplay, idNote: trimmedID.map { "Song ID \"\($0)\" is not in songs.json." }) {
+                    if let partial = partialSongPage(title: titleDisplay, artist: artistDisplay, idNote: trimmedID.map { "Song ID \"\($0)\" is not in listening.duckdb songs." }) {
                         return partial
                     }
                     let suffix = artistDisplay.map { " by \($0)" } ?? ""
@@ -1170,7 +1170,7 @@ struct MusicDetailIndex: Sendable {
                         query: titleDisplay,
                         reason: .notFound,
                         title: "Song not found",
-                        message: "\(idPrefix)No song in songs.json matches \"\(titleDisplay)\"\(suffix) and no day-detail rows match it.",
+                        message: "\(idPrefix)No song in listening.duckdb songs matches \"\(titleDisplay)\"\(suffix) and no day-detail rows match it.",
                         notes: []
                     ))
                 }
@@ -1184,8 +1184,8 @@ struct MusicDetailIndex: Sendable {
                     query: titleDisplay,
                     reason: .sourcesUnavailable,
                     title: "Song unavailable",
-                    message: "\(songsStatus.description(for: "songs.json")) No day-detail rows match \"\(titleDisplay)\"\(suffix) either.",
-                    notes: [daysStatus.description(for: "days.json")]
+                    message: "\(songsStatus.description(for: "Songs data")) No day-detail rows match \"\(titleDisplay)\"\(suffix) either.",
+                    notes: [daysStatus.description(for: "Day detail")]
                 ))
             }
         }
@@ -1197,7 +1197,7 @@ struct MusicDetailIndex: Sendable {
                     query: trimmedID,
                     reason: .notFound,
                     title: "Song not found",
-                    message: "No song in songs.json has ID \"\(trimmedID)\".",
+                    message: "No song in listening.duckdb songs has ID \"\(trimmedID)\".",
                     notes: []
                 ))
             }
@@ -1206,7 +1206,7 @@ struct MusicDetailIndex: Sendable {
                 query: trimmedID,
                 reason: .sourcesUnavailable,
                 title: "Song unavailable",
-                message: "Song ID \"\(trimmedID)\" cannot be resolved because \(songsStatus.description(for: "songs.json"))",
+                message: "Song ID \"\(trimmedID)\" cannot be resolved because \(songsStatus.description(for: "Songs data"))",
                 notes: []
             ))
         }
@@ -1238,7 +1238,7 @@ struct MusicDetailIndex: Sendable {
                 notes.append("Observed day-detail rows are shown separately and are not added to Daily Tracks totals.")
             }
         } else {
-            notes.append("Observed day-detail rows are unavailable: \(daysStatus.description(for: "days.json"))")
+            notes.append("Observed day-detail rows are unavailable: \(daysStatus.description(for: "Day detail"))")
         }
         return MusicSongPage(
             title: record.title,
@@ -1271,8 +1271,8 @@ struct MusicDetailIndex: Sendable {
                 query: title,
                 reason: .ambiguous,
                 title: "Multiple observed songs match",
-                message: "Multiple day-detail rows share the title \"\(title)\" with different artist credits, and songs.json does not provide a matching song to disambiguate them.",
-                notes: [daysStatus.description(for: "days.json")]
+                message: "Multiple day-detail rows share the title \"\(title)\" with different artist credits, and listening.duckdb songs do not provide a matching song to disambiguate them.",
+                notes: [daysStatus.description(for: "Day detail")]
             ))
         }
 
@@ -1288,10 +1288,10 @@ struct MusicDetailIndex: Sendable {
 
         var notes: [String] = []
         if let idNote { notes.append(idNote) }
-        notes.append("This song is not in songs.json; showing observed day-detail rows only.")
+        notes.append("This song is not in listening.duckdb songs; showing observed day-detail rows only.")
         notes.append("Observed day-detail rows are not added to Daily Tracks totals.")
         if songsStatus != .available {
-            notes.append(songsStatus.description(for: "songs.json"))
+            notes.append(songsStatus.description(for: "Songs data"))
         }
 
         return .song(MusicSongPage(
@@ -1445,9 +1445,9 @@ struct MusicDetailIndex: Sendable {
 
     private func sourceStatusNotes() -> [String] {
         var notes: [String] = []
-        if dashboardStatus != .available { notes.append("dashboard.json could not be loaded.") }
-        if songsStatus != .available { notes.append(songsStatus.description(for: "songs.json")) }
-        if daysStatus != .available { notes.append(daysStatus.description(for: "days.json")) }
+        if dashboardStatus != .available { notes.append("Play Activity could not be loaded from listening.duckdb.") }
+        if songsStatus != .available { notes.append(songsStatus.description(for: "Songs data")) }
+        if daysStatus != .available { notes.append(daysStatus.description(for: "Day detail")) }
         return notes
     }
 }

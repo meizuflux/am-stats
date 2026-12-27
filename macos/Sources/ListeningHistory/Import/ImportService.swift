@@ -347,13 +347,46 @@ enum ExportFolderInspector {
 }
 
 enum SnapshotValidator {
+    private static func validateDatabase(_ url: URL) throws {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            throw ListeningDatabaseError.missingDatabase
+        }
+        let database = try ListeningDatabase.readOnlyDatabase(at: url)
+        let connection = try database.connect()
+        let version = try connection.query(
+            "SELECT value FROM metadata WHERE key = 'schema_version'"
+        )
+        guard version.rowCount == 1,
+              let rawVersion = version[0].cast(to: String.self)[0],
+              rawVersion == "1" else {
+            let found = version.rowCount == 1
+                ? Int(version[0].cast(to: String.self)[0] ?? "") ?? -1
+                : -1
+            throw ListeningDatabaseError.unsupportedSchema(found)
+        }
+        let tableRows = try connection.query("""
+            SELECT table_name FROM information_schema.tables
+            WHERE table_schema = 'main'
+            """)
+        var tables = Set<String>()
+        let names = tableRows[0].cast(to: String.self)
+        for index in 0..<tableRows.rowCount {
+            if let name = names[index] { tables.insert(name) }
+        }
+        guard ["metadata", "activity_duration", "daily_song_plays"].allSatisfy(tables.contains) else {
+            throw ListeningDatabaseError.invalidDatabase
+        }
+    }
+
     static func isValid(_ url: URL) -> Bool {
-        (try? ListeningDataLoader.load(atPath: url.path)) != nil
+        (try? validateDatabase(url)) != nil
     }
 
     static func errorMessage(for url: URL) -> String? {
         do {
-            _ = try ListeningDataLoader.load(atPath: url.path)
+            try validateDatabase(url)
             return nil
         } catch {
             return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -362,7 +395,7 @@ enum SnapshotValidator {
 
     static func validate(_ url: URL) throws {
         do {
-            _ = try ListeningDataLoader.load(atPath: url.path)
+            try validateDatabase(url)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             throw ImportFailure.validationFailed(message)
@@ -713,23 +746,35 @@ private final class PipelineProgressTranslator: @unchecked Sendable {
 }
 
 private enum StagedDatabaseValidator {
-    static func validate(database: URL, in directory: URL) throws {
+    static func validate(
+        database: URL,
+        in directory: URL,
+        successful: Set<String> = []
+    ) throws {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: database.path) else { return }
-        let replay = directory.appendingPathComponent("replay.json")
-        if fm.fileExists(atPath: replay.path) {
-            try ReplayArchive.validateStaged(database: database)
+        guard fm.fileExists(atPath: database.path) else {
+            throw ImportFailure.validationFailed("Missing staged listening database.")
         }
         do {
-            let config = Database.Configuration()
-            try config.setValue("READ_ONLY", forKey: "access_mode")
-            let store = try Database(store: .file(at: database), configuration: config)
+            let store = try ListeningDatabase.readOnlyDatabase(at: database)
             let connection = try store.connect()
             let versionRows = try connection.query(
                 "SELECT value FROM metadata WHERE key = 'schema_version'"
             )
             guard versionRows.rowCount == 1,
                   versionRows[0].cast(to: String.self)[0] == "1" else {
+                throw ImportFailure.validationFailed("Invalid staged listening database schema.")
+            }
+            let tableRows = try connection.query("""
+                SELECT table_name FROM information_schema.tables
+                WHERE table_schema = 'main'
+                """)
+            var tables = Set<String>()
+            let tableNames = tableRows[0].cast(to: String.self)
+            for index in 0..<tableRows.rowCount {
+                if let name = tableNames[index] { tables.insert(name) }
+            }
+            guard ["metadata", "activity_duration", "daily_song_plays"].allSatisfy(tables.contains) else {
                 throw ImportFailure.validationFailed("Invalid staged listening database schema.")
             }
             func count(_ table: String) throws -> Int64 {
@@ -740,35 +785,61 @@ private enum StagedDatabaseValidator {
                 return value
             }
             let songsURL = directory.appendingPathComponent("songs.json")
-            if fm.fileExists(atPath: songsURL.path),
-               let data = try? Data(contentsOf: songsURL),
-               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let songs = object["songs"] as? [[String: Any]] {
-                let months = songs.reduce(0) { partial, song in
-                    partial + ((song["months"] as? [[String: Any]])?.count ?? 0)
+            let songsReport: [[String: Any]]? = {
+                guard fm.fileExists(atPath: songsURL.path),
+                      let data = try? Data(contentsOf: songsURL),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let songs = object["songs"] as? [[String: Any]] else { return nil }
+                return songs
+            }()
+            if songsReport != nil || successful.contains("songs") {
+                for table in ["songs_metadata", "songs_catalog", "songs_monthly"] {
+                    guard tables.contains(table) else {
+                        throw ImportFailure.validationFailed("Invalid staged Songs tables.")
+                    }
                 }
-                guard try count("songs_metadata") == 1,
-                      try count("songs_catalog") == Int64(songs.count),
-                      try count("songs_monthly") == Int64(months) else {
+                guard try count("songs_metadata") == 1 else {
                     throw ImportFailure.validationFailed("Invalid staged Songs tables.")
+                }
+                if let songs = songsReport {
+                    let months = songs.reduce(0) { partial, song in
+                        partial + ((song["months"] as? [[String: Any]])?.count ?? 0)
+                    }
+                    guard try count("songs_catalog") == Int64(songs.count),
+                          try count("songs_monthly") == Int64(months) else {
+                        throw ImportFailure.validationFailed("Invalid staged Songs tables.")
+                    }
                 }
             }
             let libraryURL = directory.appendingPathComponent("library_insights.json")
-            if fm.fileExists(atPath: libraryURL.path),
-               let data = try? Data(contentsOf: libraryURL),
-               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let summary = object["summary"] as? [String: Any],
-               let expectedTracks = (summary["tracks"] as? NSNumber)?.int64Value {
+            let expectedTracks: Int64? = {
+                guard fm.fileExists(atPath: libraryURL.path),
+                      let data = try? Data(contentsOf: libraryURL),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let summary = object["summary"] as? [String: Any],
+                      let tracks = (summary["tracks"] as? NSNumber)?.int64Value else { return nil }
+                return tracks
+            }()
+            let hasLibraryTables = tables.contains("library_summary")
+            if expectedTracks != nil || hasLibraryTables {
+                for table in ["library_summary", "library_playlist_summary", "library_listening_summary"] {
+                    guard tables.contains(table) else {
+                        throw ImportFailure.validationFailed("Invalid staged Library tables.")
+                    }
+                }
                 let rows = try connection.query("SELECT tracks FROM library_summary")
                 guard try count("library_summary") == 1,
-                      try count("library_playlist_summary") == 1,
-                      try count("library_listening_summary") == 1,
-                      try count("library_stream_months") >= 0,
                       rows.rowCount == 1,
-                      let storedTracks = rows[0].cast(to: Int64.self)[0],
-                      storedTracks == expectedTracks else {
+                      let storedTracks = rows[0].cast(to: Int64.self)[0] else {
                     throw ImportFailure.validationFailed("Invalid staged Library tables.")
                 }
+                if let expectedTracks, storedTracks != expectedTracks {
+                    throw ImportFailure.validationFailed("Invalid staged Library tables.")
+                }
+            }
+            let replay = directory.appendingPathComponent("replay.json")
+            if fm.fileExists(atPath: replay.path) {
+                try ReplayArchive.validateStaged(database: database)
             }
         } catch let failure as ImportFailure {
             throw failure
@@ -1108,7 +1179,11 @@ struct ImportService: Sendable {
             throw ImportFailure.pipelineError(error)
         }
         let database = generation.directory.appendingPathComponent("listening.duckdb")
-        try StagedDatabaseValidator.validate(database: database, in: generation.directory)
+        try StagedDatabaseValidator.validate(
+            database: database,
+            in: generation.directory,
+            successful: result.successful
+        )
         // Remove temporary inputs before publication; cleanup failure must not publish.
         try removeTemporaryFile(musicSnapshot)
         try removeTemporaryFile(reconciliation)

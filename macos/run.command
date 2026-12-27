@@ -104,7 +104,7 @@ fi
 export AM_STATS_ROOT="$REPO_ROOT"
 
 # Forward arguments unchanged. A bare launch resolves the data directory's
-# current.json generation (or legacy flat dashboard.json when current.json is
+# current.json generation (or a flat listening.duckdb when current.json is
 # absent); explicit snapshot paths are always literal.
 echo "Launching $APP_BUNDLE"
 case " ${*-} " in

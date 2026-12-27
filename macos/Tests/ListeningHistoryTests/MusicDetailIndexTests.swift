@@ -451,7 +451,7 @@ final class MusicDetailIndexTests: XCTestCase {
         XCTAssertEqual(partialSong.observed?.observedDayCount, 2)
         XCTAssertEqual(partialSong.observed?.rowsWithMissingAlbum, 1)
         XCTAssertEqual(partialSong.observed?.albums.map(\.title), ["Basement Tapes"])
-        XCTAssertTrue(partialSong.notes.joined(separator: " ").contains("not in songs.json"))
+        XCTAssertTrue(partialSong.notes.joined(separator: " ").contains("not in listening.duckdb songs"))
 
         // Missing songs.json still offers partial day-detail pages and an explicit missing state.
         let missingSongsIndex = MusicDetailTestSupport.index(store: store, songs: nil, days: days)
@@ -460,12 +460,12 @@ final class MusicDetailIndexTests: XCTestCase {
             return XCTFail("Expected partial page when songs.json is missing")
         }
         XCTAssertTrue(partialMissing.isPartial)
-        XCTAssertTrue(partialMissing.notes.joined(separator: " ").contains("songs.json is missing"))
+        XCTAssertTrue(partialMissing.notes.joined(separator: " ").contains("Songs data is missing from listening.duckdb"))
         guard case .unavailable(let unavailableSong) = missingSongsIndex.page(for: .song(id: nil, title: "Not Anywhere", artist: "Artist A")) else {
             return XCTFail("Expected unavailable page")
         }
         XCTAssertEqual(unavailableSong.reason, .sourcesUnavailable)
-        XCTAssertTrue(unavailableSong.message.contains("songs.json is missing"))
+        XCTAssertTrue(unavailableSong.message.contains("Songs data is missing from listening.duckdb"))
 
         // Invalid songs.json is rejected as a whole and reported as invalid, not empty.
         let invalidSongs = SongsArchive(schemaVersion: 1, through: MusicDetailTestSupport.endISO, songs: [
@@ -514,7 +514,7 @@ final class MusicDetailIndexTests: XCTestCase {
             return XCTFail("Expected unavailable album")
         }
         XCTAssertEqual(unavailableAlbum.reason, .sourcesUnavailable)
-        XCTAssertTrue(unavailableAlbum.message.contains("days.json is missing"))
+        XCTAssertTrue(unavailableAlbum.message.contains("Day detail is missing from listening.duckdb"))
         XCTAssertEqual(noDaysIndex.daysStatus, .missing)
 
         // Artist missing from every readable source is not found; all-unreadable is unavailable.
@@ -890,7 +890,7 @@ final class MusicDetailIndexTests: XCTestCase {
             )
             XCTAssertEqual(directIndex.daysStatus, .invalid, name)
             XCTAssertNil(directIndex.daysThroughISO, name)
-            XCTAssertTrue(directIndex.scopeLabel.contains("days.json invalid"), name)
+            XCTAssertTrue(directIndex.scopeLabel.contains("Day detail invalid"), name)
             guard case .unavailable(let unavailableAlbum) = directIndex.page(for: albumRoute) else {
                 return XCTFail("Expected unavailable album for invalid days source (\(name))")
             }
@@ -904,7 +904,7 @@ final class MusicDetailIndexTests: XCTestCase {
             guard case .unavailable(let loaderAlbum) = loadedIndex?.page(for: albumRoute) else {
                 return XCTFail("Expected album unavailable after invalid days rejection (\(name))")
             }
-            XCTAssertTrue(loaderAlbum.message.contains("could not be read as a valid schema version 1 file"), name)
+            XCTAssertTrue(loaderAlbum.message.contains("could not be read as schema version 1"), name)
         }
 
         // The independent Daily Tracks cutoff is metadata only; day keys decide coverage and label.

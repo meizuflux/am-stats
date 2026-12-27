@@ -869,23 +869,12 @@ def _remove_stage_outputs(output_dir: Path, stage: pipeline_stages.Stage) -> Non
                 pass
 
 
-def _write_empty_songs_report(
-    output_dir: Path, through: str | None = None
-) -> dict[str, Any]:
-    if not through:
-        through = "1970-01-01"
-        dashboard_path = output_dir / "dashboard.json"
-        try:
-            payload = json.loads(dashboard_path.read_text(encoding="utf-8"))
-            if isinstance(payload.get("endDate"), str) and payload["endDate"]:
-                through = payload["endDate"]
-        except (OSError, ValueError, TypeError):
-            pass
-    report = {"schemaVersion": 1, "through": through, "songs": []}
-    from amstats.storage import private_io
-
-    private_io.write_json_atomic(output_dir / "songs.json", report)
-    return report
+def _empty_songs_report(through: str | None = None) -> dict[str, Any]:
+    return {
+        "schemaVersion": 1,
+        "through": through or "1970-01-01",
+        "songs": [],
+    }
 
 
 def _write_library_staged(connection: Any, report: Mapping[str, Any]) -> None:
@@ -1413,13 +1402,13 @@ def run_pipeline(
                         music_library_path=music_library_path,
                         itunes_cache=itunes_cache_path,
                         dashboard_output_path=output_path / "dashboard.json",
-                        days_output_path=output_path / "days.json",
                         database_output_path=output_path / "listening.duckdb",
                         progress_callback=on_progress,
                         file_hashes=file_digests or None,
                         shared_sources=shared_sources,
                         keep_database_open=True,
                         return_cached_document=False,
+                        write_json_reports=False,
                     )
                     completion_stats = _completion_stats_from_dashboard(
                         result.get("dashboard")
@@ -1456,10 +1445,10 @@ def run_pipeline(
                     activity_dir / DAILY_TRACKS_CSV
                 ).is_file():
                     try:
-                        songs_payload = _write_empty_songs_report(
-                            output_path, through=completion_stats.get("endDate")
+                        songs_payload = _empty_songs_report(
+                            through=completion_stats.get("endDate")
                         )
-                        output_text = "Daily Tracks file missing; wrote empty songs archive.\n"
+                        output_text = "Daily Tracks file missing; staged empty songs archive.\n"
                     except OSError as exc:
                         stage_ok = False
                         error_text = f"{type(exc).__name__}\n"
@@ -1472,6 +1461,7 @@ def run_pipeline(
                             output_path / "songs.json",
                             daily_tracks_provider=shared_sources.daily_tracks,
                             precomputed_digests=file_digests,
+                            write_json=False,
                         )
                         stage_ok = result["exit_code"] == 0
                         output_text = result.get("stdout", "")
@@ -1492,6 +1482,7 @@ def run_pipeline(
                         tracks_provider=shared_sources.tracks,
                         play_activity_provider=shared_sources.play_activity,
                         precomputed_digests=file_digests,
+                        write_json=False,
                     )
                     stage_ok = result["exit_code"] == 0
                     output_text = result.get("stdout", "")

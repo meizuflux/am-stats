@@ -21,8 +21,7 @@ struct SongBehaviorArchive: Codable, Sendable, Equatable {
     }
 
     static func siblingURL(beside path: String?) -> URL? {
-        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
-        return URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
+        FeatureDatabaseLocation.siblingURL(named: fileName, beside: path)
     }
 
     static func load(beside path: String?) -> SongBehaviorLoadResult {

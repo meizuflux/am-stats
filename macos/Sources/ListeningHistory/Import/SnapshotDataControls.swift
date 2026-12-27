@@ -9,11 +9,11 @@ struct SnapshotDataControls: Sendable {
         let bytes: Int64
         let active: Bool
         let removable: Bool
-        fileprivate let dashboardPath: String
+        fileprivate let sourcePath: String
     }
 
     // Record the opened file while aliases are still resolvable. An import's
-    // current pointer is independent of which dashboard the user opened.
+    // current pointer is independent of which snapshot file the user opened.
     struct OpenDashboard {
         private let path: String
 
@@ -24,7 +24,7 @@ struct SnapshotDataControls: Sendable {
         }
 
         func belongs(to item: Item) -> Bool {
-            item.dashboardPath == path
+            item.sourcePath == path
         }
     }
     private struct Pointer: Codable { let id: UUID }
@@ -171,8 +171,8 @@ struct SnapshotDataControls: Sendable {
         let folder = directory(id)
         guard isDirectory(folder) else { throw Failure.unsafe }
         let manifestURL = folder.appendingPathComponent("manifest.json")
-        let dashboardURL = folder.appendingPathComponent("dashboard.json")
-        guard isRegularFile(manifestURL), isRegularFile(dashboardURL) else { throw Failure.unsafe }
+        let databaseURL = folder.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        guard isRegularFile(manifestURL), isRegularFile(databaseURL) else { throw Failure.unsafe }
         let names = try fm.contentsOfDirectory(atPath: folder.path)
         var bytes: Int64 = 0
         for name in names {
@@ -184,11 +184,11 @@ struct SnapshotDataControls: Sendable {
         let manifest = try JSONDecoder().decode(Header.self, from: Data(contentsOf: manifestURL))
         guard manifest.version == 3, manifest.id == id,
               manifest.source.count == 32, manifest.database != nil else { throw Failure.unsafe }
-        _ = try SnapshotGeneration.checkedDashboard(in: folder, matching: nil)
+        let verified = try SnapshotGeneration.checkedDashboard(in: folder, matching: nil)
         let active = state.0 == id
         return Item(id: id, date: manifest.generatedAt, bytes: bytes, active: active,
                     removable: !active || !state.1,
-                    dashboardPath: dashboardURL.resolvingSymlinksInPath().standardizedFileURL.path)
+                    sourcePath: verified.resolvingSymlinksInPath().standardizedFileURL.path)
     }
 
     func list() throws -> [Item] {

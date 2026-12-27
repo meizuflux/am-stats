@@ -1449,6 +1449,7 @@ def run_reconciliation(
     shared_sources: Any | None = None,
     keep_database_open: bool = False,
     return_cached_document: bool = True,
+    write_json_reports: bool = True,
 ) -> dict[str, Any]:
     if auto_supplements:
         music_library_path, itunes_cache = discover_supplemental_paths(
@@ -1553,17 +1554,26 @@ def run_reconciliation(
                         if dashboard_report_path is not None
                         else dashboard.report_path_for(dashboard_output_path)
                     )
-                    export_cache.write_atomic_bytes(dashboard_output_path, cached["dashboard"])
-                    export_cache.write_atomic_bytes(cache_report_path, cached["report"])
                     result_cached.update(
                         {
                             "dashboard": dashboard_payload_cached,
-                            "dashboardOutputPath": Path(dashboard_output_path),
-                            "dashboardReportPath": cache_report_path,
                             "dashboardSummary": json.loads(cached["report"].decode("utf-8")),
                         }
                     )
-                if days_output_path is not None:
+                    if write_json_reports:
+                        export_cache.write_atomic_bytes(
+                            dashboard_output_path, cached["dashboard"]
+                        )
+                        export_cache.write_atomic_bytes(
+                            cache_report_path, cached["report"]
+                        )
+                        result_cached.update(
+                            {
+                                "dashboardOutputPath": Path(dashboard_output_path),
+                                "dashboardReportPath": cache_report_path,
+                            }
+                        )
+                if days_output_path is not None and write_json_reports:
                     export_cache.write_atomic_bytes(days_output_path, cached["days"])
                 if database_destination is not None:
                     result_cached["duckdbOutputPath"] = database_destination
@@ -1621,10 +1631,10 @@ def run_reconciliation(
             album_metadata=album_metadata,
         )
         reconciler = Reconciler(resolver, oct28_date=oct28_date)
-        snapshot_module = _duckdb_snapshot() if (
-            database_destination is not None
-            or days_output_path is not None
-        ) else None
+        snapshot_needed = (
+            database_destination is not None or days_output_path is not None
+        )
+        snapshot_module = _duckdb_snapshot() if snapshot_needed else None
         if database_destination is not None:
             assert snapshot_module is not None
             builder = snapshot_module.SnapshotDatabase(
@@ -1637,7 +1647,7 @@ def run_reconciliation(
             else:
                 reconciler.on_normalized_fields = builder.add_normalized_event
         days_grouped: dict[str, dict[tuple[Any, ...], int]] | None = (
-            {} if days_output_path is not None else None
+            {} if snapshot_needed else None
         )
         analyze_kwargs: dict[str, Any] = {}
         if tracks is not None:
@@ -1697,17 +1707,14 @@ def run_reconciliation(
             )
             if not summary["conservation"]["preserved"]:
                 raise ReconciliationError("Reconciled dashboard conservation failed")
-            dashboard_index = len(outputs)
-            outputs.append((dashboard_output_path, dashboard_payload))
-            report_index = len(outputs)
-            outputs.append(
-                (
-                    dashboard_report_path
-                    if dashboard_report_path is not None
-                    else dashboard.report_path_for(dashboard_output_path),
-                    summary,
-                )
+            cache_report_path = (
+                Path(dashboard_report_path)
+                if dashboard_report_path is not None
+                else dashboard.report_path_for(dashboard_output_path)
             )
+            if write_json_reports:
+                outputs.append((dashboard_output_path, dashboard_payload))
+                outputs.append((cache_report_path, summary))
         daily_records = None
         daily_stats = None
         daily_coverage = None
@@ -1731,6 +1738,7 @@ def run_reconciliation(
                     **daily_kwargs,
                 )
             )
+        day_payload: dict[str, Any] | None = None
         if days_grouped is not None:
             for entry in reconciler.rows.values():
                 observed, inferred = entry["observed"], entry["inferred"]
@@ -1766,22 +1774,21 @@ def run_reconciliation(
                 if not bucket[old]:
                     del bucket[old]
                 bucket[new] = bucket.get(new, 0) + ms
-            outputs.append(
-                (
-                    days_output_path,
-                    dashboard.build_days_payload(
-                        days_grouped,
-                        snapshot_module.counts_by_key(daily_records or []),
-                        daily_stats,
-                    ),
-                )
+            day_payload = dashboard.build_days_payload(
+                days_grouped,
+                snapshot_module.counts_by_key(daily_records or []),
+                daily_stats,
             )
+            if days_output_path is not None and write_json_reports:
+                outputs.append((days_output_path, day_payload))
         if builder is not None:
             builder.add_daily_tracks(
                 daily_records or [],
                 daily_stats,
                 daily_coverage,
             )
+            if day_payload is not None:
+                builder.add_day_detail(day_payload)
             if keep_database_open:
                 builder.finish_writes()
             else:
@@ -1793,74 +1800,66 @@ def run_reconciliation(
             result.update(
                 {
                     "dashboard": dashboard_payload,
-                    "dashboardOutputPath": destinations[dashboard_index],
-                    "dashboardReportPath": destinations[report_index],
                     "dashboardSummary": summary,
                 }
             )
+            if write_json_reports:
+                result.update(
+                    {
+                        "dashboardOutputPath": Path(dashboard_output_path),
+                        "dashboardReportPath": cache_report_path,
+                    }
+                )
+        def _json_bytes(payload: dict[str, Any]) -> bytes:
+            return (
+                json.dumps(
+                    payload,
+                    ensure_ascii=True,
+                    separators=(",", ":"),
+                    check_circular=False,
+                )
+                + "\n"
+            ).encode("utf-8")
+
+        cache_outputs_bytes: dict[str, bytes] = {
+            "reconciliation": _json_bytes(document),
+        }
+        if dashboard_output_path is not None and dashboard_payload is not None:
+            cache_outputs_bytes["dashboard"] = _json_bytes(dashboard_payload)
+        if dashboard_output_path is not None and summary is not None:
+            cache_outputs_bytes["report"] = _json_bytes(summary)
+        if days_output_path is not None and day_payload is not None:
+            cache_outputs_bytes["days"] = _json_bytes(day_payload)
+        cache_source_paths: dict[str, str | os.PathLike[str]] = {}
+        if database_destination is not None:
+            cache_source_paths["duckdb"] = database_destination
+
+        def _store_cache() -> None:
+            if cache_key is None:
+                return
+            try:
+                export_cache.store_cached(
+                    "reconcile",
+                    cache_version,
+                    cache_key,
+                    cache_outputs_bytes,
+                    source_paths=cache_source_paths,
+                )
+            except (OSError, KeyError, TypeError, ValueError):
+                pass
+
         if builder is not None:
             if keep_database_open:
                 result["duckdbOutputPath"] = database_destination
                 result["_snapshot_builder"] = builder
-
-                def _finalize_cache() -> None:
-                    if cache_key is None:
-                        return
-                    try:
-                        outputs_bytes: dict[str, bytes] = {
-                            "reconciliation": Path(output_path).read_bytes(),
-                        }
-                        source_paths: dict[str, str | os.PathLike[str]] = {}
-                        if dashboard_output_path is not None:
-                            outputs_bytes["dashboard"] = Path(
-                                result["dashboardOutputPath"]
-                            ).read_bytes()
-                            outputs_bytes["report"] = Path(
-                                result["dashboardReportPath"]
-                            ).read_bytes()
-                            if database_destination is not None:
-                                source_paths["duckdb"] = database_destination
-                        if days_output_path is not None:
-                            outputs_bytes["days"] = Path(days_output_path).read_bytes()
-                        export_cache.store_cached(
-                            "reconcile",
-                            cache_version,
-                            cache_key,
-                            outputs_bytes,
-                            source_paths=source_paths,
-                        )
-                    except (OSError, KeyError, TypeError, ValueError):
-                        pass
-
                 if cache_key is not None:
-                    result["_finalize_cache"] = _finalize_cache
+                    result["_finalize_cache"] = _store_cache
                 builder = None
                 return result
             builder.publish()
             builder = None
             result["duckdbOutputPath"] = database_destination
-        if cache_key is not None:
-            try:
-                outputs_bytes: dict[str, bytes] = {
-                    "reconciliation": Path(output_path).read_bytes(),
-                }
-                source_paths: dict[str, str | os.PathLike[str]] = {}
-                if dashboard_output_path is not None:
-                    outputs_bytes["dashboard"] = Path(result["dashboardOutputPath"]).read_bytes()
-                    outputs_bytes["report"] = Path(result["dashboardReportPath"]).read_bytes()
-                    if database_destination is not None:
-                        source_paths["duckdb"] = database_destination
-                if days_output_path is not None:
-                    outputs_bytes["days"] = Path(days_output_path).read_bytes()
-                export_cache.store_cached(
-                    "reconcile",
-                    cache_version,
-                    cache_key,
-                    outputs_bytes,
-                    source_paths=source_paths,
-                )
-            except (OSError, KeyError, TypeError, ValueError):
-                pass
+        _store_cache()
         return result
     except BaseException:
         if daily_future is not None:
@@ -2000,10 +1999,12 @@ def format_summary(result: dict[str, Any]) -> str:
             f"inferred_album_consensus_events={overlay['inferredArtist']['byBasis']['album_consensus']['events']} "
             f"inferred_title_history_events={overlay['inferredArtist']['byBasis']['title_history']['events']} "
             f"unassigned_artist_ms={dashboard_summary['unassignedArtist']['after']['ms']} "
-            f"per_date_preserved={conservation['perDateTotalsMatch']} "
-            f"dashboard_output={result['dashboardOutputPath']} "
-            f"dashboard_report={result['dashboardReportPath']}"
+            f"per_date_preserved={conservation['perDateTotalsMatch']}"
         )
+        if result.get("dashboardOutputPath") is not None:
+            summary += f" dashboard_output={result['dashboardOutputPath']}"
+        if result.get("dashboardReportPath") is not None:
+            summary += f" dashboard_report={result['dashboardReportPath']}"
     database_output = result.get("duckdbOutputPath")
     if database_output is not None:
         summary += f" duckdb_output={database_output}"

@@ -49,19 +49,36 @@ struct SongsArchive: Codable, Sendable, Equatable {
         return URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
     }
 
-    /// Loads and validates sibling song history only when the handoff path is
-    /// the expected `dashboard.json`. Returns nil for missing or invalid data.
+    /// Loads song history from `listening.duckdb` (direct URL or sibling of a
+    /// legacy dashboard fixture). Explicit standalone dashboard fixtures may
+    /// still resolve a sibling `songs.json` when no database is present.
     static func load(beside path: String?) -> Self? {
-        if let database = ListeningDatabaseLocation.url(beside: path) {
+        if let database = FeatureDatabaseLocation.url(for: path) {
             do {
-                if let archive = try SongsDatabaseReader.read(database) { return archive }
-            } catch { return nil }
+                return try SongsDatabaseReader.read(database)
+            } catch {
+                return nil
+            }
         }
         guard let file = siblingURL(beside: path),
               let data = try? Data(contentsOf: file) else { return nil }
         guard let archive = decode(data),
               HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path) else { return nil }
         return archive
+    }
+
+    static func isDirectDatabasePath(_ path: String?) -> Bool {
+        guard let path, !path.isEmpty else { return false }
+        return URL(fileURLWithPath: path).lastPathComponent == FeatureDatabaseLocation.fileName
+    }
+
+    /// Whether the async explorer should attempt a load for this source path.
+    static func hasSource(beside path: String?) -> Bool {
+        if FeatureDatabaseLocation.url(for: path) != nil { return true }
+        guard let file = siblingURL(beside: path) else { return false }
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory)
+            && !isDirectory.boolValue
     }
 
     static func decode(_ data: Data) -> Self? {
@@ -205,15 +222,10 @@ struct SongsArchive: Codable, Sendable, Equatable {
     /// Loads, validates, indexes, and pre-sorts the song archive off the main thread.
     /// Reuses cached results when the file path, modification date, and size match.
     static func loadPrepared(beside path: String?) async -> SongExplorerLoadResult {
-        guard let file = siblingURL(beside: path) else { return .missing }
-        if let database = ListeningDatabaseLocation.url(beside: path) {
-            let result = await SongExplorerLoadCache.shared.loadDatabase(database)
-            if case .missing = result {
-                // Older generations have no Songs tables.
-            } else {
-                return result
-            }
+        if let database = FeatureDatabaseLocation.url(for: path) {
+            return await SongExplorerLoadCache.shared.loadDatabase(database)
         }
+        guard let file = siblingURL(beside: path) else { return .missing }
         return await SongExplorerLoadCache.shared.load(fileURL: file)
     }
 }
@@ -704,9 +716,11 @@ enum SongsPresentation {
     static func sourceSummary(sourcePath: String?, through: String, songCount: Int) -> String {
         let throughText = CivilDate.parseISO(through)?.monthDayYear ?? through
         let label = "\(songCount) \(songCount == 1 ? "song" : "songs")"
+        let usesDatabase = FeatureDatabaseLocation.url(for: sourcePath) != nil
+            || SongsArchive.isDirectDatabasePath(sourcePath)
         return FormatSupport.sourceSummary(
-            files: SongsArchive.fileName,
-            besideDashboard: FormatSupport.isDashboardPath(sourcePath),
+            files: usesDatabase ? FeatureDatabaseLocation.fileName : SongsArchive.fileName,
+            besideDashboard: !usesDatabase && FormatSupport.isDashboardPath(sourcePath),
             through: throughText,
             details: [label]
         )

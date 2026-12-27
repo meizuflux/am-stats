@@ -2,9 +2,10 @@ import DuckDB
 import XCTest
 @testable import ListeningHistory
 
-private let requiredSnapshotReports = [
-    "dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras"
+private let optionalSnapshotReports = [
+    "replay", "insights", "statistics", "song_behavior", "eras"
 ]
+private let disposableCoreReports = ["dashboard", "days", "songs", "library_insights"]
 
 private func snapshotTestDirectory(_ label: String = "snapshot-generation") throws -> URL {
     let url = FileManager.default.temporaryDirectory
@@ -50,6 +51,38 @@ private func syntheticTopographyReport() -> [String: Any] {
     ]
 }
 
+private func writeSyntheticDatabase(
+    to database: URL,
+    schemaVersion: String = "1",
+    includeBaseTables: Bool = true,
+    includeSongsTables: Bool = false
+) throws {
+    let fm = FileManager.default
+    if fm.fileExists(atPath: database.path) { try fm.removeItem(at: database) }
+    let db = try Database(store: .file(at: database))
+    let con = try db.connect()
+    try con.execute("""
+        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
+        INSERT INTO metadata VALUES ('schema_version', '\(schemaVersion)');
+        """)
+    if includeBaseTables {
+        try con.execute("""
+            CREATE TABLE activity_duration (local_date VARCHAR, duration_ms BIGINT);
+            CREATE TABLE daily_song_plays (local_date VARCHAR, plays BIGINT);
+            """)
+    }
+    if includeSongsTables {
+        try con.execute("""
+            CREATE TABLE songs_metadata (id INTEGER, schema_version INTEGER, through DATE);
+            INSERT INTO songs_metadata VALUES (1, 1, DATE '2024-03-15');
+            CREATE TABLE songs_catalog (id VARCHAR, position INTEGER, title VARCHAR, artist VARCHAR);
+            CREATE TABLE songs_monthly (song_id VARCHAR, position INTEGER, month VARCHAR,
+                plays BIGINT, skips BIGINT, milliseconds BIGINT);
+            """)
+    }
+    try con.execute("CHECKPOINT")
+}
+
 private func writeMinimalCoreGeneration(in directory: URL) throws {
     let fm = FileManager.default
     try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -60,22 +93,25 @@ private func writeMinimalCoreGeneration(in directory: URL) throws {
                           to: directory.appendingPathComponent("days.json"))
     try writeSnapshotJSON(["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()],
                           to: directory.appendingPathComponent("songs.json"))
-    let database = directory.appendingPathComponent("listening.duckdb")
-    if fm.fileExists(atPath: database.path) { try fm.removeItem(at: database) }
-    let db = try Database(store: .file(at: database))
-    let con = try db.connect()
-    try con.execute("""
-        CREATE TABLE metadata (key VARCHAR PRIMARY KEY, value VARCHAR NOT NULL);
-        INSERT INTO metadata VALUES ('schema_version', '1');
-        CREATE TABLE activity_duration (local_date VARCHAR, duration_ms BIGINT);
-        CREATE TABLE daily_song_plays (local_date VARCHAR, plays BIGINT);
-        CREATE TABLE songs_metadata (id INTEGER, schema_version INTEGER, through DATE);
-        INSERT INTO songs_metadata VALUES (1, 1, DATE '2024-03-15');
-        CREATE TABLE songs_catalog (id VARCHAR, position INTEGER, title VARCHAR, artist VARCHAR);
-        CREATE TABLE songs_monthly (song_id VARCHAR, position INTEGER, month VARCHAR,
-            plays BIGINT, skips BIGINT, milliseconds BIGINT);
-        """)
-    try con.execute("CHECKPOINT")
+    try writeSyntheticDatabase(
+        to: directory.appendingPathComponent("listening.duckdb"),
+        includeSongsTables: true
+    )
+}
+
+private func writeDisposableCoreReports(in directory: URL) throws {
+    try FileManager.default.copyItem(
+        at: snapshotFixtureURL(),
+        to: directory.appendingPathComponent("dashboard.json")
+    )
+    try writeSnapshotJSON(["schemaVersion": 1, "days": [String: Any]()],
+                          to: directory.appendingPathComponent("days.json"))
+    try writeSnapshotJSON(["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()],
+                          to: directory.appendingPathComponent("songs.json"))
+    try writeSnapshotJSON(
+        ["schemaVersion": 1, "throughDate": "2024-03-15", "summary": ["tracks": 0]],
+        to: directory.appendingPathComponent("library_insights.json")
+    )
 }
 
 private func setManifestVersion(_ version: Int, in directory: URL) throws {
@@ -98,20 +134,13 @@ private func writeSyntheticSnapshotReports(
     topography: [String: Any]? = nil,
     discovery: Bool = true
 ) throws {
-    let dashboard = directory.appendingPathComponent("dashboard.json")
-    if FileManager.default.fileExists(atPath: dashboard.path) {
-        try FileManager.default.removeItem(at: dashboard)
-    }
-    try FileManager.default.copyItem(at: snapshotFixtureURL(), to: dashboard)
+    try writeDisposableCoreReports(in: directory)
     let reports: [(String, [String: Any])] = [
-        ("days", ["schemaVersion": 1, "days": [String: Any]()]),
         ("replay", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
         ("insights", ["schemaVersion": 1, "through": "2024-03-15", "insights": [Any]()]),
         ("statistics", ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()]),
-        ("songs", ["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()]),
         ("song_behavior", ["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()]),
-        ("eras", ["schema_version": 1, "through": "2024-03-15", "primary": [String: Any]()]),
-        ("library_insights", ["schemaVersion": 1, "throughDate": "2024-03-15", "summary": [String: Any]()])
+        ("eras", ["schema_version": 1, "through": "2024-03-15", "primary": [String: Any]()])
     ]
     for (name, object) in reports {
         try writeSnapshotJSON(object, to: directory.appendingPathComponent("\(name).json"))
@@ -125,8 +154,7 @@ private func writeSyntheticSnapshotReports(
             to: directory.appendingPathComponent("discovery.json")
         )
     }
-    try Data("synthetic-listening-database".utf8)
-        .write(to: directory.appendingPathComponent("listening.duckdb"))
+    try writeSyntheticDatabase(to: directory.appendingPathComponent("listening.duckdb"))
 }
 
 final class SnapshotGenerationTests: XCTestCase {
@@ -139,24 +167,32 @@ final class SnapshotGenerationTests: XCTestCase {
         }
         let generation = try SnapshotGeneration(root: root, input: input)
         try writeSyntheticSnapshotReports(in: generation.directory, topography: syntheticTopographyReport())
-        let dashboard = try generation.publish(
-            successful: Set(requiredSnapshotReports + ["library_insights", "topography", "discovery"]),
+        let database = try generation.publish(
+            successful: Set(optionalSnapshotReports + ["topography", "discovery"]),
             cancelled: { false }
         )
-        let directory = dashboard.deletingLastPathComponent()
+        let directory = database.deletingLastPathComponent()
 
+        XCTAssertEqual(database.lastPathComponent, "listening.duckdb")
         XCTAssertEqual(try SnapshotGeneration.current(in: root, matching: input).standardizedFileURL.path,
-                       dashboard.standardizedFileURL.path)
+                       database.standardizedFileURL.path)
         XCTAssertEqual(try SnapshotGeneration.checkedDashboard(in: directory, matching: input).standardizedFileURL.path,
-                       dashboard.standardizedFileURL.path)
+                       database.standardizedFileURL.path)
         let manifestData = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
         let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
         XCTAssertEqual(manifest["version"] as? Int, 3)
         let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
         XCTAssertNotNil(reports["topography"])
-        XCTAssertEqual(TopographyArchive.load(beside: dashboard.path)?.byHour.count, 24)
-        XCTAssertEqual(SnapshotGeneration.verifiedTopography(in: directory)?.lastPathComponent,
-                       "topography.json")
+        for name in disposableCoreReports {
+            XCTAssertNil(reports[name])
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: directory.appendingPathComponent("\(name).json").path
+            ))
+        }
+        let topographyURL = try XCTUnwrap(SnapshotGeneration.verifiedTopography(in: directory))
+        let archive = try XCTUnwrap(TopographyArchive.decode(try Data(contentsOf: topographyURL)))
+        XCTAssertEqual(archive.byHour.count, 24)
+        XCTAssertEqual(topographyURL.lastPathComponent, "topography.json")
     }
 
     func testFailedOrInvalidTopographyOutputIsRemoved() throws {
@@ -175,11 +211,11 @@ final class SnapshotGenerationTests: XCTestCase {
         try Data("{\"schemaVersion\":1".utf8).write(
             to: partialGeneration.directory.appendingPathComponent("topography.json")
         )
-        let partialDashboard = try partialGeneration.publish(
-            successful: Set(requiredSnapshotReports + ["library_insights"]),
+        let partialDatabase = try partialGeneration.publish(
+            successful: Set(optionalSnapshotReports),
             cancelled: { false }
         )
-        let partialDirectory = partialDashboard.deletingLastPathComponent()
+        let partialDirectory = partialDatabase.deletingLastPathComponent()
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: partialDirectory.appendingPathComponent("topography.json").path
         ))
@@ -192,11 +228,11 @@ final class SnapshotGenerationTests: XCTestCase {
             ["schemaVersion": 2, "byHour": [Int](), "byYear": [String: Any]()],
             to: invalidGeneration.directory.appendingPathComponent("topography.json")
         )
-        let invalidDashboard = try invalidGeneration.publish(
-            successful: Set(requiredSnapshotReports + ["library_insights", "topography"]),
+        let invalidDatabase = try invalidGeneration.publish(
+            successful: Set(optionalSnapshotReports + ["topography"]),
             cancelled: { false }
         )
-        let invalidDirectory = invalidDashboard.deletingLastPathComponent()
+        let invalidDirectory = invalidDatabase.deletingLastPathComponent()
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: invalidDirectory.appendingPathComponent("topography.json").path
         ))
@@ -212,11 +248,11 @@ final class SnapshotGenerationTests: XCTestCase {
         }
         let generation = try SnapshotGeneration(root: root, input: input)
         try writeSyntheticSnapshotReports(in: generation.directory)
-        let dashboard = try generation.publish(
-            successful: Set(requiredSnapshotReports + ["library_insights", "discovery"]),
+        let database = try generation.publish(
+            successful: Set(optionalSnapshotReports + ["discovery"]),
             cancelled: { false }
         )
-        let directory = dashboard.deletingLastPathComponent()
+        let directory = database.deletingLastPathComponent()
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("topography.json").path))
         XCTAssertNoThrow(try SnapshotGeneration.current(in: root))
         XCTAssertNoThrow(try SnapshotGeneration.current(in: root, matching: input))
@@ -231,120 +267,162 @@ final class SnapshotGenerationTests: XCTestCase {
         }
         let generation = try SnapshotGeneration(root: root, input: input)
         try writeSyntheticSnapshotReports(in: generation.directory)
-        let dashboard = try generation.publish(
-            successful: Set(requiredSnapshotReports + ["library_insights"]),
+        let database = try generation.publish(
+            successful: Set(optionalSnapshotReports),
             cancelled: { false }
         )
-        let directory = dashboard.deletingLastPathComponent()
+        let directory = database.deletingLastPathComponent()
         let injected = directory.appendingPathComponent("topography.json")
         try writeSnapshotJSON(syntheticTopographyReport(), to: injected)
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
         XCTAssertNil(SnapshotGeneration.verifiedTopography(in: directory))
-        XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
         try FileManager.default.removeItem(at: injected)
 
         try setManifestVersion(4, in: directory)
         XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
-        XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
+        XCTAssertNil(SnapshotGeneration.verifiedTopography(in: directory))
     }
 
-    func testManifestV3CoreGenerationRequiresCoreReportsAndDatabase() throws {
+    func testDatabaseOnlyPublicationRemovesDisposableCoreReportsAndKeepsWIP() throws {
         let root = try snapshotTestDirectory()
         let input = try snapshotTestDirectory("input")
         defer {
             try? FileManager.default.removeItem(at: root)
             try? FileManager.default.removeItem(at: input)
         }
-        func writeCore(directory: URL) throws {
-            let dashboard = directory.appendingPathComponent("dashboard.json")
-            if FileManager.default.fileExists(atPath: dashboard.path) { try FileManager.default.removeItem(at: dashboard) }
-            try FileManager.default.copyItem(at: snapshotFixtureURL(), to: dashboard)
-            try writeSnapshotJSON(["schemaVersion": 1, "days": [String: Any]()],
-                                  to: directory.appendingPathComponent("days.json"))
-            try writeSnapshotJSON(["schemaVersion": 1, "through": "2024-03-15", "songs": [Any]()],
-                                  to: directory.appendingPathComponent("songs.json"))
-            try writeSnapshotJSON(
-                ["schemaVersion": 1, "throughDate": "2024-03-15", "summary": ["tracks": 0]],
-                to: directory.appendingPathComponent("library_insights.json")
-            )
-            try Data("synthetic-core-database-bytes".utf8).write(
-                to: directory.appendingPathComponent("listening.duckdb")
-            )
-        }
 
-        let generation = try SnapshotGeneration(root: root, input: input)
-        try writeCore(directory: generation.directory)
-        let dashboard = try generation.publish(
-            successful: ["dashboard", "days", "songs", "library_insights"],
-            cancelled: { false }
+        // A new pipeline may stage only the database (plus optional WIP JSON).
+        let onlyDatabase = try SnapshotGeneration(root: root, input: input)
+        try writeSyntheticDatabase(to: onlyDatabase.directory.appendingPathComponent("listening.duckdb"))
+        try writeSnapshotJSON(
+            ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()],
+            to: onlyDatabase.directory.appendingPathComponent("replay.json")
         )
-        let directory = dashboard.deletingLastPathComponent()
-        let manifestData = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
-        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        let database = try onlyDatabase.publish(successful: ["replay"], cancelled: { false })
+        let directory = database.deletingLastPathComponent()
+        XCTAssertEqual(database.lastPathComponent, "listening.duckdb")
+        let manifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: directory.appendingPathComponent("manifest.json"))) as? [String: Any]
+        )
         XCTAssertEqual(manifest["version"] as? Int, 3)
-        let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
-        XCTAssertEqual(Set(reports.keys), ["dashboard", "days", "songs", "library_insights"])
         XCTAssertNotNil(manifest["database"])
+        let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
+        XCTAssertEqual(Set(reports.keys), ["replay"])
         XCTAssertEqual(
             try SnapshotGeneration.current(in: root, matching: input).standardizedFileURL.path,
-            dashboard.standardizedFileURL.path
+            database.standardizedFileURL.path
         )
-        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
         XCTAssertEqual(
-            SnapshotGeneration.verifiedListeningDatabase(in: directory)?.lastPathComponent,
-            "listening.duckdb"
+            try SnapshotGeneration.checkedDashboard(in: directory, matching: input).standardizedFileURL.path,
+            database.standardizedFileURL.path
+        )
+        XCTAssertEqual(
+            SnapshotGeneration.verifiedListeningDatabase(in: directory)?.path,
+            database.path
         )
 
-        // Optional WIP entries are verified when present; fixed WIP reports are accepted.
-        try writeSnapshotJSON(
-            ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()],
-            to: directory.appendingPathComponent("replay.json")
-        )
-        let withReplay = try SnapshotGeneration(root: root, input: input)
-        try writeCore(directory: withReplay.directory)
-        try writeSnapshotJSON(
-            ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()],
-            to: withReplay.directory.appendingPathComponent("replay.json")
-        )
-        let replayDashboard = try withReplay.publish(
-            successful: ["dashboard", "days", "songs", "library_insights", "replay"],
+        // Known disposable staged duplicates are removed after successful DB creation,
+        // while optional WIP reports continue to publish.
+        let mixedRoot = try snapshotTestDirectory("mixed-root")
+        defer { try? FileManager.default.removeItem(at: mixedRoot) }
+        let mixed = try SnapshotGeneration(root: mixedRoot, input: input)
+        try writeSyntheticSnapshotReports(in: mixed.directory)
+        let mixedDatabase = try mixed.publish(
+            successful: Set(optionalSnapshotReports + ["discovery"]),
             cancelled: { false }
         )
-        XCTAssertEqual(try SnapshotGeneration.current(in: root, matching: input).standardizedFileURL.path,
-                       replayDashboard.standardizedFileURL.path)
-        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: replayDashboard.deletingLastPathComponent(), matching: input))
+        let mixedDirectory = mixedDatabase.deletingLastPathComponent()
+        for name in disposableCoreReports {
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: mixedDirectory.appendingPathComponent("\(name).json").path
+            ), "\(name).json should not be published")
+        }
+        let mixedManifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: mixedDirectory.appendingPathComponent("manifest.json"))) as? [String: Any]
+        )
+        let mixedReports = try XCTUnwrap(mixedManifest["reports"] as? [String: Any])
+        XCTAssertEqual(Set(mixedReports.keys), Set(optionalSnapshotReports + ["discovery"]))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mixedDirectory.appendingPathComponent("replay.json").path))
+    }
 
-        // Core reports and the listening database are required for v3.
-        let invalidRoot = try snapshotTestDirectory()
-        defer { try? FileManager.default.removeItem(at: invalidRoot) }
-        let missingDatabase = try SnapshotGeneration(root: invalidRoot, input: input)
-        try writeCore(directory: missingDatabase.directory)
-        try FileManager.default.removeItem(at: missingDatabase.directory.appendingPathComponent("listening.duckdb"))
-        XCTAssertThrowsError(try missingDatabase.publish(
-            successful: ["dashboard", "days", "songs", "library_insights"],
-            cancelled: { false }
+    func testInvalidOrMissingDatabasePreventsPublicationAndLeavesStagedFiles() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+
+        let invalidSchema = try SnapshotGeneration(root: root, input: input)
+        try writeDisposableCoreReports(in: invalidSchema.directory)
+        try writeSyntheticDatabase(
+            to: invalidSchema.directory.appendingPathComponent("listening.duckdb"),
+            schemaVersion: "2"
+        )
+        XCTAssertThrowsError(try invalidSchema.publish(successful: [], cancelled: { false })) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed, got \(error)")
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("current.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: invalidSchema.directory.appendingPathComponent("manifest.json").path
+        ))
+        // Disposable staged files are only removed after a valid database exists.
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: invalidSchema.directory.appendingPathComponent("dashboard.json").path
         ))
 
-        let missingSongs = try SnapshotGeneration(root: invalidRoot, input: input)
-        try writeCore(directory: missingSongs.directory)
-        try FileManager.default.removeItem(at: missingSongs.directory.appendingPathComponent("songs.json"))
-        XCTAssertThrowsError(try missingSongs.publish(
-            successful: ["dashboard", "days", "songs", "library_insights"],
-            cancelled: { false }
-        ))
+        let missingDatabase = try SnapshotGeneration(root: root, input: input)
+        try writeDisposableCoreReports(in: missingDatabase.directory)
+        XCTAssertThrowsError(try missingDatabase.publish(successful: [], cancelled: { false }))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("current.json").path))
 
         // A v3 manifest without database is rejected on validation.
         let tampered = try SnapshotGeneration(root: root, input: input)
-        try writeCore(directory: tampered.directory)
-        let tamperedDashboard = try tampered.publish(
-            successful: ["dashboard", "days", "songs", "library_insights"],
-            cancelled: { false }
-        )
-        let tamperedDir = tamperedDashboard.deletingLastPathComponent()
+        try writeSyntheticDatabase(to: tampered.directory.appendingPathComponent("listening.duckdb"))
+        let tamperedDatabase = try tampered.publish(successful: [], cancelled: { false })
+        let tamperedDir = tamperedDatabase.deletingLastPathComponent()
         try modifyManifest(tamperedDir) { manifest in
             manifest.removeValue(forKey: "database")
         }
         XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: tamperedDir, matching: input))
+    }
+
+    func testSnapshotValidatorValidatesDatabaseSchemaAndBaseTables() throws {
+        let dir = try snapshotTestDirectory("validator")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let valid = dir.appendingPathComponent("valid.duckdb")
+        try writeSyntheticDatabase(to: valid)
+        XCTAssertTrue(SnapshotValidator.isValid(valid))
+        XCTAssertNil(SnapshotValidator.errorMessage(for: valid))
+        XCTAssertNoThrow(try SnapshotValidator.validate(valid))
+
+        let schema2 = dir.appendingPathComponent("schema2.duckdb")
+        try writeSyntheticDatabase(to: schema2, schemaVersion: "2")
+        XCTAssertFalse(SnapshotValidator.isValid(schema2))
+        XCTAssertNotNil(SnapshotValidator.errorMessage(for: schema2))
+        XCTAssertThrowsError(try SnapshotValidator.validate(schema2))
+
+        let missingTables = dir.appendingPathComponent("missing-tables.duckdb")
+        try writeSyntheticDatabase(to: missingTables, includeBaseTables: false)
+        XCTAssertFalse(SnapshotValidator.isValid(missingTables))
+        XCTAssertNotNil(SnapshotValidator.errorMessage(for: missingTables))
+
+        let missing = dir.appendingPathComponent("missing.duckdb")
+        XCTAssertFalse(SnapshotValidator.isValid(missing))
+        XCTAssertNotNil(SnapshotValidator.errorMessage(for: missing))
+    }
+
+    func testCurrentWithoutPointerResolvesFlatListeningDatabase() throws {
+        let root = try snapshotTestDirectory("flat-current")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appendingPathComponent("listening.duckdb")
+        try writeSyntheticDatabase(to: database)
+        XCTAssertEqual(
+            try SnapshotGeneration.current(in: root).standardizedFileURL.path,
+            database.standardizedFileURL.path
+        )
     }
 
     func testUnknownManifestReportKeysAreRejected() throws {
@@ -356,14 +434,14 @@ final class SnapshotGenerationTests: XCTestCase {
         }
         let generation = try SnapshotGeneration(root: root, input: input)
         try writeSyntheticSnapshotReports(in: generation.directory)
-        let dashboard = try generation.publish(
-            successful: Set(requiredSnapshotReports + ["library_insights", "discovery"]),
+        let database = try generation.publish(
+            successful: Set(optionalSnapshotReports + ["discovery"]),
             cancelled: { false }
         )
-        let directory = dashboard.deletingLastPathComponent()
+        let directory = database.deletingLastPathComponent()
         try modifyManifest(directory) { manifest in
             var reports = manifest["reports"] as? [String: Any] ?? [:]
-            reports["mystery"] = reports["days"]
+            reports["mystery"] = reports["replay"]
             manifest["reports"] = reports
         }
         XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input)) { error in
@@ -372,7 +450,6 @@ final class SnapshotGenerationTests: XCTestCase {
             }
         }
         XCTAssertNil(SnapshotGeneration.verifiedTopography(in: directory))
-        XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
     }
 
     func testImportRemovesPrivateReconciliationOverlay() throws {
@@ -409,14 +486,16 @@ final class SnapshotGenerationTests: XCTestCase {
                 return 0
             }
         }
-        let dashboard = try service.runPipeline(
+        let database = try service.runPipeline(
             input: input,
             dataDir: dataDir,
             skipDiscovery: true,
             runner: Runner()
         )
-        let directory = dashboard.deletingLastPathComponent()
+        let directory = database.deletingLastPathComponent()
+        XCTAssertEqual(database.lastPathComponent, "listening.duckdb")
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("reconciliation.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("dashboard.json").path))
         XCTAssertNoThrow(try SnapshotGeneration.current(in: dataDir, matching: input))
     }
 
@@ -498,26 +577,26 @@ final class SnapshotGenerationTests: XCTestCase {
         let generation = try SnapshotGeneration(root: root, input: input)
         try writeSyntheticSnapshotReports(in: generation.directory, discovery: false)
         let databaseURL = generation.directory.appendingPathComponent("listening.duckdb")
-        try Data("synthetic-private-database-bytes".utf8).write(to: databaseURL)
-        let dashboard = try generation.publish(
-            successful: Set(requiredSnapshotReports + ["library_insights"]),
+        try writeSyntheticDatabase(to: databaseURL)
+        let database = try generation.publish(
+            successful: Set(optionalSnapshotReports),
             cancelled: { false }
         )
-        let directory = dashboard.deletingLastPathComponent()
+        let directory = database.deletingLastPathComponent()
+        XCTAssertEqual(database.standardizedFileURL.path, databaseURL.standardizedFileURL.path)
         let manifestData = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
         let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
         let asset = try XCTUnwrap(manifest["database"] as? [String: Any])
-        XCTAssertEqual(asset["bytes"] as? Int, "synthetic-private-database-bytes".utf8.count)
+        let expectedBytes = try FileManager.default.attributesOfItem(atPath: databaseURL.path)[.size] as? Int
+        XCTAssertEqual(asset["bytes"] as? Int, expectedBytes)
         XCTAssertEqual(
             SnapshotGeneration.verifiedListeningDatabase(in: directory)?.path,
             databaseURL.path
         )
-        XCTAssertEqual(ListeningDatabaseLocation.url(beside: dashboard.path)?.path, databaseURL.path)
 
         let original = try Data(contentsOf: databaseURL)
         try Data(repeating: 32, count: original.count).write(to: databaseURL)
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
-        XCTAssertEqual(ListeningDatabaseLocation.url(beside: dashboard.path)?.path, databaseURL.path)
         try original.write(to: databaseURL)
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
     }
@@ -533,25 +612,34 @@ final class SnapshotGenerationTests: XCTestCase {
         }
         let generation = try SnapshotGeneration(root: root, input: input)
         try writeSyntheticSnapshotReports(in: generation.directory)
-        let dashboard = try generation.publish(
-            successful: Set(requiredSnapshotReports + ["library_insights"]),
+        let database = try generation.publish(
+            successful: Set(optionalSnapshotReports),
             cancelled: { false }
         )
-        let directory = dashboard.deletingLastPathComponent()
+        let directory = database.deletingLastPathComponent()
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
 
         // Changed byte size still fails cheap open validation.
-        let daysURL = directory.appendingPathComponent("days.json")
-        let originalDays = try Data(contentsOf: daysURL)
-        try Data(repeating: 32, count: originalDays.count + 1).write(to: daysURL)
+        let replayURL = directory.appendingPathComponent("replay.json")
+        let originalReplay = try Data(contentsOf: replayURL)
+        try Data(repeating: 32, count: originalReplay.count + 1).write(to: replayURL)
         XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
-        try originalDays.write(to: daysURL)
+        try originalReplay.write(to: replayURL)
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
 
-        // Missing required report fails cheap open validation.
-        try FileManager.default.removeItem(at: daysURL)
+        // Missing listed report fails cheap open validation.
+        try FileManager.default.removeItem(at: replayURL)
         XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
-        try originalDays.write(to: daysURL)
+        try originalReplay.write(to: replayURL)
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+
+        // Resized or missing database fails cheap open validation.
+        let originalDatabase = try Data(contentsOf: database)
+        try Data(repeating: 32, count: originalDatabase.count + 1).write(to: database)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        try FileManager.default.removeItem(at: database)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        try originalDatabase.write(to: database)
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
 
         // Unlisted reports are ignored.
@@ -584,22 +672,35 @@ final class SnapshotGenerationTests: XCTestCase {
         }
         let generation = try SnapshotGeneration(root: root, input: input)
         try writeMinimalCoreGeneration(in: generation.directory)
-        let dashboard = try generation.publish(
-            successful: ["dashboard", "days", "songs"],
+        let database = try generation.publish(
+            successful: [],
             cancelled: { false }
         )
-        let directory = dashboard.deletingLastPathComponent()
-        let songsURL = directory.appendingPathComponent("songs.json")
-        let databaseURL = directory.appendingPathComponent("listening.duckdb")
+        let directory = database.deletingLastPathComponent()
+        let replayURL = directory.appendingPathComponent("replay.json")
+        try writeSnapshotJSON(
+            ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()],
+            to: replayURL
+        )
+        let second = try SnapshotGeneration(root: root, input: input)
+        try writeMinimalCoreGeneration(in: second.directory)
+        try writeSnapshotJSON(
+            ["schemaVersion": 1, "through": "2024-03-15", "periods": [Any]()],
+            to: second.directory.appendingPathComponent("replay.json")
+        )
+        let secondDatabase = try second.publish(successful: ["replay"], cancelled: { false })
+        let secondDirectory = secondDatabase.deletingLastPathComponent()
+        let secondReplayURL = secondDirectory.appendingPathComponent("replay.json")
+        let databaseURL = secondDirectory.appendingPathComponent("listening.duckdb")
         defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: songsURL.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: secondReplayURL.path)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: databaseURL.path)
         }
         // Removing read permission would fail if the open path tried to hash file
         // contents; stat-only size validation must still succeed.
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: songsURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: secondReplayURL.path)
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: databaseURL.path)
-        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
-        XCTAssertEqual(SnapshotGeneration.verifiedListeningDatabase(in: directory)?.path, databaseURL.path)
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: secondDirectory, matching: input))
+        XCTAssertEqual(SnapshotGeneration.verifiedListeningDatabase(in: secondDirectory)?.path, databaseURL.path)
     }
 }

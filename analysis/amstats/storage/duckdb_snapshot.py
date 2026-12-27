@@ -81,7 +81,7 @@ import os
 import uuid
 from itertools import chain
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from amstats.ingestion import library
 from amstats.storage import duckdb_bulk, private_io
@@ -1268,6 +1268,30 @@ class SnapshotDatabase:
             "source VARCHAR NOT NULL)"
         )
         self._connection.execute(
+            "CREATE TABLE day_detail ("
+            "local_date VARCHAR NOT NULL, "
+            "position BIGINT NOT NULL, "
+            "title VARCHAR, "
+            "album VARCHAR, "
+            "artist VARCHAR, "
+            "genre VARCHAR, "
+            "reason VARCHAR, "
+            "milliseconds BIGINT NOT NULL, "
+            "plays BIGINT, "
+            "skips BIGINT, "
+            "play_source VARCHAR, "
+            "PRIMARY KEY (local_date, position))"
+        )
+        self._connection.execute(
+            "CREATE TABLE day_play_coverage ("
+            "available BOOLEAN, "
+            "through VARCHAR, "
+            "matched_day_rows BIGINT, "
+            "unmatched_day_rows BIGINT, "
+            "ambiguous_keys BIGINT, "
+            "unavailable_reason VARCHAR)"
+        )
+        self._connection.execute(
             "CREATE TABLE home_daily ("
             "local_date VARCHAR PRIMARY KEY, "
             "duration_ms BIGINT, "
@@ -1470,6 +1494,63 @@ class SnapshotDatabase:
         )
         self._daily_stats = daily_stats
         self._daily_coverage = daily_coverage
+
+    def add_day_detail(self, payload: Mapping[str, Any]) -> None:
+        """Write reconciled per-day detail rows and optional play coverage.
+
+        ``payload`` has the same shape as the private ``days.json`` document:
+        ``days`` maps ISO dates to ordered row mappings and ``playCoverage`` is
+        absent or a coverage mapping. Missing plays/skips/playSource stay NULL
+        and are never inferred from durations.
+        """
+        if self._closed:
+            raise RuntimeError("Snapshot database is already closed")
+        if self._writes_finished:
+            raise RuntimeError("Snapshot database writes are already finalized")
+        connection = self.connection
+        days = payload.get("days") or {}
+        rows: list[tuple[Any, ...]] = []
+        for date_iso in sorted(days):
+            for position, row in enumerate(days[date_iso] or ()):
+                rows.append(
+                    (
+                        str(date_iso),
+                        position,
+                        row.get("title"),
+                        row.get("album"),
+                        row.get("artist"),
+                        row.get("genre"),
+                        row.get("reason"),
+                        int(row["milliseconds"]),
+                        row.get("plays"),
+                        row.get("skips"),
+                        row.get("playSource"),
+                    )
+                )
+        if rows:
+            _insert_rows(
+                connection,
+                "day_detail",
+                rows,
+                transactional=not self._single_transaction,
+            )
+        coverage = payload.get("playCoverage")
+        if coverage is not None:
+            available = coverage.get("available")
+            coverage_row = (
+                None if available is None else bool(available),
+                coverage.get("through"),
+                coverage.get("matchedDayRows"),
+                coverage.get("unmatchedDayRows"),
+                coverage.get("ambiguousKeys"),
+                coverage.get("unavailableReason"),
+            )
+            _insert_rows(
+                connection,
+                "day_play_coverage",
+                [coverage_row],
+                transactional=not self._single_transaction,
+            )
 
     def _flush_pending_normalized(self) -> None:
         pending = self._pending_normalized

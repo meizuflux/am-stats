@@ -9,7 +9,7 @@ A native macOS app for exploring your Apple Music listening history locally. Dro
 - **Overview:** 7-day, 30-day, 90-day, and All Time stats with activity charts, a day-by-hour listening heatmap, Top Songs, Top Artists, Top Playlists, genre shares, artist filtering, and day drilldowns.
 - **Calendar:** Scrollable year, month, and day view with an inline hourly day timeline.
 - **Songs, Artists, Albums, and Playlists:** Search and sort your full listening history, inspect per-song play/skip patterns, and browse saved library additions, favorites, and playlists.
-- **Simple imports:** Drag your Apple Music export `.zip` or folder onto the app (or press `⌘I`).
+- **Simple imports:** Drag your Apple Music export `.zip` or folder onto the app (or press `⌘I`). Core listening data is stored locally in a DuckDB database (`listening.duckdb`); optional WIP reports remain JSON siblings.
 - **Album & playlist artwork:** Pulls artwork from your local Music library, with an optional toggle in Settings to fetch missing covers from Apple.
 
 ## WIP
@@ -27,7 +27,7 @@ Requires macOS 14+, Xcode (`/Applications/Xcode.app`), `fish`, `just`, `uv`, and
 
 ```sh
 just demo
-macos/run.command "$PWD/analysis/local/demo/data/dashboard.json"
+macos/run.command "$PWD/analysis/local/demo/data/listening.duckdb"
 ```
 
 ### Use your own Apple Music data

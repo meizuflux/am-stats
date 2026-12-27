@@ -303,7 +303,8 @@ final class DashboardStore: @unchecked Sendable {
         rawRows: [DashboardRow],
         endDate: CivilDate,
         sourcePath: String? = nil,
-        loadError: String? = nil
+        loadError: String? = nil,
+        archiveStartDate: CivilDate? = nil
     ) {
         self.sourcePath = sourcePath
         self.loadError = loadError
@@ -453,8 +454,11 @@ final class DashboardStore: @unchecked Sendable {
         let maxDaysAgo = indexed.reduce(0) { partial, entry in
             entry.daysAgo >= 0 ? max(partial, entry.daysAgo) : partial
         }
-        let allTimeStart = endDay - maxDaysAgo
-        let allTimeCount = maxDaysAgo + 1
+        let derivedAllTimeStart = endDay - maxDaysAgo
+        let earliestSupportedStart = endDay - CivilDate.maximumSupportedSpanDays
+        let archiveStart = archiveStartDate.map { min(derivedAllTimeStart, $0.dayNumber) }
+        let allTimeStart = max(archiveStart ?? derivedAllTimeStart, earliestSupportedStart)
+        let allTimeCount = max(1, endDay - allTimeStart + 1)
         let cacheCount = max(allTimeCount, 90)
         let metadataCache = (0..<cacheCount).map {
             CivilDate.fromDayNumber(endDay - $0)
@@ -512,9 +516,37 @@ final class DashboardStore: @unchecked Sendable {
         return DashboardStore(rawRows: [], endDate: placeholder, sourcePath: sourcePath, loadError: loadError)
     }
 
-    /// Loads the shared handoff snapshot from an absolute path. Errors are captured
-    /// in `loadError` so the window can present missing-data instructions.
+    /// Loads the shared handoff snapshot from an absolute path. A direct
+    /// `listening.duckdb` path is read through the cached read-only handle
+    /// with its archive coverage boundaries; standalone JSON fixtures keep the
+    /// existing literal loader. Errors are captured in `loadError` so the
+    /// window can present missing-data instructions.
     static func load(path: String) -> DashboardStore {
+        let isDatabasePath = URL(fileURLWithPath: path).pathExtension.lowercased() == "duckdb"
+        if isDatabasePath {
+            do {
+                let url = try ListeningDataLoader.validateAbsolutePath(path)
+                let snapshot = try ListeningDatabase.dashboardSnapshot(at: url)
+                let endDate = try databaseEndDate(
+                    coverage: snapshot.coverage, rows: snapshot.rows)
+                let archiveStart = try databaseArchiveStart(
+                    coverage: snapshot.coverage, endDate: endDate)
+                return DashboardStore(
+                    rawRows: snapshot.rows,
+                    endDate: endDate,
+                    sourcePath: url.path,
+                    loadError: nil,
+                    archiveStartDate: archiveStart
+                )
+            } catch let error as ListeningDatabaseError {
+                let detail = error.errorDescription ?? "The listening database could not be read."
+                let message = "Could not open listening database at:\n\(path)\n\n\(detail)"
+                return failed(loadError: message, sourcePath: path.isEmpty ? nil : path)
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                return failed(loadError: message, sourcePath: path.isEmpty ? nil : path)
+            }
+        }
         do {
             let loaded = try ListeningDataLoader.load(atPath: path)
             return DashboardStore(
@@ -527,6 +559,53 @@ final class DashboardStore: @unchecked Sendable {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             return failed(loadError: message, sourcePath: path.isEmpty ? nil : path)
         }
+    }
+
+    private static func validCoverageDate(_ raw: String?) -> CivilDate? {
+        guard let raw, !raw.isEmpty, let date = CivilDate.parseISO(raw),
+              CivilDate.isSupported(date) else { return nil }
+        return date
+    }
+
+    private static func databaseEndDate(
+        coverage: ListeningDatabaseCoverage,
+        rows: [DashboardRow]
+    ) throws -> CivilDate {
+        if let raw = coverage.activityEndDate, !raw.isEmpty {
+            guard let date = validCoverageDate(raw) else {
+                throw ListeningDatabaseError.invalidDatabase
+            }
+            return date
+        }
+        let rowDates = rows.compactMap { row -> CivilDate? in
+            guard let date = CivilDate.parseISO(row.date), CivilDate.isSupported(date) else {
+                return nil
+            }
+            return date
+        }
+        if let latest = rowDates.max(by: { $0.dayNumber < $1.dayNumber }) { return latest }
+        if let dailyEnd = validCoverageDate(coverage.dailyTracksThroughDate) {
+            return dailyEnd
+        }
+        let components = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        if let year = components.year, let month = components.month, let day = components.day {
+            let today = CivilDate(year: year, month: month, day: day)
+            if CivilDate.isSupported(today) { return today }
+        }
+        return CivilDate(year: 1970, month: 1, day: 1)
+    }
+
+    private static func databaseArchiveStart(
+        coverage: ListeningDatabaseCoverage,
+        endDate: CivilDate
+    ) throws -> CivilDate? {
+        guard let raw = coverage.activityStartDate, !raw.isEmpty else { return nil }
+        guard let start = validCoverageDate(raw),
+              start.dayNumber <= endDate.dayNumber,
+              endDate.dayNumber - start.dayNumber <= CivilDate.maximumSupportedSpanDays else {
+            throw ListeningDatabaseError.invalidDatabase
+        }
+        return start
     }
 
     var isDefaultState: Bool {

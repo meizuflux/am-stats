@@ -514,9 +514,9 @@ final class LibraryInsightsPresentationTests: XCTestCase {
         XCTAssertEqual(LibraryMissingStateView.libraryCommand, "just library-insights")
         XCTAssertTrue(P.caveat.contains("not whether a track was liked"))
         XCTAssertEqual(P.sourceSummary(throughDate: "2024-03-15"),
-                       "Source · library_insights.json beside dashboard.json · through Mar 15, 2024")
+                       "Source · listening.duckdb · through Mar 15, 2024")
         XCTAssertEqual(P.sourceSummary(throughDate: nil),
-                       "Source · library_insights.json beside dashboard.json · through unknown date")
+                       "Source · listening.duckdb · through unknown date")
     }
 
     func testGrowthSeriesOrderingAndEmptyMessages() throws {

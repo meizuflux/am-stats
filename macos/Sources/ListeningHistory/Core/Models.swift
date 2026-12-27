@@ -352,18 +352,28 @@ enum HandoffContract {
     }
 
     static func dashboardEndDate(inDirectoryOf fileURL: URL) -> String? {
-        let dashboardURL = fileURL.deletingLastPathComponent().appendingPathComponent("dashboard.json")
-        guard let data = try? Data(contentsOf: dashboardURL, options: .mappedIfSafe),
-              let header = try? JSONDecoder().decode(DashboardHeader.self, from: data),
-              header.schemaVersion == 1,
-              let date = CivilDate.parseISO(header.endDate),
-              CivilDate.isSupported(date) else { return nil }
-        return header.endDate
+        let directory = fileURL.deletingLastPathComponent()
+        let dashboardURL = directory.appendingPathComponent("dashboard.json")
+        if let data = try? Data(contentsOf: dashboardURL, options: .mappedIfSafe),
+           let header = try? JSONDecoder().decode(DashboardHeader.self, from: data),
+           header.schemaVersion == 1,
+           let date = CivilDate.parseISO(header.endDate),
+           CivilDate.isSupported(date) {
+            return header.endDate
+        }
+        let databaseURL = directory.appendingPathComponent(ListeningDatabaseLocation.fileName)
+        guard let coverage = try? ListeningDatabase.coverage(at: databaseURL) else { return nil }
+        for candidate in [coverage.activityEndDate, coverage.dailyTracksThroughDate] {
+            guard let raw = candidate, !raw.isEmpty,
+                  let date = CivilDate.parseISO(raw), CivilDate.isSupported(date) else { continue }
+            return raw
+        }
+        return nil
     }
 
     static func dashboardEndDate(besideDashboardPath path: String?) -> String? {
-        guard let path, !path.isEmpty,
-              URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
+        guard ListeningDatabaseLocation.acceptsSourcePath(path),
+              let path else { return nil }
         return dashboardEndDate(inDirectoryOf: URL(fileURLWithPath: path))
     }
 
@@ -398,8 +408,7 @@ enum HandoffContract {
     /// True when a sibling handoff file exists beside a `dashboard.json`
     /// snapshot, letting views distinguish "not found" from "unreadable".
     static func siblingExists(_ fileName: String, beside path: String?) -> Bool {
-        guard let path, !path.isEmpty,
-              URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return false }
+        guard ListeningDatabaseLocation.acceptsSourcePath(path), let path else { return false }
         let sibling = URL(fileURLWithPath: path)
             .deletingLastPathComponent()
             .appendingPathComponent(fileName)

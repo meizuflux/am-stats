@@ -226,19 +226,36 @@ struct ListeningSummary: Equatable, Sendable {
 enum ListeningDatabaseLocation {
     static let fileName = "listening.duckdb"
 
-    /// Resolves the optional database beside a literal `dashboard.json`.
-    /// Managed generations must list and verify the file in their manifest;
-    /// flat/legacy snapshots use the sibling only when it exists. Missing files
-    /// return nil so Home keeps its existing JSON rendering.
+    /// True for a direct `listening.duckdb` path or a legacy `dashboard.json`
+    /// fixture path. Other paths never resolve snapshot siblings.
+    static func acceptsSourcePath(_ sourcePath: String?) -> Bool {
+        guard let sourcePath, !sourcePath.isEmpty else { return false }
+        let name = URL(fileURLWithPath: sourcePath).lastPathComponent
+        return name == fileName || name == "dashboard.json"
+    }
+
+    /// Resolves the database for a direct `listening.duckdb` path or beside a
+    /// legacy `dashboard.json` fixture. Managed generations must list and
+    /// verify the database in their manifest; standalone files resolve only
+    /// when they exist. Missing files return nil.
     static func url(beside sourcePath: String?) -> URL? {
-        guard let sourcePath, !sourcePath.isEmpty else { return nil }
-        let dashboardURL = URL(fileURLWithPath: sourcePath)
-        guard dashboardURL.lastPathComponent == "dashboard.json" else { return nil }
-        let directory = dashboardURL.deletingLastPathComponent()
+        guard let sourcePath, acceptsSourcePath(sourcePath) else { return nil }
+        let sourceURL = URL(fileURLWithPath: sourcePath)
+        let isDirectDatabase = sourceURL.lastPathComponent == fileName
+        let directory = sourceURL.deletingLastPathComponent()
         if SnapshotGeneration.isGeneration(directory) {
-            return SnapshotGeneration.verifiedListeningDatabase(in: directory)
+            guard let verified = SnapshotGeneration.verifiedListeningDatabase(in: directory) else {
+                return nil
+            }
+            if isDirectDatabase,
+               verified.standardizedFileURL.path != sourceURL.standardizedFileURL.path {
+                return nil
+            }
+            return verified
         }
-        let url = directory.appendingPathComponent(fileName, isDirectory: false)
+        let url = isDirectDatabase
+            ? sourceURL
+            : directory.appendingPathComponent(fileName, isDirectory: false)
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
               !isDirectory.boolValue else { return nil }

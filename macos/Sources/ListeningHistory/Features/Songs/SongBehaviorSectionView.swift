@@ -131,7 +131,7 @@ final class SongBehaviorSectionView: NSView {
             case .invalid:
                 applyPlaceholder("Behavior file could not be read · expected song_behavior.json schema version 1")
             case .missing:
-                applyPlaceholder("Behavior data not available · run `just song-behavior` beside songs.json")
+                applyPlaceholder("Behavior data not available · run `just song-behavior` in the listening.duckdb snapshot folder")
             case .loaded:
                 applyPlaceholder("No behavior data for this song in song_behavior.json")
             }

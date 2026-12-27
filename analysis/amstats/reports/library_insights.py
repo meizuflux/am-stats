@@ -2101,6 +2101,7 @@ def run_pipeline_stage(
     tracks_provider: Any | None = None,
     play_activity_provider: Any | None = None,
     precomputed_digests: Any | None = None,
+    write_json: bool = True,
 ) -> dict[str, Any]:
     """Run the Library insights stage with shared rows and cache reuse."""
     from amstats.storage import export_cache
@@ -2115,7 +2116,8 @@ def run_pipeline_stage(
         cached = export_cache.load_cached("library_insights", 1, key, ["json"])
         if cached is not None:
             payload = json.loads(cached["json"].decode("utf-8"))
-            export_cache.write_atomic_bytes(destination, cached["json"])
+            if write_json:
+                export_cache.write_atomic_bytes(destination, cached["json"])
             return {
                 "exit_code": 0,
                 "stdout": format_summary(payload, output_path) + "\n",
@@ -2142,15 +2144,21 @@ def run_pipeline_stage(
         tracks=tracks,
         play_activity_rows=play_activity_rows,
     )
-    write_json_atomic(output_path, payload)
     stdout = format_summary(payload, output_path) + "\n"
+    if write_json:
+        write_json_atomic(output_path, payload)
+        json_bytes = Path(destination).read_bytes()
+    else:
+        json_bytes = (
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
     if key is not None:
         try:
             export_cache.store_cached(
                 "library_insights",
                 1,
                 key,
-                {"json": Path(destination).read_bytes()},
+                {"json": json_bytes},
             )
         except OSError:
             pass

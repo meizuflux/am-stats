@@ -78,8 +78,8 @@ if [[ ! -x "$BIN_PATH" ]]; then
   exit 1
 fi
 
-echo "Capturing headless 2x screenshots from synthetic demo snapshot..."
-"${BIN_PATH}" --capture-dir "$TMP_DIR/captures" "$TMP_DIR/data/dashboard.json"
+echo "Capturing headless 2x screenshots from synthetic demo database..."
+"${BIN_PATH}" --capture-dir "$TMP_DIR/captures" "$TMP_DIR/data/listening.duckdb"
 
 CAPTURED_PNG="$TMP_DIR/captures/overview-1140x854.png"
 if [[ ! -f "$CAPTURED_PNG" ]]; then

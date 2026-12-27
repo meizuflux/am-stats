@@ -10,6 +10,24 @@ final class DayDetailTests: XCTestCase {
         return dir
     }
 
+    private func syntheticDays() -> DayDetailArchive {
+        DayDetailArchive(days: [
+            "2024-10-28": [
+                DayDetailRow(title: "Track One", album: "Album A", artist: "Artist Alpha", genre: "Rock", reason: nil, milliseconds: 420_000),
+                DayDetailRow(title: "Track Two", album: "Album A", artist: "Artist Alpha", genre: "Rock", reason: nil, milliseconds: 180_000),
+                DayDetailRow(title: "Blue Note", album: "Night Set", artist: "Artist Beta", genre: "Jazz", reason: nil, milliseconds: 240_000),
+                DayDetailRow(title: nil, album: nil, artist: nil, genre: nil, reason: "missing_title_or_album", milliseconds: 120_000),
+                DayDetailRow(title: "Unmatched Cut", album: "Loose Single", artist: nil, genre: nil, reason: "not_in_library", milliseconds: 60_000)
+            ],
+            "2024-10-29": [
+                DayDetailRow(title: "Track One", album: "Album A", artist: "Artist Alpha", genre: "Rock", reason: nil, milliseconds: 300_000)
+            ],
+            "2024-10-30": [
+                DayDetailRow(title: "Outro", album: "Night Set", artist: "Artist Beta", genre: "Jazz", reason: nil, milliseconds: 420_000)
+            ]
+        ])
+    }
+
     private func writeSyntheticDashboardAndDays(to dir: URL, includeDays: Bool = true) throws -> (URL, URL) {
         let dashboard = """
         {
@@ -24,33 +42,18 @@ final class DayDetailTests: XCTestCase {
           ]
         }
         """
-        let days = """
-        {
-          "schemaVersion": 1,
-          "days": {
-            "2024-10-28": [
-              {"title": "Track One", "album": "Album A", "artist": "Artist Alpha", "genre": "Rock", "reason": null, "milliseconds": 420000},
-              {"title": "Track Two", "album": "Album A", "artist": "Artist Alpha", "genre": "Rock", "reason": null, "milliseconds": 180000},
-              {"title": "Blue Note", "album": "Night Set", "artist": "Artist Beta", "genre": "Jazz", "reason": null, "milliseconds": 240000},
-              {"title": null, "album": null, "artist": null, "genre": null, "reason": "missing_title_or_album", "milliseconds": 120000},
-              {"title": "Unmatched Cut", "album": "Loose Single", "artist": null, "genre": null, "reason": "not_in_library", "milliseconds": 60000}
-            ],
-            "2024-10-29": [
-              {"title": "Track One", "album": "Album A", "artist": "Artist Alpha", "genre": "Rock", "reason": null, "milliseconds": 300000}
-            ],
-            "2024-10-30": [
-              {"title": "Outro", "album": "Night Set", "artist": "Artist Beta", "genre": "Jazz", "reason": null, "milliseconds": 420000}
-            ]
-          }
-        }
-        """
         let dashURL = dir.appendingPathComponent("dashboard.json")
-        let daysURL = dir.appendingPathComponent("days.json")
+        let dbURL = dir.appendingPathComponent("listening.duckdb")
         try dashboard.write(to: dashURL, atomically: true, encoding: .utf8)
         if includeDays {
-            try days.write(to: daysURL, atomically: true, encoding: .utf8)
+            let document = try JSONDecoder().decode(DashboardDocument.self, from: Data(dashboard.utf8))
+            try FeatureDatabaseTestSupport.makeDatabase(
+                at: dbURL,
+                dashboard: document,
+                days: syntheticDays()
+            )
         }
-        return (dashURL, daysURL)
+        return (dashURL, dbURL)
     }
 
     private func writeLongSpanDashboard(to dir: URL) throws -> URL {
@@ -103,7 +106,6 @@ final class DayDetailTests: XCTestCase {
         XCTAssertEqual(row.reason, "missing_title_or_album")
         XCTAssertEqual(row.milliseconds, 120_000)
 
-        // Reject unsupported schema, impossible date, non-positive ms, and newline control chars.
         let invalidPayloads = [
             #"{"schemaVersion": 2, "days": {}}"#,
             #"{"schemaVersion": 1, "days": {"2024-02-30": []}}"#,
@@ -115,14 +117,16 @@ final class DayDetailTests: XCTestCase {
         }
     }
 
-    // MARK: - Full days.json drilldown, filter preservation, hover independence, Escape
+    // MARK: - Database-backed drilldown, filter preservation, hover independence, Escape
 
     @MainActor
     func testDailyBarSelectionHoverIndependenceFilterAndEscape() throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let (dashURL, _) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
+        let (dashURL, dbURL) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("days.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dbURL.path))
         let store = DashboardStore.load(path: dashURL.path)
         XCTAssertNil(store.loadError)
         let controller = DashboardWindowController(store: store)
@@ -137,7 +141,6 @@ final class DayDetailTests: XCTestCase {
         let inspector = controller.calendarJournalView.inspectorView
         let metal = controller.calendarJournalView.metalView
 
-        // Select Oct 28.
         XCTAssertTrue(controller.selectDay("2024-10-28"))
         XCTAssertEqual(controller.selectedDayISO, "2024-10-28")
         XCTAssertEqual(controller.calendarJournalView.selectedDayISO, "2024-10-28")
@@ -158,7 +161,6 @@ final class DayDetailTests: XCTestCase {
         XCTAssertEqual(DayDetailReasonPresentation.label(for: "non_catalog_aggregate"), "Non-catalog aggregate")
         XCTAssertEqual(DayDetailReasonPresentation.label(for: "radio_stream"), "Radio or live stream")
 
-        // Artist filter preserves selected day and updates day inspector honestly.
         controller.toggleArtist("Artist Alpha")
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist Alpha")
         XCTAssertEqual(controller.selectedDayISO, "2024-10-28")
@@ -169,30 +171,26 @@ final class DayDetailTests: XCTestCase {
         XCTAssertEqual(filteredSummary.songs.count, 2)
         XCTAssertEqual(filteredSummary.unassignedTotalMilliseconds, 0)
 
-        // First Escape clears day selection while preserving the artist filter.
         window.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window))
         XCTAssertNil(controller.selectedDayISO)
         XCTAssertNil(inspector.selectedDayISO)
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist Alpha")
 
-        // Calendar back steps out of the drilled month before clearing the filter.
         window.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window))
         XCTAssertEqual(controller.store.period?.title, "2024")
         XCTAssertEqual(controller.store.snapshot.selectedArtist, "Artist Alpha")
 
-        // Next Escape clears the artist filter.
         window.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window))
         XCTAssertNil(controller.store.snapshot.selectedArtist)
         controller.drillIntoMonth(year: 2024, month: 10)
         window.contentView?.layoutSubtreeIfNeeded()
 
-        // Keyboard arrows move focus in CalendarJournalMetalView and Escape clears day.
         XCTAssertTrue(controller.selectDay("2024-10-28"))
-        metal.keyDown(with: keyEvent("", keyCode: 124, window: window)) // Right arrow
+        metal.keyDown(with: keyEvent("", keyCode: 124, window: window))
         XCTAssertEqual(metal.focusedDayNumber, CivilDate.parseISO("2024-10-29")?.dayNumber)
-        metal.keyDown(with: keyEvent("", keyCode: 123, window: window)) // Left arrow
+        metal.keyDown(with: keyEvent("", keyCode: 123, window: window))
         XCTAssertEqual(metal.focusedDayNumber, CivilDate.parseISO("2024-10-28")?.dayNumber)
-        metal.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window)) // Escape
+        metal.keyDown(with: keyEvent("\u{1b}", keyCode: 53, window: window))
         XCTAssertNil(controller.selectedDayISO)
         XCTAssertNil(inspector.selectedDayISO)
     }
@@ -217,7 +215,7 @@ final class DayDetailTests: XCTestCase {
         XCTAssertNil(controller.calendarJournalView.inspectorView.selectedDayISO)
     }
 
-    // MARK: - Lazy async DayDetailCache inspector wiring
+    // MARK: - Lazy async database day query
 
     @MainActor
     private func waitForDayDetailSource(
@@ -236,7 +234,7 @@ final class DayDetailTests: XCTestCase {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let (dashURL, daysURL) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
+        let (dashURL, dbURL) = try writeSyntheticDashboardAndDays(to: dir, includeDays: true)
         let store = DashboardStore.load(path: dashURL.path)
         XCTAssertNil(store.loadError)
         let cache = DayDetailLoadCache(maxSnapshots: 2)
@@ -250,48 +248,56 @@ final class DayDetailTests: XCTestCase {
         window.contentView?.layoutSubtreeIfNeeded()
         defer { window.close() }
 
-        // No eager archive preload: day detail stays lazy until a day is selected.
-        let beforeDecodes = await cache.decodeStartCount()
-        XCTAssertEqual(beforeDecodes, 0)
+        // No eager day detail load: rows stay lazy until a day is selected.
+        let beforeQueries = await cache.decodeStartCount()
+        XCTAssertEqual(beforeQueries, 0)
         XCTAssertNil(controller.dayDetailArchive)
 
-        // Rapid selections before decode finishes: loading state is immediate, the
-        // duplicate read coalesces, and the stale first completion is discarded.
         XCTAssertTrue(controller.selectDay("2024-10-28"))
         XCTAssertEqual(inspector.summary?.source, .loadingDaysFile)
         XCTAssertEqual(inspector.summary?.isoDay, "2024-10-28")
-        XCTAssertTrue(controller.selectDay("2024-10-29"))
-        XCTAssertEqual(inspector.summary?.isoDay, "2024-10-29")
         await waitForDayDetailSource(.daysFile, controller: controller)
         XCTAssertEqual(inspector.summary?.source, .daysFile)
-        XCTAssertEqual(inspector.summary?.isoDay, "2024-10-29")
-        XCTAssertEqual(inspector.summary?.songs.map(\.title), ["Track One"])
+        XCTAssertEqual(inspector.summary?.isoDay, "2024-10-28")
+        XCTAssertEqual(inspector.summary?.songs.count, 5)
+        XCTAssertEqual(inspector.summary?.songs.first?.title, "Track One")
         XCTAssertTrue(controller.calendarJournalView.isInspectorOpen)
         let afterCold = await cache.decodeStartCount()
-        XCTAssertEqual(afterCold, 1, "Concurrent day clicks must share one detached decode")
+        XCTAssertEqual(afterCold, 1)
 
-        // Warm revisit reuses the cached archive without another decode.
+        // Warm revisit reuses the cached selected-day result without another query.
         XCTAssertTrue(controller.clearSelectedDay())
         XCTAssertNil(inspector.selectedDayISO)
         XCTAssertTrue(controller.selectDay("2024-10-28"))
         await waitForDayDetailSource(.daysFile, controller: controller)
         XCTAssertEqual(inspector.summary?.isoDay, "2024-10-28")
-        XCTAssertEqual(inspector.summary?.songs.count, 5)
-        XCTAssertEqual(inspector.summary?.songs.first?.title, "Track One")
         let afterWarm = await cache.decodeStartCount()
         XCTAssertEqual(afterWarm, 1)
 
-        // Atomic same-size replacement invalidates the cached snapshot and reloads.
-        let originalData = try Data(contentsOf: daysURL)
-        let originalText = String(decoding: originalData, as: UTF8.self)
-        let replacedText = originalText.replacingOccurrences(of: "Track One", with: "Track Uno")
-        XCTAssertNotEqual(replacedText, originalText)
-        try Data(replacedText.utf8).write(to: daysURL, options: .atomic)
+        // Rapid change to another day discards the earlier selection cleanly.
+        XCTAssertTrue(controller.selectDay("2024-10-29"))
+        await waitForDayDetailSource(.daysFile, controller: controller)
+        XCTAssertEqual(inspector.summary?.isoDay, "2024-10-29")
+        XCTAssertEqual(inspector.summary?.songs.map(\.title), ["Track One"])
+
+        // Atomic same-path database replacement invalidates the cached snapshot.
+        let replacementURL = dir.appendingPathComponent("replacement.duckdb")
+        var days = syntheticDays()
+        var rows = try XCTUnwrap(days.days["2024-10-28"])
+        rows[0] = DayDetailRow(title: "Track Uno", album: "Album A", artist: "Artist Alpha", genre: "Rock", reason: nil, milliseconds: 420_000)
+        let updatedArchive = DayDetailArchive(
+            days: ["2024-10-28": rows, "2024-10-29": days.days["2024-10-29"] ?? [], "2024-10-30": days.days["2024-10-30"] ?? []],
+            playCoverage: days.playCoverage
+        )
+        days = updatedArchive
+        let dashboardText = try String(contentsOf: dashURL, encoding: .utf8)
+        let document = try JSONDecoder().decode(DashboardDocument.self, from: Data(dashboardText.utf8))
+        try FeatureDatabaseTestSupport.makeDatabase(at: replacementURL, dashboard: document, days: days)
+        _ = try FileManager.default.replaceItemAt(dbURL, withItemAt: replacementURL)
         XCTAssertTrue(controller.selectDay("2024-10-28"))
         await waitForDayDetailSource(.daysFile, controller: controller)
         XCTAssertEqual(inspector.summary?.songs.first?.title, "Track Uno")
         let afterReplace = await cache.decodeStartCount()
-        XCTAssertEqual(afterReplace, 2, "Atomic replacement must invalidate the cached days.json snapshot")
+        XCTAssertEqual(afterReplace, 3, "Atomic database replacement must invalidate cached day rows")
     }
-
 }

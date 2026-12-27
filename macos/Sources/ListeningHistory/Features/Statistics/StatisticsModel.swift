@@ -44,22 +44,20 @@ struct StatisticsArchive: Codable, Sendable, Equatable {
     static let fileName = "statistics.json"
     static let maximumRankCount = 100
 
-    /// Loads and validates sibling statistics only when the handoff path is
-    /// the expected `dashboard.json`. Returns nil for missing or invalid data.
+    /// Loads and validates sibling statistics beside `listening.duckdb` or a
+    /// legacy `dashboard.json` fixture. Returns nil for missing or invalid data.
     static func load(beside path: String?) -> Self? {
-        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
-        let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
+        guard let file = FeatureDatabaseLocation.siblingURL(named: fileName, beside: path) else { return nil }
         guard let data = try? Data(contentsOf: file),
               let archive = decode(data),
-              HandoffContract.throughCompatibleWithDashboard(archive.through, besideDashboardPath: path) else { return nil }
+              HandoffContract.throughCompatibleWithDashboard(archive.through, inDirectoryOf: file) else { return nil }
         return archive
     }
 
     /// Loads and normalizes sibling statistics off the main actor, reusing
     /// the cached archive when path, modification date, and size are unchanged.
     static func loadPrepared(beside path: String?) async -> StatisticsArchive? {
-        guard let path, URL(fileURLWithPath: path).lastPathComponent == "dashboard.json" else { return nil }
-        let file = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(fileName)
+        guard let file = FeatureDatabaseLocation.siblingURL(named: fileName, beside: path) else { return nil }
         return await StatisticsLoadCache.shared.load(fileURL: file)
     }
 
