@@ -183,8 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         pendingDashboardURL = nil
         currentDataDir = snapshotURL.deletingLastPathComponent()
 
-        onboardingWindow?.orderOut(nil)
-        onboardingWindow?.close()
+        let previousWindow = onboardingWindow
         onboardingWindow = nil
         welcomeView = nil
         importView = nil
@@ -198,7 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         windowController = controller
         openDashboardIdentity = SnapshotDataControls.OpenDashboard(snapshotURL)
         settingsWindowController?.refresh(store: store, controls: dataControls, opened: openDashboardIdentity)
-        controller.showWindow(nil)
+        controller.showDashboard(replacing: previousWindow)
         if backgroundLaunch {
             controller.window?.orderFront(nil)
         } else {

@@ -1463,7 +1463,7 @@ final class HomeChartsPairView: NSView {
             let reveal = CABasicAnimation(keyPath: "opacity")
             reveal.fromValue = 0.18
             reveal.toValue = 1
-            reveal.duration = 0.86
+            reveal.duration = ImportFlowView.chartRevealDuration * 0.86
             reveal.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             chart.layer?.add(reveal, forKey: "home.opening")
         }

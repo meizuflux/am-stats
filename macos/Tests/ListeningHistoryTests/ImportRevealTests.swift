@@ -5,6 +5,31 @@ import XCTest
 
 final class ImportRevealTests: XCTestCase {
     @MainActor
+    func testReadyWindowRetiresAfterDashboardOpensAtRestoredSize() async throws {
+        _ = NSApplication.shared
+        let ready = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
+                             styleMask: [.borderless], backing: .buffered, defer: false)
+        ready.isReleasedWhenClosed = false
+        let store = DashboardStore.load(path: InsightTestSupport.dashboardFixtureURL.path)
+        let controller = DashboardWindowController(store: store, afterImport: true)
+        let dashboard = try XCTUnwrap(controller.window)
+        defer { ready.close(); dashboard.close() }
+        controller.reduceMotionOverride = false
+        ready.orderFront(nil)
+        let frame = dashboard.frame
+        controller.showDashboard(replacing: ready)
+        XCTAssertTrue(dashboard.isVisible)
+        XCTAssertEqual(dashboard.frame, frame)
+        XCTAssertTrue(ready.ignoresMouseEvents)
+        for _ in 0..<60 where ready.isVisible {
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        XCTAssertFalse(ready.isVisible)
+        XCTAssertEqual(dashboard.alphaValue, 1)
+        XCTAssertEqual(dashboard.frame, frame)
+    }
+
+    @MainActor
     func testFreshImportStartsInLatestYearAndSwitchesScopes() throws {
         _ = NSApplication.shared
         let dir = try InsightTestSupport.makeDirectory()

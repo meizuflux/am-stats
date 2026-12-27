@@ -1604,6 +1604,22 @@ final class WelcomeImportViewTests: XCTestCase {
         XCTAssertEqual(events, ["retry", "dashboard"])
     }
 
+    func testReadyRequestsDashboardOnceWithoutWaitingForExitAnimation() {
+        let view = configuredImportView()
+        let window = NSWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        view.reduceMotionOverride = false
+        view.apply(.succeeded(dataDir: "/tmp/data"))
+        window.orderFront(nil)
+        var requests = 0
+        view.onOpenDashboard = { requests += 1 }
+        view.openDashboardButton.performClick(nil)
+        view.openDashboardButton.performClick(nil)
+        XCTAssertEqual(requests, 1)
+    }
+
     func testImportGlassButtonsSizeAndReceiveHitTests() {
         _ = NSApplication.shared
         let view = configuredImportView()

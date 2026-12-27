@@ -536,7 +536,6 @@ final class ImportView: NSView {
     private var lastFraction: Double = 0
     private var wasShowingSoloReady = false
     private var isOpeningDashboard = false
-    private static let importExitAnimationKey = "motion.importExit"
 
     private static let integerFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
@@ -597,7 +596,7 @@ final class ImportView: NSView {
         lastFraction = 0
         wasShowingSoloReady = false
         isOpeningDashboard = false
-        resetReadyCardAppearance()
+        openDashboardButton.isEnabled = true
         metricLabel.stringValue = ""
         metricLabel.isHidden = true
         determinateProgressBar.doubleValue = 0
@@ -1130,7 +1129,6 @@ final class ImportView: NSView {
 
         case .succeeded:
             currentPhase = .ready
-            resetReadyCardAppearance()
             titleLabel.stringValue = "Your history is ready"
             heroView.setPhase(.ready, progress: 1, running: false, failed: false)
             stepperView.setPhase(.ready)
@@ -1374,7 +1372,7 @@ final class ImportView: NSView {
     }
 
     private func animateReadyEntranceIfAppropriate() {
-        guard window != nil, !Motion.systemReduceMotion else { return }
+        guard window != nil, !Motion.reducedMotion(reduceMotionOverride) else { return }
         layoutSubtreeIfNeeded()
         readyAmbientBackdrop.alphaValue = 0
         readyGlassBackdrop.alphaValue = 0
@@ -1399,123 +1397,25 @@ final class ImportView: NSView {
         CATransaction.commit()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.34
+            ctx.duration = 0.48
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             readyAmbientBackdrop.animator().alphaValue = 1
             readyGlassBackdrop.animator().alphaValue = 1
             contentStack.animator().alphaValue = 1
         }
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.34)
+        CATransaction.setAnimationDuration(0.48)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
         applyScale(readyGlassBackdrop, 1.0)
         applyScale(contentStack, 1.0)
         CATransaction.commit()
     }
 
-    // MARK: - Ready → Home expand-morph
-
-    private var effectiveReduceMotion: Bool {
-        reduceMotionOverride ?? Motion.systemReduceMotion
-    }
-
-    private func resetReadyCardAppearance() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let views: [NSView] = [readyAmbientBackdrop, readyGlassBackdrop, contentStack]
-        for view in views {
-            view.layer?.removeAnimation(forKey: Self.importExitAnimationKey)
-            view.layer?.opacity = 1
-            view.layer?.transform = CATransform3DIdentity
-            view.alphaValue = 1
-        }
-        CATransaction.commit()
-    }
-
-    private func scaledTransform(for view: NSView, scale: CGFloat) -> CATransform3D {
-        let cx = view.bounds.midX, cy = view.bounds.midY
-        var transform = CATransform3DIdentity
-        transform = CATransform3DTranslate(transform, cx, cy, 0)
-        transform = CATransform3DScale(transform, scale, scale, 1)
-        transform = CATransform3DTranslate(transform, -cx, -cy, 0)
-        return transform
-    }
-
-    /// Expands and fades the Liquid Glass Ready card toward the incoming Home window.
-    /// Uses one-shot Core Animation transforms on existing layers; no Metal frame loop.
-    private func animateReadyCardOpenExit(completion: @escaping () -> Void) {
-        layoutSubtreeIfNeeded()
-        let duration = Motion.standard
-        let timing = Motion.timingFunction(.enter)
-        let glassExit = scaledTransform(for: readyGlassBackdrop, scale: 1.06)
-        let contentExit = scaledTransform(for: contentStack, scale: 1.03)
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        readyAmbientBackdrop.layer?.opacity = 0
-        readyGlassBackdrop.layer?.transform = glassExit
-        readyGlassBackdrop.layer?.opacity = 0
-        contentStack.layer?.transform = contentExit
-        contentStack.layer?.opacity = 0
-        CATransaction.commit()
-
-        func addExitAnimation(
-            to layer: CALayer?,
-            fromTransform: CATransform3D?,
-            toTransform: CATransform3D?
-        ) {
-            guard let layer else { return }
-            var animations: [CAAnimation] = []
-            if let fromTransform, let toTransform {
-                let zoom = CABasicAnimation(keyPath: "transform")
-                zoom.fromValue = NSValue(caTransform3D: fromTransform)
-                zoom.toValue = NSValue(caTransform3D: toTransform)
-                animations.append(zoom)
-            }
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 1
-            fade.toValue = 0
-            animations.append(fade)
-            let group = CAAnimationGroup()
-            group.animations = animations
-            group.duration = duration
-            group.timingFunction = timing
-            layer.add(group, forKey: Self.importExitAnimationKey)
-        }
-
-        addExitAnimation(to: readyAmbientBackdrop.layer, fromTransform: nil, toTransform: nil)
-        addExitAnimation(
-            to: readyGlassBackdrop.layer,
-            fromTransform: CATransform3DIdentity,
-            toTransform: glassExit
-        )
-        addExitAnimation(
-            to: contentStack.layer,
-            fromTransform: CATransform3DIdentity,
-            toTransform: contentExit
-        )
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
-            completion()
-        }
-    }
-
-    var isOpeningDashboardForTesting: Bool { isOpeningDashboard }
-    var readyExitAnimationForTesting: CAAnimation? {
-        readyGlassBackdrop.layer?.animation(forKey: Self.importExitAnimationKey)
-    }
-
-    // MARK: - Actions
-
+    // Keep the card visible while publication finishes and the dashboard lays out.
     @objc private func openDashboardClicked() {
-        guard !isOpeningDashboard else { return }
-        guard window?.isVisible == true, !effectiveReduceMotion else {
-            onOpenDashboard?()
-            return
-        }
+        guard !isOpeningDashboard, let onOpenDashboard else { return }
         isOpeningDashboard = true
-        let handler = onOpenDashboard
-        animateReadyCardOpenExit {
-            handler?()
-        }
+        openDashboardButton.isEnabled = false
+        onOpenDashboard()
     }
 }

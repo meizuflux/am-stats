@@ -7,9 +7,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     private let launchedAfterImport: Bool
     /// Overrides system Reduce Motion for deterministic tests or previews.
     var reduceMotionOverride: Bool?
-    private var hasPerformedImportExpandMorph = false
     private(set) var isImportMorphAnimating = false
-    private static let importMorphAnimationKey = "motion.importMorph"
     var didBuildDashboard = false
     /// Navigation history state for period drills, date/rankings/section stacks.
     var navigationRouter = DashboardNavigationRouter()
@@ -226,69 +224,43 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         saveSessionState()
     }
 
-    // MARK: - Import → Home expand-morph
+    // MARK: - Ready → Dashboard
 
-    override func showWindow(_ sender: Any?) {
-        guard launchedAfterImport, !hasPerformedImportExpandMorph, let window else {
-            super.showWindow(sender)
+    func showDashboard(replacing previous: NSWindow?) {
+        guard launchedAfterImport, let window, let previous, previous.isVisible,
+              !Motion.reducedMotion(reduceMotionOverride) else {
+            showWindow(nil)
+            previous?.close()
             return
         }
-        hasPerformedImportExpandMorph = true
-        guard !Motion.reducedMotion(reduceMotionOverride) else {
-            window.alphaValue = 1
-            window.contentView?.layer?.removeAnimation(forKey: Self.importMorphAnimationKey)
-            super.showWindow(sender)
-            return
-        }
-        let finalFrame = window.frame
-        let startFrame = Self.importMorphStartFrame(from: finalFrame)
+
+        // Lay out at the restored size once. Resizing during the reveal can
+        // switch the charts between side-by-side and stacked layouts.
+        window.contentView?.layoutSubtreeIfNeeded()
         isImportMorphAnimating = true
+        previous.ignoresMouseEvents = true
+        previous.animationBehavior = .none
+        let behavior = window.animationBehavior
+        window.animationBehavior = .none
         window.alphaValue = 0
-        window.setFrame(startFrame, display: false)
-        super.showWindow(sender)
-        if let contentView = window.contentView {
-            if contentView.layer == nil { contentView.wantsLayer = true }
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = Motion.softFadeFrom
-            fade.toValue = 1
-            fade.duration = Motion.emphasis
-            fade.timingFunction = Motion.timingFunction(.enter)
-            contentView.layer?.add(fade, forKey: Self.importMorphAnimationKey)
-        }
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = Motion.emphasis
-            context.timingFunction = Motion.timingFunction(.enter)
-            window.animator().setFrame(finalFrame, display: true)
+        showWindow(nil)
+        window.animationBehavior = behavior
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.68
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             window.animator().alphaValue = 1
-        }, completionHandler: { [weak self] in
+            // Keep Ready opaque underneath until the incoming surface is visible.
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            previous.animator().alphaValue = 0
+        } completionHandler: { [weak self] in
             Task { @MainActor in
-                guard let self else { return }
+                previous.close()
+                guard let self, self.isImportMorphAnimating else { return }
                 self.isImportMorphAnimating = false
-                self.revealOpeningCharts()
-                if let window = self.window {
-                    window.setFrame(finalFrame, display: true)
-                    window.alphaValue = 1
-                    window.contentView?.layer?.removeAnimation(forKey: Self.importMorphAnimationKey)
-                }
                 self.saveSessionState()
             }
-        })
-    }
-
-    /// Inset start frame for the window's expand-morph reveal, centered on its final frame.
-    static func importMorphStartFrame(from finalFrame: NSRect, scale: CGFloat = 0.86) -> NSRect {
-        let width = finalFrame.width * scale
-        let height = finalFrame.height * scale
-        return NSRect(
-            x: finalFrame.midX - width * 0.5,
-            y: finalFrame.midY - height * 0.5,
-            width: width,
-            height: height
-        )
-    }
-
-    var importMorphAnimationForTesting: CAAnimation? {
-        window?.contentView?.layer?.animation(forKey: Self.importMorphAnimationKey)
+        }
     }
 
     @objc func appDidResignActive(_ notification: Notification) {
@@ -349,11 +321,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func dashboardDidOpen() {
-        if !isImportMorphAnimating { revealOpeningCharts() }
-        if launchedAfterImport {
-            Motion.pulse(detailContainer, duration: Motion.emphasis)
-            saveSessionState()
-        }
+        revealOpeningCharts()
+        if launchedAfterImport { saveSessionState() }
         scheduleTier1ArtworkPrefetch()
         scheduleTier2ArtworkPrefetch()
     }

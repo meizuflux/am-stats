@@ -142,6 +142,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     private var start = CACurrentMediaTime()
     private var welcomeTime: Float = 0
     static let particleCount = 288
+    static let chartRevealDuration: TimeInterval = 1.65
     private var destinations: [SIMD2<Float>] = []
 
     private var displayPhase: Float = 0
@@ -186,11 +187,17 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    // Keep the shader choreography and overlay lifetime on the same clock.
+    private func animationTime(_ elapsed: Float) -> Float {
+        if !destinations.isEmpty { return elapsed / Float(Self.chartRevealDuration) }
+        return currentPhase == .select ? elapsed : elapsed * 0.72
+    }
+
     func revealCharts(at points: [SIMD2<Float>]) {
         precondition(points.count == Self.particleCount)
         destinations = points
         setPhase(.select, running: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.chartRevealDuration) { [weak self] in
             self?.removeFromSuperview()
         }
     }
@@ -214,7 +221,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         move.fromValue = CGPoint(x: layer.position.x + origin.x - frame.midX,
                                  y: layer.position.y + origin.y - frame.midY)
         move.toValue = layer.position
-        move.duration = 0.55
+        move.duration = 0.75
         move.timingFunction = Motion.timingFunction(.enter)
         layer.add(move, forKey: "import.waveHandoff")
     }
@@ -297,7 +304,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         let intensity: Float = running ? (isFailed ? 0.58 : 1.0) : 0.88
         return ImportHeroUniforms(
             viewportSize: SIMD2<Float>(Float(max(bounds.width, 1)), Float(max(bounds.height, 1))),
-            time: elapsedTime,
+            time: animationTime(elapsedTime),
             phase: displayPhase,
             stageProgress: displayProgress,
             failed: isFailed ? 1.0 : 0.0,
@@ -516,7 +523,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
         var uniforms = ImportHeroUniforms(
             viewportSize: SIMD2<Float>(Float(bounds.width), Float(bounds.height)),
-            time: animate ? Float(max(0, CACurrentMediaTime() - start)) : 0,
+            time: animate ? animationTime(Float(max(0, CACurrentMediaTime() - start))) : 0,
             phase: displayPhase,
             stageProgress: displayProgress,
             failed: isFailed ? 1.0 : 0.0,
