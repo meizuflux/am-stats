@@ -86,7 +86,7 @@ extension DashboardWindowController {
             forwardButton: navigation.forwardButton,
             collapseButton: navigation.collapseButton
         )
-        populateTopBarDateMenu(topBar.dateButton)
+        populateTopBarDateMenu(homeHeaderView.dateButton)
         topBar.onSearchSubmit = { [weak self] query in
             self?.openSongs(with: MusicSongsAction(songID: nil, query: query))
         }
@@ -94,7 +94,6 @@ extension DashboardWindowController {
             topBar.attach(to: window)
         }
         topBar.setSectionTitle(currentSection.title, animated: false)
-        topBar.setDateSelectorVisible(currentSection == .overview)
         content.addSubview(topBar.backdropView)
         unifiedTopBar = topBar
 

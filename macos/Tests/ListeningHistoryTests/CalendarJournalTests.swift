@@ -207,6 +207,42 @@ final class CalendarJournalTests: XCTestCase {
 
         XCTAssertFalse(view.isStickyHeaderVisible)
         XCTAssertFalse(view.isInspectorOpen)
+        XCTAssertEqual(view.scrollView.convert(view.scrollView.bounds, to: view).minY, 0, accuracy: 0.5, "Calendar journal starts flush at top with no redundant internal top bar")
+        XCTAssertFalse(view.isFilterChipVisible, "Artist filter chip must stay hidden when no artist filter is active")
+        XCTAssertFalse(view.isHoverPillVisible, "Hover readout pill must stay hidden at rest")
+
+        // Hover readout pill appears aligned bottom-left with the legend pill and hides again when cleared.
+        view.metalView.onHoverText?("Mar 15, 2024 · 40m")
+        view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(view.isHoverPillVisible)
+        XCTAssertEqual(view.hoverReadoutText, "Mar 15, 2024 · 40m")
+        XCTAssertEqual(view.floatingHoverPillFrame.maxY, view.floatingLegendPillFrame.maxY, accuracy: 0.5)
+        XCTAssertLessThan(view.floatingHoverPillFrame.maxX, view.floatingLegendPillFrame.minX)
+        view.metalView.onHoverText?(nil)
+        XCTAssertFalse(view.isHoverPillVisible)
+
+        // Artist filter chip appears at top-left only when an artist filter is active.
+        view.configure(
+            years: [2024],
+            activeYear: 2024,
+            dailyTotals: [start: 5_400_000, start + 40: 1_800_000, mar15: 2_400_000],
+            validRange: datasetRange,
+            selectedDayISO: nil,
+            artistName: "Test Artist"
+        )
+        view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(view.isFilterChipVisible)
+        XCTAssertLessThan(view.filterChipFrame.minY, 24)
+        XCTAssertLessThan(view.filterChipFrame.minX, 40)
+        view.configure(
+            years: [2024],
+            activeYear: 2024,
+            dailyTotals: [start: 5_400_000, start + 40: 1_800_000, mar15: 2_400_000],
+            validRange: datasetRange,
+            selectedDayISO: nil,
+            artistName: nil
+        )
+        XCTAssertFalse(view.isFilterChipVisible)
         XCTAssertTrue(view.isMonthDockVisible, "Right floating month wheel must be visible")
         XCTAssertEqual(view.monthShortcutCount, 12)
         XCTAssertEqual(view.yearOptionCount, 1)

@@ -1,28 +1,8 @@
 import AppKit
 import QuartzCore
 
-private final class PointerPopUpButton: NSPopUpButton {
-    override func resetCursorRects() {
-        if isEnabled && !isHidden {
-            addCursorRect(bounds, cursor: .pointingHand)
-        }
-    }
-
-    override var isEnabled: Bool {
-        didSet {
-            if oldValue != isEnabled { window?.invalidateCursorRects(for: self) }
-        }
-    }
-
-    override var isHidden: Bool {
-        didSet {
-            if oldValue != isHidden { window?.invalidateCursorRects(for: self) }
-        }
-    }
-}
-
 /// Native unified macOS toolbar + matching dark backdrop strip:
-/// Traffic lights | [◧] [< | >]   ...   Section Title   ...   [📅 Date ⌄] [🔍 Search songs…]
+/// Traffic lights | [◧] [< | >]   ...   Section Title   ...   [🔍 Search songs…]
 ///
 /// Using a real `NSToolbar` with `.unified` style aligns the traffic lights
 /// automatically on macOS 14–26 with zero private APIs or fragile frame offsets.
@@ -40,12 +20,10 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     private let leftCluster = NSView()
     private let titleContainer = NSView()
     let sectionTitleLabel = NSTextField(labelWithString: HistorySection.overview.title)
-    private let rightCluster = NSStackView()
+    private let rightCluster = NSView()
     private let navPill = NSView()
     private let navDivider = HairlineView(axis: .vertical, color: Theme.borderSubtle)
     private let collapsePill = NSView()
-    private let datePill = NSView()
-    let dateButton: NSPopUpButton = PointerPopUpButton(frame: .zero, pullsDown: true)
     private let searchPill = NSView()
     private let searchIcon = NSImageView()
     let searchField = NSTextField()
@@ -54,7 +32,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     var onSearchSubmit: ((String) -> Void)?
 
     var sectionTitleForTesting: String { sectionTitleLabel.stringValue }
-    var isDateSelectorVisible: Bool { !datePill.isHidden && !dateButton.isHidden }
 
     init(backButton: NSButton, forwardButton: NSButton, collapseButton: NSButton) {
         self.toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
@@ -168,33 +145,9 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     }
 
     private func buildRightCluster() {
-        rightCluster.orientation = .horizontal
-        rightCluster.alignment = .centerY
-        rightCluster.spacing = 8
-        rightCluster.detachesHiddenViews = true
-        rightCluster.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 2)
         rightCluster.translatesAutoresizingMaskIntoConstraints = false
         rightCluster.setAccessibilityRole(.group)
-        rightCluster.setAccessibilityLabel("Period and search")
-
-        stylePill(datePill)
-        datePill.setContentHuggingPriority(.required, for: .horizontal)
-        dateButton.controlSize = .regular
-        dateButton.isBordered = false
-        dateButton.font = FontSupport.system(size: 12.5, weight: .medium)
-        dateButton.contentTintColor = Theme.textPrimary
-        dateButton.imagePosition = .imageLeading
-        dateButton.setAccessibilityLabel("Listening period")
-        dateButton.toolTip = "Choose a year, rolling range, or calendar"
-        dateButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        dateButton.translatesAutoresizingMaskIntoConstraints = false
-        dateButton.addItem(withTitle: "All Time")
-        if let symbol = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium)) {
-            symbol.isTemplate = true
-            dateButton.item(at: 0)?.image = symbol
-        }
-        datePill.addSubview(dateButton)
+        rightCluster.setAccessibilityLabel("Search")
 
         stylePill(searchPill)
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
@@ -224,8 +177,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         searchPill.addSubview(searchIcon)
         searchPill.addSubview(searchField)
 
-        rightCluster.addArrangedSubview(datePill)
-        rightCluster.addArrangedSubview(searchPill)
+        rightCluster.addSubview(searchPill)
 
         let searchWidth = searchPill.widthAnchor.constraint(equalToConstant: 210)
         searchWidth.priority = .defaultHigh
@@ -234,12 +186,9 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         NSLayoutConstraint.activate([
             rightCluster.heightAnchor.constraint(equalToConstant: 32),
 
-            datePill.heightAnchor.constraint(equalToConstant: 28),
-
-            dateButton.leadingAnchor.constraint(equalTo: datePill.leadingAnchor, constant: 6),
-            dateButton.trailingAnchor.constraint(equalTo: datePill.trailingAnchor, constant: -4),
-            dateButton.centerYAnchor.constraint(equalTo: datePill.centerYAnchor),
-
+            searchPill.leadingAnchor.constraint(equalTo: rightCluster.leadingAnchor),
+            searchPill.trailingAnchor.constraint(equalTo: rightCluster.trailingAnchor, constant: -2),
+            searchPill.centerYAnchor.constraint(equalTo: rightCluster.centerYAnchor),
             searchPill.heightAnchor.constraint(equalToConstant: 28),
             searchPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
 
@@ -267,11 +216,10 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
     func refreshAppearance() {
         backdropView.setLayerBackground(Theme.sidebar)
         sectionTitleLabel.textColor = Theme.textPrimary
-        for pill in [navPill, collapsePill, datePill, searchPill] {
+        for pill in [navPill, collapsePill, searchPill] {
             pill.setLayerBackground(Theme.surfaceSubtle)
             pill.setLayerBorder(Theme.border)
         }
-        dateButton.contentTintColor = Theme.textPrimary
         searchIcon.contentTintColor = Theme.textTertiary
         searchField.textColor = Theme.textPrimary
     }
@@ -292,21 +240,6 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         sectionTitleLabel.setAccessibilityLabel(title)
         sectionTitleLabel.invalidateIntrinsicContentSize()
         titleContainer.layoutSubtreeIfNeeded()
-    }
-
-    func setDateSelectorVisible(_ visible: Bool) {
-        datePill.isHidden = !visible
-        dateButton.isHidden = !visible
-        rightCluster.layoutSubtreeIfNeeded()
-    }
-
-    func updateDate(title: String, activeTag: Int) {
-        dateButton.item(at: 0)?.title = title
-        dateButton.setAccessibilityValue(title)
-        for item in dateButton.itemArray.dropFirst() where !item.isSeparatorItem {
-            item.state = item.tag == activeTag ? .on : .off
-        }
-        rightCluster.layoutSubtreeIfNeeded()
     }
 
     func focusSearch() {

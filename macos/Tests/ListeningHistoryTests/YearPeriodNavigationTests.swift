@@ -72,7 +72,7 @@ final class YearPeriodNavigationTests: XCTestCase {
         let (controller, window, _, dir) = try makeController()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
         controller.setCustomRange(days: 180)
-        let dateButton = try XCTUnwrap(controller.unifiedTopBar?.dateButton)
+        let dateButton = controller.homeHeaderView.dateButton
         XCTAssertFalse(dateButton.isHidden)
         controller.drillIntoMonth(year: 2024, month: 2, selectDayISO: "2024-02-15")
         XCTAssertTrue(controller.stepBack())
@@ -98,7 +98,7 @@ final class YearPeriodNavigationTests: XCTestCase {
         let sessions = SessionStateStore(defaults: defaults)
         let (first, window, _, dir) = try makeController(sessionStore: sessions)
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
-        let firstDateButton = try XCTUnwrap(first.unifiedTopBar?.dateButton)
+        let firstDateButton = first.homeHeaderView.dateButton
         first.chooseHomeYear(try XCTUnwrap(firstDateButton.menu?.item(withTag: 2023)))
         XCTAssertEqual(firstDateButton.item(at: 0)?.title, "2023")
         XCTAssertFalse(try XCTUnwrap(first.navigation.button(for: .years)).isHidden)
@@ -543,7 +543,7 @@ final class YearPeriodNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testUnifiedToolbarTitleAndDateSelectorFollowActiveSection() throws {
+    func testUnifiedToolbarTitleAndOverviewHeaderDateSelectorFollowActiveSection() throws {
         let (controller, window, content, dir) = try makeController()
         defer { window.close(); try? FileManager.default.removeItem(at: dir) }
 
@@ -552,23 +552,25 @@ final class YearPeriodNavigationTests: XCTestCase {
         XCTAssertEqual(topBar.toolbar.items.map(\.itemIdentifier).count, 5)
         XCTAssertEqual(topBar.sectionTitleForTesting, "Overview")
         XCTAssertEqual(topBar.sectionTitleLabel.stringValue, "Overview")
-        XCTAssertTrue(topBar.isDateSelectorVisible)
-        XCTAssertFalse(topBar.dateButton.isHidden)
 
-        // Left cluster no longer renders the redundant brand badge or "Listening History" label.
+        // Left cluster has no brand badge/title, and right cluster has no date selector (only Search).
         if let leftView = topBar.toolbar.items.first?.view {
             let labels = descendants(of: leftView, as: NSTextField.self).map(\.stringValue)
             XCTAssertFalse(labels.contains(MenuContent.appName))
-            let badges = descendants(of: leftView, as: BrandBadgeView.self)
-            XCTAssertTrue(badges.isEmpty)
+            XCTAssertTrue(descendants(of: leftView, as: BrandBadgeView.self).isEmpty)
         } else {
             XCTFail("Expected left toolbar item view")
         }
+        if let rightView = topBar.toolbar.items.last?.view {
+            XCTAssertTrue(descendants(of: rightView, as: NSPopUpButton.self).isEmpty, "Date selector must live in Overview header, not the global toolbar")
+        } else {
+            XCTFail("Expected right toolbar item view")
+        }
 
-        let rightStack = try XCTUnwrap(topBar.toolbar.items.last?.view as? NSStackView)
-        XCTAssertTrue(rightStack.detachesHiddenViews)
-        content.layoutSubtreeIfNeeded()
-        let overviewRightWidth = rightStack.fittingSize.width
+        // Date selector lives inside HomeHeaderView on Overview.
+        XCTAssertFalse(controller.homeHeaderView.isHidden)
+        XCTAssertFalse(controller.homeHeaderView.dateButton.isHidden)
+        XCTAssertTrue(controller.homeHeaderView.dateButton.isDescendant(of: controller.homeHeaderView))
 
         let sections: [(HistorySection, String)] = [
             (.years, "Calendar"),
@@ -583,17 +585,14 @@ final class YearPeriodNavigationTests: XCTestCase {
             XCTAssertEqual(controller.currentSection, section)
             XCTAssertEqual(topBar.sectionTitleForTesting, expectedTitle)
             XCTAssertEqual(topBar.sectionTitleLabel.stringValue, expectedTitle)
-            XCTAssertFalse(topBar.isDateSelectorVisible, "Date selector must be hidden on \(expectedTitle)")
-            XCTAssertTrue(topBar.dateButton.isHidden, "Date button must be hidden on \(expectedTitle)")
-            XCTAssertLessThan(rightStack.fittingSize.width, overviewRightWidth, "Hidden date pill must collapse gap on \(expectedTitle)")
+            XCTAssertTrue(controller.homeHeaderView.isHidden, "Overview header (and its date selector) must be hidden on \(expectedTitle)")
         }
 
         controller.navigation.select(.overview)
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(topBar.sectionTitleForTesting, "Overview")
-        XCTAssertTrue(topBar.isDateSelectorVisible)
-        XCTAssertFalse(topBar.dateButton.isHidden)
-        XCTAssertEqual(rightStack.fittingSize.width, overviewRightWidth, accuracy: 0.5)
+        XCTAssertFalse(controller.homeHeaderView.isHidden)
+        XCTAssertFalse(controller.homeHeaderView.dateButton.isHidden)
     }
 
     @MainActor

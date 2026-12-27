@@ -156,7 +156,6 @@ extension DashboardWindowController {
         captureOverviewContextIfNeeded()
         currentSection = section
         unifiedTopBar?.setSectionTitle(section.title, animated: sectionChanged)
-        unifiedTopBar?.setDateSelectorVisible(section == .overview)
         if previousSection == .songs && section != .songs {
             songsView?.cancelPendingLoads()
         }

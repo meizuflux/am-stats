@@ -543,6 +543,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         navigation.refreshAppearance()
         unifiedTopBar?.refreshAppearance()
+        homeHeaderView.refreshAppearance()
         calendarJournalView.refreshAppearance()
         songsView?.refreshAppearance()
         artistsView?.refreshAppearance()
@@ -668,7 +669,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         popover.delegate = self
         customRangeController = editor
         customRangePopover = popover
-        guard let anchor = unifiedTopBar?.dateButton ?? window?.contentView else { return }
+        guard let anchor = (!homeHeaderView.isHidden ? homeHeaderView.dateButton : nil) ?? window?.contentView else { return }
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
     }
 
