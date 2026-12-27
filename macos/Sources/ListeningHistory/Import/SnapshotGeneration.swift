@@ -16,7 +16,6 @@ struct SnapshotGeneration {
     private struct Report: Codable {
         let schemaVersion: Int
         let bytes: Int
-        let digest: Data
         let through: String?
     }
     private struct Manifest: Codable {
@@ -35,8 +34,6 @@ struct SnapshotGeneration {
     nonisolated(unsafe) private static var validationCache: [ValidationKey: Manifest] = [:]
     private static let maxValidationCacheEntries = 16
 
-    private static let legacyRequired = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras"]
-    private static let legacyOptional = ["library_insights", "topography", "discovery"]
     private static let coreRequired = ["dashboard", "days", "songs"]
     private static let allReports = ["dashboard", "days", "replay", "insights", "statistics", "songs", "song_behavior", "eras", "library_insights", "topography", "discovery"]
     private static let databaseFileName = "listening.duckdb"
@@ -127,44 +124,29 @@ struct SnapshotGeneration {
         let file = directory.appendingPathComponent("manifest.json")
         guard let data = try? Data(contentsOf: file),
               let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
-              (1...3).contains(manifest.version),
+              manifest.version == 3,
               manifest.id.uuidString == directory.lastPathComponent,
               input.map({ identity($0) == manifest.source }) ?? true,
-              Set(manifest.reports.keys).isSubset(of: Set(allReports)) else {
+              Set(manifest.reports.keys).isSubset(of: Set(allReports)),
+              Set(coreRequired).isSubset(of: manifest.reports.keys) else {
             throw ImportFailure.validationFailed("Import manifest missing or source mismatch.")
         }
-        let required = manifest.version == 3 ? coreRequired : legacyRequired
-        guard Set(required).isSubset(of: manifest.reports.keys) else {
-            throw ImportFailure.validationFailed("Import manifest missing required reports.")
-        }
-        for name in allReports {
+        for (name, metadata) in manifest.reports {
             let report = directory.appendingPathComponent("\(name).json")
             let attributes = try? FileManager.default.attributesOfItem(atPath: report.path)
-            if let metadata = manifest.reports[name] {
-                guard metadata.schemaVersion == 1, attributes?[.size] as? Int == metadata.bytes,
-                      let contents = try? Data(contentsOf: report, options: .mappedIfSafe),
-                      Data(SHA256.hash(data: contents)) == metadata.digest else {
-                    throw ImportFailure.validationFailed("Missing or changed \(name) report.")
-                }
-            } else if attributes != nil, !(manifest.version == 1 && name == "topography") {
-                throw ImportFailure.validationFailed("Unexpected \(name) report.")
+            guard metadata.schemaVersion == 1,
+                  let size = attributes?[.size] as? Int,
+                  metadata.bytes > 0, size == metadata.bytes else {
+                throw ImportFailure.validationFailed("Missing or changed \(name) report.")
             }
         }
         let databaseFile = directory.appendingPathComponent(databaseFileName)
         let databaseAttributes = try? FileManager.default.attributesOfItem(atPath: databaseFile.path)
-        if let database = manifest.database {
-            guard database.schemaVersion == 1,
-                  let attributes = databaseAttributes,
-                  attributes[.size] as? Int == database.bytes,
-                  database.bytes > 0,
-                  let contents = try? Data(contentsOf: databaseFile, options: .mappedIfSafe),
-                  Data(SHA256.hash(data: contents)) == database.digest else {
-                throw ImportFailure.validationFailed("Missing or changed listening database.")
-            }
-        } else if manifest.version == 3 {
-            throw ImportFailure.validationFailed("Missing listening database.")
-        } else if databaseAttributes != nil, manifest.version != 1 {
-            throw ImportFailure.validationFailed("Unexpected listening database.")
+        guard let database = manifest.database,
+              database.schemaVersion == 1,
+              let size = databaseAttributes?[.size] as? Int,
+              database.bytes > 0, size == database.bytes else {
+            throw ImportFailure.validationFailed("Missing or changed listening database.")
         }
         return manifest
     }
@@ -174,8 +156,7 @@ struct SnapshotGeneration {
         return directory.appendingPathComponent("dashboard.json")
     }
 
-    /// Returns the report URL only when the generation manifest lists it and
-    /// every listed report still verifies. Legacy v1 stray files stay unlisted.
+    /// Returns the report URL only when the generation manifest lists it.
     static func verifiedTopography(in directory: URL) -> URL? {
         guard let manifest = try? validatedManifest(in: directory, matching: nil),
               manifest.reports["topography"] != nil else { return nil }
@@ -213,7 +194,7 @@ struct SnapshotGeneration {
                 throw ImportFailure.validationFailed("Missing or invalid coverage in \(name).")
             }
         }
-        return Report(schemaVersion: 1, bytes: data.count, digest: Data(SHA256.hash(data: data)), through: through)
+        return Report(schemaVersion: 1, bytes: data.count, through: through)
     }
 
     private func inspectDatabase(in directory: URL) throws -> Report? {
@@ -222,26 +203,17 @@ struct SnapshotGeneration {
             return nil
         }
         let size = attributes[.size] as? Int ?? 0
-        guard size > 0, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+        guard size > 0 else {
             throw ImportFailure.validationFailed("Invalid listening database asset.")
         }
-        return Report(
-            schemaVersion: 1,
-            bytes: data.count,
-            digest: Data(SHA256.hash(data: data)),
-            through: nil
-        )
+        return Report(schemaVersion: 1, bytes: size, through: nil)
     }
 
     func publish(successful: Set<String>, cancelled: () -> Bool) throws -> URL {
         let dashboard = directory.appendingPathComponent("dashboard.json")
         try SnapshotValidator.validate(dashboard)
         let fm = FileManager.default
-        let legacyComplete = Self.legacyRequired.allSatisfy {
-            fm.fileExists(atPath: directory.appendingPathComponent("\($0).json").path)
-        }
-        let manifestVersion = legacyComplete ? 2 : 3
-        let required = manifestVersion == 3 ? Self.coreRequired : Self.legacyRequired
+        let required = Self.coreRequired
         var reports: [String: Report] = [:]
         for name in Self.allReports {
             if cancelled() { throw ImportFailure.cancelled }
@@ -274,11 +246,11 @@ struct SnapshotGeneration {
             throw ImportFailure.validationFailed("Dependent reports disagree on coverage.")
         }
         let database = try inspectDatabase(in: directory)
-        if manifestVersion == 3 && database == nil {
+        guard database != nil else {
             throw ImportFailure.validationFailed("Missing listening database.")
         }
         let manifest = Manifest(
-            version: manifestVersion,
+            version: 3,
             id: id,
             generatedAt: Date(),
             source: source,

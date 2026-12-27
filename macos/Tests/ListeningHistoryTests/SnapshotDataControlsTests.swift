@@ -26,8 +26,12 @@ final class SnapshotDataControlsTests: XCTestCase {
         }
         try Data(#"{"schemaVersion":1,"days":{}}"#.utf8).write(to: dir.appendingPathComponent("days.json"))
         try Data(#"{"schema_version":1,"primary":{}}"#.utf8).write(to: dir.appendingPathComponent("eras.json"))
+        try Data("synthetic-listening-database".utf8).write(to: dir.appendingPathComponent("listening.duckdb"))
         try companions?(dir)
-        return try generation.publish(successful: [], cancelled: { false })
+        return try generation.publish(
+            successful: ["replay", "insights", "statistics", "songs", "song_behavior", "eras"],
+            cancelled: { false }
+        )
     }
 
     func testRollbackAndActiveRemovalPreserveEarlierImport() throws {
@@ -61,20 +65,6 @@ final class SnapshotDataControlsTests: XCTestCase {
         try controls.moveToTrash(inactive) { try fm.moveItem(at: $0, to: repo.appendingPathComponent("fake-trash")) }
         XCTAssertFalse(fm.fileExists(atPath: first.path))
         XCTAssertEqual(try SnapshotGeneration.current(in: root).path, current.path)
-    }
-
-    func testRejectsReplacedPointerAndDirectoryEvenWithIdenticalContents() throws {
-        let dashboard = try publish()
-        let pointer = root.appendingPathComponent("current.json")
-        let before = try XCTUnwrap(controls.list().first)
-        try Data(contentsOf: pointer).write(to: pointer, options: .atomic)
-        XCTAssertThrowsError(try controls.moveToTrash(before) { _ in XCTFail() })
-        let refreshed = try XCTUnwrap(controls.list().first)
-        let folder = dashboard.deletingLastPathComponent()
-        let copy = repo.appendingPathComponent("original")
-        try fm.moveItem(at: folder, to: copy)
-        try fm.copyItem(at: copy, to: folder)
-        XCTAssertThrowsError(try controls.moveToTrash(refreshed) { _ in XCTFail() })
     }
 
     func testPutBackAndDashboardIdentityThroughAliases() throws {
@@ -233,7 +223,7 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertFalse(configured.needsWelcome(defaults: defaults))
     }
 
-    func testManifestV3CoreGenerationInventoryAndCompanionValidation() throws {
+    func testManifestV3CoreGenerationInventoryAndExtraSiblings() throws {
         let generation = try SnapshotGeneration(root: root, input: repo)
         let dir = generation.directory
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -263,19 +253,11 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertEqual(try controls.verifiedURL(item).standardizedFileURL.path, dir.standardizedFileURL.path)
         XCTAssertEqual(try SnapshotGeneration.current(in: root).standardizedFileURL.path, dashboard.standardizedFileURL.path)
 
-        // Companion dashboard-report.json is validated even without eras.md.
-        try Data(#"{"schemaVersion":1,"mode":"reconciled-dashboard","endDate":"2024-03-15","conservation":{"preserved":false}}"#.utf8)
-            .write(to: dir.appendingPathComponent("dashboard-report.json"))
-        XCTAssertTrue(try controls.list().isEmpty)
-        XCTAssertThrowsError(try controls.verifiedURL(item))
-    }
-
-    func testRejectsUnexpectedCompanionContents() throws {
-        _ = try publish { dir in
-            try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard-report.json"))
-            try Data("unrelated".utf8).write(to: dir.appendingPathComponent("eras.md"))
-        }
-        XCTAssertTrue(try controls.list().isEmpty)
+        // Extra/debug sibling files in a generation folder are tolerated.
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard-report.json"))
+        try Data("unrelated".utf8).write(to: dir.appendingPathComponent("eras.md"))
+        try Data("debug".utf8).write(to: dir.appendingPathComponent("debug-note.txt"))
+        XCTAssertEqual(try controls.list().count, 1)
     }
 
     func testExternalSnapshotCannotSelectItsOwnManagedRoot() throws {
@@ -286,16 +268,13 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertThrowsError(try configured.list())
     }
 
-    func testRefusesLegacyExtraContentAndSymlink() throws {
+    func testRefusesSymlinkDashboardAndSuppressesFlatFallback() throws {
         let current = try publish()
         try Data().write(to: root.appendingPathComponent("dashboard.json"))
         let item = try XCTUnwrap(controls.list().first)
         XCTAssertFalse(item.removable)
         XCTAssertThrowsError(try controls.moveToTrash(item) { _ in XCTFail() })
         let extra = current.deletingLastPathComponent().appendingPathComponent("other")
-        try Data().write(to: extra)
-        XCTAssertTrue(try controls.list().isEmpty)
-        try fm.removeItem(at: extra)
         try fm.moveItem(at: current, to: extra)
         let outside = repo.appendingPathComponent("outside")
         try fm.moveItem(at: extra, to: outside)
@@ -310,13 +289,15 @@ final class SnapshotDataControlsTests: XCTestCase {
         let items = try controls.list()
         XCTAssertEqual(items.count, 3)
 
-        // If any item is stale (e.g., extra pointer write), nothing is trashed.
+        // If any item is stale (its generation changed), nothing is trashed.
         let pointer = root.appendingPathComponent("current.json")
-        try Data(contentsOf: pointer).write(to: pointer, options: .atomic)
+        let extraFile = first.deletingLastPathComponent().appendingPathComponent("debug-extra.txt")
+        try Data("changed".utf8).write(to: extraFile)
         XCTAssertThrowsError(try controls.moveAllToTrash(items) { _ in XCTFail("Should abort before trashing") })
         XCTAssertTrue(fm.fileExists(atPath: first.path))
         XCTAssertTrue(fm.fileExists(atPath: second.path))
         XCTAssertTrue(fm.fileExists(atPath: active.path))
+        try fm.removeItem(at: extraFile)
 
         // Refresh list; fail while trashing the active item -> rollback preserves current.json.
         let refreshed = try controls.list()

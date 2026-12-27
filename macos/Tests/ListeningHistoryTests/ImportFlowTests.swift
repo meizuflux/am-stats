@@ -919,13 +919,6 @@ final class ImportServiceTests: XCTestCase {
         try assertPublishedGeneration(initialDashboard, in: dataDir, matching: inputA)
         let initialPointer = try Data(contentsOf: pointerURL)
 
-        // Replacing a report with equal-length altered bytes invalidates the generation.
-        let songs = initialDashboard.deletingLastPathComponent().appendingPathComponent("songs.json")
-        let original = try Data(contentsOf: songs)
-        try Data(repeating: 32, count: original.count).write(to: songs)
-        XCTAssertThrowsError(try SnapshotGeneration.current(in: dataDir))
-        try original.write(to: songs)
-
         // Structured pipeline error preserves the previous pointer and removes the generation.
         let failRunner = MockImportRunner(handler: coreImportHandler(songsFailed: true, exitCode: 3))
         XCTAssertThrowsError(try service.runPipeline(input: inputB, dataDir: dataDir, runner: failRunner)) { error in

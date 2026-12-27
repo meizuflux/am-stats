@@ -9,25 +9,22 @@ struct SnapshotDataControls: Sendable {
         let bytes: Int64
         let active: Bool
         let removable: Bool
-        fileprivate let stamps: [String: [Int64]]
+        fileprivate let dashboardPath: String
     }
 
     // Record the opened file while aliases are still resolvable. An import's
     // current pointer is independent of which dashboard the user opened.
     struct OpenDashboard {
-        private let device: Int64
-        private let inode: Int64
+        private let path: String
 
         init?(_ url: URL) {
-            var info = stat()
-            guard stat(url.path, &info) == 0 else { return nil }
-            device = Int64(info.st_dev)
-            inode = Int64(bitPattern: info.st_ino)
+            let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            guard FileManager.default.fileExists(atPath: resolved.path) else { return nil }
+            path = resolved.path
         }
 
         func belongs(to item: Item) -> Bool {
-            guard let file = item.stamps["file/dashboard.json"] else { return false }
-            return file[1] == inode && file[2] == device
+            item.dashboardPath == path
         }
     }
     private struct Pointer: Codable { let id: UUID }
@@ -129,41 +126,40 @@ struct SnapshotDataControls: Sendable {
         return try run(input, root)
     }
 
-    private func stamp(_ url: URL, directory: Bool = false) throws -> [Int64] {
-        var s = stat()
-        guard lstat(url.path, &s) == 0, s.st_uid == geteuid(),
-              (s.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG),
-              directory || s.st_nlink == 1, s.st_mode & 0o022 == 0 else { throw Failure.unsafe }
-        return [Int64(s.st_size), Int64(bitPattern: s.st_ino), Int64(s.st_dev),
-                Int64(s.st_ctimespec.tv_sec), Int64(s.st_ctimespec.tv_nsec),
-                Int64(s.st_mtimespec.tv_sec), Int64(s.st_mtimespec.tv_nsec)]
+    private func isRegularFile(_ url: URL) -> Bool {
+        guard let type = (try? fm.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType else {
+            return false
+        }
+        return type == .typeRegular
     }
 
-    private typealias Context = (UUID?, [String: [Int64]], Bool)
+    private func isDirectory(_ url: URL) -> Bool {
+        guard let type = (try? fm.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType else {
+            return false
+        }
+        return type == .typeDirectory
+    }
+
+    private typealias Context = (UUID?, Bool)
     private func context() throws -> Context {
-        guard root.isFileURL, root.path == root.resolvingSymlinksInPath().standardizedFileURL.path,
-              root.pathComponents.count > 4 else { throw Failure.unsafe }
-        let base = try stamp(root, directory: true)
-        let children = try stamp(snapshots, directory: true)
-        guard base[2] == children[2] else { throw Failure.unsafe }
-        var stamps = ["root": base, "snapshots": children]
+        guard root.isFileURL,
+              root.path == root.resolvingSymlinksInPath().standardizedFileURL.path,
+              isDirectory(root), isDirectory(snapshots) else { throw Failure.unsafe }
         let names = try fm.contentsOfDirectory(atPath: root.path)
         // A regular flat dashboard can coexist with a managed import. Keep it
         // untouched and suppress automatic fallback after explicit removal.
         let flat = root.appendingPathComponent("dashboard.json")
+        let flatSize = (try? fm.attributesOfItem(atPath: flat.path))?[.size] as? Int
         let legacy = names.contains { $0.lowercased() == "dashboard.json" }
-            && ((try? stamp(flat).first) ?? 0) == 0
-        guard names.contains("current.json") else {
+            && isRegularFile(flat) && flatSize == 0
+        guard fm.fileExists(atPath: pointer.path) else {
             guard !names.contains(where: { $0.lowercased() == "current.json" }) else { throw Failure.unsafe }
-            return (nil, stamps, legacy)
+            return (nil, legacy)
         }
-        let file = try stamp(pointer)
-        guard file[0] < 256 else { throw Failure.unsafe }
-        stamps["pointer"] = file
+        guard isRegularFile(pointer) else { throw Failure.unsafe }
         let data = try Data(contentsOf: pointer)
         let value = try JSONDecoder().decode(Pointer.self, from: data)
-        guard try JSONEncoder().encode(value) == data else { throw Failure.unsafe }
-        return (value.id, stamps, legacy)
+        return (value.id, legacy)
     }
 
     private func directory(_ id: UUID) -> URL {
@@ -172,62 +168,26 @@ struct SnapshotDataControls: Sendable {
 
     private func inspect(_ id: UUID, state: Context) throws -> Item {
         let folder = directory(id)
-        var stamps = state.1
-        let identity = try stamp(folder, directory: true)
-        guard identity[2] == stamps["root"]?[2] else { throw Failure.unsafe }
-        stamps["folder"] = identity
+        guard isDirectory(folder) else { throw Failure.unsafe }
+        let manifestURL = folder.appendingPathComponent("manifest.json")
+        let dashboardURL = folder.appendingPathComponent("dashboard.json")
+        guard isRegularFile(manifestURL), isRegularFile(dashboardURL) else { throw Failure.unsafe }
         let names = try fm.contentsOfDirectory(atPath: folder.path)
-        guard names.contains("manifest.json"), names.count <= 15 else { throw Failure.unsafe }
         var bytes: Int64 = 0
         for name in names {
-            let file = try stamp(folder.appendingPathComponent(name))
-            stamps["file/" + name] = file
-            bytes += file[0]
-        }
-        guard let size = stamps["file/manifest.json"]?.first, size < 65536 else { throw Failure.unsafe }
-        let manifest = try JSONDecoder().decode(Header.self, from: Data(contentsOf: folder.appendingPathComponent("manifest.json")))
-        guard (1...3).contains(manifest.version) else { throw Failure.unsafe }
-        var expected = Set(manifest.reports.keys.map { $0 + ".json" })
-        expected.insert("manifest.json")
-        if manifest.database != nil { expected.insert("listening.duckdb") }
-        guard manifest.version != 3 || manifest.database != nil else { throw Failure.unsafe }
-        // Reconciliation and eras emit companion reports outside manifest report
-        // entries. Accept only the paired production formats, never arbitrary
-        // siblings. In manifest v3 dashboard-report.json is a standalone core
-        // companion while eras.md appears only with optional eras.
-        func publishedBeforeManifest(_ name: String) -> Bool {
-            guard let publication = stamps["file/manifest.json"]?.suffix(2),
-                  let modified = stamps["file/" + name]?.suffix(2) else { return false }
-            return !publication.lexicographicallyPrecedes(modified)
-        }
-        if names.contains("dashboard-report.json") {
-            guard publishedBeforeManifest("dashboard-report.json"),
-                  let reportSize = stamps["file/dashboard-report.json"]?.first, reportSize < 4_194_304,
-                  let report = try JSONSerialization.jsonObject(with: Data(contentsOf:
-                    folder.appendingPathComponent("dashboard-report.json"))) as? [String: Any],
-                  report["schemaVersion"] as? Int == 1, report["mode"] as? String == "reconciled-dashboard",
-                  let conservation = report["conservation"] as? [String: Any],
-                  conservation["preserved"] as? Bool == true,
-                  let date = report["endDate"] as? String, date == manifest.reports["dashboard"]?.through, CivilDate.parseISO(date) != nil else {
-                throw Failure.unsafe
+            let child = folder.appendingPathComponent(name)
+            if let size = (try? fm.attributesOfItem(atPath: child.path))?[.size] as? Int {
+                bytes += Int64(size)
             }
-            expected.insert("dashboard-report.json")
         }
-        if names.contains("eras.md") {
-            guard publishedBeforeManifest("eras.md"),
-                  let markdownSize = stamps["file/eras.md"]?.first, markdownSize < 16_777_216,
-                  manifest.reports["eras"] != nil,
-                  let markdown = String(data: try Data(contentsOf: folder.appendingPathComponent("eras.md")), encoding: .utf8),
-                  markdown.hasPrefix("# Listening eras (private timeline)\n\nPrivate, aggregate-timeline report"),
-                  markdown.contains("\n## Validation and extraction\n") else { throw Failure.unsafe }
-            expected.insert("eras.md")
-        }
-        guard manifest.source.count == 32, manifest.id == id,
-              expected == Set(names) else { throw Failure.unsafe }
+        let manifest = try JSONDecoder().decode(Header.self, from: Data(contentsOf: manifestURL))
+        guard manifest.version == 3, manifest.id == id,
+              manifest.source.count == 32, manifest.database != nil else { throw Failure.unsafe }
         _ = try SnapshotGeneration.checkedDashboard(in: folder, matching: nil)
         let active = state.0 == id
         return Item(id: id, date: manifest.generatedAt, bytes: bytes, active: active,
-                    removable: !active || !state.2, stamps: stamps)
+                    removable: !active || !state.1,
+                    dashboardPath: dashboardURL.resolvingSymlinksInPath().standardizedFileURL.path)
     }
 
     func list() throws -> [Item] {
