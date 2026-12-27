@@ -11,6 +11,66 @@ The file is written to a unique owner-only temporary path, its connection is
 closed and the bytes are fsynced before it is atomically renamed into place.
 With ``defer_close=True`` the caller may stage other report tables on the
 same open connection before a single final checkpoint/fsync/rename.
+
+Home rollups
+------------
+Snapshots advertise the additive metadata capability
+``home_rollup_version = "1"`` and precompute small tables from the exact same
+base tables before checkpoint/close.  Existing base tables and their rows are
+unchanged.  Coverage dates are the metadata coverage spans
+(``activity_start_date``/``activity_end_date`` and, when
+``daily_tracks_available = "1"``, ``daily_tracks_start_date``/
+``daily_tracks_through_date``); invalid or empty bounds mean no coverage for
+that source.
+
+* ``home_daily(local_date VARCHAR PRIMARY KEY, duration_ms BIGINT,
+  plays BIGINT)`` — one row for every calendar day in the union of both
+  coverage spans.  ``duration_ms`` is ``SUM(activity_duration.duration_ms)``,
+  or 0 for a covered day with no events, or NULL when activity does not cover
+  the day.  ``plays`` is ``SUM(daily_song_plays.plays)``, or 0 for a covered
+  day with no rows, or NULL when Daily Tracks does not cover the day.
+* ``home_hourly(local_date VARCHAR, local_hour TINYINT, duration_ms BIGINT,
+  PRIMARY KEY (local_date, local_hour))`` — grouped activity duration per
+  date/hour.  Missing date/hour cells are zero when inside activity coverage.
+* ``home_summary(period_key VARCHAR PRIMARY KEY, duration_ms BIGINT,
+  plays BIGINT, distinct_artists BIGINT, distinct_songs BIGINT)`` — one row
+  for ``"all"`` and every ``"YYYY"``/``"YYYY-MM"`` that intersects activity or
+  Daily Tracks coverage, including covered-zero periods with no rows.
+  Activity metrics use Home's live SQL: ``SUM(duration_ms)``,
+  ``COUNT(DISTINCT artist_key)`` (NULL artist keys excluded), and
+  ``COUNT(DISTINCT COALESCE(artist_key, '') || chr(31) || song_key)`` for
+  non-NULL song keys.  ``plays`` is ``SUM(daily_song_plays.plays)``.  A
+  metric covered with no rows is 0; a source without coverage is NULL.
+* ``home_top_songs(period_key VARCHAR, rank INTEGER, artist_key VARCHAR,
+  artist_name VARCHAR, song_key VARCHAR NOT NULL, song_title VARCHAR,
+  plays BIGINT, skips BIGINT, duration_ms BIGINT, PRIMARY KEY (period_key,
+  rank))`` — up to 100 ranked songs per ``"all"``, ``"YYYY"``, or
+  ``"YYYY-MM"`` period present in activity or Daily Tracks rows.  Song
+  identity is ``(COALESCE(artist_key, ''), song_key)``; activity rows require
+  ``song_key IS NOT NULL``.  Both source populations are unioned for a
+  covered period: when both sources cover the period missing counterpart
+  metrics are 0; when one source has no coverage its metrics are NULL.  A
+  non-NULL Daily Tracks ``MAX(artist_name)``/``MAX(song_title)`` overrides
+  activity's, otherwise activity's is used.  Ordering followed by
+  ``ListeningDatabase.orderedSongRanks`` is ``plays DESC NULLS LAST,
+  duration_ms DESC NULLS LAST, COALESCE(song_title, song_key, '') ASC,
+  COALESCE(artist_name, '') ASC``, with deterministic
+  ``(artist_group, song_key)`` tie-breakers after Swift's keys.  ``rank`` is
+  1-based.
+* ``home_top_artists(period_key VARCHAR, rank INTEGER, artist_key VARCHAR NOT
+  NULL, artist_name VARCHAR, duration_ms BIGINT, plays BIGINT, skips BIGINT,
+  PRIMARY KEY (period_key, rank))`` — up to 100 ranked artists per period
+  from activity and Daily Tracks rows with ``artist_key IS NOT NULL``,
+  following the same coverage zero/NULL and name precedence rules.  Ordering
+  followed by ``ListeningDatabase.orderedArtistRanks`` is ``duration_ms DESC
+  NULLS LAST, plays DESC NULLS LAST, COALESCE(artist_name, artist_key, '')
+  ASC``, then ``artist_key ASC``.  ``rank`` is 1-based.
+
+Period coverage matches Swift's inclusive range intersection: a ``YYYY-MM``
+period intersects a span when its key is between the span's start/end month
+keys, and a ``YYYY`` period intersects when its year is between the span's
+start/end years.  Top-song/artist tables contain no rows for uncovered periods
+or periods with no rows (equivalent to Home's empty list).
 """
 
 from __future__ import annotations
@@ -33,6 +93,8 @@ SCHEMA_VERSION = 1
 # Additive capability within v1. Older snapshots lack genre attribution entirely,
 # which differs from a new snapshot whose genre values are all unknown.
 ACTIVITY_GENRE_VERSION = 1
+HOME_ROLLUP_VERSION = 1
+HOME_TOP_LIMIT = 100
 POLARS_BATCH_SIZE = 20_000
 EVENT_BATCH_SIZE = 20_000
 INSERT_CHUNK_SIZE = 500
@@ -624,6 +686,536 @@ def counts_by_key(records: Iterable[dict[str, Any]]) -> dict[tuple[str, str, str
     }
 
 
+def _coverage_span(start: Any, end: Any) -> tuple[dt.date, dt.date] | None:
+    """Validate one inclusive ISO coverage span as Swift does in metadata."""
+    if not isinstance(start, str) or not isinstance(end, str) or not start or not end:
+        return None
+    try:
+        first = dt.date.fromisoformat(start)
+        last = dt.date.fromisoformat(end)
+    except ValueError:
+        return None
+    if first > last:
+        return None
+    return first, last
+
+
+def _period_coverage_sql(
+    period_expr: str,
+    span: tuple[dt.date, dt.date] | None,
+    *,
+    granularity: str,
+) -> str:
+    if span is None:
+        return "FALSE"
+    first, last = span
+    if granularity == "year":
+        lower = f"{first.year:04d}"
+        upper = f"{last.year:04d}"
+    elif granularity == "month":
+        lower = f"{first:%Y-%m}"
+        upper = f"{last:%Y-%m}"
+    else:  # pragma: no cover - internal misuse guard
+        raise ValueError("unsupported home rollup granularity")
+    return (
+        f"({period_expr} >= {_sql_literal(lower)} "
+        f"AND {period_expr} <= {_sql_literal(upper)})"
+    )
+
+
+def _home_period_rows(
+    activity_span: tuple[dt.date, dt.date] | None,
+    daily_span: tuple[dt.date, dt.date] | None,
+) -> list[tuple[str, bool, bool]]:
+    """Period definitions for summary: all, covered years, covered months."""
+
+    def covered(
+        span: tuple[dt.date, dt.date] | None,
+        key: str,
+        granularity: str,
+    ) -> bool:
+        if span is None:
+            return False
+        first, last = span
+        if granularity == "year":
+            return f"{first.year:04d}" <= key <= f"{last.year:04d}"
+        return f"{first:%Y-%m}" <= key <= f"{last:%Y-%m}"
+
+    months: set[str] = set()
+    years: set[str] = set()
+    for span in (activity_span, daily_span):
+        if span is None:
+            continue
+        first, last = span
+        for year in range(first.year, last.year + 1):
+            years.add(f"{year:04d}")
+        year, month = first.year, first.month
+        while (year, month) <= (last.year, last.month):
+            months.add(f"{year:04d}-{month:02d}")
+            month += 1
+            if month == 13:
+                year += 1
+                month = 1
+    rows: list[tuple[str, bool, bool]] = [
+        ("all", activity_span is not None, daily_span is not None)
+    ]
+    for key in sorted(months):
+        rows.append(
+            (
+                key,
+                covered(activity_span, key, "month"),
+                covered(daily_span, key, "month"),
+            )
+        )
+    for key in sorted(years):
+        rows.append(
+            (
+                key,
+                covered(activity_span, key, "year"),
+                covered(daily_span, key, "year"),
+            )
+        )
+    return rows
+
+
+def _home_daily_sql(
+    activity_span: tuple[dt.date, dt.date] | None,
+    daily_span: tuple[dt.date, dt.date] | None,
+) -> str:
+    date_branches: list[str] = []
+    for span in (activity_span, daily_span):
+        if span is None:
+            continue
+        first, last = span
+        date_branches.append(
+            "SELECT strftime(gs, '%Y-%m-%d') AS local_date "
+            "FROM generate_series("
+            f"TIMESTAMP {_sql_literal(first.isoformat())}, "
+            f"TIMESTAMP {_sql_literal(last.isoformat())}, "
+            "INTERVAL 1 DAY) AS t(gs)"
+        )
+    dates_query = " UNION ".join(date_branches)
+
+    def date_covered(span: tuple[dt.date, dt.date] | None) -> str:
+        if span is None:
+            return "FALSE"
+        first, last = span
+        return (
+            f"(d.local_date >= {_sql_literal(first.isoformat())} "
+            f"AND d.local_date <= {_sql_literal(last.isoformat())})"
+        )
+
+    return (
+        "INSERT INTO home_daily (local_date, duration_ms, plays)\n"
+        f"WITH dates AS ({dates_query}),\n"
+        "activity_agg AS (\n"
+        "  SELECT local_date, CAST(SUM(duration_ms) AS BIGINT) AS duration_ms\n"
+        "  FROM activity_duration GROUP BY local_date\n"
+        "),\n"
+        "daily_agg AS (\n"
+        "  SELECT local_date, CAST(SUM(plays) AS BIGINT) AS plays\n"
+        "  FROM daily_song_plays GROUP BY local_date\n"
+        ")\n"
+        "SELECT d.local_date,\n"
+        f"  CASE WHEN {date_covered(activity_span)} "
+        "THEN COALESCE(a.duration_ms, 0) ELSE NULL END AS duration_ms,\n"
+        f"  CASE WHEN {date_covered(daily_span)} "
+        "THEN COALESCE(p.plays, 0) ELSE NULL END AS plays\n"
+        "FROM dates d\n"
+        "LEFT JOIN activity_agg a ON a.local_date = d.local_date\n"
+        "LEFT JOIN daily_agg p ON p.local_date = d.local_date\n"
+        "ORDER BY d.local_date"
+    )
+
+
+def _home_summary_sql(periods: list[tuple[str, bool, bool]]) -> str:
+    values = ",".join(
+        f"({_sql_literal(key)}, {'TRUE' if activity else 'FALSE'}, "
+        f"{'TRUE' if daily else 'FALSE'})"
+        for key, activity, daily in periods
+    )
+    return (
+        "INSERT INTO home_summary "
+        "(period_key, duration_ms, plays, distinct_artists, distinct_songs)\n"
+        f"WITH periods(period_key, activity_covered, daily_covered) AS (VALUES {values}),\n"
+        "act_agg AS (\n"
+        "  SELECT COALESCE(month_key, year_key, all_key) AS period_key,\n"
+        "    CAST(SUM(duration_ms) AS BIGINT) AS duration_ms,\n"
+        "    CAST(COUNT(DISTINCT artist_key) AS BIGINT) AS distinct_artists,\n"
+        "    CAST(COUNT(DISTINCT CASE WHEN song_key IS NOT NULL\n"
+        "      THEN COALESCE(artist_key, '') || chr(31) || song_key END) AS BIGINT) "
+        "AS distinct_songs\n"
+        "  FROM (\n"
+        "    SELECT duration_ms, artist_key, song_key,\n"
+        "      substr(local_date, 1, 7) AS month_key,\n"
+        "      substr(local_date, 1, 4) AS year_key,\n"
+        "      'all' AS all_key\n"
+        "    FROM activity_duration\n"
+        "  ) source\n"
+        "  GROUP BY GROUPING SETS ((all_key), (year_key), (month_key))\n"
+        "),\n"
+        "day_agg AS (\n"
+        "  SELECT COALESCE(month_key, year_key, all_key) AS period_key,\n"
+        "    CAST(SUM(plays) AS BIGINT) AS plays\n"
+        "  FROM (\n"
+        "    SELECT plays,\n"
+        "      substr(local_date, 1, 7) AS month_key,\n"
+        "      substr(local_date, 1, 4) AS year_key,\n"
+        "      'all' AS all_key\n"
+        "    FROM daily_song_plays\n"
+        "  ) source\n"
+        "  GROUP BY GROUPING SETS ((all_key), (year_key), (month_key))\n"
+        ")\n"
+        "SELECT p.period_key,\n"
+        "  CASE WHEN p.activity_covered THEN COALESCE(a.duration_ms, 0) END "
+        "AS duration_ms,\n"
+        "  CASE WHEN p.daily_covered THEN COALESCE(d.plays, 0) END AS plays,\n"
+        "  CASE WHEN p.activity_covered THEN COALESCE(a.distinct_artists, 0) END "
+        "AS distinct_artists,\n"
+        "  CASE WHEN p.activity_covered THEN COALESCE(a.distinct_songs, 0) END "
+        "AS distinct_songs\n"
+        "FROM periods p\n"
+        "LEFT JOIN act_agg a ON a.period_key = p.period_key\n"
+        "LEFT JOIN day_agg d ON d.period_key = p.period_key\n"
+        "ORDER BY p.period_key"
+    )
+
+
+def _home_top_song_branch_sql(
+    activity_cte: str,
+    daily_cte: str,
+    *,
+    activity_coverage: str,
+    daily_coverage: str,
+) -> str:
+    return (
+        "SELECT period_key,\n"
+        "  CAST(CASE WHEN act_cov THEN\n"
+        "    COALESCE(CASE WHEN a_key IS NOT NULL THEN a_duration_ms END, 0)\n"
+        "    ELSE NULL END AS BIGINT) AS duration_ms,\n"
+        "  CAST(CASE WHEN day_cov THEN\n"
+        "    COALESCE(CASE WHEN d_key IS NOT NULL THEN d_plays END, 0)\n"
+        "    ELSE NULL END AS BIGINT) AS plays,\n"
+        "  CAST(CASE WHEN day_cov THEN\n"
+        "    COALESCE(CASE WHEN d_key IS NOT NULL THEN d_skips END, 0)\n"
+        "    ELSE NULL END AS BIGINT) AS skips,\n"
+        "  CASE WHEN act_cov AND a_key IS NOT NULL\n"
+        "    THEN a_artist_key ELSE d_artist_key END AS artist_key,\n"
+        "  COALESCE(\n"
+        "    CASE WHEN day_cov AND d_key IS NOT NULL THEN d_artist_name END,\n"
+        "    CASE WHEN act_cov AND a_key IS NOT NULL THEN a_artist_name END\n"
+        "  ) AS artist_name,\n"
+        "  CASE WHEN act_cov AND a_key IS NOT NULL\n"
+        "    THEN a_song_key ELSE d_song_key END AS song_key,\n"
+        "  COALESCE(\n"
+        "    CASE WHEN day_cov AND d_key IS NOT NULL THEN d_song_title END,\n"
+        "    CASE WHEN act_cov AND a_key IS NOT NULL THEN a_song_title END\n"
+        "  ) AS song_title,\n"
+        "  CASE WHEN act_cov AND a_key IS NOT NULL\n"
+        "    THEN a_artist_group ELSE d_artist_group END AS artist_group\n"
+        "FROM (\n"
+        "  SELECT\n"
+        "    COALESCE(a.period_key, d.period_key) AS period_key,\n"
+        f"    {activity_coverage} AS act_cov,\n"
+        f"    {daily_coverage} AS day_cov,\n"
+        "    a.period_key AS a_key, d.period_key AS d_key,\n"
+        "    a.artist_group AS a_artist_group,\n"
+        "    a.artist_key AS a_artist_key,\n"
+        "    a.artist_name AS a_artist_name,\n"
+        "    a.song_key AS a_song_key,\n"
+        "    a.song_title AS a_song_title,\n"
+        "    a.duration_ms AS a_duration_ms,\n"
+        "    d.artist_group AS d_artist_group,\n"
+        "    d.artist_key AS d_artist_key,\n"
+        "    d.artist_name AS d_artist_name,\n"
+        "    d.song_key AS d_song_key,\n"
+        "    d.song_title AS d_song_title,\n"
+        "    d.plays AS d_plays,\n"
+        "    d.skips AS d_skips\n"
+        f"  FROM {activity_cte} a\n"
+        f"  FULL OUTER JOIN {daily_cte} d\n"
+        "    ON a.period_key = d.period_key\n"
+        "   AND a.artist_group = d.artist_group\n"
+        "   AND a.song_key = d.song_key\n"
+        ") merged\n"
+        "WHERE (act_cov AND a_key IS NOT NULL)\n"
+        "   OR (day_cov AND d_key IS NOT NULL)"
+    )
+
+
+def _home_top_artist_branch_sql(
+    activity_cte: str,
+    daily_cte: str,
+    *,
+    activity_coverage: str,
+    daily_coverage: str,
+) -> str:
+    return (
+        "SELECT period_key,\n"
+        "  CASE WHEN act_cov AND a_key IS NOT NULL\n"
+        "    THEN a_artist_key ELSE d_artist_key END AS artist_key,\n"
+        "  COALESCE(\n"
+        "    CASE WHEN day_cov AND d_key IS NOT NULL THEN d_artist_name END,\n"
+        "    CASE WHEN act_cov AND a_key IS NOT NULL THEN a_artist_name END\n"
+        "  ) AS artist_name,\n"
+        "  CAST(CASE WHEN act_cov THEN\n"
+        "    COALESCE(CASE WHEN a_key IS NOT NULL THEN a_duration_ms END, 0)\n"
+        "    ELSE NULL END AS BIGINT) AS duration_ms,\n"
+        "  CAST(CASE WHEN day_cov THEN\n"
+        "    COALESCE(CASE WHEN d_key IS NOT NULL THEN d_plays END, 0)\n"
+        "    ELSE NULL END AS BIGINT) AS plays,\n"
+        "  CAST(CASE WHEN day_cov THEN\n"
+        "    COALESCE(CASE WHEN d_key IS NOT NULL THEN d_skips END, 0)\n"
+        "    ELSE NULL END AS BIGINT) AS skips\n"
+        "FROM (\n"
+        "  SELECT\n"
+        "    COALESCE(a.period_key, d.period_key) AS period_key,\n"
+        f"    {activity_coverage} AS act_cov,\n"
+        f"    {daily_coverage} AS day_cov,\n"
+        "    a.period_key AS a_key, d.period_key AS d_key,\n"
+        "    a.artist_key AS a_artist_key,\n"
+        "    a.artist_name AS a_artist_name,\n"
+        "    a.duration_ms AS a_duration_ms,\n"
+        "    d.artist_key AS d_artist_key,\n"
+        "    d.artist_name AS d_artist_name,\n"
+        "    d.plays AS d_plays,\n"
+        "    d.skips AS d_skips\n"
+        f"  FROM {activity_cte} a\n"
+        f"  FULL OUTER JOIN {daily_cte} d\n"
+        "    ON a.period_key = d.period_key\n"
+        "   AND a.artist_key = d.artist_key\n"
+        ") merged\n"
+        "WHERE (act_cov AND a_key IS NOT NULL)\n"
+        "   OR (day_cov AND d_key IS NOT NULL)"
+    )
+
+
+def _home_top_songs_sql(
+    activity_span: tuple[dt.date, dt.date] | None,
+    daily_span: tuple[dt.date, dt.date] | None,
+) -> str:
+    month_period = "COALESCE(a.period_key, d.period_key)"
+    branches = " UNION ALL ".join(
+        (
+            _home_top_song_branch_sql(
+                "act_months",
+                "day_months",
+                activity_coverage=_period_coverage_sql(
+                    month_period, activity_span, granularity="month"
+                ),
+                daily_coverage=_period_coverage_sql(
+                    month_period, daily_span, granularity="month"
+                ),
+            ),
+            _home_top_song_branch_sql(
+                "act_years",
+                "day_years",
+                activity_coverage=_period_coverage_sql(
+                    month_period, activity_span, granularity="year"
+                ),
+                daily_coverage=_period_coverage_sql(
+                    month_period, daily_span, granularity="year"
+                ),
+            ),
+            _home_top_song_branch_sql(
+                "act_all",
+                "day_all",
+                activity_coverage="TRUE" if activity_span is not None else "FALSE",
+                daily_coverage="TRUE" if daily_span is not None else "FALSE",
+            ),
+        )
+    )
+    return (
+        "INSERT INTO home_top_songs "
+        "(period_key, rank, artist_key, artist_name, song_key, song_title, "
+        "plays, skips, duration_ms)\n"
+        "WITH\n"
+        "act_months AS MATERIALIZED (\n"
+        "  SELECT substr(local_date, 1, 7) AS period_key,\n"
+        "    COALESCE(artist_key, '') AS artist_group,\n"
+        "    song_key,\n"
+        "    MAX(artist_key) AS artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    MAX(song_title) AS song_title,\n"
+        "    CAST(SUM(duration_ms) AS BIGINT) AS duration_ms\n"
+        "  FROM activity_duration\n"
+        "  WHERE song_key IS NOT NULL\n"
+        "  GROUP BY 1, 2, 3\n"
+        "),\n"
+        "day_months AS MATERIALIZED (\n"
+        "  SELECT substr(local_date, 1, 7) AS period_key,\n"
+        "    COALESCE(artist_key, '') AS artist_group,\n"
+        "    song_key,\n"
+        "    MAX(artist_key) AS artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    MAX(song_title) AS song_title,\n"
+        "    CAST(SUM(plays) AS BIGINT) AS plays,\n"
+        "    CAST(SUM(skips) AS BIGINT) AS skips\n"
+        "  FROM daily_song_plays\n"
+        "  GROUP BY 1, 2, 3\n"
+        "),\n"
+        "act_years AS MATERIALIZED (\n"
+        "  SELECT substr(period_key, 1, 4) AS period_key, artist_group, song_key,\n"
+        "    MAX(artist_key) AS artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    MAX(song_title) AS song_title,\n"
+        "    CAST(SUM(duration_ms) AS BIGINT) AS duration_ms\n"
+        "  FROM act_months GROUP BY 1, 2, 3\n"
+        "),\n"
+        "day_years AS MATERIALIZED (\n"
+        "  SELECT substr(period_key, 1, 4) AS period_key, artist_group, song_key,\n"
+        "    MAX(artist_key) AS artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    MAX(song_title) AS song_title,\n"
+        "    CAST(SUM(plays) AS BIGINT) AS plays,\n"
+        "    CAST(SUM(skips) AS BIGINT) AS skips\n"
+        "  FROM day_months GROUP BY 1, 2, 3\n"
+        "),\n"
+        "act_all AS MATERIALIZED (\n"
+        "  SELECT 'all' AS period_key, artist_group, song_key,\n"
+        "    MAX(artist_key) AS artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    MAX(song_title) AS song_title,\n"
+        "    CAST(SUM(duration_ms) AS BIGINT) AS duration_ms\n"
+        "  FROM act_months GROUP BY 2, 3\n"
+        "),\n"
+        "day_all AS MATERIALIZED (\n"
+        "  SELECT 'all' AS period_key, artist_group, song_key,\n"
+        "    MAX(artist_key) AS artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    MAX(song_title) AS song_title,\n"
+        "    CAST(SUM(plays) AS BIGINT) AS plays,\n"
+        "    CAST(SUM(skips) AS BIGINT) AS skips\n"
+        "  FROM day_months GROUP BY 2, 3\n"
+        "),\n"
+        f"all_rows AS ({branches}),\n"
+        "ranked AS (\n"
+        "  SELECT period_key,\n"
+        "    CAST(ROW_NUMBER() OVER (\n"
+        "      PARTITION BY period_key\n"
+        "      ORDER BY plays DESC NULLS LAST,\n"
+        "        duration_ms DESC NULLS LAST,\n"
+        "        COALESCE(song_title, song_key, '') ASC,\n"
+        "        COALESCE(artist_name, '') ASC,\n"
+        "        artist_group ASC,\n"
+        "        song_key ASC\n"
+        "    ) AS INTEGER) AS rank,\n"
+        "    artist_key, artist_name, song_key, song_title,\n"
+        "    plays, skips, duration_ms\n"
+        "  FROM all_rows\n"
+        ")\n"
+        "SELECT period_key, rank, artist_key, artist_name, song_key, song_title, "
+        "plays, skips, duration_ms\n"
+        "FROM ranked\n"
+        f"WHERE rank <= {int(HOME_TOP_LIMIT)}\n"
+        "ORDER BY period_key, rank"
+    )
+
+
+def _home_top_artists_sql(
+    activity_span: tuple[dt.date, dt.date] | None,
+    daily_span: tuple[dt.date, dt.date] | None,
+) -> str:
+    period_expr = "COALESCE(a.period_key, d.period_key)"
+    branches = " UNION ALL ".join(
+        (
+            _home_top_artist_branch_sql(
+                "act_months",
+                "day_months",
+                activity_coverage=_period_coverage_sql(
+                    period_expr, activity_span, granularity="month"
+                ),
+                daily_coverage=_period_coverage_sql(
+                    period_expr, daily_span, granularity="month"
+                ),
+            ),
+            _home_top_artist_branch_sql(
+                "act_years",
+                "day_years",
+                activity_coverage=_period_coverage_sql(
+                    period_expr, activity_span, granularity="year"
+                ),
+                daily_coverage=_period_coverage_sql(
+                    period_expr, daily_span, granularity="year"
+                ),
+            ),
+            _home_top_artist_branch_sql(
+                "act_all",
+                "day_all",
+                activity_coverage="TRUE" if activity_span is not None else "FALSE",
+                daily_coverage="TRUE" if daily_span is not None else "FALSE",
+            ),
+        )
+    )
+    return (
+        "INSERT INTO home_top_artists "
+        "(period_key, rank, artist_key, artist_name, duration_ms, plays, skips)\n"
+        "WITH\n"
+        "act_months AS MATERIALIZED (\n"
+        "  SELECT substr(local_date, 1, 7) AS period_key,\n"
+        "    artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    CAST(SUM(duration_ms) AS BIGINT) AS duration_ms\n"
+        "  FROM activity_duration\n"
+        "  WHERE artist_key IS NOT NULL\n"
+        "  GROUP BY 1, 2\n"
+        "),\n"
+        "day_months AS MATERIALIZED (\n"
+        "  SELECT substr(local_date, 1, 7) AS period_key,\n"
+        "    artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    CAST(SUM(plays) AS BIGINT) AS plays,\n"
+        "    CAST(SUM(skips) AS BIGINT) AS skips\n"
+        "  FROM daily_song_plays\n"
+        "  WHERE artist_key IS NOT NULL\n"
+        "  GROUP BY 1, 2\n"
+        "),\n"
+        "act_years AS MATERIALIZED (\n"
+        "  SELECT substr(period_key, 1, 4) AS period_key, artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    CAST(SUM(duration_ms) AS BIGINT) AS duration_ms\n"
+        "  FROM act_months GROUP BY 1, 2\n"
+        "),\n"
+        "day_years AS MATERIALIZED (\n"
+        "  SELECT substr(period_key, 1, 4) AS period_key, artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    CAST(SUM(plays) AS BIGINT) AS plays,\n"
+        "    CAST(SUM(skips) AS BIGINT) AS skips\n"
+        "  FROM day_months GROUP BY 1, 2\n"
+        "),\n"
+        "act_all AS MATERIALIZED (\n"
+        "  SELECT 'all' AS period_key, artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    CAST(SUM(duration_ms) AS BIGINT) AS duration_ms\n"
+        "  FROM act_months GROUP BY 2\n"
+        "),\n"
+        "day_all AS MATERIALIZED (\n"
+        "  SELECT 'all' AS period_key, artist_key,\n"
+        "    MAX(artist_name) AS artist_name,\n"
+        "    CAST(SUM(plays) AS BIGINT) AS plays,\n"
+        "    CAST(SUM(skips) AS BIGINT) AS skips\n"
+        "  FROM day_months GROUP BY 2\n"
+        "),\n"
+        f"all_rows AS ({branches}),\n"
+        "ranked AS (\n"
+        "  SELECT period_key,\n"
+        "    CAST(ROW_NUMBER() OVER (\n"
+        "      PARTITION BY period_key\n"
+        "      ORDER BY duration_ms DESC NULLS LAST,\n"
+        "        plays DESC NULLS LAST,\n"
+        "        COALESCE(artist_name, artist_key, '') ASC,\n"
+        "        artist_key ASC\n"
+        "    ) AS INTEGER) AS rank,\n"
+        "    artist_key, artist_name, duration_ms, plays, skips\n"
+        "  FROM all_rows\n"
+        ")\n"
+        "SELECT period_key, rank, artist_key, artist_name, duration_ms, plays, skips\n"
+        "FROM ranked\n"
+        f"WHERE rank <= {int(HOME_TOP_LIMIT)}\n"
+        "ORDER BY period_key, rank"
+    )
+
+
 class SnapshotDatabase:
     """Build one private DuckDB snapshot; close before atomic publication.
 
@@ -674,6 +1266,51 @@ class SnapshotDatabase:
             "plays BIGINT NOT NULL, "
             "skips BIGINT NOT NULL, "
             "source VARCHAR NOT NULL)"
+        )
+        self._connection.execute(
+            "CREATE TABLE home_daily ("
+            "local_date VARCHAR PRIMARY KEY, "
+            "duration_ms BIGINT, "
+            "plays BIGINT)"
+        )
+        self._connection.execute(
+            "CREATE TABLE home_hourly ("
+            "local_date VARCHAR NOT NULL, "
+            "local_hour TINYINT NOT NULL, "
+            "duration_ms BIGINT NOT NULL, "
+            "PRIMARY KEY (local_date, local_hour))"
+        )
+        self._connection.execute(
+            "CREATE TABLE home_summary ("
+            "period_key VARCHAR PRIMARY KEY, "
+            "duration_ms BIGINT, "
+            "plays BIGINT, "
+            "distinct_artists BIGINT, "
+            "distinct_songs BIGINT)"
+        )
+        self._connection.execute(
+            "CREATE TABLE home_top_songs ("
+            "period_key VARCHAR NOT NULL, "
+            "rank INTEGER NOT NULL, "
+            "artist_key VARCHAR, "
+            "artist_name VARCHAR, "
+            "song_key VARCHAR NOT NULL, "
+            "song_title VARCHAR, "
+            "plays BIGINT, "
+            "skips BIGINT, "
+            "duration_ms BIGINT, "
+            "PRIMARY KEY (period_key, rank))"
+        )
+        self._connection.execute(
+            "CREATE TABLE home_top_artists ("
+            "period_key VARCHAR NOT NULL, "
+            "rank INTEGER NOT NULL, "
+            "artist_key VARCHAR NOT NULL, "
+            "artist_name VARCHAR, "
+            "duration_ms BIGINT, "
+            "plays BIGINT, "
+            "skips BIGINT, "
+            "PRIMARY KEY (period_key, rank))"
         )
         self._single_transaction = bool(single_transaction)
         if self._single_transaction:
@@ -978,6 +1615,7 @@ class SnapshotDatabase:
             "schema_version": str(SCHEMA_VERSION),
             "activity_playlist_version": "1",
             "activity_genre_version": str(ACTIVITY_GENRE_VERSION),
+            "home_rollup_version": str(HOME_ROLLUP_VERSION),
             "activity_start_date": self._activity_start or "",
             "activity_end_date": self._activity_end or "",
             "activity_event_count": str(self._activity_events),
@@ -998,9 +1636,46 @@ class SnapshotDatabase:
         )
         self._metadata_written = True
 
+    def _coverage_spans(
+        self,
+    ) -> tuple[tuple[dt.date, dt.date] | None, tuple[dt.date, dt.date] | None]:
+        """Return validated activity and Daily Tracks coverage spans."""
+        activity_span = _coverage_span(self._activity_start, self._activity_end)
+        stats = self._daily_stats or {}
+        coverage = self._daily_coverage or {}
+        available = bool(stats.get("available")) and bool(
+            coverage.get("available", False)
+        )
+        daily_span: tuple[dt.date, dt.date] | None = None
+        if available:
+            daily_span = _coverage_span(
+                coverage.get("startDate"),
+                coverage.get("through") or stats.get("through"),
+            )
+        return activity_span, daily_span
+
+    def _build_home_rollups(self) -> None:
+        connection = self.connection
+        activity_span, daily_span = self._coverage_spans()
+        periods = _home_period_rows(activity_span, daily_span)
+        if activity_span is not None or daily_span is not None:
+            connection.execute(_home_daily_sql(activity_span, daily_span))
+        connection.execute(
+            "INSERT INTO home_hourly (local_date, local_hour, duration_ms)\n"
+            "SELECT local_date, CAST(local_hour AS TINYINT),\n"
+            "  CAST(SUM(duration_ms) AS BIGINT)\n"
+            "FROM activity_duration\n"
+            "GROUP BY local_date, local_hour\n"
+            "ORDER BY local_date, local_hour"
+        )
+        connection.execute(_home_summary_sql(periods))
+        connection.execute(_home_top_songs_sql(activity_span, daily_span))
+        connection.execute(_home_top_artists_sql(activity_span, daily_span))
+
     def _finalize_writes(self) -> None:
         self._flush_events()
         self._write_metadata()
+        self._build_home_rollups()
         self._writes_finished = True
 
     def finish_writes(self) -> Any:

@@ -96,6 +96,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     private var resolved = false
     private var archive: SongsArchive?
     private var databaseState: HomeDatabaseState?
+    private var databaseLoading = false
     private var task: Task<Void, Never>?
     private var covers: CoverLibrary?
     private var lastSnapshot: DashboardSnapshot?
@@ -211,9 +212,18 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
     func load(_ archive: SongsArchive?) {
         resolved = true
         self.archive = archive
-        if databaseState == nil {
+        if let state = databaseState {
+            buildDatabaseItems(state)
+            refresh()
+        } else {
             loadSongs()
         }
+    }
+
+    func setDatabaseLoading(_ loading: Bool) {
+        guard databaseLoading != loading else { return }
+        databaseLoading = loading
+        refresh()
     }
 
     /// Applies DuckDB-backed top five rankings for the current Home scope.
@@ -223,6 +233,7 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         let hadDatabase = databaseState != nil
         databaseState = state
         if let state {
+            databaseLoading = false
             task?.cancel()
             task = nil
             resolved = true
@@ -477,6 +488,8 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
         }
         let recoveryTitle = scope == nil ? recoveryActionTitle : nil
         let recoveryHandler = scope == nil ? onRecoveryAction : nil
+        let showSongLoading = databaseState == nil && (databaseLoading || (scope != nil && !resolved))
+        let showArtistLoading = databaseState == nil && databaseLoading
         if !songs.isHidden {
             songs.update(
                 items: displayItems(songItems),
@@ -484,7 +497,8 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 covers: covers,
                 emptyMessage: isExpanded ? nil : songEmptyMessage,
                 emptyActionTitle: isExpanded ? nil : recoveryTitle,
-                onEmptyAction: isExpanded ? nil : recoveryHandler
+                onEmptyAction: isExpanded ? nil : recoveryHandler,
+                loading: showSongLoading
             )
         }
         if !artists.isHidden {
@@ -492,7 +506,8 @@ final class HomeRankings: NSStackView, NSSearchFieldDelegate {
                 items: displayItems(artistItems),
                 limit: isExpanded ? 100 : 5,
                 covers: covers,
-                emptyMessage: isExpanded ? nil : artistEmptyMessage
+                emptyMessage: isExpanded ? nil : artistEmptyMessage,
+                loading: showArtistLoading
             )
         }
     }

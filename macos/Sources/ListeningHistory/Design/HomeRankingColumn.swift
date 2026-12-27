@@ -30,7 +30,7 @@ final class HomeRankingColumn: NSStackView {
     }
     var onSeeAll: (() -> Void)? {
         didSet {
-            seeAll.isHidden = onSeeAll == nil || totalItemCount <= currentLimit
+            seeAll.isHidden = isShowingLoading || onSeeAll == nil || totalItemCount <= currentLimit
         }
     }
     var environmentOverride: HomeInteractionEnvironment? { didSet { for row in rowViews { row.environmentOverride = environmentOverride } } }
@@ -44,11 +44,17 @@ final class HomeRankingColumn: NSStackView {
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let emptyActionButton = HomeLinkButton(title: "", target: nil, action: nil)
+    private let loadingView: ObsidianLoadingWellView
+    private var isShowingLoading = false
     private var onEmptyAction: (() -> Void)?
     private let artworkStyle: AlbumArtView.CornerStyle
 
     init(title: String, artworkStyle: AlbumArtView.CornerStyle = .rounded(radius: 6)) {
         self.artworkStyle = artworkStyle
+        loadingView = ObsidianLoadingWellView(
+            pattern: .rankingRows(count: 5, artworkCircular: artworkStyle == .circular),
+            accessibilityLabel: "Loading \(title.lowercased())"
+        )
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
@@ -85,6 +91,11 @@ final class HomeRankingColumn: NSStackView {
         header.heightAnchor.constraint(equalToConstant: 24).isActive = true
         setCustomSpacing(8, after: header)
 
+        loadingView.translatesAutoresizingMaskIntoConstraints = false
+        loadingView.isHidden = true
+        addArrangedSubview(loadingView)
+        loadingView.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+
         emptyLabel.font = FontSupport.system(size: 12, weight: .regular)
         emptyLabel.textColor = Theme.textTertiary
         emptyLabel.lineBreakMode = .byWordWrapping
@@ -112,6 +123,14 @@ final class HomeRankingColumn: NSStackView {
         hoveredRow = nil
     }
 
+    private static func isLoadingMessage(_ message: String?) -> Bool {
+        guard let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return trimmed.hasPrefix("Loading ")
+    }
+
+    var isLoadingForTesting: Bool { isShowingLoading }
+    var loadingViewForTesting: ObsidianLoadingWellView { loadingView }
+
     func setSubtitle(_ text: String?) {
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         subtitleLabel.stringValue = trimmed
@@ -124,12 +143,41 @@ final class HomeRankingColumn: NSStackView {
         covers: CoverLibrary?,
         emptyMessage: String? = nil,
         emptyActionTitle: String? = nil,
-        onEmptyAction: (() -> Void)? = nil
+        onEmptyAction: (() -> Void)? = nil,
+        loading: Bool = false
     ) {
         totalItemCount = items.count
         currentLimit = limit
-        seeAll.isHidden = onSeeAll == nil || items.count <= limit
         let visible = Array(items.prefix(max(0, limit)))
+        let effectiveLoading = visible.isEmpty && (loading || Self.isLoadingMessage(emptyMessage))
+        if effectiveLoading != isShowingLoading || loadingView.isHidden == effectiveLoading {
+            isShowingLoading = effectiveLoading
+            loadingView.isHidden = !effectiveLoading
+            loadingView.setLoading(effectiveLoading)
+        }
+        if effectiveLoading {
+            seeAll.isHidden = true
+            emptyLabel.isHidden = true
+            self.onEmptyAction = nil
+            emptyActionButton.isHidden = true
+            if emptyActionButton.superview === self {
+                removeArrangedSubview(emptyActionButton)
+                emptyActionButton.removeFromSuperview()
+            }
+            hoveredRow?.setHovered(false)
+            hoveredRow = nil
+            guard !visibleItems.isEmpty || rowViews.contains(where: { $0.superview === self }) else { return }
+            visibleItems = []
+            for row in rowViews {
+                row.isHidden = true
+                if row.superview === self {
+                    removeArrangedSubview(row)
+                    row.removeFromSuperview()
+                }
+            }
+            return
+        }
+        seeAll.isHidden = onSeeAll == nil || items.count <= limit
         if let emptyMessage, visible.isEmpty {
             emptyLabel.stringValue = emptyMessage
             emptyLabel.isHidden = false

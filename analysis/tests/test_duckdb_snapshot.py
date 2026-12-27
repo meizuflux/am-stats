@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import datetime as dt
 import io
 import json
 import os
@@ -923,6 +924,918 @@ class DuckDBSnapshotTests(unittest.TestCase):
         aborted.close()
         aborted.abort()
         self.assertEqual(list(aborted.destination.parent.iterdir()), [])
+
+
+def _rollup_spans_from_metadata(
+    metadata: dict[str, str],
+) -> tuple[tuple[dt.date, dt.date] | None, tuple[dt.date, dt.date] | None]:
+    def parse(start_key: str, end_key: str, available_key: str | None = None):
+        if available_key is not None and metadata.get(available_key) != "1":
+            return None
+        start = metadata.get(start_key) or ""
+        end = metadata.get(end_key) or ""
+        if not start or not end:
+            return None
+        try:
+            first = dt.date.fromisoformat(start)
+            last = dt.date.fromisoformat(end)
+        except ValueError:
+            return None
+        return (first, last) if first <= last else None
+
+    return (
+        parse("activity_start_date", "activity_end_date"),
+        parse("daily_tracks_start_date", "daily_tracks_through_date", "daily_tracks_available"),
+    )
+
+
+def _rollup_period_keys(
+    activity_span: tuple[dt.date, dt.date] | None,
+    daily_span: tuple[dt.date, dt.date] | None,
+) -> set[str]:
+    keys = {"all"}
+    for span in (activity_span, daily_span):
+        if span is None:
+            continue
+        first, last = span
+        for year in range(first.year, last.year + 1):
+            keys.add(f"{year:04d}")
+        year, month = first.year, first.month
+        while (year, month) <= (last.year, last.month):
+            keys.add(f"{year:04d}-{month:02d}")
+            month += 1
+            if month == 13:
+                year += 1
+                month = 1
+    return keys
+
+
+def _rollup_period_bounds(
+    key: str,
+    activity_span: tuple[dt.date, dt.date] | None,
+    daily_span: tuple[dt.date, dt.date] | None,
+) -> tuple[tuple[dt.date, dt.date] | None, bool, bool]:
+    def intersects(span: tuple[dt.date, dt.date] | None, first: dt.date, last: dt.date) -> bool:
+        return span is not None and first <= span[1] and last >= span[0]
+
+    if key == "all":
+        return None, activity_span is not None, daily_span is not None
+    if len(key) == 7:
+        year, month = (int(part) for part in key.split("-"))
+        first = dt.date(year, month, 1)
+        following = dt.date(year + 1, 1, 1) if month == 12 else dt.date(year, month + 1, 1)
+        last = following - dt.timedelta(days=1)
+    else:
+        year = int(key)
+        first = dt.date(year, 1, 1)
+        last = dt.date(year, 12, 31)
+    return (
+        (first, last),
+        intersects(activity_span, first, last),
+        intersects(daily_span, first, last),
+    )
+
+
+def _rollup_in_period(local_date: str, key: str) -> bool:
+    return key == "all" or local_date[: len(key)] == key
+
+
+def _max_nullable(values: list[str | None]) -> str | None:
+    present = [value for value in values if value is not None]
+    return max(present) if present else None
+
+
+def _expected_top_songs(
+    activity_rows: list[tuple[object, ...]],
+    daily_rows: list[tuple[object, ...]],
+    activity_span: tuple[dt.date, dt.date] | None,
+    daily_span: tuple[dt.date, dt.date] | None,
+    key: str,
+    limit: int = 100,
+) -> list[tuple[object, ...]]:
+    _bounds, activity_covered, daily_covered = _rollup_period_bounds(
+        key, activity_span, daily_span
+    )
+    accumulators: dict[tuple[str, str], dict[str, object]] = {}
+    if activity_covered:
+        groups: dict[
+            tuple[str | None, str],
+            dict[str, object],
+        ] = {}
+        for row in activity_rows:
+            local_date, artist_key, artist_name, song_key, song_title, duration_ms = row
+            if not _rollup_in_period(str(local_date), key) or song_key is None:
+                continue
+            group = groups.setdefault(
+                (artist_key, str(song_key)),
+                {"names": [], "titles": [], "duration_ms": 0},
+            )
+            assert isinstance(group["names"], list)
+            assert isinstance(group["titles"], list)
+            group["names"].append(artist_name)
+            group["titles"].append(song_title)
+            group["duration_ms"] = int(group["duration_ms"]) + int(duration_ms)
+        for (artist_key, song_key), group in groups.items():
+            effective = (artist_key or "", song_key)
+            artist_name = _max_nullable(group["names"])  # type: ignore[arg-type]
+            song_title = _max_nullable(group["titles"])  # type: ignore[arg-type]
+            existing = accumulators.get(effective)
+            if existing is None:
+                accumulators[effective] = {
+                    "artist_key": artist_key,
+                    "artist_name": artist_name,
+                    "song_key": song_key,
+                    "song_title": song_title,
+                    "plays": 0 if daily_covered else None,
+                    "skips": 0 if daily_covered else None,
+                    "duration_ms": group["duration_ms"],
+                }
+            else:
+                if artist_name is not None:
+                    existing["artist_name"] = artist_name
+                if song_title is not None:
+                    existing["song_title"] = song_title
+                existing["duration_ms"] = int(existing["duration_ms"] or 0) + int(
+                    group["duration_ms"]
+                )
+    if daily_covered:
+        groups = {}
+        for row in daily_rows:
+            local_date, artist_key, artist_name, song_key, song_title, plays, skips = row
+            if not _rollup_in_period(str(local_date), key):
+                continue
+            group = groups.setdefault(
+                (str(artist_key), str(song_key)),
+                {"names": [], "titles": [], "plays": 0, "skips": 0},
+            )
+            assert isinstance(group["names"], list)
+            assert isinstance(group["titles"], list)
+            group["names"].append(artist_name)
+            group["titles"].append(song_title)
+            group["plays"] = int(group["plays"]) + int(plays)
+            group["skips"] = int(group["skips"]) + int(skips)
+        for (artist_key, song_key), group in groups.items():
+            effective = (artist_key, song_key)
+            artist_name = _max_nullable(group["names"])  # type: ignore[arg-type]
+            song_title = _max_nullable(group["titles"])  # type: ignore[arg-type]
+            existing = accumulators.get(effective)
+            if existing is None:
+                existing = {
+                    "artist_key": artist_key,
+                    "artist_name": None,
+                    "song_key": song_key,
+                    "song_title": None,
+                    "plays": 0,
+                    "skips": 0,
+                    "duration_ms": 0 if activity_covered else None,
+                }
+                accumulators[effective] = existing
+            if artist_name is not None:
+                existing["artist_name"] = artist_name
+            if song_title is not None:
+                existing["song_title"] = song_title
+            existing["plays"] = int(existing["plays"] or 0) + int(group["plays"])
+            existing["skips"] = int(existing["skips"] or 0) + int(group["skips"])
+
+    def sort_key(item: dict[str, object]) -> tuple[object, ...]:
+        plays = item["plays"]
+        duration_ms = item["duration_ms"]
+        title = (
+            item["song_title"]
+            if item["song_title"] is not None
+            else (item["song_key"] if item["song_key"] is not None else "")
+        )
+        return (
+            0 if plays is not None else 1,
+            -(int(plays) if plays is not None else 0),
+            0 if duration_ms is not None else 1,
+            -(int(duration_ms) if duration_ms is not None else 0),
+            str(title),
+            str(item["artist_name"] or ""),
+            str(item["artist_key"] or ""),
+            str(item["song_key"] or ""),
+        )
+
+    ordered = sorted(accumulators.values(), key=sort_key)[:limit]
+    return [
+        (
+            item["artist_key"],
+            item["artist_name"],
+            item["song_key"],
+            item["song_title"],
+            item["plays"],
+            item["skips"],
+            item["duration_ms"],
+        )
+        for item in ordered
+    ]
+
+
+def _expected_top_artists(
+    activity_rows: list[tuple[object, ...]],
+    daily_rows: list[tuple[object, ...]],
+    activity_span: tuple[dt.date, dt.date] | None,
+    daily_span: tuple[dt.date, dt.date] | None,
+    key: str,
+    limit: int = 100,
+) -> list[tuple[object, ...]]:
+    _bounds, activity_covered, daily_covered = _rollup_period_bounds(
+        key, activity_span, daily_span
+    )
+    accumulators: dict[str, dict[str, object]] = {}
+    if activity_covered:
+        groups: dict[str, dict[str, object]] = {}
+        for row in activity_rows:
+            local_date, artist_key, artist_name, _song_key, _song_title, duration_ms = row
+            if not _rollup_in_period(str(local_date), key) or artist_key is None:
+                continue
+            group = groups.setdefault(
+                str(artist_key), {"names": [], "duration_ms": 0}
+            )
+            assert isinstance(group["names"], list)
+            group["names"].append(artist_name)
+            group["duration_ms"] = int(group["duration_ms"]) + int(duration_ms)
+        for artist_key, group in groups.items():
+            accumulators[artist_key] = {
+                "artist_key": artist_key,
+                "artist_name": _max_nullable(group["names"]),  # type: ignore[arg-type]
+                "duration_ms": group["duration_ms"],
+                "plays": 0 if daily_covered else None,
+                "skips": 0 if daily_covered else None,
+            }
+    if daily_covered:
+        groups = {}
+        for row in daily_rows:
+            local_date, artist_key, artist_name, _song_key, _song_title, plays, skips = row
+            if not _rollup_in_period(str(local_date), key) or artist_key is None:
+                continue
+            group = groups.setdefault(
+                str(artist_key), {"names": [], "plays": 0, "skips": 0}
+            )
+            assert isinstance(group["names"], list)
+            group["names"].append(artist_name)
+            group["plays"] = int(group["plays"]) + int(plays)
+            group["skips"] = int(group["skips"]) + int(skips)
+        for artist_key, group in groups.items():
+            existing = accumulators.get(artist_key)
+            if existing is None:
+                existing = {
+                    "artist_key": artist_key,
+                    "artist_name": None,
+                    "duration_ms": 0 if activity_covered else None,
+                    "plays": 0,
+                    "skips": 0,
+                }
+                accumulators[artist_key] = existing
+            artist_name = _max_nullable(group["names"])  # type: ignore[arg-type]
+            if artist_name is not None:
+                existing["artist_name"] = artist_name
+            existing["plays"] = int(existing["plays"] or 0) + int(group["plays"])
+            existing["skips"] = int(existing["skips"] or 0) + int(group["skips"])
+
+    def sort_key(item: dict[str, object]) -> tuple[object, ...]:
+        duration_ms = item["duration_ms"]
+        plays = item["plays"]
+        title = (
+            item["artist_name"]
+            if item["artist_name"] is not None
+            else (item["artist_key"] if item["artist_key"] is not None else "")
+        )
+        return (
+            0 if duration_ms is not None else 1,
+            -(int(duration_ms) if duration_ms is not None else 0),
+            0 if plays is not None else 1,
+            -(int(plays) if plays is not None else 0),
+            str(title),
+            str(item["artist_key"] or ""),
+        )
+
+    ordered = sorted(accumulators.values(), key=sort_key)[:limit]
+    return [
+        (
+            item["artist_key"],
+            item["artist_name"],
+            item["duration_ms"],
+            item["plays"],
+            item["skips"],
+        )
+        for item in ordered
+    ]
+
+
+@unittest.skipIf(duckdb is None, "duckdb dependency missing")
+class DuckDBHomeRollupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def publish_fixture(
+        self,
+        name: str,
+        events: list[dict[str, object]],
+        daily_records: list[dict[str, object]] | None,
+        *,
+        daily_stats: dict[str, object] | None = None,
+        daily_coverage: dict[str, object] | None = None,
+        single_transaction: bool = False,
+    ) -> Path:
+        destination = self.root / name / "listening.duckdb"
+        builder = duckdb_snapshot.SnapshotDatabase(
+            destination, single_transaction=single_transaction
+        )
+        for event in events:
+            builder.add_event(event)
+        if daily_records is not None:
+            builder.add_daily_tracks(daily_records, daily_stats, daily_coverage)
+        builder.close()
+        builder.publish()
+        return destination
+
+    def assert_home_rollups_match_live_sql(self, con) -> dict[str, str]:
+        metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+        self.assertEqual(metadata.get("home_rollup_version"), "1")
+        activity_span, daily_span = _rollup_spans_from_metadata(metadata)
+
+        actual_summary = {
+            row[0]: row[1:]
+            for row in con.execute(
+                "SELECT period_key, duration_ms, plays, distinct_artists, distinct_songs "
+                "FROM home_summary"
+            ).fetchall()
+        }
+        expected_periods = _rollup_period_keys(activity_span, daily_span)
+        self.assertEqual(set(actual_summary), expected_periods)
+        for key in sorted(actual_summary):
+            _bounds, activity_covered, daily_covered = _rollup_period_bounds(
+                key, activity_span, daily_span
+            )
+            if key == "all":
+                where = ""
+                binds: list[object] = []
+            else:
+                period_bounds, _ac, _dc = _rollup_period_bounds(
+                    key, activity_span, daily_span
+                )
+                assert period_bounds is not None
+                where = " WHERE local_date BETWEEN ? AND ?"
+                binds = [period_bounds[0].isoformat(), period_bounds[1].isoformat()]
+            if activity_covered:
+                activity_expected = con.execute(
+                    "SELECT CAST(COALESCE(SUM(duration_ms), 0) AS BIGINT), "
+                    "CAST(COUNT(DISTINCT artist_key) AS BIGINT), "
+                    "CAST(COUNT(DISTINCT CASE WHEN song_key IS NOT NULL "
+                    "THEN COALESCE(artist_key, '') || chr(31) || song_key END) AS BIGINT) "
+                    f"FROM activity_duration{where}",
+                    binds,
+                ).fetchone()
+            else:
+                activity_expected = (None, None, None)
+            if daily_covered:
+                plays_expected = con.execute(
+                    "SELECT CAST(COALESCE(SUM(plays), 0) AS BIGINT) "
+                    f"FROM daily_song_plays{where}",
+                    binds,
+                ).fetchone()[0]
+            else:
+                plays_expected = None
+            self.assertEqual(
+                actual_summary[key],
+                (
+                    activity_expected[0],
+                    plays_expected,
+                    activity_expected[1],
+                    activity_expected[2],
+                ),
+                f"summary mismatch for {key}",
+            )
+
+        actual_daily = con.execute(
+            "SELECT local_date, duration_ms, plays FROM home_daily ORDER BY local_date"
+        ).fetchall()
+        activity_by_day = {
+            row[0]: row[1]
+            for row in con.execute(
+                "SELECT local_date, CAST(SUM(duration_ms) AS BIGINT) "
+                "FROM activity_duration GROUP BY local_date"
+            ).fetchall()
+        }
+        plays_by_day = {
+            row[0]: row[1]
+            for row in con.execute(
+                "SELECT local_date, CAST(SUM(plays) AS BIGINT) "
+                "FROM daily_song_plays GROUP BY local_date"
+            ).fetchall()
+        }
+        dates: set[dt.date] = set()
+        for span in (activity_span, daily_span):
+            if span is None:
+                continue
+            day = span[0]
+            while day <= span[1]:
+                dates.add(day)
+                day += dt.timedelta(days=1)
+        expected_daily = []
+        for day in sorted(dates):
+            iso = day.isoformat()
+            activity_cov = (
+                activity_span is not None and activity_span[0] <= day <= activity_span[1]
+            )
+            daily_cov = daily_span is not None and daily_span[0] <= day <= daily_span[1]
+            expected_daily.append(
+                (
+                    iso,
+                    activity_by_day.get(iso, 0) if activity_cov else None,
+                    plays_by_day.get(iso, 0) if daily_cov else None,
+                )
+            )
+        self.assertEqual(actual_daily, expected_daily)
+
+        actual_hourly = con.execute(
+            "SELECT local_date, local_hour, duration_ms FROM home_hourly "
+            "ORDER BY local_date, local_hour"
+        ).fetchall()
+        expected_hourly = con.execute(
+            "SELECT local_date, local_hour, CAST(SUM(duration_ms) AS BIGINT) "
+            "FROM activity_duration GROUP BY local_date, local_hour "
+            "ORDER BY local_date, local_hour"
+        ).fetchall()
+        self.assertEqual(actual_hourly, expected_hourly)
+
+        activity_rows = con.execute(
+            "SELECT local_date, artist_key, artist_name, song_key, song_title, duration_ms "
+            "FROM activity_duration"
+        ).fetchall()
+        daily_rows = con.execute(
+            "SELECT local_date, artist_key, artist_name, song_key, song_title, plays, skips "
+            "FROM daily_song_plays"
+        ).fetchall()
+        song_periods = {
+            row[0]
+            for row in con.execute(
+                "SELECT DISTINCT period_key FROM home_top_songs"
+            ).fetchall()
+        }
+        artist_periods = {
+            row[0]
+            for row in con.execute(
+                "SELECT DISTINCT period_key FROM home_top_artists"
+            ).fetchall()
+        }
+        candidate_periods = (
+            expected_periods | song_periods | artist_periods
+        )
+        for key in sorted(candidate_periods):
+            actual_songs = con.execute(
+                "SELECT rank, artist_key, artist_name, song_key, song_title, "
+                "plays, skips, duration_ms FROM home_top_songs "
+                "WHERE period_key = ? ORDER BY rank",
+                [key],
+            ).fetchall()
+            expected_songs = _expected_top_songs(
+                activity_rows, daily_rows, activity_span, daily_span, key
+            )
+            self.assertEqual(
+                [row[0] for row in actual_songs],
+                list(range(1, len(actual_songs) + 1)),
+                f"top song rank sequence for {key}",
+            )
+            self.assertEqual(
+                [row[1:] for row in actual_songs],
+                expected_songs,
+                f"top songs mismatch for {key}",
+            )
+            actual_artists = con.execute(
+                "SELECT rank, artist_key, artist_name, duration_ms, plays, skips "
+                "FROM home_top_artists WHERE period_key = ? ORDER BY rank",
+                [key],
+            ).fetchall()
+            expected_artists = _expected_top_artists(
+                activity_rows, daily_rows, activity_span, daily_span, key
+            )
+            self.assertEqual(
+                [row[0] for row in actual_artists],
+                list(range(1, len(actual_artists) + 1)),
+                f"top artist rank sequence for {key}",
+            )
+            self.assertEqual(
+                [row[1:] for row in actual_artists],
+                expected_artists,
+                f"top artists mismatch for {key}",
+            )
+        return metadata
+
+    def test_home_rollup_empty_and_no_daily_coverage(self) -> None:
+        empty = self.publish_fixture("empty", [], None)
+        con = duckdb.connect(str(empty), read_only=True)
+        try:
+            metadata = dict(con.execute("SELECT key, value FROM metadata").fetchall())
+            self.assertEqual(metadata["home_rollup_version"], "1")
+            self.assertEqual(
+                con.execute("SELECT * FROM home_summary").fetchall(),
+                [("all", None, None, None, None)],
+            )
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM home_daily").fetchone()[0], 0)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM home_hourly").fetchone()[0], 0)
+            self.assertEqual(
+                con.execute("SELECT COUNT(*) FROM home_top_songs").fetchone()[0], 0
+            )
+            self.assertEqual(
+                con.execute("SELECT COUNT(*) FROM home_top_artists").fetchone()[0], 0
+            )
+        finally:
+            con.close()
+
+        activity_only = self.publish_fixture(
+            "activity_only",
+            [
+                {
+                    "date": "2024-02-01", "local_hour": 5,
+                    "title": "Synthetic Song", "artist": "Synthetic Artist",
+                    "duration_ms": 1000,
+                },
+                {
+                    "date": "2024-02-02", "local_hour": 6,
+                    "title": "Synthetic Song", "artist": "Synthetic Artist",
+                    "duration_ms": 2000,
+                },
+            ],
+            None,
+        )
+        con = duckdb.connect(str(activity_only), read_only=True)
+        try:
+            metadata = self.assert_home_rollups_match_live_sql(con)
+            self.assertEqual(metadata["daily_tracks_available"], "0")
+            summary = {
+                row[0]: row[1:]
+                for row in con.execute(
+                    "SELECT period_key, duration_ms, plays, distinct_artists, "
+                    "distinct_songs FROM home_summary"
+                ).fetchall()
+            }
+            self.assertEqual(summary["all"], (3000, None, 1, 1))
+            self.assertEqual(summary["2024"], (3000, None, 1, 1))
+            self.assertEqual(summary["2024-02"], (3000, None, 1, 1))
+            self.assertEqual(
+                con.execute(
+                    "SELECT plays, skips, duration_ms FROM home_top_songs "
+                    "WHERE period_key = 'all'"
+                ).fetchall(),
+                [(None, None, 3000)],
+            )
+            self.assertEqual(
+                con.execute(
+                    "SELECT duration_ms, plays, skips FROM home_top_artists "
+                    "WHERE period_key = 'all'"
+                ).fetchall(),
+                [(3000, None, None)],
+            )
+            self.assertEqual(
+                con.execute(
+                    "SELECT local_date, duration_ms, plays FROM home_daily "
+                    "ORDER BY local_date"
+                ).fetchall(),
+                [
+                    ("2024-02-01", 1000, None),
+                    ("2024-02-02", 2000, None),
+                ],
+            )
+        finally:
+            con.close()
+
+    def test_home_rollup_parity_across_coverage_nulls_ties_and_years(self) -> None:
+        events = [
+            {
+                "date": "2023-12-05", "local_hour": 9,
+                "title": "Alpha Song", "artist": "Artist A",
+                "genre": "Rock", "duration_ms": 30000,
+            },
+            {
+                "date": "2023-12-05", "local_hour": 9,
+                "title": "  alpha   song ", "artist": "  artist a ",
+                "genre": None, "duration_ms": 15000,
+            },
+            {
+                "date": "2023-12-05", "local_hour": 10,
+                "title": None, "artist": "Artist A",
+                "genre": None, "duration_ms": 5000,
+            },
+            {
+                "date": "2023-12-05", "local_hour": 11,
+                "title": "Beta Song", "artist": None,
+                "genre": "Pop", "duration_ms": 7000,
+            },
+            {
+                "date": "2024-01-10", "local_hour": 12,
+                "title": "Gamma Song", "artist": "Artist B",
+                "duration_ms": 25000,
+            },
+            {
+                "date": "2024-02-14", "local_hour": 13,
+                "title": "Delta Song", "artist": "Artist B",
+                "duration_ms": 40000,
+            },
+            {
+                "date": "2024-02-14", "local_hour": 14,
+                "title": "Delta Song", "artist": "Artist B",
+                "duration_ms": 20000,
+            },
+            {
+                "date": "2024-02-15", "local_hour": 15,
+                "title": "Tie A", "artist": "Artist C",
+                "duration_ms": 50000,
+            },
+            {
+                "date": "2024-02-15", "local_hour": 16,
+                "title": "Tie B", "artist": "Artist B",
+                "duration_ms": 50000,
+            },
+            {
+                "date": "2024-02-16", "local_hour": 17,
+                "title": "Epsilon Song", "artist": "Artist D",
+                "duration_ms": 10000,
+            },
+            {
+                "date": "2024-03-01", "local_hour": 18,
+                "title": "Zeta Song", "artist": "Artist A",
+                "duration_ms": 12000,
+            },
+            {
+                "date": "2024-04-02", "local_hour": 19,
+                "title": "Eta Song", "artist": "Artist E",
+                "duration_ms": 8000,
+            },
+            {
+                "date": "2025-01-03", "local_hour": 21,
+                "title": "Theta Song", "artist": "Artist F",
+                "duration_ms": 9000,
+            },
+        ]
+
+        def daily(
+            day: str,
+            artist: str,
+            artist_key: str,
+            song: str,
+            song_key: str,
+            plays: int,
+            skips: int = 0,
+        ) -> dict[str, object]:
+            return {
+                "local_date": day,
+                "artist_key": artist_key,
+                "artist_name": artist,
+                "song_key": song_key,
+                "song_title": song,
+                "plays": plays,
+                "skips": skips,
+                "source": "daily_tracks_exact",
+            }
+
+        daily_records = [
+            daily("2023-11-15", "Daily Artist", "daily artist", "Daily Only", "daily only", 4, 1),
+            daily("2023-12-05", "ARTIST A", "artist a", "ALPHA SONG", "alpha song", 3, 1),
+            daily("2023-12-05", "Daily Artist", "daily artist", "Daily Only", "daily only", 2, 0),
+            daily("2024-02-14", "Artist B", "artist b", "Delta Song", "delta song", 5, 2),
+            daily("2024-02-14", "Artist D", "artist d", "Skip Only Song", "skip only song", 0, 5),
+            daily("2024-02-15", "Artist C", "artist c", "Tie A", "tie a", 1, 0),
+            daily("2024-02-15", "Artist B", "artist b", "Tie B", "tie b", 3, 1),
+            daily("2024-02-16", "Artist D", "artist d", "Daily Song Two", "daily song two", 4, 0),
+            daily("2024-03-15", "Artist A", "artist a", "Zeta Song", "zeta song", 2, 0),
+        ]
+        stats = {"available": True, "through": "2024-03-15"}
+        coverage = {
+            "available": True,
+            "startDate": "2023-11-15",
+            "through": "2024-03-15",
+        }
+        destination = self.publish_fixture(
+            "rich",
+            events,
+            daily_records,
+            daily_stats=stats,
+            daily_coverage=coverage,
+        )
+        con = duckdb.connect(str(destination), read_only=True)
+        try:
+            self.assert_home_rollups_match_live_sql(con)
+            summary = {
+                row[0]: row[1:]
+                for row in con.execute(
+                    "SELECT period_key, duration_ms, plays, distinct_artists, "
+                    "distinct_songs FROM home_summary"
+                ).fetchall()
+            }
+            # Daily-only coverage month: activity metrics are NULL, plays present.
+            self.assertEqual(summary["2023-11"], (None, 4, None, None))
+            # December has both sources and includes null song_key / null artist_key rows.
+            self.assertEqual(summary["2023-12"], (57000, 5, 1, 2))
+            # January has activity rows but no Daily Tracks rows under daily coverage.
+            self.assertEqual(summary["2024-01"], (25000, 0, 1, 1))
+            # A covered zero gap month inside the activity span.
+            self.assertEqual(summary["2024-06"], (0, None, 0, 0))
+            # April is outside Daily Tracks coverage.
+            self.assertEqual(summary["2024-04"], (8000, None, 1, 1))
+            self.assertEqual(summary["2024"], (215000, 15, 5, 7))
+            self.assertEqual(summary["2025"], (9000, None, 1, 1))
+            self.assertEqual(summary["2023"], (57000, 9, 1, 2))
+            self.assertEqual(summary["all"], (281000, 24, 6, 10))
+
+            top_songs = con.execute(
+                "SELECT rank, artist_key, artist_name, song_key, song_title, "
+                "plays, skips, duration_ms FROM home_top_songs "
+                "WHERE period_key = '2024-02' ORDER BY rank"
+            ).fetchall()
+            self.assertEqual(
+                top_songs,
+                [
+                    (1, "artist b", "Artist B", "delta song", "Delta Song", 5, 2, 60000),
+                    (2, "artist d", "Artist D", "daily song two", "Daily Song Two", 4, 0, 0),
+                    (3, "artist b", "Artist B", "tie b", "Tie B", 3, 1, 50000),
+                    (4, "artist c", "Artist C", "tie a", "Tie A", 1, 0, 50000),
+                    (5, "artist d", "Artist D", "epsilon song", "Epsilon Song", 0, 0, 10000),
+                    (6, "artist d", "Artist D", "skip only song", "Skip Only Song", 0, 5, 0),
+                ],
+            )
+            top_artists = con.execute(
+                "SELECT rank, artist_key, artist_name, duration_ms, plays, skips "
+                "FROM home_top_artists WHERE period_key = '2024-02' ORDER BY rank"
+            ).fetchall()
+            self.assertEqual(
+                top_artists,
+                [
+                    (1, "artist b", "Artist B", 110000, 8, 3),
+                    (2, "artist c", "Artist C", 50000, 1, 0),
+                    (3, "artist d", "Artist D", 10000, 4, 5),
+                ],
+            )
+            # Daily non-null name/title overrides activity MAX and null artist_key remains null.
+            dec_songs = con.execute(
+                "SELECT rank, artist_key, artist_name, song_key, song_title, "
+                "plays, skips, duration_ms FROM home_top_songs "
+                "WHERE period_key = '2023-12' ORDER BY rank"
+            ).fetchall()
+            self.assertEqual(
+                dec_songs,
+                [
+                    (1, "artist a", "ARTIST A", "alpha song", "ALPHA SONG", 3, 1, 45000),
+                    (2, "daily artist", "Daily Artist", "daily only", "Daily Only", 2, 0, 0),
+                    (3, None, None, "beta song", "Beta Song", 0, 0, 7000),
+                ],
+            )
+            # No Daily Tracks coverage: plays/skips stay NULL and duration drives ranking.
+            self.assertEqual(
+                con.execute(
+                    "SELECT artist_key, song_key, plays, skips, duration_ms "
+                    "FROM home_top_songs WHERE period_key = '2024-04' ORDER BY rank"
+                ).fetchall(),
+                [("artist e", "eta song", None, None, 8000)],
+            )
+            self.assertEqual(
+                con.execute(
+                    "SELECT artist_key, duration_ms, plays, skips "
+                    "FROM home_top_artists WHERE period_key = '2024-04' ORDER BY rank"
+                ).fetchall(),
+                [("artist e", 8000, None, None)],
+            )
+            # Empty top lists for covered-zero months.
+            self.assertEqual(
+                con.execute(
+                    "SELECT COUNT(*) FROM home_top_songs WHERE period_key = '2024-06'"
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                con.execute(
+                    "SELECT COUNT(*) FROM home_top_artists WHERE period_key = '2024-06'"
+                ).fetchone()[0],
+                0,
+            )
+            hourly = con.execute(
+                "SELECT local_date, local_hour, duration_ms FROM home_hourly "
+                "WHERE local_date = '2023-12-05' ORDER BY local_hour"
+            ).fetchall()
+            self.assertEqual(
+                hourly,
+                [
+                    ("2023-12-05", 9, 45000),
+                    ("2023-12-05", 10, 5000),
+                    ("2023-12-05", 11, 7000),
+                ],
+            )
+        finally:
+            con.close()
+
+    def test_home_rollup_single_transaction_parity(self) -> None:
+        destination = self.publish_fixture(
+            "single",
+            [
+                {
+                    "date": "2024-02-01", "local_hour": 1,
+                    "title": "Single Song", "artist": "Single Artist",
+                    "duration_ms": 1500,
+                }
+            ],
+            [
+                {
+                    "local_date": "2024-02-01",
+                    "artist_key": "single artist",
+                    "artist_name": "Single Artist",
+                    "song_key": "single song",
+                    "song_title": "Single Song",
+                    "plays": 2,
+                    "skips": 0,
+                }
+            ],
+            daily_stats={"available": True, "through": "2024-02-01"},
+            daily_coverage={
+                "available": True,
+                "startDate": "2024-02-01",
+                "through": "2024-02-01",
+            },
+            single_transaction=True,
+        )
+        con = duckdb.connect(str(destination), read_only=True)
+        try:
+            self.assert_home_rollups_match_live_sql(con)
+            self.assertEqual(
+                con.execute(
+                    "SELECT duration_ms, plays, distinct_artists, distinct_songs "
+                    "FROM home_summary WHERE period_key = 'all'"
+                ).fetchone(),
+                (1500, 2, 1, 1),
+            )
+        finally:
+            con.close()
+
+    def test_home_rollup_top_lists_capped_at_100(self) -> None:
+        events = []
+        daily_records = []
+        for index in range(105):
+            day = f"2024-03-{(index % 28) + 1:02d}"
+            events.append(
+                {
+                    "date": day,
+                    "local_hour": index % 24,
+                    "title": f"Song {index:03d}",
+                    "artist": f"Artist {index:03d}",
+                    "duration_ms": 1000 + index,
+                }
+            )
+            daily_records.append(
+                {
+                    "local_date": day,
+                    "artist_key": f"artist {index:03d}",
+                    "artist_name": f"Artist {index:03d}",
+                    "song_key": f"song {index:03d}",
+                    "song_title": f"Song {index:03d}",
+                    "plays": 1000 - index,
+                    "skips": 0,
+                }
+            )
+        destination = self.publish_fixture(
+            "capped",
+            events,
+            daily_records,
+            daily_stats={"available": True, "through": "2024-03-28"},
+            daily_coverage={
+                "available": True,
+                "startDate": "2024-03-01",
+                "through": "2024-03-28",
+            },
+        )
+        con = duckdb.connect(str(destination), read_only=True)
+        try:
+            self.assert_home_rollups_match_live_sql(con)
+            for table in ("home_top_songs", "home_top_artists"):
+                for period_key in ("all", "2024", "2024-03"):
+                    self.assertEqual(
+                        con.execute(
+                            f"SELECT COUNT(*) FROM {table} WHERE period_key = ?",
+                            [period_key],
+                        ).fetchone()[0],
+                        100,
+                    )
+                    ranks = [
+                        row[0]
+                        for row in con.execute(
+                            f"SELECT rank FROM {table} WHERE period_key = ? "
+                            "ORDER BY rank",
+                            [period_key],
+                        ).fetchall()
+                    ]
+                    self.assertEqual(ranks, list(range(1, 101)))
+            self.assertEqual(
+                con.execute(
+                    "SELECT artist_key FROM home_top_songs "
+                    "WHERE period_key = '2024-03' AND rank = 1"
+                ).fetchone(),
+                ("artist 000",),
+            )
+        finally:
+            con.close()
 
 
 if __name__ == "__main__":

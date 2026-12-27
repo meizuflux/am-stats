@@ -319,6 +319,344 @@ final class StatePanelView: NSView {
     }
 }
 
+// MARK: - Obsidian `.loading` shimmer wells
+
+/// One rounded skeleton shape inside an obsidian loading well, in top-left coordinates.
+struct ObsidianLoadingShape: Equatable, Sendable {
+    let frame: CGRect
+    let cornerRadius: CGFloat
+}
+
+/// Skeleton geometry shared by Home loading states. Pure layout so it can be tested.
+enum ObsidianLoadingPattern: Equatable, Sendable {
+    case heatmapGrid
+    case activityChart
+    case rankingRows(count: Int, artworkCircular: Bool)
+    case playlistRows(count: Int)
+
+    var preferredHeight: CGFloat {
+        switch self {
+        case .rankingRows(let count, _):
+            return CGFloat(max(0, count)) * HomeLayout.rankingRowHeight
+        case .playlistRows(let count):
+            let n = max(0, count)
+            return n == 0 ? 0 : CGFloat(n) * 42 + CGFloat(n - 1) * 2
+        case .heatmapGrid, .activityChart:
+            return -1
+        }
+    }
+
+    func shapes(in size: CGSize) -> [ObsidianLoadingShape] {
+        let width = max(0, size.width)
+        let height = max(0, size.height)
+        guard width > 0, height > 0 else { return [] }
+        switch self {
+        case .heatmapGrid:
+            return Self.heatmapShapes(width: width, height: height)
+        case .activityChart:
+            return Self.activityShapes(width: width, height: height)
+        case .rankingRows(let count, let artworkCircular):
+            return Self.rankingShapes(count: count, width: width, artworkCircular: artworkCircular)
+        case .playlistRows(let count):
+            return Self.playlistShapes(count: count, width: width)
+        }
+    }
+
+    private static func heatmapShapes(width: CGFloat, height: CGFloat) -> [ObsidianLoadingShape] {
+        let columns = 24, rows = 7
+        let gap: CGFloat = width < 300 ? 1.5 : 2.2
+        let cellWidth = max(2, (width - gap * CGFloat(columns - 1)) / CGFloat(columns))
+        let cellHeight = max(4, (height - gap * CGFloat(rows - 1)) / CGFloat(rows))
+        let radius = min(3, min(cellWidth, cellHeight) * 0.26)
+        var shapes: [ObsidianLoadingShape] = []
+        shapes.reserveCapacity(rows * columns)
+        for day in 0..<rows {
+            for hour in 0..<columns {
+                let x = CGFloat(hour) * (cellWidth + gap)
+                let y = CGFloat(day) * (cellHeight + gap)
+                shapes.append(ObsidianLoadingShape(
+                    frame: CGRect(x: x, y: y, width: cellWidth, height: cellHeight),
+                    cornerRadius: radius
+                ))
+            }
+        }
+        return shapes
+    }
+
+    private static func activityShapes(width: CGFloat, height: CGFloat) -> [ObsidianLoadingShape] {
+        var shapes: [ObsidianLoadingShape] = []
+        for line in 1...3 {
+            let y = height * CGFloat(line) / 4.0
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: 0, y: y, width: width, height: 1), cornerRadius: 0.5))
+        }
+        let bars = 12
+        let gap = max(4, width * 0.025)
+        let barWidth = max(6, (width - gap * CGFloat(bars - 1)) / CGFloat(bars))
+        let fractions: [CGFloat] = [0.34, 0.56, 0.42, 0.72, 0.60, 0.46, 0.82, 0.58, 0.44, 0.66, 0.50, 0.36]
+        let baseline = height - 1
+        for index in 0..<bars {
+            let fraction = fractions[index % fractions.count]
+            let barHeight = max(8, height * 0.74 * fraction)
+            let x = CGFloat(index) * (barWidth + gap)
+            shapes.append(ObsidianLoadingShape(
+                frame: CGRect(x: x, y: baseline - barHeight, width: barWidth, height: barHeight),
+                cornerRadius: min(4, barWidth * 0.5)
+            ))
+        }
+        return shapes
+    }
+
+    private static func rankingShapes(count: Int, width: CGFloat, artworkCircular: Bool) -> [ObsidianLoadingShape] {
+        let rules = max(0, min(count, 8))
+        guard rules > 0 else { return [] }
+        let rowHeight = HomeLayout.rankingRowHeight
+        let artwork = HomeLayout.rankingArtworkSize
+        let coverX: CGFloat = 28
+        let labelsX = coverX + artwork + 10
+        let valueWidth: CGFloat = 44
+        let valueX = max(labelsX + 24, width - 4 - valueWidth)
+        let labelsWidth = max(16, valueX - 10 - labelsX)
+        let titleWidth = min(labelsWidth, max(28, labelsWidth * 0.72))
+        let subtitleWidth = min(labelsWidth, max(20, labelsWidth * 0.46))
+        let shareWidth = max(10, width - 4 - labelsX)
+        var shapes: [ObsidianLoadingShape] = []
+        shapes.reserveCapacity(rules * 6)
+        for index in 0..<rules {
+            let top = CGFloat(index) * rowHeight
+            let midY = top + rowHeight * 0.5
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: 2, y: midY - 5, width: 10, height: 10), cornerRadius: 3))
+            shapes.append(ObsidianLoadingShape(
+                frame: CGRect(x: coverX, y: midY - artwork * 0.5, width: artwork, height: artwork),
+                cornerRadius: artworkCircular ? artwork * 0.5 : 6
+            ))
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: labelsX, y: midY - 13, width: titleWidth, height: 10), cornerRadius: 4))
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: labelsX, y: midY + 3, width: subtitleWidth, height: 8), cornerRadius: 4))
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: valueX, y: midY - 5, width: valueWidth, height: 10), cornerRadius: 4))
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: labelsX, y: top + rowHeight - 7, width: shareWidth, height: 2), cornerRadius: 1))
+        }
+        return shapes
+    }
+
+    private static func playlistShapes(count: Int, width: CGFloat) -> [ObsidianLoadingShape] {
+        let rules = max(0, min(count, 8))
+        guard rules > 0 else { return [] }
+        let rowHeight: CGFloat = 42
+        let gap: CGFloat = 2
+        let coverX: CGFloat = 28
+        let coverSize: CGFloat = 32
+        let labelsX: CGFloat = 70
+        let durationWidth: CGFloat = 38
+        let durationX = max(labelsX + 28, width - 6 - durationWidth)
+        let titleWidth = min(max(20, durationX - 10 - labelsX), max(20, (durationX - 10 - labelsX) * 0.62))
+        let trackWidth = max(10, width - 6 - labelsX)
+        var shapes: [ObsidianLoadingShape] = []
+        shapes.reserveCapacity(rules * 5)
+        for index in 0..<rules {
+            let top = CGFloat(index) * (rowHeight + gap)
+            let midY = top + rowHeight * 0.5 - 1
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: 4, y: midY - 5, width: 12, height: 10), cornerRadius: 3))
+            shapes.append(ObsidianLoadingShape(
+                frame: CGRect(x: coverX, y: midY - coverSize * 0.5, width: coverSize, height: coverSize),
+                cornerRadius: 6
+            ))
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: labelsX, y: midY - 6, width: titleWidth, height: 11), cornerRadius: 4))
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: durationX, y: midY - 5, width: durationWidth, height: 10), cornerRadius: 4))
+            shapes.append(ObsidianLoadingShape(frame: CGRect(x: labelsX, y: top + rowHeight - 4, width: trackWidth, height: 2), cornerRadius: 1))
+        }
+        return shapes
+    }
+}
+
+/// Obsidian loading well: a subtle dark skeleton with a single lightweight GPU shimmer.
+/// It only animates when loading in a visible window and Reduce Motion is off; otherwise
+/// it renders a static well. No timers or Metal frame loops are created.
+@MainActor
+final class ObsidianLoadingWellView: NSView {
+    static let shimmerAnimationKey = "state.loading.shimmer"
+
+    let pattern: ObsidianLoadingPattern
+    private let baseLayer = CAShapeLayer()
+    private let highlightClip = CALayer()
+    private let highlightMask = CAShapeLayer()
+    private let highlightGradient = CAGradientLayer()
+    private var isLoading = false
+    private var reduceMotionOverride: Bool?
+    var windowVisibleOverrideForTesting: Bool?
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    init(pattern: ObsidianLoadingPattern, accessibilityLabel: String) {
+        self.pattern = pattern
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        setAccessibilityElement(false)
+        setAccessibilityRole(.progressIndicator)
+        setAccessibilityLabel(accessibilityLabel)
+        setAccessibilityValue("Loading")
+        setAccessibilityIdentifier("state.loadingWell")
+
+        baseLayer.fillColor = resolvedCGColor(Theme.loadingWell)
+        baseLayer.strokeColor = resolvedCGColor(Theme.loadingWellBorder)
+        baseLayer.lineWidth = 0.5
+        baseLayer.isHidden = true
+
+        highlightClip.masksToBounds = true
+        highlightClip.isHidden = true
+        highlightMask.fillColor = NSColor.white.cgColor
+        highlightClip.mask = highlightMask
+
+        highlightGradient.colors = [
+            NSColor.clear.cgColor,
+            Theme.loadingShimmer.cgColor,
+            NSColor.clear.cgColor
+        ]
+        highlightGradient.locations = [0, 0.5, 1]
+        highlightGradient.startPoint = CGPoint(x: 0, y: 0.5)
+        highlightGradient.endPoint = CGPoint(x: 1, y: 0.5)
+        highlightClip.addSublayer(highlightGradient)
+
+        layer?.addSublayer(baseLayer)
+        layer?.addSublayer(highlightClip)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: pattern.preferredHeight)
+    }
+
+    override var isHidden: Bool {
+        didSet { syncShimmer() }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        if let window {
+            center.addObserver(
+                self,
+                selector: #selector(environmentDidChange),
+                name: NSWindow.didChangeOcclusionStateNotification,
+                object: window
+            )
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.removeObserver(self, name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        workspace.addObserver(
+            self,
+            selector: #selector(environmentDidChange),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+        syncShimmer()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { removeEnvironmentObservers() }
+    }
+
+    override func viewDidHide() { super.viewDidHide(); syncShimmer() }
+    override func viewDidUnhide() { super.viewDidUnhide(); syncShimmer() }
+
+    private func removeEnvironmentObservers() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.removeObserver(
+            self,
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func environmentDidChange() { syncShimmer() }
+
+    /// Starts or stops the loading shimmer. Owners must only pass `true` for genuine loading.
+    func setLoading(_ loading: Bool) {
+        guard isLoading != loading else { return }
+        isLoading = loading
+        baseLayer.isHidden = !loading
+        setAccessibilityElement(loading)
+        syncShimmer()
+    }
+
+    /// Overrides system Reduce Motion for deterministic tests or previews.
+    func setReduceMotionOverride(_ override: Bool?) {
+        reduceMotionOverride = override
+        syncShimmer()
+    }
+
+    private var effectiveReduceMotion: Bool {
+        reduceMotionOverride ?? Motion.systemReduceMotion
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let path = CGMutablePath()
+        for shape in pattern.shapes(in: bounds.size) {
+            let rect = shape.frame
+            let radius = min(shape.cornerRadius, min(rect.width, rect.height) * 0.5)
+            path.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        }
+        baseLayer.frame = bounds
+        baseLayer.path = path
+        highlightClip.frame = bounds
+        highlightMask.frame = bounds
+        highlightMask.path = path
+        let bandWidth = max(48, bounds.width * 0.55)
+        highlightGradient.bounds = CGRect(x: 0, y: 0, width: bandWidth, height: bounds.height)
+        highlightGradient.position = CGPoint(x: -bandWidth * 0.5, y: bounds.midY)
+        highlightGradient.removeAnimation(forKey: Self.shimmerAnimationKey)
+        CATransaction.commit()
+        syncShimmer()
+    }
+
+    private func syncShimmer() {
+        guard !isLoading else {
+            let visibleWindow = windowVisibleOverrideForTesting
+                ?? (window?.isVisible == true
+                    && window?.occlusionState.contains(.visible) == true
+                    && !isHiddenOrHasHiddenAncestor
+                    && window?.isMiniaturized != true)
+            let animate = visibleWindow && !effectiveReduceMotion && bounds.width > 0 && bounds.height > 0
+            highlightClip.isHidden = !animate
+            if animate {
+                if highlightGradient.animation(forKey: Self.shimmerAnimationKey) == nil {
+                    let bandWidth = max(48, bounds.width * 0.55)
+                    let animation = CABasicAnimation(keyPath: "position.x")
+                    animation.fromValue = -bandWidth * 0.5
+                    animation.toValue = bounds.width + bandWidth * 0.5
+                    animation.duration = 1.35
+                    animation.timingFunction = CAMediaTimingFunction(name: .linear)
+                    animation.repeatCount = .infinity
+                    animation.isRemovedOnCompletion = false
+                    highlightGradient.add(animation, forKey: Self.shimmerAnimationKey)
+                }
+            } else {
+                highlightGradient.removeAnimation(forKey: Self.shimmerAnimationKey)
+            }
+            return
+        }
+        highlightClip.isHidden = true
+        highlightGradient.removeAnimation(forKey: Self.shimmerAnimationKey)
+    }
+
+    var isLoadingForTesting: Bool { isLoading }
+    var isShimmerAnimatingForTesting: Bool {
+        highlightGradient.animation(forKey: Self.shimmerAnimationKey) != nil
+    }
+    var shimmerAnimationForTesting: CAAnimation? {
+        highlightGradient.animation(forKey: Self.shimmerAnimationKey)
+    }
+    var baseHiddenForTesting: Bool { baseLayer.isHidden }
+    var highlightHiddenForTesting: Bool { highlightClip.isHidden }
+    var shapesForTesting: [ObsidianLoadingShape] { pattern.shapes(in: bounds.size) }
+}
+
 /// Base wrapper shared by section missing/invalid handoff views.
 @MainActor
 class MissingStateHostView: NSView {
