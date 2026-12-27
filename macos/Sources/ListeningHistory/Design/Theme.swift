@@ -303,6 +303,11 @@ enum Theme {
     static let cardShadowRadius: CGFloat = 12
     static let cardShadowOffset = CGSize(width: 0, height: -2)
     static let cardShadowColor = NSColor(hex: 0x000000)
+
+    // Obsidian loading wells (skeletons shown only while data is genuinely loading)
+    static let loadingWell = NSColor(hex: 0x1B1B1F)
+    static let loadingWellBorder = NSColor(hex: 0xFFFFFF, alpha: 0.045)
+    static let loadingShimmer = NSColor(hex: 0xFFFFFF, alpha: 0.085)
 }
 
 extension NSColor {

@@ -1,5 +1,36 @@
 import AppKit
 
+/// Test seam for the full Songs Explorer index preload. Production always
+/// forwards directly to `SongsArchive.loadPrepared`.
+enum HomeBackgroundPreloadHooks {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var preparedSongsLoader:
+        (@Sendable (String) async -> SongExplorerLoadResult)?
+
+    static func setPreparedSongsLoader(
+        _ loader: (@Sendable (String) async -> SongExplorerLoadResult)?
+    ) {
+        lock.withLock { preparedSongsLoader = loader }
+    }
+
+    static func loadPreparedSongs(beside path: String) async -> SongExplorerLoadResult {
+        let loader = lock.withLock { preparedSongsLoader }
+        if let loader { return await loader(path) }
+        return await SongsArchive.loadPrepared(beside: path)
+    }
+}
+
+private func loadLegacyRankingsArchive(
+    beside sourcePath: String,
+    hasDatabase: Bool
+) async -> SongsArchive? {
+    guard !hasDatabase else { return nil }
+    return await Task.detached(priority: .userInitiated) {
+        guard !Task.isCancelled else { return nil }
+        return SongsArchive.load(beside: sourcePath)
+    }.value
+}
+
 extension DashboardWindowController {
     // MARK: - Sections
 
@@ -17,11 +48,13 @@ extension DashboardWindowController {
 
     func applyTopography(_ archive: TopographyArchive?) {
         homeChartsPair.topographyArchive = archive
+        let database = currentHomeDatabaseState(for: store.snapshot)
         homeChartsPair.update(
             snapshot: store.snapshot,
             period: effectiveHomePeriod(for: store.snapshot),
             selectedDayISO: selectedDayISO,
-            database: currentHomeDatabaseState(for: store.snapshot)
+            database: database,
+            loading: currentSection == .overview && database == nil && homeDatabaseCoordinator.isLoading
         )
     }
 
@@ -50,9 +83,25 @@ extension DashboardWindowController {
         // Songs stays instant and never blocks UI clicks on JSON decode/sort.
         // Day detail stays lazy and loads through CalendarDayInspectorView + DayDetailLoadCache
         // only when a day is selected; no eager days.json decode blocks startup.
+        let hasDatabase = ListeningDatabaseLocation.url(beside: sourcePath) != nil
         statisticsPreloadTask = Task { [weak self] in
             async let statsTask = StatisticsArchive.loadPrepared(beside: sourcePath)
-            async let songsTask = SongsArchive.loadPrepared(beside: sourcePath)
+            async let songsTask = HomeBackgroundPreloadHooks.loadPreparedSongs(beside: sourcePath)
+            // Legacy snapshots without DuckDB can feed Top Songs from the plain
+            // songs archive immediately, without waiting for the full search index.
+            async let rankingsArchiveTask = loadLegacyRankingsArchive(
+                beside: sourcePath, hasDatabase: hasDatabase)
+            if let rankingsArchive = await rankingsArchiveTask,
+               !Task.isCancelled, let self {
+                self.homeRankings.load(rankingsArchive)
+                if self.homeSongsArchive == nil {
+                    self.homeSongsArchive = rankingsArchive
+                    self.updateHomeMetrics(
+                        for: self.store.snapshot,
+                        scope: self.currentHomeSongScope(for: self.store.snapshot)
+                    )
+                }
+            }
             let songsResult = await songsTask
             guard !Task.isCancelled else { return }
             let songsData: SongExplorerPreparedData?

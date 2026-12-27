@@ -270,6 +270,28 @@ final class SnapshotDataControlsTests: XCTestCase {
         XCTAssertThrowsError(try controls.verifiedURL(item))
     }
 
+    func testListAcceptsSameSizeTamperButVerifiedActionsCheckIntegrity() throws {
+        let dashboard = try publish()
+        let directory = dashboard.deletingLastPathComponent()
+        let daysURL = directory.appendingPathComponent("days.json")
+        let original = try Data(contentsOf: daysURL)
+        try Data(repeating: 32, count: original.count).write(to: daysURL)
+
+        // Normal listing uses cheap structure/size validation and still shows the item.
+        let item = try XCTUnwrap(controls.list().first)
+        XCTAssertTrue(item.active)
+        // Reveal/destructive boundaries explicitly verify content digests.
+        XCTAssertThrowsError(try controls.verifiedURL(item))
+        XCTAssertThrowsError(try controls.moveToTrash(item) { _ in
+            XCTFail("Tampered generation must not be moved to Trash")
+        })
+        XCTAssertTrue(fm.fileExists(atPath: directory.path))
+
+        try original.write(to: daysURL)
+        let restored = try XCTUnwrap(controls.list().first)
+        XCTAssertEqual(try controls.verifiedURL(restored).standardizedFileURL.path, directory.standardizedFileURL.path)
+    }
+
     func testRejectsUnexpectedCompanionContents() throws {
         _ = try publish { dir in
             try Data("{}".utf8).write(to: dir.appendingPathComponent("dashboard-report.json"))

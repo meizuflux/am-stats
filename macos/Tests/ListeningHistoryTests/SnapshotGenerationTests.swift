@@ -153,18 +153,23 @@ final class SnapshotGenerationTests: XCTestCase {
         let reports = try XCTUnwrap(manifest["reports"] as? [String: Any])
         XCTAssertNotNil(reports["topography"])
         XCTAssertEqual(TopographyArchive.load(beside: dashboard.path)?.byHour.count, 24)
+        XCTAssertNoThrow(try SnapshotGeneration.verifyIntegrity(in: directory, matching: input))
 
         let topographyURL = directory.appendingPathComponent("topography.json")
         let original = try Data(contentsOf: topographyURL)
-        // Same byte count, different content must fail the digest check.
+        // Same byte count, different content: the cheap open path validates only
+        // manifest structure and exact sizes, so it accepts the file, while explicit
+        // integrity verification re-hashes the contents and rejects the mismatch.
         try Data(repeating: 32, count: original.count).write(to: topographyURL)
-        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input)) { error in
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertThrowsError(try SnapshotGeneration.verifyIntegrity(in: directory, matching: input)) { error in
             guard case .validationFailed = error as? ImportFailure else {
                 return XCTFail("Expected validationFailed, got \(error)")
             }
         }
         try original.write(to: topographyURL)
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertNoThrow(try SnapshotGeneration.verifyIntegrity(in: directory, matching: input))
     }
 
     func testFailedOrInvalidTopographyOutputIsRemoved() throws {
@@ -272,8 +277,13 @@ final class SnapshotGenerationTests: XCTestCase {
 
         let topographyURL = directory.appendingPathComponent("topography.json")
         let original = try Data(contentsOf: topographyURL)
+        // Same-size tamper passes cheap size/structure validation; explicit
+        // integrity verification is what rejects the changed digest.
         try Data(repeating: 32, count: original.count).write(to: topographyURL)
-        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertNotNil(SnapshotGeneration.verifiedTopography(in: directory))
+        XCTAssertThrowsError(try SnapshotGeneration.verifyIntegrity(in: directory, matching: input))
+        // The tampered bytes are also not valid JSON, so decoding still yields nil.
         XCTAssertNil(TopographyArchive.load(beside: dashboard.path))
         try original.write(to: topographyURL)
         XCTAssertEqual(TopographyArchive.load(beside: dashboard.path)?.byHour.count, 24)
@@ -368,12 +378,17 @@ final class SnapshotGenerationTests: XCTestCase {
         )
         XCTAssertEqual(try SnapshotGeneration.current(in: root, matching: input).standardizedFileURL.path,
                        replayDashboard.standardizedFileURL.path)
-        let replayURL = replayDashboard.deletingLastPathComponent().appendingPathComponent("replay.json")
+        let replayDirectory = replayDashboard.deletingLastPathComponent()
+        let replayURL = replayDirectory.appendingPathComponent("replay.json")
         let originalReplay = try Data(contentsOf: replayURL)
+        // Same-size tamper is accepted by the cheap open path and rejected by
+        // explicit integrity verification.
         try Data(repeating: 32, count: originalReplay.count).write(to: replayURL)
-        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: replayDashboard.deletingLastPathComponent(), matching: input))
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: replayDirectory, matching: input))
+        XCTAssertThrowsError(try SnapshotGeneration.verifyIntegrity(in: replayDirectory, matching: input))
         try originalReplay.write(to: replayURL)
-        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: replayDashboard.deletingLastPathComponent(), matching: input))
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: replayDirectory, matching: input))
+        XCTAssertNoThrow(try SnapshotGeneration.verifyIntegrity(in: replayDirectory, matching: input))
 
         // Core reports and the listening database are required for v3.
         let invalidRoot = try snapshotTestDirectory()
@@ -620,10 +635,101 @@ final class SnapshotGenerationTests: XCTestCase {
         XCTAssertEqual(ListeningDatabaseLocation.url(beside: dashboard.path)?.path, databaseURL.path)
 
         let original = try Data(contentsOf: databaseURL)
+        // Same-size database tamper: cheap open-path resolution still lists the
+        // URL based on manifest size, while explicit integrity verification rejects it.
         try Data(repeating: 32, count: original.count).write(to: databaseURL)
-        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
-        XCTAssertNil(ListeningDatabaseLocation.url(beside: dashboard.path))
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertEqual(SnapshotGeneration.verifiedListeningDatabase(in: directory)?.path, databaseURL.path)
+        XCTAssertEqual(ListeningDatabaseLocation.url(beside: dashboard.path)?.path, databaseURL.path)
+        XCTAssertThrowsError(try SnapshotGeneration.verifyIntegrity(in: directory, matching: input)) { error in
+            guard case .validationFailed = error as? ImportFailure else {
+                return XCTFail("Expected validationFailed, got \(error)")
+            }
+        }
         try original.write(to: databaseURL)
         XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertNoThrow(try SnapshotGeneration.verifyIntegrity(in: directory, matching: input))
+    }
+
+    func testCheapValidationRejectsMissingOrResizedFilesUnexpectedReportsAndManifestMismatch() throws {
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        let otherInput = try snapshotTestDirectory("other-input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: otherInput)
+        }
+        let generation = try SnapshotGeneration(root: root, input: input)
+        try writeSyntheticSnapshotReports(in: generation.directory)
+        let dashboard = try generation.publish(
+            successful: Set(requiredSnapshotReports + ["library_insights"]),
+            cancelled: { false }
+        )
+        let directory = dashboard.deletingLastPathComponent()
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+
+        // Changed byte size still fails cheap open validation.
+        let daysURL = directory.appendingPathComponent("days.json")
+        let originalDays = try Data(contentsOf: daysURL)
+        try Data(repeating: 32, count: originalDays.count + 1).write(to: daysURL)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        try originalDays.write(to: daysURL)
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+
+        // Missing required report fails cheap open validation.
+        try FileManager.default.removeItem(at: daysURL)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        try originalDays.write(to: daysURL)
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+
+        // Unexpected unlisted report fails cheap open validation.
+        let unexpected = directory.appendingPathComponent("topography.json")
+        try writeSnapshotJSON(syntheticTopographyReport(), to: unexpected)
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        try FileManager.default.removeItem(at: unexpected)
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+
+        // Source mismatch fails cheap open validation.
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: otherInput))
+        XCTAssertThrowsError(try SnapshotGeneration.current(in: root, matching: otherInput))
+
+        // Manifest id must match the generation directory name.
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        let originalManifest = try Data(contentsOf: manifestURL)
+        try modifyManifest(directory) { manifest in manifest["id"] = UUID().uuidString }
+        XCTAssertThrowsError(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        try originalManifest.write(to: manifestURL)
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+    }
+
+    func testCheapOpenDoesNotReadReportOrDatabaseContents() throws {
+        try XCTSkipIf(geteuid() == 0, "Permission-based read check requires a non-root user")
+        let root = try snapshotTestDirectory()
+        let input = try snapshotTestDirectory("input")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: input)
+        }
+        let generation = try SnapshotGeneration(root: root, input: input)
+        try writeMinimalCoreGeneration(in: generation.directory)
+        let dashboard = try generation.publish(
+            successful: ["dashboard", "days", "songs"],
+            cancelled: { false }
+        )
+        let directory = dashboard.deletingLastPathComponent()
+        let songsURL = directory.appendingPathComponent("songs.json")
+        let databaseURL = directory.appendingPathComponent("listening.duckdb")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: songsURL.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: databaseURL.path)
+        }
+        // Removing read permission would fail if the open path tried to hash file
+        // contents; stat-only size validation must still succeed.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: songsURL.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: databaseURL.path)
+        XCTAssertNoThrow(try SnapshotGeneration.checkedDashboard(in: directory, matching: input))
+        XCTAssertEqual(SnapshotGeneration.verifiedListeningDatabase(in: directory)?.path, databaseURL.path)
+        XCTAssertThrowsError(try SnapshotGeneration.verifyIntegrity(in: directory, matching: input))
     }
 }

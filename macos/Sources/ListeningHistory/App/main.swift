@@ -822,6 +822,15 @@ if options.verify {
         fputs("ERROR: \(message)\n", stderr)
         exit(1)
     }
+    if SnapshotGeneration.isGeneration(snapshotURL.deletingLastPathComponent()) {
+        do {
+            try SnapshotGeneration.verifyIntegrity(in: snapshotURL.deletingLastPathComponent())
+        } catch {
+            let message = (error as? ImportFailure)?.message ?? error.localizedDescription
+            fputs("ERROR: \(message)\n", stderr)
+            exit(1)
+        }
+    }
     let store = DashboardStore.load(path: snapshotURL.path)
     if let err = store.loadError {
         fputs("ERROR: \(err)\n", stderr)

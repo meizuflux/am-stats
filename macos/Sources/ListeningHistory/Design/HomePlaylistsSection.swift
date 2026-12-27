@@ -9,6 +9,8 @@ final class HomePlaylistsView: NSStackView {
     private let seeAllButton = HomeLinkButton(title: "Library", target: nil, action: nil)
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let rowsStack = NSStackView()
+    private let loadingView = ObsidianLoadingWellView(pattern: .playlistRows(count: 5), accessibilityLabel: "Loading playlist activity")
+    private var isShowingLoading = false
     private var rowViews: [HomePlaylistRowButton] = []
     private weak var hoveredRow: HomePlaylistRowButton?
 
@@ -30,7 +32,8 @@ final class HomePlaylistsView: NSStackView {
         subtitleLabel.font = FontSupport.system(size: 11.5, weight: .regular)
         subtitleLabel.textColor = Theme.textTertiary
         subtitleLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.stringValue = "Loading playlist activity…"
+        subtitleLabel.stringValue = ""
+        subtitleLabel.isHidden = true
 
         seeAllButton.isBordered = false
         seeAllButton.font = FontSupport.system(size: 12, weight: .medium)
@@ -63,9 +66,16 @@ final class HomePlaylistsView: NSStackView {
         emptyLabel.maximumNumberOfLines = 2
         emptyLabel.isHidden = true
 
+        loadingView.translatesAutoresizingMaskIntoConstraints = false
+        loadingView.isHidden = false
+        loadingView.setLoading(true)
+        isShowingLoading = true
+
         addFullWidth(header)
+        addFullWidth(loadingView)
         addFullWidth(rowsStack)
         addFullWidth(emptyLabel)
+        rowsStack.isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -79,19 +89,39 @@ final class HomePlaylistsView: NSStackView {
         hoveredRow = nil
     }
 
+    var isLoadingForTesting: Bool { isShowingLoading }
+    var loadingViewForTesting: ObsidianLoadingWellView { loadingView }
+    var subtitleTextForTesting: String { subtitleLabel.stringValue }
+    var emptyTextForTesting: String { emptyLabel.isHidden ? "" : emptyLabel.stringValue }
+
     func update(insights: LibraryInsights?, covers: CoverLibrary? = nil, resolved: Bool) {
         // The independent library callback controls only the library link.
-        seeAllButton.isHidden = !resolved || (insights?.playlists.total ?? 0) == 0
+        seeAllButton.isHidden = isShowingLoading || !resolved || (insights?.playlists.total ?? 0) == 0
     }
 
     func apply(_ state: HomeDatabaseState?, loading: Bool, covers: CoverLibrary?) {
         clearHover()
+        let shouldShowLoading = loading && state?.playlists == nil
+        if shouldShowLoading != isShowingLoading || loadingView.isHidden == shouldShowLoading {
+            isShowingLoading = shouldShowLoading
+            loadingView.isHidden = !shouldShowLoading
+            loadingView.setLoading(shouldShowLoading)
+        }
+        if shouldShowLoading {
+            rowsStack.isHidden = true
+            emptyLabel.isHidden = true
+            subtitleLabel.isHidden = true
+            subtitleLabel.stringValue = ""
+            seeAllButton.isHidden = true
+            return
+        }
+        subtitleLabel.isHidden = false
         rowsStack.isHidden = true
         emptyLabel.isHidden = false
         subtitleLabel.toolTip = "Only plays with an explicit playlist ID in Play Activity are counted."
         guard let state, let items = state.playlists else {
-            subtitleLabel.stringValue = loading ? "Loading playlist activity…" : "Playlist activity unavailable"
-            emptyLabel.isHidden = loading
+            subtitleLabel.stringValue = "Playlist activity unavailable"
+            emptyLabel.isHidden = false
             emptyLabel.stringValue = state == nil
                 ? "No playlist data available for this selection."
                 : "Reimport your export to include dated playlist activity."

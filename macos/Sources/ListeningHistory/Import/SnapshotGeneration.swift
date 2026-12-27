@@ -115,7 +115,7 @@ struct SnapshotGeneration {
         let standardized = directory.standardizedFileURL
         let key = ValidationKey(fingerprint: directoryFingerprint(standardized), inputIdentity: input.map { identity($0) })
         if let cached = validationLock.withLock({ validationCache[key] }) { return cached }
-        let manifest = try validateManifest(in: standardized, matching: input)
+        let manifest = try validateManifest(in: standardized, matching: input, verifyDigests: false)
         validationLock.withLock {
             if validationCache.count >= maxValidationCacheEntries { validationCache.removeAll(keepingCapacity: true) }
             validationCache[key] = manifest
@@ -123,7 +123,15 @@ struct SnapshotGeneration {
         return manifest
     }
 
-    private static func validateManifest(in directory: URL, matching input: URL?) throws -> Manifest {
+    /// Normal open/read validation checks manifest structure, report set, file
+    /// existence, and exact manifest sizes with cheap stat calls. Full-file
+    /// SHA-256 verification is reserved for publication, explicit integrity
+    /// checks, and destructive data controls.
+    private static func validateManifest(
+        in directory: URL,
+        matching input: URL?,
+        verifyDigests: Bool
+    ) throws -> Manifest {
         let file = directory.appendingPathComponent("manifest.json")
         guard let data = try? Data(contentsOf: file),
               let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
@@ -141,10 +149,14 @@ struct SnapshotGeneration {
             let report = directory.appendingPathComponent("\(name).json")
             let attributes = try? FileManager.default.attributesOfItem(atPath: report.path)
             if let metadata = manifest.reports[name] {
-                guard metadata.schemaVersion == 1, attributes?[.size] as? Int == metadata.bytes,
-                      let contents = try? Data(contentsOf: report, options: .mappedIfSafe),
-                      Data(SHA256.hash(data: contents)) == metadata.digest else {
+                guard metadata.schemaVersion == 1, attributes?[.size] as? Int == metadata.bytes else {
                     throw ImportFailure.validationFailed("Missing or changed \(name) report.")
+                }
+                if verifyDigests {
+                    guard let contents = try? Data(contentsOf: report, options: .mappedIfSafe),
+                          Data(SHA256.hash(data: contents)) == metadata.digest else {
+                        throw ImportFailure.validationFailed("Missing or changed \(name) report.")
+                    }
                 }
             } else if attributes != nil, !(manifest.version == 1 && name == "topography") {
                 throw ImportFailure.validationFailed("Unexpected \(name) report.")
@@ -156,10 +168,14 @@ struct SnapshotGeneration {
             guard database.schemaVersion == 1,
                   let attributes = databaseAttributes,
                   attributes[.size] as? Int == database.bytes,
-                  database.bytes > 0,
-                  let contents = try? Data(contentsOf: databaseFile, options: .mappedIfSafe),
-                  Data(SHA256.hash(data: contents)) == database.digest else {
+                  database.bytes > 0 else {
                 throw ImportFailure.validationFailed("Missing or changed listening database.")
+            }
+            if verifyDigests {
+                guard let contents = try? Data(contentsOf: databaseFile, options: .mappedIfSafe),
+                      Data(SHA256.hash(data: contents)) == database.digest else {
+                    throw ImportFailure.validationFailed("Missing or changed listening database.")
+                }
             }
         } else if manifest.version == 3 {
             throw ImportFailure.validationFailed("Missing listening database.")
@@ -169,20 +185,29 @@ struct SnapshotGeneration {
         return manifest
     }
 
+    /// Explicit integrity verification: validates the manifest and re-hashes
+    /// every listed report and the listening database against manifest digests.
+    /// Used by `--verify`, tests, and destructive snapshot operations.
+    static func verifyIntegrity(in directory: URL, matching input: URL? = nil) throws {
+        _ = try validateManifest(in: directory.standardizedFileURL, matching: input, verifyDigests: true)
+    }
+
     static func checkedDashboard(in directory: URL, matching input: URL?) throws -> URL {
         _ = try validatedManifest(in: directory, matching: input)
         return directory.appendingPathComponent("dashboard.json")
     }
 
     /// Returns the report URL only when the generation manifest lists it and
-    /// every listed report still verifies. Legacy v1 stray files stay unlisted.
+    /// open-path validation passes (structure and exact sizes; digests are
+    /// checked explicitly by `verifyIntegrity`). Legacy v1 stray files stay unlisted.
     static func verifiedTopography(in directory: URL) -> URL? {
         guard let manifest = try? validatedManifest(in: directory, matching: nil),
               manifest.reports["topography"] != nil else { return nil }
         return directory.appendingPathComponent("topography.json")
     }
 
-    /// Returns the verified private DuckDB snapshot URL when listed in the manifest.
+    /// Returns the private DuckDB snapshot URL when listed in the manifest and
+    /// open-path validation passes (digests are checked by `verifyIntegrity`).
     static func verifiedListeningDatabase(in directory: URL) -> URL? {
         guard let manifest = try? validatedManifest(in: directory, matching: nil),
               manifest.database != nil else { return nil }
@@ -290,6 +315,18 @@ struct SnapshotGeneration {
         let pointer = root.appendingPathComponent("current.json")
         if cancelled() { throw ImportFailure.cancelled }
         try encoder.encode(Pointer(id: id)).write(to: pointer, options: .atomic)
+        // The freshly published manifest was just validated and its digests were
+        // computed in memory; remember it for both matching and unqualified opens.
+        let fingerprint = Self.directoryFingerprint(directory)
+        Self.validationLock.withLock {
+            if Self.validationCache.count + 2 > Self.maxValidationCacheEntries {
+                Self.validationCache.removeAll(keepingCapacity: true)
+            }
+            let identities: [String?] = [source, nil]
+            for inputIdentity in identities {
+                Self.validationCache[ValidationKey(fingerprint: fingerprint, inputIdentity: inputIdentity)] = manifest
+            }
+        }
         return dashboard
     }
 }

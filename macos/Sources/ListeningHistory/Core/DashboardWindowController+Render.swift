@@ -44,15 +44,26 @@ extension DashboardWindowController {
         if usesSynchronousHomeDatabase {
             databaseState = homeDatabaseCoordinator.resolveSynchronously(context)
         } else {
-            databaseState = homeDatabaseCoordinator.resolve(context) { [weak self] state in
-                guard let self, let context, self.currentSection == .overview,
-                      self.homeDatabaseCoordinator.request == context,
-                      context.matches(self.store.snapshot, sourcePath: self.store.sourcePath) else { return }
-                self.applyHomeDatabaseState(state, snapshot: self.store.snapshot, scope: scope)
-            }
+            let resolved = homeDatabaseCoordinator.resolve(
+                context,
+                onProgress: { [weak self] state in
+                    guard let self, let context, self.currentSection == .overview,
+                          self.homeDatabaseCoordinator.request == context,
+                          context.matches(self.store.snapshot, sourcePath: self.store.sourcePath) else { return }
+                    self.applyHomeDatabaseState(state, snapshot: self.store.snapshot, scope: scope)
+                },
+                onChange: { [weak self] state in
+                    guard let self, let context, self.currentSection == .overview,
+                          self.homeDatabaseCoordinator.request == context,
+                          context.matches(self.store.snapshot, sourcePath: self.store.sourcePath) else { return }
+                    self.applyHomeDatabaseState(state, snapshot: self.store.snapshot, scope: scope)
+                }
+            )
+            databaseState = resolved ?? (context == nil ? nil : currentHomeDatabaseState(for: s))
         }
         applyHomeOrCalendarChrome()
         updateHomeResponsiveSpacing()
+        let isDatabaseLoading = isHome && context != nil && databaseState == nil && homeDatabaseCoordinator.isLoading
         updateHomeMetrics(for: s, scope: scope, database: databaseState, request: context)
         // Start at the snapshot bounds, including sparse leading buckets.
         // A subsequent user trim survives a refresh of the same selection.
@@ -64,12 +75,18 @@ extension DashboardWindowController {
             snapshot: s,
             period: effectivePeriod,
             selectedDayISO: selectedDayISO,
-            database: databaseState
+            database: databaseState,
+            loading: isDatabaseLoading
         )
         homeRankings.recoveryActionTitle = homeYear.map { "Switch to \($0.title)" } ?? "Switch to All Time"
         homeRankings.configure(scope: scope, snapshot: s, catalog: artworkCatalog, covers: covers, alwaysShow: isHome)
+        homeRankings.setDatabaseLoading(isDatabaseLoading)
         homeRankings.applyDatabase(databaseState)
-        homePlaylistsView.apply(databaseState, loading: homeDatabaseCoordinator.isLoading, covers: covers)
+        homePlaylistsView.apply(
+            databaseState,
+            loading: databaseState?.isPending(.playlists) ?? homeDatabaseCoordinator.isLoading,
+            covers: covers
+        )
         breakdownSection.isHidden = false
 
         updateGenreBreakdown(for: s, genres: isHome ? databaseState?.genres : nil,
@@ -232,7 +249,7 @@ extension DashboardWindowController {
     }
 
     func currentHomeDatabaseState(for s: DashboardSnapshot) -> HomeDatabaseState? {
-        guard let state = homeDatabaseCoordinator.state,
+        guard let state = homeDatabaseCoordinator.displayState,
               state.request.matches(s, sourcePath: store.sourcePath),
               state.request.fingerprint == SnapshotGeneration.sourceFingerprint(beside: state.request.sourcePath)
         else { return nil }
@@ -242,10 +259,16 @@ extension DashboardWindowController {
     private func applyHomeDatabaseState(
         _ state: HomeDatabaseState?, snapshot s: DashboardSnapshot, scope: HomeSongScope?
     ) {
+        let isDatabaseLoading = state == nil && homeDatabaseCoordinator.isLoading
         updateHomeMetrics(for: s, scope: scope, database: state)
-        homeChartsPair.applyDatabase(state)
+        homeChartsPair.applyDatabase(state, loading: isDatabaseLoading)
+        homeRankings.setDatabaseLoading(isDatabaseLoading)
         homeRankings.applyDatabase(state)
-        homePlaylistsView.apply(state, loading: false, covers: covers)
+        homePlaylistsView.apply(
+            state,
+            loading: state?.isPending(.playlists) ?? homeDatabaseCoordinator.isLoading,
+            covers: covers
+        )
         updateGenreBreakdown(for: s, genres: state?.genres, partial: state?.coveragePolicy.activity.current == .partial)
     }
 
