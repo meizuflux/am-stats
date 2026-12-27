@@ -114,20 +114,11 @@ echo "==> Building ListeningHistory (release)..."
 swift build -c release --package-path "$REPO_ROOT/macos"
 MACOS_BIN_DIR="$(swift build -c release --package-path "$REPO_ROOT/macos" --show-bin-path)"
 
-echo "==> Building music-library-bridge (release)..."
-swift build -c release --package-path "$REPO_ROOT/macos/MusicLibraryBridge"
-BRIDGE_BIN_DIR="$(swift build -c release --package-path "$REPO_ROOT/macos/MusicLibraryBridge" --show-bin-path)"
-
 MAIN_EXE="$MACOS_BIN_DIR/ListeningHistory"
-BRIDGE_EXE="$BRIDGE_BIN_DIR/music-library-bridge"
 RESOURCE_BUNDLE="$MACOS_BIN_DIR/ListeningHistory_ListeningHistory.bundle"
 
 if [[ ! -x "$MAIN_EXE" ]]; then
     echo "Error: missing executable at $MAIN_EXE" >&2
-    exit 1
-fi
-if [[ ! -x "$BRIDGE_EXE" ]]; then
-    echo "Error: missing executable at $BRIDGE_EXE" >&2
     exit 1
 fi
 if [[ ! -f "$SHADER_SRC" ]]; then
@@ -145,9 +136,6 @@ mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 
 cp "$MAIN_EXE" "$APP_MACOS/ListeningHistory"
 chmod +x "$APP_MACOS/ListeningHistory"
-
-cp "$BRIDGE_EXE" "$APP_MACOS/music-library-bridge"
-chmod +x "$APP_MACOS/music-library-bridge"
 
 if [[ -d "$RESOURCE_BUNDLE" ]]; then
     cp -R "$RESOURCE_BUNDLE" "$APP_RESOURCES/"
