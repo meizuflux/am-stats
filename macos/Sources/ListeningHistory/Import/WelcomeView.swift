@@ -291,7 +291,7 @@ final class RecentSourcesStore {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            wave.widthAnchor.constraint(equalToConstant: 148),
+            wave.widthAnchor.constraint(equalToConstant: 296),
             wave.heightAnchor.constraint(equalToConstant: 92),
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor)

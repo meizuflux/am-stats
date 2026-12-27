@@ -18,7 +18,7 @@ static inline float sdRoundBox(float2 p, float2 b, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
-// MARK: - Liquid Glass Import Hero (Select File Emblem + Particle-Fed Continuous Timeline)
+// MARK: - Import Hero (Center Ripple + Particle-Fed Continuous Timeline)
 // Purely decorative accompaniment synchronized to ImportPhase (0..5).
 // Never depends on or reveals any user listening data or identifiers.
 
@@ -35,7 +35,10 @@ struct ImportHeroUniforms {
 struct ImportHeroVarying {
     float4 position [[position]];
     float2 logicalPos;
+    float4 ink [[flat]];
 };
+
+constant float kIdlePeriod = 3.5;
 
 constant float kImportWaveBaseHalfH[5] = { 0.22, 0.42, 0.62, 0.42, 0.22 };
 
@@ -133,44 +136,6 @@ static inline float4 ihRenderWaveformBars(
         outCol = ihCompositeOver(outCol, barRGB, barCov);
     }
     return outCol;
-}
-
-// Phase 0 (Select): Liquid Glass folded-document emblem with 5 crimson waveform bars.
-static inline float4 ihRenderSelectFile(
-    float2 p,
-    float time,
-    float motion,
-    float aa,
-    float3 core,
-    float3 soft,
-    float3 peak
-) {
-    float4 outCol = float4(0.0);
-
-    float halo = exp(-dot(p, p) * 1.9) * 0.16;
-    outCol = ihCompositeOver(outCol, core, halo);
-
-    float2 halfDoc = float2(0.58, 0.72);
-    float docBase = sdRoundBox(p, halfDoc, 0.13);
-    float foldPlane = ((p.x - 0.24) + (-p.y - 0.38)) * 0.70710678;
-    float docDist = max(docBase, foldPlane);
-    float docCov = 1.0 - smoothstep(-aa, aa, docDist);
-    float topSheen = saturate(0.50 - p.y * 0.65);
-    float3 glassFill = mix(float3(0.165, 0.165, 0.180), float3(0.225, 0.220, 0.240), topSheen);
-    outCol = ihCompositeOver(outCol, glassFill, docCov * 0.84);
-
-    float rim = 1.0 - smoothstep(0.0, 0.018 + aa, abs(docDist));
-    float3 rimCol = mix(float3(0.55, 0.55, 0.60), float3(1.0, 0.96, 0.98), topSheen * 0.65);
-    outCol = ihCompositeOver(outCol, rimCol, rim * (0.18 + 0.16 * topSheen));
-
-    float2 foldCorner = float2(0.24, -0.38);
-    float f1 = ihSdSegment(p, float2(0.24, -0.72), foldCorner);
-    float f2 = ihSdSegment(p, foldCorner, float2(0.58, -0.38));
-    float crease = (1.0 - smoothstep(0.008, 0.018 + aa, min(f1, f2))) * docCov;
-    outCol = ihCompositeOver(outCol, float3(0.70, 0.70, 0.75), crease * 0.30);
-
-    float4 bars = ihRenderWaveformBars(p, float2(0.0, 0.07), 0.66, time, motion, aa, core, soft, peak);
-    return float4(bars.rgb + outCol.rgb * (1.0 - bars.a), bars.a + outCol.a * (1.0 - bars.a));
 }
 
 // Deterministic bijective permutation over 50 blocks (gcd(23, 50) = 1; inverse is 37 mod 50).
@@ -417,13 +382,51 @@ static inline float4 ihRenderTimeline(
 
 vertex ImportHeroVarying importVertex(
     uint vertexID [[vertex_id]],
+    uint instanceID [[instance_id]],
     constant ImportHeroUniforms& uniforms [[buffer(0)]]
 ) {
     float2 corner = kQuadCorners[vertexID];
     float2 logicalPos = corner * uniforms.viewportSize;
     ImportHeroVarying out;
+    out.ink = float4(0.0);
+    if (uniforms.phase < 0.5) {
+        float2 extent = uniforms.viewportSize;
+        float scale = min(extent.y * 0.56, extent.x * 0.44) * 0.78;
+        bool animated = uniforms.reducedMotion == 0.0 && uniforms.failed == 0.0;
+        float seconds = fmod(uniforms.time * 0.875, kIdlePeriod);
+        float lane = ihHash21(float2(float(instanceID), 4.7));
+        float side = (instanceID & 1) ? -1.0 : 1.0;
+        // Sample the resting curve more densely near its steep center.
+        float u = (float(instanceID / 2) + 0.5) / 144.0;
+        // Wrap the ripple across the loop boundary while the outer particles return.
+        float ripple = abs(seconds - 0.32 * u);
+        ripple = min(ripple, kIdlePeriod - ripple) / 0.38;
+        float pulse = animated ? 0.5 + 0.5 * cos(M_PI_F * saturate(ripple)) : 0.0;
+        float x = u * (0.72 + 0.28 * u);
+        float y = sin(x * 10.4) * exp(-4.3 * x * x) * (0.41 + 0.14 * pulse);
+        float2 home = side * scale * float2(x * 1.12, y);
+
+        // Release the ends first, then settle the center just before the ends.
+        float rank = 0.84 * (1.0 - u) + 0.16 * lane;
+        float elapsed = fmod(seconds + kIdlePeriod - 0.96 * rank, kIdlePeriod);
+        float age = animated ? saturate(elapsed / (kIdlePeriod - 1.20 * rank)) : 0.0;
+        float flight = sin(M_PI_F * age);
+        flight *= flight;
+        float angle = 10.0 * age + 10.0 * rank + lane * 0.55;
+        float depth = 0.5 + 0.5 * cos(angle);
+        float reach = extent.x * (0.42 - 0.36 * rank);
+        float2 curl = extent.y * float2(0.12 * cos(angle), (0.23 + 0.08 * lane) * sin(angle));
+        float2 offset = mix(home, side * (float2(reach, 0.0) + curl), flight);
+        float2 local = corner * 2.0 - 1.0;
+        float size = mix(1.24 + 0.12 * pulse, 0.85 + 0.88 * depth, flight);
+        logicalPos = extent * 0.5 + offset + local * size;
+        float light = mix(0.10 - home.y / scale * 0.22 + pulse * 0.12, lane * 0.35, flight);
+        out.ink = float4(1.0, 0.22 + light, 0.36 + light, mix(0.53, 0.35 + 0.50 * depth, flight));
+        out.logicalPos = local;
+    } else {
+        out.logicalPos = logicalPos;
+    }
     out.position = float4(toClipSpace(logicalPos, uniforms.viewportSize), 0.0, 1.0);
-    out.logicalPos = logicalPos;
     return out;
 }
 
@@ -431,6 +434,10 @@ fragment float4 importFragment(
     ImportHeroVarying in [[stage_in]],
     constant ImportHeroUniforms& uniforms [[buffer(0)]]
 ) {
+    if (uniforms.phase < 0.5) {
+        float alpha = in.ink.a * (1.0 - smoothstep(0.35, 1.0, length(in.logicalPos)));
+        return float4(in.ink.rgb * alpha, alpha);
+    }
     float2 size = max(uniforms.viewportSize, float2(1.0));
     float phase = clamp(uniforms.phase, 0.0, 5.0);
     float failed = saturate(uniforms.failed);
@@ -447,18 +454,10 @@ fragment float4 importFragment(
     float edgeMask = smoothstep(0.0, 0.05, min(uv.x, 1.0 - uv.x))
                    * smoothstep(0.0, 0.05, min(uv.y, 1.0 - uv.y));
 
-    float4 hero;
-    if (phase < 0.5) {
-        float scale = max(min(size.y * 0.56, size.x * 0.44), 1.0);
-        float2 p = (in.logicalPos - size * 0.5) / scale;
-        float aa = max(fwidth(p.x) * 0.85, 0.007);
-        hero = ihRenderSelectFile(p, t, motion, aa, core, soft, peak);
-    } else {
-        float scale = max(min(size.y / 2.10, size.x / 5.40), 1.0);
-        float2 p = (in.logicalPos - size * 0.5) / scale;
-        float aa = max(fwidth(p.x) * 0.85, 0.006);
-        hero = ihRenderTimeline(p, t, phase, prog, failed, motion, aa, core, soft, peak);
-    }
+    float scale = max(min(size.y / 2.10, size.x / 5.40), 1.0);
+    float2 p = (in.logicalPos - size * 0.5) / scale;
+    float aa = max(fwidth(p.x) * 0.85, 0.006);
+    float4 hero = ihRenderTimeline(p, t, phase, prog, failed, motion, aa, core, soft, peak);
 
     hero *= (0.72 + 0.28 * energy) * edgeMask;
     return float4(hero.rgb, saturate(hero.a));

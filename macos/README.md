@@ -63,8 +63,8 @@ The app deliberately does not bundle a dataset. If an explicit snapshot is missi
 
 ### Welcome and import flow
 
-- **Welcome** explains the local-only, private listening observatory, notes that no data is bundled, and offers "Import Apple Music Export Folder…", "Open Dashboard Snapshot…", and (when present) "Use existing analysis/local". Recent sources are stored in `UserDefaults` and can be reopened with one click or from File → Open Recent.
-- Drag an export folder or `.json` snapshot onto the Welcome window. Invalid types, missing folders, wrong export layout, and invalid snapshots show clear inline errors without ever rendering partial data.
+- **Welcome** lets you click the waveform area to choose an Apple Music export folder or ZIP archive. You can also drag either onto the window. Import steps appear when processing starts.
+- Use **Open** for saved dashboards and recent sources, or drop a `.duckdb` file onto the window. Hover over or click the question mark beside **Fetch artwork from Apple** for privacy details.
 - **Import** lists every pipeline step (Dashboard + days, Replay, Insights, Statistics, Songs, Song behavior, Listening eras, optional Library insights, optional Listening topography, optional Discovery), streams aggregate-only script output, and provides Cancel, Retry, error details, and "Open Data Folder" / "Open Dashboard" on success. Cancel terminates the active child process. Every pipeline process is forced offline (`UV_OFFLINE=1`); nothing is sent over the network.
 - The File menu exposes Import Export Folder… (`⌘I`), Open Snapshot… (`⌘O`), Open Recent, Close Window (`⌘W`), and Reveal Data Folder. The standard Edit menu (Undo/Redo, Cut/Copy/Paste, Paste and Match Style, Delete, Select All) works in every text field, search field, and the Settings window. `Esc`, range shortcuts, and the rest of the dashboard menus work unchanged once the dashboard opens.
 

@@ -41,7 +41,7 @@ private final class ImportFlowFallbackView: NSView {
         let peak = isFailed ? (Theme.onboardingFailureText.blended(withFraction: 0.45, of: .white) ?? Theme.onboardingFailureText) : Theme.raspberryDeep
 
         if phase == .select {
-            drawSelectFile(in: ctx, core: core, soft: soft, peak: peak)
+            drawIdleWave(in: ctx, core: core)
         } else {
             let fillFraction: CGFloat = phase == .ready ? 1.0 : min(1, max(0.28, 0.28 + 0.64 * CGFloat(progress)))
             drawTimelineGrid(
@@ -89,26 +89,42 @@ private final class ImportFlowFallbackView: NSView {
         }
     }
 
-    private func drawSelectFile(in ctx: CGContext, core: NSColor, soft: NSColor, peak: NSColor) {
-        let docRect = CGRect(x: -0.58, y: -0.72, width: 1.16, height: 1.44)
-        drawRoundedRect(
-            in: ctx,
-            rect: docRect,
-            radius: 0.13,
-            fill: NSColor(hex: 0x2F2F34).withAlphaComponent(0.84),
-            stroke: NSColor.white.withAlphaComponent(0.22),
-            lineWidth: 0.018
-        )
-
-        let heights: [CGFloat] = [0.15, 0.28, 0.41, 0.28, 0.15]
-        let spacing: CGFloat = 0.128
-        let halfW: CGFloat = 0.037
-        for (idx, hh) in heights.enumerated() {
-            let x = (CGFloat(idx) - 2.0) * spacing
-            let color = idx == 2 ? peak : (idx == 1 || idx == 3 ? soft : core)
-            let rect = CGRect(x: x - halfW, y: 0.07 - hh, width: halfW * 2, height: hh * 2)
-            drawRoundedRect(in: ctx, rect: rect, radius: halfW, fill: color)
+    // Match the resting curve of the Metal particles when no device is available.
+    private func drawIdleWave(in ctx: CGContext, core: NSColor) {
+        ctx.saveGState()
+        ctx.scaleBy(x: 0.78, y: 0.78)
+        ctx.setStrokeColor(core.cgColor)
+        ctx.setLineWidth(0.045)
+        ctx.setLineCap(.round)
+        ctx.beginPath()
+        for i in -144...144 {
+            let x = CGFloat(i) / 144
+            let y = sin(x * 10.4) * exp(-4.3 * x * x) * 0.41
+            let point = CGPoint(x: x * 1.12, y: y)
+            if i == -144 { ctx.move(to: point) } else { ctx.addLine(to: point) }
         }
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawWaveform(in ctx: CGContext, centerX: CGFloat, scale: CGFloat, core: NSColor, soft: NSColor, peak: NSColor) {
+        ctx.saveGState()
+        ctx.translateBy(x: centerX, y: 0)
+        ctx.scaleBy(x: scale, y: scale)
+        let waveHeights: [CGFloat] = [0.22, 0.42, 0.62, 0.42, 0.22]
+        let waveSpacing: CGFloat = 0.195
+        let waveHalfW: CGFloat = 0.056
+        for (idx, hh) in waveHeights.enumerated() {
+            let x = (CGFloat(idx) - 2.0) * waveSpacing
+            let color = idx == 2 ? peak : (idx == 1 || idx == 3 ? soft : core)
+            drawRoundedRect(
+                in: ctx,
+                rect: CGRect(x: x - waveHalfW, y: -hh, width: waveHalfW * 2, height: hh * 2),
+                radius: waveHalfW,
+                fill: color
+            )
+        }
+        ctx.restoreGState()
     }
 
     private func drawTimelineGrid(
@@ -119,20 +135,7 @@ private final class ImportFlowFallbackView: NSView {
         soft: NSColor,
         peak: NSColor
     ) {
-        // Left 5-bar waveform source (centered vertically with the 5 rows).
-        let waveHeights: [CGFloat] = [0.185, 0.353, 0.521, 0.353, 0.185]
-        let waveSpacing: CGFloat = 0.164
-        let waveHalfW: CGFloat = 0.047
-        for (idx, hh) in waveHeights.enumerated() {
-            let x = -2.02 + (CGFloat(idx) - 2.0) * waveSpacing
-            let color = idx == 2 ? peak : (idx == 1 || idx == 3 ? soft : core)
-            drawRoundedRect(
-                in: ctx,
-                rect: CGRect(x: x - waveHalfW, y: -hh, width: waveHalfW * 2, height: hh * 2),
-                radius: waveHalfW,
-                fill: color
-            )
-        }
+        drawWaveform(in: ctx, centerX: -2.02, scale: 0.84, core: core, soft: soft, peak: peak)
 
         let cols = 10
         let rows = 5
@@ -372,7 +375,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        drawHero(encoder, uniforms: uniforms)
         encoder.endEncoding()
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
@@ -468,7 +471,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         canvas?.isHidden = false
         if shouldAnimate {
             canvas?.enableSetNeedsDisplay = false
-            canvas?.preferredFramesPerSecond = 60
+            canvas?.preferredFramesPerSecond = currentPhase == .select ? 30 : 60
             canvas?.isPaused = false
         } else {
             canvas?.isPaused = true
@@ -493,6 +496,13 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     }
 
     // MARK: - MTKViewDelegate
+
+    private func drawHero(_ encoder: MTLRenderCommandEncoder, uniforms: ImportHeroUniforms) {
+        // Select samples each half of the wave with 144 particles. The timeline uses one quad.
+        let particleCount = 2 * 144
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
+                               instanceCount: uniforms.phase < 0.5 ? particleCount : 1)
+    }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
@@ -535,7 +545,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        drawHero(encoder, uniforms: uniforms)
         encoder.endEncoding()
         buffer.present(drawable)
         buffer.commit()
