@@ -169,7 +169,8 @@ final class LiquidGlassSurfaceView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.borderColor = nil
         layer?.borderWidth = 0
-        layer?.cornerRadius = 0
+        layer?.cornerRadius = configuration.cornerRadius
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = configuration.cornerRadius > 0
 
         effectiveSurfaceKind = kind
@@ -210,7 +211,7 @@ final class LiquidGlassSurfaceView: NSView {
                 glass.effectIsInteractive = configuration.interactive
             }
             host.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(host)
+            addSubview(host, positioned: .below, relativeTo: subviews.first)
             NSLayoutConstraint.activate([
                 host.leadingAnchor.constraint(equalTo: leadingAnchor),
                 host.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -231,7 +232,7 @@ final class LiquidGlassSurfaceView: NSView {
             effect.layer?.cornerCurve = .continuous
             effect.layer?.cornerRadius = configuration.cornerRadius
             effect.layer?.masksToBounds = configuration.cornerRadius > 0
-            addSubview(effect)
+            addSubview(effect, positioned: .below, relativeTo: subviews.first)
             NSLayoutConstraint.activate([
                 effect.leadingAnchor.constraint(equalTo: leadingAnchor),
                 effect.trailingAnchor.constraint(equalTo: trailingAnchor),

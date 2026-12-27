@@ -795,7 +795,7 @@ final class ArtworkTests: XCTestCase {
     }
 
     @MainActor
-    func testWelcomeAndImportViewsExposeDefaultOnArtworkToggleWithDisclosure() {
+    func testWelcomeViewExposesDefaultOnArtworkToggleWithDisclosure() {
         _ = NSApplication.shared
         let welcome = WelcomeView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
         XCTAssertEqual(welcome.fetchArtworkCheckbox.title, ArtworkPrivacyCopy.toggleTitle)
@@ -806,15 +806,5 @@ final class ArtworkTests: XCTestCase {
         welcome.onToggleFetchArtwork = { welcomeValues.append($0) }
         welcome.fetchArtworkCheckbox.performClick(nil)
         XCTAssertEqual(welcomeValues, [false])
-
-        let importView = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
-        XCTAssertEqual(importView.fetchArtworkCheckbox.title, ArtworkPrivacyCopy.toggleTitle)
-        XCTAssertEqual(importView.fetchArtworkCheckbox.state, .on)
-        XCTAssertTrue(importView.fetchArtworkDisclosure.stringValue.contains("itunes.apple.com"))
-        XCTAssertTrue(importView.fetchArtworkDisclosure.stringValue.contains("mzstatic.com"))
-        var importValues: [Bool] = []
-        importView.onToggleFetchArtwork = { importValues.append($0) }
-        importView.fetchArtworkCheckbox.performClick(nil)
-        XCTAssertEqual(importValues, [false])
     }
 }

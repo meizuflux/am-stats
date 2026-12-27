@@ -1670,11 +1670,9 @@ final class WelcomeImportViewTests: XCTestCase {
         importView.apply(.failed(message: "The Dashboard + days step failed.", details: "exit 1"))
         importView.appearance = light
         importView.layoutSubtreeIfNeeded()
-        let rowAqua = String(describing: importView.stepRows[0].layer?.backgroundColor)
         let errorAqua = String(describing: importView.errorBox.layer?.backgroundColor)
         importView.appearance = dark
         importView.layoutSubtreeIfNeeded()
-        XCTAssertEqual(rowAqua, String(describing: importView.stepRows[0].layer?.backgroundColor))
         XCTAssertEqual(errorAqua, String(describing: importView.errorBox.layer?.backgroundColor))
         XCTAssertEqual(importView.errorBox.layer?.backgroundColor, OnboardingPalette.errorBackground.cgColor)
         XCTAssertEqual(importView.errorLabel.textColor, OnboardingPalette.errorText)
@@ -1688,27 +1686,19 @@ final class WelcomeImportViewTests: XCTestCase {
             ImportView.Step(id: "discovery", title: "Discovery (optional)", isOptional: true)
         ]
         view.configure(steps: steps, inputPath: "/tmp/export", dataDir: "/tmp/data")
-        XCTAssertEqual(view.stepRows.count, 3)
-        XCTAssertTrue(view.subtitleLabel.stringValue.contains("/tmp/export"))
-        XCTAssertTrue(view.subtitleLabel.stringValue.contains("/tmp/data"))
+        XCTAssertEqual(view.steps.count, 3)
         XCTAssertEqual(view.state, .idle)
         XCTAssertTrue(view.cancelButton.isHidden)
         XCTAssertTrue(view.retryButton.isHidden)
-        XCTAssertTrue(view.openFolderButton.isHidden)
         XCTAssertTrue(view.openDashboardButton.isHidden)
 
         view.setStep(ImportProgress(index: 0, total: 3, stepID: "dashboard", stepTitle: "Dashboard + days", isOptional: false))
-        XCTAssertEqual(view.stepRows.map(\.status), [.active, .pending, .pending])
         XCTAssertFalse(view.cancelButton.isHidden)
         XCTAssertTrue(view.retryButton.isHidden)
         XCTAssertTrue(view.progressIndicator.isHidden == false)
-
-        view.appendLog("dashboard: rows_scanned=12")
-        view.appendLog("wrote dashboard.json")
-        XCTAssertEqual(view.logTextView.string, "dashboard: rows_scanned=12\nwrote dashboard.json")
+        XCTAssertFalse(view.stepperView.isHidden)
 
         view.setStep(ImportProgress(index: 1, total: 3, stepID: "replay", stepTitle: "Replay archive", isOptional: false))
-        XCTAssertEqual(view.stepRows.map(\.status), [.done, .active, .pending])
 
         view.apply(.failed(message: "The Replay archive step failed.", details: "Step: Replay archive (replay)\nExit status: 2"))
         XCTAssertTrue(view.cancelButton.isHidden)
@@ -1716,7 +1706,6 @@ final class WelcomeImportViewTests: XCTestCase {
         XCTAssertFalse(view.errorBox.isHidden)
         XCTAssertEqual(view.errorLabel.stringValue, "The Replay archive step failed.")
         XCTAssertTrue(view.errorDetailsLabel.stringValue.contains("Exit status: 2"))
-        XCTAssertEqual(view.stepRows.map(\.status), [.done, .failed, .pending])
 
         var events: [String] = []
         view.onRetry = { events.append("retry") }
@@ -1728,25 +1717,21 @@ final class WelcomeImportViewTests: XCTestCase {
         XCTAssertTrue(view.retryButton.isHidden)
         XCTAssertFalse(view.chooseFolderButton.isHidden)
         XCTAssertFalse(view.backToWelcomeButton.isHidden)
-        XCTAssertEqual(view.stepRows.map(\.status), [.done, .skipped, .pending])
 
         view.apply(.succeeded(dataDir: "/tmp/data"))
         XCTAssertTrue(view.cancelButton.isHidden)
         XCTAssertTrue(view.retryButton.isHidden)
-        XCTAssertFalse(view.openFolderButton.isHidden)
         XCTAssertFalse(view.openDashboardButton.isHidden)
-        XCTAssertEqual(view.stepRows.map(\.status), [.done, .done, .done])
-        view.onOpenFolder = { events.append("folder") }
+        XCTAssertTrue(view.heroView.isHidden, "Solo Ready screen hides the import animation")
+        XCTAssertTrue(view.stepperView.isHidden, "Solo Ready screen hides the bottom stepper")
         view.onOpenDashboard = { events.append("dashboard") }
-        view.openFolderButton.performClick(nil)
         view.openDashboardButton.performClick(nil)
-        XCTAssertEqual(events, ["retry", "folder", "dashboard"])
+        XCTAssertEqual(events, ["retry", "dashboard"])
 
         view.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(view.logScrollView.frame.width, 300)
-        XCTAssertGreaterThan(view.logScrollView.frame.height, 100)
         XCTAssertGreaterThan(view.titleLabel.frame.width, 100)
-        XCTAssertEqual(view.stepRows.count, 3)
+        XCTAssertGreaterThanOrEqual(view.openDashboardButton.frame.width, 250)
+        XCTAssertGreaterThanOrEqual(view.openDashboardButton.frame.height, 48)
     }
 
     private func configuredImportView() -> ImportView {
@@ -1808,7 +1793,6 @@ final class WelcomeImportViewTests: XCTestCase {
         view.apply(.succeeded(dataDir: "/tmp/data"))
         XCTAssertTrue(view.chooseFolderButton.isHidden)
         XCTAssertTrue(view.backToWelcomeButton.isHidden)
-        XCTAssertFalse(view.openFolderButton.isHidden)
         XCTAssertFalse(view.openDashboardButton.isHidden)
     }
 

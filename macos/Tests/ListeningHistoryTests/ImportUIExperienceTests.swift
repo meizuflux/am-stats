@@ -225,7 +225,7 @@ final class ImportUIExperienceTests: XCTestCase {
     // MARK: - ImportView consuming v1 JSONL events
 
     @MainActor
-    func testImportViewHappyPathReachesReadyWithSummaryAndDetailsToggle() throws {
+    func testImportViewHappyPathReachesSoloLiquidGlassReadyWithSummary() throws {
         _ = NSApplication.shared
         let view = ImportView(frame: NSRect(x: 0, y: 0, width: 980, height: 720))
         view.configure(steps: [], inputPath: "/synthetic/export", dataDir: "/synthetic/data")
@@ -248,9 +248,10 @@ final class ImportUIExperienceTests: XCTestCase {
         XCTAssertTrue(view.cancelButton.isHidden)
         XCTAssertTrue(view.retryButton.isHidden)
         XCTAssertTrue(view.returnToDashboardButton.isHidden)
+        XCTAssertTrue(view.heroView.isHidden)
+        XCTAssertTrue(view.stepperView.isHidden)
         XCTAssertFalse(view.heroView.isAnimating, "Ready state must keep hero shader paused")
 
-        XCTAssertFalse(view.isDetailsExpanded)
         view.apply(event: .progress(
             tsMs: 998,
             phase: .read,
@@ -261,12 +262,9 @@ final class ImportUIExperienceTests: XCTestCase {
             cached: false
         ))
         XCTAssertEqual(view.metricLabel.stringValue, "162,000 records read")
-        view.apply(event: .log(tsMs: 999, level: .info, stage: "build", message: "Details test line"))
-        XCTAssertTrue(view.logText.contains("Details test line"))
         view.layoutSubtreeIfNeeded()
-        XCTAssertTrue(view.bounds.contains(view.stepperView.frame), "Bottom 6-stage stepper must remain inside bounds")
-        XCTAssertGreaterThan(view.logScrollView.frame.width, 300)
-        XCTAssertGreaterThan(view.logScrollView.frame.height, 100)
+        XCTAssertGreaterThanOrEqual(view.openDashboardButton.frame.width, 250)
+        XCTAssertGreaterThanOrEqual(view.openDashboardButton.frame.height, 48)
     }
 
     @MainActor

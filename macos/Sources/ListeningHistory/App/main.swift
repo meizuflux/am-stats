@@ -389,7 +389,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.onChooseAnotherFolder = { [weak self] in self?.chooseExportFolder() }
         view.onBackToWelcome = { [weak self] in self?.showWelcome(error: nil) }
         view.onReturnToDashboard = { [weak self] in self?.returnToExistingDashboard() }
-        view.onOpenFolder = { [weak self] in self?.revealDataFolder(nil) }
         view.onOpenDashboard = { [weak self] in
             guard let self else { return }
             if let url = self.pendingDashboardURL {
@@ -399,8 +398,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
         }
         view.setHasExistingDashboard(windowController != nil)
-        view.setFetchArtworkEnabled(AppSettings.shared.fetchMissingArtworkFromApple)
-        view.onToggleFetchArtwork = { enabled in AppSettings.shared.fetchMissingArtworkFromApple = enabled }
         importView = view
         welcomeView = nil
         showOnboarding(view: view, title: "Import Listening History")
@@ -421,12 +418,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 self.importView?.apply(event: event)
             }
         }
-        let onOutput: @Sendable (String) -> Void = { [weak self] line in
-            DispatchQueue.main.async {
-                guard let self, self.currentImportRunner === runner else { return }
-                self.importView?.appendLog(line)
-            }
-        }
         let skipDiscovery = options.skipDiscovery
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result: Result<URL, ImportFailure>
@@ -434,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 let dashboard = try SnapshotDataControls.importing(dataDir) { destination in
                     try service.runPipeline(
                         input: input, dataDir: destination, skipDiscovery: skipDiscovery,
-                        runner: runner, onProgress: nil, onOutput: onOutput, onEvent: onEvent
+                        runner: runner, onProgress: nil, onOutput: { _ in }, onEvent: onEvent
                     )
                 }
                 result = .success(dashboard)

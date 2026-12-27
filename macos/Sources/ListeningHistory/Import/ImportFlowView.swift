@@ -1,11 +1,202 @@
 import AppKit
 import MetalKit
 
+/// Dedicated CoreGraphics fallback layer (Reduce Motion / offscreen / non-Metal).
+/// Kept as a separate child view so it can be hidden cleanly whenever the transparent
+/// `MTKView` is active, guaranteeing stale fallback pixels never ghost behind Metal.
+@MainActor
+private final class ImportFlowFallbackView: NSView {
+    var phase: ImportPhase = .select
+    var progress: Float = 0
+    var isFailed = false
+
+    override var isOpaque: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.isOpaque = false
+        layer?.backgroundColor = NSColor.clear.cgColor
+        autoresizingMask = [.width, .height]
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              bounds.width > 0, bounds.height > 0 else { return }
+        ctx.clear(dirtyRect)
+        ctx.saveGState()
+
+        let scale = phase == .select
+            ? max(min(bounds.height * 0.56, bounds.width * 0.44), 1.0)
+            : max(min(bounds.height / 2.10, bounds.width / 5.40), 1.0)
+        // Flip into top-left-origin scaled coordinates centered at bounds.mid so geometry matches Metal shader.
+        ctx.translateBy(x: bounds.midX, y: bounds.midY)
+        ctx.scaleBy(x: scale, y: -scale)
+
+        let core = isFailed ? Theme.onboardingFailureText : Theme.raspberry
+        let soft = isFailed ? (Theme.onboardingFailureText.blended(withFraction: 0.25, of: .white) ?? Theme.onboardingFailureText) : Theme.raspberrySoft
+        let peak = isFailed ? (Theme.onboardingFailureText.blended(withFraction: 0.45, of: .white) ?? Theme.onboardingFailureText) : Theme.raspberryDeep
+
+        if phase == .select {
+            drawSelectFile(in: ctx, core: core, soft: soft, peak: peak)
+        } else {
+            let fillFraction: CGFloat = phase == .ready ? 1.0 : min(1, max(0.28, 0.28 + 0.64 * CGFloat(progress)))
+            drawTimelineGrid(
+                in: ctx,
+                fillFraction: fillFraction,
+                showFailedBadge: isFailed,
+                core: core,
+                soft: soft,
+                peak: peak
+            )
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func heatNSColor(_ t: CGFloat, core: NSColor, soft: NSColor, peak: NSColor) -> NSColor {
+        let low = NSColor(hex: 0x3F1723)
+        let mid = NSColor(hex: 0x7E253C)
+        let u = min(1, max(0, t))
+        if u < 0.35 {
+            return low.blended(withFraction: u / 0.35, of: mid) ?? low
+        } else if u < 0.72 {
+            return mid.blended(withFraction: (u - 0.35) / 0.37, of: core) ?? core
+        } else if u < 0.90 {
+            return core.blended(withFraction: (u - 0.72) / 0.18, of: soft) ?? soft
+        }
+        return soft.blended(withFraction: (u - 0.90) / 0.10, of: peak) ?? peak
+    }
+
+    private func deterministicSeed(_ x: Int, _ y: Int) -> CGFloat {
+        let value = sin(Double(x) * 12.9898 + Double(y) * 78.233) * 43758.5453
+        return CGFloat(value - floor(value))
+    }
+
+    private func drawRoundedRect(in ctx: CGContext, rect: CGRect, radius: CGFloat, fill: NSColor, stroke: NSColor? = nil, lineWidth: CGFloat = 0.014) {
+        let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        ctx.addPath(path)
+        ctx.setFillColor(fill.cgColor)
+        ctx.fillPath()
+        if let stroke {
+            ctx.addPath(path)
+            ctx.setStrokeColor(stroke.cgColor)
+            ctx.setLineWidth(lineWidth)
+            ctx.strokePath()
+        }
+    }
+
+    private func drawSelectFile(in ctx: CGContext, core: NSColor, soft: NSColor, peak: NSColor) {
+        let docRect = CGRect(x: -0.58, y: -0.72, width: 1.16, height: 1.44)
+        drawRoundedRect(
+            in: ctx,
+            rect: docRect,
+            radius: 0.13,
+            fill: NSColor(hex: 0x2F2F34).withAlphaComponent(0.84),
+            stroke: NSColor.white.withAlphaComponent(0.22),
+            lineWidth: 0.018
+        )
+
+        let heights: [CGFloat] = [0.15, 0.28, 0.41, 0.28, 0.15]
+        let spacing: CGFloat = 0.128
+        let halfW: CGFloat = 0.037
+        for (idx, hh) in heights.enumerated() {
+            let x = (CGFloat(idx) - 2.0) * spacing
+            let color = idx == 2 ? peak : (idx == 1 || idx == 3 ? soft : core)
+            let rect = CGRect(x: x - halfW, y: 0.07 - hh, width: halfW * 2, height: hh * 2)
+            drawRoundedRect(in: ctx, rect: rect, radius: halfW, fill: color)
+        }
+    }
+
+    private func drawTimelineGrid(
+        in ctx: CGContext,
+        fillFraction: CGFloat,
+        showFailedBadge: Bool,
+        core: NSColor,
+        soft: NSColor,
+        peak: NSColor
+    ) {
+        // Left 5-bar waveform source (centered vertically with the 5 rows).
+        let waveHeights: [CGFloat] = [0.185, 0.353, 0.521, 0.353, 0.185]
+        let waveSpacing: CGFloat = 0.164
+        let waveHalfW: CGFloat = 0.047
+        for (idx, hh) in waveHeights.enumerated() {
+            let x = -2.02 + (CGFloat(idx) - 2.0) * waveSpacing
+            let color = idx == 2 ? peak : (idx == 1 || idx == 3 ? soft : core)
+            drawRoundedRect(
+                in: ctx,
+                rect: CGRect(x: x - waveHalfW, y: -hh, width: waveHalfW * 2, height: hh * 2),
+                radius: waveHalfW,
+                fill: color
+            )
+        }
+
+        let cols = 10
+        let rows = 5
+        let pitchX: CGFloat = 0.295
+        let pitchY: CGFloat = 0.255
+        let halfW: CGFloat = 0.118
+        let halfH: CGFloat = 0.098
+        let originX: CGFloat = -0.50
+        let gridWidth = CGFloat(cols) * pitchX
+        let originY: CGFloat = -0.5 * CGFloat(rows) * pitchY
+
+        // 10x5 timeline blocks filled in bijective random order (zero skipped blocks).
+        let litCount = Int(round(fillFraction * CGFloat(cols * rows)))
+        for row in 0..<rows {
+            for col in 0..<cols {
+                let cellLinear = row * cols + col
+                let rank = (cellLinear * 23 + 11) % 50
+                let cx = originX + (CGFloat(col) + 0.5) * pitchX
+                let cy = originY + (CGFloat(row) + 0.5) * pitchY
+                let seed = deterministicSeed(col + 5, row + 11)
+                let fill: NSColor
+                if rank < litCount {
+                    let heat = min(1, max(0, 0.18 + 0.62 * seed + 0.20 * CGFloat(col) / CGFloat(cols - 1)))
+                    fill = heatNSColor(heat, core: core, soft: soft, peak: peak)
+                } else {
+                    fill = NSColor(hex: 0x202024).withAlphaComponent(0.56)
+                }
+                drawRoundedRect(
+                    in: ctx,
+                    rect: CGRect(x: cx - halfW, y: cy - halfH, width: halfW * 2, height: halfH * 2),
+                    radius: 0.034,
+                    fill: fill
+                )
+            }
+        }
+
+        if showFailedBadge {
+            let badgeCenter = CGPoint(x: originX + gridWidth - 0.04, y: 0.56)
+            let r: CGFloat = 0.24
+            let accent = Theme.onboardingFailureText
+            ctx.setFillColor(Theme.canvas.cgColor)
+            ctx.fillEllipse(in: CGRect(x: badgeCenter.x - r - 0.05, y: badgeCenter.y - r - 0.05, width: (r + 0.05) * 2, height: (r + 0.05) * 2))
+            ctx.setFillColor(accent.cgColor)
+            ctx.fillEllipse(in: CGRect(x: badgeCenter.x - r, y: badgeCenter.y - r, width: r * 2, height: r * 2))
+
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(0.062)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.move(to: CGPoint(x: badgeCenter.x - 0.078, y: badgeCenter.y - 0.078))
+            ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.078, y: badgeCenter.y + 0.078))
+            ctx.move(to: CGPoint(x: badgeCenter.x - 0.078, y: badgeCenter.y + 0.078))
+            ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.078, y: badgeCenter.y - 0.078))
+            ctx.strokePath()
+        }
+    }
+}
+
 /// Continuous Liquid Glass timeline Metal hero view synchronized to `ImportPhase`.
 /// Visual accompaniment only; adjacent status labels own progress and accessibility.
 @MainActor
 final class ImportFlowView: NSView, MTKViewDelegate {
     private var canvas: MTKView?
+    private let fallbackView = ImportFlowFallbackView(frame: .zero)
     private var running = false
     private var start = CACurrentMediaTime()
     private var displayPhase: Float = 0
@@ -19,6 +210,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     private(set) var isFailed = false
 
     var isAnimating: Bool { canvas?.isPaused == false }
+    var isFallbackHiddenForTesting: Bool { fallbackView.isHidden }
 
     private var effectiveReduceMotion: Bool {
         reduceMotionOverride ?? Motion.systemReduceMotion
@@ -32,6 +224,10 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         layer?.isOpaque = false
         layer?.backgroundColor = NSColor.clear.cgColor
         setAccessibilityElement(false)
+
+        fallbackView.frame = bounds
+        addSubview(fallbackView)
+
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(
             self,
@@ -130,13 +326,18 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         )
     }
 
-    /// Executes one offscreen GPU render pass of the import hero shader without requiring a window.
-    func renderOffscreen(size: CGSize) -> Bool {
+    /// Renders one offscreen GPU frame of the import hero shader and returns the premultiplied RGBA `CGImage`.
+    func renderOffscreenCGImage(
+        size: CGSize,
+        timeOverride: Float? = nil,
+        phaseOverride: Float? = nil,
+        reducedMotionOverride: Float? = nil
+    ) -> CGImage? {
         let width = max(1, Int(ceil(size.width)))
         let height = max(1, Int(ceil(size.height)))
         guard let engine = MetalChartEngine.shared,
               let pipeline = engine.importPipeline else {
-            return false
+            return nil
         }
 
         let textureDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -146,9 +347,10 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             mipmapped: false
         )
         textureDesc.usage = [.renderTarget]
+        textureDesc.storageMode = .shared
         guard let texture = engine.device.makeTexture(descriptor: textureDesc),
               let commandBuffer = engine.commandQueue.makeCommandBuffer() else {
-            return false
+            return nil
         }
 
         let pass = MTLRenderPassDescriptor()
@@ -158,11 +360,15 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-            return false
+            return nil
         }
 
         var uniforms = currentUniformsForTesting()
         uniforms.viewportSize = SIMD2<Float>(Float(width), Float(height))
+        if let timeOverride { uniforms.time = timeOverride }
+        if let phaseOverride { uniforms.phase = phaseOverride }
+        if let reducedMotionOverride { uniforms.reducedMotion = reducedMotionOverride }
+
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ImportHeroUniforms>.stride, index: 0)
@@ -170,7 +376,41 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         encoder.endEncoding()
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
-        return commandBuffer.status == .completed
+        guard commandBuffer.status == .completed else { return nil }
+
+        let bytesPerRow = width * 4
+        var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
+        texture.getBytes(
+            &bytes,
+            bytesPerRow: bytesPerRow,
+            from: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0
+        )
+        // Swap BGRA -> RGBA (premultipliedLast)
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            let b = bytes[i]
+            bytes[i] = bytes[i + 2]
+            bytes[i + 2] = b
+        }
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+
+    /// Executes one offscreen GPU render pass of the import hero shader without requiring a window.
+    func renderOffscreen(size: CGSize) -> Bool {
+        renderOffscreenCGImage(size: size) != nil
     }
 
     override func viewDidMoveToWindow() {
@@ -192,13 +432,19 @@ final class ImportFlowView: NSView, MTKViewDelegate {
     override func viewDidUnhide() { super.viewDidUnhide(); syncPlayback() }
 
     @objc private func syncPlayback() {
+        fallbackView.phase = currentPhase
+        fallbackView.progress = targetProgress
+        fallbackView.isFailed = isFailed
+
         let onScreen = !isHiddenOrHasHiddenAncestor && window?.occlusionState.contains(.visible) == true
         guard onScreen,
               let engine = MetalChartEngine.shared,
               engine.importPipeline != nil else {
             canvas?.isPaused = true
             canvas?.isHidden = true
-            needsDisplay = true
+            fallbackView.frame = bounds
+            fallbackView.isHidden = false
+            fallbackView.needsDisplay = true
             return
         }
         if canvas == nil {
@@ -217,15 +463,9 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             canvas = view
         }
         let shouldAnimate = running && !effectiveReduceMotion
-        let wasHidden = canvas?.isHidden != false
+        fallbackView.isHidden = true
         canvas?.frame = bounds
         canvas?.isHidden = false
-        if wasHidden {
-            // Wipe any prior CoreGraphics fallback pixels baked into the host CALayer
-            // once when transitioning to Metal so they never ghost behind the transparent MTKView.
-            layer?.contents = nil
-            needsDisplay = true
-        }
         if shouldAnimate {
             canvas?.enableSetNeedsDisplay = false
             canvas?.preferredFramesPerSecond = 60
@@ -239,6 +479,9 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
     override func layout() {
         super.layout()
+        if fallbackView.frame != bounds {
+            fallbackView.frame = bounds
+        }
         if let canvas {
             if canvas.frame != bounds {
                 canvas.frame = bounds
@@ -246,178 +489,6 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             if !canvas.isHidden, canvas.isPaused {
                 canvas.setNeedsDisplay(canvas.bounds)
             }
-        }
-    }
-
-    // MARK: - CoreGraphics Static Fallback (Reduce Motion / Offscreen / Non-Metal)
-
-    override func draw(_ dirtyRect: NSRect) {
-        if let ctx = NSGraphicsContext.current?.cgContext {
-            ctx.clear(dirtyRect)
-        }
-        guard canvas?.isHidden != false, bounds.width > 0, bounds.height > 0 else { return }
-
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.saveGState()
-
-        let scale = currentPhase == .select
-            ? max(min(bounds.height * 0.56, bounds.width * 0.44), 1.0)
-            : max(min(bounds.height / 2.10, bounds.width / 5.40), 1.0)
-        // Flip into top-left-origin scaled coordinates centered at bounds.mid so geometry matches Metal shader.
-        ctx.translateBy(x: bounds.midX, y: bounds.midY)
-        ctx.scaleBy(x: scale, y: -scale)
-
-        let core = isFailed ? Theme.onboardingFailureText : Theme.raspberry
-        let soft = isFailed ? (Theme.onboardingFailureText.blended(withFraction: 0.25, of: .white) ?? Theme.onboardingFailureText) : Theme.raspberrySoft
-        let peak = isFailed ? (Theme.onboardingFailureText.blended(withFraction: 0.45, of: .white) ?? Theme.onboardingFailureText) : Theme.raspberryDeep
-
-        if currentPhase == .select {
-            drawFallbackSelectFile(in: ctx, core: core, soft: soft, peak: peak)
-        } else {
-            let fillFraction: CGFloat = currentPhase == .ready ? 1.0 : min(1, max(0.28, 0.28 + 0.64 * CGFloat(targetProgress)))
-            drawFallbackTimelineGrid(
-                in: ctx,
-                fillFraction: fillFraction,
-                showBadge: currentPhase == .ready || isFailed,
-                core: core,
-                soft: soft,
-                peak: peak
-            )
-        }
-
-        ctx.restoreGState()
-    }
-
-    private func heatNSColor(_ t: CGFloat, core: NSColor, soft: NSColor, peak: NSColor) -> NSColor {
-        let low = NSColor(hex: 0x3F1723)
-        let mid = NSColor(hex: 0x7E253C)
-        let u = min(1, max(0, t))
-        if u < 0.35 {
-            return low.blended(withFraction: u / 0.35, of: mid) ?? low
-        } else if u < 0.72 {
-            return mid.blended(withFraction: (u - 0.35) / 0.37, of: core) ?? core
-        } else if u < 0.90 {
-            return core.blended(withFraction: (u - 0.72) / 0.18, of: soft) ?? soft
-        }
-        return soft.blended(withFraction: (u - 0.90) / 0.10, of: peak) ?? peak
-    }
-
-    private func deterministicSeed(_ x: Int, _ y: Int) -> CGFloat {
-        let value = sin(Double(x) * 12.9898 + Double(y) * 78.233) * 43758.5453
-        return CGFloat(value - floor(value))
-    }
-
-    private func drawRoundedRect(in ctx: CGContext, rect: CGRect, radius: CGFloat, fill: NSColor, stroke: NSColor? = nil, lineWidth: CGFloat = 0.014) {
-        let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        ctx.addPath(path)
-        ctx.setFillColor(fill.cgColor)
-        ctx.fillPath()
-        if let stroke {
-            ctx.addPath(path)
-            ctx.setStrokeColor(stroke.cgColor)
-            ctx.setLineWidth(lineWidth)
-            ctx.strokePath()
-        }
-    }
-
-    private func drawFallbackSelectFile(in ctx: CGContext, core: NSColor, soft: NSColor, peak: NSColor) {
-        let docRect = CGRect(x: -0.58, y: -0.72, width: 1.16, height: 1.44)
-        drawRoundedRect(
-            in: ctx,
-            rect: docRect,
-            radius: 0.13,
-            fill: NSColor(hex: 0x2F2F34).withAlphaComponent(0.84),
-            stroke: NSColor.white.withAlphaComponent(0.22),
-            lineWidth: 0.018
-        )
-
-        let heights: [CGFloat] = [0.15, 0.28, 0.41, 0.28, 0.15]
-        let spacing: CGFloat = 0.128
-        let halfW: CGFloat = 0.037
-        for (idx, hh) in heights.enumerated() {
-            let x = (CGFloat(idx) - 2.0) * spacing
-            let color = idx == 2 ? peak : (idx == 1 || idx == 3 ? soft : core)
-            let rect = CGRect(x: x - halfW, y: 0.07 - hh, width: halfW * 2, height: hh * 2)
-            drawRoundedRect(in: ctx, rect: rect, radius: halfW, fill: color)
-        }
-    }
-
-    private func drawFallbackTimelineGrid(
-        in ctx: CGContext,
-        fillFraction: CGFloat,
-        showBadge: Bool,
-        core: NSColor,
-        soft: NSColor,
-        peak: NSColor
-    ) {
-        // Left 5-bar waveform source (centered vertically with the 5 rows).
-        let waveHeights: [CGFloat] = [0.185, 0.353, 0.521, 0.353, 0.185]
-        let waveSpacing: CGFloat = 0.164
-        let waveHalfW: CGFloat = 0.047
-        for (idx, hh) in waveHeights.enumerated() {
-            let x = -2.02 + (CGFloat(idx) - 2.0) * waveSpacing
-            let color = idx == 2 ? peak : (idx == 1 || idx == 3 ? soft : core)
-            drawRoundedRect(
-                in: ctx,
-                rect: CGRect(x: x - waveHalfW, y: -hh, width: waveHalfW * 2, height: hh * 2),
-                radius: waveHalfW,
-                fill: color
-            )
-        }
-
-        let cols = 10
-        let rows = 5
-        let pitchX: CGFloat = 0.295
-        let pitchY: CGFloat = 0.255
-        let halfW: CGFloat = 0.118
-        let halfH: CGFloat = 0.098
-        let originX: CGFloat = -0.50
-        let gridWidth = CGFloat(cols) * pitchX
-        let originY: CGFloat = -0.5 * CGFloat(rows) * pitchY
-
-        // 10x5 timeline blocks filled in bijective random order (zero skipped blocks).
-        let litCount = Int(round(fillFraction * CGFloat(cols * rows)))
-        for row in 0..<rows {
-            for col in 0..<cols {
-                let cellLinear = row * cols + col
-                let rank = (cellLinear * 23 + 11) % 50
-                let cx = originX + (CGFloat(col) + 0.5) * pitchX
-                let cy = originY + (CGFloat(row) + 0.5) * pitchY
-                let seed = deterministicSeed(col + 5, row + 11)
-                let fill: NSColor
-                if rank < litCount {
-                    let heat = min(1, max(0, 0.18 + 0.62 * seed + 0.20 * CGFloat(col) / CGFloat(cols - 1)))
-                    fill = heatNSColor(heat, core: core, soft: soft, peak: peak)
-                } else {
-                    fill = NSColor(hex: 0x202024).withAlphaComponent(0.56)
-                }
-                drawRoundedRect(
-                    in: ctx,
-                    rect: CGRect(x: cx - halfW, y: cy - halfH, width: halfW * 2, height: halfH * 2),
-                    radius: 0.034,
-                    fill: fill
-                )
-            }
-        }
-
-        if showBadge && isFailed {
-            let badgeCenter = CGPoint(x: originX + gridWidth - 0.04, y: 0.56)
-            let r: CGFloat = 0.24
-            let accent = Theme.onboardingFailureText
-            ctx.setFillColor(Theme.canvas.cgColor)
-            ctx.fillEllipse(in: CGRect(x: badgeCenter.x - r - 0.05, y: badgeCenter.y - r - 0.05, width: (r + 0.05) * 2, height: (r + 0.05) * 2))
-            ctx.setFillColor(accent.cgColor)
-            ctx.fillEllipse(in: CGRect(x: badgeCenter.x - r, y: badgeCenter.y - r, width: r * 2, height: r * 2))
-
-            ctx.setStrokeColor(NSColor.white.cgColor)
-            ctx.setLineWidth(0.062)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            ctx.move(to: CGPoint(x: badgeCenter.x - 0.078, y: badgeCenter.y - 0.078))
-            ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.078, y: badgeCenter.y + 0.078))
-            ctx.move(to: CGPoint(x: badgeCenter.x - 0.078, y: badgeCenter.y + 0.078))
-            ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.078, y: badgeCenter.y - 0.078))
-            ctx.strokePath()
         }
     }
 
