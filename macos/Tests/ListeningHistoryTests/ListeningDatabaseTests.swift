@@ -1013,6 +1013,57 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 3)
     }
 
+    func testSiblingReadersReuseSingleCachedReadOnlyDatabaseOpen() throws {
+        let dir = try makeTempDirectory("cache-sibling-readers")
+        defer {
+            ListeningDatabase.invalidateReadOnlyCache()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+        do {
+            let database = try Database(store: .file(at: url))
+            let connection = try database.connect()
+            try connection.execute("""
+                CREATE TABLE songs_metadata(id INTEGER PRIMARY KEY, schema_version INTEGER, through DATE);
+                INSERT INTO songs_metadata VALUES (1, 1, '2024-02-01');
+                CREATE TABLE songs_catalog(id VARCHAR PRIMARY KEY, position INTEGER, title VARCHAR, artist VARCHAR);
+                INSERT INTO songs_catalog VALUES ('s1', 0, 'Alpha Song', 'Artist A');
+                CREATE TABLE songs_monthly(song_id VARCHAR, position INTEGER, month VARCHAR,
+                    plays BIGINT, skips BIGINT, milliseconds BIGINT);
+                INSERT INTO songs_monthly VALUES ('s1', 0, '2024-02', 3, 0, 30000);
+                """)
+            _ = connection
+            _ = database
+        }
+        ListeningDatabase.invalidateReadOnlyCache()
+        let baselineOpens = ListeningDatabase.readOnlyCacheOpenCount()
+        let query = ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01")
+
+        let summary = try ListeningDatabase.load(at: url, query: query)
+        XCTAssertEqual(summary.durationMilliseconds, 340_000)
+        weak var cached = ListeningDatabase.readOnlyCachedDatabase(at: url)
+        XCTAssertNotNil(cached)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 1)
+
+        let timeline = try XCTUnwrap(CalendarDayTimelineCache.querySync(
+            at: url, isoDay: "2024-01-31", artistKey: "artist a"))
+        XCTAssertEqual(timeline.totalMilliseconds, 60_000)
+        XCTAssertTrue(ListeningDatabase.readOnlyCachedDatabase(at: url) === cached)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 1)
+
+        let archive = try XCTUnwrap(SongsDatabaseReader.read(url))
+        XCTAssertEqual(archive.songs.map(\.id), ["s1"])
+        XCTAssertTrue(ListeningDatabase.readOnlyCachedDatabase(at: url) === cached)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 1)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheEntryCount(), 1)
+
+        ListeningDatabase.invalidateReadOnlyCache()
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheEntryCount(), 0)
+        XCTAssertNil(ListeningDatabase.readOnlyCachedDatabase(at: url))
+        XCTAssertNil(cached)
+    }
+
     func testCalendarQueryValidationMissingAndUnsupportedSchemaErrors() throws {
         let dir = try makeTempDirectory("calendar-errors")
         defer { try? FileManager.default.removeItem(at: dir) }

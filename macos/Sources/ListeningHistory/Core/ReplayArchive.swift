@@ -44,9 +44,7 @@ struct ReplayArchive: Decodable, Equatable, Sendable {
     }
 
     static func read(database: URL) throws -> Self {
-        let config = Database.Configuration()
-        try config.setValue("READ_ONLY", forKey: "access_mode")
-        let db = try Database(store: .file(at: database), configuration: config)
+        let db = try ListeningDatabase.readOnlyDatabase(at: database)
         let connection = try db.connect()
         let metadata = try connection.query("SELECT schema_version, through::VARCHAR FROM replay_metadata")
         guard metadata.rowCount == 1, metadata[0].cast(to: Int32.self)[0] == 1 else { throw invalid }

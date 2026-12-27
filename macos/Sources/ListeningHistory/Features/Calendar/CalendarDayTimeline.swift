@@ -295,9 +295,7 @@ actor CalendarDayTimelineCache {
             return nil
         }
         do {
-            let config = Database.Configuration()
-            try config.setValue("READ_ONLY", forKey: "access_mode")
-            let database = try Database(store: .file(at: url), configuration: config)
+            let database = try ListeningDatabase.readOnlyDatabase(at: url)
             let connection = try database.connect()
 
             let metaRes = try connection.query("SELECT key, value FROM metadata")

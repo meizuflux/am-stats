@@ -36,6 +36,7 @@ extension DashboardWindowController {
 
     func startTopographyLoad() {
         let path = store.sourcePath
+        guard ListeningDatabaseLocation.url(beside: path) == nil else { return }
         Task.detached(priority: .utility) { [weak self] in
             let archive = TopographyArchive.load(beside: path)
             guard !Task.isCancelled else { return }
@@ -84,7 +85,29 @@ extension DashboardWindowController {
         // Day detail stays lazy and loads through CalendarDayInspectorView + DayDetailLoadCache
         // only when a day is selected; no eager days.json decode blocks startup.
         let hasDatabase = ListeningDatabaseLocation.url(beside: sourcePath) != nil
+        prefetchTopArtwork(stats: nil, songsData: nil)
         statisticsPreloadTask = Task { [weak self] in
+            if hasDatabase {
+                guard let self, !Task.isCancelled else { return }
+                // DuckDB snapshots read Home directly from listening.duckdb.
+                // statistics.json and topography.json are disabled WIP stages,
+                // and Songs loads on demand when the user opens it.
+                Task.detached(priority: .utility) { [store = self.store] in
+                    guard !Task.isCancelled else { return }
+                    _ = await MusicDetailIndexCache.shared.load(store: store, beside: sourcePath)
+                }
+                Task.detached(priority: .utility) { [weak self] in
+                    let insights = LibraryInsights.load(beside: sourcePath)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guard let self else { return }
+                        self.homeLibraryInsights = insights
+                        self.hasLoadedHomeLibrary = true
+                        self.homePlaylistsView.update(insights: insights, covers: self.covers, resolved: true)
+                    }
+                }
+                return
+            }
             async let statsTask = StatisticsArchive.loadPrepared(beside: sourcePath)
             async let songsTask = HomeBackgroundPreloadHooks.loadPreparedSongs(beside: sourcePath)
             // Legacy snapshots without DuckDB can feed Top Songs from the plain
@@ -127,7 +150,6 @@ extension DashboardWindowController {
             self.homeStatsArchive = stats
             self.updateHomeMetrics(for: self.store.snapshot, scope: self.currentHomeSongScope(for: self.store.snapshot))
             self.sectionLoader.recordPreloadedSongsData(songsData)
-            self.prefetchTopArtwork(stats: stats, songsData: songsData)
             // Warm the detail index and library playlists in the background.
             Task.detached(priority: .utility) { [store = self.store] in
                 guard !Task.isCancelled else { return }

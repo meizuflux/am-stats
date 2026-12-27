@@ -53,6 +53,20 @@ private func writeMatchedRangeDatabase(to url: URL) throws {
             ('2024-03-29', 8, 'a', 'Artist A', 'late', 'Song Late', 1000)
         """)
 }
+private func writeRecoveryStatisticsAndTopography(in directory: URL) throws {
+    try StatisticsTestSupport.write(to: directory)
+    let hours = (0..<24).map { Int64($0 * 60_000) }
+    let months = Array(repeating: hours, count: 12)
+    let topography = TopographyArchive(
+        schemaVersion: 1, throughDate: "2024-03-15", totalRowsRead: 240, validRows: 240,
+        totalMs: 1_000_000, timezoneNote: "", byHour: hours, byWeekday: Array(repeating: 0, count: 7),
+        byWeekdayHour: Array(repeating: hours, count: 7), byMonthHour: months, byYear: [:],
+        streaks: .init(activeDays: 1, currentStreak: 0, longestStreak: 1, longestStreakStart: nil, longestStreakEnd: nil),
+        environment: [], peaks: .init(peakHour: 0, peakWeekday: 0, peakMonth: 1, peakMonthHour: .init(month: 1, hour: 0, ms: 1)))
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    try encoder.encode(topography).write(to: directory.appendingPathComponent("topography.json"))
+}
 private func writeRecoveryReports(in directory: URL) throws {
     try FileManager.default.copyItem(at: recoveryFixtureURL(), to: directory.appendingPathComponent("dashboard.json"))
     let reports: [(String, [String: Any])] = [
@@ -261,6 +275,53 @@ final class HomeLoadRecoveryTests: XCTestCase {
         await waitForRecovery { coordinator.state != nil }
         XCTAssertEqual(coordinator.state?.current.durationMilliseconds, 250_000)
         XCTAssertEqual(callbacks.count, before + 1)
+    }
+
+    @MainActor func testDatabaseStartupSkipsDisabledStatisticsAndTopographyPreloadsWhileLegacyFallsBack() async throws {
+        _ = NSApplication.shared
+        let databaseDir = try recoveryTempDirectory("home-db-preload")
+        let legacyDir = try recoveryTempDirectory("home-legacy-preload")
+        defer {
+            try? FileManager.default.removeItem(at: databaseDir)
+            try? FileManager.default.removeItem(at: legacyDir)
+        }
+        for dir in [databaseDir, legacyDir] {
+            try FileManager.default.copyItem(at: recoveryFixtureURL(), to: dir.appendingPathComponent("dashboard.json"))
+            try writeRecoveryStatisticsAndTopography(in: dir)
+        }
+        try writeRecoveryDatabase(to: databaseDir.appendingPathComponent("listening.duckdb"), milliseconds: 120_000)
+        let databaseDashboard = databaseDir.appendingPathComponent("dashboard.json")
+        let legacyDashboard = legacyDir.appendingPathComponent("dashboard.json")
+        XCTAssertNotNil(ListeningDatabaseLocation.url(beside: databaseDashboard.path))
+        XCTAssertNil(ListeningDatabaseLocation.url(beside: legacyDashboard.path))
+        XCTAssertNotNil(StatisticsArchive.load(beside: databaseDashboard.path))
+        XCTAssertNotNil(TopographyArchive.load(beside: databaseDashboard.path))
+
+        let suiteName = "HomePreloadGateTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let databaseController = DashboardWindowController(
+            store: DashboardStore.load(path: databaseDashboard.path),
+            sessionStore: SessionStateStore(defaults: defaults)
+        )
+        defer { databaseController.window?.close() }
+        let legacyController = DashboardWindowController(
+            store: DashboardStore.load(path: legacyDashboard.path),
+            sessionStore: SessionStateStore(defaults: defaults)
+        )
+        defer { legacyController.window?.close() }
+
+        let legacyLoaded = await InsightTestSupport.waitUntil {
+            legacyController.homeStatsArchive != nil && legacyController.homeChartsPair.topographyArchive != nil
+        }
+        XCTAssertTrue(legacyLoaded)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(databaseController.homeStatsArchive)
+        XCTAssertNil(databaseController.homeChartsPair.topographyArchive)
+        XCTAssertNil(databaseController.homeSongsArchive)
+        XCTAssertTrue(databaseController.homeSongScopeIndex.isEmpty)
+        XCTAssertNotNil(legacyController.homeStatsArchive)
+        XCTAssertNotNil(legacyController.homeChartsPair.topographyArchive)
     }
 }
 

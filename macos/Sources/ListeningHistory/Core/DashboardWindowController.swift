@@ -104,9 +104,16 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     var didBuildDashboard = false
     var isRestoringSession = false
     var lastWindowFrameSave = Date.distantPast
+    /// Navigation history state for period drills, date/rankings/section stacks.
+    var navigationRouter = DashboardNavigationRouter()
+    private typealias SectionVisit = DashboardNavigationRouter.SectionVisit
+    private typealias DateDestination = DashboardNavigationRouter.DateDestination
     /// Overview's own range and artist filter survive switching into Explore
     /// sections and period contexts (Years). Only an explicit Reset / ⌘0 clears them.
-    var periodNavigation = PeriodNavigationState()
+    var periodNavigation: PeriodNavigationState {
+        get { navigationRouter.periodNavigation }
+        set { navigationRouter.periodNavigation = newValue }
+    }
     let homeHeaderView = HomeHeaderView()
     let homeMetricsRow = HomeMetricsRow(frame: .zero)
     let homeChartsPair = HomeChartsPairView(frame: .zero)
@@ -293,38 +300,40 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         musicDetailCoordinator.onVisibilityChange = { [weak self] _ in self?.updateMusicInspectorLayout() }
         homeRankings.onExpansionChange = { [weak self] in self?.updateHistoryButtons() }
         musicDetailCoordinator.onCommitRoute = { [weak self] in
-            self?.forwardDates.removeAll()
-            self?.nextSections.removeAll()
-            self?.forwardOrder.removeAll()
-            self?.forwardRankings = nil
+            self?.navigationRouter.commitMusicRoute()
         }
         window.onNavigateForward = { [weak self] in
             guard let self else { return false }
-            while let kind = self.forwardOrder.popLast() {
-                switch kind {
-                case .rankings:
-                    if let saved = self.forwardRankings {
-                        self.forwardRankings = nil
-                        self.homeRankings.expand(saved.kind, query: saved.query)
-                        self.updateHistoryButtons()
-                        return true
-                    }
-                case .music:
+            let canAdvanceDate = !self.musicDetailCoordinator.isVisible
+                && (self.currentSection == .overview || self.currentSection == .years)
+            while true {
+                switch self.navigationRouter.resolveForward(
+                    currentVisit: self.visit,
+                    canAdvanceDate: canAdvanceDate
+                ) {
+                case .expandRankings(let kind, let query):
+                    self.homeRankings.expand(kind, query: query)
+                    self.updateHistoryButtons()
+                    return true
+                case .musicDetail:
                     if self.musicDetailCoordinator.handleForward() { return true }
-                case .date:
-                    if self.stepForward() { return true }
-                case .section:
-                    if self.traverseSections(forward: true) { return true }
+                case .restoreDate(let next):
+                    self.applyDateDestination(next)
+                    return true
+                case .restoreSection(let target):
+                    self.restoreSectionVisit(target)
+                    return true
+                case .none:
+                    return self.musicDetailCoordinator.handleForward()
+                        || self.stepForward()
+                        || self.traverseSections(forward: true)
                 }
             }
-            return self.musicDetailCoordinator.handleForward()
-                || self.stepForward()
-                || self.traverseSections(forward: true)
         }
         window.onNavigateBack = { [weak self] in
             guard let self else { return false }
             if self.musicDetailCoordinator.handleBack() {
-                self.forwardOrder.append(.music)
+                self.navigationRouter.recordMusicBack()
                 self.updateHistoryButtons()
                 return true
             }
@@ -894,61 +903,26 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     func updateHistoryButtons() {
         let calendar = currentSection == .overview || currentSection == .years
-        let canReturn = calendar && (selectedDayISO != nil || periodNavigation.drilledFromOverview
-            || periodNavigation.drilledParentPeriod != nil || homeRankings.expanded != nil)
-        navigation.backButton.isEnabled = musicDetailCoordinator.isVisible || canReturn || !priorSections.isEmpty
-        navigation.forwardButton.isEnabled = musicDetailCoordinator.canGoForward || !nextSections.isEmpty
-            || (calendar && (forwardRankings != nil || !forwardDates.isEmpty))
+        navigation.backButton.isEnabled = navigationRouter.canGoBack(
+            isCalendarSection: calendar,
+            hasSelectedDay: selectedDayISO != nil,
+            hasExpandedRankings: homeRankings.expanded != nil,
+            musicDetailVisible: musicDetailCoordinator.isVisible
+        )
+        navigation.forwardButton.isEnabled = navigationRouter.canGoForward(
+            isCalendarSection: calendar,
+            musicDetailCanGoForward: musicDetailCoordinator.canGoForward
+        )
         navigation.backButton.contentTintColor = navigation.backButton.isEnabled
             ? Theme.textPrimary : Theme.textTertiary.withAlphaComponent(0.45)
         navigation.forwardButton.contentTintColor = navigation.forwardButton.isEnabled
             ? Theme.textPrimary : Theme.textTertiary.withAlphaComponent(0.45)
     }
 
-    private enum ForwardStep { case date, music, rankings, section }
-    private var forwardOrder: [ForwardStep] = []
-    private var forwardRankings: (kind: HomeRankings.ListKind, query: String)?
-
-    private struct DateDestination {
-        let navigation: PeriodNavigationState
-        let period: ListeningPeriod?
-        let day: String?
-        let origin: NSPoint
-    }
-
-    private var forwardDates: [DateDestination] = []
-
-    // Save values and route identities only. Section views remain owned by their
-    // normal caches, so history never retains another window or detail index.
-    private struct SectionVisit {
-        let section: HistorySection
-        let date: DateDestination
-        let ahead: [DateDestination]
-        let overviewScroll: NSPoint
-        let yearScroll: NSPoint
-        let range: TimeRange
-        let days: Int?
-        let artist: Int?
-        let homeYear: ListeningPeriod?
-        let showingYear: Bool
-        let songsQuery: String?
-        let songsSort: SongSort?
-        let songsSelectionID: String?
-        let songsScrollY: CGFloat?
-        let artistsQuery: String?
-        let artistsSort: Int?
-        let albumsQuery: String?
-        let albumsSort: Int?
-        let libraryScrollY: CGFloat?
-        let music: MusicDetailCoordinator.Location
-    }
-
-    private var priorSections: [SectionVisit] = []
-    private var nextSections: [SectionVisit] = []
     private var restoringVisit = false
 
     private var visit: SectionVisit {
-        SectionVisit(section: currentSection, date: currentDateDestination, ahead: forwardDates,
+        SectionVisit(section: currentSection, date: currentDateDestination, ahead: navigationRouter.forwardDates,
                      overviewScroll: overviewScrollOrigin, yearScroll: yearScrollOrigin,
                      range: store.selectedRange, days: store.customDayCount, artist: store.selectedArtistIndex,
                      homeYear: homeYear, showingYear: showingHomeYear,
@@ -976,20 +950,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     func recordSectionDeparture() {
         guard !restoringVisit, !isRestoringSession else { return }
-        discardForwardDates()
-        priorSections.append(visit)
-        if priorSections.count > 64 { priorSections.removeFirst() }
+        navigationRouter.recordSectionDeparture(visit)
+        musicDetailCoordinator.discardForwardRoutes()
     }
 
     @discardableResult
     func traverseSections(forward: Bool) -> Bool {
-        guard let target = forward ? nextSections.popLast() : priorSections.popLast() else { return false }
-        if forward {
-            priorSections.append(visit)
-        } else {
-            nextSections.append(visit)
-            forwardOrder.append(.section)
-        }
+        let current = visit
+        let target = forward
+            ? navigationRouter.consumeSectionForward(currentVisit: current)
+            : navigationRouter.consumeSectionBack(currentVisit: current)
+        guard let target else { return false }
+        restoreSectionVisit(target)
+        return true
+    }
+
+    private func restoreSectionVisit(_ target: SectionVisit) {
         restoringVisit = true
         defer { restoringVisit = false; updateHistoryButtons() }
         homeYear = target.homeYear
@@ -998,7 +974,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         yearScrollOrigin = target.yearScroll
         navigation.select(target.section, preferredYear: target.date.period?.startYear)
         periodNavigation = target.date.navigation
-        forwardDates = target.ahead
+        navigationRouter.forwardDates = target.ahead
         if target.section == .overview || target.section == .years {
             if let period = target.date.period { store.selectPeriod(period) }
             else if let days = target.days, target.range == .custom { _ = store.setCustomRange(days: days) }
@@ -1038,16 +1014,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         }
         musicDetailCoordinator.restore(target.music)
         saveSessionState()
-        return true
     }
 
     func discardForwardDates() {
-        if !restoringVisit {
-            nextSections.removeAll()
-            forwardOrder.removeAll()
-            forwardRankings = nil
-        }
-        forwardDates.removeAll()
+        navigationRouter.discardForward(preservingSections: restoringVisit)
         musicDetailCoordinator.discardForwardRoutes()
     }
 
@@ -1056,16 +1026,19 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
                         day: selectedDayISO, origin: scrollView.contentView.bounds.origin)
     }
 
-    @discardableResult
-    func stepForward() -> Bool {
-        guard !musicDetailCoordinator.isVisible, currentSection == .overview || currentSection == .years,
-              let next = forwardDates.popLast() else { return false }
-        periodNavigation = next.navigation
+    private func applyDateDestination(_ next: DateDestination) {
         if let period = next.period { store.selectPeriod(period) }
         selectedDayISO = next.day
         render(store.snapshot)
         restoreScroll(next.origin)
         saveSessionState()
+    }
+
+    @discardableResult
+    func stepForward() -> Bool {
+        guard !musicDetailCoordinator.isVisible, currentSection == .overview || currentSection == .years,
+              let next = navigationRouter.consumeForwardDate() else { return false }
+        applyDateDestination(next)
         return true
     }
 
@@ -1126,30 +1099,46 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
     /// this ordered back stack.
     @discardableResult
     func stepBack() -> Bool {
-        if let expandedKind = homeRankings.expanded {
-            let query = homeRankings.expandedQuery
-            if homeRankings.collapseIfNeeded() {
-                forwardRankings = (expandedKind, query)
-                forwardOrder.append(.rankings)
-                updateHistoryButtons()
-                return true
-            }
+        let expandedRankings: (kind: HomeRankings.ListKind, query: String)?
+        if let kind = homeRankings.expanded, !homeRankings.isHidden {
+            expandedRankings = (kind, homeRankings.expandedQuery)
+        } else {
+            expandedRankings = nil
         }
-        if selectedDayISO != nil {
-            forwardDates.append(currentDateDestination)
-            forwardOrder.append(.date)
+        switch navigationRouter.resolveBack(
+            expandedRankings: expandedRankings,
+            selectedDayISO: selectedDayISO,
+            currentDate: currentDateDestination
+        ) {
+        case .collapseRankings:
+            _ = homeRankings.collapseIfNeeded()
+            updateHistoryButtons()
+            return true
+        case .clearDay:
             return clearSelectedDay()
+        case .restorePeriod(let destination):
+            applyDrilledPeriodDestination(destination)
+            return true
+        case .restoreSection(let target):
+            restoreSectionVisit(target)
+            return true
+        case .none:
+            return false
         }
-        return stepBackFromDrilledPeriod()
     }
 
     /// Returns true when an active drilled period was left.
     @discardableResult
     func stepBackFromDrilledPeriod() -> Bool {
         let previous = currentDateDestination
-        guard let destination = periodNavigation.stepBack() else { return false }
-        forwardDates.append(previous)
-        forwardOrder.append(.date)
+        guard let destination = navigationRouter.resolveDrilledPeriodBack(currentDate: previous) else {
+            return false
+        }
+        applyDrilledPeriodDestination(destination)
+        return true
+    }
+
+    private func applyDrilledPeriodDestination(_ destination: PeriodNavigationState.BackDestination) {
         switch destination {
         case .parent(let parent):
             store.selectPeriod(parent)
@@ -1159,7 +1148,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
         render(store.snapshot)
         restoreScroll(destination == .overview ? overviewScrollOrigin : yearScrollOrigin)
         saveSessionState()
-        return true
     }
 
     func updateCalendarJournal(for s: DashboardSnapshot) {

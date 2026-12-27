@@ -5,9 +5,7 @@ enum SongsDatabaseReader {
     /// A missing capability permits legacy JSON. A present but invalid report
     /// must not be replaced by stale sibling data.
     static func read(_ database: URL) throws -> SongsArchive? {
-        let config = Database.Configuration()
-        try config.setValue("READ_ONLY", forKey: "access_mode")
-        let db = try Database(store: .file(at: database), configuration: config)
+        let db = try ListeningDatabase.readOnlyDatabase(at: database)
         let connection = try db.connect()
         let tables = try connection.query("""
             SELECT table_name FROM information_schema.tables

@@ -8,9 +8,7 @@ struct LibraryDatabaseReader {
     private static let invalid = ListeningDatabaseError.invalidDatabase
 
     static func read(_ url: URL) throws -> LibraryInsights? {
-        let config = Database.Configuration()
-        try config.setValue("READ_ONLY", forKey: "access_mode")
-        let db = try Database(store: .file(at: url), configuration: config)
+        let db = try ListeningDatabase.readOnlyDatabase(at: url)
         let reader = LibraryDatabaseReader(connection: try db.connect())
         return try reader.load()
     }

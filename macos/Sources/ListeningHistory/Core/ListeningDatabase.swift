@@ -273,17 +273,92 @@ struct ReadOnlyDatabaseHandle: Sendable {
 final class ReadOnlyDatabaseHandleCache: @unchecked Sendable {
     static let shared = ReadOnlyDatabaseHandleCache()
 
+    private struct ValidatedMetadata {
+        let metadata: [String: String]
+        let coverage: ListeningDatabaseCoverage
+    }
+
+    private struct Entry {
+        let identity: ListeningDatabaseFileIdentity
+        let database: Database
+        var validated: ValidatedMetadata?
+    }
+
     private let lock = NSLock()
-    private var current: ReadOnlyDatabaseHandle?
+    private var current: Entry?
     private var opens = 0
+
+    /// Reuses the cached read-only database for sibling readers that validate
+    /// their own schema capability, without requiring core listening metadata.
+    func acquireDatabase(for url: URL) throws -> Database {
+        let identity = try ListeningDatabase.fileIdentity(at: url)
+
+        lock.lock()
+        if let cached = current, cached.identity == identity {
+            let database = cached.database
+            lock.unlock()
+            return database
+        }
+        let stale = current
+        current = nil
+        lock.unlock()
+        _ = stale
+
+        let opened = try ListeningDatabase.openReadOnlyDatabase(at: url)
+
+        lock.lock()
+        opens += 1
+        if let cached = current, cached.identity == identity {
+            let database = cached.database
+            lock.unlock()
+            return database
+        }
+        current = Entry(identity: identity, database: opened, validated: nil)
+        lock.unlock()
+        return opened
+    }
 
     func acquire(for url: URL) throws -> ReadOnlyDatabaseHandle {
         let identity = try ListeningDatabase.fileIdentity(at: url)
 
         lock.lock()
-        if let current, current.identity == identity {
+        if let cached = current, cached.identity == identity {
+            if let validated = cached.validated {
+                let handle = ReadOnlyDatabaseHandle(
+                    identity: cached.identity,
+                    database: cached.database,
+                    metadata: validated.metadata,
+                    coverage: validated.coverage)
+                lock.unlock()
+                return handle
+            }
+            let database = cached.database
             lock.unlock()
-            return current
+            do {
+                let validated = try ListeningDatabase.validateReadOnlyDatabase(database)
+                let wrapped = ValidatedMetadata(
+                    metadata: validated.metadata, coverage: validated.coverage)
+                lock.lock()
+                if let latest = current, latest.identity == identity {
+                    current?.validated = wrapped
+                    let handle = ReadOnlyDatabaseHandle(
+                        identity: latest.identity,
+                        database: latest.database,
+                        metadata: validated.metadata,
+                        coverage: validated.coverage)
+                    lock.unlock()
+                    return handle
+                }
+                lock.unlock()
+                return try acquire(for: url)
+            } catch {
+                lock.lock()
+                if current?.identity == identity {
+                    current = nil
+                }
+                lock.unlock()
+                throw error
+            }
         }
         let stale = current
         current = nil
@@ -294,11 +369,30 @@ final class ReadOnlyDatabaseHandleCache: @unchecked Sendable {
 
         lock.lock()
         opens += 1
-        if let current, current.identity == identity {
+        if let cached = current, cached.identity == identity {
+            if let validated = cached.validated {
+                let handle = ReadOnlyDatabaseHandle(
+                    identity: cached.identity,
+                    database: cached.database,
+                    metadata: validated.metadata,
+                    coverage: validated.coverage)
+                lock.unlock()
+                return handle
+            }
+            current?.validated = ValidatedMetadata(
+                metadata: opened.metadata, coverage: opened.coverage)
+            let handle = ReadOnlyDatabaseHandle(
+                identity: cached.identity,
+                database: cached.database,
+                metadata: opened.metadata,
+                coverage: opened.coverage)
             lock.unlock()
-            return current
+            return handle
         }
-        current = opened
+        current = Entry(
+            identity: identity,
+            database: opened.database,
+            validated: ValidatedMetadata(metadata: opened.metadata, coverage: opened.coverage))
         lock.unlock()
         return opened
     }
@@ -492,6 +586,12 @@ enum ListeningDatabase {
         }
     }
 
+    /// Shared read-only database for sibling readers that validate their own
+    /// schema capability. Backed by the same single-entry handle cache.
+    static func readOnlyDatabase(at url: URL) throws -> Database {
+        try ReadOnlyDatabaseHandleCache.shared.acquireDatabase(for: url)
+    }
+
     /// Reuses the cached read-only handle for the current snapshot file and
     /// opens a fresh connection scoped to `body`. The connection and its
     /// session are released when `body` returns or throws.
@@ -532,14 +632,22 @@ enum ListeningDatabase {
         )
     }
 
-    fileprivate static func openReadOnlyHandle(
-        at url: URL,
-        identity: ListeningDatabaseFileIdentity
-    ) throws -> ReadOnlyDatabaseHandle {
+    fileprivate static func openReadOnlyDatabase(at url: URL) throws -> Database {
         do {
             let configuration = Database.Configuration()
             try configuration.setValue("READ_ONLY", forKey: "access_mode")
-            let database = try Database(store: .file(at: url), configuration: configuration)
+            return try Database(store: .file(at: url), configuration: configuration)
+        } catch let error as ListeningDatabaseError {
+            throw error
+        } catch {
+            throw ListeningDatabaseError.invalidDatabase
+        }
+    }
+
+    fileprivate static func validateReadOnlyDatabase(
+        _ database: Database
+    ) throws -> (metadata: [String: String], coverage: ListeningDatabaseCoverage) {
+        do {
             let connection = try database.connect()
             let metadata = try readMetadata(connection)
             guard let rawVersion = metadata["schema_version"],
@@ -555,16 +663,25 @@ enum ListeningDatabase {
                 dailyTracksAvailable: metadata["daily_tracks_available"] == "1",
                 dailyTracksStartDate: validatedDate(metadata["daily_tracks_start_date"]),
                 dailyTracksThroughDate: validatedDate(metadata["daily_tracks_through_date"]))
-            return ReadOnlyDatabaseHandle(
-                identity: identity,
-                database: database,
-                metadata: metadata,
-                coverage: coverage)
+            return (metadata, coverage)
         } catch let error as ListeningDatabaseError {
             throw error
         } catch {
             throw ListeningDatabaseError.invalidDatabase
         }
+    }
+
+    fileprivate static func openReadOnlyHandle(
+        at url: URL,
+        identity: ListeningDatabaseFileIdentity
+    ) throws -> ReadOnlyDatabaseHandle {
+        let database = try openReadOnlyDatabase(at: url)
+        let (metadata, coverage) = try validateReadOnlyDatabase(database)
+        return ReadOnlyDatabaseHandle(
+            identity: identity,
+            database: database,
+            metadata: metadata,
+            coverage: coverage)
     }
 
     /// Clears the cached read-only handle, closing it once no active session

@@ -16,9 +16,7 @@ enum EraPeriodReader {
     }
 
     static func read(_ url: URL) throws -> Report? {
-        let config = Database.Configuration()
-        try config.setValue("READ_ONLY", forKey: "access_mode")
-        let database = try Database(store: .file(at: url), configuration: config)
+        let database = try ListeningDatabase.readOnlyDatabase(at: url)
         let connection = try database.connect()
         let tables = try connection.query("""
             SELECT table_name FROM information_schema.tables
