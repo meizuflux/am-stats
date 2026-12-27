@@ -349,15 +349,6 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(ArtworkPrivacyCopy.disclosure.lowercased().contains("turn off anytime in settings"))
     }
 
-    @MainActor
-    private func firstAmbiguousSubview(in view: NSView) -> NSView? {
-        for subview in view.subviews {
-            if subview.hasAmbiguousLayout { return subview }
-            if let nested = firstAmbiguousSubview(in: subview) { return nested }
-        }
-        return nil
-    }
-
     // MARK: - Artwork cache settings & inspector
 
     @MainActor

@@ -231,7 +231,7 @@ final class SnapshotDataControlsTests: XCTestCase {
     }
 
     func testMoveAllToTrashVerifiesAllAndRemovesInactiveBeforeActive() throws {
-        let first = try publish()
+        _ = try publish()
         let second = try publish()
         let active = try publish()
         let items = try controls.list()

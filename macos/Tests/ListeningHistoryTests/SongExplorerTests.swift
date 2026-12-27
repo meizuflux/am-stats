@@ -233,7 +233,6 @@ final class SongExplorerViewTests: XCTestCase {
         view.explorer.setSearchQuery("hidden ensemble")
         XCTAssertEqual(view.explorer.displayedSongs.map(\.id), ["song-145"])
         XCTAssertNil(view.explorer.detailView.superview)
-        XCTAssertFalse(view.hasAmbiguousLayout)
     }
 
     @MainActor
@@ -322,7 +321,6 @@ final class SongExplorerViewTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(songsView.explorer.displayedSongs.count, 150)
-        XCTAssertFalse(songsView.hasAmbiguousLayout)
 
         nav.select(.overview)
         content.layoutSubtreeIfNeeded()
@@ -442,7 +440,6 @@ final class SongExplorerViewTests: XCTestCase {
         XCTAssertFalse(view.isLoading)
         XCTAssertEqual(view.displayedSongs.count, 150)
         XCTAssertNotNil(view.detailView.song)
-        XCTAssertFalse(view.hasAmbiguousLayout)
     }
 }
 

@@ -197,8 +197,6 @@ final class DayDetailTests: XCTestCase {
         XCTAssertNil(inspector.selectedDayISO)
     }
 
-    // MARK: - Legacy fallback when days.json is absent
-
     // MARK: - Out-of-range dates never select
 
     @MainActor

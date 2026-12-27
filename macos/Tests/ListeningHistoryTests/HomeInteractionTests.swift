@@ -19,16 +19,6 @@ final class HomeInteractionTests: XCTestCase {
         return window
     }
 
-    private func separation(_ a: CGRect, _ b: CGRect) -> CGFloat {
-        max(max(b.minX - a.maxX, a.minX - b.maxX), max(b.minY - a.maxY, a.minY - b.maxY))
-    }
-
-    private func event(_ type: NSEvent.EventType, _ point: NSPoint, _ view: NSView, _ window: NSWindow) throws -> NSEvent {
-        let constructible: NSEvent.EventType = type == .mouseEntered || type == .mouseExited ? .mouseMoved : type
-        return try XCTUnwrap(NSEvent.mouseEvent(with: constructible, location: view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-    }
-
     func testBucketPlaysOnlySumWhenEveryDayIsCovered() {
         let snapshot = DashboardStore.load(path: InsightTestSupport.dashboardFixtureURL.path).snapshot
         let count = snapshot.dayCount

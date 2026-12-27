@@ -135,14 +135,6 @@ final class YearPeriodNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func descendants<T: NSView>(of view: NSView, as type: T.Type) -> [T] {
-        var result: [T] = []
-        if let match = view as? T { result.append(match) }
-        for sub in view.subviews { result.append(contentsOf: descendants(of: sub, as: type)) }
-        return result
-    }
-
-    @MainActor
     private func escapeEvent(window: NSWindow) -> NSEvent {
         NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
