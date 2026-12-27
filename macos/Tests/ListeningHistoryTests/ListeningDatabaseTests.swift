@@ -952,6 +952,106 @@ final class ListeningDatabaseTests: XCTestCase {
         XCTAssertTrue(detail.topArtists.allSatisfy { $0.milliseconds != nil })
     }
 
+    func testReadOnlyCacheReusesHandleAndInvalidatesOnAtomicReplacement() throws {
+        let dir = try makeTempDirectory("cache-replacement")
+        defer {
+            ListeningDatabase.invalidateReadOnlyCache()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let url = dir.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: url)
+        ListeningDatabase.invalidateReadOnlyCache()
+        let baselineOpens = ListeningDatabase.readOnlyCacheOpenCount()
+        let query = ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01")
+
+        let first = try ListeningDatabase.load(at: url, query: query)
+        let second = try ListeningDatabase.load(at: url, query: query)
+        XCTAssertEqual(first.durationMilliseconds, 340_000)
+        XCTAssertEqual(second.durationMilliseconds, 340_000)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 1)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheEntryCount(), 1)
+
+        // Calendar queries share the same validated read-only handle.
+        let detail = try ListeningDatabase.dayDetail(at: url, iso: "2024-01-31")
+        XCTAssertEqual(detail.totalMilliseconds, 70_000)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 1)
+
+        weak let oldDatabase = ListeningDatabase.readOnlyCachedDatabase(at: url)
+        XCTAssertNotNil(oldDatabase)
+
+        let replacement = dir.appendingPathComponent("replacement.duckdb")
+        try writeDatabase(to: replacement)
+        do {
+            let database = try Database(store: .file(at: replacement))
+            let connection = try database.connect()
+            try connection.execute("""
+                UPDATE metadata SET value = '2024-02-02' WHERE key = 'activity_end_date';
+                INSERT INTO activity_duration VALUES
+                    ('2024-02-02', 4, 'sample z', 'Sample Z', 'omega', 'Omega', 5000);
+                """)
+            _ = connection
+            _ = database
+        }
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: replacement)
+
+        let updated = try ListeningDatabase.load(
+            at: url,
+            query: ListeningQuery(startDate: "2024-02-02", endDate: "2024-02-02")
+        )
+        XCTAssertEqual(updated.activityCoverage, .full)
+        XCTAssertEqual(updated.durationMilliseconds, 5_000)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 2)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheEntryCount(), 1)
+        XCTAssertNil(oldDatabase)
+        XCTAssertNotNil(ListeningDatabase.readOnlyCachedDatabase(at: url))
+    }
+
+    func testReadOnlyCacheClosesPreviousSnapshotOnSwitchAndInvalidation() throws {
+        let root = try makeTempDirectory("cache-switch")
+        defer {
+            ListeningDatabase.invalidateReadOnlyCache()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let dirA = root.appendingPathComponent("snapshots/A", isDirectory: true)
+        let dirB = root.appendingPathComponent("snapshots/B", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let urlA = dirA.appendingPathComponent("listening.duckdb")
+        let urlB = dirB.appendingPathComponent("listening.duckdb")
+        try writeDatabase(to: urlA)
+        try writeDatabase(to: urlB)
+        ListeningDatabase.invalidateReadOnlyCache()
+        let baselineOpens = ListeningDatabase.readOnlyCacheOpenCount()
+        let query = ListeningQuery(startDate: "2024-01-31", endDate: "2024-02-01")
+
+        _ = try ListeningDatabase.load(at: urlA, query: query)
+        weak let handleA = ListeningDatabase.readOnlyCachedDatabase(at: urlA)
+        XCTAssertNotNil(handleA)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheEntryCount(), 1)
+
+        _ = try ListeningDatabase.dayRangeSummaries(
+            at: urlA,
+            startISO: "2024-01-31",
+            endISO: "2024-02-01"
+        )
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 1)
+
+        _ = try ListeningDatabase.load(at: urlB, query: query)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 2)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheEntryCount(), 1)
+        XCTAssertNil(handleA)
+        weak let handleB = ListeningDatabase.readOnlyCachedDatabase(at: urlB)
+        XCTAssertNotNil(handleB)
+
+        ListeningDatabase.invalidateReadOnlyCache()
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheEntryCount(), 0)
+        XCTAssertNil(handleB)
+
+        let reopened = try ListeningDatabase.load(at: urlA, query: query)
+        XCTAssertEqual(reopened.durationMilliseconds, 340_000)
+        XCTAssertEqual(ListeningDatabase.readOnlyCacheOpenCount(), baselineOpens + 3)
+    }
+
     func testCalendarQueryValidationMissingAndUnsupportedSchemaErrors() throws {
         let dir = try makeTempDirectory("calendar-errors")
         defer { try? FileManager.default.removeItem(at: dir) }
