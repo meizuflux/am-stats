@@ -21,7 +21,13 @@ extension DashboardWindowController {
             topDateTitle = s.dateSpanLabel
         }
         unifiedTopBar?.setSectionTitle(currentSection.title, animated: false)
-        homeHeaderView.updateDate(title: topDateTitle, activeTag: activePeriodForTitle?.startYear ?? s.range.rawValue)
+        let activeDateTag: Int
+        if let period = store.period {
+            activeDateTag = period.kind == .year ? period.startYear : Int.min
+        } else {
+            activeDateTag = s.range.rawValue
+        }
+        homeHeaderView.updateDate(title: topDateTitle, activeTag: activeDateTag)
 
         updateResetControlState()
 

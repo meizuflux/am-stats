@@ -76,14 +76,20 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         leftCluster.setAccessibilityRole(.group)
         leftCluster.setAccessibilityLabel("Window navigation")
 
-        stylePill(collapsePill)
-        collapsePill.addSubview(collapseButton)
+        let collapseContent = NSView()
+        collapseContent.translatesAutoresizingMaskIntoConstraints = false
+        collapseContent.addSubview(collapseButton)
+        let collapseGlass = stylePill(collapsePill)
+        collapseGlass.setContentView(collapseContent)
 
-        stylePill(navPill)
+        let navContent = NSView()
+        navContent.translatesAutoresizingMaskIntoConstraints = false
         navDivider.translatesAutoresizingMaskIntoConstraints = false
-        navPill.addSubview(backButton)
-        navPill.addSubview(navDivider)
-        navPill.addSubview(forwardButton)
+        navContent.addSubview(backButton)
+        navContent.addSubview(navDivider)
+        navContent.addSubview(forwardButton)
+        let navGlass = stylePill(navPill)
+        navGlass.setContentView(navContent)
 
         leftCluster.addSubview(collapsePill)
         leftCluster.addSubview(navPill)
@@ -96,29 +102,29 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
             collapsePill.widthAnchor.constraint(equalToConstant: 30),
             collapsePill.heightAnchor.constraint(equalToConstant: 28),
 
-            collapseButton.leadingAnchor.constraint(equalTo: collapsePill.leadingAnchor),
-            collapseButton.trailingAnchor.constraint(equalTo: collapsePill.trailingAnchor),
-            collapseButton.topAnchor.constraint(equalTo: collapsePill.topAnchor),
-            collapseButton.bottomAnchor.constraint(equalTo: collapsePill.bottomAnchor),
+            collapseButton.leadingAnchor.constraint(equalTo: collapseContent.leadingAnchor),
+            collapseButton.trailingAnchor.constraint(equalTo: collapseContent.trailingAnchor),
+            collapseButton.topAnchor.constraint(equalTo: collapseContent.topAnchor),
+            collapseButton.bottomAnchor.constraint(equalTo: collapseContent.bottomAnchor),
 
             navPill.leadingAnchor.constraint(equalTo: collapsePill.trailingAnchor, constant: 8),
             navPill.trailingAnchor.constraint(equalTo: leftCluster.trailingAnchor, constant: -2),
             navPill.centerYAnchor.constraint(equalTo: leftCluster.centerYAnchor),
             navPill.heightAnchor.constraint(equalToConstant: 28),
 
-            backButton.leadingAnchor.constraint(equalTo: navPill.leadingAnchor),
-            backButton.topAnchor.constraint(equalTo: navPill.topAnchor),
-            backButton.bottomAnchor.constraint(equalTo: navPill.bottomAnchor),
+            backButton.leadingAnchor.constraint(equalTo: navContent.leadingAnchor),
+            backButton.topAnchor.constraint(equalTo: navContent.topAnchor),
+            backButton.bottomAnchor.constraint(equalTo: navContent.bottomAnchor),
             backButton.widthAnchor.constraint(equalToConstant: 28),
 
             navDivider.leadingAnchor.constraint(equalTo: backButton.trailingAnchor),
-            navDivider.topAnchor.constraint(equalTo: navPill.topAnchor, constant: 5),
-            navDivider.bottomAnchor.constraint(equalTo: navPill.bottomAnchor, constant: -5),
+            navDivider.topAnchor.constraint(equalTo: navContent.topAnchor, constant: 5),
+            navDivider.bottomAnchor.constraint(equalTo: navContent.bottomAnchor, constant: -5),
 
             forwardButton.leadingAnchor.constraint(equalTo: navDivider.trailingAnchor),
-            forwardButton.trailingAnchor.constraint(equalTo: navPill.trailingAnchor),
-            forwardButton.topAnchor.constraint(equalTo: navPill.topAnchor),
-            forwardButton.bottomAnchor.constraint(equalTo: navPill.bottomAnchor),
+            forwardButton.trailingAnchor.constraint(equalTo: navContent.trailingAnchor),
+            forwardButton.topAnchor.constraint(equalTo: navContent.topAnchor),
+            forwardButton.bottomAnchor.constraint(equalTo: navContent.bottomAnchor),
             forwardButton.widthAnchor.constraint(equalToConstant: 28)
         ])
     }
@@ -153,7 +159,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         rightCluster.setAccessibilityRole(.group)
         rightCluster.setAccessibilityLabel("Search")
 
-        stylePill(searchPill)
+        let searchGlass = stylePill(searchPill)
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
         searchIcon.symbolConfiguration = .init(pointSize: 12, weight: .medium)
         searchIcon.contentTintColor = Theme.textTertiary
@@ -178,8 +184,11 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
         searchField.toolTip = "Search songs (Return to open)"
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchPill.addSubview(searchIcon)
-        searchPill.addSubview(searchField)
+        let searchContent = NSView()
+        searchContent.translatesAutoresizingMaskIntoConstraints = false
+        searchContent.addSubview(searchIcon)
+        searchContent.addSubview(searchField)
+        searchGlass.setContentView(searchContent)
 
         rightCluster.addSubview(searchPill)
 
@@ -196,18 +205,19 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
             searchPill.heightAnchor.constraint(equalToConstant: 28),
             searchPill.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
 
-            searchIcon.leadingAnchor.constraint(equalTo: searchPill.leadingAnchor, constant: 9),
-            searchIcon.centerYAnchor.constraint(equalTo: searchPill.centerYAnchor),
+            searchIcon.leadingAnchor.constraint(equalTo: searchContent.leadingAnchor, constant: 9),
+            searchIcon.centerYAnchor.constraint(equalTo: searchContent.centerYAnchor),
             searchIcon.widthAnchor.constraint(equalToConstant: 14),
             searchIcon.heightAnchor.constraint(equalToConstant: 14),
 
             searchField.leadingAnchor.constraint(equalTo: searchIcon.trailingAnchor, constant: 6),
-            searchField.trailingAnchor.constraint(equalTo: searchPill.trailingAnchor, constant: -9),
-            searchField.centerYAnchor.constraint(equalTo: searchPill.centerYAnchor)
+            searchField.trailingAnchor.constraint(equalTo: searchContent.trailingAnchor, constant: -9),
+            searchField.centerYAnchor.constraint(equalTo: searchContent.centerYAnchor)
         ])
     }
 
-    private func stylePill(_ pill: NSView) {
+    @discardableResult
+    private func stylePill(_ pill: NSView) -> LiquidGlassSurfaceView {
         pill.translatesAutoresizingMaskIntoConstraints = false
         pill.wantsLayer = true
         let glass = LiquidGlassSurfaceView(configuration: .init(
@@ -229,6 +239,7 @@ final class UnifiedTopBarView: NSObject, NSToolbarDelegate {
             glass.bottomAnchor.constraint(equalTo: pill.bottomAnchor)
         ])
         pillBackings.append(glass)
+        return glass
     }
 
     func refreshAppearance() {

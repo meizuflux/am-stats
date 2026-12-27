@@ -104,6 +104,9 @@ final class LiquidGlassSurfaceView: NSView {
     private(set) var effectiveSurfaceKind: LiquidGlassSurfaceKind = .solidFallback
     private var effectiveIncreaseContrast: Bool = false
     private(set) var installedGlassView: NSView?
+    private weak var installedGlassEffectView: NSGlassEffectView?
+    private var managedContentView: NSView?
+    private var managedContentConstraints: [NSLayoutConstraint] = []
 
     init(configuration: Configuration) {
         self.configuration = configuration
@@ -128,14 +131,59 @@ final class LiquidGlassSurfaceView: NSView {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
-    /// Backdrops never intercept mouse events; controls and rows above them handle input.
-    /// Subviews added on top of the glass chrome (for example the utility range/reset
-    /// cluster) must still receive hit tests, so only the surface itself and its
-    /// installed glass chrome are suppressed.
+    /// Backdrops never intercept mouse events; controls inside `setContentView(_:)`
+    /// or added as siblings above the glass chrome still receive hit tests.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point), hit !== self else { return nil }
+        if let content = managedContentView, hit === content || hit.isDescendant(of: content) {
+            return hit
+        }
         if let host = installedGlassView, hit === host || hit.isDescendant(of: host) { return nil }
         return hit
+    }
+
+    /// Hosts foreground controls inside `NSGlassEffectView.contentView` when glass is active
+    /// (guaranteeing z-order per `NSGlassEffectView.h`) or pinned directly inside this view
+    /// in solid fallback mode.
+    func setContentView(_ view: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        if let old = managedContentView, old !== view {
+            NSLayoutConstraint.deactivate(managedContentConstraints)
+            managedContentConstraints = []
+            if installedGlassEffectView?.contentView === old {
+                installedGlassEffectView?.contentView = nil
+            }
+            old.removeFromSuperview()
+        }
+        managedContentView = view
+        attachManagedContentView()
+    }
+
+    private func attachManagedContentView() {
+        guard let content = managedContentView else { return }
+        NSLayoutConstraint.deactivate(managedContentConstraints)
+        managedContentConstraints = []
+        if effectiveSurfaceKind == .glass, let glass = installedGlassEffectView {
+            if content.superview !== nil && glass.contentView !== content {
+                content.removeFromSuperview()
+            }
+            glass.contentView = content
+        } else {
+            if installedGlassEffectView?.contentView === content {
+                installedGlassEffectView?.contentView = nil
+            }
+            if content.superview !== self {
+                content.removeFromSuperview()
+                addSubview(content)
+            }
+            managedContentConstraints = [
+                content.leadingAnchor.constraint(equalTo: leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: trailingAnchor),
+                content.topAnchor.constraint(equalTo: topAnchor),
+                content.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ]
+            NSLayoutConstraint.activate(managedContentConstraints)
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -170,6 +218,12 @@ final class LiquidGlassSurfaceView: NSView {
     }
 
     private func applySurface(kind: LiquidGlassSurfaceKind, increaseContrast: Bool) {
+        NSLayoutConstraint.deactivate(managedContentConstraints)
+        managedContentConstraints = []
+        if let content = managedContentView, installedGlassEffectView?.contentView === content {
+            installedGlassEffectView?.contentView = nil
+        }
+        installedGlassEffectView = nil
         installedGlassView?.removeFromSuperview()
         installedGlassView = nil
         layer?.backgroundColor = NSColor.clear.cgColor
@@ -222,6 +276,7 @@ final class LiquidGlassSurfaceView: NSView {
                 host.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
             installedGlassView = host
+            installedGlassEffectView = glass
             effectiveSurfaceKind = .glass
 
         case .solidFallback:
@@ -234,6 +289,7 @@ final class LiquidGlassSurfaceView: NSView {
             }
             effectiveSurfaceKind = .solidFallback
         }
+        attachManagedContentView()
     }
 
     private func resolvedFallbackBorder(increaseContrast: Bool) -> (NSColor, CGFloat)? {

@@ -470,7 +470,10 @@ final class HomeHeaderView: NSView {
             symbol.isTemplate = true
             dateButton.item(at: 0)?.image = symbol
         }
-        datePill.addSubview(dateButton)
+        let dateContent = NSView()
+        dateContent.translatesAutoresizingMaskIntoConstraints = false
+        dateContent.addSubview(dateButton)
+        datePill.setContentView(dateContent)
 
         let left = NSStackView(views: [titleLabel, spanLabel])
         left.orientation = .horizontal
@@ -496,9 +499,9 @@ final class HomeHeaderView: NSView {
             right.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             datePill.heightAnchor.constraint(equalToConstant: 28),
-            dateButton.leadingAnchor.constraint(equalTo: datePill.leadingAnchor, constant: 8),
-            dateButton.trailingAnchor.constraint(equalTo: datePill.trailingAnchor, constant: -5),
-            dateButton.centerYAnchor.constraint(equalTo: datePill.centerYAnchor)
+            dateButton.leadingAnchor.constraint(equalTo: dateContent.leadingAnchor, constant: 8),
+            dateButton.trailingAnchor.constraint(equalTo: dateContent.trailingAnchor, constant: -5),
+            dateButton.centerYAnchor.constraint(equalTo: dateContent.centerYAnchor)
         ])
     }
 
