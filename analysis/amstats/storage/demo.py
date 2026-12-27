@@ -75,6 +75,10 @@ PLAY_HEADER = [
     "Device App Version",
     "Source Type",
     "Container Type",
+    "Container ID",
+    "Container iTunes Playlist ID",
+    "Container Description",
+    "Container Name",
     "Offline",
     "Auto Play",
     "Shuffle Play",
@@ -615,7 +619,7 @@ def _build_playlists(
         if kind != "folder" and chosen:
             for track in chosen:
                 track["in_playlist"] = True
-            playlist_tracks[container_id] = list(chosen)
+            playlist_tracks[container_id] = {"title": title, "tracks": list(chosen)}
         playlists.append(
             {
                 "Container Type": type_name,
@@ -690,7 +694,7 @@ def _in_gap(day: date) -> bool:
 def _generate_plays(
     rng: random.Random,
     catalog: dict[str, Any],
-    playlist_tracks: dict[int, list[dict[str, Any]]],
+    playlist_tracks: dict[int, dict[str, Any]],
     *,
     scale: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -709,10 +713,18 @@ def _generate_plays(
         by_genre[track["genre"]].append(track)
 
     unknown_pool = list(unusual) + list(phantoms)
-    playlist_pool = [tracks for tracks in playlist_tracks.values() if len(tracks) >= 3]
+    playlist_pool = [
+        (pid, entry["title"], entry["tracks"])
+        for pid, entry in playlist_tracks.items()
+        if len(entry["tracks"]) >= 3
+    ]
+    track_playlists: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    for pid, title, tracks in playlist_pool:
+        for track in tracks:
+            track_playlists[track["idx"]].append((pid, title))
 
     start_day = date(2022, 1, 1) if scale == "demo" else date(2024, 1, 1)
-    end_day = date(2025, 3, 31) if scale == "demo" else date(2024, 3, 31)
+    end_day = date(2025, 3, 30) if scale == "demo" else date(2024, 3, 31)
 
     plays: list[dict[str, Any]] = []
     days = []
@@ -730,16 +742,21 @@ def _generate_plays(
     for day in days:
         weekday = day.weekday() < 5
         era = _era_index(day)
-        active_prob = 0.80 if weekday else 0.94
+        active_prob = 0.97 if weekday else 0.99
         if scale == "small":
             active_prob = 0.86 if weekday else 0.97
         if rng.random() > active_prob:
             continue
         if weekday:
-            sessions = 1 if rng.random() < 0.80 else 2
+            sessions = 1
+            if scale == "demo":
+                if rng.random() < 0.42:
+                    sessions += 1  # morning commute
+                if rng.random() < 0.32:
+                    sessions += 1  # second evening session
         else:
             roll = rng.random()
-            sessions = 1 if roll < 0.28 else (2 if roll < 0.90 else 3)
+            sessions = 1 if roll < 0.25 else (2 if roll < 0.92 else 3)
         if scale == "small":
             sessions = 1
         device = rng.choice(DEVICES) if weekday else rng.choices(DEVICES, weights=[0.45, 0.25, 0.30])[0]
@@ -748,16 +765,22 @@ def _generate_plays(
 
         for session_no in range(sessions):
             if weekday:
-                start_hour = rng.choices([18, 19, 20, 21, 22], weights=[2, 3, 3, 2, 1])[0]
-                count = rng.randint(3, 7)
+                if sessions >= 2 and session_no == 0:
+                    start_hour = rng.choices([7, 8, 9, 10], weights=[2, 3, 2, 1])[0]
+                    count = rng.randint(3, 5)
+                else:
+                    start_hour = rng.choices([17, 18, 19, 20, 21, 22], weights=[1, 2, 3, 3, 2, 1])[0]
+                    count = rng.randint(5, 8)
             else:
                 if sessions == 1:
-                    start_hour = rng.choice([13, 14, 15, 16, 20, 21])
+                    start_hour = rng.choice([9, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21])
+                    count = rng.randint(5, 9)
                 elif session_no == 0:
-                    start_hour = rng.choice([10, 11, 12, 13, 14])
+                    start_hour = rng.choice([9, 10, 11, 12, 13, 14, 15])
+                    count = rng.randint(5, 9)
                 else:
-                    start_hour = rng.choice([19, 20, 21, 22])
-                count = rng.randint(4, 9)
+                    start_hour = rng.choice([18, 19, 20, 21, 22])
+                    count = rng.randint(5, 9)
             if scale == "small":
                 count = rng.randint(2, 4)
             local_dt = datetime(day.year, day.month, day.day, start_hour, rng.randint(0, 55), rng.randint(0, 59))
@@ -766,10 +789,16 @@ def _generate_plays(
             # giving discovery real repeated co-listening structure.
             anchor_kind = rng.choices(["artist", "genre", "playlist", "mixed"], weights=[0.52, 0.26, 0.17, 0.05])[0]
             anchor_pool: list[dict[str, Any]] = []
+            anchor_weights: list[float] | None = None
+            session_playlist: tuple[int, str] | None = None
             if anchor_kind == "artist":
                 indices, weights = weighted_artists(era)
                 artist_idx = rng.choices(indices, weights=weights)[0]
                 anchor_pool = by_artist[artist_idx]
+                anchor_weights = [
+                    2.5 if t["idx"] == artist_idx * 4 else (1.0 if not t["edition"] else 0.35)
+                    for t in anchor_pool
+                ]
             elif anchor_kind == "genre":
                 # Pick a genre represented by era artists, then draw their tracks.
                 artist_indices, artist_weights = weighted_artists(era)
@@ -777,25 +806,48 @@ def _generate_plays(
                 genre = artists[artist_idx]["genre"]
                 anchor_pool = by_genre[genre]
             elif anchor_kind == "playlist" and playlist_pool:
-                anchor_pool = rng.choice(playlist_pool)
+                pid, ptitle, playlist_tracks_list = rng.choice(playlist_pool)
+                anchor_pool = playlist_tracks_list
+                session_playlist = (pid, ptitle)
             if not anchor_pool:
                 artist_idx = rng.randrange(len(artists))
                 anchor_pool = by_artist[artist_idx]
-            anchor_pool = [t for t in anchor_pool if t and t.get("playable", True)]
+            if anchor_weights is not None and len(anchor_weights) == len(anchor_pool):
+                paired = [
+                    (t, w)
+                    for t, w in zip(anchor_pool, anchor_weights)
+                    if t and t.get("playable", True)
+                ]
+                anchor_pool = [t for t, _ in paired]
+                anchor_weights = [w for _, w in paired]
+            else:
+                anchor_pool = [t for t in anchor_pool if t and t.get("playable", True)]
             if not anchor_pool:
                 anchor_pool = playable_base
+                anchor_weights = None
+
+            def pick_anchor() -> dict[str, Any]:
+                if anchor_weights is not None and len(anchor_weights) == len(anchor_pool):
+                    return rng.choices(anchor_pool, weights=anchor_weights)[0]
+                return rng.choice(anchor_pool)
 
             for position in range(count):
                 # Occasional unknown/unassigned listen.
                 if rng.random() < (0.055 if scale == "demo" else 0.07):
                     track = rng.choice(unknown_pool)
                 elif position == 0 or rng.random() < 0.80:
-                    track = rng.choice(anchor_pool)
+                    track = pick_anchor()
                 else:
                     indices, weights = weighted_artists(era)
                     artist_idx = rng.choices(indices, weights=weights)[0]
                     pool = by_artist[artist_idx]
                     track = rng.choice(pool) if pool else rng.choice(playable_base)
+
+                playlist_ctx = session_playlist
+                if playlist_ctx is None:
+                    memberships = track_playlists.get(track["idx"])
+                    if memberships and rng.random() < 0.38:
+                        playlist_ctx = rng.choice(memberships)
 
                 offset_s = _offset_for_day(day)
                 media_duration = int(track["duration"])
@@ -855,6 +907,8 @@ def _generate_plays(
                         "device": device,
                         "item_type": "ITUNES_STORE_CONTENT",
                         "phantom": track["lib_id"] is None or track in unusual,
+                        "playlist_id": playlist_ctx[0] if playlist_ctx else None,
+                        "playlist_title": playlist_ctx[1] if playlist_ctx else None,
                         "source": device["source"],
                         "start_position": 0,
                         "end_position": int(duration),
@@ -1082,6 +1136,9 @@ def _play_activity_row(
     end_pos: int = 0,
     transition: str = "",
     user_transition: str = "",
+    container_type: str = "UNKNOWN",
+    container_id: str = "",
+    container_name: str = "",
 ) -> dict[str, Any]:
     return {
         "Event ID": event_id,
@@ -1102,7 +1159,11 @@ def _play_activity_row(
         "Device App Name": device["app"],
         "Device App Version": device["version"],
         "Source Type": source,
-        "Container Type": "UNKNOWN",
+        "Container Type": container_type,
+        "Container ID": container_id,
+        "Container iTunes Playlist ID": container_id,
+        "Container Description": container_name,
+        "Container Name": container_name,
         "Offline": "false",
         "Auto Play": "AUTO_OFF",
         "Shuffle Play": "SHUFFLE_OFF",
@@ -1131,6 +1192,9 @@ def _build_play_rows(plays: list[dict[str, Any]], extras: list[dict[str, Any]]) 
             artist=track["artist"],
             transition="CROSSFADE" if play["crossfade"] else "",
             user_transition="CROSSFADE" if play["crossfade"] else "",
+            container_type="PLAYLIST" if play.get("playlist_id") else "UNKNOWN",
+            container_id=str(play["playlist_id"]) if play.get("playlist_id") else "",
+            container_name=play.get("playlist_title") or "",
         )
         entries.append(
             (
