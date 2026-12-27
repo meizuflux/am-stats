@@ -318,12 +318,11 @@ final class SettingsTests: XCTestCase {
                     }
                 }
                 // Content host sits below the tab bar and fills the remainder.
-                if let contentHost = controller.tabBar.superview?.subviews.first(where: { $0 !== controller.tabBar }) {
-                    let hostFrame = contentHost.convert(contentHost.bounds, to: content)
-                    XCTAssertEqual(hostFrame.minY, 0, accuracy: 0.5)
-                    XCTAssertEqual(hostFrame.maxY, content.bounds.height - SettingsTabBarView.preferredHeight, accuracy: 0.5)
-                    XCTAssertEqual(hostFrame.width, width, accuracy: 0.5)
-                }
+                let contentHost = controller.contentContainer
+                let hostFrame = contentHost.convert(contentHost.bounds, to: content)
+                XCTAssertEqual(hostFrame.minY, 0, accuracy: 0.5)
+                XCTAssertEqual(hostFrame.maxY, content.bounds.height - SettingsTabBarView.preferredHeight, accuracy: 0.5)
+                XCTAssertEqual(hostFrame.width, width, accuracy: 0.5)
             }
         }
     }

@@ -94,15 +94,15 @@ final class SettingsTabButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         let pillRect = bounds.insetBy(dx: 0.75, dy: 0.75)
-        let path = NSBezierPath(roundedRect: pillRect, xRadius: 9, yRadius: 9)
+        let path = NSBezierPath(roundedRect: pillRect, xRadius: 15, yRadius: 15)
 
         let fill: NSColor?
         if isPressed {
-            fill = Theme.controlSurfacePressed
+            fill = NSColor.white.withAlphaComponent(0.12)
         } else if isSelectedTab {
-            fill = Theme.raspberryTint
+            fill = NSColor(hex: 0xFA3857, alpha: 0.22)
         } else if isHovered {
-            fill = Theme.sidebarHover
+            fill = NSColor.white.withAlphaComponent(0.07)
         } else {
             fill = nil
         }
@@ -111,13 +111,13 @@ final class SettingsTabButton: NSButton {
             path.fill()
         }
         if isSelectedTab {
-            Theme.raspberryBorder.setStroke()
+            NSColor(hex: 0xFF8A9E, alpha: 0.38).setStroke()
             path.lineWidth = 0.75
             path.stroke()
         }
         if showsFocusRing {
             let ringRect = bounds.insetBy(dx: 1.25, dy: 1.25)
-            let ring = NSBezierPath(roundedRect: ringRect, xRadius: 8.5, yRadius: 8.5)
+            let ring = NSBezierPath(roundedRect: ringRect, xRadius: 14.5, yRadius: 14.5)
             Theme.focusRing.setStroke()
             ring.lineWidth = 2
             ring.stroke()
@@ -241,7 +241,14 @@ final class SettingsTabBarView: NSView {
         wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
         let glass = LiquidGlassSurfaceView(configuration: .init(
-            cornerRadius: 20, fallbackColor: NSColor(white: 0.16, alpha: 1)
+            style: .regular,
+            cornerRadius: 20,
+            tintColor: NSColor(white: 0.14, alpha: 0.22),
+            interactive: true,
+            fallbackMaterial: .hudWindow,
+            fallbackColor: NSColor(white: 0.16, alpha: 1),
+            fallbackBorderColor: NSColor.white.withAlphaComponent(0.14),
+            fallbackBorderWidth: 0.75
         ))
         glass.setAccessibilityElement(false)
         addSubview(glass)
@@ -251,7 +258,7 @@ final class SettingsTabBarView: NSView {
 
         hairline.wantsLayer = true
         hairline.translatesAutoresizingMaskIntoConstraints = false
-        hairline.setLayerBackground(Theme.hairline)
+        hairline.setLayerBackground(NSColor.white.withAlphaComponent(0.06))
         hairline.setAccessibilityElement(false)
         addSubview(hairline)
 

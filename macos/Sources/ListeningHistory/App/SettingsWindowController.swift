@@ -42,6 +42,120 @@ struct SettingsActions {
 
 // MARK: - Liquid Glass SwiftUI helpers
 
+private struct SettingsGlassCard<Content: View>: View {
+    let title: String?
+    let footer: String?
+    let content: Content
+
+    init(
+        _ title: String? = nil,
+        footer: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        self.footer = footer
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let title {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 12)
+            }
+
+            cardSurface
+
+            if let footer {
+                Text(footer)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 8)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var cardSurface: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let inner = VStack(alignment: .leading, spacing: 0) {
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        switch LiquidGlassPolicy.currentSurfaceKind() {
+        case .glass:
+            if #available(macOS 26.0, *) {
+                inner
+                    .glassEffect(.regular.tint(Color(white: 0.14, opacity: 0.18)), in: shape)
+            } else {
+                inner
+                    .background(.regularMaterial, in: shape)
+                    .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
+            }
+        case .translucentFallback:
+            inner
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75))
+        case .solidFallback:
+            inner
+                .background(Color(nsColor: Theme.surface), in: shape)
+                .overlay(shape.strokeBorder(Color(nsColor: Theme.borderSubtle), lineWidth: 1))
+        }
+    }
+}
+
+private struct SettingsCardDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.08))
+            .frame(height: 0.5)
+            .padding(.horizontal, 14)
+    }
+}
+
+private struct SettingsCardRow<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct SettingsGlassContainer<Content: View>: View {
+    let spacing: CGFloat
+    let content: Content
+
+    init(spacing: CGFloat = 18, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        let stack = VStack(alignment: .leading, spacing: spacing) {
+            content
+        }
+        if #available(macOS 26.0, *), LiquidGlassPolicy.currentSurfaceKind() == .glass {
+            GlassEffectContainer(spacing: spacing) {
+                stack
+            }
+        } else {
+            stack
+        }
+    }
+}
+
 private struct SettingsLiquidGlassBackground: NSViewRepresentable {
     var cornerRadius: CGFloat = 10
     var style: LiquidGlassSurfaceView.Style = .regular
@@ -164,6 +278,211 @@ private struct SettingsGlassButtonStyle: ButtonStyle {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func settingsGlassButton(_ variant: SettingsGlassButtonVariant = .neutral, compact: Bool = false) -> some View {
+        if #available(macOS 26.0, *), LiquidGlassPolicy.currentSurfaceKind() == .glass {
+            switch variant {
+            case .prominent:
+                self
+                    .buttonStyle(.glassProminent)
+                    .controlSize(compact ? .small : .regular)
+                    .tint(Color(nsColor: Theme.raspberryDeepFill))
+            case .neutral:
+                self
+                    .buttonStyle(.glass)
+                    .controlSize(compact ? .small : .regular)
+            case .destructive:
+                self
+                    .buttonStyle(.glass)
+                    .controlSize(compact ? .small : .regular)
+                    .tint(Color(nsColor: Theme.raspberryDeepFill.withAlphaComponent(0.55)))
+            }
+        } else {
+            self.buttonStyle(SettingsGlassButtonStyle(variant: variant, compact: compact))
+        }
+    }
+}
+
+/// Native interactive Liquid Glass dropdown button backed by `LiquidGlassSurfaceView`
+/// and a real `NSMenu` so SwiftUI never strips the glass capsule chrome.
+@MainActor
+private final class SettingsGlassDropdownButton: NSButton {
+    private let glassBacking: LiquidGlassSurfaceView
+    private let captionLabel = NSTextField(labelWithString: "")
+    private let chevronView = NSImageView()
+    private var trackingAreaRef: NSTrackingArea?
+    private var isHovered = false
+    var optionTitles: [String] = []
+    var selectedIndex: Int = 0 {
+        didSet { updateDisplay() }
+    }
+    var onSelectIndex: ((Int) -> Void)?
+
+    init() {
+        glassBacking = LiquidGlassSurfaceView(configuration: .init(
+            style: .regular,
+            cornerRadius: 15,
+            tintColor: NSColor.white.withAlphaComponent(0.08),
+            interactive: true,
+            fallbackMaterial: .hudWindow,
+            fallbackColor: Theme.controlSurface,
+            fallbackBorderColor: NSColor.white.withAlphaComponent(0.16),
+            fallbackBorderWidth: 0.75
+        ))
+        super.init(frame: .zero)
+        wantsLayer = true
+        isBordered = false
+        title = ""
+        image = nil
+        bezelStyle = .regularSquare
+        setButtonType(.momentaryChange)
+        focusRingType = .exterior
+        translatesAutoresizingMaskIntoConstraints = false
+        target = self
+        action = #selector(openMenu)
+        setAccessibilityRole(.popUpButton)
+
+        glassBacking.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glassBacking)
+
+        captionLabel.font = FontSupport.system(size: 12.5, weight: .medium)
+        captionLabel.textColor = Theme.textPrimary
+        captionLabel.lineBreakMode = .byTruncatingTail
+        captionLabel.translatesAutoresizingMaskIntoConstraints = false
+        captionLabel.setAccessibilityElement(false)
+        addSubview(captionLabel)
+
+        chevronView.translatesAutoresizingMaskIntoConstraints = false
+        chevronView.contentTintColor = Theme.textSecondary
+        chevronView.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9.5, weight: .semibold))
+        chevronView.setAccessibilityElement(false)
+        addSubview(chevronView)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 30),
+
+            glassBacking.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassBacking.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glassBacking.topAnchor.constraint(equalTo: topAnchor),
+            glassBacking.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            captionLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            captionLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            chevronView.leadingAnchor.constraint(equalTo: captionLabel.trailingAnchor, constant: 8),
+            chevronView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            chevronView.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var currentTitle: String {
+        guard optionTitles.indices.contains(selectedIndex) else { return "" }
+        return optionTitles[selectedIndex]
+    }
+
+    private func updateDisplay() {
+        captionLabel.stringValue = currentTitle
+        setAccessibilityValue(currentTitle)
+        invalidateIntrinsicContentSize()
+    }
+
+    func refreshSurfaceIfNeeded() {
+        let desired = LiquidGlassPolicy.currentSurfaceKind()
+        if glassBacking.effectiveSurfaceKind != desired {
+            glassBacking.applySurface(kind: desired)
+        }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let textWidth = ceil((currentTitle as NSString).size(withAttributes: [
+            .font: FontSupport.system(size: 12.5, weight: .medium)
+        ]).width)
+        return NSSize(width: max(96, 12 + textWidth + 8 + 12 + 10), height: 30)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        chevronView.contentTintColor = Theme.textPrimary
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        chevronView.contentTintColor = Theme.textSecondary
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    @objc private func openMenu() {
+        let menu = NSMenu()
+        menu.font = FontSupport.system(size: 13, weight: .regular)
+        for (index, title) in optionTitles.enumerated() {
+            let item = NSMenuItem(title: title, action: #selector(menuItemPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.state = index == selectedIndex ? .on : .off
+            menu.addItem(item)
+        }
+        let selectedItem = menu.items.indices.contains(selectedIndex) ? menu.items[selectedIndex] : nil
+        menu.popUp(positioning: selectedItem, at: NSPoint(x: 0, y: bounds.height + 4), in: self)
+    }
+
+    @objc private func menuItemPicked(_ sender: NSMenuItem) {
+        let index = sender.tag
+        guard optionTitles.indices.contains(index) else { return }
+        selectedIndex = index
+        onSelectIndex?(index)
+    }
+}
+
+private struct SettingsGlassDropdownControl<Selection: Hashable>: NSViewRepresentable {
+    let title: String
+    let options: [Selection]
+    let selectedIndex: Int
+    let labels: [String]
+    let accessibilityHint: String?
+    let onSelectIndex: (Int) -> Void
+
+    func makeNSView(context: Context) -> SettingsGlassDropdownButton {
+        let button = SettingsGlassDropdownButton()
+        button.optionTitles = labels
+        button.selectedIndex = selectedIndex
+        button.setAccessibilityLabel(title)
+        button.setAccessibilityHelp(accessibilityHint)
+        button.onSelectIndex = onSelectIndex
+        return button
+    }
+
+    func updateNSView(_ nsView: SettingsGlassDropdownButton, context: Context) {
+        nsView.optionTitles = labels
+        if nsView.selectedIndex != selectedIndex {
+            nsView.selectedIndex = selectedIndex
+        }
+        nsView.setAccessibilityLabel(title)
+        nsView.setAccessibilityHelp(accessibilityHint)
+        nsView.onSelectIndex = onSelectIndex
+        nsView.refreshSurfaceIfNeeded()
+    }
+}
+
 private struct SettingsGlassMenuPicker<Selection: Hashable>: View {
     let title: String
     let options: [Selection]
@@ -172,54 +491,24 @@ private struct SettingsGlassMenuPicker<Selection: Hashable>: View {
     var accessibilityHint: String?
 
     var body: some View {
-        LabeledContent(title) {
-            Menu {
-                ForEach(options, id: \.self) { option in
-                    Button {
-                        selection.wrappedValue = option
-                    } label: {
-                        if option == selection.wrappedValue {
-                            Label(label(option), systemImage: "checkmark")
-                        } else {
-                            Text(label(option))
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Text(label(selection.wrappedValue))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Color(nsColor: Theme.textPrimary))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color(nsColor: Theme.textSecondary))
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background {
-                    ZStack {
-                        SettingsLiquidGlassBackground(
-                            cornerRadius: 10,
-                            style: .regular,
-                            tintColor: Theme.controlGlassTint,
-                            interactive: true,
-                            fallbackColor: Theme.controlSurface,
-                            fallbackBorderColor: NSColor(hex: 0xFFFFFF, alpha: 0.14),
-                            fallbackBorderWidth: 0.75
-                        )
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        let labels = options.map(label)
+        let selectedIndex = options.firstIndex(of: selection.wrappedValue) ?? 0
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(Color(nsColor: Theme.textPrimary))
+            Spacer(minLength: 12)
+            SettingsGlassDropdownControl(
+                title: title,
+                options: options,
+                selectedIndex: selectedIndex,
+                labels: labels,
+                accessibilityHint: accessibilityHint
+            ) { index in
+                guard options.indices.contains(index) else { return }
+                selection.wrappedValue = options[index]
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
             .fixedSize()
-            .accessibilityLabel(title)
-            .accessibilityValue(label(selection.wrappedValue))
-            .accessibilityHint(accessibilityHint ?? "")
         }
     }
 }
@@ -239,6 +528,94 @@ private struct SettingsStatusBadge: View {
     }
 }
 
+private struct SettingsKeyValueRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.system(size: 13))
+                .foregroundStyle(Color(nsColor: Theme.textPrimary))
+            Spacer(minLength: 12)
+            Text(value)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+// MARK: - Full-window Liquid Glass backdrop
+
+@MainActor
+private final class SettingsWindowBackdropView: NSView {
+    private let effectView = NSVisualEffectView()
+    private let tintLayer = CALayer()
+    private var currentKind: LiquidGlassSurfaceKind = .solidFallback
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+
+        effectView.material = .hudWindow
+        effectView.blendingMode = .behindWindow
+        effectView.state = .active
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(effectView)
+        NSLayoutConstraint.activate([
+            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            effectView.topAnchor.constraint(equalTo: topAnchor),
+            effectView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+
+        layer?.addSublayer(tintLayer)
+        refreshSurface()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(accessibilityDisplayOptionsDidChange),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tintLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    @objc private func accessibilityDisplayOptionsDidChange() {
+        refreshSurface()
+    }
+
+    func refreshSurface() {
+        let kind = LiquidGlassPolicy.currentSurfaceKind()
+        currentKind = kind
+        switch kind {
+        case .glass, .translucentFallback:
+            effectView.isHidden = false
+            tintLayer.backgroundColor = effectiveAppearance.resolvedCGColor(
+                NSColor(hex: 0x0E0E10, alpha: 0.30)
+            )
+        case .solidFallback:
+            effectView.isHidden = true
+            tintLayer.backgroundColor = effectiveAppearance.resolvedCGColor(Theme.canvas)
+        }
+    }
+}
+
 // MARK: - SwiftUI content
 
 @MainActor
@@ -249,21 +626,25 @@ struct SettingsRootView: View {
     let actions: SettingsActions
 
     var body: some View {
-        Form {
-            switch section {
-            case .general:
-                GeneralSettingsSection(settings: settings)
-            case .data:
-                DataSettingsSection(store: store, actions: actions)
-            case .diagnostics:
-                DiagnosticsSettingsSection(store: store, actions: actions)
+        ScrollView {
+            SettingsGlassContainer(spacing: 18) {
+                switch section {
+                case .general:
+                    GeneralSettingsSection(settings: settings)
+                case .data:
+                    DataSettingsSection(store: store, actions: actions)
+                case .diagnostics:
+                    DiagnosticsSettingsSection(store: store, actions: actions)
+                }
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 22)
         }
-        .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .background(Color(white: 0.105))
-        .tint(Color(nsColor: .systemRed))
-        .frame(minWidth: 560, idealWidth: 640, minHeight: 280, idealHeight: 444)
+        .background(Color.clear)
+        .tint(Color(nsColor: Theme.raspberry))
+        .frame(minWidth: 560, idealWidth: 640, minHeight: 280, idealHeight: 590)
         .accessibilityElement(children: .contain)
     }
 }
@@ -274,87 +655,113 @@ private struct GeneralSettingsSection: View {
     @State private var showResetConfirmation = false
 
     var body: some View {
-        Section {
-            SettingsGlassMenuPicker(
-                title: "Default time range",
-                options: TimeRange.allCases,
-                selection: Binding(
-                    get: { settings.defaultRange },
-                    set: { settings.defaultRange = $0 }
-                ),
-                label: rangeTitle,
-                accessibilityHint: "The overview opens with this range each time the app launches."
-            )
-
-            Text("Applied when a window opens and whenever you change it while viewing the overview or years sections.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-            Toggle(
-                "Start with sidebar collapsed",
-                isOn: Binding(
-                    get: { settings.startWithSidebarCollapsed },
-                    set: { settings.startWithSidebarCollapsed = $0 }
-                )
-            )
-            .accessibilityLabel("Start with sidebar collapsed")
-            .accessibilityHint("Applies the next time the app launches.")
-        } header: {
-            Text("Startup")
-        } footer: {
-            Text("Preferences are stored locally in your user defaults.")
-                .foregroundStyle(.secondary)
-        }
-
-        Section {
-            SettingsGlassMenuPicker(
-                title: "Reduce motion",
-                options: ReduceMotionPolicy.allCases,
-                selection: Binding(
-                    get: { settings.reduceMotionPolicy },
-                    set: { settings.reduceMotionPolicy = $0 }
-                ),
-                label: \.title,
-                accessibilityHint: "Controls animations across charts, navigation, and transitions."
-            )
-
-            Text(settings.reduceMotionPolicy.detail)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        } header: {
-            Text("Accessibility")
-        }
-
-        Section {
-            Toggle(
-                ArtworkPrivacyCopy.toggleTitle,
-                isOn: Binding(
-                    get: { settings.fetchMissingArtworkFromApple },
-                    set: { settings.fetchMissingArtworkFromApple = $0 }
-                )
-            )
-            .accessibilityLabel(ArtworkPrivacyCopy.toggleTitle)
-            .accessibilityHint(ArtworkPrivacyCopy.disclosure)
-
-            Text(ArtworkPrivacyCopy.disclosure)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        } header: {
-            Text("Artwork lookup")
-        }
-
-        Section {
-            Button("Reset All Settings to Defaults…", role: .destructive) {
-                showResetConfirmation = true
+        SettingsGlassCard(
+            "Startup",
+            footer: "Preferences are stored locally in your user defaults."
+        ) {
+            SettingsCardRow {
+                VStack(alignment: .leading, spacing: 6) {
+                    SettingsGlassMenuPicker(
+                        title: "Default time range",
+                        options: TimeRange.allCases,
+                        selection: Binding(
+                            get: { settings.defaultRange },
+                            set: { settings.defaultRange = $0 }
+                        ),
+                        label: rangeTitle,
+                        accessibilityHint: "The overview opens with this range each time the app launches."
+                    )
+                    Text("Applied when a window opens and whenever you change it while viewing the overview or years sections.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .buttonStyle(SettingsGlassButtonStyle(variant: .destructive, compact: true))
-            .accessibilityLabel("Reset all settings to defaults")
-        } header: {
-            Text("Reset")
-        } footer: {
-            Text("Restores the default time range (30 Days), Follow System motion, artwork lookup, and an expanded sidebar.")
-                .foregroundStyle(.secondary)
+
+            SettingsCardDivider()
+
+            SettingsCardRow {
+                HStack(spacing: 12) {
+                    Text("Start with sidebar collapsed")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                    Spacer(minLength: 12)
+                    Toggle(
+                        "Start with sidebar collapsed",
+                        isOn: Binding(
+                            get: { settings.startWithSidebarCollapsed },
+                            set: { settings.startWithSidebarCollapsed = $0 }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityLabel("Start with sidebar collapsed")
+                    .accessibilityHint("Applies the next time the app launches.")
+                }
+            }
+        }
+
+        SettingsGlassCard("Accessibility") {
+            SettingsCardRow {
+                VStack(alignment: .leading, spacing: 6) {
+                    SettingsGlassMenuPicker(
+                        title: "Reduce motion",
+                        options: ReduceMotionPolicy.allCases,
+                        selection: Binding(
+                            get: { settings.reduceMotionPolicy },
+                            set: { settings.reduceMotionPolicy = $0 }
+                        ),
+                        label: \.title,
+                        accessibilityHint: "Controls animations across charts, navigation, and transitions."
+                    )
+                    Text(settings.reduceMotionPolicy.detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+
+        SettingsGlassCard("Artwork lookup") {
+            SettingsCardRow {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 12) {
+                        Text(ArtworkPrivacyCopy.toggleTitle)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(nsColor: Theme.textPrimary))
+                        Spacer(minLength: 12)
+                        Toggle(
+                            ArtworkPrivacyCopy.toggleTitle,
+                            isOn: Binding(
+                                get: { settings.fetchMissingArtworkFromApple },
+                                set: { settings.fetchMissingArtworkFromApple = $0 }
+                            )
+                        )
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .accessibilityLabel(ArtworkPrivacyCopy.toggleTitle)
+                        .accessibilityHint(ArtworkPrivacyCopy.disclosure)
+                    }
+
+                    Text(ArtworkPrivacyCopy.disclosure)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+
+        SettingsGlassCard(
+            "Reset",
+            footer: "Restores the default time range (30 Days), Follow System motion, artwork lookup, and an expanded sidebar."
+        ) {
+            SettingsCardRow {
+                Button("Reset All Settings to Defaults…", role: .destructive) {
+                    showResetConfirmation = true
+                }
+                .settingsGlassButton(.destructive, compact: true)
+                .accessibilityLabel("Reset all settings to defaults")
+            }
         }
         .alert("Reset all settings to defaults?", isPresented: $showResetConfirmation) {
             Button("Reset", role: .destructive) {
@@ -391,188 +798,202 @@ private struct DataSettingsSection: View {
         let removableItems = actions.items.filter(\.removable)
         let totalBytes = actions.items.reduce(Int64(0)) { $0 + $1.bytes }
 
-        Section {
-            if let current = actions.current {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .center, spacing: 8) {
-                        Text(current.date.formatted(date: .long, time: .standard))
-                            .font(.body.weight(.semibold))
-                        SettingsStatusBadge(
-                            text: current.active ? "Current" : "Open saved",
-                            tint: current.active ? Color(nsColor: Theme.raspberryDeep) : Color(nsColor: Theme.textSecondary),
-                            background: current.active ? Color(nsColor: Theme.raspberryTint) : Color.white.opacity(0.08)
-                        )
+        SettingsGlassCard(
+            "Open dashboard",
+            footer: actions.current?.removable == false
+                ? "An unsafe legacy dashboard prevents deletion. You can still reimport."
+                : "Reimport creates a fresh snapshot. Your original export stays untouched."
+        ) {
+            SettingsCardRow {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let current = actions.current {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(alignment: .center, spacing: 8) {
+                                Text(current.date.formatted(date: .long, time: .standard))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                SettingsStatusBadge(
+                                    text: current.active ? "Current" : "Open saved",
+                                    tint: current.active ? Color(nsColor: Theme.raspberryDeep) : Color(nsColor: Theme.textSecondary),
+                                    background: current.active ? Color(nsColor: Theme.raspberryTint.withAlphaComponent(0.75)) : Color.white.opacity(0.08)
+                                )
+                            }
+                            Text(ByteCountFormatter.string(fromByteCount: current.bytes, countStyle: .file))
+                                .font(.system(size: 12).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(actions.status)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
                     }
-                    Text(ByteCountFormatter.string(fromByteCount: current.bytes, countStyle: .file))
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Text(actions.status)
-                    .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 8) {
-                Button {
-                    actions.reimport()
-                } label: {
-                    Label("Reimport…", systemImage: "arrow.triangle.2.circlepath")
-                }
-                .buttonStyle(SettingsGlassButtonStyle(variant: .prominent))
-                .accessibilityHint("Choose the same export or a different folder to build a fresh import.")
 
-                Spacer(minLength: 8)
+                    HStack(spacing: 8) {
+                        Button {
+                            actions.reimport()
+                        } label: {
+                            Label("Reimport…", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .settingsGlassButton(.prominent)
+                        .accessibilityHint("Choose the same export or a different folder to build a fresh import.")
 
-                if let current = actions.current {
-                    Button {
-                        actions.reveal(current)
-                    } label: {
-                        Label("Show in Folder", systemImage: "folder")
+                        Spacer(minLength: 8)
+
+                        if let current = actions.current {
+                            Button {
+                                actions.reveal(current)
+                            } label: {
+                                Label("Show in Folder", systemImage: "folder")
+                            }
+                            .settingsGlassButton(.neutral)
+                        }
+
+                        Button(role: .destructive) {
+                            if let current = actions.current { actions.remove(current) }
+                        } label: {
+                            Label("Delete…", systemImage: "trash")
+                        }
+                        .settingsGlassButton(.destructive)
+                        .disabled(actions.current?.removable != true)
                     }
-                    .buttonStyle(SettingsGlassButtonStyle(variant: .neutral))
                 }
-
-                Button(role: .destructive) {
-                    if let current = actions.current { actions.remove(current) }
-                } label: {
-                    Label("Delete…", systemImage: "trash")
-                }
-                .buttonStyle(SettingsGlassButtonStyle(variant: .destructive))
-                .disabled(actions.current?.removable != true)
             }
-            .padding(.top, 2)
-        } header: {
-            Text("Open dashboard")
-        } footer: {
-            Text(actions.current?.removable == false
-                 ? "An unsafe legacy dashboard prevents deletion. You can still reimport."
-                 : "Reimport creates a fresh snapshot. Your original export stays untouched.")
         }
 
         if !actions.items.isEmpty {
-            Section {
+            SettingsGlassCard(otherItems.isEmpty ? "Manage snapshots" : "Other managed imports") {
                 ForEach(otherItems) { item in
                     let title = item.date.formatted(date: .abbreviated, time: .standard)
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(title)
-                                    .font(.body.weight(.medium))
-                                if item.active {
-                                    SettingsStatusBadge(
-                                        text: "Active",
-                                        tint: Color(nsColor: Theme.raspberryDeep),
-                                        background: Color(nsColor: Theme.raspberryTint)
-                                    )
+                    SettingsCardRow {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(title)
+                                        .font(.system(size: 13, weight: .medium))
+                                    if item.active {
+                                        SettingsStatusBadge(
+                                            text: "Active",
+                                            tint: Color(nsColor: Theme.raspberryDeep),
+                                            background: Color(nsColor: Theme.raspberryTint.withAlphaComponent(0.75))
+                                        )
+                                    }
                                 }
+                                Text("\(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file)) · \(item.id.uuidString.prefix(8))")
+                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: 11.5).monospacedDigit())
                             }
-                            Text("\(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file)) · \(item.id.uuidString.prefix(8))")
+                            Spacer(minLength: 8)
+                            Button {
+                                actions.reveal(item)
+                            } label: {
+                                Label("Show in Folder", systemImage: "folder")
+                            }
+                            .settingsGlassButton(.neutral, compact: true)
+                            .accessibilityLabel("Show snapshot from \(title) in folder")
+
+                            Button(role: .destructive) {
+                                actions.remove(item)
+                            } label: {
+                                Text("Delete…")
+                            }
+                            .settingsGlassButton(.destructive, compact: true)
+                            .disabled(!item.removable)
+                            .accessibilityLabel("Delete snapshot from \(title)")
+                        }
+                    }
+                    SettingsCardDivider()
+                }
+
+                SettingsCardRow {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(actions.items.count) managed \(actions.items.count == 1 ? "snapshot" : "snapshots")")
+                                .font(.system(size: 12.5, weight: .medium))
+                            Text(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file) + " total")
+                                .font(.system(size: 11.5).monospacedDigit())
                                 .foregroundStyle(.secondary)
-                                .font(.callout.monospacedDigit())
                         }
                         Spacer(minLength: 8)
+                        Button(role: .destructive) {
+                            actions.removeAll()
+                        } label: {
+                            Label("Delete All…", systemImage: "trash")
+                        }
+                        .settingsGlassButton(.destructive, compact: true)
+                        .disabled(removableItems.isEmpty)
+                        .accessibilityLabel("Delete all snapshots")
+                    }
+                }
+            }
+        }
+
+        SettingsGlassCard(
+            "Snapshot",
+            footer: SettingsWindowController.snapshotFooterText
+        ) {
+            SettingsCardRow {
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsPathRow(
+                        title: "Snapshot file",
+                        value: snapshotPath ?? "No snapshot path was supplied."
+                    )
+                    HStack(spacing: 8) {
                         Button {
-                            actions.reveal(item)
+                            actions.revealSnapshot()
                         } label: {
                             Label("Show in Folder", systemImage: "folder")
                         }
-                        .buttonStyle(SettingsGlassButtonStyle(variant: .neutral, compact: true))
-                        .accessibilityLabel("Show snapshot from \(title) in folder")
+                        .settingsGlassButton(.neutral, compact: true)
+                        .disabled(!snapshotExists)
+                        .accessibilityLabel("Show snapshot in folder")
 
-                        Button(role: .destructive) {
-                            actions.remove(item)
+                        Button {
+                            actions.copySnapshotPath()
                         } label: {
-                            Text("Delete…")
+                            Label("Copy Path", systemImage: "doc.on.doc")
                         }
-                        .buttonStyle(SettingsGlassButtonStyle(variant: .destructive, compact: true))
-                        .disabled(!item.removable)
-                        .accessibilityLabel("Delete snapshot from \(title)")
+                        .settingsGlassButton(.neutral, compact: true)
+                        .disabled(snapshotPath == nil)
+                        .accessibilityLabel("Copy snapshot path")
                     }
-                    .padding(.vertical, 3)
                 }
+            }
 
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(actions.items.count) managed \(actions.items.count == 1 ? "snapshot" : "snapshots")")
-                            .font(.callout.weight(.medium))
-                        Text(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file) + " total")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    Button(role: .destructive) {
-                        actions.removeAll()
-                    } label: {
-                        Label("Delete All…", systemImage: "trash")
-                    }
-                    .buttonStyle(SettingsGlassButtonStyle(variant: .destructive, compact: true))
-                    .disabled(removableItems.isEmpty)
-                    .accessibilityLabel("Delete all snapshots")
-                }
-                .padding(.vertical, 2)
-            } header: {
-                Text(otherItems.isEmpty ? "Manage snapshots" : "Other managed imports")
+            SettingsCardDivider()
+
+            SettingsCardRow {
+                SettingsPathRow(
+                    title: "Data directory",
+                    value: directoryPath ?? "Unavailable"
+                )
             }
         }
 
-        Section {
-            SettingsPathRow(
-                title: "Snapshot file",
-                value: snapshotPath ?? "No snapshot path was supplied."
-            )
-            HStack(spacing: 8) {
-                Button {
-                    actions.revealSnapshot()
-                } label: {
-                    Label("Show in Folder", systemImage: "folder")
+        SettingsGlassCard(
+            "Optional sibling files",
+            footer: "Availability only. Report contents are never displayed here."
+        ) {
+            ForEach(Array(statuses.enumerated()), id: \.element.id) { index, status in
+                if index > 0 {
+                    SettingsCardDivider()
                 }
-                .buttonStyle(SettingsGlassButtonStyle(variant: .neutral, compact: true))
-                .disabled(!snapshotExists)
-                .accessibilityLabel("Show snapshot in folder")
-
-                Button {
-                    actions.copySnapshotPath()
-                } label: {
-                    Label("Copy Path", systemImage: "doc.on.doc")
+                SettingsCardRow {
+                    HStack(spacing: 8) {
+                        Image(systemName: status.isAvailable ? "checkmark.circle.fill" : "minus.circle")
+                            .foregroundStyle(status.isAvailable ? Color(nsColor: Theme.successText) : Color.secondary)
+                            .accessibilityHidden(true)
+                        Text(status.fileName)
+                            .font(.system(size: 12.5, design: .monospaced))
+                        Spacer(minLength: 12)
+                        SettingsStatusBadge(
+                            text: status.isAvailable ? "Available" : "Not found",
+                            tint: status.isAvailable ? Color(nsColor: Theme.successText) : Color(nsColor: Theme.textTertiary),
+                            background: status.isAvailable ? Color(nsColor: Theme.successFill.withAlphaComponent(0.8)) : Color.white.opacity(0.06)
+                        )
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(status.fileName), \(status.isAvailable ? "available" : "not found")")
                 }
-                .buttonStyle(SettingsGlassButtonStyle(variant: .neutral, compact: true))
-                .disabled(snapshotPath == nil)
-                .accessibilityLabel("Copy snapshot path")
             }
-
-            SettingsPathRow(
-                title: "Data directory",
-                value: directoryPath ?? "Unavailable"
-            )
-        } header: {
-            Text("Snapshot")
-        } footer: {
-            Text(SettingsWindowController.snapshotFooterText)
-                .foregroundStyle(.secondary)
-        }
-
-        Section {
-            ForEach(statuses) { status in
-                HStack(spacing: 8) {
-                    Image(systemName: status.isAvailable ? "checkmark.circle.fill" : "minus.circle")
-                        .foregroundStyle(status.isAvailable ? Color(nsColor: Theme.successText) : Color.secondary)
-                        .accessibilityHidden(true)
-                    Text(status.fileName)
-                        .font(.system(.body, design: .monospaced))
-                    Spacer(minLength: 12)
-                    SettingsStatusBadge(
-                        text: status.isAvailable ? "Available" : "Not found",
-                        tint: status.isAvailable ? Color(nsColor: Theme.successText) : Color(nsColor: Theme.textTertiary),
-                        background: status.isAvailable ? Color(nsColor: Theme.successFill) : Color.white.opacity(0.05)
-                    )
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(status.fileName), \(status.isAvailable ? "available" : "not found")")
-            }
-        } header: {
-            Text("Optional sibling files")
-        } footer: {
-            Text("Availability only. Report contents are never displayed here.")
-                .foregroundStyle(.secondary)
         }
     }
 }
@@ -586,53 +1007,69 @@ private struct DiagnosticsSettingsSection: View {
     var body: some View {
         let summary = SettingsDiagnostics.summary(store: store)
 
-        Section {
-            LabeledContent("App version") {
-                Text("\(SettingsDiagnostics.appVersion) (\(SettingsDiagnostics.buildNumber))")
-                    .foregroundStyle(.secondary)
+        SettingsGlassCard("Summary") {
+            SettingsCardRow {
+                SettingsKeyValueRow(
+                    label: "App version",
+                    value: "\(SettingsDiagnostics.appVersion) (\(SettingsDiagnostics.buildNumber))"
+                )
             }
-            LabeledContent("Snapshot schema") {
-                Text("\(SettingsDiagnostics.supportedSchemaVersion)")
-                    .foregroundStyle(.secondary)
+            SettingsCardDivider()
+            SettingsCardRow {
+                SettingsKeyValueRow(
+                    label: "Snapshot schema",
+                    value: "\(SettingsDiagnostics.supportedSchemaVersion)"
+                )
             }
-            LabeledContent("Aggregate rows") {
-                Text("\(store.entries.count)")
-                    .foregroundStyle(.secondary)
+            SettingsCardDivider()
+            SettingsCardRow {
+                SettingsKeyValueRow(
+                    label: "Aggregate rows",
+                    value: "\(store.entries.count)"
+                )
             }
-            LabeledContent("Date span") {
-                Text(dateSpanText)
-                    .foregroundStyle(.secondary)
+            SettingsCardDivider()
+            SettingsCardRow {
+                SettingsKeyValueRow(
+                    label: "Date span",
+                    value: dateSpanText
+                )
             }
-            LabeledContent("Total duration") {
-                Text(FormatSupport.formatDuration(minutes: store.computeTotalMinutes(for: .allTime)))
-                    .foregroundStyle(.secondary)
+            SettingsCardDivider()
+            SettingsCardRow {
+                SettingsKeyValueRow(
+                    label: "Total duration",
+                    value: FormatSupport.formatDuration(minutes: store.computeTotalMinutes(for: .allTime))
+                )
             }
-        } header: {
-            Text("Summary")
         }
 
-        Section {
-            Button {
-                actions.copyDiagnostics()
-                didCopy = true
-            } label: {
-                Label("Copy Diagnostics", systemImage: "doc.on.doc")
+        SettingsGlassCard("Export") {
+            SettingsCardRow {
+                VStack(alignment: .leading, spacing: 10) {
+                    Button {
+                        actions.copyDiagnostics()
+                        didCopy = true
+                    } label: {
+                        Label("Copy Diagnostics", systemImage: "doc.on.doc")
+                    }
+                    .settingsGlassButton(.neutral, compact: true)
+                    .accessibilityLabel("Copy aggregate diagnostics to clipboard")
+
+                    if didCopy {
+                        Text("Copied aggregate summary to the clipboard.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Diagnostics copied to clipboard")
+                    }
+
+                    Text(summary)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .buttonStyle(SettingsGlassButtonStyle(variant: .neutral, compact: true))
-            .accessibilityLabel("Copy aggregate diagnostics to clipboard")
-            if didCopy {
-                Text("Copied aggregate summary to the clipboard.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Diagnostics copied to clipboard")
-            }
-            Text(summary)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        } header: {
-            Text("Export")
         }
     }
 
@@ -651,9 +1088,9 @@ private struct SettingsPathRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.body.weight(.medium))
+                .font(.system(size: 13, weight: .medium))
             Text(value)
-                .font(.system(.callout, design: .monospaced))
+                .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -772,8 +1209,9 @@ final class SettingsWindowController: NSWindowController {
         hostingView.rootView = makeRootView()
     }
     private let shellView = NSView()
+    private let backdropView = SettingsWindowBackdropView()
     let tabBar = SettingsTabBarView()
-    private let contentContainer = NSView()
+    let contentContainer = NSView()
     private(set) var selectedSection: SettingsSection = .general
 
     init(store: DashboardStore, settings: AppSettings = .shared) {
@@ -781,13 +1219,17 @@ final class SettingsWindowController: NSWindowController {
         self.settings = settings
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 500),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 650),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "Settings"
-        window.backgroundColor = Theme.canvas
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.isOpaque = false
+        window.backgroundColor = .clear
         DarkAppearance.apply(to: window)
         window.contentMinSize = NSSize(width: 560, height: 420)
         window.isReleasedWhenClosed = false
@@ -806,7 +1248,7 @@ final class SettingsWindowController: NSWindowController {
             hostingView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
         ])
         window.contentView = shellView
-        window.setContentSize(NSSize(width: 640, height: 500))
+        window.setContentSize(NSSize(width: 640, height: 650))
 
         tabBar.onSelect = { [weak self] section in
             self?.selectSection(section)
@@ -820,17 +1262,23 @@ final class SettingsWindowController: NSWindowController {
     private func buildShell() {
         shellView.wantsLayer = true
         shellView.translatesAutoresizingMaskIntoConstraints = true
-        shellView.setLayerBackground(Theme.canvas)
-        shellView.frame = NSRect(x: 0, y: 0, width: 640, height: 500)
+        shellView.layer?.backgroundColor = NSColor.clear.cgColor
+        shellView.frame = NSRect(x: 0, y: 0, width: 640, height: 650)
         shellView.autoresizingMask = [.width, .height]
 
         contentContainer.wantsLayer = true
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
-        contentContainer.setLayerBackground(Theme.canvas)
+        contentContainer.layer?.backgroundColor = NSColor.clear.cgColor
 
+        shellView.addSubview(backdropView)
         shellView.addSubview(tabBar)
         shellView.addSubview(contentContainer)
         NSLayoutConstraint.activate([
+            backdropView.topAnchor.constraint(equalTo: shellView.topAnchor),
+            backdropView.leadingAnchor.constraint(equalTo: shellView.leadingAnchor),
+            backdropView.trailingAnchor.constraint(equalTo: shellView.trailingAnchor),
+            backdropView.bottomAnchor.constraint(equalTo: shellView.bottomAnchor),
+
             tabBar.topAnchor.constraint(equalTo: shellView.topAnchor),
             tabBar.leadingAnchor.constraint(equalTo: shellView.leadingAnchor),
             tabBar.trailingAnchor.constraint(equalTo: shellView.trailingAnchor),
