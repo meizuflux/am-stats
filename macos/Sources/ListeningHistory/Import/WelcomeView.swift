@@ -439,10 +439,12 @@ final class RecentSourcesStore {
                     .accessibilityLabel("Drop zone. Drop your Apple Music export folder, .zip archive, or saved dashboard snapshot here.")
                     .accessibilityHint("Or use the Choose file button.")
 
-                    HStack(spacing: 16) {
+                    HStack(alignment: .center, spacing: 14) {
                         WelcomeAppKitView(view: owner.openSnapshotButton).fixedSize()
                         if store.showsUseExistingLocal {
-                            Text("·").welcomeFont(12, color: Theme.textTertiary)
+                            Rectangle()
+                                .fill(Color(nsColor: Theme.border))
+                                .frame(width: 1, height: 11)
                             WelcomeAppKitView(view: owner.existingLocalButton).fixedSize()
                         }
                     }

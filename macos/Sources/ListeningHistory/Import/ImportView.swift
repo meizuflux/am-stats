@@ -328,6 +328,23 @@ final class ImportView: NSView {
     private let diagnosticsMetaLabel = NSTextField(wrappingLabelWithString: "")
     private let artworkOptionStack = NSStackView()
     private let detailsButton = NSButton(title: "View import details", target: nil, action: nil)
+    private let previewContainer = NSView()
+    private let progressMetaSlot = NSView()
+    private let summaryContainer = NSView()
+    private let readyCheckBadge = NSView()
+    private let readyGlassBackdrop = LiquidGlassSurfaceView(configuration: .init(
+        style: .regular,
+        cornerRadius: 24,
+        tintColor: nil,
+        interactive: false,
+        fallbackMaterial: .hudWindow,
+        fallbackColor: Theme.surfaceRaised,
+        fallbackBorderColor: Theme.border,
+        fallbackBorderWidth: 0.75,
+        groupingSpacing: nil
+    ))
+    private var contentPreferredWidthConstraint: NSLayoutConstraint?
+    private var contentCenterYConstraint: NSLayoutConstraint?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -434,6 +451,8 @@ final class ImportView: NSView {
 
         titleLabel.font = FontSupport.system(size: 30, weight: .semibold)
         titleLabel.alignment = .center
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         subtitleLabel.font = FontSupport.system(size: 11)
@@ -446,12 +465,14 @@ final class ImportView: NSView {
         statusLabel.font = FontSupport.system(size: 14.5, weight: .regular)
         statusLabel.textColor = Theme.textSecondary
         statusLabel.alignment = .center
-        statusLabel.maximumNumberOfLines = 2
+        statusLabel.maximumNumberOfLines = 1
+        statusLabel.lineBreakMode = .byTruncatingTail
 
-        metricLabel.font = FontSupport.monospacedDigit(size: 15, weight: .medium)
+        metricLabel.font = FontSupport.monospacedDigit(size: 14, weight: .medium)
         metricLabel.textColor = Theme.textSecondary
         metricLabel.alignment = .center
         metricLabel.isHidden = true
+        metricLabel.translatesAutoresizingMaskIntoConstraints = false
 
         progressIndicator.style = .spinning
         progressIndicator.controlSize = .small
@@ -464,18 +485,85 @@ final class ImportView: NSView {
         statusRow.orientation = .horizontal
         statusRow.alignment = .centerY
         statusRow.spacing = 8
+        statusRow.detachesHiddenViews = true
+        statusRow.setHuggingPriority(.required, for: .horizontal)
+        statusRow.setContentHuggingPriority(.required, for: .horizontal)
         statusRow.translatesAutoresizingMaskIntoConstraints = false
 
         statusPillsStack.orientation = .horizontal
         statusPillsStack.alignment = .centerY
         statusPillsStack.spacing = 10
+        statusPillsStack.detachesHiddenViews = true
+        statusPillsStack.setHuggingPriority(.required, for: .horizontal)
+        statusPillsStack.setContentHuggingPriority(.required, for: .horizontal)
+        statusPillsStack.translatesAutoresizingMaskIntoConstraints = false
         statusPillsStack.isHidden = true
+
+        // Fixed-height metadata slot shared by prepare pills and live record counters
+        // so phase transitions during import cause zero vertical layout shift.
+        progressMetaSlot.translatesAutoresizingMaskIntoConstraints = false
+        progressMetaSlot.addSubview(statusPillsStack)
+        progressMetaSlot.addSubview(metricLabel)
+        NSLayoutConstraint.activate([
+            progressMetaSlot.heightAnchor.constraint(equalToConstant: 32),
+            statusPillsStack.centerXAnchor.constraint(equalTo: progressMetaSlot.centerXAnchor),
+            statusPillsStack.centerYAnchor.constraint(equalTo: progressMetaSlot.centerYAnchor),
+            statusPillsStack.leadingAnchor.constraint(greaterThanOrEqualTo: progressMetaSlot.leadingAnchor),
+            statusPillsStack.trailingAnchor.constraint(lessThanOrEqualTo: progressMetaSlot.trailingAnchor),
+            metricLabel.centerXAnchor.constraint(equalTo: progressMetaSlot.centerXAnchor),
+            metricLabel.centerYAnchor.constraint(equalTo: progressMetaSlot.centerYAnchor),
+            metricLabel.leadingAnchor.constraint(greaterThanOrEqualTo: progressMetaSlot.leadingAnchor),
+            metricLabel.trailingAnchor.constraint(lessThanOrEqualTo: progressMetaSlot.trailingAnchor)
+        ])
+
+        // Subtle crimson glass checkmark medallion for the solo Ready card.
+        readyCheckBadge.translatesAutoresizingMaskIntoConstraints = false
+        readyCheckBadge.wantsLayer = true
+        readyCheckBadge.layer?.cornerRadius = 22
+        readyCheckBadge.layer?.backgroundColor = Theme.raspberry.withAlphaComponent(0.16).cgColor
+        readyCheckBadge.layer?.borderColor = Theme.raspberrySoft.withAlphaComponent(0.42).cgColor
+        readyCheckBadge.layer?.borderWidth = 1.0
+        readyCheckBadge.isHidden = true
+        let checkImageView = NSImageView()
+        checkImageView.translatesAutoresizingMaskIntoConstraints = false
+        if let sym = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Import complete")?
+            .withSymbolConfiguration(.init(pointSize: 18, weight: .semibold)) {
+            checkImageView.image = sym
+        }
+        checkImageView.contentTintColor = Theme.raspberrySoft
+        readyCheckBadge.addSubview(checkImageView)
+        NSLayoutConstraint.activate([
+            readyCheckBadge.widthAnchor.constraint(equalToConstant: 44),
+            readyCheckBadge.heightAnchor.constraint(equalToConstant: 44),
+            checkImageView.centerXAnchor.constraint(equalTo: readyCheckBadge.centerXAnchor),
+            checkImageView.centerYAnchor.constraint(equalTo: readyCheckBadge.centerYAnchor)
+        ])
 
         summaryStack.orientation = .horizontal
         summaryStack.alignment = .centerY
         summaryStack.spacing = 0
+        summaryStack.detachesHiddenViews = true
+        summaryStack.setHuggingPriority(.required, for: .horizontal)
+        summaryStack.setContentHuggingPriority(.required, for: .horizontal)
+        summaryStack.translatesAutoresizingMaskIntoConstraints = false
         summaryStack.isHidden = true
         summaryStack.setAccessibilityIdentifier("import.summary")
+
+        summaryContainer.translatesAutoresizingMaskIntoConstraints = false
+        summaryContainer.wantsLayer = true
+        summaryContainer.layer?.cornerRadius = 14
+        summaryContainer.layer?.cornerCurve = .continuous
+        summaryContainer.layer?.backgroundColor = NSColor(hex: 0xFFFFFF, alpha: 0.04).cgColor
+        summaryContainer.layer?.borderColor = NSColor(hex: 0xFFFFFF, alpha: 0.09).cgColor
+        summaryContainer.layer?.borderWidth = 0.75
+        summaryContainer.isHidden = true
+        summaryContainer.addSubview(summaryStack)
+        NSLayoutConstraint.activate([
+            summaryStack.leadingAnchor.constraint(equalTo: summaryContainer.leadingAnchor, constant: 8),
+            summaryStack.trailingAnchor.constraint(equalTo: summaryContainer.trailingAnchor, constant: -8),
+            summaryStack.topAnchor.constraint(equalTo: summaryContainer.topAnchor, constant: 10),
+            summaryStack.bottomAnchor.constraint(equalTo: summaryContainer.bottomAnchor, constant: -10)
+        ])
 
         stepsStack.orientation = .vertical
         stepsStack.alignment = .leading
@@ -573,12 +661,16 @@ final class ImportView: NSView {
         returnToDashboardButton.toolTip = "Return to your existing dashboard"
         returnToDashboardButton.isHidden = true
 
-        style(primary: openFolderButton, isPrimary: false)
+        openFolderButton.isBordered = false
+        openFolderButton.font = FontSupport.system(size: 13, weight: .medium)
+        openFolderButton.contentTintColor = Theme.textSecondary
+        openFolderButton.setContentHuggingPriority(.required, for: .horizontal)
         openFolderButton.target = self
         openFolderButton.action = #selector(openFolderClicked)
         openFolderButton.setAccessibilityIdentifier("import.openFolder")
 
         style(primary: openDashboardButton, isPrimary: true)
+        openDashboardButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 164).isActive = true
         openDashboardButton.target = self
         openDashboardButton.action = #selector(openDashboardClicked)
         openDashboardButton.setAccessibilityIdentifier("import.openDashboard")
@@ -587,6 +679,7 @@ final class ImportView: NSView {
         detailsButton.setButtonType(.pushOnPushOff)
         detailsButton.font = FontSupport.system(size: 13, weight: .medium)
         detailsButton.contentTintColor = Theme.textSecondary
+        detailsButton.setContentHuggingPriority(.required, for: .horizontal)
         detailsButton.target = self
         detailsButton.action = #selector(toggleDetails)
         updateDetailsButtonAppearance()
@@ -613,14 +706,37 @@ final class ImportView: NSView {
         artworkOptionStack.addArrangedSubview(fetchArtworkDisclosure)
         artworkOptionStack.isHidden = true
 
-        let buttons = NSStackView(views: [
+        // Keep bordered .large buttons and borderless text links on separate centered rows
+        // so bezel metrics never cause vertical misalignment between controls.
+        let primaryButtons = NSStackView(views: [
             openDashboardButton, retryButton, chooseFolderButton,
-            returnToDashboardButton, backToWelcomeButton, cancelButton,
-            detailsButton, openFolderButton
+            returnToDashboardButton, backToWelcomeButton, cancelButton
         ])
-        buttons.orientation = .horizontal
-        buttons.alignment = .centerY
-        buttons.spacing = 14
+        primaryButtons.orientation = .horizontal
+        primaryButtons.alignment = .centerY
+        primaryButtons.distribution = .fill
+        primaryButtons.spacing = 12
+        primaryButtons.detachesHiddenViews = true
+        primaryButtons.setHuggingPriority(.required, for: .horizontal)
+        primaryButtons.setContentHuggingPriority(.required, for: .horizontal)
+        primaryButtons.translatesAutoresizingMaskIntoConstraints = false
+
+        let secondaryLinks = NSStackView(views: [detailsButton, openFolderButton])
+        secondaryLinks.orientation = .horizontal
+        secondaryLinks.alignment = .firstBaseline
+        secondaryLinks.distribution = .fill
+        secondaryLinks.spacing = 20
+        secondaryLinks.detachesHiddenViews = true
+        secondaryLinks.setHuggingPriority(.required, for: .horizontal)
+        secondaryLinks.setContentHuggingPriority(.required, for: .horizontal)
+        secondaryLinks.translatesAutoresizingMaskIntoConstraints = false
+
+        let actionsStack = NSStackView(views: [primaryButtons, secondaryLinks])
+        actionsStack.orientation = .vertical
+        actionsStack.alignment = .centerX
+        actionsStack.spacing = 10
+        actionsStack.detachesHiddenViews = true
+        actionsStack.translatesAutoresizingMaskIntoConstraints = false
 
         // Diagnostics panel (replaces hero cleanly when View import details is expanded)
         let stepScroll = NSScrollView()
@@ -650,68 +766,87 @@ final class ImportView: NSView {
         ])
 
         // Full-bleed hero stage container (zero card border, seamless obsidian canvas)
-        let preview = NSView()
-        preview.translatesAutoresizingMaskIntoConstraints = false
+        previewContainer.translatesAutoresizingMaskIntoConstraints = false
         heroView.translatesAutoresizingMaskIntoConstraints = false
-        preview.addSubview(heroView)
-        preview.addSubview(diagnosticsCard)
+        previewContainer.addSubview(heroView)
         NSLayoutConstraint.activate([
-            heroView.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
-            heroView.trailingAnchor.constraint(equalTo: preview.trailingAnchor),
-            heroView.topAnchor.constraint(equalTo: preview.topAnchor),
-            heroView.bottomAnchor.constraint(equalTo: preview.bottomAnchor),
-
-            diagnosticsCard.centerXAnchor.constraint(equalTo: preview.centerXAnchor),
-            diagnosticsCard.widthAnchor.constraint(lessThanOrEqualToConstant: 740),
-            diagnosticsCard.widthAnchor.constraint(equalTo: preview.widthAnchor).withLowPriority(),
-            diagnosticsCard.topAnchor.constraint(equalTo: preview.topAnchor),
-            diagnosticsCard.bottomAnchor.constraint(equalTo: preview.bottomAnchor)
+            heroView.leadingAnchor.constraint(equalTo: previewContainer.leadingAnchor),
+            heroView.trailingAnchor.constraint(equalTo: previewContainer.trailingAnchor),
+            heroView.topAnchor.constraint(equalTo: previewContainer.topAnchor),
+            heroView.bottomAnchor.constraint(equalTo: previewContainer.bottomAnchor)
         ])
 
         contentStack.orientation = .vertical
         contentStack.alignment = .centerX
         contentStack.spacing = 12
+        contentStack.detachesHiddenViews = true
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.addArrangedSubview(preview)
+        contentStack.addArrangedSubview(previewContainer)
+        contentStack.addArrangedSubview(readyCheckBadge)
         contentStack.addArrangedSubview(titleLabel)
         contentStack.addArrangedSubview(statusRow)
-        contentStack.addArrangedSubview(metricLabel)
+        contentStack.addArrangedSubview(progressMetaSlot)
         contentStack.addArrangedSubview(determinateProgressBar)
-        contentStack.addArrangedSubview(statusPillsStack)
-        contentStack.addArrangedSubview(summaryStack)
+        contentStack.addArrangedSubview(summaryContainer)
         contentStack.addArrangedSubview(errorBox)
-        contentStack.addArrangedSubview(buttons)
+        contentStack.addArrangedSubview(actionsStack)
         contentStack.addArrangedSubview(subtitleLabel)
         contentStack.addArrangedSubview(diagnosticsMetaLabel)
         contentStack.addArrangedSubview(artworkOptionStack)
 
+        readyGlassBackdrop.isHidden = true
+        addSubview(readyGlassBackdrop)
         addSubview(contentStack)
+        addSubview(diagnosticsCard)
         addSubview(stepperView)
 
         let preferredContentWidth = contentStack.widthAnchor.constraint(equalToConstant: 820)
         preferredContentWidth.priority = .defaultHigh
+        contentPreferredWidthConstraint = preferredContentWidth
+
+        let centerY = contentStack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -24)
+        contentCenterYConstraint = centerY
+
         let progressBarWidth = determinateProgressBar.widthAnchor.constraint(equalToConstant: 460)
         progressBarWidth.priority = .defaultHigh
         let stepperPreferredWidth = stepperView.widthAnchor.constraint(equalToConstant: 640)
         stepperPreferredWidth.priority = .defaultHigh
+        let diagPreferredWidth = diagnosticsCard.widthAnchor.constraint(equalToConstant: 740)
+        diagPreferredWidth.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
             contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -24),
+            centerY,
             contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 40),
             contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -40),
             contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 860),
             contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 44),
             preferredContentWidth,
 
-            preview.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            preview.heightAnchor.constraint(equalToConstant: 268),
+            readyGlassBackdrop.leadingAnchor.constraint(equalTo: contentStack.leadingAnchor, constant: -38),
+            readyGlassBackdrop.trailingAnchor.constraint(equalTo: contentStack.trailingAnchor, constant: 38),
+            readyGlassBackdrop.topAnchor.constraint(equalTo: contentStack.topAnchor, constant: -34),
+            readyGlassBackdrop.bottomAnchor.constraint(equalTo: contentStack.bottomAnchor, constant: 30),
+
+            previewContainer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            previewContainer.heightAnchor.constraint(equalToConstant: 268),
+
+            // Diagnostics card overlays the exact 740x268 hero stage slot and stays sized even
+            // when previewContainer is detached in solo Ready mode.
+            diagnosticsCard.centerXAnchor.constraint(equalTo: contentStack.centerXAnchor),
+            diagnosticsCard.topAnchor.constraint(equalTo: contentStack.topAnchor),
+            diagnosticsCard.heightAnchor.constraint(equalToConstant: 268),
+            diagnosticsCard.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -80),
+            diagPreferredWidth,
+
             titleLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            titleLabel.heightAnchor.constraint(equalToConstant: 38),
+            statusRow.heightAnchor.constraint(equalToConstant: 22),
             statusRow.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
+            progressMetaSlot.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             determinateProgressBar.heightAnchor.constraint(equalToConstant: 6),
             determinateProgressBar.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
             progressBarWidth,
-            statusPillsStack.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
             errorBox.widthAnchor.constraint(lessThanOrEqualToConstant: 640),
             errorBox.widthAnchor.constraint(lessThanOrEqualTo: contentStack.widthAnchor),
             subtitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 680),
@@ -735,12 +870,13 @@ final class ImportView: NSView {
             stepperView.topAnchor.constraint(greaterThanOrEqualTo: contentStack.bottomAnchor, constant: 16)
         ])
 
-        contentStack.setCustomSpacing(18, after: preview)
+        contentStack.setCustomSpacing(18, after: previewContainer)
+        contentStack.setCustomSpacing(16, after: readyCheckBadge)
         contentStack.setCustomSpacing(6, after: titleLabel)
-        contentStack.setCustomSpacing(6, after: statusRow)
-        contentStack.setCustomSpacing(16, after: metricLabel)
+        contentStack.setCustomSpacing(12, after: statusRow)
+        contentStack.setCustomSpacing(12, after: progressMetaSlot)
         contentStack.setCustomSpacing(16, after: determinateProgressBar)
-        contentStack.setCustomSpacing(20, after: summaryStack)
+        contentStack.setCustomSpacing(22, after: summaryContainer)
         contentStack.setCustomSpacing(14, after: errorBox)
         applyAppearanceColors()
         apply(.idle)
@@ -793,15 +929,12 @@ final class ImportView: NSView {
                 Motion.pulse(titleLabel, duration: Motion.quick)
                 stepperView.setPhase(phase, failed: false, completedPhases: completedPhases)
                 let running = phase != .ready && phase != .select
-                heroView.setPhase(
-                    phase,
-                    progress: phase == .ready ? 1 : Float(lastFraction),
-                    running: running && !heroView.isHidden,
-                    failed: false
-                )
                 statusPillsStack.isHidden = phase != .prepare
+                if phase == .prepare {
+                    metricLabel.isHidden = true
+                }
                 summaryStack.isHidden = phase != .ready
-                determinateProgressBar.isHidden = phase == .select || phase == .prepare || phase == .ready
+                summaryContainer.isHidden = phase != .ready
                 if running {
                     progressIndicator.isHidden = false
                     progressIndicator.startAnimation(nil)
@@ -815,6 +948,13 @@ final class ImportView: NSView {
                     openDashboardButton.isHidden = true
                     errorBox.isHidden = true
                 }
+                syncPresentationLayout()
+                heroView.setPhase(
+                    phase,
+                    progress: phase == .ready ? 1 : Float(lastFraction),
+                    running: running && !heroView.isHidden,
+                    failed: false
+                )
             }
             refreshStatusPills()
 
@@ -825,7 +965,6 @@ final class ImportView: NSView {
             let clamped = min(max(rawFraction, 0), 1)
             lastFraction = clamped
             determinateProgressBar.doubleValue = clamped
-            determinateProgressBar.isHidden = false
 
             if event.cached == true, let stageID = event.stage {
                 cachedStages.insert(stageID)
@@ -844,12 +983,18 @@ final class ImportView: NSView {
                 }
                 metricLabel.stringValue = text
                 metricLabel.isHidden = false
+                statusPillsStack.isHidden = true
             }
 
-            let stageProgress = Float(min(max(event.fraction ?? clamped, 0), 1))
-            heroView.setPhase(phase, progress: stageProgress, running: !heroView.isHidden, failed: false)
-            progressIndicator.isHidden = false
-            progressIndicator.startAnimation(nil)
+            if case .succeeded = state {
+                // Keep Ready presentation intact if a trailing/test progress event arrives.
+            } else {
+                syncPresentationLayout()
+                let stageProgress = Float(min(max(event.fraction ?? clamped, 0), 1))
+                heroView.setPhase(phase, progress: stageProgress, running: !heroView.isHidden, failed: false)
+                progressIndicator.isHidden = false
+                progressIndicator.startAnimation(nil)
+            }
 
         case .stage:
             guard let stageID = event.stage, let stageStatus = event.stageStatus else { return }
@@ -898,16 +1043,17 @@ final class ImportView: NSView {
             currentPhase = .ready
             lastFraction = 1.0
             determinateProgressBar.doubleValue = 1.0
-            determinateProgressBar.isHidden = true
             populateSummaryStack(with: summary)
             apply(.succeeded(dataDir: lastDataDir))
             statusLabel.stringValue = "Explore the music you've lived with."
             metricLabel.stringValue = ""
             metricLabel.isHidden = true
             summaryStack.isHidden = false
+            summaryContainer.isHidden = false
             statusPillsStack.isHidden = true
             stepperView.setPhase(.ready)
             heroView.setPhase(.ready, progress: 1, running: false, failed: false)
+            syncPresentationLayout()
             updateDiagnosticsMetaLabel()
 
         case .error:
@@ -943,10 +1089,10 @@ final class ImportView: NSView {
             statusLabel.stringValue = "Ready to import."
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
-            determinateProgressBar.isHidden = true
             determinateProgressBar.doubleValue = 0
             statusPillsStack.isHidden = true
             summaryStack.isHidden = true
+            summaryContainer.isHidden = true
             errorBox.isHidden = true
             errorLabel.stringValue = ""
             errorDetailsLabel.stringValue = ""
@@ -965,11 +1111,9 @@ final class ImportView: NSView {
             let fraction = Double(stepIndex) / Double(max(1, total))
             lastFraction = max(lastFraction, fraction)
             determinateProgressBar.doubleValue = min(max(lastFraction, 0), 1)
-            determinateProgressBar.isHidden = false
             let mappedPhase = inferredPhase(stepIndex: stepIndex, total: total)
             currentPhase = mappedPhase
             stepperView.setPhase(mappedPhase, failed: false, completedPhases: completedPhases.count > 1 ? completedPhases : nil)
-            heroView.setPhase(mappedPhase, progress: Float(min(max(lastFraction, 0), 1)), running: !heroView.isHidden, failed: false)
             activeStepIndex = stepIndex
             statusLabel.stringValue = total > 0
                 ? "Step \(stepIndex + 1) of \(total): \(stepTitle)"
@@ -977,6 +1121,7 @@ final class ImportView: NSView {
             progressIndicator.isHidden = false
             progressIndicator.startAnimation(nil)
             summaryStack.isHidden = true
+            summaryContainer.isHidden = true
             errorBox.isHidden = true
             errorLabel.stringValue = ""
             errorDetailsLabel.stringValue = ""
@@ -990,6 +1135,9 @@ final class ImportView: NSView {
             openDashboardButton.isHidden = true
             openDashboardButton.keyEquivalent = ""
             updateRows(active: stepIndex)
+            syncPresentationLayout()
+            heroView.setPhase(mappedPhase, progress: Float(min(max(lastFraction, 0), 1)), running: !heroView.isHidden, failed: false)
+            return
 
         case .failed(let message, let details):
             titleLabel.stringValue = "Import failed"
@@ -998,8 +1146,8 @@ final class ImportView: NSView {
             statusLabel.stringValue = "Choose another export folder or retry the import."
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
-            determinateProgressBar.isHidden = true
             summaryStack.isHidden = true
+            summaryContainer.isHidden = true
             errorLabel.stringValue = message
             errorDetailsLabel.stringValue = details
             errorDetailsLabel.isHidden = details.isEmpty
@@ -1025,12 +1173,14 @@ final class ImportView: NSView {
             if lastSummary != nil {
                 statusLabel.stringValue = "Explore the music you've lived with."
                 summaryStack.isHidden = false
+                summaryContainer.isHidden = false
             } else {
                 statusLabel.stringValue = "Import complete. Your dashboard is ready to open."
+                summaryStack.isHidden = true
+                summaryContainer.isHidden = true
             }
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
-            determinateProgressBar.isHidden = true
             statusPillsStack.isHidden = true
             errorBox.isHidden = true
             cancelButton.isHidden = true
@@ -1054,8 +1204,8 @@ final class ImportView: NSView {
             statusLabel.stringValue = "No dashboard was changed."
             progressIndicator.stopAnimation(nil)
             progressIndicator.isHidden = true
-            determinateProgressBar.isHidden = true
             summaryStack.isHidden = true
+            summaryContainer.isHidden = true
             errorBox.isHidden = true
             cancelButton.isHidden = true
             retryButton.isHidden = true
@@ -1069,6 +1219,7 @@ final class ImportView: NSView {
                 stepRows[index].setStatus(.skipped)
             }
         }
+        syncPresentationLayout()
     }
 
     /// Called as each pipeline step starts.
@@ -1290,19 +1441,72 @@ final class ImportView: NSView {
         integerFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
+    /// Synchronizes visibility, glass backing, and layout slots across active import,
+    /// solo Liquid Glass Ready, error/cancelled, and expanded diagnostics modes.
+    private func syncPresentationLayout() {
+        let isReady: Bool = {
+            if case .succeeded = state { return true }
+            return false
+        }()
+        let isActiveImport: Bool = {
+            if isReady { return false }
+            switch state {
+            case .running:
+                return true
+            case .failed, .cancelled:
+                return false
+            case .idle:
+                return !cancelButton.isHidden
+            case .succeeded:
+                return false
+            }
+        }()
+        let isSoloReady = isReady && !isDetailsExpanded
+
+        previewContainer.isHidden = isSoloReady
+        heroView.isHidden = isSoloReady || isDetailsExpanded
+        diagnosticsCard.isHidden = !isDetailsExpanded
+
+        readyGlassBackdrop.isHidden = !isSoloReady
+        readyCheckBadge.isHidden = !isSoloReady
+        stepperView.isHidden = isSoloReady
+
+        // Keep fixed-height progress slot & progress bar mounted continuously throughout active import
+        // (prepare -> read -> merge -> build) so phase changes never cause vertical layout shift.
+        progressMetaSlot.isHidden = !isActiveImport
+        determinateProgressBar.isHidden = !isActiveImport
+
+        summaryContainer.isHidden = !isReady || lastSummary == nil
+        summaryStack.isHidden = !isReady || lastSummary == nil
+
+        subtitleLabel.isHidden = !isDetailsExpanded
+        artworkOptionStack.isHidden = !isDetailsExpanded
+        diagnosticsMetaLabel.isHidden = !isDetailsExpanded || diagnosticsMetaLabel.stringValue.isEmpty
+
+        contentPreferredWidthConstraint?.constant = isSoloReady ? 540 : 820
+        contentCenterYConstraint?.constant = isSoloReady ? 0 : -24
+    }
+
     // MARK: - Actions
 
     @objc private func toggleDetails() {
         isDetailsExpanded = detailsButton.state == .on
-        heroView.isHidden = isDetailsExpanded
-        diagnosticsCard.isHidden = !isDetailsExpanded
-        subtitleLabel.isHidden = !isDetailsExpanded
-        artworkOptionStack.isHidden = !isDetailsExpanded
-        diagnosticsMetaLabel.isHidden = !isDetailsExpanded || diagnosticsMetaLabel.stringValue.isEmpty
         updateDetailsButtonAppearance()
-        if case let .running(index, total, _) = state {
-            let phase = inferredPhase(stepIndex: index, total: total)
-            heroView.setPhase(phase, progress: Float(lastFraction), running: !heroView.isHidden, failed: false)
+        syncPresentationLayout()
+        let isActive: Bool = {
+            switch state {
+            case .running:
+                return true
+            case .idle:
+                return currentPhase != .ready && currentPhase != .select && !cancelButton.isHidden
+            case .failed, .cancelled, .succeeded:
+                return false
+            }
+        }()
+        if isActive {
+            heroView.setPhase(currentPhase, progress: Float(lastFraction), running: !heroView.isHidden, failed: false)
+        } else if heroView.isHidden {
+            heroView.setPhase(currentPhase, progress: Float(lastFraction), running: false, failed: heroView.isFailed)
         }
         if isDetailsExpanded { flushLogNow() }
     }

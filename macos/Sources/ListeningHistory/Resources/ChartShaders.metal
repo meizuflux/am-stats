@@ -18,7 +18,7 @@ static inline float sdRoundBox(float2 p, float2 b, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
-// MARK: - Liquid Glass Import Hero (Select File Emblem + Continuous Timeline Grid)
+// MARK: - Liquid Glass Import Hero (Select File Emblem + Particle-Fed Continuous Timeline)
 // Purely decorative accompaniment synchronized to ImportPhase (0..5).
 // Never depends on or reveals any user listening data or identifiers.
 
@@ -53,17 +53,17 @@ static inline float ihSdSegment(float2 p, float2 a, float2 b) {
 }
 
 static inline float3 ihHeatColor(float t, float3 core, float3 soft, float3 peak) {
-    float3 low = float3(0.245, 0.090, 0.135);   // deep burgundy
-    float3 mid = float3(0.495, 0.145, 0.235);   // rich burgundy
+    float3 low = float3(0.280, 0.095, 0.148);   // deep burgundy
+    float3 mid = float3(0.510, 0.142, 0.232);   // rich burgundy
     float u = saturate(t);
-    if (u < 0.35) {
-        return mix(low, mid, u / 0.35);
-    } else if (u < 0.72) {
-        return mix(mid, core, (u - 0.35) / 0.37);
-    } else if (u < 0.90) {
-        return mix(core, soft, (u - 0.72) / 0.18);
+    if (u < 0.38) {
+        return mix(low, mid, u / 0.38);
+    } else if (u < 0.78) {
+        return mix(mid, core, (u - 0.38) / 0.40);
+    } else if (u < 0.94) {
+        return mix(core, soft, (u - 0.78) / 0.16);
     }
-    return mix(soft, peak, (u - 0.90) / 0.10);
+    return mix(soft, peak, (u - 0.94) / 0.06);
 }
 
 static inline float4 ihCompositeOver(float4 dst, float3 rgb, float alpha) {
@@ -71,7 +71,7 @@ static inline float4 ihCompositeOver(float4 dst, float3 rgb, float alpha) {
     return float4(rgb * a + dst.rgb * (1.0 - a), a + dst.a * (1.0 - a));
 }
 
-// Liquid Glass specular bevel + subtle vertical depth on a rounded tile.
+// Restrained Liquid Glass specular bevel + subtle vertical depth on a rounded tile.
 static inline float3 ihShadeGlassTile(
     float3 baseRGB,
     float2 localPos,
@@ -81,11 +81,58 @@ static inline float3 ihShadeGlassTile(
     float sheenBoost
 ) {
     float vGrad = saturate(0.5 + localPos.y / max(halfCell.y * 2.0, 0.001));
-    float3 rgb = baseRGB * mix(1.07, 0.91, vGrad);
-    float rim = 1.0 - smoothstep(0.0, 0.015 + aa, abs(dist + 0.005));
+    float3 rgb = baseRGB * mix(1.04, 0.92, vGrad);
+    float rim = 1.0 - smoothstep(0.0, 0.008 + aa, abs(dist + 0.003));
     float topCatch = saturate(-localPos.y / max(halfCell.y, 0.001));
-    rgb += float3(1.0, 0.95, 0.97) * (rim * (0.09 + 0.22 * topCatch + 0.22 * sheenBoost));
+    rgb += float3(1.0, 0.94, 0.96) * (rim * (0.035 + 0.105 * topCatch + 0.10 * sheenBoost));
     return saturate(rgb);
+}
+
+// Clean 5-bar crimson waveform capsule emblem (no outer circular ring, restrained glow).
+static inline float4 ihRenderWaveformBars(
+    float2 p,
+    float2 center,
+    float scale,
+    float time,
+    float motion,
+    float aa,
+    float3 core,
+    float3 soft,
+    float3 peak
+) {
+    float4 outCol = float4(0.0);
+    float2 q = (p - center) / max(scale, 0.001);
+
+    float barSpacing = 0.195;
+    float barHalfW = 0.056;
+    float glowAccum = 0.0;
+    float barCov = 0.0;
+    float barTopGrad = 0.0;
+    float barHighlight = 0.0;
+
+    for (int i = 0; i < 5; ++i) {
+        float fi = float(i) - 2.0;
+        float bx = fi * barSpacing;
+        float wave = sin(time * 3.2 - fi * 0.85) * 0.085 * motion
+                   + cos(time * 1.9 + fi * 1.2) * 0.025 * motion;
+        float hh = max(0.10, kImportWaveBaseHalfH[i] + wave * (1.0 - 0.10 * abs(fi)));
+        float d = sdRoundBox(q - float2(bx, 0.0), float2(barHalfW, hh), barHalfW);
+        glowAccum = max(glowAccum, exp(-max(d, 0.0) * 10.5) * 0.075);
+        float c = 1.0 - smoothstep(-aa / scale, aa / scale, d);
+        if (c > barCov) {
+            barCov = c;
+            barTopGrad = saturate(0.5 - q.y / max(hh * 2.0, 0.01));
+            barHighlight = 1.0 - smoothstep(0.0, 0.04, abs(fi));
+        }
+    }
+
+    outCol = ihCompositeOver(outCol, core, glowAccum);
+    if (barCov > 0.002) {
+        float3 barRGB = mix(core, soft, barTopGrad * 0.65);
+        barRGB = mix(barRGB, peak, barTopGrad * barTopGrad * (0.28 + 0.18 * barHighlight));
+        outCol = ihCompositeOver(outCol, barRGB, barCov);
+    }
+    return outCol;
 }
 
 // Phase 0 (Select): Liquid Glass folded-document emblem with 5 crimson waveform bars.
@@ -100,11 +147,9 @@ static inline float4 ihRenderSelectFile(
 ) {
     float4 outCol = float4(0.0);
 
-    // Subtle soft ambient halo behind the file emblem.
-    float halo = exp(-dot(p, p) * 1.9) * 0.18;
+    float halo = exp(-dot(p, p) * 1.9) * 0.16;
     outCol = ihCompositeOver(outCol, core, halo);
 
-    // Rounded document silhouette with folded top-right corner.
     float2 halfDoc = float2(0.58, 0.72);
     float docBase = sdRoundBox(p, halfDoc, 0.13);
     float foldPlane = ((p.x - 0.24) + (-p.y - 0.38)) * 0.70710678;
@@ -124,47 +169,37 @@ static inline float4 ihRenderSelectFile(
     float crease = (1.0 - smoothstep(0.008, 0.018 + aa, min(f1, f2))) * docCov;
     outCol = ihCompositeOver(outCol, float3(0.70, 0.70, 0.75), crease * 0.30);
 
-    // 5-bar crimson waveform centered inside the file.
-    float barScale = 0.66;
-    float2 bq = (p - float2(0.0, 0.07)) / barScale;
-    float barSpacing = 0.195;
-    float barHalfW = 0.056;
-    float glowAccum = 0.0;
-    float barCov = 0.0;
-    float barTopGrad = 0.0;
-    float barHighlight = 0.0;
-
-    for (int i = 0; i < 5; ++i) {
-        float fi = float(i) - 2.0;
-        float bx = fi * barSpacing;
-        float wave = sin(time * 3.0 - fi * 0.85) * 0.08 * motion;
-        float hh = max(0.10, kImportWaveBaseHalfH[i] + wave * (1.0 - 0.10 * abs(fi)));
-        float d = sdRoundBox(bq - float2(bx, 0.0), float2(barHalfW, hh), barHalfW);
-        glowAccum = max(glowAccum, exp(-max(d, 0.0) * 6.0) * 0.18);
-        float c = 1.0 - smoothstep(-aa / barScale, aa / barScale, d);
-        if (c > barCov) {
-            barCov = c;
-            barTopGrad = saturate(0.5 - bq.y / max(hh * 2.0, 0.01));
-            barHighlight = 1.0 - smoothstep(0.0, 0.04, abs(fi));
-        }
-    }
-
-    outCol = ihCompositeOver(outCol, core, glowAccum);
-    if (barCov > 0.002) {
-        float3 barRGB = mix(core, soft, barTopGrad * 0.80);
-        barRGB = mix(barRGB, peak, barTopGrad * barTopGrad * (0.48 + 0.24 * barHighlight));
-        outCol = ihCompositeOver(outCol, barRGB, barCov);
-    }
-    return outCol;
+    float4 bars = ihRenderWaveformBars(p, float2(0.0, 0.07), 0.66, time, motion, aa, core, soft, peak);
+    return float4(bars.rgb + outCol.rgb * (1.0 - bars.a), bars.a + outCol.a * (1.0 - bars.a));
 }
 
-// Renders one 12x5 page of timeline blocks at vertical shift `offsetY`.
+// Deterministic bijective permutation over 50 blocks (gcd(23, 50) = 1; inverse is 37 mod 50).
+// Every single one of the 50 blocks is filled exactly once per cycle — zero skipped blocks.
+static inline int ihRankForCell(int cellLinear, int cycleInt) {
+    int shift = (cycleInt * 17 + 11) % 50;
+    return (cellLinear * 23 + shift) % 50;
+}
+
+static inline int ihCellForRank(int rank, int cycleInt) {
+    int shift = (cycleInt * 17 + 11) % 50;
+    int delta = (rank - shift) % 50;
+    if (delta < 0) delta += 50;
+    return (delta * 37) % 50;
+}
+
+static inline float ihHeatForCell(int col, int row, int cycleInt) {
+    float seed = ihHash21(float2(float(col), float(row)) + float2(float(cycleInt) * 17.3 + 5.7, float(cycleInt) * 9.1 + 11.3));
+    float colBias = float(col) / 9.0;
+    return saturate(0.18 + 0.62 * seed + 0.20 * colBias);
+}
+
+// Renders one 10x5 (50-block) page of timeline blocks centered vertically at `offsetY`.
 static inline float4 ihRenderTimelinePage(
     float2 p,
     float offsetY,
-    float cycleIndex,
-    float fillFrac,
-    float readyBlend,
+    int cycleInt,
+    float fillProgress,
+    float flightFrac,
     float viewportMask,
     float aa,
     float3 core,
@@ -174,12 +209,12 @@ static inline float4 ihRenderTimelinePage(
     float4 col = float4(0.0);
     if (viewportMask <= 0.002) return col;
 
-    const float2 colsRows = float2(12.0, 5.0);
-    const float2 pitch = float2(0.32, 0.255);
-    const float2 halfCell = float2(0.128, 0.098);
-    const float cornerR = 0.036;
-    const float2 totalSize = colsRows * pitch;
-    const float2 gridOrigin = float2(-totalSize.x * 0.5, -0.46 + offsetY);
+    const float2 colsRows = float2(10.0, 5.0);
+    const float2 pitch = float2(0.295, 0.255);
+    const float2 halfCell = float2(0.118, 0.098);
+    const float cornerR = 0.034;
+    const float gridOriginY = -0.5 * colsRows.y * pitch.y; // -0.6375 (symmetric around y = 0)
+    const float2 gridOrigin = float2(-0.50, gridOriginY + offsetY);
 
     float2 rel = p - gridOrigin;
     float2 rawIdx = floor(rel / pitch);
@@ -190,52 +225,48 @@ static inline float4 ihRenderTimelinePage(
     float2 cellCenter = gridOrigin + (rawIdx + 0.5) * pitch;
     float2 lp = p - cellCenter;
 
-    // Reading order: row-by-row, left-to-right across the 60 blocks.
-    float order = (rawIdx.y * colsRows.x + rawIdx.x) / (colsRows.x * colsRows.y);
-    float localFill = readyBlend > 0.5
-        ? 1.0
-        : smoothstep(order - 0.028, order + 0.014, fillFrac);
+    int ci = int(rawIdx.x);
+    int ri = int(rawIdx.y);
+    int cellLinear = ri * 10 + ci;
+    int rank = ihRankForCell(cellLinear, cycleInt);
+    float arriveT = flightFrac + (float(rank) / 49.0) * (0.88 - flightFrac);
 
-    // Subtle pop-in scale as each block activates.
-    float popScale = mix(0.90, 1.0, localFill);
-    float2 scaledHalf = halfCell * mix(1.0, popScale, step(0.001, localFill) * (1.0 - step(0.999, localFill)));
+    // Begin lighting the destination block as the particle decelerates onto it so handoff never blinks.
+    float localFill = smoothstep(arriveT - 0.014, arriveT + 0.004, fillProgress);
+
+    // Subtle pop-in right as the particle lands; fully decayed before hold/scroll begins.
+    float landAge = max(0.0, fillProgress - arriveT);
+    float landFlash = exp(-landAge * landAge * 900.0) * step(arriveT - 0.012, fillProgress);
+    float popScale = 1.0 + 0.032 * landFlash;
+    float2 scaledHalf = halfCell * popScale;
+
     float cellD = sdRoundBox(lp, scaledHalf, cornerR);
     float cellCov = 1.0 - smoothstep(-aa, aa, cellD);
     if (cellCov <= 0.002) return col;
 
-    float seed = ihHash21(rawIdx + float2(cycleIndex * 17.3 + 5.7, cycleIndex * 9.1 + 11.3));
-    // ~16% of blocks are quiet dark rest days so the timeline feels like real listening history.
-    float isQuietDay = step(seed, 0.16);
-    float heatSeed = saturate((seed - 0.16) / 0.84);
-    float colBias = rawIdx.x / (colsRows.x - 1.0);
-    float heat = saturate(0.18 + 0.62 * heatSeed + 0.22 * colBias);
-
-    // Leading-edge shimmer right as this block pops in.
-    float spark = sin(localFill * M_PI_F) * (1.0 - isQuietDay);
-
+    float heat = ihHeatForCell(ci, ri, cycleInt);
     float3 emptyWell = float3(0.125, 0.125, 0.138);
-    float3 quietDay = float3(0.165, 0.140, 0.152);
-    float3 filledCol = mix(ihHeatColor(heat, core, soft, peak), quietDay, isQuietDay);
-    filledCol = mix(filledCol, peak, spark * 0.42);
+    float3 filledCol = ihHeatColor(heat, core, soft, peak);
+    filledCol = mix(filledCol, peak, landFlash * 0.24);
 
     float3 baseCol = mix(emptyWell, filledCol, localFill);
 
-    // Crisp Liquid Glass bevel on filled tiles; ultra-subtle recessed rim on empty wells.
     float3 finalTile;
     if (localFill > 0.05) {
-        float readySheen = readyBlend * saturate(1.0 - abs((rawIdx.x + rawIdx.y) * 0.10 - 0.85)) * 0.25;
-        finalTile = ihShadeGlassTile(baseCol, lp, scaledHalf, cellD, aa, spark * 0.55 + readySheen);
+        finalTile = ihShadeGlassTile(baseCol, lp, scaledHalf, cellD, aa, landFlash * 0.35);
     } else {
-        float wellRim = 1.0 - smoothstep(0.0, 0.012 + aa, abs(cellD + 0.004));
-        finalTile = baseCol + float3(0.06, 0.06, 0.07) * wellRim;
+        float wellRim = 1.0 - smoothstep(0.0, 0.009 + aa, abs(cellD + 0.003));
+        finalTile = baseCol + float3(0.042, 0.042, 0.050) * wellRim;
     }
 
-    float tileAlpha = mix(0.62, mix(0.98, 0.72, isQuietDay), localFill) * viewportMask;
+    float tileAlpha = mix(0.56, 0.96, localFill) * viewportMask;
     col = ihCompositeOver(col, finalTile, cellCov * tileAlpha);
     return col;
 }
 
-// Phases 1..5: Fixed top timeline header bar + continuous 12x5 block progression with upward scroll-away.
+// Phases 1..4: Left waveform emitting particles that fly into exact random slots in the
+// centered 10x5 timeline grid; when all 50 blocks land, the filled page smoothly scrolls
+// out the top while fresh empty wells glide up from below — zero top bar, zero leftover artifacts.
 static inline float4 ihRenderTimeline(
     float2 p,
     float time,
@@ -250,132 +281,134 @@ static inline float4 ihRenderTimeline(
 ) {
     float4 col = float4(0.0);
 
-    float readyBlend = smoothstep(4.40, 4.95, phase);
-    const float cols = 12.0;
-    const float2 pitch = float2(0.32, 0.255);
-    const float gridWidth = cols * pitch.x;
-    const float headerY = -0.68;
-    const float dividerY = -0.555;
-    const float pagePitchY = 5.0 * pitch.y + 0.20;
+    const float2 pitch = float2(0.295, 0.255);
+    const float gridLeft = -0.50;
+    const float gridHeight = 5.0 * pitch.y;               // 1.275
+    const float gridOriginY = -gridHeight * 0.5;          // -0.6375 .. +0.6375
+    const float pagePitchY = gridHeight + 0.34;           // 1.615 (clears fade window completely before wrap)
+    const float flightFrac = 0.14;
+    const float2 waveCenter = float2(-2.02, 0.0);
 
-    // Compute cycle fill & scroll-away timing (repeats seamlessly while still importing).
-    float cycle = 0.0;
-    float fillFrac = 1.0;
+    // Cycle timing: fill 0..0.72, calm hold 0.72..0.80, clean upward scroll 0.80..1.00.
+    int cycleInt = 0;
+    float fillProgress = 1.0;
     float scrollFrac = 0.0;
-    if (readyBlend < 0.99) {
+    if (phase < 4.95) {
         if (motion > 0.01) {
-            const float cycleDur = 2.45;
-            cycle = floor(time / cycleDur);
+            const float cycleDur = 2.75;
+            cycleInt = int(floor(time / cycleDur));
             float u = fract(time / cycleDur);
             if (u < 0.72) {
-                fillFrac = u / 0.72;
+                fillProgress = u / 0.72;
                 scrollFrac = 0.0;
-            } else if (u < 0.78) {
-                fillFrac = 1.0;
+            } else if (u < 0.80) {
+                fillProgress = 1.0;
                 scrollFrac = 0.0;
             } else {
-                fillFrac = 1.0;
-                float s = (u - 0.78) / 0.22;
+                fillProgress = 1.0;
+                float s = (u - 0.80) / 0.20;
                 scrollFrac = s * s * (3.0 - 2.0 * s);
             }
         } else {
-            fillFrac = clamp(0.28 + 0.64 * staticProgress, 0.0, 1.0);
+            fillProgress = clamp(0.32 + 0.60 * staticProgress, 0.0, 1.0);
             scrollFrac = 0.0;
         }
-        // When transitioning to Ready, settle scroll back to 0 and fill to 1.
-        scrollFrac *= (1.0 - readyBlend);
-        fillFrac = mix(fillFrac, 1.0, readyBlend);
     }
 
-    // Soft restrained ambient crimson glow behind the timeline (zero hard circle edges).
-    float2 glowRel = (p - float2(0.0, 0.14)) * float2(0.42, 0.85);
-    col = ihCompositeOver(col, core, exp(-dot(glowRel, glowRel) * 1.6) * 0.09);
+    // 1. Left waveform source (clean 5 bars, vertically aligned with the 5 rows).
+    float4 wave = ihRenderWaveformBars(p, waveCenter, 0.84, time, motion, aa, core, soft, peak);
+    col = wave;
 
-    // 1. Scrollable timeline viewport clipped cleanly right below the sticky top bar.
-    float topClip = smoothstep(dividerY + 0.01, dividerY + 0.11, p.y);
-    float botClip = 1.0 - smoothstep(0.76, 0.96, p.y);
+    // 2. Scrollable 10x5 timeline pages with symmetric, generous vertical fade masks.
+    //    At rest (offsetY = 0) the 5 rows sit in [-0.6375, +0.6375] where viewportMask == 1.0.
+    //    During scroll, pageA clears -0.90 completely while pageB rises cleanly from below +0.90.
+    float topClip = smoothstep(-0.90, -0.64, p.y);
+    float botClip = 1.0 - smoothstep(0.64, 0.90, p.y);
     float viewportMask = topClip * botClip;
 
     float4 pageA = ihRenderTimelinePage(
-        p, -scrollFrac * pagePitchY, cycle, fillFrac, readyBlend, viewportMask, aa, core, soft, peak
+        p, -scrollFrac * pagePitchY, cycleInt, fillProgress, flightFrac, viewportMask, aa, core, soft, peak
     );
     col = float4(pageA.rgb + col.rgb * (1.0 - pageA.a), pageA.a + col.a * (1.0 - pageA.a));
 
     if (scrollFrac > 0.002) {
         float4 pageB = ihRenderTimelinePage(
-            p, (1.0 - scrollFrac) * pagePitchY, cycle + 1.0, 0.0, 0.0, viewportMask, aa, core, soft, peak
+            p, (1.0 - scrollFrac) * pagePitchY, cycleInt + 1, 0.0, flightFrac, viewportMask, aa, core, soft, peak
         );
         col = float4(pageB.rgb + col.rgb * (1.0 - pageB.a), pageB.a + col.a * (1.0 - pageB.a));
     }
 
-    // 2. Sticky top header bar (remains anchored while pages scroll away beneath it).
-    float activeBlock = fillFrac * (cols * 5.0);
-    float activeCol = fmod(activeBlock, cols);
-    float activeColX = -gridWidth * 0.5 + (activeCol + 0.5) * pitch.x;
+    // 3. Exact 1-to-1 flying particles traveling from waveform bars into their target grid slots.
+    //    Gated on motion > 0.01 so paused / failed / reduced-motion states never freeze mid-air particles.
+    if (motion > 0.01 && scrollFrac < 0.001 && fillProgress > 0.0 && fillProgress < 0.92) {
+        float stepPerRank = (0.88 - flightFrac) / 49.0;
+        int firstInFlight = max(0, int(floor((fillProgress - flightFrac) / stepPerRank)));
+        for (int k = 0; k < 12; ++k) {
+            int rank = firstInFlight + k;
+            if (rank >= 50) break;
+            float arriveT = flightFrac + float(rank) * stepPerRank;
+            float launchT = arriveT - flightFrac;
+            float u = (fillProgress - launchT) / flightFrac;
+            if (u <= 0.0 || u >= 1.0) continue;
 
-    // 12 column header pills.
-    float headerRelX = p.x + gridWidth * 0.5;
-    float headerIdx = floor(headerRelX / pitch.x);
-    if (headerIdx >= 0.0 && headerIdx < cols && abs(p.y - headerY) < 0.08) {
-        float pillCenterX = -gridWidth * 0.5 + (headerIdx + 0.5) * pitch.x;
-        float pillD = sdRoundBox(p - float2(pillCenterX, headerY), float2(0.112, 0.022), 0.011);
-        float pillCov = 1.0 - smoothstep(-aa, aa, pillD);
-        if (pillCov > 0.002) {
-            float colProgress = saturate(fillFrac * 5.0 - headerIdx / cols);
-            float colProximity = exp(-pow((headerIdx - activeCol) * 0.9, 2.0)) * (1.0 - scrollFrac) * (1.0 - readyBlend);
-            float litAmt = max(colProgress * (1.0 - scrollFrac * 0.85), readyBlend * 0.65);
-            float3 basePill = float3(0.22, 0.22, 0.25);
-            float3 litPill = mix(basePill, soft, 0.45 * litAmt);
-            litPill = mix(litPill, peak, colProximity * 0.65);
-            col = ihCompositeOver(col, litPill, pillCov * (0.55 + 0.40 * max(litAmt, colProximity)));
+            int cellLinear = ihCellForRank(rank, cycleInt);
+            int targetCol = cellLinear % 10;
+            int targetRow = cellLinear / 10;
+
+            float barSpreadY = (float(targetRow) - 2.0) * 0.14;
+            float2 p0 = float2(waveCenter.x + 0.42, waveCenter.y + barSpreadY);
+            float2 p2 = float2(
+                gridLeft + (float(targetCol) + 0.5) * pitch.x,
+                gridOriginY + (float(targetRow) + 0.5) * pitch.y
+            );
+            float arcSeed = ihHash21(float2(float(rank) * 3.7, float(cycleInt) * 5.1 + 1.3));
+            float arcLift = (arcSeed - 0.5) * 0.44;
+            float2 p1 = mix(p0, p2, 0.45) + float2(0.0, arcLift);
+
+            float e = 1.0 - pow(1.0 - u, 2.2);
+            float omt = 1.0 - e;
+            float2 pos = omt * omt * p0 + 2.0 * omt * e * p1 + e * e * p2;
+
+            float2 halfP = mix(float2(0.050, 0.042), float2(0.114, 0.094), e);
+            float2 lp = p - pos;
+            float pd = sdRoundBox(lp, halfP, mix(0.015, 0.032, e));
+            float vis = smoothstep(0.0, 0.14, u) * (1.0 - smoothstep(0.92, 1.0, u));
+
+            float heat = ihHeatForCell(targetCol, targetRow, cycleInt);
+            float3 pCol = mix(ihHeatColor(heat, core, soft, peak), peak, 0.18 * (1.0 - e));
+
+            col = ihCompositeOver(col, core, exp(-max(pd, 0.0) * 18.0) * 0.08 * vis);
+            float pCov = 1.0 - smoothstep(-aa, aa, pd);
+            if (pCov > 0.002) {
+                float3 shaded = ihShadeGlassTile(pCol, lp, halfP, pd, aa, 0.18 * (1.0 - e));
+                col = ihCompositeOver(col, shaded, pCov * vis);
+            }
         }
     }
 
-    // Whisper-fine sticky hairline divider with subtle active-column specular gleam.
-    float divD = ihSdSegment(p, float2(-gridWidth * 0.5, dividerY), float2(gridWidth * 0.5, dividerY));
-    float divCov = 1.0 - smoothstep(0.004, 0.010 + aa, divD);
-    if (divCov > 0.002) {
-        float gleam = exp(-pow((p.x - activeColX) * 1.9, 2.0)) * (1.0 - scrollFrac) * (1.0 - readyBlend);
-        float3 divCol = mix(float3(1.0, 1.0, 1.0), peak, gleam * 0.85 + readyBlend * 0.35);
-        col = ihCompositeOver(col, divCol, divCov * (0.11 + 0.38 * gleam + 0.10 * readyBlend));
-    }
-
-    // 3. Ready / Failed badge in lower-right corner of the timeline grid.
-    float badgeVis = max(readyBlend, failed);
-    if (badgeVis > 0.01) {
-        float2 badgeCenter = float2(gridWidth * 0.5 - 0.04, 0.72);
-        float badgeR = 0.25 * mix(0.78, 1.0, badgeVis);
+    // 4. Failed badge in lower-right corner when import encounters an error.
+    if (failed > 0.01) {
+        float2 badgeCenter = float2(gridLeft + 10.0 * pitch.x - 0.04, 0.56);
+        float badgeR = 0.24 * mix(0.80, 1.0, failed);
         float bd = length(p - badgeCenter) - badgeR;
-        float3 badgeCore = mix(core, float3(0.88, 0.28, 0.24), failed);
-        float3 badgeLight = mix(soft, float3(1.0, 0.54, 0.48), failed);
+        float3 badgeCore = float3(0.88, 0.28, 0.24);
+        float3 badgeLight = float3(1.0, 0.54, 0.48);
 
-        // Obsidian cutout ring keeps the badge crisp over the corner tile.
-        col = ihCompositeOver(col, float3(0.07843, 0.07843, 0.08627), (1.0 - smoothstep(0.035, 0.060 + aa, bd)) * badgeVis);
-        col = ihCompositeOver(col, badgeCore, exp(-max(bd, 0.0) * 7.5) * 0.32 * badgeVis);
+        col = ihCompositeOver(col, float3(0.07843, 0.07843, 0.08627), (1.0 - smoothstep(0.035, 0.060 + aa, bd)) * failed);
+        col = ihCompositeOver(col, badgeCore, exp(-max(bd, 0.0) * 10.0) * 0.14 * failed);
 
-        float discCov = (1.0 - smoothstep(-aa, aa, bd)) * badgeVis;
+        float discCov = (1.0 - smoothstep(-aa, aa, bd)) * failed;
         if (discCov > 0.002) {
             float topGrad = saturate(0.5 - (p.y - badgeCenter.y) / (badgeR * 1.8));
             float3 discCol = mix(badgeCore * 0.78, badgeLight, 0.25 + 0.55 * topGrad);
             col = ihCompositeOver(col, discCol, discCov);
         }
-        float ringCov = (1.0 - smoothstep(0.0, 0.018 + aa, abs(bd + 0.009))) * badgeVis;
-        col = ihCompositeOver(col, mix(peak, float3(1.0), 0.35), ringCov * 0.70);
-
-        float2 bp = (p - badgeCenter) / max(mix(0.78, 1.0, badgeVis), 0.01);
-        float glyphD;
-        if (failed > 0.5) {
-            glyphD = min(
-                ihSdSegment(bp, float2(-0.080, -0.080), float2(0.080, 0.080)),
-                ihSdSegment(bp, float2(-0.080,  0.080), float2(0.080, -0.080))
-            );
-        } else {
-            glyphD = min(
-                ihSdSegment(bp, float2(-0.100, 0.010), float2(-0.022, 0.086)),
-                ihSdSegment(bp, float2(-0.022, 0.086), float2( 0.114, -0.076))
-            );
-        }
-        float glyphCov = (1.0 - smoothstep(0.026, 0.038 + aa, glyphD)) * badgeVis;
+        float2 bp = p - badgeCenter;
+        float glyphD = min(
+            ihSdSegment(bp, float2(-0.078, -0.078), float2(0.078, 0.078)),
+            ihSdSegment(bp, float2(-0.078,  0.078), float2(0.078, -0.078))
+        );
+        float glyphCov = (1.0 - smoothstep(0.026, 0.038 + aa, glyphD)) * failed;
         col = ihCompositeOver(col, float3(0.99, 0.99, 1.0), glyphCov);
     }
 
@@ -406,14 +439,13 @@ fragment float4 importFragment(
     float prog = saturate(uniforms.stageProgress);
     float t = uniforms.time;
 
-    // Crimson / raspberry palette. Subtle coral shift on failure.
     float3 core = mix(float3(0.980, 0.220, 0.341), float3(1.000, 0.541, 0.478), failed * 0.72); // #FA3857 -> #FF8A7A
     float3 soft = mix(float3(1.000, 0.384, 0.482), float3(1.000, 0.706, 0.659), failed * 0.62); // #FF627B
     float3 peak = mix(float3(1.000, 0.537, 0.612), float3(1.000, 0.812, 0.776), failed * 0.52); // #FF899C
 
     float2 uv = in.logicalPos / size;
-    float edgeMask = smoothstep(0.0, 0.06, min(uv.x, 1.0 - uv.x))
-                   * smoothstep(0.0, 0.06, min(uv.y, 1.0 - uv.y));
+    float edgeMask = smoothstep(0.0, 0.05, min(uv.x, 1.0 - uv.x))
+                   * smoothstep(0.0, 0.05, min(uv.y, 1.0 - uv.y));
 
     float4 hero;
     if (phase < 0.5) {
@@ -422,13 +454,13 @@ fragment float4 importFragment(
         float aa = max(fwidth(p.x) * 0.85, 0.007);
         hero = ihRenderSelectFile(p, t, motion, aa, core, soft, peak);
     } else {
-        float scale = max(min(size.y / 2.08, size.x / 4.75), 1.0);
+        float scale = max(min(size.y / 2.10, size.x / 5.40), 1.0);
         float2 p = (in.logicalPos - size * 0.5) / scale;
         float aa = max(fwidth(p.x) * 0.85, 0.006);
         hero = ihRenderTimeline(p, t, phase, prog, failed, motion, aa, core, soft, peak);
     }
 
-    hero *= (0.70 + 0.30 * energy) * edgeMask;
+    hero *= (0.72 + 0.28 * energy) * edgeMask;
     return float4(hero.rgb, saturate(hero.a));
 }
 

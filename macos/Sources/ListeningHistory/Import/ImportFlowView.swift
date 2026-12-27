@@ -24,8 +24,13 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         reduceMotionOverride ?? Motion.systemReduceMotion
     }
 
+    override var isOpaque: Bool { false }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
+        layer?.isOpaque = false
+        layer?.backgroundColor = NSColor.clear.cgColor
         setAccessibilityElement(false)
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(
@@ -212,7 +217,15 @@ final class ImportFlowView: NSView, MTKViewDelegate {
             canvas = view
         }
         let shouldAnimate = running && !effectiveReduceMotion
+        let wasHidden = canvas?.isHidden != false
+        canvas?.frame = bounds
         canvas?.isHidden = false
+        if wasHidden {
+            // Wipe any prior CoreGraphics fallback pixels baked into the host CALayer
+            // once when transitioning to Metal so they never ghost behind the transparent MTKView.
+            layer?.contents = nil
+            needsDisplay = true
+        }
         if shouldAnimate {
             canvas?.enableSetNeedsDisplay = false
             canvas?.preferredFramesPerSecond = 60
@@ -226,15 +239,22 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
     override func layout() {
         super.layout()
-        if let canvas, !canvas.isHidden, canvas.isPaused {
-            canvas.setNeedsDisplay(canvas.bounds)
+        if let canvas {
+            if canvas.frame != bounds {
+                canvas.frame = bounds
+            }
+            if !canvas.isHidden, canvas.isPaused {
+                canvas.setNeedsDisplay(canvas.bounds)
+            }
         }
     }
 
     // MARK: - CoreGraphics Static Fallback (Reduce Motion / Offscreen / Non-Metal)
 
     override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
+        if let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.clear(dirtyRect)
+        }
         guard canvas?.isHidden != false, bounds.width > 0, bounds.height > 0 else { return }
 
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -242,7 +262,7 @@ final class ImportFlowView: NSView, MTKViewDelegate {
 
         let scale = currentPhase == .select
             ? max(min(bounds.height * 0.56, bounds.width * 0.44), 1.0)
-            : max(min(bounds.height / 2.08, bounds.width / 4.75), 1.0)
+            : max(min(bounds.height / 2.10, bounds.width / 5.40), 1.0)
         // Flip into top-left-origin scaled coordinates centered at bounds.mid so geometry matches Metal shader.
         ctx.translateBy(x: bounds.midX, y: bounds.midY)
         ctx.scaleBy(x: scale, y: -scale)
@@ -330,88 +350,73 @@ final class ImportFlowView: NSView, MTKViewDelegate {
         soft: NSColor,
         peak: NSColor
     ) {
-        let cols = 12
-        let rows = 5
-        let pitchX: CGFloat = 0.32
-        let pitchY: CGFloat = 0.255
-        let halfW: CGFloat = 0.128
-        let halfH: CGFloat = 0.098
-        let gridWidth = CGFloat(cols) * pitchX
-        let originX = -gridWidth * 0.5
-        let originY: CGFloat = -0.46
-        let headerY: CGFloat = -0.68
-        let dividerY: CGFloat = -0.555
-
-        // Sticky top header pills + hairline divider.
-        for col in 0..<cols {
-            let cx = originX + (CGFloat(col) + 0.5) * pitchX
-            let pillFill = fillFraction >= 0.99
-                ? soft.withAlphaComponent(0.55)
-                : NSColor(hex: 0x383840).withAlphaComponent(0.75)
+        // Left 5-bar waveform source (centered vertically with the 5 rows).
+        let waveHeights: [CGFloat] = [0.185, 0.353, 0.521, 0.353, 0.185]
+        let waveSpacing: CGFloat = 0.164
+        let waveHalfW: CGFloat = 0.047
+        for (idx, hh) in waveHeights.enumerated() {
+            let x = -2.02 + (CGFloat(idx) - 2.0) * waveSpacing
+            let color = idx == 2 ? peak : (idx == 1 || idx == 3 ? soft : core)
             drawRoundedRect(
                 in: ctx,
-                rect: CGRect(x: cx - 0.112, y: headerY - 0.022, width: 0.224, height: 0.044),
-                radius: 0.011,
-                fill: pillFill
+                rect: CGRect(x: x - waveHalfW, y: -hh, width: waveHalfW * 2, height: hh * 2),
+                radius: waveHalfW,
+                fill: color
             )
         }
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.12).cgColor)
-        ctx.setLineWidth(0.012)
-        ctx.move(to: CGPoint(x: originX, y: dividerY))
-        ctx.addLine(to: CGPoint(x: originX + gridWidth, y: dividerY))
-        ctx.strokePath()
 
-        // 12x5 timeline blocks filled in reading order.
+        let cols = 10
+        let rows = 5
+        let pitchX: CGFloat = 0.295
+        let pitchY: CGFloat = 0.255
+        let halfW: CGFloat = 0.118
+        let halfH: CGFloat = 0.098
+        let originX: CGFloat = -0.50
+        let gridWidth = CGFloat(cols) * pitchX
+        let originY: CGFloat = -0.5 * CGFloat(rows) * pitchY
+
+        // 10x5 timeline blocks filled in bijective random order (zero skipped blocks).
         let litCount = Int(round(fillFraction * CGFloat(cols * rows)))
         for row in 0..<rows {
             for col in 0..<cols {
-                let order = row * cols + col
+                let cellLinear = row * cols + col
+                let rank = (cellLinear * 23 + 11) % 50
                 let cx = originX + (CGFloat(col) + 0.5) * pitchX
                 let cy = originY + (CGFloat(row) + 0.5) * pitchY
                 let seed = deterministicSeed(col + 5, row + 11)
                 let fill: NSColor
-                if order < litCount {
-                    if seed <= 0.16 {
-                        fill = NSColor(hex: 0x2A2327)
-                    } else {
-                        let heat = min(1, max(0, 0.18 + 0.62 * ((seed - 0.16) / 0.84) + 0.22 * CGFloat(col) / CGFloat(cols - 1)))
-                        fill = heatNSColor(heat, core: core, soft: soft, peak: peak)
-                    }
+                if rank < litCount {
+                    let heat = min(1, max(0, 0.18 + 0.62 * seed + 0.20 * CGFloat(col) / CGFloat(cols - 1)))
+                    fill = heatNSColor(heat, core: core, soft: soft, peak: peak)
                 } else {
-                    fill = NSColor(hex: 0x202024).withAlphaComponent(0.65)
+                    fill = NSColor(hex: 0x202024).withAlphaComponent(0.56)
                 }
                 drawRoundedRect(
                     in: ctx,
                     rect: CGRect(x: cx - halfW, y: cy - halfH, width: halfW * 2, height: halfH * 2),
-                    radius: 0.036,
+                    radius: 0.034,
                     fill: fill
                 )
             }
         }
 
-        if showBadge {
-            let badgeCenter = CGPoint(x: originX + gridWidth - 0.04, y: 0.72)
-            let r: CGFloat = 0.25
-            let accent = isFailed ? Theme.onboardingFailureText : core
+        if showBadge && isFailed {
+            let badgeCenter = CGPoint(x: originX + gridWidth - 0.04, y: 0.56)
+            let r: CGFloat = 0.24
+            let accent = Theme.onboardingFailureText
             ctx.setFillColor(Theme.canvas.cgColor)
             ctx.fillEllipse(in: CGRect(x: badgeCenter.x - r - 0.05, y: badgeCenter.y - r - 0.05, width: (r + 0.05) * 2, height: (r + 0.05) * 2))
             ctx.setFillColor(accent.cgColor)
             ctx.fillEllipse(in: CGRect(x: badgeCenter.x - r, y: badgeCenter.y - r, width: r * 2, height: r * 2))
 
             ctx.setStrokeColor(NSColor.white.cgColor)
-            ctx.setLineWidth(0.064)
+            ctx.setLineWidth(0.062)
             ctx.setLineCap(.round)
             ctx.setLineJoin(.round)
-            if isFailed {
-                ctx.move(to: CGPoint(x: badgeCenter.x - 0.08, y: badgeCenter.y - 0.08))
-                ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.08, y: badgeCenter.y + 0.08))
-                ctx.move(to: CGPoint(x: badgeCenter.x - 0.08, y: badgeCenter.y + 0.08))
-                ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.08, y: badgeCenter.y - 0.08))
-            } else {
-                ctx.move(to: CGPoint(x: badgeCenter.x - 0.10, y: badgeCenter.y + 0.01))
-                ctx.addLine(to: CGPoint(x: badgeCenter.x - 0.022, y: badgeCenter.y + 0.086))
-                ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.114, y: badgeCenter.y - 0.076))
-            }
+            ctx.move(to: CGPoint(x: badgeCenter.x - 0.078, y: badgeCenter.y - 0.078))
+            ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.078, y: badgeCenter.y + 0.078))
+            ctx.move(to: CGPoint(x: badgeCenter.x - 0.078, y: badgeCenter.y + 0.078))
+            ctx.addLine(to: CGPoint(x: badgeCenter.x + 0.078, y: badgeCenter.y - 0.078))
             ctx.strokePath()
         }
     }
