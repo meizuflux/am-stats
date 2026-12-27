@@ -569,6 +569,7 @@ class Reconciler:
         duration_ms: int,
         event: dict[str, Any],
     ) -> None:
+        album = _clean_optional(event.get("album"))
         fields_sink = self.on_normalized_fields
         if fields_sink is not None:
             fields_sink(
@@ -580,6 +581,7 @@ class Reconciler:
                 artist,
                 genre,
                 duration_ms,
+                album,
             )
             return
         sink = self.on_normalized_event
@@ -591,6 +593,7 @@ class Reconciler:
                     "playlist_id": event.get("playlist_id"),
                     "playlist_title": event.get("playlist_title"),
                     "title": title,
+                    "album": album,
                     "artist": artist,
                     "genre": genre,
                     "duration_ms": duration_ms,
@@ -678,6 +681,7 @@ class Reconciler:
             self.grouped[(date_iso, artist, genre)] += duration_ms
             if buffer is not None or fields_sink is not None or dict_sink is not None:
                 title = _clean_optional(event_get("title"))
+                album = _clean_optional(event_get("album"))
                 if buffer is not None:
                     buffer.append(
                         (
@@ -689,6 +693,7 @@ class Reconciler:
                             duration_ms,
                             event_get("playlist_id"),
                             event_get("playlist_title"),
+                            album,
                         )
                     )
                 elif fields_sink is not None:
@@ -701,6 +706,7 @@ class Reconciler:
                         artist,
                         genre,
                         duration_ms,
+                        album,
                     )
                 else:
                     self._emit_normalized(
@@ -744,6 +750,7 @@ class Reconciler:
                         duration_ms,
                         event_get("playlist_id"),
                         event_get("playlist_title"),
+                        album,
                     )
                 )
             elif fields_sink is not None:
@@ -756,6 +763,7 @@ class Reconciler:
                     artist,
                     genre,
                     duration_ms,
+                    album,
                 )
             elif dict_sink is not None:
                 self._emit_normalized(
@@ -779,6 +787,7 @@ class Reconciler:
                     duration_ms,
                     event_get("playlist_id"),
                     event_get("playlist_title"),
+                    album,
                 )
             )
         elif fields_sink is not None:
@@ -791,6 +800,7 @@ class Reconciler:
                 applied["effectiveArtist"],
                 applied["effectiveGenre"],
                 duration_ms,
+                album,
             )
         elif dict_sink is not None:
             self._emit_normalized(

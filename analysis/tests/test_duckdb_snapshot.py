@@ -480,6 +480,10 @@ class DuckDBSnapshotTests(unittest.TestCase):
                 "WHERE song_title = 'Missing Both'"
             ).fetchone()
             self.assertEqual(recovered, ("Recovered Artist", 15000, "Pop", "p9"))
+            album = con.execute(
+                "SELECT album_title FROM activity_duration WHERE song_title = 'Known Song'"
+            ).fetchone()[0]
+            self.assertEqual(album, "Known Album")
             meta = dict(con.execute("SELECT key, value FROM metadata").fetchall())
             self.assertEqual(meta["schema_version"], "1")
             self.assertEqual(meta["daily_tracks_available"], "0")
